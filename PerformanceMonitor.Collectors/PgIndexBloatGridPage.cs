@@ -14,28 +14,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// One graphical grid of <c>pg_index_bloat</c> rows, composed so the answered indexes are REACHED without the answerless ones losing the lead (#3434).
-///
-/// <para>A grid that fetches one capped page in the read's own order shows 100% answerless rows whenever that population outnumbers the cap, because answerless
-/// rows sort FIRST by design (#3278: the index nobody can model is the likeliest big win). #3431 gave the read an <c>answered_only</c> filter, and this grid uses it.</para>
-///
-/// <para>Reach, not order. The grid keeps the read's order (answerless first, then answered by reclaimable bytes) and truncates the LEADING block, reserving a
-/// fraction for the answered ranking. Changing the sort would hide the gaps, which is #3278's defect the other way.</para>
-///
-/// <para>Disjoint by PREDICATE, not by key comparison. The leading page contributes only the rows <c>hasNoAnswer</c> accepts and the answered page only the
-/// rows it rejects, so no index appears twice however the reads overlap. A caller that forgot <c>answered_only</c> loses rows from the trailing block instead
-/// of duplicating them.</para>
-///
-/// <para>Pure policy: no clock, no I/O, no knowledge of the row, so the composition and its sentence can be asserted without a store or a UI thread
-/// (the WPF surface cannot be rendered on the build hosts).</para>
+/// One graphical grid of <c>pg_index_bloat</c> rows, composed so answered indexes are reached without the answerless
+/// ones losing the lead (#3434). Answerless rows sort first by design (#3278), so one capped page could show nothing
+/// else. The grid keeps that order and truncates the leading block, reserving a share for the answered ranking.
+/// <para>The blocks are disjoint by predicate: the leading page gives only <c>hasNoAnswer</c> rows and the answered
+/// page only the rest.</para>
+/// <para>Pure, so it can be tested without a store or UI thread.</para>
 /// </summary>
-/// <param name="Rows">What the grid shows, in order: the answerless block, then the answered ranking.</param>
-/// <param name="AnswerlessShown">How many rows of <paramref name="Rows"/> have no answer. They are its leading entries.</param>
-/// <param name="AnsweredShown">How many rows of <paramref name="Rows"/> carry an answer. They are its trailing entries.</param>
-/// <param name="AnswerlessNotShown">Answerless rows THE READS RETURNED that the grid does not show. A page figure, never a population one,
+/// <param name="Rows">What the grid shows: the answerless block, then the answered ranking.</param>
+/// <param name="AnswerlessShown">Rows of <paramref name="Rows"/> with no answer, the leading ones.</param>
+/// <param name="AnsweredShown">Rows of <paramref name="Rows"/> with an answer, the trailing ones.</param>
+/// <param name="AnswerlessNotShown">Answerless rows the reads returned but the grid does not show. A page figure,
 /// since both reads are capped. The coverage census states the population.</param>
-/// <param name="AnsweredNotShown">Answered rows THE READS RETURNED that the grid does not show, on the same terms.</param>
-/// <param name="ReclaimableBytesShown">The ranked figure summed over <paramref name="Rows"/>, so the grid and its sentence cannot be summed over two row sets.</param>
+/// <param name="AnsweredNotShown">Answered rows returned but not shown, on the same terms.</param>
+/// <param name="ReclaimableBytesShown">The ranked figure summed over <paramref name="Rows"/>.</param>
 /// <param name="GridLimit">The caller's row cap, as applied.</param>
 public readonly record struct PgIndexBloatGridPage<TRow>(
     IReadOnlyList<TRow> Rows,
@@ -59,15 +51,9 @@ public readonly record struct PgIndexBloatGridPage<TRow>(
     public bool TheLeadWasTruncatedForTheAnswers => AnswerlessNotShown > 0 && AnsweredShown > 0;
 
     /// <summary>
-    /// What THIS GRID is, in figures, for the panel note to print beside the coverage census.
-    ///
-    /// <para>Every number is a count of <see cref="Rows"/> and nothing else, composed in the same value as the rows so a note cannot describe a different
-    /// population than the grid beside it (#3434). The sentence points at the census for the server's population, because both reads are capped.</para>
-    ///
-    /// <para>The cut is explained by what the answered ranking ACTUALLY took, never by the reserve share. <see cref="PgIndexBloatGridBudget.AnsweredReserveFor"/>
-    /// is a ceiling, so where the answered population is smaller than the share, the block withheld from the lead is the population. Printing the share would
-    /// state a number the reader's arithmetic contradicts (200-row grid, 1 answered index, 50 reserved beside a cut at 199). <c>GridLimit - AnsweredShown ==
-    /// AnswerlessShown</c> holds wherever this branch prints.</para>
+    /// The grid's own figures, printed beside the coverage census, which states the population.
+    /// <para>Counts of <see cref="Rows"/> only (#3434). The cut is explained by what the answered ranking took, not the
+    /// reserve share, which is only a ceiling (<see cref="PgIndexBloatGridBudget.AnsweredReserveFor"/>).</para>
     /// </summary>
     public string Composition =>
         string.Create(
@@ -100,36 +86,28 @@ public readonly record struct PgIndexBloatGridPage<TRow>(
 public static class PgIndexBloatGridBudget
 {
     /// <summary>
-    /// The share of a grid reserved for the answered ranking, as a divisor: one quarter.
-    ///
-    /// <para>A share and not a count, because the surfaces cap at different sizes (200 rows in the desktop viewer, 25 on the web dashboard), so a fixed reserve is
-    /// most of the smaller grid or a rounding error in the larger.</para>
-    ///
-    /// <para>A quarter keeps three quarters for the answerless block, so the gaps still lead (#3278), while the answers get a page large enough to be a ranking.</para>
+    /// The share of a grid reserved for the answered ranking, as a divisor. A share, not a count, because the surfaces
+    /// cap at different sizes. The answerless block keeps the lead (#3278).
     /// </summary>
     public const int AnsweredReserveDivisor = 4;
 
     /// <summary>
-    /// How many rows of a grid of <paramref name="gridLimit"/> are reserved for the answered ranking.
-    ///
-    /// <para>Floored at one for any non-empty grid, which makes "an answered index is reachable" true at every limit. Without it a grid of three rows
-    /// reserves nothing and reproduces the defect at a smaller cap.</para>
-    ///
-    /// <para>At a one-row grid the floor is the whole grid, so that row is the top answer rather than a gap. The shipped caps are 200 and 25.</para>
+    /// Rows of a <paramref name="gridLimit"/> grid reserved for the answered ranking. At least one for a non-empty grid,
+    /// so an answered index is reachable at every limit (a one-row grid then shows the top answer).
     /// </summary>
     public static int AnsweredReserveFor(int gridLimit) =>
         gridLimit <= 0 ? 0 : Math.Max(1, gridLimit / AnsweredReserveDivisor);
 
     /// <summary>
-    /// The grid, its figures and the sentence describing them as ONE value, so no surface renders the rows without the figures.
+    /// The grid, its figures and its sentence as ONE value, so no surface renders rows without figures.
     /// </summary>
-    /// <param name="leadingPage">The read's DEFAULT page, in #3278's answerless-first order. Only the rows with no answer are taken from it, since its answered tail
-    /// is a prefix of <paramref name="answeredPage"/>'s ranking and would duplicate rows.</param>
-    /// <param name="answeredPage">The same read under <c>answered_only</c>: the answered population ranked by reclaimable bytes, with nothing ahead of it.</param>
-    /// <param name="hasNoAnswer">Whether a row carries a reason instead of an answer. The ONLY trust predicate is the absence of a stored reason. The <c>est_</c>
-    /// intermediates are populated on every answerless row, so keying on one would accept them all (#3278).</param>
-    /// <param name="reclaimableBytes">The figure the grid is ranked by, per row, for the total the note prints. Zero for a row that has none.</param>
-    /// <param name="gridLimit">The grid's row cap. Bounded because a WPF DataGrid asked to realise a fleet-sized census hangs the UI thread.</param>
+    /// <param name="leadingPage">The default page, answerless first (#3278). Only answerless rows are taken, since its
+    /// answered tail would duplicate <paramref name="answeredPage"/>'s.</param>
+    /// <param name="answeredPage">The same read under <c>answered_only</c>, ranked by reclaimable bytes.</param>
+    /// <param name="hasNoAnswer">Whether a row carries a reason instead of an answer. Test only the stored reason: the
+    /// <c>est_</c> intermediates are filled on answerless rows too (#3278).</param>
+    /// <param name="reclaimableBytes">The ranking figure per row, zero for none.</param>
+    /// <param name="gridLimit">The row cap, bounded so a WPF DataGrid does not hang the UI thread.</param>
     public static PgIndexBloatGridPage<TRow> Compose<TRow>(
         IReadOnlyList<TRow> leadingPage,
         IReadOnlyList<TRow> answeredPage,

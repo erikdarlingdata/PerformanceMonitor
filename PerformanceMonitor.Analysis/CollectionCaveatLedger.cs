@@ -17,12 +17,8 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// One analysis pass's collection outcome as the ledger remembers it: when the pass ran, what it could not read, and the
-/// family total the count is stated against (#3691). <see cref="Failures"/> is empty on a clean pass, which is a recorded
-/// pass and the only thing that can say a family recovered.
-///
-/// <para>Not <see cref="CollectionCaveatState"/>, the per-read value a facts call returns. This one is dated, because a
-/// remembered pass is only readable beside the instant it ran.</para>
+/// One pass's collection outcome, dated (#3691). An empty <see cref="Failures"/> is a clean pass, the only evidence a
+/// family recovered.
 /// </summary>
 /// <param name="AnalysisTimeUtc">When the pass that produced this snapshot ran.</param>
 /// <param name="Failures">The failed family reads, one entry per failed read. Empty on a clean pass.</param>
@@ -33,29 +29,12 @@ public sealed record CollectionCaveatSnapshot(
     int FamiliesTotal);
 
 /// <summary>
-/// What the last analysis passes could not read, remembered per server for the whole process (#3691). It is how a
-/// scheduled pass's collection caveats reach an operator or agent.
-///
-/// <para>A pass records its failed family reads on the context, and the service copies them onto
-/// <c>LastCollectionFailures</c> / <c>LastCollectionFamilyCount</c> for the MCP tools. That works for an MCP-triggered pass
-/// because the tool and the pass share the injected service. A scheduled sweep builds a fresh analysis service per pass, so
-/// those properties stay empty. The ledger is process-wide and static so both the per-pass instances and the static tool
-/// methods reach it without threading a dependency through the worker.</para>
-///
-/// <para>A static instance (<see cref="Shared"/>, the <c>AlertReadFailureCounter.Shared</c> shape) rather than a static
-/// class, so a test constructs its own ledger and cannot pollute the process one.</para>
-///
-/// <para>Bounded and not persisted: a ring of the last <see cref="MaxPassesPerServer"/> passes per server, enough to say
-/// "failed on six of the last six". This is the analysis pass's own read of the store, so persisting it would write to the
-/// store the pass just failed to read. Every payload carries <see cref="StartedUtc"/> and says a restart forgets, because a
-/// zero with no stamp reads as reassurance (the <c>alert_read_health.counting_since</c> discipline).</para>
-///
-/// <para>Every pass is recorded, including a clean one. A clean pass is the evidence that a family recovered. Recording only
-/// failures would leave the last failure looking current forever (#3010).</para>
-///
-/// <para>Thread-safety: passes for different servers run concurrently while MCP tools read. The per-server map is a
-/// <see cref="ConcurrentDictionary{TKey,TValue}"/> of ring holders, and each ring is mutated and copied under its own lock
-/// (one global lock would contend across servers). Readers copy under the lock and compute outside it.</para>
+/// What recent analysis passes could not read, per server for the whole process (#3691). Static because a scheduled
+/// sweep builds a fresh analysis service per pass. <see cref="Shared"/> is an instance so tests use their own.
+/// <para>Bounded to <see cref="MaxPassesPerServer"/> and not persisted: the store may be what failed. Payloads carry
+/// <see cref="StartedUtc"/> because a restart forgets.</para>
+/// <para>Clean passes are recorded too, or a failure looks current forever (#3010).</para>
+/// <para>Each ring is mutated and copied under its own lock.</para>
 /// </summary>
 public sealed class CollectionCaveatLedger
 {
@@ -117,10 +96,8 @@ public sealed class CollectionCaveatLedger
     private readonly ConcurrentDictionary<int, Ring> _byServer = new ConcurrentDictionary<int, Ring>();
 
     /// <summary>
-    /// Records one analysis pass's collection outcome, on every pass. A clean pass carries an empty
-    /// <paramref name="failures"/> and is still recorded, because it is the only thing that can say a family recovered.
-    /// The failures are copied: the list passed in is the live context's, and a held reference would let a later failure
-    /// appear inside an already-recorded pass.
+    /// Records every pass, clean ones included, since only those show recovery. The failures are copied: the list is the
+    /// live context's and could grow after recording.
     /// </summary>
     /// <param name="serverId">The server the pass ran for.</param>
     /// <param name="serverName">Its display name, so a reader has something to name without a store read.</param>
@@ -207,16 +184,9 @@ public sealed class CollectionCaveatLedger
         + "; a service restart forgets, so an absent block is never evidence that every pass was clean.";
 
     /// <summary>
-    /// The <c>analysis_caveats</c> block for a server, or null when nothing is owed (no pass remembered, or every remembered
-    /// pass clean).
-    ///
-    /// <para>A clean latest pass can still owe a block, because a family that failed on the last five passes and read fine on
-    /// this one is a recovery the caller must be able to tell from a family that never failed. The block describes the latest
-    /// pass (<c>analysis_time</c>, <c>families_failed</c> and <c>families_total</c> are its figures, and
-    /// <c>families_failed</c> is 0 when it was clean) while <c>entries</c> come from the newest pass that failed, dated by
-    /// <c>entries_from</c> and flagged by <c>recovered</c>.</para>
-    ///
-    /// <para><c>failed_in_last_passes</c> is stated as "n of m" against the passes the ledger holds, never against 24.</para>
+    /// The <c>analysis_caveats</c> block, or null when no remembered pass failed.
+    /// <para>A clean latest pass can still owe one: the counts describe the latest pass, while <c>entries</c> come from the
+    /// newest failed one, flagged <c>recovered</c>. "n of m" counts the passes the ledger holds.</para>
     /// </summary>
     public object? ToPayload(int serverId)
     {

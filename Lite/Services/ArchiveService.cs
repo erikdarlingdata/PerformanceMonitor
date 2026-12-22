@@ -327,14 +327,11 @@ public class ArchiveService
     }
 
     /// <summary>
-    /// Archives data older than the cutoff to Parquet files, then deletes the archived rows from the hot tables.
-    /// Use hotDataDays for scheduled archival (default <see cref="HotDataDays"/>), or hotDataHours for size-triggered archival under
-    /// space pressure.
-    /// <para>#5731: returns true when every table was archived and compaction left nothing behind for the lock budget
-    /// (<see cref="WriteLockBudget"/>), false when a unit was skipped because the write lock was not free in time, a table's earlier
-    /// journal could not be finished, or <paramref name="cancellationToken"/> stopped the pass between tables. The caller then retries
-    /// soon. A pass that finds another running returns true. A COPY already running is not interrupted: the token is checked between
-    /// tables and before compaction.</para>
+    /// Archives rows older than the cutoff to Parquet, then deletes them. <see cref="HotDataDays"/> for scheduled
+    /// runs, hours under space pressure.
+    /// <para>#5731: false when a unit was skipped (write lock not free, <see cref="WriteLockBudget"/>, or an unfinished
+    /// journal) or cancellation stopped between tables, so the caller retries soon. True if another pass is running. A
+    /// running COPY is not interrupted.</para>
     /// </summary>
     public async Task<bool> ArchiveOldDataAsync(int hotDataDays = HotDataDays, int? hotDataHours = null,
         CancellationToken cancellationToken = default)
@@ -769,14 +766,11 @@ public class ArchiveService
     }
 
     /// <summary>
-    /// Finishes or discards what an earlier run left half done, before this run exports, compacts or deletes anything. Called once at the
-    /// start of every such entry point, after the unfinished-reset-export cleanup (#4720).
+    /// Finishes or discards what an earlier run left half done, before anything is exported, compacted or deleted.
+    /// Called first by every such entry point, after the reset-export cleanup (#4720).
     /// </summary>
-    /// <param name="unbounded">
-    /// True for <c>ArchiveAllAndResetAsync</c> (#5731): the reset is the store's own exclusive section, and a journal left behind
-    /// would have it export its rows a second time. False for the scheduled pass, which waits <see cref="WriteLockBudget"/> and
-    /// re-checks the journal before it exports the table.
-    /// </param>
+    /// <param name="unbounded">True for <c>ArchiveAllAndResetAsync</c> (#5731): a journal left behind would export its
+    /// rows twice. The scheduled pass waits <see cref="WriteLockBudget"/> and re-checks the journal.</param>
     private async Task RecoverInterruptedArchiveWorkAsync(bool unbounded = false)
     {
         if (!Directory.Exists(_archivePath))
@@ -904,12 +898,11 @@ public class ArchiveService
     }
 
     /// <summary>
-    /// Exports the rows of <paramref name="table"/> older than <paramref name="cutoff"/> to <paramref name="tempPath"/>
-    /// and returns how many it wrote. 0 means none, and no file is written (#5691).
-    /// <para>One read hold over a whole COPY could keep the store longer than any background writer waits
-    /// (<see cref="WriteLockBudget"/>), so every queued write gave up. The first hold counts the rows and, when they fit in one hold of
-    /// <see cref="ExportReadHoldTarget"/> at the table's measured rate, exports them all in it. Otherwise the rows are exported one time
-    /// slice per hold, each released before the next, and the slices are merged into the one file outside the store lock.</para>
+    /// Exports <paramref name="table"/>'s rows older than <paramref name="cutoff"/> to <paramref name="tempPath"/> and
+    /// returns the count. 0 writes no file (#5691).
+    /// <para>One read hold over a whole COPY can outlast <see cref="WriteLockBudget"/> and make queued writes give up,
+    /// so large tables are exported one time slice per <see cref="ExportReadHoldTarget"/> hold and merged outside the
+    /// lock.</para>
     /// </summary>
     private async Task<long> ExportTableAsync(string table, string timeColumn, DateTime cutoff, string tempPath)
     {
@@ -1189,14 +1182,10 @@ COPY (
         $"{Math.Max(4, DuckDbInitializer.ConfiguredMemoryLimitGb)}GB";
 
     /// <summary>
-    /// Runs <paramref name="action"/> with the connection's memory_limit raised to <see cref="MainConnectionCopyMemoryLimit"/>, restoring
-    /// <see cref="MainConnectionRestingMemoryLimit"/> after. Use around parquet COPY operations on the main connection, which hit a DuckDB
-    /// pre-reservation behavior that needs more headroom than the resting cap (#933). memory_limit is instance-level, so concurrent
-    /// operations briefly see the raised cap.
-    ///
-    /// <para>Internal so tests can reach this raise/restore. The #1912 / #5653 slice repair does not call it: it rewrites on its own
-    /// DuckDB instance and reads only <see cref="MainConnectionCopyMemoryLimit"/> for that instance. The floor is a constraint, not
-    /// tuning: DuckDB pre-reserves ~99% of memory_limit when a parquet COPY begins, and 1GB broke compaction (#942, #952).</para>
+    /// Runs <paramref name="action"/> with memory_limit raised to <see cref="MainConnectionCopyMemoryLimit"/>, then
+    /// restores <see cref="MainConnectionRestingMemoryLimit"/>. For parquet COPY on the main connection (#933):
+    /// DuckDB pre-reserves ~99% of memory_limit, and 1GB broke compaction (#942, #952). The limit is instance-level.
+    /// <para>Internal for tests. The #1912 / #5653 slice repair runs on its own instance instead.</para>
     /// </summary>
     internal static async Task WithRaisedCopyMemoryLimit(DuckDBConnection connection, Func<Task> action)
     {
@@ -1328,15 +1317,13 @@ COPY (
     }
 
     /// <summary>
-    /// Compacts all per-cycle parquet files into monthly files (YYYYMM_tablename.parquet), or, for the tables
-    /// <see cref="ParquetCompaction.IsDailyTable"/> names, into daily files (YYYYMMDD_tablename.parquet, and _ptNNN parts past the
-    /// table's smaller batch budget). This keeps the archive small and speeds DuckDB read_parquet glob reads.
-    /// <para>#5731: returns false when the write lock was not free within <see cref="WriteLockBudget"/> for the swap-journal replay or
-    /// a group's swap. The files of such a group are left as they were and the next pass merges them.</para>
-    /// <para>#9188: <paramref name="cancellationToken"/> is the shutdown. It is checked before each group and before each batch's merge,
-    /// never inside one: a merge already running is not interrupted, and a group whose merges are done finishes its swap. A cancelled
-    /// run drops the temp files of the group it was in, leaves that group's inputs as they were and returns false. Every outcome is
-    /// logged with the run's duration (<paramref name="reportIdle"/> also logs a run that found nothing to merge).</para>
+    /// Compacts per-cycle parquet files into monthly files, or daily files (and _ptNNN parts) for
+    /// <see cref="ParquetCompaction.IsDailyTable"/> tables.
+    /// <para>#5731: false when the write lock was not free within <see cref="WriteLockBudget"/>. That group is left for
+    /// the next pass.</para>
+    /// <para>#9188: <paramref name="cancellationToken"/> is the shutdown, checked before each group and batch, never
+    /// inside a merge. A cancelled run drops its temp files, keeps the inputs and returns false.
+    /// <paramref name="reportIdle"/> also logs a run with nothing to merge.</para>
     /// </summary>
     internal bool CompactParquetFiles(bool reportIdle = false, CancellationToken cancellationToken = default)
     {
@@ -2726,13 +2713,11 @@ COPY (
     }
 
     /// <summary>
-    /// #12229: reads what the first analysis comparison of a process would otherwise read cold: the footer ranges of the Query Store archive
-    /// files a compare's cost read cuts (<see cref="ArchiveIdBounds.WarmAsync"/>) and the archive span of each table the fact passes plan
-    /// (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>). The maintenance loop runs it at start, after the first tick's archival and
-    /// retention, and again when the archive changed (archive pass, retention delete, compaction or re-cut, view rebuild). Each read takes
-    /// one slot of the shared archive limiter and the store's read lock for one file or span at a time, so a writer that replaces or
-    /// deletes archive files waits for one read at most. A stop ends it quietly and a fault is logged and ends it, since the read that
-    /// needs the value reads it itself. Returns the footers and spans it read (already kept ones are not counted), (0, 0) when it ended early.
+    /// #12229: warms what a process's first analysis comparison would read cold: Query Store archive footers
+    /// (<see cref="ArchiveIdBounds.WarmAsync"/>) and table archive spans (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>).
+    /// Run at start (after archival and retention) and after the archive changes. Each read takes one limiter slot and
+    /// the read lock per file or span, so a writer waits for one read at most. A stop or fault ends it, since the
+    /// reader reads what it needs itself. Returns newly read footers and spans, (0, 0) if ended early.
     /// </summary>
     internal async Task<(int Footers, int Spans)> WarmArchiveReadsAsync(CancellationToken cancellationToken)
     {
@@ -2924,11 +2909,10 @@ COPY (
     }
 
     /// <summary>
-    /// Archives ALL data from every table to parquet, then deletes and reinitializes the database.
-    /// Called when the database exceeds the size threshold. Data remains queryable through archive views.
-    /// <para>#9188: <paramref name="cancellationToken"/> is the shutdown, and reaches only the compaction after the reset.</para>
-    /// <para>#9250: returns true only when the store was really reset. A deferral (a restore pending, the archive lock busy,
-    /// the retry backoff, a collection in flight) and a failure that returns normally answer false.</para>
+    /// Archives ALL data to parquet, then deletes and reinitializes the database, when it exceeds the size threshold.
+    /// Data stays queryable through archive views.
+    /// <para>#9188: <paramref name="cancellationToken"/> is the shutdown, reaching only the compaction.</para>
+    /// <para>#9250: true only when really reset. A deferral or a failure that returns normally is false.</para>
     /// </summary>
     public async Task<bool> ArchiveAllAndResetAsync(CancellationToken cancellationToken = default)
     {

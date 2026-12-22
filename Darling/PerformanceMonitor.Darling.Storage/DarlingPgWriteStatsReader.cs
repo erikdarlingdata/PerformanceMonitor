@@ -18,40 +18,29 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored write-side counters (<c>pg_write_stats</c>, #2544) as a CHANGE OVER THE WINDOW, not as the raw cumulative levels.
-/// <para>Differenced here rather than stored as a delta: every column only climbs, so the level is meaningless without the last stats
-/// reset. Storing deltas would force the collector to invent a value for a column its major version does not have, and NULL is the point.</para>
-/// <para>The reset guard is required. <c>pg_stat_reset_shared</c> can reset the checkpointer, the bgwriter and WAL INDEPENDENTLY, hence
-/// three <c>stats_reset</c> stamps. A reset inside the window makes last-minus-first negative, which an unsigned cast turns into a false
-/// "4 billion checkpoints". Each family is differenced only when its OWN stamp is unchanged across the window, else NULL.</para>
-/// <para>NULL propagates and is never coalesced to zero. A column the major version does not supply is NULL in every row, so the caller
-/// can say "this version does not expose it" and not "it was zero" (16 has no <c>num_done</c>, 18 has no <c>wal_write_time</c>).</para>
-/// <para>A restart is the second discontinuity (#3955). A CLEAN restart leaves all three <c>stats_reset</c> stamps in place, so the guard
-/// cannot see it, and it ADDS the shutdown checkpoint to counters that kept running: one more <c>num_requested</c>, plus that checkpoint's
-/// write and sync time and buffers. Last-minus-first would mix the workload's checkpoints with the shutdown's, so
-/// <c>checkpoints_requested</c>, <c>checkpoint_write_time_ms</c>, <c>checkpoint_sync_time_ms</c>, <c>buffers_written_checkpoint</c> and
-/// <c>slru_written</c> are NULL there and <see cref="PgWriteStatsRow.PostmasterRestartedDuringWindow"/> says why. Restarts are found by
-/// <see cref="PostmasterRestart.SpansSql"/> over consecutive rows' <c>postmaster_start_time</c> (V139), so a window that starts after the
-/// restart states every figure. The timed and completed counts do not move on a restart and are still stated.</para>
-/// <para>Shared by the WPF tab and the MCP surface, one copy of this SQL (#2530).</para>
+/// Reads the write-side counters (<c>pg_write_stats</c>, #2544) as a CHANGE OVER THE WINDOW. Differenced on read, not stored as deltas,
+/// so a column the major version lacks stays NULL.
+/// <para>The checkpointer, bgwriter and WAL reset independently, so each family is differenced only when its own <c>stats_reset</c>
+/// is unchanged, else NULL. NULL is never coalesced to zero.</para>
+/// <para>A clean restart (#3955) leaves the stamps and adds the shutdown checkpoint, so requested count, checkpoint write and sync time,
+/// checkpoint buffers and <c>slru_written</c> are NULL (<see cref="PgWriteStatsRow.PostmasterRestartedDuringWindow"/>), found by
+/// <see cref="PostmasterRestart.SpansSql"/> over <c>postmaster_start_time</c> (V139). Timed and completed counts stay.</para>
+/// <para>Shared by the WPF tab and MCP, one copy of the SQL (#2530).</para>
 /// </summary>
 public static class DarlingPgWriteStatsReader
 {
     /// <param name="CheckpointsTimed">Checkpoints begun on <c>checkpoint_timeout</c> during the window.</param>
-    /// <param name="CheckpointsRequested">Checkpoints begun because WAL volume demanded one. Climbing against
-    /// <paramref name="CheckpointsTimed"/> is the <c>max_wal_size</c>-too-small signal. NULL when the window holds a postmaster restart
-    /// (<paramref name="PostmasterRestartedDuringWindow"/>), because the shutdown checkpoint is counted here too. The checkpoint write and sync
-    /// time and the buffer counts are NULL there for the same reason.</param>
-    /// <param name="BuffersBackend">Buffers a backend wrote itself. NULL on PostgreSQL 17+, where the fact moved to <c>pg_stat_io</c>. NOT
-    /// zero, which would read as "backends never had to write".</param>
+    /// <param name="CheckpointsRequested">Checkpoints demanded by WAL volume, the <c>max_wal_size</c>-too-small signal. NULL when the
+    /// window holds a postmaster restart, as are the checkpoint write and sync time and buffer counts.</param>
+    /// <param name="BuffersBackend">Buffers a backend wrote itself. NULL, not zero, on PostgreSQL 17+ (moved to <c>pg_stat_io</c>).</param>
     /// <param name="WalWriteTimeMs">NULL on PostgreSQL 18+, which removed the WAL timing columns.</param>
-    /// <param name="ResetDuringWindow">True when at least one of the three <c>stats_reset</c> stamps moved inside the window, so the
-    /// affected families report NULL rather than a difference across the reset.</param>
-    /// <param name="PostmasterRestartedDuringWindow">True when two consecutive samples inside the window came from different postmasters by
-    /// <see cref="PostmasterRestart.SpansSql"/> (#3955), so <paramref name="CheckpointsRequested"/>, <paramref name="CheckpointWriteTimeMs"/>,
-    /// <paramref name="CheckpointSyncTimeMs"/>, <paramref name="BuffersWrittenCheckpoint"/> and <paramref name="SlruWritten"/> are NULL.</param>
-    /// <param name="PostmasterStartTimeUtc">When the postmaster that produced the window's LAST sample started, UTC;
-    /// NULL when that sample predates V139.</param>
+    /// <param name="ResetDuringWindow">True when a <c>stats_reset</c> stamp moved inside the window, so that family reports NULL.</param>
+    /// <param name="PostmasterRestartedDuringWindow">True when two consecutive samples came from different postmasters
+    /// (<see cref="PostmasterRestart.SpansSql"/>, #3955), so <paramref name="CheckpointsRequested"/>,
+    /// <paramref name="CheckpointWriteTimeMs"/>,
+    /// <paramref name="CheckpointSyncTimeMs"/>, <paramref name="BuffersWrittenCheckpoint"/> and <paramref name="SlruWritten"/> are
+    /// NULL.</param>
+    /// <param name="PostmasterStartTimeUtc">Start time of the postmaster behind the window's LAST sample, UTC. NULL before V139.</param>
     public sealed record PgWriteStatsRow(
         DateTime WindowStartUtc,
         DateTime WindowEndUtc,
@@ -183,12 +172,10 @@ public static class DarlingPgWriteStatsReader
         """;
 
     /// <summary>
-    /// #12098: one restart a window holds, found by the rule the <c>postmaster_restarted</c> flag uses (<see cref="PostmasterRestart.SpansSql"/>)
-    /// over each row and the row before it in the window, a row with no start time included, so the list and the flag agree row for row.
-    /// <c>TimeUtc</c> is the first sample after the restart and <c>PreviousSampleUtc</c> the one before, and the server's own clock says it at
-    /// <c>NewStartUtc</c>. <c>PreviousStartUtc</c> is null when the row before predates V139: the rule still calls it a restart when that row was
-    /// sampled before the new start. The first row of the window has no predecessor in it, so a restart between the sample before the window
-    /// and the first inside it is not listed, the same edge the flag has.
+    /// #12098: one restart in a window, by the same rule as the <c>postmaster_restarted</c> flag
+    /// (<see cref="PostmasterRestart.SpansSql"/>),
+    /// so the list and flag agree. <c>TimeUtc</c> is the first sample after it, <c>PreviousSampleUtc</c> the one before.
+    /// <c>PreviousStartUtc</c> is null when the earlier row predates V139. The window's first row has no predecessor.
     /// </summary>
     public sealed record PgRestartRow(DateTime TimeUtc, DateTime NewStartUtc, DateTime? PreviousStartUtc, DateTime PreviousSampleUtc);
 
@@ -214,13 +201,11 @@ public static class DarlingPgWriteStatsReader
         """;
 
     /// <summary>
-    /// #12276: checkpoints per bucket. Each interval is the difference of two consecutive samples of <c>num_timed</c>, <c>num_requested</c>
-    /// and <c>checkpoint_write_time_ms</c>. A negative step, or a <c>checkpointer_stats_reset</c> that moved between two stamped rows, takes the new value whole and flags
-    /// the bucket <c>counter_reset</c>. A bucket holding a postmaster restart by <see cref="PostmasterRestart.SpansSql"/> is flagged
-    /// <c>restart</c> and its requested count and write time are NULL (#3955, #12325), because the shutdown checkpoint is counted as requested
-    /// and adds its own write time. <c>num_timed</c> does not move on a restart and stays. A column the major version does not supply stays
-    /// NULL (the bucket's SUM is NULL only when no interval carried it).
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes, cut the way <see cref="DarlingPgTrendReader.ServerTrendSql"/> cuts them.</para>
+    /// #12276: checkpoints per bucket, from consecutive samples. A negative step or a moved <c>checkpointer_stats_reset</c> takes the new
+    /// value whole and flags <c>counter_reset</c>. A bucket holding a restart is flagged <c>restart</c> with NULL requested count and write
+    /// time (#3955, #12325), and <c>num_timed</c> stays. Columns the version lacks stay NULL.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket minutes, cut as <see cref="DarlingPgTrendReader.ServerTrendSql"/>
+    /// does.</para>
     /// </summary>
     public static readonly string PgCheckpointTrendSql = $$"""
         WITH sampled AS (
@@ -323,24 +308,17 @@ public static class DarlingPgWriteStatsReader
     }
 
     /// <summary>
-    /// #12106: one promotion found from the stored samples, with no log needed. <c>TimeUtc</c> is the first sample after it and
-    /// <c>PreviousSampleUtc</c> the one before. <c>PreviousTimelineId</c> is the timeline of the sample before. <c>TimelineId</c> is the new
-    /// timeline: <c>pg_control_checkpoint()</c> keeps the old id until the checkpoint after the promotion finishes, so it is the first sample at
-    /// or after <c>TimeUtc</c> (same postmaster) whose id differs, null while none has been seen or when a login could not read the function.
-    /// <c>InRecoveryBefore</c> and <c>InRecoveryAfter</c> are <c>pg_is_in_recovery()</c> of the two samples.
+    /// #12106: one promotion found from the stored samples. <c>TimelineId</c> is the first differing id at or after <c>TimeUtc</c> on the
+    /// same postmaster, because <c>pg_control_checkpoint()</c> keeps the old id until the next checkpoint finishes. Null when none has
+    /// been seen or the login could not read the function.
     /// </summary>
     public sealed record PgStoredPromotionRow(
         DateTime TimeUtc, DateTime PreviousSampleUtc, int? PreviousTimelineId, int? TimelineId, bool? InRecoveryBefore, bool? InRecoveryAfter);
 
     /// <summary>
-    /// The promotions in <c>pg_write_stats</c> between <c>$2</c> and <c>$3</c>, newest first (#12106): a sample whose recovery state went
-    /// from true to false on the same postmaster as the sample before it. A timeline change alone is no promotion: a standby following the
-    /// promoted primary is still in recovery, a server re-pointed to another instance has another postmaster start time, and a rewind can
-    /// move the id backwards. A NULL on either side is no evidence, so a sample written before V377 or by a login without EXECUTE on
-    /// <c>pg_control_checkpoint()</c> never lists one. The new timeline id comes from the first sample at or after the promotion, on the same
-    /// postmaster, whose id differs, so one promotion is one entry. Not a restart: the Instance Restarted alert reads <see cref="PgRestartsSql"/>,
-    /// so a promotion, which moves no postmaster start time, never fires it. The first row of the window has no predecessor in it, the same edge
-    /// the restart list has. <c>$1</c> server_id, <c>$4</c> row cap.
+    /// The promotions between <c>$2</c> and <c>$3</c>, newest first (#12106): recovery state true to false on the same postmaster. A
+    /// timeline change alone is none (a following standby, a re-pointed server, a rewind). A NULL on either side is no evidence. Not a
+    /// restart, so the Instance Restarted alert (<see cref="PgRestartsSql"/>) never fires on it. <c>$1</c> server_id, <c>$4</c> row cap.
     /// </summary>
     public const string PgStoredPromotionsSql = """
         SELECT s.collection_time, s.previous_sample, s.previous_timeline,

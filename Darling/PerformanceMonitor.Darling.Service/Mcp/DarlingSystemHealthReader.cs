@@ -17,28 +17,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the system_health parse-on-read MCP tools (<see cref="DarlingMcpHealthParserTools"/>), over the same stored
-/// <c>system_health_events</c> the viewer's System Events tab reads (<c>ViewerDataService.SystemEvents</c>), so the MCP host never
-/// references the WPF project. Each read is STORED: the raw <c>event_xml</c> for one XE event type over the window comes from
-/// <c>v_system_health_events</c>, the shared <see cref="SystemHealthParser"/> shreds it, and <see cref="SystemHealthSignificance"/>
-/// keeps the SIGNIFICANT rows.
-///
-/// <para>
-/// The reads window on <c>event_time</c> (the XE <c>@timestamp</c>, which for ring-buffer categories can lag collection), NOT
-/// <c>collection_time</c>, so "last 24 hours" means events that happened then (the viewer's choice). Bounds bind naive-UTC
-/// (Kind=Unspecified). Severe-error <c>database_id</c> resolves to the name it carried at the error's time
-/// (<see cref="DatabaseNameHistory"/>), since the shred left it null. Every SQL string is a public const so tests pin the dialect
-/// without a live Postgres.
-/// </para>
+/// Reads for the system_health parse-on-read MCP tools (<see cref="DarlingMcpHealthParserTools"/>): stored event XML,
+/// shredded by <see cref="SystemHealthParser"/> and filtered by <see cref="SystemHealthSignificance"/>.
+/// <para>Windows are on <c>event_time</c>, not <c>collection_time</c>, with naive-UTC bounds. Severe-error
+/// <c>database_id</c> resolves to the name it had then (<see cref="DatabaseNameHistory"/>).</para>
 /// </summary>
 internal static class DarlingSystemHealthReader
 {
     /// <summary>
-    /// Raw event_xml for one XE event type over the window, newest first (the viewer's <c>SystemHealthEventsByTypeSql</c>), on
-    /// <c>event_time</c> and the category's own <c>event_type</c> ($4). $1 server_id, $2/$3 window (naive UTC), $4 event_type. $5 is the
-    /// <see cref="EventWindowFloor"/> for $2: the view is a hypertable partitioned on <c>collection_time</c>, so an event-time window alone
-    /// excludes no chunk (#4229). The floor skips chunks older than the window and cannot drop a row, since an event is collected after it
-    /// happens.
+    /// Raw event_xml for one XE event type, newest first. $1 server_id, $2/$3 window (naive UTC), $4 event_type, $5 the
+    /// <see cref="EventWindowFloor"/>: the hypertable partitions on <c>collection_time</c>, so it prunes chunks (#4229).
     /// </summary>
     public const string SystemHealthEventsByTypeSql = """
         SELECT
@@ -75,16 +63,11 @@ internal static class DarlingSystemHealthReader
     }
 
     /// <summary>
-    /// #11244: the broker events of a window for <c>get_health_parser_memory_broker</c>, in one statement so the XML of every event does not
-    /// leave the store. The notification of an event in the one shape SQL Server writes (<see cref="SystemHealthSignificance.PlainBrokerEventPattern"/>)
-    /// is read in the store. It returns the count of those events by notification value, and the XML, newest first, of every event not in
-    /// that shape or with no notification node (only a full parse can say whether it is a SHRINK), of the newest $7 plain SHRINK events, and
-    /// of the oldest plain SHRINK event (which gives the window's earliest event time). Windowed and floored as
-    /// <see cref="SystemHealthEventsByTypeSql"/>. The first CTE keeps XML only for events the second select can return. The notification is
-    /// computed once in an inner subquery (OFFSET 0 stops the planner flattening it, which would run the regex twice per event), as Lite's
-    /// twin does.
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 event_type, $5 the plain-event pattern, $6 the notification pattern, $7 the number of
-    /// newest plain SHRINK events to return, $8 the <see cref="EventWindowFloor"/>.</para>
+    /// The broker events of a window for <c>get_health_parser_memory_broker</c>, counting plain ones in the store (#11244)
+    /// and returning XML only for events needing a full parse, the newest $7 plain SHRINKs and the oldest one. OFFSET 0
+    /// stops the regex running twice per event.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 event_type, $5 plain-event pattern, $6 notification pattern, $7
+    /// count, $8 the <see cref="EventWindowFloor"/>.</para>
     /// </summary>
     public const string BrokerEventsForCountingSql = """
         WITH c AS MATERIALIZED
@@ -171,15 +154,8 @@ internal static class DarlingSystemHealthReader
     }
 
     /// <summary>
-    /// The newest <c>collection_time</c> at which the system_health collector stored ANY event for this server, the source witness all nine
-    /// parse-on-read tools publish (#3541 A12). Without it a dead <c>system_health</c> session or a collector that never ran answers the
-    /// same <c>empty</c> as a quiet window, a clean bill of health nobody issued. It reads the events view, NOT <c>collection_log</c>, which
-    /// records SUCCESS for a run that read a dead session and stored nothing, and the same view as the tools (#2484) so a probe cannot
-    /// report rows the read can never see. Windowless and type-less on purpose, the type-scoped question is
-    /// <see cref="LastCaptureOfTypeSql"/>.
-    /// <para><c>MAX(collection_time)</c> under <c>server_id = $1</c> is a backward walk of the <c>(server_id, collection_time)</c> index that
-    /// stops at the first row. It names no clock, so a caller anchored in the past receives the store's newest capture, labelled as the
-    /// collector's, not the window's.</para>
+    /// The newest capture of ANY event for this server, the source witness so a dead session does not read as a quiet
+    /// window (#3541). Reads the events view, not <c>collection_log</c>, which records SUCCESS for an empty read (#2484).
     /// <para>$1 server_id.</para>
     /// </summary>
     public const string LastCaptureSql = """
@@ -190,11 +166,8 @@ internal static class DarlingSystemHealthReader
         """;
 
     /// <summary>
-    /// The newest <c>collection_time</c> of an event of ONE type for this server, run only when a window returned no events of that type.
-    /// <para>It separates "this category has fired before, the window is quiet" (widen) from "never fired here while the session IS being
-    /// read", which for a rare category (memory-node OOM, severe error) is the healthy answer. Same view and <c>event_xml IS NOT NULL</c>
-    /// guard as the read. It stops at the first match for a type that exists and walks the server's rows for one that never did, the cost
-    /// the #2484 <c>HasAnyEventOfTypeSql</c> probe already paid, and this also says WHEN.</para>
+    /// The newest capture of ONE event type, run only when a window had none: it tells a quiet window from a category that
+    /// never fired while the session was read (#2484).
     /// <para>$1 server_id, $2 event_type.</para>
     /// </summary>
     public const string LastCaptureOfTypeSql = """
@@ -220,13 +193,9 @@ internal static class DarlingSystemHealthReader
         """;
 
     /// <summary>
-    /// #6827: the candidate truncated ring-buffer runs of the collector that read a window [$3, $4] (inclusive, naive UTC), oldest first,
-    /// as collection_time and note. A window is blind if ANY run that read it was truncated, and a clean past window is not made blind by
-    /// today's run. Those runs are the ones inside the window PLUS the first SUCCESS run after $4, because hidden events can fall in the
-    /// window's last minutes. A live read has no run after its end. Only SUCCESS runs count, as in <see cref="LatestRunNoteSql"/>.
-    /// <para>The regex is only a pre-filter on <see cref="RingBufferTruncationNote.TruncatedLabel"/> with a value above zero, looser than
-    /// <see cref="RingBufferTruncationNote.TryParse"/>, so <see cref="RingBufferTruncationNote.TruncatedStretch.FromRuns"/> decides every
-    /// returned row. Rides the same <c>idx_collection_log_watermark</c> range.</para>
+    /// #6827: candidate truncated runs for a window [$3, $4]: those inside it plus the first SUCCESS run after $4, since
+    /// hidden events can fall in the last minutes. The regex only pre-filters:
+    /// <see cref="RingBufferTruncationNote.TruncatedStretch.FromRuns"/> decides.
     /// <para>$1 server_id, $2 collector_name, $3 window start, $4 window end.</para>
     /// </summary>
     public const string TruncatedRunsInWindowSql = $$"""

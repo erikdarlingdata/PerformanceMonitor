@@ -592,11 +592,9 @@ FULL OUTER JOIN baseline_period b
     }
 
     /// <summary>
-    /// #11325: the host object of one query_hash, as Darling's twin reads it (DarlingTrendReader.HostObjectSql): the same table, the
-    /// interval-honest rows (a stored interval of 0 is a restart row, as <see cref="GetQueryStatsSlicerDataAsync"/> leaves it out), and
-    /// one database. A hash with no host object (ad-hoc rows keep host_object_name NULL) answers null, and one seen under several host
-    /// objects takes the newest in the window. The count of distinct hashes the host object holds is not read: no index bounds it.
-    /// There is no try/catch, so an error in this read is an error and not an answer without the host_object keys.
+    /// #11325: one query_hash's host object, as Darling's <c>DarlingTrendReader.HostObjectSql</c> (interval-0 restart
+    /// rows left out, one database). Null for an ad-hoc hash, newest when several. No distinct-hash count (no index
+    /// bounds it). No try/catch, so a read error is not an answer without host_object keys.
     /// </summary>
     public async Task<string?> GetHostObjectAsync(
         int serverId, string databaseName, string queryHash, int hoursBack = 24, DateTime? asOfUtc = null)
@@ -1480,26 +1478,17 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
     }
 
     /// <summary>
-    /// Gets query duration trend: elapsed ms per second per collection snapshot, the summed <c>delta_elapsed_time</c> divided by the
-    /// collection's interval.
-    /// <para>The interval is the stored <c>sample_interval_seconds</c> (#3653 A11), not a LAG over <c>collection_time</c>: a row the
-    /// calculator could not difference (first sighting, counter reset, a gap past the delta policy) stores <c>0</c> beside a
-    /// <c>0</c> delta, and a recomputed LAG would turn that into a confident <c>0.00 ms/sec</c>. As in
-    /// <see cref="GetProcedureDurationTrendAsync"/>: <c>MAX</c> over the collection's rows (a plan the TOP (150) just readmitted
-    /// stores 0 beside its siblings' real interval), <c>NULLIF(…, 0)</c> so a restart collection is unrated, and LAG only for a
-    /// pre-v61 collection (NULL). <c>COALESCE(NULLIF(sample_interval_seconds, 0), LAG)</c> would fall back to a fabricated interval
-    /// on the restart row. Darling's twin is the per-collection CTE <c>DurationTrendRouting.BuildBucketedRawTrendSql</c> builds.</para>
-    /// <para>An unrated collection is a point with no rate, not a missing point (#3541 A12, #3540 A8): the CASE has no ELSE, so the
-    /// rate columns are NULL for it, also when two collections share one second (denominator 0). The row is kept because the
-    /// collection happened and a window with one collection is "no rate yet", not an empty series. The MCP tool publishes the nulls
-    /// with the reason and the charts skip them. The three sibling trends in this file, <c>GetQueryStoreDurationTrendAsync</c> and
-    /// Darling's <c>DarlingTrendReader</c> raw reads and Query Store rollup builder apply the same rule.</para>
-    /// <para>#4234: the Performance Trends chart is the only product caller. Points are bucketed by
-    /// <see cref="TrendBuckets.AutoMinutes"/> against <see cref="TrendBudget.Chart"/>, as <c>ReadBucketedDurationTrendAsync</c>
-    /// (<c>LocalDataService.TrendBuckets.cs</c>) does for the MCP tools, through <see cref="ReadDurationTrendChartAsync"/>. A bucket's
-    /// rate is its rated collections' summed work over their summed seconds, never the mean of per-collection rates, and a bucket with
-    /// no rated collection still gets a row with a NULL rate (no <c>HAVING</c>). Points are stamped at the bucket's start unless every
-    /// bucket held exactly one collection, then at that collection's own time.</para>
+    /// Query duration trend: elapsed ms per second per collection.
+    /// <para>The interval is the stored <c>sample_interval_seconds</c> (#3653 A11): a row the calculator could not
+    /// difference stores 0 beside a 0 delta, and a recomputed LAG would plot a confident <c>0.00 ms/sec</c>. Take
+    /// <c>MAX</c> over the collection's rows (a readmitted TOP (150) plan stores 0 beside siblings' real interval),
+    /// <c>NULLIF(…, 0)</c> to leave a restart unrated, LAG only for pre-v61 (NULL). Never
+    /// <c>COALESCE(NULLIF(…, 0), LAG)</c>. Darling: <c>DurationTrendRouting.BuildBucketedRawTrendSql</c>.</para>
+    /// <para>An unrated collection is a point with NULL rates, not a missing point (#3541 A12, #3540 A8), as in the
+    /// sibling trends and Darling.</para>
+    /// <para>#4234: points are bucketed by <see cref="TrendBuckets.AutoMinutes"/>. A bucket's rate is summed work over
+    /// summed seconds, never the mean of rates, and a bucket with none rated still gets a NULL row (no
+    /// <c>HAVING</c>). Points stamp at the bucket start unless every bucket held one collection.</para>
     /// </summary>
     public Task<List<QueryTrendPoint>> GetQueryDurationTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null) =>
         ReadDurationTrendChartAsync("v_query_stats", serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc);
@@ -1585,16 +1574,13 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         TrendBuckets.AutoMinutes(Math.Max(1, (int)Math.Ceiling((endTime - startTime).TotalMinutes)), 1, TrendBudget.Chart.AutoPoints);
 
     /// <summary>
-    /// The SQL shared by the two bucketed duration-trend chart reads (#4234), the Darling viewer's
-    /// <c>ViewerDataService.QueryTrends.ReadBucketedDurationTrendAsync</c> in DuckDB's dialect: the per-collection <c>raw</c> CTE
-    /// (#3653 A11's three-state stored interval), a <c>rated</c> CTE zeroing an unrated collection's work, executions and seconds
-    /// rather than its rate (so a bucket sums work and seconds separately and divides once), then one row per bucket.
-    /// <c>bucket_start</c> is clamped to the window start (<c>GREATEST</c>) so an unaligned first bucket does not render before it.
-    /// No <c>HAVING</c> on the rate: a bucket with no rated collection still gets a row with a NULL rate. A database filter sits
-    /// inside the aggregates (#5414 M1: a collection the chosen databases had no rows in still counts its seconds), and whether the
-    /// chosen databases had any row at all is one window-level <c>WHERE EXISTS</c>, so a bucket they were quiet in reads 0 and is not
-    /// missing (#5414). <paramref name="dbClause"/> keeps <see cref="LocalDataService.BuildDbInClause"/>'s <c>$4..</c> numbering, and
-    /// the width is the trailing parameter at <paramref name="widthParamIndex"/> so that numbering never shifts.
+    /// The SQL of the two bucketed duration-trend chart reads (#4234), the DuckDB dialect of the Darling viewer's
+    /// <c>ViewerDataService.QueryTrends.ReadBucketedDurationTrendAsync</c>. An unrated collection's work, executions
+    /// and seconds are zeroed (not its rate), so a bucket divides once. <c>bucket_start</c> is clamped to the window
+    /// start. No <c>HAVING</c>: an unrated bucket keeps its NULL row. A database filter sits inside the aggregates
+    /// (#5414 M1: quiet collections still count seconds), with one window-level <c>WHERE EXISTS</c> so quiet buckets
+    /// read 0 (#5414). <paramref name="dbClause"/> keeps <see cref="LocalDataService.BuildDbInClause"/>'s <c>$4..</c>
+    /// numbering. The width is the trailing parameter at <paramref name="widthParamIndex"/>.
     /// </summary>
     internal static string DurationTrendChartSql(string relation, string dbClause, int widthParamIndex) => $@"
 WITH {(relation == "v_procedure_stats" ? ProcedureCollectionsSql(dbClause) : QueryCollectionsSql(relation, dbClause, includeElapsed: true))}
@@ -1621,13 +1607,11 @@ GROUP BY 1
 ORDER BY 1";
 
     /// <summary>
-    /// #7161: the collections of the query grain, the leading <c>raw</c> CTE of the bucketed duration-trend and execution-count
-    /// reads. A collection's seconds are its gap to the previous collection, not the longest <c>sample_interval_seconds</c> of any
-    /// one query in it: a query that runs every 15 or 30 minutes returns beside 60 s siblings, and a <c>MAX</c> would stretch the
-    /// whole minute to that length. The gap is NULL (unrated) past <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>.
-    /// A restart (every row stored 0) is unrated whatever the gap, and the store's first collection keeps its stored interval.
-    /// The table is read from an hour before <c>$2</c> so the first in-window collection has a previous one.
-    /// Darling's twin is <c>DurationTrendRouting.RawCollectionsCte</c>.
+    /// #7161: the <c>raw</c> CTE of the query-grain bucketed reads. A collection's seconds are its gap to the previous
+    /// one, not the longest <c>sample_interval_seconds</c> of any query (a 15-minute query would stretch a 60 s
+    /// minute). NULL (unrated) past <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, a restart is unrated,
+    /// and the first collection keeps its stored interval. Read from an hour before <c>$2</c> for a previous point.
+    /// Darling: <c>DurationTrendRouting.RawCollectionsCte</c>.
     /// </summary>
     internal static string QueryCollectionsSql(string relation, string dbClause, bool includeElapsed)
     {
@@ -1664,16 +1648,13 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// #5449: the collections of the procedure grain, the leading CTEs of both bucketed duration-trend reads, ending in <c>raw</c>
-    /// with the query grain's columns. The collector stores no row for a procedure that did no work in a cycle, so the time axis is
-    /// the collector's SUCCESS runs: a run that stored rows is a point at its collection_time, a run that stored none is an idle
-    /// point (work 0) at its log time. Run k owns [t_k, t_k+1) and is idle when no stored collection falls there. A point's
-    /// seconds are its gap to the previous point, NULL past <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>. A restart
-    /// stays unrated whatever the gap (#3540), the first point keeps its stored interval, and an idle point with no previous point
-    /// is unrated. Both tables are read from an hour before <c>$2</c> so the first in-window point has a previous one. With no log
-    /// the axis is the stored collections alone.
-    /// <para>Rows and runs are read to <c>$3</c> plus the gap policy and points are cut at <c>$3</c> last: a run's rows land a few
-    /// hundred ms after its log time, and a run whose rows sit past <c>$3</c> would otherwise plot a false 0 (#5449).</para>
+    /// #5449: the procedure-grain CTEs ending in <c>raw</c>. No row is stored for an idle procedure, so the axis is
+    /// the collector's SUCCESS runs: an empty run is an idle point (work 0) at its log time. Run k owns [t_k, t_k+1).
+    /// Seconds are the gap to the previous point, NULL past <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>.
+    /// A restart is unrated (#3540), the first point keeps its stored interval. With no log the axis is stored
+    /// collections.
+    /// <para>Rows and runs are read to <c>$3</c> plus the gap policy and cut at <c>$3</c> last: rows land after their
+    /// run's log time, and a run whose rows sit past <c>$3</c> would plot a false 0.</para>
     /// </summary>
     internal static string ProcedureCollectionsSql(string dbClause)
     {
@@ -1960,12 +1941,10 @@ ORDER BY 1";
         new(instant.Ticks - instant.Ticks % TimeSpan.FromMinutes(HeatmapBucketMinutes).Ticks, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// #4991: where the heatmap's columns start: the range's start, or the data start's column when the range starts before the
-    /// data. It is decided as the "Showing since" notice is (#4966): the <see cref="GetQueryWindowFloorAsync"/> probe and the
-    /// <see cref="Mcp.McpQueryTools.IsWindowTruncated"/> verdict (90 minutes of slack), judged on
-    /// <see cref="HeatmapColumnStart"/> of the data start. The empty span before the data is what the notice explains. A gap after
-    /// the data starts keeps its columns. A range within the slack (<see cref="Mcp.McpQueryTools.CanWindowBeTruncated"/>) skips the
-    /// probe. A probe that throws costs only the trim: the columns span the range.
+    /// #4991: where the heatmap columns start: the range start, or the data start's column when the range starts
+    /// before the data, decided as the "Showing since" notice is (#4966: <see cref="GetQueryWindowFloorAsync"/> and
+    /// <see cref="Mcp.McpQueryTools.IsWindowTruncated"/>). A gap after the data starts keeps its columns. A range
+    /// within the slack skips the probe. A throwing probe costs only the trim.
     /// </summary>
     private Task<DateTime> GetHeatmapColumnsStartAsync(int serverId, DateTime startUtc, DateTime endUtc) =>
         HeatmapColumnsStartAsync(() => GetQueryWindowFloorAsync(QueryWindowRelation.QueryStats, serverId, startUtc, endUtc), startUtc, endUtc);

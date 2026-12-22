@@ -19,26 +19,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The store login the web dashboard and the MCP server connect with on a store the service does not manage (#3914). A managed
-/// store derives each host's least-privilege login from its DPAPI credential file. Elsewhere, connecting with
-/// <c>postgres.connectionString</c> (the store owner) skipped the <c>web</c>/<c>mcp</c> roles' protections: the secret-column
-/// carve, the narrow write grants and the <c>statement_timeout</c> backstop. In order:
+/// The store login the web dashboard and MCP server use on a store the service does not manage (#3914). Connecting
+/// as the store owner would skip the <c>web</c>/<c>mcp</c> roles' secret-column carve, narrow write grants and
+/// <c>statement_timeout</c>. In order:
 /// <list type="number">
-/// <item><description><c>postgres.webConnectionString</c> / <c>postgres.mcpConnectionString</c> when set: the operator's own
-/// login, normally the role <c>tools/provision-roles.sql</c> creates. Same forms as <c>postgres.connectionString</c> (a literal or
-/// an <c>env:</c>/<c>file:</c> reference), resolved when the host starts, so an unreadable reference keeps that one surface down
-/// with the reason logged instead of stopping collection.</description></item>
-/// <item><description>On the Linux compose distribution's own store, the <c>web</c>/<c>mcp</c> role the service provisioned
-/// (<see cref="DarlingManagedRoles.EnsureComposeStoreProvisionedAsync"/>). The worker publishes that verdict once the batch has
-/// committed, so a host never starts on a login the store does not accept yet. A host in a container waits for it.</description></item>
-/// <item><description>On that store, when this start did not provision the roles (refused, failed, or a collector stood down first),
-/// the role's credential from an earlier start when the service holds a trusted one
-/// (<see cref="DarlingManagedRoles.ReadEarlierComposeCredential"/>), so one bad start does not hand a surface the owner. A login
-/// the store refuses keeps the surface down with the store's error and never becomes the owner. A warning says which start's
-/// credential it is (<see cref="EarlierCredentialWarning"/>).</description></item>
-/// <item><description>Otherwise the owner, with a startup warning naming what that login gives up
-/// (<see cref="OwnerFallbackWarning"/>). That keeps a dashboard that works today working, rather than taking the only Linux UI
-/// down.</description></item>
+/// <item><description><c>postgres.webConnectionString</c> / <c>postgres.mcpConnectionString</c> (literal or
+/// <c>env:</c>/<c>file:</c> reference), resolved at host start, so a bad reference keeps only that surface down.</description></item>
+/// <item><description>Linux compose store: the role this start provisioned
+/// (<see cref="DarlingManagedRoles.EnsureComposeStoreProvisionedAsync"/>), published only after it commits.</description></item>
+/// <item><description>Else a trusted earlier-start credential
+/// (<see cref="DarlingManagedRoles.ReadEarlierComposeCredential"/>, <see cref="EarlierCredentialWarning"/>). A login
+/// the store refuses keeps the surface down and never becomes the owner.</description></item>
+/// <item><description>Else the owner, with a startup warning (<see cref="OwnerFallbackWarning"/>), so an existing
+/// Linux dashboard keeps working.</description></item>
 /// </list>
 /// </summary>
 internal static class DarlingStoreLogins
@@ -267,11 +260,9 @@ internal static class DarlingStoreLogins
     }
 
     /// <summary>
-    /// A role's login on the compose store, derived from the owner's connection string (#3914). It inherits only where the store is and
-    /// how to trust it (host, port, database, TLS mode and negotiation, root certificate, revocation checking, channel binding, the
-    /// authentication methods it accepts, connect timeout) and nothing of the owner's own: not its password or passfile, not a client
-    /// certificate, and not <c>Options</c>, where a <c>-c statement_timeout=0</c> would switch off the role's backstop. Everything
-    /// inherited can only make the connection stricter than the defaults. The search path and pool bound are the managed role logins'.
+    /// A role's login on the compose store (#3914). It inherits only where the store is and how to trust it, never the
+    /// owner's password, passfile, client certificate or <c>Options</c> (a <c>-c statement_timeout=0</c> there would
+    /// switch off the role's backstop). Everything inherited can only make the connection stricter than the defaults.
     /// </summary>
     internal static string BuildComposeStoreRoleConnectionString(string ownerConnectionString, string role, string password)
     {
@@ -307,14 +298,10 @@ internal static class DarlingStoreLogins
     }
 
     /// <summary>
-    /// The custom-alert evaluator's viewer login on the compose store (#3970), or null when this deployment must not get one. Called
-    /// beside the managed DPAPI gate (<see cref="DarlingManagedPostgres.TryBuildViewerConnectionStringFromStoredCredential"/>), after
-    /// this start's <see cref="ComposeStoreVerdict"/> is published (<see cref="ProvisionComposeStoreAsync"/> runs earlier). It follows
-    /// the compose branches of <see cref="ResolveUnmanagedAsync"/> (this start's provisioned role, or a trusted earlier credential) but
-    /// never falls back to the owner login as <see cref="Resolve"/> does: a rule's compose metric would run with owner rights, which
-    /// the viewer-role pool exists to prevent. A bring-your-own store, and a process that never reaches compose provisioning (managed
-    /// mode, or not in a container), publish no verdict (<see cref="ReadComposeStoreVerdict"/> is null) so both return null. The
-    /// bring-your-own store takes <c>postgres.webConnectionString</c> instead (<see cref="ResolveConfiguredCustomAlertLogin"/>, #9700).
+    /// The custom-alert evaluator's viewer login on the compose store (#3970), or null when this deployment must not
+    /// get one. Unlike <see cref="Resolve"/> it never falls back to the owner, since a rule's compose metric would run
+    /// with owner rights. No compose verdict (bring-your-own or managed) also means null. A bring-your-own store uses
+    /// <c>postgres.webConnectionString</c> (<see cref="ResolveConfiguredCustomAlertLogin"/>, #9700).
     /// </summary>
     internal static async Task<string?> ResolveComposeCustomAlertViewerAsync(
         string ownerConnectionString, ILogger logger, CancellationToken cancellationToken)
@@ -499,12 +486,10 @@ internal static class DarlingStoreLogins
         new NpgsqlConnectionStringBuilder(connectionString).Username is { Length: > 0 } user ? user : "(no Username given)";
 
     /// <summary>
-    /// The non-managed branch of both hosts' start (#3914): the connection string the host's store pool is created from, or null when
-    /// the host must not start this attempt. Null cases: a configured reference that cannot resolve or resolves to nothing (fail
-    /// closed, the owner is not a substitute), a container host still waiting for the compose-store verdict, or an earlier start's role
-    /// credential the store refuses (the role was dropped or re-keyed by hand), which keeps the surface down with the store's error.
-    /// <paramref name="exposed"/> (#9894) is true when the surface listens on the network. A container surface that is exposed and
-    /// resolves to the owner login logs the Critical line (<see cref="ReportContainerExposureOnOwnerLogin"/>).
+    /// The non-managed branch of both hosts' start (#3914): the host's store connection string, or null when it must
+    /// not start this attempt (unresolvable or empty reference, fail closed, never the owner. Container host still
+    /// waiting for the verdict. Earlier credential the store refuses). <paramref name="exposed"/> (#9894): an exposed
+    /// container surface on the owner login logs Critical (<see cref="ReportContainerExposureOnOwnerLogin"/>).
     /// </summary>
     internal static async Task<string?> ResolveUnmanagedAsync(
         Surface surface, PostgresConfig postgres, ILogger logger, CancellationToken cancellationToken, bool exposed = false,
@@ -848,11 +833,9 @@ internal static class DarlingStoreLogins
     }
 
     /// <summary>
-    /// #9894: whether the user names say a surface of a store the service does not manage has its own login: its dedicated connection
-    /// string (<c>postgres.webConnectionString</c> / <c>postgres.mcpConnectionString</c>) is set, resolves and names a user, and the
-    /// owner's (<c>postgres.connectionString</c>) names a different one (ordinal, as <see cref="ConfiguredLoginWarning"/> compares). A
-    /// reference that cannot resolve or a malformed string counts as no dedicated login: the host start logs the resolve failure and the
-    /// surface stays on loopback. An owner string with no user is <see cref="LoginNameCheck.OwnerUserUnknown"/>, never a pass.
+    /// #9894: whether a surface has its own login: its dedicated connection string resolves to a user different
+    /// (ordinal) from the owner's. An unresolvable or malformed string counts as none, so the surface stays on
+    /// loopback. An owner string with no user is <see cref="LoginNameCheck.OwnerUserUnknown"/>, never a pass.
     /// </summary>
     internal static LoginNameCheck CheckLoginNames(Surface surface, PostgresConfig postgres)
     {
@@ -962,24 +945,16 @@ internal static class DarlingStoreLogins
         DarlingManagedRoles.ViewerRestrictedConfigTables.SelectMany(acl => acl.SecretColumns.Select(_ => acl.Table)).ToArray(),
         DarlingManagedRoles.ViewerRestrictedConfigTables.SelectMany(acl => acl.SecretColumns).ToArray());
 
-    /// <summary>The query the probe runs: <c>$1</c> the store's schema, <c>$2</c> a table it holds, <c>$3</c> the user name the probe
-    /// connected with, <c>$4</c> <see cref="LoginProbeOutrankingRoles"/>, <c>$5</c>/<c>$6</c> the tables and columns of
-    /// <see cref="LoginProbeSecretColumns"/>, <c>$7</c> the store owner's user name. A login whose role is switched at connect
-    /// (<c>ALTER ROLE ... SET role</c>, or <c>Options=-c role=...</c>) shows a limited <c>current_user</c> and can <c>SET ROLE</c> back
-    /// to <c>session_user</c>, so every membership test asks about both.
-    /// Column 1: either is a superuser. Column 2: either is a member of a role that outranks the surface's grants, the roles
-    /// <c>tools/provision-roles.sql</c> refuses: the owner of the schema or of any table in it (schemas are created
-    /// <c>IF NOT EXISTS ... AUTHORIZATION CURRENT_USER</c>, so a schema another role created first has a different owner than the
-    /// tables), the role the owner's connection string names, the database owner, any superuser or <c>BYPASSRLS</c> role, or a
-    /// predefined role. Column 3: <c>session_user</c> is not the user name the probe connected with, since a superuser login started
-    /// with <c>Options=-c session_authorization=&lt;low role&gt;</c> shows the low role as both and can <c>SET SESSION AUTHORIZATION</c>
-    /// back. Columns 4 and 5: either login itself has <c>CREATEROLE</c> or <c>REPLICATION</c> (attributes are not inherited through a
-    /// membership). Column 6: <c>server_version_num</c>, for <see cref="ClassifyLoginProbe"/>'s <c>CREATEROLE</c> version rule.
-    /// Column 7: either is a member of any role (itself included) that can read one of the carve's secret columns by any route (table
-    /// grant, column grant, inherited role, ownership), so the <c>admin</c> role and a hand-made login with SELECT on
-    /// <c>config.config_monitored_servers</c> are refused. A missing table or column is looked up through the catalog and is no match,
-    /// never an error (the arrays are zipped by ROWS FROM because a two-argument unnest cannot be schema-qualified). Every catalog name
-    /// is <c>pg_catalog.</c>-qualified so a role's <c>search_path</c> cannot put look-alikes first. No row is a failed probe.</summary>
+    /// <summary>Probe query: <c>$1</c> schema, <c>$2</c> a table in it, <c>$3</c> connecting user,
+    /// <c>$4</c> <see cref="LoginProbeOutrankingRoles"/>, <c>$5</c>/<c>$6</c> <see cref="LoginProbeSecretColumns"/>,
+    /// <c>$7</c> store owner user. Membership tests ask about <c>current_user</c> and <c>session_user</c>, since a role
+    /// switched at connect can <c>SET ROLE</c> back. Columns: 1 superuser. 2 member of an outranking role (the ones
+    /// <c>tools/provision-roles.sql</c> refuses, including schema and table owners, which can differ, database owner,
+    /// superuser, <c>BYPASSRLS</c>). 3 <c>session_user</c> differs from <c>$3</c> (<c>-c session_authorization</c>).
+    /// 4, 5 <c>CREATEROLE</c>/<c>REPLICATION</c> (not inherited). 6 <c>server_version_num</c> for
+    /// <see cref="ClassifyLoginProbe"/>. 7 any role that can read a secret column by any route. Missing tables or
+    /// columns are no match (ROWS FROM zips the arrays: a two-argument unnest cannot be schema-qualified). Catalog
+    /// names are <c>pg_catalog.</c>-qualified against <c>search_path</c> look-alikes. No row is a failed probe.</summary>
     private const string LoginProbeSql =
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolsuper AND rolname IN (current_user, session_user)), "
         + "EXISTS (SELECT 1 FROM pg_catalog.pg_roles AS r WHERE (r.rolsuper OR r.rolbypassrls OR r.oid = n.nspowner "
@@ -1026,11 +1001,10 @@ internal static class DarlingStoreLogins
     }
 
     /// <summary>
-    /// #9894: connects once with a surface's own login (unpooled, bounded by <see cref="LoginProbeSeconds"/>) and asks the store whether
-    /// it is a superuser or a member of the store owner role, which the name check cannot see. A connection or query failure, a timeout
-    /// or a cancellation the stop token did not ask for is <see cref="LoginProbeVerdict.Failed"/> with its error class. Only a
-    /// cancellation while the service stops propagates.
-    /// <paramref name="timeoutSeconds"/> bounds the connect and command. <paramref name="openConnection"/> replaces the connect (test seam).
+    /// #9894: connects once with a surface's own login (unpooled, bounded by <paramref name="timeoutSeconds"/>) and
+    /// asks whether it outranks its surface. Any failure or a non-stop cancellation is
+    /// <see cref="LoginProbeVerdict.Failed"/>. Only service-stop cancellation propagates.
+    /// <paramref name="openConnection"/> replaces the connect (test seam).
     /// </summary>
     internal static async Task<LoginProbeResult> ProbeSurfaceLoginAsync(
         Surface surface, PostgresConfig postgres, CancellationToken cancellationToken, int timeoutSeconds = LoginProbeSeconds,

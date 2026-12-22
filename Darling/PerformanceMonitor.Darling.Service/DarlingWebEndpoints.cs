@@ -34,20 +34,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The web dashboard's HTTP API surface (#1562). <see cref="DarlingWebHostService"/> owns the host, pipeline order and auth gate, this
-/// class owns the routes, joined at the <see cref="MapAll"/> seam.
-/// <para><c>GET /api/read/{tool_name}</c> is 1:1 with the read-only MCP tool catalog. Each endpoint calls the same public static tool
-/// method the MCP server exposes (the <c>[McpServerTool]</c> attributes are inert), so SQL and projection cannot drift. Query values bind
-/// to the tool's parameters and a missing optional one takes the method's default. Excluded are the tools that are not read-only over
-/// the store: <c>analyze_server</c> (a live server touch), <c>mute_analysis_finding</c> (a write) and the <c>analyze_*_plan</c> family. A
-/// reflection test pins the endpoint set to the tool catalog minus those exclusions.</para>
-/// <para>Tools return a string. A serialized object or array passes through as <c>application/json</c> (200). The
-/// <c>{"status":"error", ...}</c> envelope <c>McpHelpers.FormatError</c> builds on a caught exception (#3653) maps to 500. The
-/// <c>{"status":"invalid", ...}</c> envelope <c>McpHelpers.Refusal</c> builds when a tool refuses the request (#3739) maps to 400 and is
-/// the body. Any bare string maps to 400. The two error arms answer <c>{"error": "..."}</c> with the envelope's <c>message</c>, so a client
-/// that reads <c>.error</c> is not handed JSON inside a string.</para>
-/// <para><c>GET /api/fleet</c> and <c>get_fleet_overview</c> both read through <see cref="DarlingFleetReader"/>, banded once by
-/// <c>ServerHealthClassifier</c>. <c>GET /api/ag</c> and <c>get_ag_health</c> pair the same way over <see cref="DarlingAgReader"/> (#991).</para>
+/// The web dashboard's HTTP API (#1562). <see cref="DarlingWebHostService"/> owns host and auth, this class the routes
+/// (<see cref="MapAll"/>).
+/// <para><c>GET /api/read/{tool_name}</c> calls the same static tool method the MCP server exposes, so SQL and projection cannot drift.
+/// Tools that are not read-only over the store are excluded, and a reflection test pins the endpoint set.</para>
+/// <para>Tool output passes through as JSON (200). The <c>status:error</c> envelope maps to 500, <c>status:invalid</c> and any bare
+/// string to 400, the error arms answering <c>{"error": message}</c>.</para>
+/// <para><c>/api/fleet</c> and <c>/api/ag</c> read through the same readers as their MCP twins (#991).</para>
 /// </summary>
 public static partial class DarlingWebEndpoints
 {
@@ -84,16 +77,12 @@ public static partial class DarlingWebEndpoints
         "get_alert_badge_summary",
     };
 
-    /// <summary>The tool names deliberately absent from the <c>/api/read/*</c> 1:1 read surface. <c>analyze_server</c> connects live to a
-    /// monitored server. <c>mute_analysis_finding</c> and <c>unmute_analysis_finding</c> (#6383) write. The <c>analyze_*_plan</c> family is
-    /// compute-heavy. The Custom Views tools (#1599) and the custom-alert-rule tools (#3285) are served by their own endpoints
-    /// (<c>/api/views</c>, <c>/api/compose/run</c>, <c>/api/catalog</c>, <see cref="MapCustomAlerts"/>). The four mute-rule verbs (#3450)
-    /// have <see cref="MapMuteRules"/>. <c>update_alert_settings</c> and the two notification-route writes (#3598) have no web surface
-    /// because the web host's <c>viewer</c> role holds no write on those tables. <c>add_servers</c> and <c>remove_server</c> write the
-    /// registry. <c>get_tool_guide</c> (#3898) reads no data, it serves a catalog only the MCP host builds.
-    /// <c>wait_for_investigation_requests</c> (#5822) is an agent's long poll of up to 25 seconds, and the page uses
-    /// <c>list_investigation_requests</c>. <c>backtest_custom_alert_rule</c> (#5911) replays up to 7 days in up to 2,880 queries and 60
-    /// seconds, so it is MCP only.</summary>
+    /// <summary>Tool names deliberately absent from <c>/api/read/*</c>. <c>analyze_server</c> touches a monitored server, the mute verbs
+    /// and
+    /// server writes write, and <c>analyze_*_plan</c> is compute-heavy. Views and custom alerts have their own endpoints (#1599, #3285,
+    /// #3450). <c>update_alert_settings</c> and route writes (#3598) have no web surface because the <c>viewer</c> role cannot write those
+    /// tables. <c>get_tool_guide</c> (#3898), the investigation long poll (#5822) and <c>backtest_custom_alert_rule</c> (#5911) are MCP
+    /// only.</summary>
     public static readonly IReadOnlySet<string> ExcludedToolNames = new HashSet<string>(StringComparer.Ordinal)
     {
         "analyze_server",
@@ -329,18 +318,18 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
     private const int DefaultFleetHours = 1;
 
     /// <summary>
-    /// What <c>GET /api/ping</c> answers (#2953). <c>HttpStatus</c> is not serialized, it is the same verdict in the one field a load
-    /// balancer or uptime check reads without parsing a body.
+    /// What <c>GET /api/ping</c> answers (#2953). <c>HttpStatus</c> is not serialized: it is the verdict a load balancer reads without
+    /// parsing.
     /// </summary>
     /// <param name="HttpStatus">200 while nothing is known to be wrong with collection, 503 once something is.</param>
     /// <param name="Status">The machine-readable state: <c>ok</c>, <c>starting</c>, <c>degraded</c> or <c>stopped</c>.</param>
     /// <param name="Collecting">The same answer as one bit.</param>
     /// <param name="Step">Which startup step failed (<c>configuration</c>, <c>managed_store</c>, <c>store</c>), else omitted.</param>
-    /// <param name="Attempt">The retry in flight and the cap it counts against, both omitted outside <c>degraded</c>.</param>
-    /// <param name="Attempts">The attempt cap, omitted once the fast budget is spent and the service retries every 60 seconds with no cap (#4508).</param>
-    /// <param name="Detail">The failure message, as the service's own log line reports it, else omitted.</param>
-    /// <param name="SinceUtc">When this state began, collection start or the last observed failure.</param>
-    /// <param name="Sustained">True once the step has spent its 120 s fast budget and retries with no cap (#4508), else omitted.</param>
+    /// <param name="Attempt">The retry in flight, omitted outside <c>degraded</c>.</param>
+    /// <param name="Attempts">The attempt cap, omitted once retries have no cap (#4508).</param>
+    /// <param name="Detail">The failure message as the service logs it, else omitted.</param>
+    /// <param name="SinceUtc">When this state began.</param>
+    /// <param name="Sustained">True once the step retries with no cap (#4508), else omitted.</param>
     /// <param name="RetryEverySeconds">The sustained retry interval, <c>StartupFailureTriage.SustainedRetryDelay</c>, else omitted.</param>
     internal sealed record PingReport(
         [property: JsonIgnore] int HttpStatus,
@@ -364,19 +353,11 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
     };
 
     /// <summary>
-    /// Turns the collector's published verdict into the ping response (#2953). Pure over the snapshot so the four states are unit-pinned.
-    /// The status code separates "not a known problem" from "not running" because a load balancer reads only that.
-    /// <list type="bullet">
-    /// <item><description><b>200 <c>ok</c></b>: the collection loop started, byte-compatible with the old healthy answer.</description></item>
-    /// <item><description><b>200 <c>starting</c></b>: no verdict yet. 200 so a check does not alarm on every restart. The worker always
-    /// publishes one of the other three, and a stand-down publishes <c>stopped</c> first.</description></item>
-    /// <item><description><b>503 <c>degraded</c></b>: a collection-blocking startup step failed transiently and is retried, becoming
-    /// <c>ok</c> or <c>stopped</c> within <c>StartupFailureTriage.RetryBudget</c>.</description></item>
-    /// <item><description><b>503 <c>stopped</c></b>: a startup step failed terminally, collection does not start for the life of this
-    /// process, and <c>detail</c> carries the critical log line.</description></item>
-    /// </list>
-    /// A body-only signal would leave uptime checks reading the code as fine. A load balancer pulls the host during a store outage, the
-    /// right verdict for an API whose data comes from that store, and the UI stays reachable to read the reason.
+    /// The collector's published verdict as the ping response (#2953), pure so the four states are testable. A load balancer reads only the
+    /// status code: 200 <c>ok</c> (loop started), 200 <c>starting</c> (no verdict yet, so restarts do not alarm), 503 <c>degraded</c> (a
+    /// startup step failed and is retried), 503 <c>stopped</c> (terminal, <c>detail</c> carries the log line). A store outage pulls the
+    /// host,
+    /// and the UI stays reachable to read the reason.
     /// </summary>
     internal static PingReport DescribePing(CollectorRuntimeState.Snapshot? snapshot)
     {
@@ -423,13 +404,12 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         };
 
     /// <summary>
-    /// Maps the web dashboard's HTTP endpoints onto <paramref name="app"/>, reading from <paramref name="postgres"/> (the viewer-role
-    /// store pool). Called once from the web host's pipeline, after the auth middleware and before the static files. Every route is under
-    /// <c>/api/*</c>.
-    /// <para><paramref name="logger"/> is the host service's logger, not <c>app.Logger</c>: the host clears the app's logging providers,
-    /// so a degradation line logged through it would vanish.</para>
-    /// <para><paramref name="baselineCache"/> is the shared baseline tier (#3941) the worker's passes and the MCP host's analysis fill, so
-    /// compare_analysis reads this hour's series from memory. Null keeps the baselines private to the analysis service.</para>
+    /// Maps the web dashboard's endpoints under <c>/api/*</c>, reading from <paramref name="postgres"/> (the viewer-role pool). Called
+    /// after
+    /// the auth middleware and before static files.
+    /// <para><paramref name="logger"/> is the host service's logger, not <c>app.Logger</c>, whose providers are cleared.</para>
+    /// <para><paramref name="baselineCache"/> is the shared baseline tier (#3941). Null keeps baselines private to the analysis
+    /// service.</para>
     /// </summary>
     internal static void MapAll(WebApplication app, NpgsqlDataSource postgres, CollectorRuntimeState collector, ILogger logger, BaselineCache? baselineCache = null, PostgresConfig? postgresConfig = null, ReadLatencyAccumulator? readLatency = null, PerformanceMonitor.PlanAnalysis.AnalyzerConfig? analyzerConfig = null, MonitoredServerRegistryState? registryState = null, SlowReadLog? slowReads = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, McpDataDetail dataDetail = McpDataDetail.MetadataOnly, IPseudonymKeySource? pseudonymKeys = null, InvestigationExportGate? investigationExportGate = null, IPasswordKeyRing? passwordKeys = null, WebAdminArm? adminArm = null, bool allowWindowsAuthOverUnverifiedTls = false, NpgsqlDataSource? composeReadPostgres = null, bool? oidcRoleMapping = null, DarlingPersonalTokenSnapshot? personalTokenSnapshot = null, PersonalTokenSettings? personalTokens = null)
     {
