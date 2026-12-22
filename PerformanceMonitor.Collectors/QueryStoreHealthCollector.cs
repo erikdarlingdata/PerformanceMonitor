@@ -16,35 +16,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-database Query Store health from <c>sys.database_query_store_options</c> (#2319): <c>actual_state</c> vs
-/// <c>desired_state</c> (desired READ_WRITE with actual READ_ONLY after the storage cap hit, with
-/// <c>readonly_reason</c> saying why), storage vs cap, cleanup settings and the runtime-stats interval length.
+/// Per-database Query Store health from <c>sys.database_query_store_options</c> (#2319): actual vs desired state (READ_ONLY
+/// after the storage cap), <c>readonly_reason</c>, storage vs cap, cleanup settings and interval length.
 ///
-/// <para><b>Two execution shapes, one payload (#3764).</b> On-prem, RDS and Managed Instance list databases first,
-/// then EXECUTE <c>[db].sys.sp_executesql</c> per database. Azure SQL DB resolves a three-part reference only when
-/// the named database is the connection's current one, so there the host connects per database
-/// (<see cref="RunsPerDatabase"/>) and <see cref="BuildQuery"/> runs the payload bare.
-/// <see cref="BuildEnumerationQuery"/> returns null on Azure. Both shapes come from the single
-/// <see cref="PayloadBody"/> (the on-prem wrapper only quote-doubles it).</para>
+/// <para>On-prem, RDS and MI list databases, then run <c>[db].sys.sp_executesql</c> per database. Azure SQL DB resolves a
+/// three-part name only for the current database, so the host connects per database (<see cref="RunsPerDatabase"/>) and
+/// <see cref="BuildEnumerationQuery"/> is null (#3764).</para>
 ///
-/// <para><b>Database set.</b> On the per-database branch the host owns the list: a registration naming a database
-/// sweeps that one (#2220), a logical-server registration lists every online database from master, master
-/// included. The on-prem list screens system databases out (<c>database_id > 4 OR database_id = 2</c>), and the
-/// payload repeats that screen on <c>DB_ID()</c>. It is redundant on-prem and load-bearing on an Azure
-/// logical-server registration.</para>
+/// <para>On Azure the host owns the database list (a named database, or all from master, #2220). The payload's <c>DB_ID()</c>
+/// system-database screen is redundant on-prem and load-bearing on a logical-server registration.</para>
 ///
-/// <para><b>No <c>is_query_store_on = 1</c> filter.</b> The view returns one row even when Query Store is off
-/// (<c>actual_state_desc = 'OFF'</c>), so OFF is recorded as OFF and an absent row means "not collected".
-/// <see cref="AppliesTo"/> gates on 2016+. <c>wait_stats_capture_mode_desc</c> arrived in SQL Server 2017, and a body
-/// naming a missing column fails to compile for the whole database, so <see cref="HasWaitStatsCaptureMode"/> gates
-/// the SELECT, the ordinal read and the stored NULL (the <see cref="DatabaseConfigCollector"/> idiom). #3796</para>
+/// <para>No <c>is_query_store_on = 1</c> filter: the view returns a row when Query Store is OFF, so an absent row means not
+/// collected. <c>wait_stats_capture_mode_desc</c> is 2017+ and a missing column fails the whole body to compile, hence
+/// <see cref="HasWaitStatsCaptureMode"/> (#3796).</para>
 ///
-/// <para><b>Capture modes (#3796).</b> <c>query_capture_mode_desc</c> is stored verbatim so a reader can tell a
-/// plan-churn factory (<c>ALL</c> on an ad-hoc workload) from <c>AUTO</c>. The 2019+ <c>capture_policy_*</c> knobs are
-/// not collected. The clutter view (#3797) is the consumer.</para>
-///
-/// <para>Hourly, because <c>actual_state</c>, <c>readonly_reason</c> and <c>current_storage_size_mb</c> change by
-/// themselves and an on-load snapshot would miss the cap-hit transition to READ_ONLY.</para>
+/// <para>Hourly, because the state and size change by themselves and an on-load snapshot would miss a cap hit.</para>
 /// </summary>
 public sealed class QueryStoreHealthCollector : CollectorDefinitionBase<QueryStoreHealthCollector.Row>
 {
@@ -100,18 +86,11 @@ ORDER BY d.name
 OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
 
     /// <summary>
-    /// The per-database read, the one body both execution paths run (#3764). <see cref="BuildPerItemQuery"/>
-    /// quote-doubles it to nest inside <c>[db].sys.sp_executesql N'...'</c> for on-prem, so both forms select the
-    /// same reader ordinals in the same order. It returns one row always, except for a readable secondary replica
-    /// (<c>readonly_reason</c> bit 8, #6252): the replica's READ_ONLY beside the primary's desired READ_WRITE would
-    /// read as the storage-cap failure this collector exists to catch.
-    ///
-    /// <para>The <c>DB_ID()</c> screen carries the on-prem list's system-database predicate onto the row read (see the
-    /// class remarks).</para>
-    ///
-    /// <para>The body is built, because its last column is version-gated (#3796): <see cref="PayloadBody"/> appends
-    /// <c>wait_stats_capture_mode</c> as ordinal 10 only where <see cref="HasWaitStatsCaptureMode"/> allows. The ten
-    /// ungated ordinals are this text, in <see cref="ReadRowsAsync"/>'s order.</para>
+    /// The per-database read both paths run (#3764). <see cref="BuildPerItemQuery"/> quote-doubles it for
+    /// <c>[db].sys.sp_executesql</c>, so both select the same ordinals. It returns one row, except none for a readable secondary
+    /// (<c>readonly_reason</c> bit 8, #6252), whose READ_ONLY would read as a storage-cap failure.
+    /// <para><see cref="PayloadBody"/> appends the version-gated <c>wait_stats_capture_mode</c> last (#3796). The order matches
+    /// <see cref="ReadRowsAsync"/>.</para>
     /// </summary>
     private const string UngatedPayloadBodyText = @"
 SELECT /* PerformanceMonitorLite */
@@ -240,11 +219,8 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
         => new(ReadRowsAsync(item, reader, rows, HasWaitStatsCaptureMode(context.Target), cancellationToken));
 
     /// <summary>
-    /// Azure SQL DB per-database path (#3764). The payload has no database_name column, so it comes from
-    /// <see cref="CollectorContext.CurrentDatabaseName"/>. Same reader contract as the enumerated path.
-    ///
-    /// <para>Throws when the host left CurrentDatabaseName unset: rows under a blank database_name would be
-    /// indistinguishable in the health surfaces and hide a READ_ONLY transition.</para>
+    /// Azure SQL DB per-database path (#3764): database_name comes from <see cref="CollectorContext.CurrentDatabaseName"/>.
+    /// Throws when it is unset, since rows under a blank name would hide a READ_ONLY transition.
     /// </summary>
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {

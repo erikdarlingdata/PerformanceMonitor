@@ -49,14 +49,12 @@ public class EmailAlertService : IFindingAlertSender
     private DateTime UtcNow() => ClockForTests?.Invoke() ?? DateTime.UtcNow;
 
     /// <param name="investigations">
-    /// #5820: the shared investigation dispatch core over Lite's store. When set, an alert an agent route covers opens or
-    /// joins an investigation request, after its history row is written or before the channels post when the generic
-    /// webhook's body template carries <c>{{investigation_json}}</c>. Null opens nothing.
+    /// #5820: when set, an alert an agent route covers opens or joins an investigation request, after the history row, or
+    /// before the channels when the webhook template carries <c>{{investigation_json}}</c>. Null opens nothing.
     /// </param>
-    /// <param name="readInvestigation">The store's read of one request and its brief, for the webhook token. Null reads nothing.</param>
+    /// <param name="readInvestigation">Reads one request and its brief for the webhook token. Null reads nothing.</param>
     /// <param name="investigationDataDetail">
-    /// The <c>mcp_data_detail</c> level the webhook token's brief is masked at, read per alert. Null is
-    /// <see cref="McpDataDetail.Full"/>.
+    /// The <c>mcp_data_detail</c> masking level for that brief, read per alert. Null is <see cref="McpDataDetail.Full"/>.
     /// </param>
     public EmailAlertService(
         IAlertSettings settings,
@@ -76,43 +74,32 @@ public class EmailAlertService : IFindingAlertSender
     }
 
     /// <summary>
-    /// Attempts to send an alert (email + webhook via the shared core) and writes Lite's single combined
-    /// <c>config_alert_log</c> row regardless of email status. Never throws, except for the caller's own cancellation
-    /// (<paramref name="cancellationToken"/>).
+    /// Sends an alert (email + webhook) and writes one combined <c>config_alert_log</c> row whatever the email status.
+    /// Never throws except for the caller's own cancellation.
     /// </summary>
-    /// <param name="detailText">
-    /// The alert's prose. PERSISTED on the row either way, delivered to the channels only when
-    /// <paramref name="deliverProse"/>.
-    /// </param>
+    /// <param name="detailText">The alert's prose, always persisted, delivered only when <paramref name="deliverProse"/>.</param>
     /// <param name="deliverProse">
-    /// Whether the channels render <paramref name="detailText"/>. True for threshold and self alerts (#3297). The
-    /// analysis-finding path passes false because its prose restates the context the channels render (see
-    /// <see cref="FindingAlert"/>). Defaults to TRUE: a redundant paragraph is cosmetic, while withholding one discards an
-    /// operator's only copy of the remedy (#3296).
+    /// Whether channels render <paramref name="detailText"/> (#3297). False for analysis findings (see
+    /// <see cref="FindingAlert"/>). Defaults TRUE: withholding can lose the only copy of the remedy (#3296).
     /// </param>
     /// <param name="deliveryMode">
-    /// #3430: the effective <see cref="AlertNotificationMode"/> for this server, resolved through
-    /// <see cref="AlertDeliveryModeResolver"/>. Governs only the shared send core's per-metric repeat ceiling. Null means
-    /// no mode stated, which declines aggregation: the finding path (<see cref="FindingAlert"/>) and the dialog test-send
-    /// take it, because findings carry their own <c>analysis_notify_cooldown_minutes</c> throttle.
+    /// #3430: effective <see cref="AlertNotificationMode"/> (<see cref="AlertDeliveryModeResolver"/>), only for the per-metric
+    /// repeat ceiling. Null (findings, test-send) declines aggregation: findings throttle by
+    /// <c>analysis_notify_cooldown_minutes</c>.
     /// </param>
     /// <param name="trayShown">
-    /// #3916: whether the caller raised Lite's tray balloon for this alert. Defaults to TRUE (the engine path,
-    /// <c>LiteAlertDeliverer.DeliverAsync</c>). The finding path passes FALSE: Lite has no tray sink for
-    /// <c>AnalysisNotificationService</c>, and a row stored <c>tray</c> would read "Shown" for a toast nobody saw.
+    /// #3916: whether the caller raised the tray balloon. The finding path passes FALSE, or the row would read "Shown".
     /// </param>
     /// <param name="cancellationToken">
-    /// #4752: handed to the webhook posts so a stopping caller does not wait out an endpoint that never answers. A cancel
-    /// comes out as <see cref="OperationCanceledException"/> before any row is written: an abandoned delivery is not a
-    /// failed one, so it leaves no history row and does not count against the channel. A post that only times out is
-    /// still that channel's failure and its row is written.
+    /// #4752: passed to webhook posts. A cancel throws before any row is written and does not count against the channel.
+    /// A post that only times out is a channel failure and its row is written.
     /// </param>
     /// <param name="storyPathHash">
-    /// #5820: an analysis finding's full story path hash, for the investigation request it opens (the metric name holds
-    /// only eight characters of it). Null for an engine alert.
+    /// #5820: a finding's full story path hash for its investigation request (the metric name holds only part). Null for
+    /// engine alerts.
     /// </param>
     /// <param name="recurringAtThisHour">
-    /// #6596: the finding's story is labelled "recurring at this hour", so no investigation request is opened for it.
+    /// #6596: the story is labelled "recurring at this hour", so no investigation request is opened.
     /// </param>
     public async Task<AlertDelivery?> TrySendAlertEmailAsync(
         string metricName,
@@ -233,12 +220,10 @@ public class EmailAlertService : IFindingAlertSender
         => _historyStore.GetLastDeliveredPageUtcAsync(serverId, metricName);
 
     /// <summary>
-    /// <see cref="IFindingAlertSender"/>: dispatches a composed analysis-finding alert as one combined
-    /// <c>config_alert_log</c> row written unconditionally by <see cref="TrySendAlertEmailAsync"/>, so no separate
-    /// fallback row is needed.
-    /// <para>The row persists <c>DetailText</c>, and the channels render it only if the producer says to. Darling's
-    /// <c>DarlingFindingAlertSender</c> reads the same declaration.</para>
-    /// <para>#3916: returns the delivery the row recorded, a failed delivery when the send path caught (#8246).</para>
+    /// <see cref="IFindingAlertSender"/>: one combined <c>config_alert_log</c> row, written by
+    /// <see cref="TrySendAlertEmailAsync"/> even if nothing sends.
+    /// <para><c>DetailText</c> is persisted and rendered only if the producer says so, as in <c>DarlingFindingAlertSender</c>.</para>
+    /// <para>#3916: returns the recorded delivery, a failed one when the send path caught (#8246).</para>
     /// </summary>
     public Task<AlertDelivery?> SendFindingAlertAsync(FindingAlert alert)
     {

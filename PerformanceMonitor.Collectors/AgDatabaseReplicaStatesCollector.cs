@@ -15,54 +15,29 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Availability Group DATABASE health: one row per database per replica, from sys.dm_hadr_database_replica_states joined
-/// to sys.availability_replicas, sys.availability_groups and sys.databases (#991). <see cref="AgReplicaStatesCollector"/>
-/// carries the replica grain.
+/// Availability Group DATABASE health, one row per database per replica (#991).
+/// <see cref="AgReplicaStatesCollector"/> carries the replica grain. Metric surface follows Hannah Vernon's SqlServerAgMonitor
+/// (MIT), https://github.com/HannahVernon/SqlServerAgMonitor.
 ///
-/// <para>Metric surface follows Hannah Vernon's SqlServerAgMonitor (MIT),
-/// https://github.com/HannahVernon/SqlServerAgMonitor.</para>
+/// <para>Queues and rates are gauges, so no delta framework. LSNs are <c>numeric(25, 0)</c>, converted to strings, and
+/// last_hardened_lsn is a padded log-block id: neither is safe for arithmetic.</para>
 ///
-/// <para>Queue sizes and rates are instantaneous gauges, not cumulative counters, so there is no delta framework
-/// (unlike <see cref="WaitStatsCollector"/>). Zero rows is normal on a server with no Availability Groups.</para>
+/// <para>While a replica is SUSPENDED, a reading may raise an alarm but never clear one.
+/// secondary_lag_seconds: MS Learn says 0 while SUSPENDED, but it reads 0 while caught up and accrues once suspended
+/// (roughly the hardened log's staleness, not volume at risk). It can read 0 just after suspension and start at thousands
+/// of seconds on an IDLE group (tools/ag-fixture/VALIDATION.md).</para>
 ///
-/// <para>last_hardened_lsn / last_commit_lsn are <c>numeric(25, 0)</c>, wider than BIGINT, so they are converted to
-/// strings server-side. last_hardened_lsn is a padded log-block id, so neither is safe for arithmetic.</para>
+/// <para>The rest is STALE when suspended: log_send_queue_size goes NULL, redo_queue_size and the *_time columns FREEZE, so
+/// commit-time deltas stop growing and est_redo_completion_time_min stays small when the answer is never. Check is_suspended
+/// first. <c>NULL</c> drain estimates mean no rate and are never coerced to 0.</para>
 ///
-/// <para>Rule for every column here: while a replica is SUSPENDED, a reading may raise an alarm but may never clear one.
-/// MS Learn and measurement disagree on the suspended behavior, and this rule holds under both.</para>
+/// <para>last_received_time can be NULL. On an IDLE database the commit and redone times sit still.</para>
 ///
-/// <para>secondary_lag_seconds (2016+, the repo floor, so no version branch): MS Learn documents it reading 0 while
-/// SUSPENDED. Measurement contradicts that: it reads 0 while ACTIVE and caught up, and accrues once suspended. It is
-/// roughly how stale the secondary's last hardened log is (<c>now - last_hardened_time</c>), not time since suspension.
-/// It can read 0 for the first sample or two after suspension, and on an IDLE group it can start at thousands of seconds.
-/// The magnitude is staleness, not volume at risk (log_send_queue_size is NULL while suspended). Evidence:
-/// tools/ag-fixture/VALIDATION.md.</para>
+/// <para>A SECONDARY's DMV holds only its own rows, so a complete picture needs the PRIMARY. synchronization_state_desc is
+/// space-separated, unlike the replica grain's underscores.</para>
 ///
-/// <para>The rest of the suspended surface reads STALE, NOT CURRENT: log_send_queue_size goes NULL, redo_queue_size and
-/// all four *_time columns FREEZE. A cross-replica commit-time delta therefore stops growing exactly when replication
-/// has stopped. Never average or cross-check it against secondary_lag_seconds without reading is_suspended first.</para>
-///
-/// <para>The drain estimates inherit the freeze: est_redo_completion_time_min is queue / rate with both frozen, so it
-/// holds a small reassuring value when the honest answer is "never". est_send_drain_time_min reads NULL because its
-/// queue does. Thresholding the redo estimate alone lets a suspended replica look healthy.</para>
-///
-/// <para>last_received_time read NULL in every fixture sample, so treat it as optional. last_commit_time and
-/// last_redone_time sit still on an IDLE database, so <c>now - last_commit_time</c> is not a lag measure.</para>
-///
-/// <para>GRAIN: on a SECONDARY the DMV carries only the LOCAL replica's rows, so the INNER JOIN narrows to a one-row
-/// self-view even though sys.availability_replicas holds every replica. A complete picture needs the PRIMARY.</para>
-///
-/// <para>synchronization_state_desc values are space-separated (<c>NOT SYNCHRONIZING</c>), unlike the replica grain's
-/// underscored synchronization_health_desc. Both are stored verbatim.</para>
-///
-/// <para>The four *_time columns are what the primary-vs-secondary commit-time lag math needs, and they are comparable
-/// across replicas. The est_*_time_min columns are server-side estimates: queue / rate / 60. <c>* 1.0</c> stops BIGINT
-/// integer division and <c>NULLIF(rate, 0)</c> stops divide-by-zero. NULL means "no drain rate" and is never coerced to
-/// 0, which would read as "drains instantly".</para>
-///
-/// <para>The DMV and both AG catalog views are staged into #temp tables before the join, as
-/// <see cref="AgReplicaStatesCollector"/> explains (#8889). sys.databases stays in the join. The catalog views need
-/// VIEW ANY DEFINITION and hide rows without it, with the trap and fingerprint described on that collector.</para>
+/// <para>The DMV and AG catalog views are staged into #temp tables before the join (#8889). The catalog views need VIEW ANY
+/// DEFINITION and hide rows without it.</para>
 /// </summary>
 public sealed class AgDatabaseReplicaStatesCollector : CollectorDefinitionBase<AgDatabaseReplicaStatesCollector.Row>
 {

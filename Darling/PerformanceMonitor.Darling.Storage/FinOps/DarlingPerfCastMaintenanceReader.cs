@@ -18,15 +18,13 @@ using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
-/// <summary>One server's tagged job runs with the data size at each, and what the server's job history says (#10527).
-/// <see cref="UtcOffsetMinutes"/> and <see cref="TimeZoneId"/> are the newest collected clock, 0 and null when none is collected.
-/// <see cref="JobHistoryCollected"/> is false when no job history row was collected since the <c>collection_time</c> floor, a day below the lookback start
-/// (a PostgreSQL target, an Azure SQL Database or a stopped Agent). <see cref="CurrentDataSizeMb"/> is the newest collected total when it is no more than
-/// <see cref="DarlingPerfCastMaintenanceReader.MaxSizeAgeHours"/> hours before the as-of instant, else null, and then <see cref="StaleDataSizeAtUtc"/> is the newest total's collection time.
-/// <see cref="UnreadDatabases"/> counts the databases left out of every total because no collection in the size read (the lookback and the day before) read their used size.
-/// <see cref="ClockCollected"/> is false when no time zone or offset is collected, so run starts were read as UTC.
-/// <see cref="JobHistoryCollectorSucceeded"/> is read only when <see cref="JobHistoryCollected"/> is false: whether the job history collector has a successful run
-/// for the server from the floor to the as-of instant (#10632), so a server with no job history is told apart from one the collector has not reached.</summary>
+/// <summary>One server's tagged job runs with the data size at each, and what the job history says (#10527).
+/// <see cref="UtcOffsetMinutes"/> and <see cref="TimeZoneId"/> are the newest collected clock, 0 and null when none, and then
+/// <see cref="ClockCollected"/> is false and run starts read as UTC. <see cref="JobHistoryCollected"/> is false when no row was
+/// collected since the <c>collection_time</c> floor, and only then is <see cref="JobHistoryCollectorSucceeded"/> read (#10632).
+/// <see cref="CurrentDataSizeMb"/> is null when the newest total is older than
+/// <see cref="DarlingPerfCastMaintenanceReader.MaxSizeAgeHours"/>, and then <see cref="StaleDataSizeAtUtc"/> is its time.
+/// <see cref="UnreadDatabases"/> counts databases left out of every total because no collection read their used size.</summary>
 public sealed record PerfCastMaintenanceRead(
     int UtcOffsetMinutes,
     string? TimeZoneId,
@@ -40,21 +38,18 @@ public sealed record PerfCastMaintenanceRead(
     bool JobHistoryCollectorSucceeded = false);
 
 /// <summary>
-/// The store reads behind PerfCast's maintenance windows (#10527): the job outcome rows of <c>job_history</c> (<c>step_id</c> 0, "(Job outcome)" in
-/// <c>get_job_history</c>) for the tagged jobs, and the server's total used data file size from <c>v_database_size_stats</c>, handed to the pure
-/// <see cref="MaintenanceWindowProjection"/> engine. The clock reading is the caller's.
-/// <para><c>run_datetime</c> is the monitored server's local wall clock and <c>collection_time</c> is naive UTC. A run's start is moved to UTC through the
-/// <c>server_properties</c> snapshot in force at that run: its <c>time_zone_id</c> when stored (so each run date gets its own offset across a daylight-saving change),
-/// else its <c>utc_offset_minutes</c>. A run's <c>collection_time</c> is not its start: the first collection after a server is added stores weeks of runs at one time.</para>
-/// <para>A run pairs with the newest size total collected at or before its UTC start and no more than <see cref="MaxSizeAgeHours"/> hours before it.
-/// A run with no such total has no data size and is counted, not fitted. Today's size is held to the same age against the as-of instant.</para>
-/// <para>The lookback is (start, as-of] in UTC. In a fall-back hour one wall-clock value names two instants, so the SQL bounds are the lookback's local edges widened by
-/// <see cref="LocalBoundPadHours"/> hours each side, and each row is kept or dropped in C# by its UTC start. A clock change inside the lookback larger than the pad is not covered.
-/// Job history records no offset, so a run in the second pass of a fall-back hour reads as the first pass, an hour early. When the lookback start falls inside that hour,
-/// a second-pass run after the start can read as before it and is dropped.</para>
-/// <para>A <see cref="DateTimeKind.Local"/> as-of instant is converted to UTC at entry. A UTC or unspecified one is read as UTC.</para>
-/// <para>Every <c>job_history</c> read binds a <c>collection_time</c> floor (<see cref="EventWindowFloor.For"/> of the lookback start), because the table is a hypertable
-/// on <c>collection_time</c> and a run is never collected before it starts. It stops at rows collected by the as-of instant, so an as-of replay reads only the history known then.</para>
+/// The store reads behind PerfCast's maintenance windows (#10527): tagged jobs' outcome rows (<c>job_history</c> <c>step_id</c> 0) and
+/// total used data size (<c>v_database_size_stats</c>), for <see cref="MaintenanceWindowProjection"/>.
+/// <para><c>run_datetime</c> is the server's local wall clock and <c>collection_time</c> naive UTC, so a run's start is converted with
+/// the <c>server_properties</c> snapshot in force then (<c>time_zone_id</c>, else <c>utc_offset_minutes</c>).
+/// <c>collection_time</c> is not the start: the first collection stores weeks of runs at once.</para>
+/// <para>A run pairs with the newest size total at or before its start, no older than <see cref="MaxSizeAgeHours"/>, else it is
+/// counted, not fitted. Today's size is held to the same age.</para>
+/// <para>The lookback is (start, as-of] in UTC. SQL bounds are widened by <see cref="LocalBoundPadHours"/> and rows filtered in C#, so
+/// a larger clock change is not covered. A run in the second pass of a fall-back hour reads an hour early and can be dropped.</para>
+/// <para>A Local as-of is converted to UTC, an unspecified one is read as UTC. Every <c>job_history</c> read binds a
+/// <c>collection_time</c> floor (<see cref="EventWindowFloor.For"/>, the hypertable's column) and stops at the as-of instant,
+/// so a replay reads only what was known then.</para>
 /// </summary>
 public static class DarlingPerfCastMaintenanceReader
 {
@@ -92,12 +87,11 @@ AND   p.collection_time >= coalesce(
 ORDER BY p.collection_time";
 
     /// <summary>
-    /// The job outcome rows of the named jobs. $1 server_id, $2 the trimmed job names, $3 and $4 the lookback's local edges widened by
-    /// <see cref="LocalBoundPadHours"/> (start exclusive, end inclusive), $5 the <c>collection_time</c> floor, $6 the as-of instant: only rows collected by then are read.
-    /// A name matches through the store's own <c>lower()</c> on both sides (#10632), the rule the tag table's unique index keys on, so it holds in every store collation
-    /// (a C collation folds only ASCII, a Turkish one folds I to a dotless i, and .NET's invariant lowercase does neither).
-    /// Each row returns the name it matched and the caller keys the run by it. The caller keeps the rows whose UTC start is in the lookback.
-    /// A row stored twice (same instance id, job and start) comes back once per name.
+    /// The outcome rows of the named jobs. $1 server_id, $2 trimmed job names, $3/$4 local lookback edges padded by
+    /// <see cref="LocalBoundPadHours"/> (start exclusive, end inclusive), $5 <c>collection_time</c> floor, $6 as-of.
+    /// Names match through the store's <c>lower()</c> on both sides (#10632), the unique index's rule in every collation
+    /// (.NET's invariant lowercase differs). The caller keys runs by the returned name and filters by UTC start.
+    /// A row stored twice comes back once per name.
     /// </summary>
     public const string RunsSql = @"
 SELECT DISTINCT ON (n.name, jh.job_id, jh.instance_id, jh.run_datetime)
@@ -191,21 +185,14 @@ SELECT EXISTS (
 )";
 
     /// <summary>
-    /// The Agent backup jobs with a row in the widened window, one row per job. A job is a backup job when a step's text (the step message) holds
-    /// <c>BACKUP DATABASE</c> or <c>BACKUP LOG</c>. Agent writes a wrapper message for every step (a sqlcmd step with an output file, a DTExec maintenance plan step),
-    /// so most backup jobs never show that text and are found by name, case-insensitively. By name: the job name must hold none of the words that start with purg, cleanup,
-    /// clean up, delet, histor, remov, verif and restor, and then a step's name holds "backup" or "back up" and none of the words, or the job name or category holds "backup" or "back up"
-    /// and no step's name holds one beside one of the words. A word counts only with no letter before it, so <c>DatabaseBackup - OrderHistory - FULL</c> is a backup job and
-    /// <c>sp_delete_backuphistory</c> and <c>Backup verification</c> are not. A word joined to a backup by and, then, &amp; or + (<c>Backup and verify</c>) is the backup's own later work and does not count.
-    /// The database segment of a backup wrapper's name (the middle of <c>DatabaseBackup - HistoryArchive - FULL</c>, ending FULL, DIFF or LOG) does not count either.
-    /// So a backup step keeps its job a backup job beside a sibling retention step, and a job that restores or verifies backups is not one unless its step text shows a backup.
-    /// <para>The result only decides whether the server gets the sentence that no Agent backup job was found, so the names are a heuristic with known misses: a job found only by job name
-    /// or category beside a step <c>Delete expired backup files</c> is not found, and a job that cleans up or checks backups under a word not in the list is found.</para>
-    /// <para>$1 server_id, $2 and $3 the lookback's local edges widened by <see cref="LocalBoundPadHours"/>, $4 the <c>collection_time</c> floor, $5 and $6 the local edges narrowed by the
-    /// same pad, $7 the as-of instant. <c>inside</c> is whether the job has a row between the narrowed edges, which is in the lookback for any clock.
-    /// <c>edge_runs</c> are its run times outside them, which the caller judges by UTC start.</para>
-    /// <para>The name and text tests run once per distinct job, step name, category, step flag and backup-text flag (<c>k</c>), not once per history row, and the jobs they keep (<c>keep</c>)
-    /// are joined back to the rows. A job with no <c>job_id</c> is one job, matched by the flag <c>no_id</c>.</para>
+    /// The Agent backup jobs with a row in the widened window, one row each. A job counts when a step message holds
+    /// <c>BACKUP DATABASE</c> or <c>BACKUP LOG</c>. Agent wraps step messages, so most are found by name instead, excluding cleanup,
+    /// history, verify and restore words (but not a backup's own "and verify" or a wrapper's database segment).
+    /// <para>The result only decides whether to say no Agent backup job was found, so the names are a heuristic with known misses.</para>
+    /// <para>$1 server_id, $2/$3 padded local edges (<see cref="LocalBoundPadHours"/>), $4 <c>collection_time</c> floor, $5/$6 edges
+    /// narrowed by the pad, $7 as-of. <c>inside</c> marks a row between the narrowed edges (in the lookback on any clock), and
+    /// <c>edge_runs</c> are the rest, judged by UTC start. Name and text tests run once per distinct job, step and flags, not per row.
+    /// A job with no <c>job_id</c> is one job.</para>
     /// </summary>
     public const string AgentJobsSql = @"
 WITH k AS

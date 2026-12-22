@@ -103,12 +103,10 @@ public static class DarlingFinOpsDatabaseResourcesReader
 """;
 
     /// <summary>
-    /// The CPU and execution CTE over the io hourly rollup for the window's whole hours plus raw for the edges (#11563). $3 is the first
-    /// hour read from the rollup and $4 the rollup's ceiling, both from <see cref="FinOpsIoHourlyRoute.Route"/>. Three parts that never
-    /// overlap: rollup buckets in <c>[$3, $4)</c>, raw rows in <c>[$2, $3)</c> (the partial first hour, or hours before a rollup younger
-    /// than the window), and raw rows from <c>$4</c> on. The raw parts keep <see cref="ConsumerCteRaw"/>'s row rule, so a zero-interval
-    /// row is left out of every part. A rollup bucket whose worker time is NULL in every row is a database the raw rule never counts, so
-    /// it is left out too.
+    /// The CPU and execution CTE over the io hourly rollup for whole hours plus raw for the edges (#11563). $3 is the first
+    /// rollup hour and $4 the rollup's ceiling (<see cref="FinOpsIoHourlyRoute.Route"/>). The parts never overlap: rollup
+    /// <c>[$3, $4)</c>, raw <c>[$2, $3)</c> and raw from <c>$4</c> on. Raw parts keep <see cref="ConsumerCteRaw"/>'s row
+    /// rule, and a rollup bucket with NULL worker time in every row is left out.
     /// </summary>
     private static string ConsumerCteWholeHours(string relationSql) => $"""
         u.database_name,
@@ -145,11 +143,9 @@ public static class DarlingFinOpsDatabaseResourcesReader
 """;
 
     /// <summary>
-    /// <see cref="WorkloadCteRaw"/> over the io hourly rollup for the window's whole hours plus raw for the edges (#11777). Parameters
-    /// and parts are <see cref="ConsumerCteWholeHours"/>'s ($2 cutoff, $3 first rollup hour, $4 rollup ceiling), with the five sums this
-    /// CTE reads: worker time, logical reads, physical reads, logical writes and executions. The raw parts keep
-    /// <see cref="WorkloadCteRaw"/>'s row rule, and a rollup bucket with NULL worker time in every row is left out. Every sum is over the
-    /// raw statement's column types, so the result columns keep its types.
+    /// <see cref="WorkloadCteRaw"/> over the io hourly rollup plus raw edges (#11777), with the parameters and parts of
+    /// <see cref="ConsumerCteWholeHours"/>. Raw parts keep <see cref="WorkloadCteRaw"/>'s row rule, and a rollup bucket with
+    /// NULL worker time in every row is left out. Sums are over the raw column types, so the result keeps them.
     /// </summary>
     private static string WorkloadCteWholeHours(string relationSql) => $"""
         u.database_name,
@@ -199,10 +195,8 @@ public static class DarlingFinOpsDatabaseResourcesReader
 
     /// <summary>
     /// <see cref="DatabaseResourceUsageSqlFor(RetentionTier)"/> over the relation <paramref name="coverage"/> resolves for
-    /// <paramref name="windowStartUtc"/> (#3653 A6): <see cref="RollupCoverage.StitchedRelationSql"/> stitches the legacy
-    /// <c>query_stats_db_hourly</c> or <c>query_stats_db_daily</c> to its interval-honest successor at the successor's floor, or names the
-    /// legacy alone. The <c>AS f</c> alias the stitch needs changes no result because neither CTE qualifies a column. The tier choice
-    /// stays on the legacy pair.
+    /// <paramref name="windowStartUtc"/> (#3653). The <c>AS f</c> alias the stitch needs changes no result because neither CTE
+    /// qualifies a column. The tier choice stays on the legacy pair.
     /// </summary>
     public static string DatabaseResourceUsageSqlFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc) =>
         tier == RetentionTier.Raw
@@ -241,17 +235,12 @@ public static class DarlingFinOpsDatabaseResourcesReader
                 "top consumers");
 
     /// <summary>
-    /// <see cref="TopResourceConsumersSql"/> for a window the retention router sends to raw, with its CPU and execution half read from
-    /// the io hourly rollup for <paramref name="route"/>'s whole hours and from raw rows before the route's start and from its end on
-    /// (#11563). $1 server_id, $2 cutoff, $3 the route's first rollup hour, $4 the route's ceiling. The I/O half, the combine and the
-    /// final select are <see cref="TopResourceConsumersSql"/>'s own.
+    /// <see cref="TopResourceConsumersSql"/> for a window routed to raw, with its CPU and execution half from the io hourly
+    /// rollup for <paramref name="route"/>'s whole hours (#11563). $1 server_id, $2 cutoff, $3 first rollup hour, $4 ceiling.
     ///
-    /// <para>The rollup sums every sample of a bucket whose interval is not zero and has no column for the samples that carry a worker
-    /// time. A sample with an execution delta and no worker-time delta that shares its hour, database, hash and sql_handle with one that
-    /// has it adds its executions in the rollup, where the raw statement leaves it out. CPU is the same sum either way, and a database
-    /// whose every sample in a bucket has no worker time is left out of both. So <c>execution_count</c>, the per-execution columns and the
-    /// by-average ranking can read higher in a bucket that mixes the two kinds. The High Impact route has the same difference
-    /// (<see cref="DarlingFinOpsHighImpactReader.HighImpactQueriesSqlFor"/>).</para>
+    /// <para>The rollup has no column for samples carrying a worker time. Where a bucket mixes samples with and without one,
+    /// <c>execution_count</c>, the per-execution columns and the by-average ranking can read higher than raw. CPU is the same.
+    /// High Impact differs the same way (<see cref="DarlingFinOpsHighImpactReader.HighImpactQueriesSqlFor"/>).</para>
     /// </summary>
     public static string TopResourceConsumersSqlForRoute(FinOpsIoHourlyRoute.Route route)
     {
@@ -260,17 +249,11 @@ public static class DarlingFinOpsDatabaseResourcesReader
     }
 
     /// <summary>
-    /// <see cref="DatabaseResourceUsageSql"/> for a window the retention router sends to raw, with its workload half read from the io
-    /// hourly rollup for <paramref name="route"/>'s whole hours and from raw rows before the route's start and from its end on (#11777),
-    /// as <see cref="TopResourceConsumersSqlForRoute"/>. $1 server_id, $2 cutoff, $3 the route's first rollup hour, $4 the route's
-    /// ceiling. The I/O half, the combine and the final select are <see cref="DatabaseResourceUsageSql"/>'s own.
+    /// <see cref="DatabaseResourceUsageSql"/> for a window routed to raw, with its workload half from the io hourly rollup
+    /// (#11777), with the parameters of <see cref="TopResourceConsumersSqlForRoute"/>.
     ///
-    /// <para>The rollup sums every sample of a bucket whose interval is not zero and has no column for the samples that carry a worker
-    /// time. A sample with no worker-time delta that shares its hour, database, hash and sql_handle with one that has it adds its
-    /// executions and its logical reads, physical reads and logical writes in the rollup, where the raw statement leaves it out. CPU is
-    /// the same sum either way, and a database whose every sample in a bucket has no worker time is left out of both. So
-    /// <c>execution_count</c> and the three I/O sums can read higher here in a bucket that mixes the two kinds. The top consumers and
-    /// High Impact routes have the same difference.</para>
+    /// <para>Where a bucket mixes samples with and without a worker-time delta, <c>execution_count</c> and the three I/O sums
+    /// can read higher than raw. CPU is the same.</para>
     /// </summary>
     public static string DatabaseResourceUsageSqlForRoute(FinOpsIoHourlyRoute.Route route)
     {
@@ -344,13 +327,9 @@ WHERE c.database_name IS NOT NULL
 ORDER BY c.cpu_time_ms DESC";
 
     /// <summary>
-    /// Top databases by total CPU and by average CPU per execution for the Utilization summary, in one pass over
-    /// query_stats/file_io_stats feeding both grids (#4227). $1 server_id, $2 cutoff. Returns every database with a workload or an I/O
-    /// row in the window, because a single statement can LIMIT only one ordering and <see cref="GetTopResourceConsumersAsync"/> ranks
-    /// and slices both grids from this row set.
-    ///
-    /// <para>It does not filter out a NULL database_name (an unattributed query_stats row): one grid dropped them and the other kept
-    /// them, so baking either rule in would apply it to both. <see cref="GetTopResourceConsumersAsync"/> filters per grid.</para>
+    /// Top databases by total CPU and by average CPU per execution, feeding both grids in one pass (#4227). $1 server_id,
+    /// $2 cutoff. Returns every database, since one statement can LIMIT only one ordering:
+    /// <see cref="GetTopResourceConsumersAsync"/> ranks and slices. A NULL database_name is kept here and filtered per grid.
     /// </summary>
     public const string TopResourceConsumersSql = $@"
 WITH workload AS (
@@ -431,11 +410,10 @@ ORDER BY lower(c.database_name), c.database_name";
         new(() => FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, rollups, coverage, cutoffUtc, cancellationToken));
 
     /// <summary>
-    /// The relations the CPU half of one database-resources answer reads (#11918): <paramref name="RowsTier"/> for the per-database
-    /// rows, <paramref name="TopTier"/> for the two top lists, and <paramref name="WholeHours"/> the io hourly route either takes when
-    /// its tier is raw. <paramref name="RowsArms"/> and <paramref name="TopArms"/> are the relations the stitched FROM item of each read
-    /// names on a rollup tier (<see cref="RollupCoverage.StitchedArmsOf"/>, #11944), so a caller that reports the source or probes where
-    /// the read starts names the relations that answered. Empty for a raw tier. The I/O half is always raw <c>file_io_stats</c>.
+    /// The relations the CPU half of one database-resources answer reads (#11918): <paramref name="RowsTier"/> for the rows,
+    /// <paramref name="TopTier"/> for the top lists, <paramref name="WholeHours"/> the io hourly route either takes when raw.
+    /// <paramref name="RowsArms"/> and <paramref name="TopArms"/> are what each stitched read names on a rollup tier (#11944),
+    /// empty for raw. The I/O half is always raw <c>file_io_stats</c>.
     /// </summary>
     public sealed record CpuReadRoute(
         RetentionTier RowsTier, RetentionTier TopTier, FinOpsIoHourlyRoute.Route? WholeHours,

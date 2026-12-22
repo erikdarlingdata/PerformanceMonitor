@@ -20,24 +20,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Measures one store table's empty space (#8787): live-row bytes against the file's page space, pages with no row, and whether
-/// VACUUM can shorten the file. It is the measured figure beside the estimate in <see cref="DarlingStoreTableHealthReader"/>.
-/// One scan grouped by block number, no extension. A TOAST value counts as its 18 byte pointer (<c>TOAST_POINTER_SIZE</c>),
-/// not the <c>pg_column_size</c> of the value in the TOAST table (#8807). Neither function detoasts.
-/// On demand for one table per call, never fanned out: the scan reads the whole heap (#8787).
-///
-/// <para>Caller text is never spliced into SQL. It resolves through <c>to_regclass</c> and the statement uses the catalog's
-/// <c>quote_ident</c> output. Accepted: an ordinary table in <see cref="AllowedSchemas"/> or a chunk of a product hypertable.
-/// Everything else is refused with a sentence, including a heap over <see cref="MaxHeapBytes"/>.</para>
-///
-/// <para>The scan runs under a <c>statement_timeout</c> of <see cref="TimeoutSeconds"/> seconds set for the transaction.
-/// A trip is <see cref="StoreTableMeasureOutcome.TimedOut"/>. Nothing is written.</para>
-///
-/// <para>The verdict uses live bytes, not empty pages: after scattered deletes and a VACUUM nearly every page keeps a few rows.
-/// A row is its column sizes plus a 24 byte tuple header and a 4 byte line pointer. Alignment padding and the null bitmap are
-/// not counted, so free space reads slightly high. The share is judged after fillfactor. VACUUM truncates only the empty pages
-/// after <see cref="StoreTableMeasure.LastUsedBlock"/>, so a rewrite (<c>VACUUM FULL</c>, <c>CLUSTER</c>) is called for only
-/// past the table health floors: at least half free and at least <see cref="RewriteMinFreeBytes"/> free.</para>
+/// Measures one store table's empty space (#8787), on demand and one table per call, because the scan reads the whole heap.
+/// A TOAST value counts as its 18 byte pointer (#8807), so nothing detoasts.
+/// <para>Caller text is never spliced into SQL: it resolves through <c>to_regclass</c> and the statement uses the catalog's
+/// <c>quote_ident</c> output. Only an ordinary table in <see cref="AllowedSchemas"/> or a chunk of a product hypertable, with a
+/// heap up to <see cref="MaxHeapBytes"/>, is accepted. The scan runs under a <see cref="TimeoutSeconds"/>-second
+/// <c>statement_timeout</c> and writes nothing.</para>
+/// <para>The verdict uses live bytes, not empty pages: scattered deletes leave nearly every page a few rows. Padding and the
+/// null bitmap are not counted, so free space reads slightly high. VACUUM truncates only trailing empty pages, so a rewrite is
+/// called for only past half free and <see cref="RewriteMinFreeBytes"/>.</para>
 /// </summary>
 public static class DarlingStoreTableMeasureReader
 {
@@ -45,9 +36,8 @@ public static class DarlingStoreTableMeasureReader
     /// <see cref="PgSchemaGenerator.ConfigSchema"/>). A chunk of a hypertable in one of them is accepted too.</summary>
     public static readonly IReadOnlyList<string> AllowedSchemas = new[] { PgSchemaGenerator.CollectSchema, PgSchemaGenerator.ConfigSchema };
 
-    /// <summary>The largest heap this read will scan, 20 GiB. At the field rate (about 2 GiB in under a second) that is under
-    /// ten seconds of scanning, so the cap is not about time: it keeps one call from reading most of a very large store's cache
-    /// out. A hypertable is measured chunk by chunk, so a large hypertable is never refused by size.</summary>
+    /// <summary>The largest heap this read will scan. The cap keeps one call from pushing most of a very large store's cache
+    /// out. A hypertable is measured chunk by chunk, so it is never refused by size.</summary>
     public const long MaxHeapBytes = 20L * 1024 * 1024 * 1024;
 
     /// <summary>The server-side statement timeout for the scan, in seconds. Generous next to the measured cost of a 20 GiB heap and
@@ -130,14 +120,13 @@ WHERE t.isleaf
 ORDER BY 2 DESC, 1
 LIMIT 3";
 
-    /// <summary>The table's column-size expression and storage facts, read before the scan. The expression uses the catalog's
-    /// <c>quote_ident</c> names, never a whole-row value (<c>t.*</c> flattens TOAST and reads it), and skips dropped and virtual
-    /// generated columns.
+    /// <summary>The table's column-size expression and storage facts, read before the scan. It uses the catalog's <c>quote_ident</c>
+    /// names, never <c>t.*</c> (a whole-row value flattens and reads TOAST), and skips dropped and virtual generated columns.
     ///
-    /// <para>PostgreSQL 17 and later: <c>pg_column_toast_chunk_id</c> is not NULL exactly for an out-of-line value. Before 17 a column
-    /// stored <c>x</c> or <c>e</c> counts as out of line when its stored size passes <c>greatest(toast_tuple_target, 2032)</c>
-    /// (<c>TOAST_TUPLE_THRESHOLD</c> at 8 kB pages). That is exact over the cutoff. A row of several mid-size values can push one
-    /// under the cutoff out of line, so live bytes read a little high on 16. A <c>main</c> column counts at its stored size.</para></summary>
+    /// <para>PostgreSQL 17 and later: <c>pg_column_toast_chunk_id</c> is not NULL exactly for an out-of-line value. Before 17 an
+    /// <c>x</c> or <c>e</c> column counts as out of line past <c>greatest(toast_tuple_target, 2032)</c>. Several mid-size values can
+    /// push one under that cutoff out of line, so live bytes read a little high on 16. A <c>main</c> column counts as
+    /// stored.</para></summary>
     private const string LayoutSqlTemplate = @"
 WITH tgt AS (
     SELECT greatest(coalesce((SELECT split_part(o, '=', 2)::int FROM pg_catalog.pg_class AS c, unnest(c.reloptions) AS o
@@ -218,23 +207,23 @@ FROM p";
     /// <param name="TotalPages">The pages in the file.</param>
     /// <param name="PagesWithRows">Pages holding at least one live row.</param>
     /// <param name="EmptyPages">Pages holding no live row.</param>
-    /// <param name="EmptyShare">Empty pages over total pages, 0 to 1. The verdict is judged on <paramref name="FreeShare"/>.</param>
+    /// <param name="EmptyShare">Empty over total pages, 0 to 1. The verdict is judged on <paramref name="FreeShare"/>.</param>
     /// <param name="Rows">Live rows.</param>
-    /// <param name="RowsPerUsedPage">Average live rows on a page that holds any, rounded to two places.</param>
-    /// <param name="LastUsedBlock">The last block holding a live row, minus one when there is none.</param>
+    /// <param name="RowsPerUsedPage">Average live rows on a page that holds any, to two places.</param>
+    /// <param name="LastUsedBlock">The last block holding a live row, -1 when none.</param>
     /// <param name="LastFileBlock">The file's last block number.</param>
     /// <param name="TrailingEmptyPages">Pages after the last used block: the most a VACUUM can return.</param>
     /// <param name="PagesWith1Row">Used pages holding exactly one row.</param>
     /// <param name="PagesWith2To4Rows">Used pages holding two to four rows.</param>
     /// <param name="PagesWith5To10Rows">Used pages holding five to ten rows.</param>
     /// <param name="PagesWithOver10Rows">Used pages holding more than ten rows.</param>
-    /// <param name="LiveBytes">The bytes the live rows take in pages: column sizes plus <see cref="TupleHeaderBytes"/> and
-    /// <see cref="LinePointerBytes"/> per row.</param>
-    /// <param name="FreeBytes">The page space the live rows leave free after the fillfactor reserve, never below zero.</param>
+    /// <param name="LiveBytes">Column sizes plus <see cref="TupleHeaderBytes"/> and <see cref="LinePointerBytes"/> per live row.</param>
+    /// <param name="FreeBytes">Page space free after the fillfactor reserve, never below zero.</param>
     /// <param name="FreeShare"><paramref name="FreeBytes"/> over the file's page space at the table's fillfactor, 0 to 1.</param>
     /// <param name="Fillfactor">The table's fillfactor percent, 100 when it has none.</param>
     /// <param name="VacuumTruncateDisabled">True when the table's <c>vacuum_truncate</c> option is off.</param>
-    /// <param name="VerdictKind">One of <see cref="VerdictDense"/>, <see cref="VerdictVacuumCanTruncate"/>, <see cref="VerdictRewriteNeeded"/>, <see cref="VerdictNoPages"/>.</param>
+    /// <param name="VerdictKind">One of <see cref="VerdictDense"/>, <see cref="VerdictVacuumCanTruncate"/>,
+    /// <see cref="VerdictRewriteNeeded"/>, <see cref="VerdictNoPages"/>.</param>
     /// <param name="Verdict">The one-line verdict, a sentence.</param>
     /// <param name="ElapsedMilliseconds">How long the scan took.</param>
     public sealed record StoreTableMeasure(

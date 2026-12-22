@@ -15,12 +15,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Generates Darling's Postgres schema from the collector definitions' engine-neutral column metadata
-/// (<see cref="ICollectorSchemaInfo"/>), the same metadata Lite's DuckDB schema was written against. Names and types mirror
-/// Lite's (id prefixes, capture_time on the config snapshots, per-column numeric(p,s)) so analysis SQL can twin without translation.
-/// Two deviations: DuckDB's PRIMARY KEY on the prefix id column is not carried over (TimescaleDB hypertables need the partition
-/// column in any unique constraint, and bulk COPY wants none), so the id stays a NOT NULL bigint. Index names are uniform
-/// (idx_&lt;table&gt;_time) where Lite's are irregular, which no analysis SQL references.
+/// Generates Darling's Postgres schema from the collectors' column metadata (<see cref="ICollectorSchemaInfo"/>), mirroring
+/// Lite's DuckDB names and types so analysis SQL twins without translation. No PRIMARY KEY on the prefix id: TimescaleDB unique
+/// constraints need the partition column, and bulk COPY wants none. Index names are uniform (idx_&lt;table&gt;_time).
 /// </summary>
 public static class PgSchemaGenerator
 {
@@ -196,14 +193,10 @@ public static class PgSchemaGenerator
             .Where(v => !PayloadResolvingViews.Contains(v, StringComparer.Ordinal)).ToArray();
 
     /// <summary>
-    /// The V8 schema-split migration body: creates <c>collect</c> and <c>config</c> and moves every existing object out of
-    /// <c>public</c> with <c>ALTER ... SET SCHEMA</c>. Generated so a collector added to <see cref="CollectorCatalog"/> moves
-    /// automatically. Every move is <c>IF EXISTS</c> as defense in depth.
-    ///
-    /// <para>It runs on a fresh store (V1 to V7 made plain tables, moved before TimescaleDB converts them) and on an existing one,
-    /// where <c>ALTER TABLE &lt;hypertable&gt; SET SCHEMA</c> moves the hypertable and its chunks (validated on TimescaleDB 2.28.1).
-    /// <c>ALTER DATABASE ... SET search_path</c> is deliberately outside this transaction (<see cref="PgMigrations"/>): it needs the
-    /// live database name, and a least-privilege BYO login that lacks it must not fail the migration.</para>
+    /// The V8 migration body: moves every object out of <c>public</c> into <c>collect</c> and <c>config</c> with
+    /// <c>ALTER ... SET SCHEMA</c>, generated from <see cref="CollectorCatalog"/> and guarded by <c>IF EXISTS</c>. <c>SET SCHEMA</c>
+    /// moves a hypertable with its chunks (validated on TimescaleDB 2.28.1). <c>ALTER DATABASE ... SET search_path</c> is outside
+    /// this transaction (<see cref="PgMigrations"/>): a least-privilege BYO login that cannot run it must not fail the migration.
     /// </summary>
     public static string GenerateV8Move()
     {
@@ -402,14 +395,9 @@ public static class PgSchemaGenerator
     }
 
     /// <summary>
-    /// The V14 migration body: <c>CREATE OR REPLACE</c> every <c>v_*</c> passthrough view (<see cref="AllPassthroughViews"/>) as
-    /// <c>SELECT * FROM</c> its base table. Postgres freezes a view's <c>SELECT *</c> expansion at CREATE time, so an upgraded
-    /// store's V4-V6 and V10-V13 views omit columns added later (the V7 plan columns, the V9 inventory columns). A fresh store is
-    /// unaffected (PR #1376 found it).
-    ///
-    /// <para>Safe because every view is a bare passthrough and every later change was <c>ADD COLUMN</c>, which Postgres appends:
-    /// the one alteration <c>CREATE OR REPLACE VIEW</c> permits. It runs after V8, so bare names resolve through
-    /// <c>search_path</c> to the <c>collect</c> objects. Re-running installs the identical definition.</para>
+    /// The V14 migration body: <c>CREATE OR REPLACE</c> every <c>v_*</c> passthrough view (<see cref="AllPassthroughViews"/>).
+    /// Postgres freezes <c>SELECT *</c> at CREATE, so an upgraded store's views omit later columns. Safe because each view is a bare
+    /// passthrough and later changes were only <c>ADD COLUMN</c>. It runs after V8 so bare names resolve through <c>search_path</c>.
     /// </summary>
     public static string GenerateV14RefreshViews()
     {
@@ -445,13 +433,9 @@ public static class PgSchemaGenerator
         };
 
     /// <summary>
-    /// The V38 migration body, the #1767 payload dimensions: the two dimension tables, the digest columns appended to the two fact
-    /// tables, and the rebuilt <c>v_query_stats</c>. The digest columns are nullable, so the migration is metadata-only (a rewrite of a
-    /// large payload was the trap rejected in #1759).
-    ///
-    /// <para>The digest columns are not in the collector definitions' PayloadColumns: they are a Darling storage concern and Lite
-    /// shares those definitions. So a fresh V1 store does not already have them and this ADD COLUMN is the only thing that creates
-    /// them. The binary COPY names its columns, so physical order does not matter.</para>
+    /// The V38 migration body (#1767): the two payload dimension tables, digest columns on the two fact tables and a rebuilt
+    /// <c>v_query_stats</c>. The digest columns are nullable so the change is metadata-only (#1759). They are not in the
+    /// collectors' PayloadColumns (Lite shares those), so this ADD COLUMN is what creates them. The binary COPY names its columns.
     /// </summary>
     public static string GenerateV38PayloadDimensions()
     {
@@ -486,13 +470,9 @@ public static class PgSchemaGenerator
     }
 
     /// <summary>
-    /// Every <c>query_stats</c> payload column as an idempotent <c>ADD COLUMN IF NOT EXISTS</c>, which must precede
-    /// <see cref="GenerateQueryStatsResolvingView"/> in EVERY rung that re-emits it.
-    ///
-    /// <para>The view is generated from the CURRENT collector definition, so a rung that re-emits it names payload columns whose own
-    /// ALTER sits later in the ladder. A store old enough to replay that rung fails with 42703 at service start (V51 and V54 hit it on
-    /// <c>f.query_plan_xml_bytes</c>). <c>MigrationLadderPins</c> pins the replay. Generating column by column with
-    /// <see cref="TypeFor"/> covers every future payload column.</para>
+    /// An idempotent <c>ADD COLUMN IF NOT EXISTS</c> for every <c>query_stats</c> payload column. Must precede
+    /// <see cref="GenerateQueryStatsResolvingView"/> in EVERY rung that re-emits it: the view names the current columns, so an older
+    /// store replaying that rung fails with 42703 at service start. <c>MigrationLadderPins</c> pins the replay.
     /// </summary>
     public static string GenerateQueryStatsPayloadColumnPreAdds()
     {
@@ -514,16 +494,10 @@ public static class PgSchemaGenerator
     }
 
     /// <summary>
-    /// <c>v_query_stats</c>, rebuilt to RESOLVE each row's payload: the inline column when the row predates #1767, the dimension
-    /// row when it does not.
-    ///
-    /// <para>This is the one <c>v_*</c> view that is not a bare passthrough. Resolving here fixes six readers at one site, and a
-    /// future reader that selects the raw column would otherwise get NULL for every new row without an error.</para>
-    ///
-    /// <para>The column list is generated from the collector definition so it cannot go stale (the failure V14 exists to fix).
-    /// The two digest columns are appended last, keeping this a legal <c>CREATE OR REPLACE</c> over the previous <c>SELECT *</c>.</para>
-    ///
-    /// <para>There is no <c>v_procedure_stats</c> (pinned by test), so procedure_stats' two plan readers resolve the dimension inline.</para>
+    /// <c>v_query_stats</c>, which resolves each row's payload from the inline column (rows before #1767) or the dimension row.
+    /// A reader that selects the raw column gets NULL for new rows with no error. The column list is generated from the collector
+    /// definition, and the two digest columns go last to keep <c>CREATE OR REPLACE</c> legal.
+    /// There is no <c>v_procedure_stats</c>, so its plan readers resolve the dimension inline.
     /// </summary>
     public static string GenerateQueryStatsResolvingView(bool routedPlanContent = false)
     {

@@ -13,23 +13,14 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The <c>ANOMALY_PG_*</c> arm: the membership predicates the shared anomaly scorer routes on, the ratio ramp, and the
-/// load-family co-fire table (#3542).
+/// The <c>ANOMALY_PG_*</c> arm: the routing predicates, the ratio ramp and the load-family co-fire table (#3542).
 ///
-/// <para>The shared scorer must ask this class first (#3584). <c>FactScorer.IsDeviationScoredAnomalyKey</c> is a
-/// literal list of the SQL Server z-score families, so an <c>ANOMALY_PG_*</c> key would score 0 without <c>ratio</c>
-/// metadata, and <c>IsTuningClassKey</c> would hold it under the 1.49 cap forever.</para>
+/// <para>The shared scorer must ask this class first (#3584): <c>FactScorer.IsDeviationScoredAnomalyKey</c> lists only SQL
+/// Server families, so these keys would otherwise score 0 without <c>ratio</c> or stay under the tuning-class cap forever.</para>
 ///
-/// <para>The z-score families (<see cref="PgTargetFactKeys.AnomalyTps"/>, <see cref="PgTargetFactKeys.AnomalySessionSpike"/>,
-/// <see cref="PgTargetFactKeys.AnomalyCpuSpike"/>) grade on the metadata the shared <c>AnomalyGate</c> writes, through
-/// the shared ramp and extremity escape. The ratio families need their own ramp because the SQL Server one matches
-/// <c>ANOMALY_BLOCKING_SPIKE</c> / <c>ANOMALY_DEADLOCK_SPIKE</c> / <c>ANOMALY_WAIT_PROFILE</c> by literal prefix:
-/// <see cref="PgTargetFactKeys.AnomalyDeadlockRate"/> and <see cref="PgTargetFactKeys.AnomalyWaitProfile"/>. Neither is
-/// released from the cap, because their impact lives in the never-capped facts they fold into (<c>PG_DEADLOCK_RATE</c>
-/// and the <c>PG_WAIT_*</c> standouts).</para>
-///
-/// <para>A first occurrence (<c>is_new</c>) carries <c>fallback_exceedance</c> and no ratio. The ramp grades the
-/// exceedance, 0.5 at the bar and 1.0 at twice it, and the advice says "first occurrence, no baseline yet".</para>
+/// <para>The z-score families use the shared ramp. The ratio families need their own, since the SQL Server one matches its
+/// keys by literal prefix, and stay capped: their impact is in the never-capped facts they fold into. An <c>is_new</c> fact
+/// grades <c>fallback_exceedance</c>, having no ratio.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -88,14 +79,10 @@ public static partial class PgTargetScorer
     public const double WaitProfileModifiedZSpan = 10.0;
 
     /// <summary>
-    /// Whether an <see cref="PgTargetFactKeys.AnomalyWaitProfile"/> fact's deviation is extreme enough to leave the
-    /// tuning-class cap on its own evidence (#3691). It routes off the same metadata <see cref="ScoreRatioAnomaly"/>
-    /// grades from, so a fact cannot be extreme on one statistic and scored on another. Never for <c>is_new</c>.
-    /// Robust bucket (<c>modified_z &gt; 0</c>): <paramref name="extremeMultiple"/> ×
-    /// <see cref="AnomalyThresholds.HeavyTailModifiedZThreshold"/>. Otherwise <paramref name="extremeMultiple"/> ×
-    /// <see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/>. The SAMPLED profile
-    /// (<see cref="PgTargetFactKeys.AnomalySampledWaitProfile"/>) takes the same door, matched by
-    /// <see cref="PgTargetFactKeys.IsWaitProfileAnomaly"/>.
+    /// Whether a wait-profile anomaly (exact or sampled) is extreme enough to leave the tuning-class cap (#3691). It routes off
+    /// the same metadata <see cref="ScoreRatioAnomaly"/> grades, so a fact cannot be extreme on one statistic and scored on
+    /// another. Never for <c>is_new</c>. The bar is <paramref name="extremeMultiple"/> times the modified-z threshold for a
+    /// robust bucket (<c>modified_z &gt; 0</c>), else times the ratio threshold.
     /// </summary>
     public static bool IsExtremeWaitProfileAnomaly(Fact fact, double extremeMultiple)
     {
@@ -125,15 +112,10 @@ public static partial class PgTargetScorer
     public const double LoadAnomalyCoFireBoost = 0.3;
 
     /// <summary>
-    /// Base severity for a ratio-family PostgreSQL anomaly, routed off the metadata the detector wrote:
-    /// <list type="bullet">
-    /// <item><description><c>is_new</c>: the first-occurrence ramp off <c>fallback_exceedance</c>.</description></item>
-    /// <item><description>Either wait profile (Aurora or sampled) with a robust bucket (<c>modified_z &gt; 0</c>): the modified-z ramp.</description></item>
-    /// <item><description>Otherwise: the ratio ramp, 0.5 at <see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/>
-    /// and 1.0 at <see cref="RatioAnomalySaturation"/>.</description></item>
-    /// </list>
-    /// Stamps <c>threshold_lineage = 0</c> on every fact it grades. It does not multiply by <c>confidence</c>, because a
-    /// ratio family's trust gate is binary (trustworthy bucket or <c>is_new</c>).
+    /// Base severity of a ratio-family PostgreSQL anomaly, routed by the detector's metadata: <c>is_new</c> grades
+    /// <c>fallback_exceedance</c>, a wait profile with a robust bucket the modified-z ramp, else the ratio ramp up to
+    /// <see cref="RatioAnomalySaturation"/>. Stamps <c>threshold_lineage = 0</c>. No <c>confidence</c> multiplier, because a
+    /// ratio family's trust gate is binary.
     /// </summary>
     public static double ScoreRatioAnomaly(Fact fact)
     {
@@ -171,19 +153,11 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Layer-2 amplifiers for the <c>ANOMALY_PG_*</c> keys. The LOAD family (TPS, session count, CPU capacity on Aurora,
-    /// CPU burn from <c>pg_stat_kcache</c>) corroborates itself (a real surge moves more than one, and the root's own key is
-    /// omitted) and is confirmed by the MEASURED <c>PG_CPU_PERCENT</c> fact at the capacity warning bar. The confirmer reads
-    /// the capacity-measured flag first, because a raw percent-of-allocated value confirms nothing (#3281). On stock
-    /// PostgreSQL there is no CPU capacity fact, so that arm is inert.
-    ///
-    /// <para>CPU burn joins the load family because on stock PostgreSQL both CPU confirmers were Aurora-only, so an extreme
-    /// TPS or session anomaly had one corroborator and never reached the 1.5 notify line. The burn anomaly is the second
-    /// independent corroborator (#3584's two-corroborator bar). <c>PgTargetFactKeys.AnomalyToFamilies</c> folds it onto
-    /// <c>PG_CPU_DECOMPOSITION</c> beside the base-0 <c>PG_CPU_BURN_CORES</c>, so the fold has a positive-base parent.</para>
-    ///
-    /// <para>The wait profile is corroborated by the load family moving and by a <c>PG_WAIT_*</c> standout crossing its own
-    /// threshold. The deadlock-rate anomaly has no arm: it folds into <c>PG_DEADLOCK_RATE</c> through the reconciler.</para>
+    /// Layer-2 amplifiers for <c>ANOMALY_PG_*</c>. The LOAD family (TPS, sessions, CPU capacity, CPU burn) corroborates itself,
+    /// the root's own key omitted, and the MEASURED <c>PG_CPU_PERCENT</c> fact confirms it. The capacity-measured flag is read
+    /// first, since a raw percent-of-allocated confirms nothing (#3281). Stock PostgreSQL has no capacity fact, so CPU burn
+    /// gives it the second corroborator (#3584) and folds onto <c>PG_CPU_DECOMPOSITION</c>.
+    /// <para>The wait profile is corroborated by the load family and a <c>PG_WAIT_*</c> standout. The deadlock rate has no arm.</para>
     /// </summary>
     private static partial List<AmplifierDefinition> AnomalyAmplifiers(string key)
     {

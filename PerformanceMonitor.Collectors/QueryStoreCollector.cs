@@ -18,14 +18,11 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Query Store runtime stats from every database whose <c>sys.database_query_store_options.actual_state</c> is IN (1, 2, 4):
-/// <c>sys.databases.is_query_store_on</c> can be out of sync on Azure SQL DB, and "&gt; 0" admits 3 = ERROR. On-prem also
-/// skips non-primary AG replicas. Column gates come from a live PRODUCTVERSION probe each cycle, since cached status can be unknown.
-/// <para>Azure SQL DB rejects a cross-database reference, so the host connects per database (<see cref="RunsPerDatabase"/>)
-/// and <see cref="BuildQuery"/> runs gate and payload directly. On-prem/RDS/MI enumerate, then run the same body
-/// (<see cref="BuildPayloadBody"/>) through <c>[db].sys.sp_executesql</c> (#1836).</para>
-/// <para>One row per interval: the flushed and in-memory slices of one <c>runtime_stats_interval_id</c> are additive rows
-/// the payload combines (#1907).</para>
+/// Query Store runtime stats from databases with <c>actual_state</c> IN (1, 2, 4): <c>is_query_store_on</c> can be stale on
+/// Azure SQL DB, and "&gt; 0" admits 3 = ERROR. On-prem skips non-primary AG replicas. Column gates use a live PRODUCTVERSION probe.
+/// <para>Azure SQL DB rejects cross-database references, so it connects per database (<see cref="RunsPerDatabase"/>).
+/// On-prem/RDS/MI run <see cref="BuildPayloadBody"/> through <c>[db].sys.sp_executesql</c> (#1836).</para>
+/// <para>One row per interval: flushed and in-memory slices are additive and get combined (#1907).</para>
 /// </summary>
 public sealed partial class QueryStoreCollector : CollectorDefinitionBase<QueryStoreCollector.Row>
 {
@@ -404,12 +401,10 @@ END;
         => new(ProductVersionProbeText);
 
     /// <summary>
-    /// The per-database payload both paths run (#1836): plain T-SQL on Azure, quote-doubled into
-    /// <c>[db].sys.sp_executesql N'...'</c> on-prem. Both select the same reader ordinals in the same order.
-    /// <para>Uses <c>@cutoff_time</c> from <see cref="BuildCutoffParameters"/>. Contains no double quotes or braces, so
-    /// interpolation and escaping leave it unchanged.</para>
-    /// <para>With <paramref name="backfill"/> (#2022) the window is two-sided (<c>&gt; @floor_time AND &lt; @ceiling_time</c>) and
-    /// ship order is <c>DESC</c>. The strict <c>&lt;</c> is safe because both bounded cuts complete the boundary tie group (#1960).</para>
+    /// The per-database payload both paths run (#1836): plain on Azure, quote-doubled into <c>sp_executesql</c> on-prem, so
+    /// it has no double quotes or braces. Same reader ordinals on both.
+    /// <para>With <paramref name="backfill"/> (#2022) the window is two-sided and shipped <c>DESC</c>. The strict <c>&lt;</c> is safe
+    /// because both bounded cuts complete the boundary tie group (#1960).</para>
     /// </summary>
     internal static string BuildPayloadBody(CollectorContext context, bool backfill = false, string? databaseName = null, bool divideByZeroTolerant = false)
     {
@@ -1047,12 +1042,10 @@ DROP TABLE IF EXISTS #pm_qs_slice;";
     }
 
     /// <summary>
-    /// One slice-combining <c>avg_*</c> column for <see cref="BuildPayloadBody"/> (#1907): the count-weighted mean of the slices.
-    /// A bare <c>AVG(qsrs.avg_x)</c> weights a 25-execution sliver like a 100-execution flush. Query Store exposes no total, so
-    /// <c>avg * count</c> recovers a slice's total. Pinned by test: every <c>avg_</c> column matches this shape.
-    /// <para>#10800: in the divide-by-zero retry shape (<see cref="BuildDivideByZeroTolerantPerItemQuery"/>) a slice's average can
-    /// read NULL, so the denominator counts only non-NULL slices and the result is NULL when none computes. The form stays on
-    /// one line so no line of the batch moves.</para>
+    /// One slice-combining <c>avg_*</c> column (#1907): the execution-weighted mean, since a bare <c>AVG</c> over-weights small
+    /// slices. Pinned by test: every <c>avg_</c> column matches this shape.
+    /// <para>#10800: in the divide-by-zero retry shape an average can read NULL, so only non-NULL slices are counted.
+    /// The form stays on one line so no batch line moves.</para>
     /// </summary>
     private static string WeightedAverage(bool divideByZeroTolerant, string column) =>
         divideByZeroTolerant
@@ -1060,11 +1053,10 @@ DROP TABLE IF EXISTS #pm_qs_slice;";
             : $"{column} = SUM(qsrs.{column} * qsrs.count_executions) / NULLIF(SUM(qsrs.count_executions), 0)";
 
     /// <summary>
-    /// The incremental cutoff both paths bind as <c>@cutoff_time</c>; 60 minutes back when nothing is stored.
-    /// <para>The catch-up clamp (<see cref="WatermarkPolicy"/>) is applied here, not only in the host's enumeration loop (#1836):
-    /// Query Store retains about 30 days (#1556), and the Azure per-database branch does not clamp. Clamping twice is a no-op.</para>
-    /// <para>Query Store flushes on DATA_FLUSH_INTERVAL_SECONDS (default 900s), so most 5-minute cycles return little. Do not
-    /// narrow the poll interval.</para>
+    /// The <c>@cutoff_time</c> both paths bind, 60 minutes back when nothing is stored.
+    /// <para>The catch-up clamp (<see cref="WatermarkPolicy"/>) is applied here too, because the Azure per-database path does
+    /// not clamp (#1836, #1556).</para>
+    /// <para>Query Store flushes on DATA_FLUSH_INTERVAL_SECONDS, so many cycles return little. Do not narrow the poll interval.</para>
     /// </summary>
     private static List<CollectorParameter> BuildCutoffParameters(CollectorContext context)
     {
@@ -1111,21 +1103,16 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
     }
 
     /// <summary>
-    /// Plan-XML fetch for one database (#2312): exactly the plans the caller names, in <c>plan_id</c> order, cut by a running
-    /// byte total. The store is the watermark: an empty missing set means no fetch runs.
-    /// <para>Separate from the runtime-stats query, whose time-ordered budget cut re-shipped the same plans (#2210). An explicit
-    /// id list leaves cut ids missing from the store, so a later cycle re-selects them.</para>
-    /// <para>The view decompresses <c>query_plan</c> on any access, so <c>DATALENGTH</c> costs a full <c>CONVERT</c> and the budget
-    /// bounds what is shipped, not what is decompressed (#2791). The caller caps the id list via
-    /// <see cref="QueryStorePlanXmlState.CandidatePlanCount"/>. <c>CONVERT</c> once in the candidate window: measuring with
-    /// <c>DATALENGTH(qsp.query_plan)</c> and joining back decompresses twice.</para>
-    /// <para><c>query_plan_hash</c> rides along as <c>CONVERT(varchar(64), ..., 1)</c> because it reads without decompressing and
-    /// detects an in-place rewrite.</para>
-    /// <para>The budget test is <c>running_bytes - plan_bytes &lt; budget</c>. With <c>&lt;= budget</c>, a plan larger than the
-    /// budget excludes every later row and is re-selected forever. Worst case is budget plus the largest plan.</para>
-    /// <para>A NULL <c>query_plan</c> counts as zero bytes and ships with NULL text, so the writer records a content-less map row.
-    /// A NULL budget predicate would re-select it forever. Readers guard <c>query_plan_text IS NOT NULL</c>.</para>
-    /// <para>Budget and ids are inlined as host-computed longs, never operator input. Never on the backfill path.</para>
+    /// Plan XML for exactly the named plans, in <c>plan_id</c> order, cut by a running byte budget (#2312). The store is the
+    /// watermark: cut ids stay missing and a later cycle re-selects them. Separate from the runtime query (#2210).
+    /// <para><c>query_plan</c> decompresses on any access, so the budget bounds only what ships (#2791): cap the id list
+    /// (<see cref="QueryStorePlanXmlState.CandidatePlanCount"/>) and <c>CONVERT</c> once, never <c>DATALENGTH</c> and re-join.</para>
+    /// <para><c>query_plan_hash</c> reads without decompressing and detects an in-place rewrite.</para>
+    /// <para>The budget test is <c>running_bytes - plan_bytes &lt; budget</c>, so an oversized plan still ships and is not
+    /// re-selected forever.</para>
+    /// <para>A NULL <c>query_plan</c> counts as zero bytes and ships as NULL text, giving a content-less map row. Readers
+    /// guard <c>query_plan_text IS NOT NULL</c>.</para>
+    /// <para>Ids and budget are inlined host-computed longs, never operator input. Never on the backfill path.</para>
     /// </summary>
     public CollectorQuery BuildPlanFetchByIdsQuery(string item, CollectorContext context, IReadOnlyList<long> planIds, long budgetBytes)
     {
@@ -1272,13 +1259,10 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
     }
 
     /// <summary>
-    /// Statement text for one database (#2312), cut by a byte budget: the sibling of <see cref="BuildPlanFetchByIdsQuery"/>
-    /// with the same store-as-watermark contract.
-    /// <para>No candidate-window estimator, because <c>DATALENGTH(query_sql_text)</c> is cheap. The caller may hand the whole
-    /// missing set, chunked for statement size.</para>
-    /// <para><c>query_hash</c> rides along as <c>CONVERT(varchar(64), ..., 1)</c>: <c>query_id</c> is unique only until a Query Store
-    /// reset renumbers it, so a differing hash means a different statement.</para>
-    /// <para><c>ROWS UNBOUNDED PRECEDING</c>, not the <c>RANGE</c> default, which tie-groups peers and forces a spool.</para>
+    /// Statement text for one database (#2312), byte-budgeted like <see cref="BuildPlanFetchByIdsQuery"/>. No candidate window:
+    /// <c>DATALENGTH(query_sql_text)</c> is cheap.
+    /// <para><c>query_hash</c> rides along because a Query Store reset renumbers <c>query_id</c>.</para>
+    /// <para><c>ROWS UNBOUNDED PRECEDING</c>: the <c>RANGE</c> default tie-groups peers and forces a spool.</para>
     /// </summary>
     public CollectorQuery BuildTextFetchByIdsQuery(string item, CollectorContext context, IReadOnlyList<long> queryIds, long budgetBytes)
     {
@@ -1404,11 +1388,9 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
     }
 
     /// <summary>
-    /// Backfill slice for one on-prem/RDS/MI database (#2022): <see cref="BuildPayloadBody"/> in backfill shape, nested like
-    /// <see cref="BuildPerItemQuery"/>. The window (<paramref name="floorUtc"/>, <paramref name="ceilingUtc"/>) is exclusive on
-    /// both ends. The ceiling is MIN(last_execution_time) already stored, since everything at or above it shipped complete. The
-    /// floor is the horizon the worker will not dig below. <see cref="CollectorContext.PerItemShippedBoundary"/> returns the
-    /// slice's oldest shipped row, the next ceiling.
+    /// Backfill slice for one on-prem/RDS/MI database (#2022). The window is exclusive at both ends: the ceiling is the
+    /// oldest stored last_execution_time, the floor the horizon not to dig below.
+    /// <see cref="CollectorContext.PerItemShippedBoundary"/> gives the next ceiling.
     /// </summary>
     public CollectorQuery BuildBackfillPerItemQuery(string item, CollectorContext context, DateTime floorUtc, DateTime ceilingUtc)
     {

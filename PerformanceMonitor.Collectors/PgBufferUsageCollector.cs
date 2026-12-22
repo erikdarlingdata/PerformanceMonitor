@@ -15,40 +15,20 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What is resident in shared buffers, by relation: <c>pg_buffercache</c> (#2544). A hit ratio says how often the pool
-/// worked, and this says WHAT IS IN IT: whether the working set fits and which relation occupies memory something else needs.
-///
-/// <para>Requires the <c>pg_buffercache</c> extension. Without it the query fails with 42P01, which
-/// <c>PostgresTargetProvider</c> maps to <see cref="CollectorTargetFault.ObjectMissing"/> and the worker records as a
-/// non-fatal EXTENSION_MISSING skip naming the extension (#3240). The extension cannot be referenced conditionally in plain
-/// SQL, because the parse fails before any guard runs. <c>pg_extension_availability</c> (#2545) reports whether it is one
-/// <c>CREATE EXTENSION</c> away. The hourly cadence keeps the miss from being per-minute noise.</para>
-///
-/// <para>Three correctness traps:</para>
-///
+/// What is resident in shared buffers, by relation (<c>pg_buffercache</c>, #2544). Without the extension the query fails with
+/// 42P01, which <c>PostgresTargetProvider</c> maps to <see cref="CollectorTargetFault.ObjectMissing"/> (EXTENSION_MISSING,
+/// #3240). SQL cannot reference it conditionally: the parse fails first. Readable by <c>pg_monitor</c>.
 /// <list type="number">
-/// <item><b><c>relfilenode</c> is NOT <c>oid</c>.</b> The join every published example writes,
-/// <c>pg_class.oid = pg_buffercache.relfilenode</c>, silently loses every table that has been rewritten
-/// (<c>VACUUM FULL</c>, <c>CLUSTER</c>, <c>TRUNCATE</c>). <c>pg_relation_filenode(oid)</c> is the correct key.</item>
-/// <item><b>Mapped catalogs carry <c>relfilenode = 0</c></b> in <c>pg_class</c> (seen on <c>pg_class</c> and
-/// <c>pg_proc</c>), so joining the raw column drops them too. <c>pg_relation_filenode()</c> resolves them as well.</item>
-/// <item><b>The pool is CLUSTER-wide and <c>pg_class</c> is per-database.</b> A relfilenode from another database can collide
-/// with a local OID and resolve to the WRONG NAME, so the name is resolved ONLY when the buffer belongs to the connected
-/// database, and other buffers keep their database name with a NULL relation.</item>
+/// <item><b><c>relfilenode</c> is NOT <c>oid</c></b>: joining <c>pg_class.oid</c> loses rewritten tables. Use
+/// <c>pg_relation_filenode(oid)</c>.</item>
+/// <item><b>Mapped catalogs carry <c>relfilenode = 0</c></b>, which <c>pg_relation_filenode()</c> also resolves.</item>
+/// <item><b>The pool is cluster-wide and <c>pg_class</c> is per-database</b>: names resolve only for the connected database,
+/// or another database's relfilenode can collide with a local OID and get the wrong name.</item>
 /// </list>
-///
-/// <para>Readable by <c>pg_monitor</c>. The full view is a scan of every buffer whose cost scales linearly with the pool,
-/// plus a temp-file spill for the function scan's own store (#9508). That is affordable hourly on a small pool and not on a
-/// large one, so the per-relation read is skipped above <see cref="PoolCapBuffers"/> and the pool totals come from
-/// <c>pg_buffercache_summary()</c>, which has no per-buffer row set.</para>
-///
-/// <para>Three shapes of run (#9508), decided each run from the pool size in <c>pg_settings</c>: at or under the cap, the
-/// per-relation rows. Over the cap, no <c>pg_buffercache</c> scan and one totals-only row (<c>buffers</c> NULL, no relation
-/// columns) that readers tell apart by that NULL. The pool totals come from <c>pg_buffercache_summary()</c> when <c>pg_proc</c>
-/// shows the function on this connection, else from a window over the scan. A target whose extension predates PostgreSQL 16
-/// and was never updated has no summary function: under the cap it reads as before, over the cap the totals-only row has the
-/// pool size and no used count, and the reader states the precondition <c>ALTER EXTENSION pg_buffercache UPDATE</c>. The
-/// collector never runs that statement.</para>
+/// <para>The per-relation scan costs in proportion to the pool and spills to temp (#9508), so over <see cref="PoolCapBuffers"/>
+/// it is skipped and one totals-only row (<c>buffers</c> NULL) comes from <c>pg_buffercache_summary()</c>. An extension never
+/// updated since before PostgreSQL 16 lacks that function: the row then has no used count and the reader asks for
+/// <c>ALTER EXTENSION pg_buffercache UPDATE</c>. The collector never runs it.</para>
 /// </summary>
 public sealed class PgBufferUsageCollector : PostgresCollectorDefinitionBase<PgBufferUsageCollector.Row>
 {
@@ -75,17 +55,12 @@ public sealed class PgBufferUsageCollector : PostgresCollectorDefinitionBase<PgB
     public const string CapBuffersMeasurement = "cap_buffers";
     public const string SummaryMissingMeasurement = "summary_missing";
 
-    /// <param name="RelationName">NULL when the buffer belongs to a different database (see the type header). NOT an unnamed
-    /// relation.</param>
-    /// <param name="AvgUsageCount">Mean clock-sweep usage count, 0-5. A relation whose buffers are all at 0 or 1 occupies memory
-    /// it is not earning.</param>
+    /// <param name="RelationName">NULL when the buffer belongs to another database, not an unnamed relation.</param>
+    /// <param name="AvgUsageCount">Mean clock-sweep usage count, 0-5.</param>
     /// <param name="Buffers">NULL only on the totals-only row of a run that skipped the per-relation scan (#9508).</param>
-    /// <param name="DirtyBuffers">On a totals-only row, the dirty buffers of the whole pool (NULL when the
-    /// summary function is missing).</param>
-    /// <param name="PoolBuffersTotal">Total buffers in the pool, repeated on every row so a caller can
-    /// compute a share without a second read.</param>
-    /// <param name="PoolBuffersUsed">NULL only on a totals-only row whose pool used count is unknown because
-    /// the target has no <c>pg_buffercache_summary()</c>.</param>
+    /// <param name="DirtyBuffers">On a totals-only row, the whole pool's dirty buffers (NULL without the summary function).</param>
+    /// <param name="PoolBuffersTotal">Total buffers in the pool, repeated on every row.</param>
+    /// <param name="PoolBuffersUsed">NULL only on a totals-only row when the target has no <c>pg_buffercache_summary()</c>.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? RelationName,
@@ -239,12 +214,8 @@ ORDER BY buffers DESC NULLS LAST";
     };
 
     /// <summary>
-    /// Two minutes, because the cost is the input scan and no LIMIT reduces it. <c>pg_buffercache</c> materialises one row per
-    /// shared buffer and takes buffer partition locks while it does, and the aggregate needs all of them. The output is bounded
-    /// (grouped per relation, with an eight-buffer floor), the read is not.
-    ///
-    /// <para>Without an override a slow scan ends as <c>Exception while reading from stream</c>, an unclassified Npgsql failure
-    /// (how #2617 presented). A classified timeout says which collector was too slow.</para>
+    /// Two minutes: <c>pg_buffercache</c> materialises one row per shared buffer under partition locks, so no LIMIT bounds the read.
+    /// Without the override a slow scan ends as an unclassified <c>Exception while reading from stream</c> (#2617).
     /// </summary>
     public override int? CommandTimeoutSecondsOverride => 120;
 

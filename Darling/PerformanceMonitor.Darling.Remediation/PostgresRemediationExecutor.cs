@@ -21,19 +21,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Remediation;
 
 /// <summary>
-/// The server write code for one monitored PostgreSQL server (#5632): kill one backend with <c>pg_terminate_backend</c>, with a
-/// dry run. Like <see cref="SqlServerRemediationExecutor"/>, it takes a <see cref="ServerActionPermit"/> first and refuses a
-/// permit issued for another action, server or object before it reads the secret or opens a connection.
-/// <para><b>Backend identity.</b> The agent names a backend by the <c>backend_id</c> the collector stores (and
-/// <c>get_pg_blocking</c> and <c>get_pg_session_states</c> return): the backend's start time in whole epoch seconds, then its pid
-/// zero-padded to seven digits. The caller unpacks it into <c>pid</c> and <c>startEpoch</c>, and the agent also passes the pid,
-/// which must agree. <see cref="KillSql"/> checks both in the same statement that terminates. The start second is not a full
-/// guarantee: on Windows a pid can come back within about a second, so two backends can share a pid and a start second.</para>
-/// <para><b>Read first.</b> <see cref="FactsSql"/> reads the target's row and what the remediation login may do to it, so a refusal
-/// can say which grant is missing. It decides nothing about identity: the kill statement does. When the kill matches nothing,
-/// <see cref="AfterSql"/> reads the backend after it and says which refusal it was (gone or reused). When it signalled, the same
-/// read runs once after a short wait to say whether the backend is still there.</para>
-/// <para>Azure SQL Database kill is not built. This class is PostgreSQL only.</para>
+/// The server write code for one monitored PostgreSQL server (#5632): kill one backend, with a dry run. It takes a
+/// <see cref="ServerActionPermit"/> and refuses one for another action, server or object before it reads the secret or
+/// opens a connection.
+/// <para><b>Backend identity.</b> <c>backend_id</c> is the start time in epoch seconds then the pid padded to seven
+/// digits, and the agent passes the pid too, which must agree. <see cref="KillSql"/> checks both in the terminating
+/// statement. Not a full guarantee: on Windows a pid can return within a second.</para>
+/// <para><see cref="FactsSql"/> only names a missing grant and decides nothing about identity.
+/// <see cref="AfterSql"/> says whether the backend is gone, reused or still there.</para>
 /// </summary>
 public sealed class PostgresRemediationExecutor
 {
@@ -63,13 +58,11 @@ public sealed class PostgresRemediationExecutor
     }
 
     /// <summary>
-    /// What the kill is decided from: the target's row and what the signed-in login may do to it. A login that cannot see a
-    /// backend's details (no <c>pg_read_all_stats</c>, not its role) gets NULL for all but a few columns, including
-    /// <c>start_epoch</c>. <c>pg_has_role(.., 'USAGE')</c> is the test the server itself uses (privileges, not only membership).
-    /// <para>Every relation, function, type and operator is schema-qualified with <c>pg_catalog</c> and the login sets search_path
-    /// to <c>pg_catalog</c> (<see cref="RemediationConnection.PostgresSearchPathOption"/>), so a same-named object in another schema
-    /// is never used. <c>extract(.. FROM ..)</c>, <c>coalesce</c>, <c>current_user</c> and <c>::bigint</c> are syntax the parser
-    /// resolves to pg_catalog itself.</para>
+    /// The target's row and what the login may do to it. A login without <c>pg_read_all_stats</c> or the role sees
+    /// NULL for most columns, <c>start_epoch</c> included. <c>pg_has_role(.., 'USAGE')</c> is the server's own test.
+    /// <para>Every relation, function, type and operator is <c>pg_catalog</c>-qualified and search_path is
+    /// <c>pg_catalog</c> (<see cref="RemediationConnection.PostgresSearchPathOption"/>), so a same-named object elsewhere
+    /// is never used.</para>
     /// </summary>
     internal const string FactsSql = @"
 SELECT a.pid,
@@ -96,14 +89,13 @@ LEFT JOIN pg_catalog.pg_roles AS r ON r.oid OPERATOR(pg_catalog.=) a.usesysid
 WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
 
     /// <summary>
-    /// The kill: the identity check and the termination are one statement. The start second is derived as the collector derives the
-    /// one in <c>backend_id</c> (<c>extract(epoch FROM backend_start)::bigint</c>), and a backend with no visible start time
-    /// matches nothing. No row means nothing was signalled. A row is <c>pg_terminate_backend</c>'s answer. It never matches the
-    /// tool's own backend, a Darling session (<c>application_name</c> starting <c>PerformanceMonitorDarling</c> with the monitoring
-    /// role (<c>@monitoring_role</c>, unset means the application name alone) or the remediation role, or the remediation role with
-    /// any application name), or anything but a client session: the <see cref="KillRefusal"/> check is repeated in the terminating
-    /// statement. A write with <c>@check_activity</c> also matches nothing unless <c>xact_start</c> and <c>state_change</c> are still
-    /// what the dry run read, and a NULL equals only a NULL (#7109).
+    /// The kill: identity check and termination in one statement. The start second is derived as in
+    /// <c>backend_id</c>, and
+    /// an invisible start time matches nothing. No row means nothing was signalled. It never matches its own backend, a
+    /// Darling session (<c>PerformanceMonitorDarling</c> application name with the monitoring or remediation role, the
+    /// remediation role with any name, or the name alone when <c>@monitoring_role</c> is unset) or a non-client backend.
+    /// With <c>@check_activity</c>, <c>xact_start</c> and <c>state_change</c> must match the dry run, NULL to NULL
+    /// (#7109).
     /// </summary>
     internal const string KillSql = @"
 SELECT pg_catalog.pg_terminate_backend(a.pid)
@@ -265,12 +257,9 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     internal static readonly AsyncLocal<TimeProvider?> OpenClockSeam = new();
 
     /// <summary>
-    /// Opens the remediation connection and returns it open, or the refusal that says why it is not (the connection is then
-    /// disposed). A sign-in the connection's rules refuse (<see cref="RemediationConnection.BuildPostgresConnectionString"/>:
-    /// SCRAM-SHA-256 only, over TLS, with channel binding unless the certificate is verified) or a <c>postgres</c> database the login
-    /// may not open is a refusal that says what to change. A transport error is retried once (<see cref="PostgresConnectionOpen"/>)
-    /// and the first error is logged when the second open gets past it. The helper builds the second open's string from the same
-    /// string this method passes, so the password is on it.
+    /// Opens the remediation connection, or returns a refusal (connection disposed). The rules allow only SCRAM-SHA-256
+    /// over TLS, with channel binding unless the certificate is verified. A transport error is retried once
+    /// (<see cref="PostgresConnectionOpen"/>) with the same string, password included, and the first error is logged.
     /// </summary>
     private static async Task<(NpgsqlConnection? Connection, RemediationResult? NotOpened)> OpenAsync(
         string connectionString, string name, bool dryRun, RemediationLogin login, ILogger logger, CancellationToken ct)

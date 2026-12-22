@@ -14,34 +14,26 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis.Baselines;
 
 /// <summary>
-/// The monitored target's clock over ONE baseline window, reduced to three numbers the bucket SQL can key on without a time-zone database of its own
-/// (#3653 item 12): the single offset transition inside the window (or the window's end when there is none), and the UTC offset before and after it.
+/// The target's clock over one baseline window, reduced to the single offset transition inside it (or the window end) and the
+/// offsets before and after (#3653), so bucket SQL keys on local time: keying on UTC pools two local hours across a DST change.
 ///
-/// <para>Hour-of-week baselines key on the target's LOCAL clock. Keying on UTC pooled two different local hours across a DST change, so a "Tue 22:00"
-/// bucket was a time nobody on that server keeps. The clock comes from <c>server_properties.utc_offset_minutes</c> and <c>time_zone_id</c> (V134,
-/// a Windows zone id, NULL on a pre-2022 engine).</para>
+/// <para>A zone changes offset at most once in a 30-day window, so a step function is exact and runs identically on PostgreSQL
+/// and DuckDB (<c>AT TIME ZONE</c> would need a Windows-to-IANA mapping). <see cref="LocalClockWindow.LocalKey"/> uses the same
+/// numbers, so SQL and lookup agree. No transition binds <c>before == after</c>, no <c>server_properties</c> row binds 0/0
+/// (UTC keying).</para>
 ///
-/// <para>Three numbers and not <c>AT TIME ZONE</c>: a zone name in SQL would need the Windows-to-IANA mapping bound as text, a different tz database per engine
-/// and a second statement shape for the offset-only fallback. A zone changes offset at most once in a 30-day window, so over this window it IS a step
-/// function: <c>collection_time + (CASE WHEN collection_time &lt; transition THEN before ELSE after END) * INTERVAL '1' MINUTE</c>. That runs byte-identical on
-/// PostgreSQL and DuckDB, and <see cref="LocalClockWindow.LocalKey"/> uses the same three numbers, so the key the SQL wrote and the key the provider looks up
-/// cannot disagree. No transition, or an offset-only fallback, binds <c>before == after</c>. No <c>server_properties</c> row binds 0/0, which is UTC keying.</para>
-///
-/// <para>Nothing keyed is stored: the hour and day-of-week key exists only in the query text and the providers' 1-hour cache, so no migration re-buckets.</para>
-///
-/// <para>Shared by Lite <c>BaselineProvider</c> and Darling <c>PgBaselineProvider</c> so the two cannot drift on how a row's time becomes a bucket.
-/// Pure math with no store dependency.</para>
+/// <para>Nothing keyed is stored, so no migration re-buckets. Shared by both baseline providers.</para>
 /// </summary>
 public sealed class BaselineLocalClock
 {
     /// <summary>
-    /// The bucket key's time source for BOTH SQL dialects: <c>collection_time</c> shifted to the target's local clock by the piecewise offset. Bound parameters after
-    /// the providers' <c>$1 server_id, $2 window start, $3 analysis time</c>: <c>$4</c> the transition instant (naive UTC, the window end when there is none),
-    /// <c>$5</c> the offset in minutes before it, <c>$6</c> the offset after it. Parenthesized so it can be cast and EXTRACTed from.
+    /// The bucket key's time source for BOTH SQL dialects: <c>collection_time</c> shifted by the piecewise offset. After
+    /// <c>$1 server_id, $2 window start, $3 analysis time</c>: <c>$4</c> the transition (naive UTC, the window end if none),
+    /// <c>$5</c> the offset minutes before it, <c>$6</c> after. Parenthesized so it can be cast and EXTRACTed from.
     ///
-    /// <para>The shared <c>RobustTierScaffold</c> in each provider extracts hour, dow and date from this. An arm with its own <c>EXTRACT</c> (the two event-family arms)
-    /// must extract from THIS and not from bare <c>collection_time</c>. Neither engine enforces that: a statement that references only <c>$1..$3</c> while six
-    /// parameters are bound runs without complaint and would key on UTC silently. The census tests in both test projects are the enforcement.</para>
+    /// <para>An arm with its own <c>EXTRACT</c> (the two event-family arms) must extract from THIS, not bare <c>collection_time</c>:
+    /// a statement referencing only <c>$1..$3</c> runs without complaint and keys on UTC silently.
+    /// <c>LocalClockBucketKeyTests</c> in both test projects enforce it.</para>
     /// </summary>
     public const string LocalCollectionTimeSql =
         "(collection_time + (CASE WHEN collection_time" + OffsetStepSql;
@@ -77,15 +69,12 @@ public sealed class BaselineLocalClock
     }
 
     /// <summary>
-    /// The target's clock over <c>[windowStartUtc, windowEndUtc)</c>, from the two <c>server_properties</c> columns as the provider read them (newest row with an offset).
-    ///
-    /// <para>Preference order: the zone id when present and resolvable on this host, because only it knows WHEN the offset changed inside the window. Else the stored
-    /// offset as a fixed shift for the whole window (the note says once that the days across a transition are off). Else UTC, the keying before this file existed.
-    /// A resolvable id whose offset at the window end disagrees with the stored offset is still the zone's answer, since the snapshot could be from the other side of the transition.</para>
+    /// The target's clock over <c>[windowStartUtc, windowEndUtc)</c>. Prefers a zone id resolvable on this host (only it knows when
+    /// the offset changed), even if its end offset disagrees with the stored one, then the stored offset as a fixed shift, then UTC.
     /// </summary>
     /// <param name="timeZoneId">
-    /// <c>server_properties.time_zone_id</c>: a Windows zone id on a 2022+ engine, NULL before. <see cref="TimeZoneInfo.FindSystemTimeZoneById"/> accepts Windows ids on
-    /// Linux and macOS when ICU is present. An invariant-globalization host lands on the offset fallback with the note.
+    /// <c>server_properties.time_zone_id</c>: a Windows zone id (2022+), else NULL. Linux and macOS resolve it with ICU, and an
+    /// invariant-globalization host takes the offset fallback.
     /// </param>
     /// <param name="utcOffsetMinutes"><c>server_properties.utc_offset_minutes</c>: the offset in force at the snapshot.</param>
     /// <param name="windowStartUtc">The baseline window's inclusive start (<c>$2</c>), naive UTC.</param>

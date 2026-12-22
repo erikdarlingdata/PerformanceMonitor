@@ -55,11 +55,9 @@ public class ServerManager
     private static int ConnectionCheckTimeoutSeconds => App.ConnectionTimeoutSeconds;
 
     /// <summary>
-    /// Detection query for the connectivity check: engine edition, version, UTC offset, RDS and msdb access, all from scalar
-    /// functions needing no special permission. It carries no <c>FROM sys.dm_os_sys_info</c>: that DMV requires VIEW DATABASE
-    /// STATE, which an Azure SQL DB monitoring login often lacks, and the dependency made the probe throw and mis-detect
-    /// Azure SQL DB (EngineEdition 5) as on-prem (#1535). Columns: 0 sql_version, 1 major_version, 2 utc_offset,
-    /// 3 engine_edition, 4 is_aws_rds, 5 has_msdb_access, 6 edition_name (#6893).
+    /// The connectivity check's detection query, using only scalar functions needing no special permission.
+    /// <para>No <c>FROM sys.dm_os_sys_info</c>: it needs VIEW DATABASE STATE, often missing on Azure SQL DB, and the failure
+    /// mis-detected it as on-prem (#1535).</para>
     /// </summary>
     internal const string DetectionQueryText = @"
         SELECT /* PerformanceMonitorLite */
@@ -112,12 +110,10 @@ public class ServerManager
     public string? HostRecordSaveProblem => _hostBindings.SaveProblem;
 
     /// <summary>
-    /// The first-run step for a user with no record of confirmed settings (see <see cref="ServerHostBindings.BindOnFirstRun"/>).
-    /// <paramref name="hadLiteData"/> is <see cref="ServerHostBindings.IsFirstStartInUsedFolder"/>, otherwise nothing is bound.
-    /// An upgrading user gets bound only the servers they collected from: one whose storage name
-    /// (<see cref="RemoteCollectorService.GetServerNameForStorage"/>) is in <paramref name="storedServerNames"/>, compared
-    /// case-insensitively. A saved password alone does not count, since it is kept by server id and says nothing about the
-    /// host. Returns how many servers were bound.
+    /// First-run binding for a user with no confirmed settings (<see cref="ServerHostBindings.BindOnFirstRun"/>). Binds nothing
+    /// unless <paramref name="hadLiteData"/>, and then only servers whose storage name is in
+    /// <paramref name="storedServerNames"/> (case-insensitive). A saved password alone does not count, as it says nothing
+    /// about the host. Returns the number bound.
     /// </summary>
     public int BindHostsOnFirstRun(bool hadLiteData, IReadOnlyCollection<string> storedServerNames)
     {
@@ -205,13 +201,10 @@ public class ServerManager
     }
 
     /// <summary>
-    /// The #1236 per-server alert delivery-mode override for the id the alert engine keys on, or <c>null</c> to inherit
-    /// <c>App.AlertDeliveryMode</c>. The id is a hash of the storage name and is not stored on the
-    /// <see cref="ServerConnection"/>, so the mapping back is a scan.
-    ///
-    /// <para>One authority: the answer also decides whether the send core's per-metric repeat ceiling applies (#3430), so a
-    /// caller that resolved it differently would exempt its alerts from a bound every other alert obeys. A caller holding the
-    /// <see cref="ServerConnection"/> reads <see cref="ServerConnection.AlertDeliveryModeOverride"/> directly.</para>
+    /// The per-server delivery-mode override (#1236) for the engine's id, or <c>null</c> to inherit
+    /// <c>App.AlertDeliveryMode</c>. The id is a hash not stored on <see cref="ServerConnection"/>, hence the scan.
+    /// <para>Resolve it here only, as it also decides the per-metric repeat ceiling (#3430). A holder of the
+    /// <see cref="ServerConnection"/> reads <see cref="ServerConnection.AlertDeliveryModeOverride"/>.</para>
     /// </summary>
     public AlertNotificationMode? ResolveAlertDeliveryModeOverride(int serverId)
     {
@@ -252,14 +245,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// The server that already holds the id <paramref name="candidate"/> would collect under (#4789), or <c>null</c> when free.
-    ///
-    /// <para>servers.json is keyed by GUID, but collected rows are keyed by <see cref="RemoteCollectorService.GetServerId"/>,
-    /// a 32-bit hash of the storage name. Two different servers can hash to one id and then mix their histories in every tab,
-    /// which the GUID check in <see cref="AddServer"/> cannot see.</para>
-    ///
-    /// <para>The holder is the first other server (a different <see cref="ServerConnection.Id"/>). Callers tell a duplicate
-    /// from a collision with <see cref="IsSameServer"/>.</para>
+    /// The other server that already holds the id <paramref name="candidate"/> would collect under (#4789), or <c>null</c>.
+    /// <para>Rows are keyed by a 32-bit hash of the storage name, so two servers can collide and mix histories, which
+    /// <see cref="AddServer"/>'s GUID check cannot see. <see cref="IsSameServer"/> tells a duplicate from a collision.</para>
     /// </summary>
     internal ServerConnection? FindServerIdHolder(ServerConnection candidate)
     {
@@ -981,12 +969,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// Checks the connection status of every server whose data collection is on, skipping servers that need interactive
-    /// authentication (e.g., MFA).
-    ///
-    /// <para>#9084: a server with collection off gets no query from this check, and the check forgets its last answer so
-    /// nothing shows a live status for it. A person's own Connect or the Edit dialog's Test calls
-    /// <see cref="CheckConnectionAsync"/> directly. Turning collection back on puts the server in the next cycle.</para>
+    /// Checks every server with collection on, skipping those needing interactive authentication.
+    /// <para>#9084: a server with collection off gets no query here and its last answer is forgotten. Connect and the Edit
+    /// dialog's Test call <see cref="CheckConnectionAsync"/> directly.</para>
     /// </summary>
     public Task CheckAllConnectionsAsync() =>
         CheckAllConnectionsAsync(id => CheckConnectionAsync(id, allowInteractiveAuth: false));
@@ -1084,16 +1069,11 @@ public class ServerManager
     }
 
     /// <summary>
-    /// Imports server connections from an external servers.json file. A server this installation already monitors (same
-    /// address, database and read-only intent, in any letter case) is skipped, and every other one is added with its original
-    /// GUID so Credential Manager entries still resolve.
-    ///
-    /// <para>An entry whose derived id a different server already holds is not added (#4789), because both would collect into
-    /// one DuckDB server_id. It is counted apart from a skipped duplicate and logged as a warning. The holder is looked for
-    /// among the servers already here plus the entries this import accepted, so the second of two colliding entries is
-    /// refused too. A server already here (same name or GUID) is a duplicate however the ids fall.</para>
-    ///
-    /// Returns (imported count, skipped count, collided count).
+    /// Imports servers from an external servers.json, keeping GUIDs so Credential Manager entries resolve. A server already
+    /// monitored (address, database, read-only intent, any case, or same name or GUID) is skipped.
+    /// <para>An entry whose derived id a different server holds, here or earlier in this import, is refused, counted apart
+    /// and logged (#4789).</para>
+    /// Returns (imported, skipped, collided).
     /// </summary>
     public (int Imported, int Skipped, int Collided) ImportServersFromFile(string serversJsonPath)
     {

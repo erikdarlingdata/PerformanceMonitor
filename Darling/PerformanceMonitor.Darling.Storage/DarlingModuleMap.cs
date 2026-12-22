@@ -16,11 +16,8 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The retained <c>(server_name, sql_handle) → module</c> attribution table. query_stats' <c>object_name</c> is stitched from
-/// procedure_stats at read time (#1568), but raw procedure_stats is dropped at 4 days, so an old-window query_stats panel
-/// needs this table as the join's retained source. It accumulates one row per distinct handle.
-/// Created at runtime in the worker's setup, not a versioned migration, not a collector table, not a hypertable, and not
-/// subject to tiered retention (like <see cref="PgTableTuning"/>).
+/// The retained <c>(server_name, sql_handle) → module</c> map: query_stats' <c>object_name</c> is joined from procedure_stats (#1568),
+/// whose raw rows are dropped before old windows are read. Created at runtime, not a migration, hypertable or retention tier.
 /// </summary>
 public static class DarlingModuleMap
 {
@@ -54,12 +51,9 @@ public static class DarlingModuleMap
     public static readonly TimeSpan WatermarkSlack = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// How far behind the watermark the daily refresh re-reads (#5519). It repairs rows the 15-minute path misses: a
-    /// procedure_stats row committed more than <see cref="WatermarkSlack"/> after its <c>collection_time</c> sits behind the
-    /// watermark. 30 hours covers the daily 24-hour cadence plus a margin for late commits. A flat two days
-    /// (<see cref="RefreshSql"/>) cost 88 to 103 s per call on a 43-server store, and <see cref="MaxLookback"/> still caps it.
-    /// A purge pass delayed more than 6 hours past its cadence can still leave a gap. The first daily purge pass after a
-    /// restart runs it too (#5578).
+    /// How far behind the watermark the daily refresh re-reads (#5519), catching rows committed more than <see cref="WatermarkSlack"/>
+    /// after their <c>collection_time</c>. It covers the daily cadence plus a margin, capped by <see cref="MaxLookback"/>. A purge delayed
+    /// past the margin can still leave a gap. It also runs on the first daily purge after a restart (#5578).
     /// </summary>
     public static readonly TimeSpan DailyRepairSlack = TimeSpan.FromHours(30);
 
@@ -75,11 +69,9 @@ public static class DarlingModuleMap
     internal const string LastSeenWidthSql = "interval '" + LastSeenWidthMinutesText + " minutes'";
 
     /// <summary>
-    /// W: how far a stored <c>last_seen</c> may trail the newest <c>procedure_stats</c> time for its handle. A refresh rewrites
-    /// a same-name handle only when its new <c>collection_time</c> is more than W past the stored <c>last_seen</c>.
-    /// W is four recent-refresh widths (15 minutes each), and each reader of <c>last_seen</c> widens its bound by W (the module
-    /// CTE reads a row when <c>last_seen &gt;= window start - W</c>), so a handle seen inside the window never drops out. A wider
-    /// W writes less but widens the band at the window start where a handle last seen before it reads its module name.
+    /// How far a stored <c>last_seen</c> may trail the newest <c>procedure_stats</c> time. Readers widen their bound by it
+    /// (<c>last_seen &gt;= window start - W</c>), so a handle seen in the window never drops out. Wider writes less, but more handles
+    /// last seen before the window start still show a module name.
     /// </summary>
     public static readonly TimeSpan LastSeenWidth = TimeSpan.FromMinutes(int.Parse(LastSeenWidthMinutesText, System.Globalization.CultureInfo.InvariantCulture));
 
@@ -88,38 +80,20 @@ public static class DarlingModuleMap
     private const string SourceColumns = "server_name, sql_handle, database_name, schema_name, object_name, max(collection_time) AS collection_time";
 
     /// <summary>
-    /// The <c>src</c> grouping (#5583). Grouping first collapses the raw procedure_stats rows to one per (server, handle, names)
-    /// before the tail's <c>DISTINCT ON</c> sorts them: on a large store the ungrouped read spilled 2.19 GB to sort 10.6 M rows
-    /// (35.5 s), and the grouped one ran in 8.3 s with no spill.
-    /// The names are in the key so the newest group is the newest row, its names win, and <c>last_seen</c> and the watermark are
-    /// unchanged. NULL names group together. Two rows at the same newest time with different names pick arbitrarily.
-    /// The planner overestimates the groups about 60x, so other statistics could still plan Sort + GroupAggregate, which is no
-    /// worse than before.
+    /// The <c>src</c> grouping (#5583): collapses raw rows per (server, handle, names) before <c>DISTINCT ON</c> sorts them, which
+    /// otherwise spills. Names are in the key so the newest group is the newest row. NULL names group together, and ties pick either.
     /// </summary>
     private const string SourceGroupBy = "GROUP BY server_name, sql_handle, database_name, schema_name, object_name";
 
     /// <summary>
-    /// The statement tail both refreshes share, after their own <c>WITH src AS (...)</c> head: upsert the latest attribution
-    /// per handle from <c>src</c>, then advance the watermark in the same statement.
-    /// The map accumulates: a handle that stops appearing keeps its last-known attribution. The ON CONFLICT only advances a
-    /// row, so a stale run cannot overwrite a fresher attribution. The watermark only moves forward (GREATEST), never past the
-    /// store's clock (LEAST, or one future-stamped row would pin it there), and an empty <c>src</c> leaves it alone.
-    ///
-    /// <para>The <c>ORDER BY</c> that DISTINCT ON requires is also a deterministic ascending order on the conflict key, so
-    /// concurrent refreshes lock rows in the same order and the batch-upsert deadlock (#1801) cannot form. Do not drop or
-    /// reorder it. The outer <c>ORDER BY</c> keeps that order once the stored-row filter wraps the DISTINCT ON.</para>
-    ///
-    /// <para>A handle is written only when the map needs it (#5824, #10228): no stored row, a stored row with no
-    /// <c>last_seen</c>, or its newest time is not behind the stored one and either a name differs or it is more than
-    /// <see cref="LastSeenWidth"/> past the stored <c>last_seen</c>. A newest time behind the stored one never writes.</para>
-    ///
-    /// <para>The filter runs before the insert, in the feeding <c>SELECT</c>: the stored row is probed per handle through the
-    /// primary key, and <c>OFFSET 0</c> keeps that probe a lateral subquery the planner cannot flatten into a scan of the whole
-    /// map. An <c>ON CONFLICT ... WHERE</c> that rejects a row still locks it (a full-page image after a checkpoint), so the
-    /// update arm repeats the two tests only for a row a concurrent refresh wrote between the filter's read and the insert.</para>
-    ///
-    /// <para>Returns one row: map rows written, the watermark after the statement (null when <c>src</c> was empty), and the
-    /// distinct handles <c>src</c> held.</para>
+    /// The tail both refreshes share after their <c>WITH src AS (...)</c>: upserts the latest names per handle and advances the watermark,
+    /// forward only and never past the store's clock (a future-stamped row would pin it). An empty <c>src</c> leaves it alone.
+    /// A stale run cannot overwrite a newer attribution. Returns rows written, the watermark, and distinct handles.
+    /// <para>Do not drop or reorder the <c>ORDER BY</c>s: ascending conflict-key order keeps concurrent refreshes from deadlocking
+    /// (#1801).</para>
+    /// <para>Only needed rows are written (#5824, #10228), filtered before the insert: <c>OFFSET 0</c> stops the planner flattening the
+    /// stored-row probe into a full-map scan, and a rejecting <c>ON CONFLICT ... WHERE</c> still locks the row. The update arm repeats
+    /// the tests for a row a concurrent refresh wrote in between.</para>
     /// </summary>
     private const string UpsertAndAdvanceTail = @"up AS (
     INSERT INTO collect.module_map (server_name, sql_handle, database_name, schema_name, object_name, last_seen)
@@ -170,14 +144,10 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st),
        (SELECT count(*) FROM (SELECT DISTINCT server_name, sql_handle FROM src) AS handles_read)::integer";
 
     /// <summary>
-    /// The full refresh, for an empty map or one with no watermark (see <see cref="DarlingModuleMap.RefreshAsync"/>): upserts the
-    /// latest <c>(server_name, sql_handle) → names</c> from the last two days of procedure_stats and advances the watermark
-    /// (see <see cref="UpsertAndAdvanceTail"/>).
-    ///
-    /// <para><c>now()</c> is bare here, alone in the store's SQL, and safe only on margin. <c>collection_time</c> is naive UTC and
-    /// <c>now()</c> is <c>timestamptz</c>, so the session TimeZone shifts the 48-hour window to between 34 and 60 hours. 34h
-    /// still covers the refresh cadence and 60h is inside <c>TimescaleSupport.RawRetentionInterval</c> (4 days). Shorten the
-    /// cadence past 34h or the raw retention past 60h and this must become a bound parameter.</para>
+    /// The full refresh, for an empty map or one with no watermark (<see cref="DarlingModuleMap.RefreshAsync"/>).
+    /// <para>The bare <c>now()</c> is a <c>timestamptz</c> against naive UTC <c>collection_time</c>, so the session TimeZone shifts the
+    /// 48-hour window (34 to 60 hours). Bind it as a parameter if the refresh interval passes 34h or raw retention
+    /// (<c>TimescaleSupport.RawRetentionInterval</c>) drops under 60h.</para>
     /// </summary>
     public const string RefreshSql = @"WITH src AS (
     SELECT " + SourceColumns + @"

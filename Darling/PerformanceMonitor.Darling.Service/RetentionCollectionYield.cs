@@ -27,36 +27,17 @@ public interface ICollectionPressure
 }
 
 /// <summary>
-/// The real signal (#5592): collection is "behind" when either arm holds. Both read state the worker already keeps, so there
-/// is no second counter beside the one "Collection Falling Behind" (#4732) is judged on.
+/// The real signal (#5592): collection is behind when either arm holds, both read from state the worker keeps, as
+/// "Collection Falling Behind" (#4732) is.
 /// <list type="number">
-/// <item><description><b>Skipping a real share of slots</b>: over the last <see cref="SkipWindowMinutes"/> minutes at least
-/// <see cref="SkipMinCount"/> slots were skipped and they are at least <see cref="SkipSharePerMille"/> thousandths of the slots
-/// that came due. It uses the same per-minute buckets and two-part test as <c>FleetGateReport.IsBehind</c>
-/// (<see cref="FleetGateStats.SlotsInLastMinutes"/>) on a shorter window. A rule on any single skipped slot or any body running
-/// 30 s read "behind" in most windows of a normal day, so a drain that backs off for it never finishes.
-/// <list type="bullet">
-/// <item><description><b>Share, 2.5%</b>: half the alert's 5% (<c>DarlingSelfAlertEvaluator.FleetGateBehindPercent</c>), so the
-/// drain backs off before the alert fires and a normal day does not hold it.</description></item>
-/// <item><description><b>Window, 10 minutes.</b> The stats keep whole minutes, so the read covers 9 to 10 minutes. A shorter
-/// window lets the minimum decide, and a longer one averages a burst away.</description></item>
-/// <item><description><b>Minimum, 3 slots.</b> It matters only on a small fleet, where 2.5% of a thin window is under one slot.
-/// The alert counts 20 skipped slots over 60 minutes, which is six disjoint windows, so a drain held just under the minimum
-/// lets 6 x (minimum - 1 + 1 slot of slop between reads) skip an hour: 18 at 3, 24 at 4. Three is the largest that stays under 20.
-/// It does not decide whether a real hang holds the drain, since one hang skips about 19 slots. It only keeps a one- or
-/// two-slot blip from doing so.</description></item>
+/// <item><description><b>Skipped slots</b>: within <see cref="SkipWindowMinutes"/> at least <see cref="SkipMinCount"/> were
+/// skipped and their share of due slots reaches <see cref="SkipSharePerMille"/> thousandths, tighter than the alert so the
+/// drain backs off first. The two-part test is <c>FleetGateReport.IsBehind</c>'s.</description></item>
+/// <item><description><b>Settling</b>: within <see cref="SettleWindow"/> of <see cref="MarkCollectionStarted"/>. The first
+/// collections run heavy, and a slot counts as skipped only when its run ends, so the share cannot see them
+/// early.</description></item>
 /// </list>
-/// A wait from this arm lasts until the skips age out of the window, and the drain's own cap
-/// (<see cref="RetentionCollectionYield.MaxWaitSeconds"/>) lets one batch through every five minutes. A pass's waits together
-/// stop at half its budget (<see cref="RetentionCollectionYield.WaitBudgetFraction"/>).</description></item>
-/// <item><description><b>The service is still settling</b>: collection started less than <see cref="SettleWindow"/> ago. The
-/// clock is monotonic and starts when the sweep loop starts collecting (<see cref="MarkCollectionStarted"/>), after the store
-/// retries and migrations. Until then the signal reads settling. The first collections after a start run heavy, and the share
-/// cannot see them early: first bodies are spread over <see cref="DarlingWorker.ColdStartSpreadSeconds"/> seconds, then queue
-/// behind the gate, and a slot counts as skipped only when its run ends.</description></item>
-/// </list>
-/// There is no arm for a body that runs long. Any limit low enough to catch a hang early fires on a normal day, and the skip
-/// share counts a long body the moment it ends.
+/// There is no arm for a long body: any limit low enough to catch a hang early fires on a normal day.
 /// </summary>
 internal sealed class CollectionPressure : ICollectionPressure
 {
@@ -133,24 +114,17 @@ internal sealed class CollectionPressure : ICollectionPressure
 }
 
 /// <summary>
-/// Makes the retention drain give way to collection (#5592). One instance per pass, carried on the pass's
-/// <see cref="RetentionWalPacer"/> (<see cref="RetentionWalPacer.Yield"/>), so the paced drain loop in
-/// <see cref="DarlingRetention"/> (<c>DrainBatchesAsync</c>) is the single place it applies. The WAL pacer alone does not
-/// bound the reads and index work each batch does, and those compete with the collectors' writes.
-///
-/// <para>Three rules, all pure over the injected signal, clock and delay:</para>
+/// Makes the retention drain give way to collection (#5592), one instance per pass on its <see cref="RetentionWalPacer"/>,
+/// applied in <c>DarlingRetention.DrainBatchesAsync</c>. The WAL pacer does not bound a batch's reads and index work.
 /// <list type="number">
-/// <item><description><b>Before each batch</b>, wait while collection is behind (<see cref="ICollectionPressure"/>),
-/// re-checking every <see cref="RecheckSeconds"/>. One wait is bounded by <see cref="MaxWaitSeconds"/>, so a fleet that is
-/// behind for its own reasons still sees a batch every few minutes. A pass's waits together stop at half its budget
-/// (<see cref="WaitBudgetFraction"/>), or a pass that is always behind would spend its budget before the first batch of
-/// most tables. The first batch of a table is not exempt, because the small tables are where skips showed up.</description></item>
-/// <item><description><b>After each batch</b>, pause for the batch's run time times <see cref="PauseFactor"/> (1, so the drain
-/// deletes at most half the time), at most <see cref="MaxPauseSeconds"/>. The pause comes before the WAL pacer's wait, and that
-/// wait refills by elapsed time, so the two overlap and do not add.</description></item>
-/// <item><description><b>A wall budget</b> (<see cref="DefaultWallBudget"/>): a pass that has run that long, waits included,
-/// stops at the next batch boundary. That is normal control flow: the run record and the Query Store warm-up still run, and
-/// the next pass continues from the rows left.</description></item>
+/// <item><description><b>Before each batch</b>, wait while behind (<see cref="ICollectionPressure"/>), capped by
+/// <see cref="MaxWaitSeconds"/> per wait and <see cref="WaitBudgetFraction"/> of the budget per pass, so a fleet that is
+/// always behind still drains. A table's first batch waits too, since small tables are where skips showed.</description></item>
+/// <item><description><b>After each batch</b>, pause for its run time times <see cref="PauseFactor"/>, at most
+/// <see cref="MaxPauseSeconds"/>. It comes before the WAL pacer's wait, which refills by elapsed time, so the two
+/// overlap.</description></item>
+/// <item><description><b>Wall budget</b> (<see cref="DefaultWallBudget"/>): a pass stops at the next batch boundary. That is
+/// normal: the run record and Query Store warm-up still run, and the next pass continues.</description></item>
 /// </list>
 /// </summary>
 internal sealed class RetentionCollectionYield

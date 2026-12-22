@@ -24,11 +24,8 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class DarlingQueryStoreReadableSecondary
 {
     /// <summary>
-    /// The three facts <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges, in one round trip:
-    /// the newest collected <c>ag_replica_role</c>, whether the server names a <c>query_store_replica</c>, and how many databases
-    /// in the newest <c>query_store_health</c> capture carry the readable-secondary bit (not counting tempdb and databases whose
-    /// Query Store is OFF, which have no rows to read). Also the newest successful <c>query_store</c> and <c>query_store_hints</c> runs
-    /// newer than that capture. $1 server_id. #8570: the newest capture time is read once and every part reads that value.
+    /// The facts <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges, in one round trip ($1 server_id).
+    /// The newest capture time is read once and every part uses that value (#8570).
     /// </summary>
     public const string FactsSql = @"
 WITH newest AS (
@@ -92,12 +89,10 @@ LEFT JOIN LATERAL (
         (await JudgeAsync(postgres, serverId, serverName, healthCaptureRefreshes, ownRunMaxAge: null, commandTimeoutSeconds, cancellationToken)).Message;
 
     /// <summary>
-    /// #8541: whether the scheduler's gate on <c>query_store_hints</c> stands down for a slot. It does when the judgment calls the
-    /// server a readable secondary (the collector's own run that captured no database counts only while no older than
-    /// <see cref="OwnRunProbeInterval"/>), and on that run alone: a successful run within the interval that stored no row found no
-    /// database to capture, so the gate holds even when the capture has aged out of retention. Past the interval the gate opens for one
-    /// run, so a server that stopped being a secondary is found within the hour. The reads keep
-    /// <see cref="MessageAsync(NpgsqlDataSource, int, string, bool, int, CancellationToken)"/>: a run that stored no row does not say why.
+    /// #8541: whether the scheduler's <c>query_store_hints</c> gate stands down for a slot: the server is judged a readable secondary, or
+    /// the collector's own run within <see cref="OwnRunProbeInterval"/> stored no row, even after the capture ages out of retention.
+    /// Past the interval the gate opens for one run, so a server that stopped being a secondary is found. The reads keep
+    /// <see cref="MessageAsync(NpgsqlDataSource, int, string, bool, int, CancellationToken)"/>: a run with no row does not say why.
     /// </summary>
     public static async Task<bool> GateStandsDownAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, bool healthCaptureRefreshes, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
@@ -146,23 +141,19 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #8402: the one judgment the scheduler's gate, <c>get_collection_health</c> and the Query Store reads apply to a server's facts:
-    /// <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> with the frozen-capture rule in front of it.
-    /// The newest <c>query_store_health</c> capture counts while that collector can refresh it (<paramref name="healthCaptureRefreshes"/>).
-    /// When it cannot, the capture is frozen at the role the server had when it was taken, and only an Availability Group role in the
-    /// newest <c>ag_replica_role</c> overrules it (<see cref="RoleAnswers"/>): a frozen all-secondary capture under PRIMARY is a
-    /// failover. A null, Standalone or other role carries no answer (the properties collector writes Standalone for a readable standby
-    /// and for a primary promoted after a failover alike), so the newest successful <c>query_store</c> run newer than the capture
-    /// decides by its enumeration. The enumeration skips readable secondaries and Query Store OFF databases, so a run that found
-    /// databases (<paramref name="newerRunFanout"/> above zero) leaves the capture out. A run that found none corroborates the frozen
-    /// capture. A run from before the capture, or none (<paramref name="newerRunExists"/> false), decides nothing and the role decides.
-    /// Null when the server is not a readable secondary under that rule, or a <c>query_store_replica</c> is set for it.
-    /// This form judges without the <c>query_store_hints</c> collector's own run.
+    /// #8402: the shared judgment of the scheduler's gate, <c>get_collection_health</c> and the Query Store reads. Null when the server is
+    /// not a readable secondary or has a <c>query_store_replica</c>. The newest <c>query_store_health</c> capture counts while that
+    /// collector can refresh it (<paramref name="healthCaptureRefreshes"/>). A frozen one is overruled only by an Availability Group role
+    /// (<see cref="RoleAnswers"/>), as under PRIMARY it is a failover. A null, Standalone or other role answers nothing (Standalone covers
+    /// a readable standby and a promoted primary), so the newest successful <c>query_store</c> run after the capture decides: it skips
+    /// secondaries, so databases found drop the capture and none found corroborates it. With no later run the role decides.
+    /// This form ignores the <c>query_store_hints</c> run.
     /// </summary>
-    /// <param name="healthDatabases">Databases in the newest capture, leaving out tempdb and any database whose Query Store is OFF.</param>
+    /// <param name="healthDatabases">Databases in the newest capture, without tempdb and any with Query Store OFF.</param>
     /// <param name="healthSecondaryDatabases">Of those, how many carry the readable-secondary bit.</param>
-    /// <param name="newerRunFanout">The databases the newest successful <c>query_store</c> run newer than the capture found to read (<c>fanout_item_count</c>); null when it found none, or when there is no such run.</param>
-    /// <param name="newerRunExists">Whether a successful <c>query_store</c> run newer than the capture is logged at all. A run from before the capture decides nothing.</param>
+    /// <param name="newerRunFanout">Databases the newest successful <c>query_store</c> run after the capture found
+    /// (<c>fanout_item_count</c>), null when none or no run.</param>
+    /// <param name="newerRunExists">Whether a successful <c>query_store</c> run after the capture is logged at all.</param>
     public static string? Message(
         string serverName, string? agReplicaRole, int healthDatabases, int healthSecondaryDatabases, bool replicaConfigured, bool healthCaptureRefreshes,
         long? newerRunFanout, bool newerRunExists) =>
@@ -171,13 +162,12 @@ LEFT JOIN LATERAL (
             newerRunFanout, newerRunExists, ownRunCapturedNothing: false);
 
     /// <summary>
-    /// #8541: <see cref="Message(string, string?, int, int, bool, bool, long?, bool)"/> with the <c>query_store_hints</c> collector's
-    /// own newest run as a fact. That collector skips a database whose <c>readonly_reason</c> carries the readable-secondary bit, so a
-    /// successful run newer than the capture that stored no row (<paramref name="ownRunCapturedNothing"/>) found no database to capture.
-    /// It keeps a frozen capture counting whatever the role reads: the forwarder of a distributed availability group (a cross-region
-    /// read replica among them) reports PRIMARY for its local group while every database's Query Store is a secondary's. A newer
-    /// <c>query_store</c> run that found databases overrules it, and a run that stored a marker row leaves the decision to the role and
-    /// the <c>query_store</c> run.
+    /// #8541: <see cref="Message(string, string?, int, int, bool, bool, long?, bool)"/> plus the <c>query_store_hints</c> collector's
+    /// newest run. That collector skips secondaries, so a successful run after the capture with no row
+    /// (<paramref name="ownRunCapturedNothing"/>) keeps a frozen capture counting whatever the role: a distributed AG
+    /// forwarder (such as a cross-region read replica) reports PRIMARY while every database's Query Store is a
+    /// secondary's. A newer <c>query_store</c> run that found databases overrules it, and a run that stored a marker
+    /// row leaves it to the role and that run.
     /// </summary>
     public static string? Message(
         string serverName, string? agReplicaRole, int healthDatabases, int healthSecondaryDatabases, bool replicaConfigured, bool healthCaptureRefreshes,
@@ -205,13 +195,11 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// Whether the newest successful <c>query_store_hints</c> run newer than the capture stored no row at all
-    /// (<paramref name="rowsCollected"/> zero, as the run log writes it, null when there is no such run), and is no older than
-    /// <paramref name="maxAge"/> when one is given (<paramref name="ageSeconds"/> on the store's clock).
+    /// Whether the newest successful <c>query_store_hints</c> run after the capture stored no row (<paramref name="rowsCollected"/> 0,
+    /// null when no such run), within <paramref name="maxAge"/> when given (<paramref name="ageSeconds"/> on the store's clock).
     /// </summary>
-    /// <paramref name="note"/> is the run's <c>error_message</c>: a note other than
-    /// <see cref="CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote"/> (a failed database read, or the pass budget ended the
-    /// loop) means not every database was read, so the run is no answer.
+    /// <paramref name="note"/> is the run's <c>error_message</c>: any note but
+    /// <see cref="CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote"/> means not every database was read, so the run is no answer.
     public static bool OwnRunCapturedNothing(long? rowsCollected, double? ageSeconds, TimeSpan? maxAge, string? note) =>
         rowsCollected == 0
         && (string.IsNullOrWhiteSpace(note) || OwnRunSaysSecondary(note))

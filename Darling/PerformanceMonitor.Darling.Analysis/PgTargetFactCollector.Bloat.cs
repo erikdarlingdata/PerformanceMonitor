@@ -18,28 +18,15 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The table bloat trend read over <c>pg_table_bloat_stats</c>: for every table with a usable estimate in the lookback,
-    /// the latest sample beside the earliest, ranked by growth of <c>bloat_bytes_estimate</c>, the top <c>$7</c> rows. Each
-    /// row carries the server-wide population counts, and one row of counts with NULL table columns is returned when no
-    /// table qualified (the <c>LEFT JOIN</c> against the summary), so the caller can tell "nothing grew" from "nothing could
-    /// be estimated" from "no rows".
-    ///
-    /// <para>Usable means <c>estimate_unavailable</c> is FALSE, and a NULL flag reads as unavailable. <c>PgMigrations.V85</c>
-    /// records the estimator reporting 88.59 % against a true 0.50 % when the monitoring role could not see
-    /// <c>pg_stats</c>, with the flag as the only witness. A table whose flag flipped inside the lookback contributes only
-    /// its usable samples.</para>
-    ///
-    /// <para>Trend, never spot. The graded quantity is <c>growth_bytes</c> = latest − earliest estimate across the
-    /// lookback, only for tables whose latest <c>heap_bytes</c> is at or over the size floor (<c>$4</c> =
-    /// <see cref="PgTargetScorer.BloatSizeFloorBytes"/>). The spot percentage is carried but never ranked or graded.
-    /// <c>tables_over_line</c> applies the same two-arm line the scorer grades (<c>$5</c> bytes, <c>$6</c> fraction of the
-    /// earlier estimate, where an earlier zero passes the fraction arm so the bytes arm decides). Window functions run
-    /// before the <c>LIMIT</c>, so the counts are over every qualifying table.</para>
-    ///
-    /// <para><c>$2</c>/<c>$3</c> are the lookback bounds (<see cref="PgTargetScorer.BloatLookbackDays"/> before the window
-    /// end, to the window end), not the pass window, because bloat moves in days. The fact stamps the span it read.</para>
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (naive UTC), <c>$4</c> heap floor bytes, <c>$5</c> growth
-    /// line bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit.
+    /// Table bloat trend over <c>pg_table_bloat_stats</c>: the top <c>$7</c> tables by growth of <c>bloat_bytes_estimate</c>
+    /// from earliest to latest usable sample, with population counts. When none qualify, one row of counts with NULL table
+    /// columns tells "nothing grew" from "nothing estimable" from "no rows".
+    /// <para>Usable means <c>estimate_unavailable</c> is FALSE (NULL reads unavailable): the estimator is badly wrong when the
+    /// role cannot see <c>pg_stats</c> (<c>PgMigrations.V85</c>).</para>
+    /// <para>Graded on growth, never the spot percentage, for tables whose latest <c>heap_bytes</c> is at least <c>$4</c>
+    /// (<see cref="PgTargetScorer.BloatSizeFloorBytes"/>). The growth line is <c>$5</c> bytes and <c>$6</c> fraction of the
+    /// earlier estimate (an earlier zero passes the fraction arm).</para>
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (<see cref="PgTargetScorer.BloatLookbackDays"/>, naive UTC).
     /// </summary>
     public const string PgTargetTableBloatTrendSql = @"
 WITH " + PgCurrentCapture.TableBloatCte + @",
@@ -145,19 +132,13 @@ LEFT JOIN ranked AS t ON TRUE
 ORDER BY t.growth_bytes DESC NULLS LAST, t.heap_bytes DESC";
 
     /// <summary>
-    /// The index bloat trend read over <c>pg_index_bloat</c>, the daily sibling of <see cref="PgTargetTableBloatTrendSql"/>.
-    /// Usable means <c>skipped_reason IS NULL</c> (the collector writes <c>est_bloat_pct</c> and
-    /// <c>est_reclaimable_bytes</c> NULL under that condition, so a suppressed estimate never reads as zero bloat,
-    /// <c>PgMigrations.V114</c>). The graded quantity is growth of <c>est_reclaimable_bytes</c> (#2561, bytes never a
-    /// percentage), the size floor is on the latest <c>index_bytes</c>, and an index needs <c>$8</c> samples in the
-    /// lookback before it is ranked.
-    ///
-    /// <para>The population columns add what the index table alone can say: how many indexes' latest row was skipped
-    /// (<c>indexes_skipped</c>), how many distinct reasons those carried (counts, never the prose), how many estimable
-    /// indexes are over the floor (<c>indexes_over_floor</c>, so "insufficient samples" differs from "nothing over the
-    /// floor"), and whether any row saw the pgstattuple extension installed.</para>
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (naive UTC), <c>$4</c> index floor bytes, <c>$5</c> growth
-    /// line bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit, <c>$8</c> minimum samples.
+    /// The index bloat trend over <c>pg_index_bloat</c>, sibling of <see cref="PgTargetTableBloatTrendSql"/>. Usable means
+    /// <c>skipped_reason IS NULL</c>, since the estimate is NULL otherwise (<c>PgMigrations.V114</c>). Graded on growth in
+    /// bytes (#2561), with the floor on the latest <c>index_bytes</c> and at least <c>$8</c> samples.
+    /// <para>Population columns separate skipped, "insufficient samples" and "nothing over the floor", and note whether
+    /// pgstattuple was seen.</para>
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (naive UTC), <c>$4</c> floor bytes, <c>$5</c>/<c>$6</c> growth line,
+    /// <c>$7</c> row limit.
     /// </summary>
     public const string PgTargetIndexBloatTrendSql = @"
 WITH " + PgCurrentCapture.IndexBloatCte + @",
@@ -279,20 +260,12 @@ LEFT JOIN ranked AS t ON TRUE
 ORDER BY t.growth_bytes DESC NULLS LAST, t.index_bytes DESC";
 
     /// <summary>
-    /// <c>PG_BLOAT_TREND</c> (the table whose bloat-bytes estimate grew most across the lookback, with the top three by
-    /// name) and <c>PG_INDEX_BLOAT_TREND</c> (the same over the daily index estimate) (#3691). Two reads, each behind its
-    /// own degrade so a missing table (a pre-V85 or pre-V94 store) costs only its own fact. There is no anomaly detector,
-    /// because hourly and daily cadences are too sparse for hour-of-week buckets.
-    ///
-    /// <para>No rows in the lookback gives no fact, never a zero. Rows give one fact per key, so
-    /// <c>get_analysis_facts</c> shows the population even when nothing graded, and when nothing could grade the fact
-    /// says which honesty gate withheld it (<see cref="PgTargetScorer.BloatUnavailableReasonKey"/>).</para>
-    ///
-    /// <para>Every command sets <c>CommandTimeout = FactCommandTimeoutSeconds</c> and every store call passes
-    /// <c>context.CancellationToken</c>. The lookback is <see cref="PgTargetScorer.BloatLookbackDays"/> before the window
-    /// end, longer than the pass window and stamped on the fact. Nothing divides by
-    /// <see cref="AnalysisContext.ObservedDurationMs"/>: growth is a level differenced across the object's own samples,
-    /// and the one-minute coverage fraction would misdescribe an hourly series.</para>
+    /// <c>PG_BLOAT_TREND</c> and <c>PG_INDEX_BLOAT_TREND</c> (#3691): the largest estimate growth over the lookback. Each read
+    /// degrades on its own, so a missing table (old store) costs only its fact. No anomaly detector: the cadence is too sparse.
+    /// <para>No rows gives no fact. When nothing could grade, the fact says why
+    /// (<see cref="PgTargetScorer.BloatUnavailableReasonKey"/>).</para>
+    /// <para>Every command sets <c>CommandTimeout = FactCommandTimeoutSeconds</c> and passes
+    /// <c>context.CancellationToken</c>. Never divide growth by <see cref="AnalysisContext.ObservedDurationMs"/>.</para>
     /// </summary>
     private async partial Task CollectBloatFactsAsync(AnalysisContext context, List<Fact> facts)
     {
