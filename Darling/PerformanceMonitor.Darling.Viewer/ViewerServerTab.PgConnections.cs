@@ -51,9 +51,11 @@ public partial class ViewerServerTab
         await LoadPgSessionEndingsAsync(startUtc, endUtc, timer);
     }
 
+    private string PgConnectionGrouping() => (PgConnectionGroupByCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "User";
+
     private async Task LoadPgConnectionGroupsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
-        var label = (PgConnectionGroupByCombo.SelectedItem as ComboBoxItem)?.Content as string ?? "User";
+        var label = PgConnectionGrouping();
         PgConnectionsGrid.Columns[0].Header = label;
         if (PgCollectorIsGatedOff("pg_connection_stats"))
         {
@@ -64,6 +66,12 @@ public partial class ViewerServerTab
 
         var (totals, groups) = await Timed(timer, "PostgreSQL connection groups read",
             _dataService.GetPgConnectionGroupsAsync(_server.ServerId, startUtc, endUtc, label.ToLowerInvariant(), PgConnectionGroupLimit));
+
+        /* A newer pick has its own read running: this answer would fill the grid under the wrong heading. */
+        if (label != PgConnectionGrouping())
+        {
+            return;
+        }
 
         ClientStep(timer, "PostgreSQL connections grid build", () => PgConnectionsGrid.ItemsSource = PgDisplay.ConnectionRows(groups));
         PgConnectionsNote.Text = groups.Count == 0

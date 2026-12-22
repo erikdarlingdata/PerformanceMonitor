@@ -1563,15 +1563,15 @@ export const POSTGRES_TABS = [
         "newest configuration snapshot, one row per setting",
         "No configuration snapshot to audit yet. The configuration collector runs hourly, so a server added in the last hour has none, and that says nothing about its logging."
       ),
+      /* #12769: who holds the connections, and how the count moves. */
+      ...fanout("get_pg_connection_trend", { server, hours: ctx.hours }, pgConnectionTrendSpecs(ctx)),
+      pgConnectionBreakdownPanel("get_pg_connections", server, ctx),
       /* Directly UNDER the query shapes, because that is the question it answers (#2539). A statement whose
          time makes no sense from its row count usually spilled, and pg_stat_database's temp counters are the
          only evidence of that we collect — the statement stats themselves cannot see it. The deadlock and
          rollback counters ride along because they come from the same free read; the raw blks_hit / blks_read
          columns do not, because `cache_hit_pct` and the read's own `cache_finding` say what they are for
          without a third and fourth column of block counts to be misread as a workload measure. */
-      /* #12769: who holds the connections, and how the count moves. */
-      ...fanout("get_pg_connection_trend", { server, hours: ctx.hours }, pgConnectionTrendSpecs(ctx)),
-      pgConnectionBreakdownPanel("get_pg_connections", server, ctx),
       ...fanout("get_pg_database_stats", { server, hours: ctx.hours, limit: 20 }, [
         {
           title: "Database Activity",
