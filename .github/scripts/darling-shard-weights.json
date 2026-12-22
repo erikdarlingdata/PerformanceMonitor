@@ -3588,7 +3588,6 @@
     "Darling.Tests.ServerScopePhaseSplitTests": 0.13,
     "Darling.Tests.ServerStoreCredentialTests": 0,
     "Darling.Tests.ServerTabColumnGroupsPinTests": 0.01,
-    "Darling.Tests.ServerTabGridColumnPinTests": 0.02,
     "Darling.Tests.ServerTabToolbarAndTooltipsTests": 0,
     "Darling.Tests.ServerTagCoverageTests": 0,
     "Darling.Tests.ServerTagDeleteWarningTests": 0,

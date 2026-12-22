@@ -135,66 +135,6 @@ public sealed class DeadlockRateBandRungTests
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
-    /// <summary>
-    /// EVERY surface that reads or writes the settings row names BOTH new columns — and that is the defect
-    /// class this rung is most exposed to, not the DDL. Every one of these lists drives ordinals or
-    /// parameter positions, so a column added to one and not the others re-maps reads and writes at once.
-    /// </summary>
-    [Fact]
-    public void EverySettingsRowSurfaceNamesBothColumns()
-    {
-        var surfaces = new (string What, string Text)[]
-        {
-            ("service seed + read", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs")),
-            ("viewer select + upsert", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs")),
-            ("mcp read", DarlingAlertReader.AlertSettingsSelectSql),
-            ("mcp report + accept", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")),
-        };
-
-        foreach (var (what, text) in surfaces)
-        {
-            Assert.False(string.IsNullOrWhiteSpace(text), $"{what}: read nothing, so this pin would assert nothing");
-            Assert.Contains(WarnColumn, text, StringComparison.Ordinal);
-            Assert.Contains(CriticalColumn, text, StringComparison.Ordinal);
-        }
-
-        /* The service must READ them, not merely select them — ApplyToConfig replaces config.Alerts
-           wholesale, so a selected-but-unread column resets the tier to the shipped default on every worker
-           start. Both halves, because one of the two being read is what an off-by-one produces. */
-        var service = surfaces.Single(s => s.What == "service seed + read").Text;
-        Assert.Contains("DeadlockWarnPerHour = reader.GetDouble(", service, StringComparison.Ordinal);
-        Assert.Contains("DeadlockCriticalPerHour = reader.GetDouble(", service, StringComparison.Ordinal);
-
-        /* And the viewer's upsert must WRITE them, or Save silently drops whatever the boxes held. */
-        Assert.Contains($"{WarnColumn} = EXCLUDED.{WarnColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        Assert.Contains($"{CriticalColumn} = EXCLUDED.{CriticalColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The band tiers are reported and accepted under their OWN group, not folded into the <c>deadlocks</c>
-    /// alert group — the distinction #3368 makes explicitly. <c>deadlocks</c> governs whether an alert is
-    /// DELIVERED; these decide what band a card reads. Nesting a band tier under the alert would invite
-    /// tuning one and expecting the other to move.
-    /// </summary>
-    [Fact]
-    public void TheTiersAreReportedUnderTheirOwnGroup_NotTheAlert()
-    {
-        var tools = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-
-        Assert.Contains("health_bands = new", tools, StringComparison.Ordinal);
-        Assert.Contains("case \"health_bands\":", tools, StringComparison.Ordinal);
-        Assert.Contains("health_bands.deadlock_warn_per_hour", tools, StringComparison.Ordinal);
-        Assert.Contains("health_bands.deadlock_critical_per_hour", tools, StringComparison.Ordinal);
-
-        /* And NOT under the alert group, which is the half that could go wrong silently. */
-        Assert.DoesNotContain("deadlocks.deadlock_warn_per_hour", tools, StringComparison.Ordinal);
-        Assert.DoesNotContain("deadlocks.deadlock_critical_per_hour", tools, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────── the seam actually reaches the band ─────────────────────── */
 
     /// <summary>

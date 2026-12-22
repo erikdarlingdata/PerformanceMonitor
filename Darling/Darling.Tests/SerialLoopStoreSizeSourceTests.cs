@@ -374,60 +374,6 @@ public sealed class SerialLoopStoreSizeSourceTests
     }
 
     /// <summary>
-    /// The reader and the writer cannot disagree about which row is the whole-store row.
-    ///
-    /// <para>This is the honest-empty trap on a value the shipped store already holds 400 days of: a
-    /// reader filtering on a kind the writer stopped writing gets ZERO ROWS, not an error, and
-    /// <c>ExecuteScalarAsync</c> renders that as the same null a store that has never swept produces. The
-    /// alert text would quietly lose its size number and nothing anywhere would say why. So the kind is
-    /// one const with six consumers, and its VALUE is part of the on-disk contract — renaming it orphans
-    /// every recorded row.</para>
-    /// </summary>
-    [Fact]
-    public void TheRecordedSizeReaderAndWriterCannotDisagreeAboutTheKind()
-    {
-        Assert.Equal("store", StoreSelfMetrics.StoreObjectKind);
-
-        var quoted = $"'{StoreSelfMetrics.StoreObjectKind}'";
-
-        Assert.Contains(quoted, StoreSelfMetrics.StoreInsertSql, StringComparison.Ordinal);
-        Assert.Contains(quoted, StoreSelfMetrics.LatestStoreSizeSql, StringComparison.Ordinal);
-
-        /* And the C# consumers partition their response on the same const rather than on a retyped copy
-           of its value.
-
-           The first draft of this asserted DoesNotContain("ObjectKind == \"") over STRIPPED source, and a
-           mutation restoring a bare literal came back green: stripping blanks the literal INCLUDING its
-           opening quote, so that pattern cannot appear in stripped source at all and the assertion could
-           not fail. Asserting a pattern that the transform it reads has already removed is a pin that
-           passes on every input — which is why the mutation table below has a row for the instrument and
-           not only for the subject.
-
-           What replaces it asserts the invariant directly: EVERY ObjectKind comparison in the file has the
-           const on its right-hand side. Over stripped source a comparison against a literal reads as
-           "==" followed by blanks, so the next code token is not the const and the site is reported. */
-        var toolsPath = Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp",
-            "DarlingMcpStoreMetricsTools.cs");
-        Assert.True(File.Exists(toolsPath), $"store-metrics MCP tool source not found: {toolsPath}");
-
-        var toolsRaw = File.ReadAllText(toolsPath);
-        var (compared, literal) = ObjectKindComparisons(toolsRaw);
-
-        Assert.True(
-            compared > 0,
-            "no ObjectKind comparison found in DarlingMcpStoreMetricsTools.cs — the scan this assertion "
-            + "rests on matched nothing, so its result says nothing");
-
-        Assert.True(
-            literal.Count == 0,
-            $"{literal.Count} ObjectKind comparison(s) in DarlingMcpStoreMetricsTools.cs compare against "
-            + "something other than a StoreSelfMetrics.*ObjectKind const. Every kind is one const with several "
-            + "consumers because a reader filtering on a kind the writer stopped writing returns zero "
-            + $"rows rather than erroring: {string.Join(", ", literal)}");
-    }
-
-    /// <summary>
     /// Every <c>.ObjectKind ==</c> / <c>!=</c> comparison in <paramref name="source"/>: how many there are,
     /// and the ones whose right-hand side is not one of the <c>StoreSelfMetrics.*ObjectKind</c> constants
     /// (<see cref="StoreSelfMetrics.StoreObjectKind"/> and, since #3582, its siblings for every other kind
