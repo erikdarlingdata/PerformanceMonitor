@@ -74,23 +74,17 @@ public static class RemediationConnection
     public const string PostgresSearchPathOption = "-c search_path=pg_catalog,pg_temp";
 
     /// <summary>
-    /// The remediation connection to a monitored PostgreSQL server (#5632): the monitoring connection's host and port, the TLS rule
-    /// of <see cref="PostgresSslMode"/>, the remediation login, 15-second connect and 30-second command budgets, no pooling, and an
-    /// application name that says so in <c>pg_stat_activity.application_name</c>. Because its login can end sessions it differs
-    /// from the monitoring connection:
+    /// The remediation connection to a monitored PostgreSQL server (#5632): the monitoring host and port,
+    /// <see cref="PostgresSslMode"/>, the remediation login, no pooling. Its login can end sessions, so:
     /// <list type="bullet">
-    /// <item>It always opens <c>postgres</c>: pg_stat_activity and pg_terminate_backend are cluster-wide, and a database somebody
-    /// else owns never applies its settings here.</item>
+    /// <item>It always opens <c>postgres</c>: terminate is cluster-wide, and another owner's database settings never apply.</item>
     /// <item>It sets <c>search_path</c> to <c>pg_catalog, pg_temp</c> at sign-in (<see cref="PostgresSearchPathOption"/>).</item>
-    /// <item>Npgsql type loading is off (<c>Server Compatibility Mode=NoTypeLoading</c>), so the first statement is the caller's own,
-    /// which reads the search_path (<see cref="PerformanceMonitor.Common.PostgresSearchPathPin.ReadSql"/>) and refuses to go on unless
-    /// it is pinned (<see cref="PerformanceMonitor.Common.PostgresSearchPathPin"/>). Statements then use built-in types only (or cast
-    /// to text).</item>
-    /// <item>SCRAM-SHA-256 only: a server that asks for a clear text or MD5 password, or none, is refused before the password is
-    /// sent.</item>
-    /// <item>Unless the certificate is verified in full, SCRAM channel binding is required, which ties the sign-in to the TLS session.
-    /// It needs TLS, so a server without TLS is refused and the connection never retries without it (see
-    /// <see cref="PostgresSslMode"/>).</item>
+    /// <item><c>Server Compatibility Mode=NoTypeLoading</c>, so the caller's first statement reads the search_path
+    /// (<see cref="PerformanceMonitor.Common.PostgresSearchPathPin.ReadSql"/>) and refuses to go on unless pinned.
+    /// Statements then use built-in types only (or cast to text).</item>
+    /// <item>SCRAM-SHA-256 only: a server asking for clear text, MD5 or no password is refused before the password is sent.</item>
+    /// <item>Unless the certificate is verified in full, SCRAM channel binding is required. It needs TLS, so a server without
+    /// TLS is refused and never retried without it.</item>
     /// </list>
     /// </summary>
     internal static string BuildPostgresConnectionString(RemediationServer server, RemediationLogin login)
@@ -120,12 +114,9 @@ public static class RemediationConnection
     }
 
     /// <summary>
-    /// The TLS mode of the PostgreSQL remediation connection. The certificate is verified in full only when the entry asks for
-    /// encryption beyond Optional and does not trust the server certificate. Every other entry requires TLS because SCRAM channel
-    /// binding exists only on TLS. <see cref="SslMode.Prefer"/> is never used (#10242): after any TLS-attempt failure before the
-    /// server's last sign-in message, Npgsql reopens without TLS, that attempt can only end in the channel binding refusal, and the
-    /// refusal replaces the real reason. A wrong password is such a failure. A refused CONNECT (42501 or 3D000) comes after that
-    /// message and is replaced only when a TLS attempt loses the server's answer to a reset.
+    /// TLS mode: full verification only when encryption beyond Optional is asked and the certificate is not trusted blindly.
+    /// Otherwise TLS is still required, as SCRAM channel binding needs it. Never <see cref="SslMode.Prefer"/> (#10242): after
+    /// a failed TLS attempt Npgsql reopens without TLS, and the channel binding refusal then hides the real reason.
     /// </summary>
     internal static SslMode PostgresSslMode(RemediationServer server) =>
         server.EncryptMode?.Trim().ToUpperInvariant() == "OPTIONAL" || server.TrustServerCertificate ? SslMode.Require : SslMode.VerifyFull;
