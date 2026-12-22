@@ -31,13 +31,13 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #5632: <c>get_plan_force_precheck</c>, a store-only read of "can this Query Store plan be forced, and what should a person see first". It writes
-/// nothing and never connects to the monitored server.
-/// <para>The verdict blocks only a force that cannot work: <c>blocked</c> for <c>plan_not_found</c> or <c>plan_already_forced</c>, else <c>not_blocked</c>.
-/// Every other fact that fired is a <c>warning</c> the caller weighs, because the product sets no limit on a force. The read never says a force is safe.
-/// A check the store cannot answer is listed in <c>unknown</c>. Executions, minutes since last run and rows per call are facts with no threshold.</para>
-/// <para>Compiled parameter values are customer values. They ride under <c>compiled_value</c>, which <c>mcp.dataDetail</c> masks or withholds, and are never
-/// logged or put in a warning.</para>
+/// <c>get_plan_force_precheck</c>, a store-only read of whether a Query Store plan can be forced and what to check first (#5632).
+/// It writes nothing and never connects to the monitored server.
+/// <para>The verdict is <c>blocked</c> only for <c>plan_not_found</c> or <c>plan_already_forced</c>, else <c>not_blocked</c>. Other
+/// facts are <c>warning</c>s, because the product sets no limit on a force, and the read never says a force is safe. A check the
+/// store cannot answer is listed in <c>unknown</c>.</para>
+/// <para>Compiled parameter values are customer values: they go only under <c>compiled_value</c>, which <c>mcp.dataDetail</c>
+/// masks or withholds, and are never logged or put in a warning.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanForcePrecheckTools
@@ -607,11 +607,10 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     }
 
     /// <summary>
-    /// The gate. The target is the current PLAN_REGRESSION finding's own when there is one (<see cref="FactRemediation.ExtractPlanRegressionTargets"/>), with the
-    /// plan swapped to plan_id. Without one it comes from the store rows with every finding-only field at its default, and the two finding-only blockers go to
-    /// <c>unknown</c>.
-    /// <para>Every gate blocker rides as a warning under its own name, except <c>already_forced</c> on the candidate itself: that is the pre-check's own
-    /// <c>plan_already_forced</c> blocker, so the method returns true instead. <c>already_forced</c> for another plan stays a warning (an agent may replace a force).</para>
+    /// The gate. The target comes from the current PLAN_REGRESSION finding when there is one, with plan_id swapped in, else
+    /// from store rows with finding-only fields at their defaults and the two finding-only blockers in <c>unknown</c>.
+    /// <para>Each gate blocker is a warning under its own name, except <c>already_forced</c> on the candidate itself: that is
+    /// <c>plan_already_forced</c>, so the method returns true. On another plan it stays a warning (an agent may replace a force).</para>
     /// </summary>
     private static async Task<bool> AddGateWarningsAsync(
         NpgsqlDataSource postgres, int serverId, string database, long queryId, PlanFold candidate, DateTime windowEnd, ILogger? logger,

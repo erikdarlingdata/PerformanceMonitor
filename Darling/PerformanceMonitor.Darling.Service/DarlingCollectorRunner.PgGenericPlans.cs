@@ -21,13 +21,12 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingCollectorRunner
 {
     /// <summary>
-    /// #12361: <c>pg_plan_capture</c> as the dispatch runs it: the log phase, then the estimated-plan phase (<see cref="PgGenericPlanPhase"/>).
-    /// The phase runs only where the server's <c>estimated_plans</c> switch is on and its hypothetical-index login is set up. The estimated plans are for the target whose log gives no plan (auto_explain not loaded, an unreadable log), so the phase runs whatever the
-    /// log phase returned or threw, and a log phase fault is rethrown unchanged afterwards: the run's status word stays the log phase's, the
-    /// estimated plans never turn a precondition into success, and a failed estimated phase never turns a success into an error.
-    ///
-    /// <para>The counts join the run's note when the log phase returned a result. When it threw, the worker writes the fault's own message as the
-    /// note, so the counts go to the service log instead.</para>
+    /// <c>pg_plan_capture</c> as the dispatch runs it: the log phase, then the estimated-plan phase (<see cref="PgGenericPlanPhase"/>,
+    /// #12361), only where <c>estimated_plans</c> is on and its hypothetical-index login is set up. It serves targets whose log gives no
+    /// plan, so it runs whatever the log phase returned or threw, and a log phase fault is rethrown unchanged afterwards. The run's
+    /// status stays the log phase's: estimated plans never turn a precondition into success, nor a failed estimate a success into error.
+    /// <para>Counts join the run's note when the log phase returned a result, else they go to the service log, since the worker writes
+    /// the fault's message as the note.</para>
     /// </summary>
     internal async Task<CollectorRunResult> RunPlanCaptureWithEstimatedPlansAsync(
         ServerRuntime server, Func<Task<CollectorRunResult>> logPhase, CancellationToken cancellationToken)

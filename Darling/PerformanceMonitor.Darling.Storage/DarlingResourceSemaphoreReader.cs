@@ -31,11 +31,10 @@ public sealed record ResourceSemaphoreRow(
 }
 
 /// <summary>
-/// One (resource_semaphore_id, pool_id), or for the pool lens one pool with <see cref="ResourceSemaphoreId"/> null, aggregated
-/// over EVERY snapshot in the window (#3541). <see cref="PeakWaiterCount"/> / <see cref="PeakWaitersAt"/> is the storm detector:
-/// the most sessions ever seen waiting for a grant and the snapshot it happened at. <see cref="PeakGrantedAt"/> is the snapshot of
-/// the largest granted memory (<see cref="PeakGrantedMemoryMb"/>), a different moment when nothing waited then (#5644). The two
-/// <c>*InWindow</c> figures are SUMs of the stored per-interval deltas across the whole window.
+/// One (resource_semaphore_id, pool_id), or one pool for the pool lens (<see cref="ResourceSemaphoreId"/> null), over every
+/// snapshot in the window (#3541). <see cref="PeakWaiterCount"/> at <see cref="PeakWaitersAt"/> detects the storm.
+/// <see cref="PeakGrantedAt"/> is the snapshot of the largest granted memory, a different moment when nothing waited then
+/// (#5644). The <c>*InWindow</c> figures are SUMs of the stored per-interval deltas.
 /// </summary>
 public sealed record MemoryGrantWindowRow(
     short? ResourceSemaphoreId, int PoolId, long SnapshotsInWindow, DateTime FirstSnapshotAt, DateTime LastSnapshotAt,
@@ -50,13 +49,10 @@ public sealed record MemoryGrantWindowRow(
 public static class DarlingResourceSemaphoreReader
 {
     /// <summary>
-    /// The latest snapshot's per-(semaphore, pool) rows, in the Dashboard's <c>get_resource_semaphore</c> shape (plus
-    /// <c>max_target_memory_mb</c>, and since V128 <c>sample_interval_seconds</c>, trailing so every existing ordinal is stable).
-    /// MB columns are <c>numeric(18,2)</c> read as double precision. $1 server_id, $2 window start, $3 window end (naive UTC).
-    ///
-    /// <para>Rows are ordered pool first, then semaphore, as Lite's twin read (<c>LocalDataService.GetResourceSemaphoreSnapshotAsync</c>)
-    /// and the pool-lens reads in both SKUs do (#3653). The two SKUs must return the same row order for <c>grants[0]</c>.
-    /// Pinned by <c>DarlingMcpMemoryGrantToolsTests</c>.</para>
+    /// The latest snapshot's per-(semaphore, pool) rows, in the Dashboard's <c>get_resource_semaphore</c> shape. New columns go
+    /// last so existing ordinals stay stable. $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// <para>Ordered pool first, then semaphore, as the Lite twin (<c>LocalDataService.GetResourceSemaphoreSnapshotAsync</c>)
+    /// and the pool-lens reads do, so both SKUs return the same <c>grants[0]</c> (#3653).</para>
     /// </summary>
     public const string LatestSql = """
         WITH latest AS

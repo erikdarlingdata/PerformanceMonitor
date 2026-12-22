@@ -106,11 +106,10 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     public const int ServerSummaryCountsWindowHours = 1;
 
     /// <summary>
-    /// One server's one-shot health summary, the viewer's <c>GetServerSummaryAsync</c> reduced to the subset the same-named Lite
-    /// tool serves. Blocking and deadlock counts use a one-hour window. CPU and memory each carry their own <c>collection_time</c> (#3541).
-    /// <para>When <paramref name="separatelyMonitored"/> names databases monitored as their own targets, the counts skip
-    /// those databases' events as the fleet card does (<see cref="DarlingFleetReader.ReadAzureMasterScopedCountsAsync"/>).
-    /// A failed lookup keeps the unscoped counts and logs.</para>
+    /// One server's one-shot health summary, the subset of the viewer's <c>GetServerSummaryAsync</c> that the Lite twin serves.
+    /// Blocking and deadlock counts use a one-hour window. CPU and memory each carry their own <c>collection_time</c> (#3541).
+    /// <para>Counts skip databases in <paramref name="separatelyMonitored"/> (monitored as their own targets), as the fleet card
+    /// does (<see cref="DarlingFleetReader.ReadAzureMasterScopedCountsAsync"/>). A failed lookup keeps the unscoped counts and logs.</para>
     /// </summary>
     public static async Task<ServerSummaryReadResult> GetServerSummaryAsync(
         NpgsqlDataSource postgres, int serverId,
@@ -352,11 +351,10 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     public const string FleetRetentionOverridesSql = DailySummaryHorizon.FleetRetentionOverridesSql;
 
     /// <summary>
-    /// The shortest effective retention among the daily aggregate's sources, in days, the number the horizon is measured back from.
-    /// <paramref name="fleetOverrideDays"/> is the collector to retention_days map the store holds. The collection log and the alert
-    /// log are folded in at their constants (60 and 90 days on a default store), so the shortest one is the horizon.
-    /// #3653: feeds <see cref="DailySummaryHorizon.ShortestSignalRetentionDays(Func{string, int}, int)"/> the purge's own resolver
-    /// and the baseline floor (<see cref="BaselineMath.BaselineWindowDays"/>), so this horizon is the one the purge enforces.
+    /// The shortest effective retention among the daily aggregate's sources, in days, which the horizon is measured back from.
+    /// <paramref name="fleetOverrides"/> is the store's collector retention map. It feeds
+    /// <see cref="DailySummaryHorizon.ShortestSignalRetentionDays(Func{string, int}, int)"/> the purge's own resolver and
+    /// baseline floor, so this horizon is the one the purge enforces (#3653).
     /// </summary>
     internal static int ShortestSignalRetentionDays(IReadOnlyList<ScheduleOverride> fleetOverrides)
         => DailySummaryHorizon.ShortestSignalRetentionDays(
@@ -600,13 +598,11 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     }
 
     /// <summary>
-    /// The daily-summary signals for one server over an exact half-open window, the fleet sweep's per-server read (#3466).
-    /// <see cref="GetDailySummaryRangeAsync"/> without the <c>.Date</c> truncation (a sweep span is sub-day) and without the
-    /// rollup-tier gate (a sweep span ends now and is capped at one day, so it always sits in the raw tier).
-    /// The statement is <see cref="DailySummarySql.RangeSql"/>, so the sweep bands from the same aggregate as the calendar.
-    /// It buckets by UTC day, so a span crossing midnight returns one row per day. The caller sums the counts and takes
-    /// the MAX of the peak block wait (#3539).
-    /// <para>Throws on a store fault, so the caller can render a failed read as a dead instrument and not a quiet server.</para>
+    /// The daily-summary signals for one server over an exact half-open window, the fleet sweep's per-server read (#3466):
+    /// <see cref="GetDailySummaryRangeAsync"/> without the <c>.Date</c> truncation and the rollup-tier gate (a sweep span ends
+    /// now and is capped at one day). Same statement (<see cref="DailySummarySql.RangeSql"/>), bucketed by UTC day, so a span
+    /// crossing midnight returns two rows: the caller sums the counts and takes the MAX of the peak block wait (#3539).
+    /// <para>Throws on a store fault, so the caller shows a failed read and not a quiet server.</para>
     /// </summary>
     public static async Task<List<DailySummaryReadRow>> GetWindowSignalsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime fromUtc, DateTime toUtc,

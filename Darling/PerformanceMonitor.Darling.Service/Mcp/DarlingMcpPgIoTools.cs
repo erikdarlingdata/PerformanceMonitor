@@ -161,12 +161,13 @@ public sealed class DarlingMcpPgIoTools
 
     /// <summary>
     /// The response body, split out so the wire shape can be asserted without a live store.
-    /// <para><c>timingSetting</c> is the target's <c>track_io_timing</c> from <c>pg_server_config</c>, or null when not collected, in which case a
-    /// non-zero time in the window is the only evidence and is stated as inference.</para>
-    /// <para>The denominators are the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalReads</c> and
-    /// <c>WindowTotalReadTimeMs</c> from the same statement as its rows. The page's own sums travel as <c>returned_reads</c> and <c>returned_read_time_ms</c>.</para>
-    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows. The extra one is the truncation signal, cut before the projection and before the
-    /// timing inference.</para>
+    /// <para><c>timingSetting</c> is the target's <c>track_io_timing</c> from <c>pg_server_config</c>, or null when not collected:
+    /// then a non-zero time in the window is the only evidence and is stated as inference.</para>
+    /// <para>Denominators are the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalReads</c> and
+    /// <c>WindowTotalReadTimeMs</c> from the same statement. The page's own sums are <c>returned_reads</c> and
+    /// <c>returned_read_time_ms</c>.</para>
+    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows. The extra one signals truncation and is cut before the
+    /// projection and the timing inference.</para>
     /// </summary>
     internal static string BuildIoJson(
         string serverName,

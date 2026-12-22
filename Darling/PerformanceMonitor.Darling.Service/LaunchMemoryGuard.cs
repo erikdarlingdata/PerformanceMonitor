@@ -16,11 +16,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One memory reading for the launch guard (#1556, #5479): the figure, the limit it is measured against, and which metric and limit those are.
+/// One memory reading for the launch guard (#1556, #5479).
 /// </summary>
 /// <param name="Bytes">The process's current figure under <paramref name="Metric"/>.</param>
-/// <param name="LimitBytes">What the figure is measured against; the guard's line is
-/// <see cref="DarlingWorker.MemoryGuardFraction"/> of it. Non-positive means unknown, which never blocks.</param>
+/// <param name="LimitBytes">The guard's line is <see cref="DarlingWorker.MemoryGuardFraction"/> of it. Non-positive means
+/// unknown, which never blocks.</param>
 /// <param name="Metric">"private bytes" (Windows) or "resident memory" (Linux).</param>
 /// <param name="LimitSource">"the GC memory budget", "cgroup memory limit" or "total RAM".</param>
 internal readonly record struct LaunchMemoryReading(long Bytes, long LimitBytes, string Metric, string LimitSource);
@@ -29,9 +29,8 @@ internal readonly record struct LaunchMemoryReading(long Bytes, long LimitBytes,
 /// The memory launch guard's state (#1556, #5479). Over the line, in-flight bodies drain but a drained process runs no GC,
 /// so the guard runs a decommitting full collection (at most once a minute) and measures again. It holds only if still over.
 /// </summary>
-/// <remarks>
-/// The sampler, collection and clock are injected for tests. The clock is monotonic so a stepped-back wall clock cannot stall the timers.
-/// </remarks>
+/// <remarks>The sampler, collection and clock are injected for tests. A monotonic clock keeps a stepped-back wall clock from stalling the
+/// timers.</remarks>
 internal sealed class LaunchMemoryGuard
 {
     /// <summary>The shortest gap between two guard-run collections while the hold lasts.</summary>

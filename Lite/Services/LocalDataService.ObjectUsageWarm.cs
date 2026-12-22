@@ -45,12 +45,11 @@ ORDER BY
     MAX(last_execution_time) DESC NULLS LAST";
 
     /// <summary>
-    /// Parses the Query Store statement texts of one server into the object usage parse cache before the first <c>get_object_usage</c>
-    /// reader needs them (#9885), since the parse is the floor of the first call after a start. Texts are read under the store's read
-    /// lock and parsed after it is released, so a long parse never holds a writer back. The parse stops at <paramref name="budget"/>
-    /// or when <paramref name="cancellationToken"/> fires, and what is parsed stays cached. <see cref="QueryTextScanCache"/> is
-    /// thread-safe, so a reader arriving meanwhile is answered and a text both parse at once is parsed twice at worst. A test passes
-    /// its own <paramref name="scanCache"/> to count the parses.
+    /// Parses one server's Query Store statement texts into the object usage parse cache before the first <c>get_object_usage</c>
+    /// needs them (#9885). Texts are read under the store's read lock and parsed after release, so a long parse never holds a writer
+    /// back. It stops at <paramref name="budget"/> or on <paramref name="cancellationToken"/>, keeping what is parsed.
+    /// <see cref="QueryTextScanCache"/> is thread-safe, so a concurrent reader at worst parses a text twice. Tests pass
+    /// <paramref name="scanCache"/> to count parses.
     /// </summary>
     internal async Task<ObjectUsageWarmResult> WarmObjectUsageParseCacheAsync(
         int serverId, DateTime windowStartUtc, TimeSpan budget, QueryTextScanCache? scanCache = null, CancellationToken cancellationToken = default)

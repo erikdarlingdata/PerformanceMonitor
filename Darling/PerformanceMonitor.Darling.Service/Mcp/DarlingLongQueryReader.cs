@@ -17,13 +17,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side read for the long-query completion MCP tool (<see cref="DarlingMcpLongQueryTools"/>), the same data as the viewer's
-/// <c>ViewerDataService.LongQueries.cs</c>, adapted so the MCP host never references the WPF viewer project (#1496). A stored read
-/// windowed on the event's naive-UTC <c>event_time</c> (#7900) with the <see cref="EventWindowFloor"/> as a <c>collection_time</c>
-/// bound ($7), over the base <c>long_query_completions</c> table (no <c>v_*</c> view). Ordered by duration DESC, NULLS LAST so attentions follow.
-/// The SQL is a public const so Darling.Tests can pin it. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the chosen databases
-/// (#5244: one text[], NULL for all). $6 include_monitor: false leaves out rows whose <c>client_app_name</c> starts with the monitor's
-/// program name prefix (#7416), a prefix match so a user's application that merely contains the words is kept.
+/// Service-side read for <see cref="DarlingMcpLongQueryTools"/>, the same data as the viewer's <c>ViewerDataService.LongQueries.cs</c>
+/// so the MCP host never references the WPF viewer (#1496). Windowed on the naive-UTC <c>event_time</c> (#7900), with
+/// <see cref="EventWindowFloor"/> as a <c>collection_time</c> bound ($7), over <c>long_query_completions</c> (no <c>v_*</c> view),
+/// duration DESC NULLS LAST. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 chosen databases (text[], NULL for all,
+/// #5244). $6 false leaves out rows whose <c>client_app_name</c> starts with the monitor's program name prefix (#7416). A prefix
+/// match keeps a user application that merely contains the words.
 /// </summary>
 internal static class DarlingLongQueryReader
 {

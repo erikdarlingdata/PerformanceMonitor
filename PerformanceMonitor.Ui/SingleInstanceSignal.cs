@@ -12,12 +12,11 @@ using System.Threading;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Cross-process "surface the existing window" channel for a single-instance app (#769, #1050).
-    /// The owning instance keeps one of these. A later launch calls <see cref="TrySignal"/> and exits.
-    /// The callback runs on the background listener thread, so the owner marshals to its UI thread and restores through
-    /// <c>Window.Show()</c>: a raw Win32 <c>ShowWindow(SW_RESTORE)</c> leaves WPF's <c>Visibility.Hidden</c> from a
-    /// minimize-to-tray <c>Hide()</c> and the window comes back blank (#1050).
-    /// The event is <see cref="EventResetMode.AutoReset"/>, so each launch delivers one restore. Callers MUST dispose on exit.
+    /// Cross-process "surface the existing window" channel for a single-instance app (#769, #1050). The owner keeps one, a later
+    /// launch calls <see cref="TrySignal"/> and exits. The callback runs on the listener thread, so the owner marshals to its UI
+    /// thread and restores through <c>Window.Show()</c>: a raw Win32 <c>ShowWindow(SW_RESTORE)</c> leaves WPF's
+    /// <c>Visibility.Hidden</c> from a minimize-to-tray <c>Hide()</c> and the window comes back blank (#1050).
+    /// <see cref="EventResetMode.AutoReset"/>, so each launch delivers one restore. Callers MUST dispose on exit.
     /// </summary>
     public sealed class SingleInstanceSignal : IDisposable
     {

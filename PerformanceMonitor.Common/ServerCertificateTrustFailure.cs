@@ -13,12 +13,10 @@ using System.Security.Authentication;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Recognises a SQL Server connection that failed because the server's TLS certificate was rejected, and says so (#9692).
-/// SqlClient reports it as "A connection was successfully established with the server, but then an error occurred
-/// during the pre-login handshake ... error: 35". The certificate verdict is only in an inner
-/// <see cref="AuthenticationException"/> (Linux, macOS, SqlClient's managed network layer) or in the message itself
-/// (Windows' native layer), so the text reads as a network fault. Plain strings and BCL exception types only, so this
-/// project needs no SqlClient reference.
+/// Recognises a SQL Server connection that failed because the server's TLS certificate was rejected (#9692). SqlClient reports
+/// it as a pre-login handshake error (error 35). The verdict is only in an inner <see cref="AuthenticationException"/> (managed
+/// network layer) or in the message (Windows native layer), so it reads as a network fault. Uses no SqlClient types, so this
+/// project needs no reference to it.
 /// </summary>
 public static class ServerCertificateTrustFailure
 {

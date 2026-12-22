@@ -19,12 +19,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries, Query Heatmap sub-tab: the metric combo and a heatmap of query counts per (5-minute bin x per-execution magnitude
-/// bucket), copied from Lite's <c>ServerTab.Charts.cs</c> (<c>UpdateQueryHeatmapChart</c>) with the read rewired to
-/// <see cref="ViewerDataService.GetQueryHeatmapAsync"/>. X is the column index, so the bins' naive-UTC starts are shown as text
-/// labels through <see cref="ViewerTimeHelper.ForDisplay"/>. The right-click "Show Active Queries at This Time" menu is built
-/// inline (Lite's <c>ContextMenuHelper</c> is Lite-only) with ScottPlot's default right-click responses removed
-/// (<see cref="RemoveScottPlotContextMenuResponses"/>). The other charts' drill-downs are in <c>ViewerServerTab.DrillDown.cs</c>.
+/// The Queries, Query Heatmap sub-tab: query counts per (5-minute bin x per-execution magnitude bucket), copied from Lite's
+/// <c>ServerTab.Charts.cs</c> (<c>UpdateQueryHeatmapChart</c>) and read from <see cref="ViewerDataService.GetQueryHeatmapAsync"/>.
+/// X is the column index, so bin starts are text labels through <see cref="ViewerTimeHelper.ForDisplay"/>. The right-click menu
+/// is built inline (Lite's <c>ContextMenuHelper</c> is Lite-only) with ScottPlot's default responses removed
+/// (<see cref="RemoveScottPlotContextMenuResponses"/>).
 /// </summary>
 public partial class ViewerServerTab
 {
