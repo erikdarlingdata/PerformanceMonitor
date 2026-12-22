@@ -51,24 +51,16 @@ public enum PgColumnStatsCoverageArm
     FullyMeasured,
 
     /// <summary>
-    /// Statistics were stored, and the evidence says nothing on the target clears the floor, so neither the floor
-    /// arm nor a coverage ratio can be claimed.
-    ///
-    /// <para>Reachable because the evidence spans <see cref="PgColumnStatsCoverage.EvidenceHoursDescription"/>
-    /// while the row count spans the caller's window. A table that shrank below the floor or got dropped leaves
-    /// rows with no candidate to match. Without this arm the combination took <see cref="BelowSizeFloor"/> and
-    /// printed "nothing to fix" beside a non-empty result set.</para>
+    /// Statistics are stored and nothing clears the floor, so neither the floor arm nor a ratio can be claimed.
+    /// <para>The evidence spans <see cref="PgColumnStatsCoverage.EvidenceHoursDescription"/>, the row count the caller's
+    /// window, so a shrunken or dropped table leaves rows with no candidate.</para>
     /// </summary>
     EvidenceStale,
 }
 
 /// <summary>
-/// One <see cref="PgColumnStatsCoverageArm"/>, the figures it was decided from, and the verdict sentence, as one
-/// value.
-///
-/// <para><see cref="Census"/> (the two counts, one format for every arm) and <see cref="Cause"/> (the verdict,
-/// no figures) are separate so a guard that arms are distinguishable can compare the cause. Comparing the
-/// composed message would pass on the counts differing.</para>
+/// One <see cref="PgColumnStatsCoverageArm"/>, its figures and the verdict sentence.
+/// <para><see cref="Cause"/> carries no figures, so a test can tell the arms apart by it.</para>
 /// </summary>
 /// <param name="Census">The figures, labelled, in the same shape whatever the arm.</param>
 /// <param name="Cause">The verdict and its remedy, carrying no counts.</param>
@@ -82,22 +74,10 @@ public readonly record struct PgColumnStatsCoverageVerdict(
 }
 
 /// <summary>
-/// Which of <c>pg_column_stats</c>' outcomes produced a given row count, and the one sentence that says so
-/// (#3154). The collector had two legitimate empties, the size floor and <c>pg_stats</c>' privilege filter,
-/// and the reads recited both without selecting either. The store measurements are on #3154.
-///
-/// <para>The evidence is already in the store, from <c>pg_table_bloat_stats</c>: it measures every table at or
-/// above 1 MB and carries <c>estimate_unavailable</c>, TRUE whenever a column has no <c>pg_stats</c> row (same
-/// filter, view and login). So the arm is answered at read time and no monitored server is touched.</para>
-///
-/// <para><c>estimate_unavailable = false</c> is sufficient proof of visibility, which is what
-/// <see cref="PgColumnStatsCoverageArm.CollectionFault"/> rests on. The converse is weaker: the flag is also set
-/// by a <c>name</c>-typed column and by <c>reltuples &lt; 0</c>. Those were negligible on measured stores, so
-/// <see cref="PgColumnStatsCoverageArm.StatisticsNotVisible"/> names the privilege filter and says "confirmed
-/// readable" rather than claiming certainty.</para>
-///
-/// <para>Pure policy with no clock or I/O, so one classifier serves the MCP tool and the WPF panel and the arm
-/// selection is assertable without a store.</para>
+/// Which <c>pg_column_stats</c> outcome produced a row count (#3154), read from <c>pg_table_bloat_stats</c>'
+/// <c>estimate_unavailable</c> so no monitored server is touched.
+/// <para><c>false</c> proves visibility. <c>true</c> can also mean a <c>name</c> column or <c>reltuples &lt; 0</c>, so
+/// the not-visible arm claims less. Pure policy, shared by MCP and the WPF panel.</para>
 /// </summary>
 public static class PgColumnStatsCoverage
 {
@@ -118,11 +98,8 @@ public static class PgColumnStatsCoverage
     public const string NotMeasured = "not measured";
 
     /// <summary>
-    /// How far back the evidence counts are measured. The store reader applies this rather than holding its own
-    /// copy, because the figure appears in operator-facing text.
-    ///
-    /// <para>A day because <c>pg_column_stats</c> runs daily. Deliberately not the caller's window (see the store
-    /// reader's <c>EvidenceStart</c> and <see cref="PgColumnStatsCoverageArm.EvidenceStale"/>).</para>
+    /// The span of the evidence counts, shared with the store reader because operator text quotes it. A day, since
+    /// <c>pg_column_stats</c> runs daily, and not the caller's window (<see cref="PgColumnStatsCoverageArm.EvidenceStale"/>).
     /// </summary>
     public const int EvidenceHours = 24;
 
@@ -135,26 +112,15 @@ public static class PgColumnStatsCoverage
         "measured over the last " + EvidenceHours.ToString(CultureInfo.InvariantCulture) + "h";
 
     /// <summary>
-    /// The arm that produced <paramref name="storedColumnRows"/>, the counts it was decided from, and the
-    /// sentence for it.
-    ///
-    /// <para>Order is load-bearing. <paramref name="evidenceCollectorRan"/> is asked first, because an absent
-    /// evidence collector would otherwise answer <see cref="PgColumnStatsCoverageArm.BelowSizeFloor"/>, an
-    /// all-clear built on no measurement. The floor comes next, then the two arms that need the visible count.</para>
+    /// The arm, counts and sentence behind <paramref name="storedColumnRows"/>.
+    /// <para>Order is load-bearing: <paramref name="evidenceCollectorRan"/> is asked first, or an absent collector would
+    /// give a false <see cref="PgColumnStatsCoverageArm.BelowSizeFloor"/> all-clear.</para>
     /// </summary>
-    /// <param name="evidenceCollectorRan">
-    /// Whether <c>pg_table_bloat_stats</c> ran for this server in the evidence window. A run, not a row count: a
-    /// run that stored no rows is what establishes <see cref="PgColumnStatsCoverageArm.BelowSizeFloor"/>.
-    /// </param>
-    /// <param name="candidateTables">
-    /// Distinct tables whose latest measurement in the window is at or above
-    /// <see cref="PgColumnStatsCollector.MinimumRelPages"/>.
-    /// </param>
-    /// <param name="tablesWithVisibleStatistics">
-    /// How many of <paramref name="candidateTables"/> had every column's <c>pg_stats</c> row readable by this
-    /// login (<c>estimate_unavailable = false</c>).
-    /// </param>
-    /// <param name="storedColumnRows">Column statistic rows the read actually returned.</param>
+    /// <param name="evidenceCollectorRan">Whether <c>pg_table_bloat_stats</c> ran in the evidence window (a run, not rows).</param>
+    /// <param name="candidateTables">Tables whose latest measurement is at or above
+    /// <see cref="PgColumnStatsCollector.MinimumRelPages"/>.</param>
+    /// <param name="tablesWithVisibleStatistics">Candidates with every column's <c>pg_stats</c> row readable by this login.</param>
+    /// <param name="storedColumnRows">Column statistic rows the read returned.</param>
     public static PgColumnStatsCoverageVerdict Classify(
         bool evidenceCollectorRan,
         int candidateTables,
@@ -260,12 +226,8 @@ public static class PgColumnStatsCoverage
             + "it either way.");
 
     /// <summary>
-    /// The two counts and the row count, labelled, in the one format every arm uses. Nulls render as
-    /// <see cref="NotMeasured"/>.
-    ///
-    /// <para>The floor is quoted from <see cref="PgColumnStatsCollector.MinimumRelPages"/> so it matches the
-    /// query. Figures are formatted invariantly because the MCP answer is parsed by machines and the viewer
-    /// runs under any host locale.</para>
+    /// The counts in the one format every arm uses, nulls as <see cref="NotMeasured"/>. Formatted invariantly because
+    /// machines parse the MCP answer and the viewer runs under any locale.
     /// </summary>
     private static string Census(int? candidateTables, int? tablesWithVisibleStatistics, int storedColumnRows) =>
         "Tables at or above the " + Figure(PgColumnStatsCollector.MinimumRelPages) + " page floor ("

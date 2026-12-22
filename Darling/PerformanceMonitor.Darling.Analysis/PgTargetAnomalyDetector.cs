@@ -21,27 +21,13 @@ using static PerformanceMonitor.Analysis.Baselines.AnomalyThresholds;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Anomaly detection for a PostgreSQL-target pass (#3542), the engine-sibling of <see cref="PgAnomalyDetector"/> behind the same
-/// <see cref="IAnomalyDetector"/> seam. Each detector runs in its own try, so one metric's failure costs only that metric. Every fact is keyed
-/// <c>ANOMALY_PG_*</c> (<see cref="PgTargetFactKeys"/>) so the shared scorer routes it to the PostgreSQL ramps (#3584).
-/// The baseline-data gate is whole-pass and reads only <c>pg_database_stats</c> (<see cref="HasBaselineDataSql"/>). If that collector
-/// fails, no anomaly of any family appears, so check it first in an anomaly-less pass.
-///
-/// <para>Detectors: z-score through <see cref="AnomalyGate"/> for TPS, session count and (Aurora only) capacity percent. Ratio against own baseline for the
-/// deadlock rate and the Aurora wait rate. Each reads its window statistic with the same SQL difference its regular fact uses, so the number judged
-/// is the number the fact states. The I/O latency, replication lag, WAL volume, blocking and sampled wait detectors live in their own partial files.</para>
-///
-/// <para>Z-family facts carry the shared gate's metadata (<c>deviation_sigma</c>, <c>fire_threshold</c>, <c>baseline_low_quality</c>, ...)
-/// as <see cref="PgAnomalyDetector"/> writes it, so <c>FactScorer.ScoreAnomalyFact</c> grades them without knowing the engine.
-/// Ratio families carry <c>ratio</c>, <c>is_new</c> and <c>fallback_exceedance</c> and are graded by <c>PgTargetScorer.ScoreRatioAnomaly</c>.
-/// <c>threshold_lineage</c> is 1 when every floor and bar is fleet-measured (#3691), 0 when any is a chosen number. Deadlock-rate and
-/// wait-profile stay 0 because <c>PgRatioAnomalyThreshold</c> was not placed for them.</para>
-///
-/// <para>Known and deferred (#3538 A8): as in every SQL Server z-detector, the window statistic is the peak and the baseline is per-sample, so
-/// "N sigma" is biased high in proportion to log k. The bias is the same on both engines and the cutoffs were calibrated with it.</para>
-///
-/// <para>Window reads are <c>&gt;= $2 AND &lt;= $3</c>, naive UTC. The deadlock rate divides by <see cref="AnalysisContext.ObservedDurationMs"/>,
-/// never the nominal window (#3538 A7).</para>
+/// Anomaly detection for a PostgreSQL target (#3542), sibling of <see cref="PgAnomalyDetector"/>. Each detector has
+/// its own try. Facts are keyed <c>ANOMALY_PG_*</c> so the shared scorer uses the PostgreSQL ramps (#3584).
+/// <para>The baseline-data gate is whole-pass and reads only <c>pg_database_stats</c>
+/// (<see cref="HasBaselineDataSql"/>): if that collector fails, no anomaly of any family appears.</para>
+/// <para>Window reads are <c>&gt;= $2 AND &lt;= $3</c>, naive UTC. The deadlock rate divides by
+/// <see cref="AnalysisContext.ObservedDurationMs"/>, never the nominal window (#3538). <c>threshold_lineage</c> is 0
+/// when any floor or bar is a chosen number (#3691). Peak against per-sample baseline is a known bias (#3538 A8).</para>
 /// </summary>
 public sealed partial class PgTargetAnomalyDetector : IAnomalyDetector
 {
@@ -319,15 +305,11 @@ ORDER BY total_ms DESC
 LIMIT 6";
 
     /// <summary>
-    /// The detectors, in order, behind the gate. Each runs in its own try so one metric's failure costs only that metric.
-    ///
-    /// <para>#9966: they run one after another through <see cref="StageDeadline.RunDetectorsInTurnAsync"/>. With an
-    /// <see cref="AnalysisContext.DetectorDeadline"/> (on-demand pass), a detector not finished when it fires is stopped, adds no fact, and is named in
-    /// <see cref="AnalysisContext.DetectorsLeftOutForTime"/>, as is one not started. The gate read stays on the pass's token.</para>
-    ///
-    /// <para>#9972: a baseline compute the stopped detector was waiting for goes on, on the provider's own token, and is stored when it finishes
-    /// (<see cref="PgBaselineProvider.KeepComputesForThisFlow"/>). One pass leaves at most one, counted toward <see cref="KeptBaselineComputes.MaxInFlight"/>.
-    /// One past that limit stops with its detector and stores nothing.</para>
+    /// The detectors behind the gate, in turn (#9966). On an on-demand pass, one unfinished at
+    /// <see cref="AnalysisContext.DetectorDeadline"/> adds no fact and is named in
+    /// <see cref="AnalysisContext.DetectorsLeftOutForTime"/>. The gate read stays on the pass's token.
+    /// <para>#9972: a stopped detector's baseline compute goes on and is stored, up to
+    /// <see cref="KeptBaselineComputes.MaxInFlight"/>.</para>
     /// </summary>
     public async Task<List<Fact>> DetectAnomaliesAsync(AnalysisContext context)
     {
@@ -682,13 +664,9 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>: deadlocks per OBSERVED hour (<see cref="AnalysisContext.ObservedDurationMs"/>) as a ratio of the
-    /// <c>pg_deadlock_rate</c> bucket's mean. Event-family shape, because a modified z against a mostly-zero series is arithmetic, not evidence.
-    /// Trustworthy bucket: fires at <see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/> x the mean AND at least
-    /// <see cref="AnomalyThresholds.PgDeadlockRateFloorPerHour"/>. Untrustworthy: fires on the rate alone at
-    /// <see cref="AnomalyThresholds.PgDeadlockRateFallbackPerHour"/>, marked <c>is_new</c> with no ratio, unless the bucket is a measured zero
-    /// (<c>baseline_zero_history</c>, #4731, see <see cref="BuildDeadlockRateMetadata"/>). Stamped with the database that deadlocked most, because the
-    /// reconciler folds on (family, database).
+    /// <see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>: deadlocks per OBSERVED hour against the baseline mean, not a
+    /// z-score, since the series is mostly zero. With no trustworthy bucket it fires on the rate alone, marked
+    /// <c>is_new</c> (#4731). Stamped with the top deadlocking database, which the reconciler folds on.
     /// </summary>
     private async Task DetectDeadlockRateAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -727,11 +705,9 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// The deadlock-rate firing rule and metadata, factored out of <see cref="DetectDeadlockRateAnomalies"/> so it can be pinned without a database.
-    /// Returns <c>null</c> when the window does not clear the bar its baseline sets.
-    /// <para>#4731: a bucket that held nothing but zeros (<see cref="BaselineBucket.IsZeroHistory"/>) is never <see cref="BaselineBucket.IsTrustworthy"/>, so it
-    /// takes the <c>is_new</c> arm below. That is right for firing and grading but wrong for the words: "first occurrence" is what a thin bucket says
-    /// and this one is dense and measured zero. <c>baseline_zero_history</c> tells the composer which.</para>
+    /// The deadlock-rate firing rule and metadata, or null, testable without a database.
+    /// <para>#4731: an all-zero history is never trustworthy, so it takes the <c>is_new</c> arm, and
+    /// <c>baseline_zero_history</c> tells the composer not to say "first occurrence".</para>
     /// </summary>
     internal static Dictionary<string, double>? BuildDeadlockRateMetadata(
         BaselineBucket baseline, long deadlocks, double ratePerHour, double observedHours, long topDatabaseCount)
@@ -784,24 +760,13 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalyWaitProfile"/> (Aurora only): the window's peak per-collection all-types wait rate, CPU excluded, against the
-    /// <c>pg_wait_ms_per_sec</c> bucket. <see cref="PgAnomalyDetector"/>'s wait-profile detector with the table swapped. Robust bucket: modified z at
-    /// <see cref="AnomalyThresholds.HeavyTailModifiedZThreshold"/> AND the magnitude bar. Classical bucket: the ratio at
-    /// <see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/>. Untrustworthy: the bar alone, <c>is_new</c>, no ratio. The fact carries
-    /// <c>threshold_lineage = 0</c> because the PostgreSQL distribution has not been read (see <see cref="AnomalyThresholds.PgWaitProfileFallbackMsPerSec"/>).
-    /// Top contributors ride as <c>contrib_Type:event</c>. The sampled estimate is never read here and the fact never carries <c>is_sampled</c>. That arm is
-    /// <c>DetectSampledWaitProfileAnomalies</c> and sits out whenever this table has rows.
-    ///
-    /// <para>Peak-AND-mean gate (#3691, #3773): one hot five-minute delta in a quiet window must not fire, and a longer window must not buy more of them.
-    /// The trusted robust arm is the shared <see cref="AnomalyGate"/> pair call, as <see cref="PgAnomalyDetector"/> takes it: the window peak AND mean
-    /// must both clear the cutoff against the bucket's median and <c>EffectiveRobustSigma</c>, with the magnitude bar on the peak only. Because
-    /// <c>EffectiveRobustSigma &gt; 0</c> makes the gate's classical frame unreachable, the same 5.0 is passed as both cutoffs and the one bar as floor and bar.
-    /// The ratio arm asks both ratios. The no-baseline arm stays on the peak's absolute bar alone (#3741). The mean's z is judged against the peak's
-    /// median/MAD, which is a little less strict for a heavy-tailed family, but the mean clause can only admit a window the peak already admitted.</para>
-    ///
-    /// <para>Metadata: <c>current_ms_per_sec</c> stays the peak. <c>mean_ms_per_sec</c>, <c>mean_ratio</c> and <c>mean_modified_z</c> ride beside it,
-    /// using the sampled twin's keys rather than <c>avg_ms_per_sec</c> because both PostgreSQL-target profiles share one vocabulary through
-    /// <see cref="PgTargetFactKeys.IsWaitProfileAnomaly"/>. Stamped on every arm, 0 modified z on a robust-less bucket.</para>
+    /// <see cref="PgTargetFactKeys.AnomalyWaitProfile"/> (Aurora only): peak per-collection wait rate, CPU excluded,
+    /// against <c>pg_wait_ms_per_sec</c>. The sampled estimate is never read and the fact never carries <c>is_sampled</c>.
+    /// <c>threshold_lineage = 0</c> (<see cref="AnomalyThresholds.PgWaitProfileFallbackMsPerSec"/>).
+    /// <para>Peak-AND-mean gate (#3691, #3773): one hot delta must not fire. The no-baseline arm uses the peak's absolute
+    /// bar alone (#3741). <c>EffectiveRobustSigma &gt; 0</c> makes the gate's classical frame unreachable.</para>
+    /// <para>The mean rides as <c>mean_ms_per_sec</c>, the sampled twin's key, through
+    /// <see cref="PgTargetFactKeys.IsWaitProfileAnomaly"/>.</para>
     /// </summary>
     private async Task DetectWaitProfileAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
