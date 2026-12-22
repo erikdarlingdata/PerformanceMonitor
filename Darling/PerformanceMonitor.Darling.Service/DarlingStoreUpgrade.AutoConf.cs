@@ -36,13 +36,11 @@ internal sealed partial class DarlingStoreUpgrade
     internal readonly record struct AutoConfSetting(string Name, string DisplayValue, string RawLine);
 
     /// <summary>
-    /// Parses postgresql.auto.conf's restricted grammar: one <c>name = value</c> or <c>name value</c> assignment per non-blank,
-    /// non-comment line (PostgreSQL makes the <c>=</c> optional, #4280).
-    /// ALTER SYSTEM single-quotes every value and doubles an embedded quote and backslash, as <c>guc-file.l</c> reads back.
-    /// An unquoted token is accepted too. A name assigned more than once keeps the LAST occurrence.
-    /// A line whose name fails <see cref="s_validGucName"/>, or a <c>name value</c> line with no space or tab to split on, is
-    /// skipped. Only its 1-based number is returned in <paramref name="skippedLines"/>, because the text before the assumed
-    /// boundary may be part of the VALUE (#4280).
+    /// Parses postgresql.auto.conf: one <c>name = value</c> or <c>name value</c> assignment per non-blank, non-comment line (the
+    /// <c>=</c> is optional, #4280). ALTER SYSTEM single-quotes every value and doubles embedded quotes and backslashes
+    /// (<c>guc-file.l</c>). Unquoted tokens are accepted. The LAST assignment of a name wins. A line with a bad name
+    /// (<see cref="s_validGucName"/>), or a <c>name value</c> line with nothing to split on, is skipped, and only its 1-based
+    /// number goes in <paramref name="skippedLines"/>: the text before the assumed boundary may be part of the VALUE (#4280).
     /// </summary>
     internal static IReadOnlyList<AutoConfSetting> ParseAutoConf(string content, out IReadOnlyList<int> skippedLines)
     {
@@ -307,16 +305,15 @@ internal sealed partial class DarlingStoreUpgrade
             cancellationToken);
 
     /// <summary>
-    /// Carries the OLD cluster's <c>postgresql.conf</c> lines below the <c>darling-managed.conf</c> include into the NEW
-    /// cluster's, appended AFTER the legacy blocks <c>context.AppendManagedConf</c> wrote (#4358), so an operator line still
-    /// wins, as <see cref="ManagedConfMigration.Rewrite"/>'s rule 3 does for the same-major case. Each ASSIGNMENT line is
-    /// probed alone against the NEW binaries with <c>postgres -C</c>, as <see cref="CarryAutoConfAsync"/> does, and a rejected
-    /// line is logged and skipped. Comments, blanks and include directives (<see cref="s_confIncludeDirectiveNames"/>) are
-    /// carried unconditionally, marked with <see cref="ManagedConfMigration.MovedOperatorLinesComment"/>.
-    /// Never throws, so it cannot brick a completed upgrade. An unexpected exception resets the new <c>postgresql.conf</c> to
-    /// its pre-carry baseline and logs a warning naming <paramref name="originalConfPath"/> as the manual fallback, the file
-    /// <see cref="CarryConfAfterSwapAsync"/>'s save step reported. Null when nothing was saved, and the old directory's own
-    /// file is named then.
+    /// Carries the OLD cluster's <c>postgresql.conf</c> lines below the <c>darling-managed.conf</c> include into the NEW one,
+    /// appended AFTER the <c>context.AppendManagedConf</c> legacy blocks (#4358), so an operator line still wins, as in
+    /// <see cref="ManagedConfMigration.Rewrite"/>'s rule 3. Each ASSIGNMENT line is probed alone with the NEW binaries'
+    /// <c>postgres -C</c>, as <see cref="CarryAutoConfAsync"/> does, and a rejected line is logged and skipped. Comments, blanks and
+    /// includes (<see cref="s_confIncludeDirectiveNames"/>) are carried unconditionally, marked with
+    /// <see cref="ManagedConfMigration.MovedOperatorLinesComment"/>.
+    /// <para>Never throws, so it cannot brick a completed upgrade. An unexpected exception resets the new <c>postgresql.conf</c> to
+    /// its pre-carry baseline and warns, naming <paramref name="originalConfPath"/> (from <see cref="CarryConfAfterSwapAsync"/>'s
+    /// save) as the manual fallback, or the old directory's own file when that is null.</para>
     /// </summary>
     internal async Task<OperatorConfLineCarryResult> CarryOperatorConfLinesAsync(
         string oldDataDirectory,

@@ -53,26 +53,19 @@ public sealed record RdsMemberShape(string MemberId, string Role, string? Parame
 public sealed record RdsEndpointShape(DateTime ObservedUtc, IReadOnlyList<RdsMemberShape> Members);
 
 /// <summary>
-/// Before an RDS or Performance Insights read, confirm with AWS that the connected host is the endpoint of the instance
-/// or cluster the host names (<see cref="RdsEndpoint.TryParse"/> takes the id from the first label). An instance is
-/// checked against <c>DescribeDBInstances</c> <c>Endpoint.Address</c>, a cluster, reader or custom endpoint against
-/// <c>DescribeDBClusters</c>. An id AWS does not know reads as a mismatch. Host comparison is ASCII, case-insensitive,
-/// trailing dot trimmed.
-///
-/// <para>The verdict is cached per (server id, host, id, credential scope). A match lasts an hour and a mismatch five
-/// minutes, so a fixed AWS side heals quickly and a recreated instance is not trusted for long. A failed Describe call
-/// (denied, throttled) is not cached and propagates like a denied log call. Each cache holds at most
-/// <see cref="MaxEntries"/> entries.</para>
-///
-/// <para>A match is honoured only while the target has accepted an unpooled login within the match lifetime, so a
-/// revoked role ends the reads even when a pooled session is open. A refused login is remembered for five minutes, so
-/// the target sees at most one fresh login in that window per server.</para>
-///
-/// <para>The describe answer is kept beside the verdict (cluster members, roles, parameter group status) and read
-/// back with <see cref="ShapeOf"/> (#12056), with the time AWS was asked. A mismatch keeps no shape.</para>
-///
-/// <para>The credential scope is "" for process credentials and the role identity when a server reads under its own
-/// role (#5452).</para>
+/// Before an RDS or Performance Insights read, confirms with AWS that the connected host is the endpoint of the instance or
+/// cluster the host names (<see cref="RdsEndpoint.TryParse"/> takes the id from the first label), via <c>DescribeDBInstances</c>
+/// or, for a cluster, reader or custom endpoint, <c>DescribeDBClusters</c>. An unknown id is a mismatch. Hosts compare ASCII,
+/// case-insensitive, trailing dot trimmed.
+/// <para>Verdicts are cached per (server id, host, id, credential scope), at most <see cref="MaxEntries"/> per cache: a match an
+/// hour, a mismatch five minutes, so a fixed AWS side heals quickly and a recreated instance is not trusted for long. A failed
+/// Describe call (denied, throttled) is not cached and propagates like a denied log call.</para>
+/// <para>A match counts only while the target accepted an unpooled login within the match lifetime, so a revoked role ends the
+/// reads even with a pooled session open. A refused login is remembered five minutes, so the target sees at most one fresh login
+/// per server in that window.</para>
+/// <para>The describe answer (members, roles, parameter group status) and the time AWS was asked are read back with
+/// <see cref="ShapeOf"/> (#12056). A mismatch keeps no shape.</para>
+/// <para>The credential scope is "" for process credentials, or the role identity of a server reading under its own role (#5452).</para>
 /// </summary>
 public sealed class RdsEndpointVerifier
 {

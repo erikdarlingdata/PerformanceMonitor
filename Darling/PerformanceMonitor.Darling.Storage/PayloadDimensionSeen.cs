@@ -11,26 +11,24 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The liveness stamp of the payload dimension tables (<c>collect.query_text_dim</c>, <c>collect.query_plan_dim</c>), one narrow table each (#9304): <c>collect.{dim}_seen</c>, one row per digest holding only <c>last_seen</c>.
-/// It is <see cref="QueryStoreTextSeen"/>'s design (V281, #9043) applied to the dimensions.
-///
-/// <para>Why the stamp is not on the dimension row: <c>last_seen</c> there is indexed (the dimension GC orders by it), so a refresh could never be heap-only. Each refresh wrote a new copy of the wide row,
-/// and for <c>query_text_dim</c> added every trigram of an unchanged text to the GIN index's pending list. Here the refresh writes a row of about 70 bytes. The dimension row is written once, when its content first arrives,
-/// and again only for the rollback refresh below.</para>
-///
-/// <para>Who writes it: a statement trigger on each dimension table (<see cref="TriggerSql"/>) inserts the stamp row of every dimension row an <c>INSERT</c> lands, whatever build runs it
-/// (<see cref="PayloadDimensions.UpsertSql"/>, an older build after a rollback, or an older instance sharing the store). The refresh (<see cref="PayloadDimensions.TouchSql"/>) updates the stamp and inserts one for a referenced digest that has none.
-/// The dimension GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) is the only statement that deletes a dimension row, and it deletes the stamp of every row it deletes in the same statement.
-/// No foreign key ties a stamp to its row (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), so another delete leaves the stamp, and the GC deletes a stamp with no dimension row once it is behind the cutoff.
-/// When the same content is inserted again before that, the trigger's <c>DO NOTHING</c> keeps the old stamp on the new row and the next refresh that references the digest updates it. Until then the GC reads the stamp as stale
-/// and the row as fresh, so it leaves both alone. The GC first gives every dimension row with no stamp one (<see cref="AdoptSlice"/>).</para>
-///
-/// <para>An older build keeps stamping and pruning on the dimension row's own <c>last_seen</c> and never reads this table. Its prune has no index to order by after the rung, so it scans the dimension.
-/// To keep that prune from retiring live content, the dimension row's own <c>last_seen</c> is still refreshed, every <see cref="WideRowRefreshHours"/> and not every <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/>,
-/// in the same statement under the same lock rule. That refresh can be heap-only because the index is gone.</para>
-///
-/// <para>A plain table with one primary key and one index on <c>last_seen</c>, which the GC orders by. The stamp update is not heap-only, but the row is narrow:
-/// the index entry and heap row together are a few percent of a dimension row and its trigrams.</para>
+/// The liveness stamp of the payload dimension tables (<c>collect.query_text_dim</c>, <c>collect.query_plan_dim</c>):
+/// <c>collect.{dim}_seen</c>, one row per digest holding only <c>last_seen</c> (#9304), <see cref="QueryStoreTextSeen"/>'s
+/// design (#9043). Not on the dimension row: a refresh of an indexed column is never heap-only, so it rewrites the wide row
+/// and, for text, adds every trigram to the GIN pending list.
+/// <para>A statement trigger on each dimension table (<see cref="TriggerSql"/>) stamps every row an <c>INSERT</c> lands,
+/// whatever build runs it (<see cref="PayloadDimensions.UpsertSql"/>, an older build after a rollback, an older instance
+/// sharing the store). <see cref="PayloadDimensions.TouchSql"/> refreshes the stamp and inserts a missing one for a referenced
+/// digest. The GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) is the only statement that deletes a dimension row, and
+/// it deletes the stamp in the same statement. It first gives every unstamped row a stamp (<see cref="AdoptSlice"/>).</para>
+/// <para>No foreign key (<see cref="PayloadDimensionSeenForeignKeyDrop"/>): another delete leaves the stamp, which the GC
+/// deletes once it is behind the cutoff. If the content returns first, the trigger's <c>DO NOTHING</c> keeps the old stamp
+/// until a refresh updates it, and the GC, seeing a stale stamp and a fresh row, leaves both alone.</para>
+/// <para>An older build stamps and prunes on the dimension row's own <c>last_seen</c> and never reads this table, and with no
+/// index its prune scans the dimension. So that column is still refreshed every <see cref="WideRowRefreshHours"/> (not every
+/// <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/>), in the same statement under the same lock rule, to keep that
+/// prune from retiring live content. That refresh can be heap-only.</para>
+/// <para>A plain table with a primary key and a <c>last_seen</c> index, which the GC orders by. The stamp update is not
+/// heap-only, but the row is narrow.</para>
 /// </summary>
 public static class PayloadDimensionSeen
 {

@@ -270,9 +270,9 @@ public static partial class PgTargetAdvice
     /// <summary>The top-statement sentence, shared by the proxy's block and the anomaly's.</summary>
     private static void AppendTopStatement(StringBuilder sb, Fact burn)
     {
-        if (KnobMeta(burn, PgTargetScorer.KernelTopQueryIdKey) is not { } topId) return;
+        if (burn.QueryId is not { } topId) return;
         var share = KnobMeta(burn, PgTargetScorer.KernelTopQueryShareKey) ?? 0;
-        sb.Append("Statement ").Append(QueryId(topId));
+        sb.Append("Statement ").Append(topId.ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrEmpty(burn.ObjectName))
             sb.Append(" in ").Append(burn.ObjectName);
         sb.Append(" burned ").Append(KnobPct(share)).Append(" of it: the CPU bad actor, ranked by kernel time, which is not the same " +
@@ -407,6 +407,4 @@ public static partial class PgTargetAdvice
 
     private static string Cores(double cores) =>
         cores.ToString("0.##", CultureInfo.InvariantCulture) + (cores == 1 ? " core" : " cores");
-
-    private static string QueryId(double id) => id.ToString("0", CultureInfo.InvariantCulture);
 }

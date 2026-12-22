@@ -9,28 +9,22 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V330 (#10262): the statement hash (<c>query_hash</c>) on the PLAN_REGRESSION per-day totals (<c>collect.plan_regression_daily</c>) and their blocks
-/// (<c>collect.plan_regression_block</c>), so the daily read keys its compare by (database, query_id, query_hash, replica) as the raw and interval reads do.
-/// Query Store restarts query ids from 1 after a clear, a restore or a drop and recreate of a same-named database, so one query_id can hold two statements
-/// in the window and only the hash tells them apart.
-///
-/// <para><b>No rows move.</b> Each table gains one nullable text column with no default, and the builder's stamps gain <c>rehash_due</c> (boolean, default
-/// false), catalog-only. The rung marks the in-window built days (<see cref="MarkRehashSql"/>), one row per server and day. A marked day keeps its stamp, so
-/// it stays valid and reads keep taking its totals. While any built day a read takes is marked, that server's daily reads leave the hash out of their grain
-/// (<c>statement_split</c> in <c>PgFactCollector.PlanRegressionDailySql</c> and the drill-down's daily read). The builder rebuilds marked days after days with
-/// no valid build (<c>PlanRegressionDaily.PlanSql</c>'s third queue), inside the same per-tick cap and budget, in turns across servers, newest day first.
-/// Each rebuild moves <c>late_seq</c> at its stamp (<c>PlanRegressionDaily.MarkBuiltSql</c>), so readers see the old build until commit, the new
-/// <c>built_seq</c> stales the blocks over the day, and the mark clears. Once a server's last marked day is rebuilt its reads key by statement.</para>
-///
-/// <para><b>Which days are marked.</b> Only days inside the read's window (<c>PlanRegressionDaily.WindowDays</c>) whose source still holds every row the
-/// build reads: the day's start less one day must be at or after both the coverage claim's <c>filled_since</c> and the interval table's retention horizon
-/// (<see cref="QueryStoreIntervalPartitions.Latest"/>), because a rebuild would lose rows the source has dropped. A server with no coverage row keeps all
-/// its days. An unmarked day keeps a NULL <c>query_hash</c>, which the daily read takes as an unknown statement: a query whose plan key has a NULL hash is
-/// compared by (database, query_id, replica) alone (#11408) until the day leaves the window.</para>
-///
-/// <para><b>The unique keys do not change.</b> When one day holds a (query_id, plan_id, plan hash) key under two statement hashes, or a NULL beside a hash,
-/// the build writes one row with a NULL <c>query_hash</c>, never the sums of two statements under one. The read takes that NULL as one statement whose hash
-/// moves (#11408). The slice that tops up a partial day and the block keep that rule.</para>
+/// V330 (#10262): adds <c>query_hash</c> to <c>collect.plan_regression_daily</c> and <c>plan_regression_block</c> so the
+/// daily read keys by (database, query_id, query_hash, replica). Query Store restarts query ids after a clear, restore
+/// or same-name recreate, so one query_id can hold two statements.
+/// <para><b>No rows move</b> (catalog-only columns). The rung marks in-window built days <c>rehash_due</c>
+/// (<see cref="MarkRehashSql"/>). A marked day stays valid. While any built day a read takes is marked, that server's
+/// daily reads leave the hash out of their grain. The builder rebuilds marked days after days with no valid build,
+/// under the same cap and budget, in turns across servers, newest first. Each rebuild moves <c>late_seq</c> so readers
+/// see the old build until commit, stales the blocks over the day and clears the mark.</para>
+/// <para><b>Only days whose source still holds every row</b> are marked (day start less one day at or after both
+/// <c>filled_since</c> and the interval retention horizon), or a rebuild would lose dropped rows. A server with no
+/// coverage row has none marked. An unmarked day keeps a NULL hash, and a query with a NULL hash is compared by
+/// (database, query_id, replica) alone (#11408).</para>
+/// <para><b>Unique keys are unchanged.</b> When a day holds one (query_id, plan_id, plan hash) under two statement
+/// hashes, or a NULL beside a hash, the build writes one row with a NULL hash, so mixed sums never carry one
+/// statement's hash. The read takes it as one statement whose hash moves (#11408). Slice top-ups and blocks do the
+/// same.</para>
 /// </summary>
 public static class PlanRegressionDailyQueryHash
 {

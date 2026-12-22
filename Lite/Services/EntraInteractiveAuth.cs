@@ -12,16 +12,8 @@ using Microsoft.Data.SqlClient;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Makes <c>Authentication=ActiveDirectoryInteractive</c> (Microsoft Entra MFA) work by giving MSAL a parent window
-/// handle (#2184).
-/// <para>Current <c>Microsoft.Data.SqlClient</c> (7.0.2 here) routes interactive Entra auth through the Windows
-/// <b>WAM broker</b>, which requires the application to supply the HWND that owns its account picker. Without one the
-/// connection fails with <c>0xwindow_handle_required</c> / "A window handle must be configured".</para>
-/// <para>Registration is process-wide: <see cref="SqlAuthenticationProvider.SetProvider"/> installs against the
-/// authentication METHOD, so one call at startup covers every <c>SqlConnection</c> the process opens, including the
-/// Add/Edit dialog's Test Connection and every collector loop.</para>
-/// <para>Same seam as <see href="https://github.com/erikdarlingdata/PerformanceStudio/pull/426">PerformanceStudio#426</see>.
-/// Only the handle source differs (WPF's <c>WindowInteropHelper</c> here, Avalonia's platform handle there).</para>
+/// Entra MFA (#2184): SqlClient uses the Windows WAM broker, which fails with <c>0xwindow_handle_required</c> without the app's
+/// HWND. One <see cref="SqlAuthenticationProvider.SetProvider"/> call covers every <c>SqlConnection</c> in the process.
 /// </summary>
 public static class EntraInteractiveAuth
 {
@@ -29,14 +21,10 @@ public static class EntraInteractiveAuth
     private static bool _registered;
 
     /// <summary>
-    /// Registers the interactive-auth provider, resolving the parent window through
-    /// <paramref name="parentWindowHandleProvider"/> when MSAL asks. Fetched per prompt, not captured once: a window's
-    /// HWND does not exist until the window is sourced, and the right parent is whichever window is in front (usually the
-    /// Add/Edit Server dialog).
+    /// Registers the provider. The handle is fetched per prompt: a window has none until sourced, and the parent is the front window.
     /// </summary>
     /// <param name="parentWindowHandleProvider">
-    /// Returns the owning window handle, or <see cref="IntPtr.Zero"/> when no window is available. Zero degrades to
-    /// MSAL's normal no-handle failure rather than a crash.
+    /// Returns the owning window handle, or <see cref="IntPtr.Zero"/> for MSAL's normal no-handle failure rather than a crash.
     /// </param>
     /// <returns>True if this call registered the provider, false if already registered.</returns>
     public static bool Register(Func<IntPtr> parentWindowHandleProvider)

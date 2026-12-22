@@ -14,12 +14,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One PostgreSQL inner tab. Panels are declared by collector NAME, so the table is whatever
-/// <see cref="ICollectorSchemaInfo.TargetTable"/> says, and the name is also the key
-/// <see cref="CollectorEngineCapability.NotCollectedMessage"/> takes.
+/// One PostgreSQL inner tab. Panels are declared by collector NAME: <see cref="ICollectorSchemaInfo.TargetTable"/> gives the
+/// table, and <see cref="CollectorEngineCapability.NotCollectedMessage"/> takes the name.
 /// </summary>
 /// <param name="InnerTabIndex">Its position in <c>ViewerServerTab.xaml</c>'s <c>InnerTabs</c>.</param>
-/// <param name="Id">A stable identifier, shared with the SQL Server registry's deep links (<c>overview</c> means the same on either engine).</param>
+/// <param name="Id">A stable identifier, shared with the SQL Server registry's deep links (<c>overview</c> means the same on either
+/// engine).</param>
 /// <param name="Header">The tab strip label, which must match the XAML <c>&lt;TabItem Header=&gt;</c>.</param>
 /// <param name="Collectors">Every collector whose stored rows this tab renders, in panel order.</param>
 /// <param name="Note">Why these panels sit together, rendered above them. Null for a single-panel tab.</param>
@@ -31,17 +31,12 @@ internal sealed record ViewerPostgresTab(
     string? Note);
 
 /// <summary>
-/// The PostgreSQL inner-tab registry, the counterpart of the web dashboard's <c>POSTGRES_TABS</c> in
-/// <c>server-tabs.js</c> (#2530, #2547). Same tabs, ids and grouping.
-///
-/// <para>A registry rather than the XAML, because nothing in the XAML is machine-readable enough to ask whether every
-/// PostgreSQL collector reaches a screen. <c>ViewerPostgresTabsTests</c> derives the other side from
-/// <see cref="CollectorCatalog"/>, so a new PostgreSQL collector turns the pin red naming itself.</para>
-///
-/// <para>The Aurora-only panel is shown, not hidden. <c>pg_wait_stats</c> gates on <c>CollectorTargetInfo.IsAurora</c>,
-/// so on stock PostgreSQL it has no content, and its empty state is the
-/// <see cref="CollectorEngineCapability.NotCollectedMessage"/> sentence (#2532). Hiding it would give two PostgreSQL
-/// servers in one fleet different tab strips and re-derive a gate the collectors already decide.</para>
+/// The PostgreSQL inner-tab registry, the counterpart of the web dashboard's <c>POSTGRES_TABS</c> in <c>server-tabs.js</c>
+/// (#2530, #2547): same tabs, ids and grouping. A registry rather than XAML, so <c>ViewerPostgresTabsTests</c> can check that
+/// every <see cref="CollectorCatalog"/> PostgreSQL collector reaches a screen.
+/// <para>The Aurora-only <c>pg_wait_stats</c> panel stays on stock PostgreSQL with the
+/// <see cref="CollectorEngineCapability.NotCollectedMessage"/> empty state (#2532): hiding it would give servers in one fleet
+/// different tab strips.</para>
 /// </summary>
 internal static class ViewerPostgresTabs
 {

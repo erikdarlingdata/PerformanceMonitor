@@ -18,27 +18,21 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Client attentions (#5640): queries a client cancelled or timed out, from the install's own
-/// <c>PerformanceMonitor_{product}_{id}_Attention</c> session (#9895). Its two targets each do one job.
-///
-/// <para><b>event_counter is the count.</b> It is exact. A run writes a <c>count</c> row only when the delta from the prior
-/// count is above zero (the prior is staged in the collector state and lands once the run's rows are written). A count below
-/// the prior means the session restarted, so the whole count is the delta. An unreadable counter writes nothing and keeps the
-/// prior, and the first run only stages one. Freshness comes from collection_log, not from zero rows.</para>
-///
-/// <para><b>ring_buffer is the samples.</b> It keeps at most 1,000 events (the target's MAX_EVENTS_LIMIT default), fewer when
-/// <c>max_memory = 1024</c> KB binds first. It receives them up to MAX_DISPATCH_LATENCY (5 s) after the counter, so the two never
-/// sum against each other. Rows newer than the stored watermark become one <c>sample</c> row each (attention_count 0), and a
-/// count row never moves the watermark, so no event is counted twice.</para>
-///
-/// <para>The ring buffer is shredded only when the target's execution_count or the counter moved (<see cref="XeShredGate"/>).
-/// A missing session THROWs 50000 "XE session ... is not running", so the Darling runner records SESSION_MISSING instead of
-/// the SUCCESS that <see cref="DeadlocksCollector"/> records for the same fault.</para>
-///
-/// <para>The event has no query_hash and no runtime of the cancelled request, so a row carries the client application, host,
-/// database, session and statement text. The text goes through the statement filter (#4348) and is cut to
-/// <see cref="MaxStatementTextLength"/>. The fingerprint is <see cref="QueryHashIdentity.StatementFingerprint"/> of the
-/// filtered text before the cut, NULL when the filter withheld the text.</para>
+/// Client attentions (#5640): queries a client cancelled or timed out, from the install's own Attention XE session
+/// (#9895).
+/// <para><b>event_counter is the exact count.</b> A <c>count</c> row is written only for a positive delta, and the prior
+/// count is staged until the rows are written. A count below the prior means the session restarted, so all of it is
+/// the delta. An unreadable counter writes nothing and keeps the prior. The first run only stages one. Freshness comes
+/// from collection_log, not zero rows.</para>
+/// <para><b>ring_buffer is the samples.</b> It holds a capped number of events and receives them after the counter
+/// (dispatch latency), so the two are never summed. Rows newer than the watermark become <c>sample</c> rows
+/// (attention_count 0). A count row never moves the watermark, so no event counts twice.</para>
+/// <para>The ring buffer is shredded only when execution_count or the counter moved (<see cref="XeShredGate"/>). A
+/// missing session THROWs 50000, so the Darling runner records SESSION_MISSING, not the SUCCESS
+/// <see cref="DeadlocksCollector"/> records.</para>
+/// <para>The event has no query_hash or runtime. Statement text passes the statement filter (#4348) and is cut to
+/// <see cref="MaxStatementTextLength"/>. The <see cref="QueryHashIdentity.StatementFingerprint"/> is of the filtered
+/// text before the cut, NULL when the filter withheld it.</para>
 /// </summary>
 public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollector.Row>
 {
@@ -62,11 +56,10 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     public const string KindSample = AttentionWindowSql.KindSample;
 
     /// <summary>
-    /// #9507: one sampled captured call, from an <c>rpc_completed</c> or <c>sql_batch_completed</c> event the session kept because
-    /// it ended Abort, or Error after at least 0.9 s. A client-cancelled call has that shape (Abort on SQL Server 2016 to 2022,
-    /// Error on 2025), but so does a batch-aborting error, so such a row can have no attention partner and every read leaves it
-    /// out. <c>interrupt_duration_us</c> is the call's elapsed time. <c>statement_text</c> is the <c>sql_text</c> action, which
-    /// carries no parameter values. No count row: the attention count stays the exact total.
+    /// #9507: a sampled <c>rpc_completed</c> or <c>sql_batch_completed</c> call kept because it ended Abort, or Error after
+    /// at least 0.9 s. A client cancel looks like that (Abort on SQL Server 2016 to 2022, Error on 2025), but so does a
+    /// batch-aborting error, so a row with no attention partner is left out by every read. <c>interrupt_duration_us</c> is
+    /// elapsed time. <c>statement_text</c> is <c>sql_text</c>, with no parameter values. No count row is written.
     /// </summary>
     public const string KindAborted = AttentionWindowSql.KindAborted;
 
@@ -150,11 +143,9 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     };
 
     /// <summary>
-    /// The event_counter read (#5754): the attention count as a bigint from <c>@target_data</c>, NULL when there is no counter
-    /// target. An XQuery <c>sum()</c> returns <c>xs:double</c>, and <c>value()</c> reaches <c>bigint</c> through its TEXT, so a
-    /// <c>'bigint'</c> read fails on <c>0E0</c> or <c>1.2E1</c>, which event_counter produces at count 0. So the sum is read as
-    /// <c>float</c> and the CONVERT is explicit. The read is exact through 15 significant digits on SQL Server 2016 to 2025,
-    /// far past any count of client interrupts.
+    /// The event_counter read (#5754): the attention count as a bigint, NULL with no counter target. XQuery <c>sum()</c>
+    /// is <c>xs:double</c> and <c>value()</c> reaches <c>bigint</c> through its text, so a <c>'bigint'</c> read fails on
+    /// <c>0E0</c> or <c>1.2E1</c>. So read <c>float</c> and CONVERT (exact to 15 significant digits).
     /// </summary>
     public const string EventCountExpression =
         "CONVERT(bigint, @target_data.value('sum(/CounterTarget/Packages/Package/Event[@name=\"attention\"]/@count)', 'float'))";
