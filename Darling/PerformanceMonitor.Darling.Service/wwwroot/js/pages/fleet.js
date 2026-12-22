@@ -342,6 +342,22 @@ const PROBE_FLEET = {
   deadlock_coverage: { servers_total: 1, servers_read: 1, note: "" },
 };
 
+/* #12733: a PostgreSQL card with settings waiting for a restart. Its Collectors and Restart pending lines wrap, so the probe names as many
+   settings as the service's advisory lists by name. A store with fewer waiting settles shorter than this. */
+const PROBE_PG_CARD = {
+  is_postgres: true, total_cpu_percent: 10, cpu_severity: "Healthy", pg_connections: 40, pg_max_connections: 100, pg_connection_percent: 40, memory_mb: 4096,
+  memory_severity: "Unknown", blocking_count: 0, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy", window_hours: 1,
+  deadlock_count: 0, deadlock_severity: "Healthy", deadlock_rate_per_hour: 0, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0,
+  not_collected_collector_count: 3, no_permission_collector_count: 1, collector_severity: "Healthy", pg_uptime_seconds: 259200, pg_pending_restart_count: 5,
+  pg_pending_restart_advisory:
+    "5 settings are waiting for a restart: max_connections, max_wal_senders, shared_buffers, shared_preload_libraries, wal_buffers",
+};
+
+/** The band the probe card draws for `engine`: PROBE_PG_CARD's own band on PostgreSQL, and on SQL Server the standard tiles with the one more chip a settled card usually draws. */
+export function probeCardBand(engine) {
+  return engine === "postgres" ? metricBands(PROBE_PG_CARD, "") : metricBandsPending(engine, false, true);
+}
+
 /** The rows `count` cards fill at `columns`, or 0 when the count is not a number of one or more (a missing, zero or garbage count). */
 function cardRows(count, columns) {
   const n = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 0;
@@ -349,7 +365,7 @@ function cardRows(count, columns) {
 }
 
 /** The height from the top of a section's body to its first card (the roll-up and the all-healthy line), one card's height with the usual band of
- *  `engine` ("sqlserver" or "postgres", as metricBandsPending names them) and the height from the grid's bottom to the Updated line's bottom,
+ *  `engine` ("sqlserver" or "postgres", see probeCardBand) and the height from the grid's bottom to the Updated line's bottom,
  *  measured in `body`'s own layout. Null when nothing measures. */
 function measureSectionParts(body, engine) {
   const head = rollup(PROBE_FLEET);
@@ -357,8 +373,7 @@ function measureSectionParts(body, engine) {
   const card = el("div", { class: "server-card" }, [
     el("div", { class: "head" }, [el("span", { class: "dot" }), el("span", { class: "title", text: "\u00a0" })]),
     el("div", { class: "status-line", text: "\u00a0" }),
-    /* #12733: the engine's standard tiles and the one more chip a settled card usually draws, so the probe card is as tall as the cards that fill the section. */
-    metricBandsPending(engine, false, true),
+    probeCardBand(engine),
   ]);
   const grid = el("div", { class: "grid server-grid" }, [card]);
   const updated = el("div", { class: "meta fleet-store-updated", text: "\u00a0" });
@@ -371,8 +386,8 @@ function measureSectionParts(body, engine) {
   return top > 0 && cardHeight > 0 && tail >= 0 ? { top, cardHeight, tail } : null;
 }
 
-/** True when the store's list names every one of its servers as PostgreSQL, the one case that holds the PostgreSQL band (the Uptime chip after
- *  the standard six). A store with no PostgreSQL count, a mixed store and a SQL Server store hold the standard SQL Server band. */
+/** True when the store's list names every one of its servers as PostgreSQL, the one case that holds the PostgreSQL band
+ *  (probeCardBand). A store with no PostgreSQL count, a mixed store and a SQL Server store hold the standard SQL Server band. */
 function onlyPostgres(st) {
   return st.postgres_count >= 1 && st.postgres_count === st.server_count;
 }
