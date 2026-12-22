@@ -98,6 +98,7 @@ public static class DarlingPgFunctionStatsReader
         CancellationToken cancellationToken = default)
     {
         await using var command = postgres.CreateCommand(TopSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.Add(new NpgsqlParameter { Value = serverId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
@@ -126,6 +127,7 @@ public static class DarlingPgFunctionStatsReader
         NpgsqlDataSource postgres, int serverId, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         await using var command = postgres.CreateCommand(TrackFunctionsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.Add(new NpgsqlParameter { Value = serverId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
         return await command.ExecuteScalarAsync(cancellationToken) as string;
