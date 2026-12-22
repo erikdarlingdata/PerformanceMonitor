@@ -857,10 +857,10 @@ public sealed class WebExceptionTextCensusTests
     /// pre-M1 single-arm <c>ComposeRunOutcome.BadRequest($"Query failed: {ex.MessageText}")</c> for every
     /// SQLSTATE fails the 28P01 and 57P01 tests above (the role/host text they assert absent is exactly what
     /// the old catch put on the wire) — and, since round 2 pulled the decision into
-    /// <see cref="ComposePanelRunner.FromPostgresException"/>, that same revert also fails
-    /// <c>RunComposedPanelAsync_PostgresExceptionCatch_CallsFromPostgresException</c>'s source pin and every
-    /// <c>FromPostgresException_*</c> test below — not only a revert that deletes
-    /// <c>ComposeRunOutcome.AuthorQueryError</c> outright.</summary>
+    /// <see cref="ComposePanelRunner.FromPostgresException"/>, that same revert also fails every
+    /// <c>FromPostgresException_*</c> test below, not only a revert that deletes
+    /// <c>ComposeRunOutcome.AuthorQueryError</c> outright. The panel run answers a <c>PostgresException</c> through
+    /// <see cref="ComposePanelRunner.FromPostgresException"/> and nowhere else.</summary>
     [Fact]
     public void ComposeRunFailureResult_NonActionableFault_IsServerErrorFalse_ButStillMapsThroughFault()
     {
