@@ -20,7 +20,7 @@ public sealed record PerfCastLimit(string Resource, double Value, string Unit, s
 /// How much growth fits before a limit is reached (#10523). <paramref name="ReachedAtMultiplier"/> is null when no offered
 /// growth reaches it, and at or below 1 today's workload reaches it. <paramref name="ReachedAtUtc"/> follows
 /// <paramref name="State"/>: ReachedAtToday gives the first projected hour at or over the limit at today's workload,
-/// ReachedWithGrowth the first at the applied growth (requested, clamped to the highest offered; null if it stays under).
+/// ReachedWithGrowth the first at the applied growth (requested, clamped to the highest offered, null if it stays under).
 /// It is null on other states, except that a SQL Server limit carries its finding's date on any state (#10526).
 /// </summary>
 public sealed record PerfCastHeadroom(

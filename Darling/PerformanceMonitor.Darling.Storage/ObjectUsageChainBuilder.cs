@@ -25,8 +25,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>One step is one snapshot and one transaction, so a reader never sees half a step. A failed step stops the build.</para>
 ///
 /// <para>A pair with no snapshots row, or built under an older <see cref="ObjectUsageChainVersion.Current"/>, is
-/// rebuilt
-/// from its oldest retained snapshot. Otherwise the state is restored and the build continues after the watermark.</para>
+/// rebuilt from its oldest retained snapshot. Otherwise the state is restored and the build continues after the
+/// watermark.</para>
 ///
 /// <para>It never scans for a snapshot missing mid-chain: a server's <c>index_object_stats</c> runs never overlap
 /// (<c>DetachedCollectorGate</c>, <c>DarlingWorker.TryTakeInlineDailySlot</c>, or <c>CollectionGate</c> for a non-daily

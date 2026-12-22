@@ -29,8 +29,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <c>action_id</c>.</para>
 ///
 /// <para>The marker is in <c>collect.collector_state</c> under <see cref="DarlingObservability.FleetServerId"/>. A
-/// later
-/// allow-list change that needs another pass takes a new key.</para>
+/// later allow-list change that needs another pass takes a new key.</para>
 ///
 /// <para>A batch that throws logs one WARNING with the SQLSTATE only (exception text could carry the secret) and stops the
 /// run. The marker is written only when every batch succeeded, so the next start retries.</para>

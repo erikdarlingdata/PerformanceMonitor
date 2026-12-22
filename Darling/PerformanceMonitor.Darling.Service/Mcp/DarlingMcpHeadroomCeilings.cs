@@ -304,11 +304,10 @@ internal static class DarlingMcpHeadroomCeilings
     /// The missing_index links of <paramref name="hashes"/> (#11159), in their own try after the store links and the spill
     /// floor, bounded by <see cref="MissingIndexReadSeconds"/> and the section's <paramref name="token"/>. A throw or timeout
     /// gives a null read and a links_note sentence, so the store links stand. When only a routed read's older-plan
-    /// statement
-    /// fails or times out, or its plan parse hits the bound, the first statement's links stay and unsearched hashes
-    /// are counted
-    /// (<see cref="NotSearchedNote"/>, #11191), and the deadline ending there counts the same (#11385). A failed older-plan
-    /// statement logs one Warning, a timeout logs nothing. <paramref name="coverageOf"/> null is the store's coverage.
+    /// statement fails or times out, or its plan parse hits the bound, the first statement's links stay and unsearched
+    /// hashes are counted (<see cref="NotSearchedNote"/>, #11191), and the deadline ending there counts the same
+    /// (#11385). A failed older-plan statement logs one Warning, a timeout logs nothing. <paramref name="coverageOf"/>
+    /// null is the store's coverage.
     /// </summary>
     internal static async Task<(CeilingsMissingIndexRead? Read, string? Note)> ReadMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> hashes, int commandTimeoutSeconds,
@@ -559,9 +558,8 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>
     /// The as_of and hours_back a link's tool reads with (#10533), inside its validator (<see cref="WebReadReach.MaxHoursFor"/>).
     /// get_forced_plans and get_plan_corrections answer from the newest capture in the window, so it ends at the
-    /// sighting with one
-    /// hour back. get_query_trend is a series: it ends at the section's end and reaches back to the sighting, or ends at the
-    /// sighting when that span passes the tool's reach.
+    /// sighting with one hour back. get_query_trend is a series: it ends at the section's end and reaches back to the
+    /// sighting, or ends at the sighting when that span passes the tool's reach.
     /// </summary>
     internal static (string? AsOf, int HoursBack) LinkWindow(string tool, CeilingConsumerLink link, DateTime? sectionEndUtc)
     {

@@ -57,15 +57,14 @@ public static class McpToolSearch
     /// <summary>
     /// The <see cref="ToolName"/> answer over <paramref name="served"/>. Never throws for a caller's input: an empty query, an
     /// unknown <paramref name="detail"/> or a bad <paramref name="limit"/> is answered in the result. Results or no match end
-    /// the notes with <see cref="ReconnectNote"/> then <paramref name="skuNote"/>; the empty-query error has no note.
-    /// Tools rank by how many query words their names hold. A word equal to one of a tool's <paramref
-    /// name="featureNames"/>
+    /// the notes with <see cref="ReconnectNote"/> then <paramref name="skuNote"/>. The empty-query error has no note.
+    /// Tools rank by how many query words their names hold. A word equal to one of
+    /// a tool's <paramref name="featureNames"/>
     /// counts as a name word, once (#11219, #11237). Ties go, in order, to more whole-part name words (bounded by
-    /// underscores or name ends),
-    /// more feature-name words, more description-head words, then name. A feature word of any tool is skipped in the
-    /// whole-part step, so it cannot lift another tool over the feature's own. Edge punctuation is trimmed from a query word,
-    /// and letters outside the BMP count as punctuation there (#11317). A one-word query equal to a whole tool name, any case,
-    /// lists that tool first (#11467).
+    /// underscores or name ends), more feature-name words, more description-head words, then name. A feature word of
+    /// any tool is skipped in the whole-part step, so it cannot lift another tool over the feature's own. Edge
+    /// punctuation is trimmed from a query word, and letters outside the BMP count as punctuation there (#11317). A
+    /// one-word query equal to a whole tool name, any case, lists that tool first (#11467).
     /// </summary>
     public static string Render(
         IEnumerable<McpServerTool>? served,

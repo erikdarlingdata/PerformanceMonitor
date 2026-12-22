@@ -53,12 +53,10 @@ internal static class ServerNameMatcher
     ///
     /// <para>An exact storage name breaks that tie, and only that (#4734), because a sibling can share its display name. The
     /// tier is narrow since this rule also picks what a delete removes: the storage name only, case-SENSITIVE, and
-    /// anything
-    /// but exactly one registration falls through to the matching above.</para>
+    /// anything but exactly one registration falls through to the matching above.</para>
     ///
     /// <para>A storage name that is also the display name of a different host (a colon-suffixed sibling, or the same
-    /// name in
-    /// another case, #6230) follows <paramref name="nameClash"/>.
+    /// name in another case, #6230) follows <paramref name="nameClash"/>.
     /// <see cref="NameClash.Refuse"/> (default, every state-changing caller) answers ambiguous, so a write never picks one of
     /// two servers. <see cref="NameClash.StoredNameWins"/> is for reads (#5633), so saved Custom View scopes keep working.</para>
     /// </summary>

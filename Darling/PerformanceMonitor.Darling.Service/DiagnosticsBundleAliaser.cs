@@ -945,9 +945,8 @@ internal sealed class BundleAliaser
     /// True when the match is a whole sub-token of the identifier it sits in (#6256). One holding anything but letters, or
     /// <see cref="AlwaysReplacedLetterCount"/> letters or more, always is. A letters-only one needs both edges to be
     /// boundaries: an edge is one unless its character and the neighbour are ASCII letters of one run. A case change
-    /// and
-    /// an escape sequence (<c>\n</c>, <c>\u003C</c>, <c>%3D</c>, whose last character belongs to the escape) split a
-    /// run.
+    /// and an escape sequence (<c>\n</c>, <c>\u003C</c>, <c>%3D</c>, whose last character belongs to the escape) split
+    /// a run.
     /// So <c>sales</c> misses <c>wholesales</c> but hits <c>SalesReport</c>.
     /// </summary>
     internal static bool EdgeIsSubTokenBoundary(string text, int at, int length)
