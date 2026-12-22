@@ -329,7 +329,7 @@ Counter columns in cumulative tables grow until the source restarts. Rows in a `
 - `_delta_in_hour` sums the steps between the hour's own samples. The step from the previous hour's last sample into this hour belongs to no hour, so a day's sum of `_delta_in_hour` is a lower bound on the counter's growth.
 - `_delta_hour_bridged` adds that step. The exporter reads each key's last sample before the window (`read_from` on the entry is the window start minus that lookback) and counts the step from it to the hour's first sample. A day's sum of `_delta_hour_bridged` is the counter's growth over the day. When no sample exists in the lookback, the two columns are equal.
 
-The tables with counter columns are `pg_statement_stats_hourly`, `pg_database_stats_hourly`, `pg_io_stats_hourly` and `pg_write_stats_hourly`.
+The tables with counter columns are `pg_statement_stats_hourly`, `pg_database_stats_hourly`, `pg_io_stats_hourly`, `pg_write_stats_hourly` and `pg_replication_slot_stats_hourly`.
 
 The Parquet types follow the store types. Exact numerics with a precision and scale stay `DECIMAL(p,s)`. Unconstrained numerics become `DOUBLE`. The manifest lists the DuckDB type of every column.
 

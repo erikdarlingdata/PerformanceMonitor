@@ -406,6 +406,9 @@ public static class RollupSql
                     new(RollupRuleKind.Max, ["retained_wal_bytes", "xmin_age", "catalog_xmin_age"]),
                     new(RollupRuleKind.GaugeMin, ["safe_wal_size_bytes"]),
                     new(RollupRuleKind.Last, ["retained_wal_bytes", "xmin_age", "catalog_xmin_age", "slot_type", "plugin", "database_name", "is_active", "wal_status", "invalidation_reason", "conflicting", "inactive_since", "active_pid", "is_temporary", "two_phase"]),
+                    // #12755 (V397): the decoding counters, NULL for a physical slot and below PostgreSQL 14. A store below V397 lacks them, so they are NULL columns there.
+                    new(RollupRuleKind.Counter, ["spill_txns", "spill_count", "spill_bytes", "stream_txns", "stream_count", "stream_bytes", "total_txns", "total_bytes"], AbsentColumnType: "BIGINT"),
+                    new(RollupRuleKind.Last, ["stats_reset"], AbsentColumnType: "TIMESTAMP"),
                     new(RollupRuleKind.CountFalse, ["is_active=inactive_samples"]),
                 ]),
 

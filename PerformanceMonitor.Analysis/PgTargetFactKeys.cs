@@ -444,6 +444,8 @@ public static class PgTargetFactKeys
     /// <summary>A slot's <c>xmin</c> / <c>catalog_xmin</c> holding back vacuum — the replication-side twin of
     /// <see cref="XminHold"/>, kept a separate key so the two causes are never conflated. Lane 12.</summary>
     public const string SlotXmin = "PG_SLOT_XMIN";
+    /// <summary>#12755: a logical slot whose decoding spilled to disk in the window (<c>pg_stat_replication_slots</c>).</summary>
+    public const string SlotDecodingSpill = "PG_SLOT_DECODING_SPILL";
     /// <summary>Replay lag against its own baseline (<c>pg_replay_lag_bytes</c>) — z-score shape. Lane 12.</summary>
     public const string AnomalyReplicationLag = "ANOMALY_PG_REPLICATION_LAG";
 
