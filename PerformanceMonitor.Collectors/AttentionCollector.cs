@@ -132,7 +132,7 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
 
     public override string? PerDatabaseWatermarkColumn => "database_name";
 
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, CountStateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, CountStateKey, LastReadState.StateKey };
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -284,8 +284,8 @@ SELECT
         var sessionName = AlwaysOnXeSessions.ReadNameFor(AlwaysOnXeSessionKind.Attention, context.AlwaysOnSessionName);
         var text = BuildText(sessionName, context.Target.IsAzureSqlDb);
 
-        /* The detail cutoff: the stored watermark, or ten minutes back on a first run (the sibling XE collectors' rule). */
-        var cutoff = context.Watermark ?? context.CollectionTime.AddMinutes(-10);
+        /* The detail cutoff: the stored watermark, or with none the last read (the sibling XE collectors' rule). */
+        var cutoff = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
         var parameters = new List<CollectorParameter>
         {
@@ -372,6 +372,8 @@ SELECT
                 StatementText = Truncate(filtered),
             });
         }
+
+        LastReadState.Stage(context, context.CollectionTime);
 
         /* The trailing result set is always one row: this run's counter reads and whether the gate skipped the shred. */
         if (await reader.NextResultAsync(cancellationToken) && await reader.ReadAsync(cancellationToken))

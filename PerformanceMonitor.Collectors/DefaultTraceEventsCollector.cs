@@ -395,8 +395,15 @@ AND
     (te.name = N'ErrorLog' AND ft.Error = 15457)
     OR
     (
-        ISNULL(ft.DatabaseID, 0) NOT IN (1, 3, 4) /*master, model, msdb*/
-        AND ISNULL(ft.DatabaseID, 0) < 32761 /*exclude contained AG system databases*/{0}
+        ISNULL(ft.DatabaseID, 0) < 32761 /*exclude contained AG system databases*/{0}
+        AND
+        (
+            ISNULL(ft.DatabaseID, 0) NOT IN (1, 3, 4) /*master, model, msdb*/
+            /*#12635: DBCC, audit changes and severe errors are kept from any session. Alter Trace is not: reading
+              sys.traces raises it, so this collector would store one for every run of its own.*/
+            OR te.name IN (N'Audit Change Audit Event', N'Audit DBCC Event')
+            OR (te.name = N'ErrorLog' AND ft.Severity >= 16)
+        )
         AND
         (
             /*Server Memory Change events*/

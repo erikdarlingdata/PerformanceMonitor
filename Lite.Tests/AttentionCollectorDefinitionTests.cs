@@ -533,7 +533,7 @@ public sealed class AttentionCollectorDefinitionTests
         var rows = await AttentionCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
 
         Assert.Empty(rows);
-        Assert.Empty(context.StagedItemState);
+        Assert.Equal(new[] { LastReadState.StateKey }, context.StagedItemState.Keys);
     }
 
     [Fact]

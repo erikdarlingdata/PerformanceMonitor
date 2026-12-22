@@ -217,10 +217,11 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
 
         /* The OR arm shape, byte-exact: the keep, then the predicate-gated curated set. */
         Assert.Contains(
-            "    " + keep + "\n    OR\n    (\n        ISNULL(ft.DatabaseID, 0) NOT IN (1, 3, 4) /*master, model, msdb*/\n"
-            + "        AND ISNULL(ft.DatabaseID, 0) < 32761 /*exclude contained AG system databases*/\n"
+            "    " + keep + "\n    OR\n    (\n"
+            + "        ISNULL(ft.DatabaseID, 0) < 32761 /*exclude contained AG system databases*/\n"
             + "        AND (ft.DatabaseName IS NULL OR ft.DatabaseName NOT IN (@excl_db_0))\n"
-            + "        AND\n        (\n",
+            + "        AND\n        (\n"
+            + "            ISNULL(ft.DatabaseID, 0) NOT IN (1, 3, 4) /*master, model, msdb*/\n",
             text, StringComparison.Ordinal);
 
         /* Exactly ONE 15457 arm: the keep is not also spliced into the curated set (which would make it

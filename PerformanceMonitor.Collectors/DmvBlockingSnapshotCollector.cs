@@ -63,7 +63,10 @@ public sealed class DmvBlockingSnapshotCollector : CollectorDefinitionBase<DmvBl
     public static int SyntheticMonitorLoop(DateTime collectionTime)
         => -(int)(collectionTime - s_monitorLoopEpoch).TotalSeconds;
 
+    /* #12635: the rows land in #blocking first and the object names are read after, so a name that cannot be read never
+       costs the row. */
     private const string QueryText = @"
+SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 SELECT /* PerformanceMonitorLite */
@@ -80,7 +83,7 @@ SELECT /* PerformanceMonitorLite */
     contentious_object =
         CASE
             WHEN objparse.object_id IS NOT NULL
-            THEN ISNULL(QUOTENAME(OBJECT_SCHEMA_NAME(objparse.object_id, objparse.database_id)) + N'.' + QUOTENAME(OBJECT_NAME(objparse.object_id, objparse.database_id)), der_b.wait_resource)
+            THEN der_b.wait_resource
             /* #1893: a lock this collector does not resolve now says WHICH DATABASE the contended object
                lives in, in the blocked_process_report collector's exact sentinel shape, so the two
                collectors' rows for one object fingerprint identically (#1876). The database has to come
@@ -146,7 +149,10 @@ SELECT /* PerformanceMonitorLite */
     blocking_login_time = ses_k.login_time,
     blocking_last_request_end_time = ses_k.last_request_end_time,
     blocking_open_transaction_count = ses_k.open_transaction_count,
-    blocking_tran_log_bytes_used = tlb_k.log_bytes_used
+    blocking_tran_log_bytes_used = tlb_k.log_bytes_used,
+    object_database_id = objparse.database_id,
+    object_id = objparse.object_id
+INTO #blocking
 FROM sys.dm_os_waiting_tasks AS wt
 JOIN sys.dm_exec_sessions AS ses_b
   ON ses_b.session_id = wt.session_id
@@ -285,6 +291,8 @@ OUTER APPLY
 WHERE wt.blocking_session_id IS NOT NULL
 AND   wt.blocking_session_id <> 0
 AND   wt.blocking_session_id <> wt.session_id
+/* #12635: -4 and -5 mean the latch owner is not known, so there is no blocker. -2 and -3 own real locks and stay. */
+AND   wt.blocking_session_id NOT IN (-4, -5)
 /* #6896: a memory-grant wait named this snapshot's own session as the blocker, so the monitor blamed itself. Skip it. */
 AND   wt.blocking_session_id <> @@SPID
 AND   wt.session_id > 50
@@ -308,6 +316,58 @@ AND   wt.wait_duration_ms >=
           WHEN wt.wait_type LIKE N'RESOURCE_SEMAPHORE%' THEN 5000
           ELSE 1000
       END
+OPTION(RECOMPILE);
+
+CREATE TABLE
+    #locked_objects
+(
+    database_id integer NOT NULL,
+    object_id integer NOT NULL,
+    schema_name sysname NULL,
+    object_name sysname NULL
+);
+
+INSERT
+    #locked_objects
+(
+    database_id,
+    object_id
+)
+SELECT DISTINCT
+    b.object_database_id,
+    b.object_id
+FROM #blocking AS b
+WHERE b.object_database_id IS NOT NULL
+AND   b.object_id IS NOT NULL;
+" + LockSafeObjectNames.ResolveBatch + @"
+SELECT /* PerformanceMonitorLite */
+    b.database_name,
+    b.blocked_spid,
+    b.blocked_ecid,
+    b.blocked_last_tran_started,
+    b.blocking_spid,
+    b.blocking_ecid,
+    b.blocking_last_tran_started,
+    b.wait_time_ms,
+    b.lock_mode,
+    b.blocking_status,
+    contentious_object = ISNULL(QUOTENAME(lo.schema_name) + N'.' + QUOTENAME(lo.object_name), b.contentious_object),
+    b.blocked_sql_text,
+    b.blocking_sql_text,
+    b.blocked_login_name,
+    b.blocked_host_name,
+    b.blocked_client_app,
+    b.blocking_login_name,
+    b.blocking_host_name,
+    b.blocking_client_app,
+    b.blocking_login_time,
+    b.blocking_last_request_end_time,
+    b.blocking_open_transaction_count,
+    b.blocking_tran_log_bytes_used
+FROM #blocking AS b
+LEFT JOIN #locked_objects AS lo
+  ON  lo.database_id = b.object_database_id
+  AND lo.object_id = b.object_id
 OPTION(RECOMPILE);";
 
     public override string Name => "dmv_blocking_snapshot";
