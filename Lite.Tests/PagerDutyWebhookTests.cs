@@ -1071,7 +1071,6 @@ public class PagerDutyWebhookTests
 
         public CapturingPagerDuty? Capture { get; set; }
 
-        public IReadOnlyList<NotificationRoute> NotificationRoutes { get; set; } = Array.Empty<NotificationRoute>();
 
         public bool PagerDutyEnabled => !string.IsNullOrWhiteSpace(PagerDutyRoutingKey);
         public bool PagerDutyUseEuRegion => false;
@@ -1113,7 +1112,7 @@ public class PagerDutyWebhookTests
         public int AnalysisNotifyCooldownMinutes => 0;
         public int UncorroboratedFindingPageCap => 0;
         public string UncorroboratedFindingRoute => "";
-        public System.Collections.Generic.IReadOnlyList<NotificationRoute> NotificationRoutes => System.Array.Empty<NotificationRoute>();
+        public System.Collections.Generic.IReadOnlyList<NotificationRoute> NotificationRoutes { get; set; } = System.Array.Empty<NotificationRoute>();
     }
 
     /* ---------------- Custom details (T-SQL hint) ---------------- */
