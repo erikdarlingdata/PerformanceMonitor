@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -105,7 +106,7 @@ public sealed class PgCapacityForecastTests
             .Select(i => new R.CloudDay("db-1", "FreeLocalStorage", (100 - i) * Gb, AsOf.AddDays(-(29 - i))))
             .ToList();
 
-        var disk = PgCapacityForecast.Build(Data(engine: "aurora-postgresql", cloud: cloud), AsOf).Disk;
+        var disk = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AuroraPostgres, cloud: cloud), AsOf).Disk;
 
         Assert.Equal(PgCapacityReasons.AuroraStorageGrows, disk.Reason);
         Assert.Empty(disk.Volumes);
