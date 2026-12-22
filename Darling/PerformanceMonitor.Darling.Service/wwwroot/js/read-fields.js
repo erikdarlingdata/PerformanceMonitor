@@ -322,6 +322,27 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_top_functions: {
+    table: {
+      rowsKey: "functions",
+      emptyText: "No function activity in this window.",
+      noteKey: "truncation_note",
+      columns: [
+        { key: "database", label: "Database", name: true },
+        { key: "schema", label: "Schema" },
+        { key: "function", label: "Function" },
+        { key: "identity_arguments", label: "Arguments" },
+        { key: "language", label: "Language" },
+        { key: "calls", label: "Calls", format: "int" },
+        { key: "self_ms", label: "Self Time", format: "ms" },
+        { key: "self_share_pct", label: "Self Share %", format: "num1" },
+        { key: "total_ms", label: "Total Time", format: "ms" },
+        { key: "avg_self_ms", label: "Avg Self", format: "ms" },
+        { key: "avg_total_ms", label: "Avg Total", format: "ms" },
+        { key: "last_seen", label: "Last Seen", format: "time" },
+      ],
+    },
+  },
   get_pg_wraparound_risk: {
     table: {
       rowsKey: "databases",

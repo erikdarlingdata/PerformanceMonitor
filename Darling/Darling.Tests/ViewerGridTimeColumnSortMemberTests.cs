@@ -209,6 +209,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "ViewerServerTab.xaml", "PgProgressGrid", "FirstSeen", Name(typeof(PgDisplay.ProgressRow)), "FirstSeenUtc" },
         { "ViewerServerTab.xaml", "PgProgressGrid", "LastSeen", Name(typeof(PgDisplay.ProgressRow)), "LastSeenUtc" },
         { "ViewerServerTab.xaml", "PgProgressGrid", "LastMoved", Name(typeof(PgDisplay.ProgressRow)), "LastMovedUtc" },
+        { "ViewerServerTab.xaml", "PgFunctionStatsGrid", "LastSeen", Name(typeof(PgDisplay.FunctionRow)), "LastSeenUtc" },
         { "ViewerServerTab.xaml", "PgInstanceEventsGrid", "EventTime", Name(typeof(PgDisplay.InstanceEventRow)), "EventTimeUtc" },
         { "ViewerServerTab.xaml", "PgInstanceSignalsGrid", "MetricTime", Name(typeof(PgDisplay.InstanceSignalRow)), "MetricTimeUtc" },
         { "FinOpsTab.xaml", "FinOpsObjectIndexDetailGrid", "CollectionTime", Name(typeof(IndexUsageRow)), "CollectionTimeUtc" },

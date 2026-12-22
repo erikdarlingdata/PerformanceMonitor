@@ -86,7 +86,7 @@ public sealed class PgAutovacuumDisabledSpellingLiveTests
             ServerName = "live-store-as-target",
             CollectionTime = DateTime.UtcNow,
             Deltas = new CollectorDeltaCalculator(),
-            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 18 },
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = connection.PostgreSqlVersion.Major },
             ExcludedDatabases = Array.Empty<string>(),
             CurrentDatabaseName = connection.Database,
         };

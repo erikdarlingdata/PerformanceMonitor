@@ -98,6 +98,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_capacity_forecast"] = "pg_database_stats",
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_index_gaps"] = "pg_index_gaps",
+        ["get_pg_top_functions"] = "pg_function_stats",
         ["get_pg_index_candidates"] = "pg_index_gaps",
         ["get_pg_subscriptions"] = "pg_subscription_stats",
         ["get_pg_disk_usage"] = "pg_disk_usage",
