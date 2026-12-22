@@ -19,42 +19,19 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// <c>collect.oversized_plan_backlog</c>, the store side of #3392: the cached plans <see cref="QueryPlanXmlCaptureLimits"/> declined to capture,
-/// and the content once a later out-of-band fetch has retrieved it.
-///
-/// <para>A table and not a retry flag: the cap is a per-row content decision, so the same plan ships NULL every cycle it recurs, and a capped row produces no plan-dimension row,
-/// so the only way back is the cache coordinates these rows hold.</para>
-///
-/// <para>The key is the full <c>sys.dm_exec_query_stats</c> row identity <c>(server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset)</c>,
-/// because <c>plan_handle</c> alone cross-contaminates multi-statement plans. A re-sighting refreshes <c>last_seen_at</c> once per <see cref="SightingRefreshWidthMinutes"/>
-/// and when what it records changed (<see cref="RecordSightingsSql"/>). It inserts no second row and does not re-fetch content already held.</para>
-///
-/// <para>Growth is bounded by the horizon and by what the sweep can reach. Retention prunes on <c>last_seen_at</c> (<c>DarlingRetention</c>). That alone does not hold the table down: a store that re-keys
-/// the same queries under fresh <c>plan_handle</c> and offsets as the plan cache churns adds rows faster than the sweep's claim (<c>OversizedPlanBacklogSweep.MaxPlansPerServerPerTick</c>) drains them.
-/// So each pass first drops, unfetched, the never-tried rows no claim will serve (#8567): rows last sighted more than <see cref="SightingRefreshWidthMinutes"/> before the newest sighting of their query
-/// (<see cref="SupersedeSql"/>), then the least recently sighted rows past the pending cap (<see cref="DropOverCapSql"/>). The dropping statement adds each row to that hour's count in
-/// <c>collect.oversized_plan_backlog_drops</c> (<see cref="CreateDropCountsTableSql"/>, #8691), so the read counts the day's drops from a few rows per server.</para>
-///
-/// <para>Two indexes: the primary key, whose leading <c>server_id</c> leads every access path (the sweep's trim and claim, the read-surface fallback, the sighting upsert), and
-/// <c>idx_oversized_plan_backlog_dropped</c> (V258) on <c>(server_id, expired_at)</c>, partial to rows dropped unfetched, so <see cref="PurgeDroppedSql"/> reads only the rows it deletes
-/// (no build since #8691 leaves such a row, the index serves the purge of rows an older build held). It names no column a re-sighting changes on a waiting row, so the upsert stays a heap-only update.
-/// An index on <c>last_seen_at</c> would end that, which is why retention's daily DELETE has none. The ORDER BYs below name the index to add if one is ever needed.</para>
-///
-/// <para><see cref="PendingIndexName"/> (V310, #9452) is partial to the pending rows on <c>(server_id)</c> alone, so the upsert's per-cycle pending count reads it without the heap.
-/// See <see cref="PendingIndexName"/> for why it names no <c>last_seen_at</c>.</para>
-///
-/// <para>Not a collector table: it is absent from <see cref="CollectorCatalog"/>, so <see cref="TimescaleSupport"/>'s hypertable conversion and <c>DarlingRetention</c>'s catalog purge never reach it
-/// (the <c>collect.store_metrics</c> precedent). A hypertable could not carry this primary key anyway, since its unique constraint must include the partitioning column.</para>
+/// <c>collect.oversized_plan_backlog</c> (#3392): the cached plans <see cref="QueryPlanXmlCaptureLimits"/> declined to capture, and
+/// their content once fetched later. A capped plan ships NULL every cycle, so only the cache coordinates here lead back to it.
+/// The key is the full <c>dm_exec_query_stats</c> row identity, as <c>plan_handle</c> alone mixes up multi-statement plans.
+/// <para>Plan cache churn outruns retention, so each pass first drops never-tried rows that no claim will serve (#8567) and counts
+/// them by hour (#8691). No index names <c>last_seen_at</c>, which keeps the upsert a heap-only update.</para>
+/// <para>Not a collector table, so hypertable conversion and the catalog purge never reach it. A hypertable could not carry this
+/// primary key.</para>
 /// </summary>
 public static class OversizedPlanBacklog
 {
     /// <summary>
-    /// The command deadline for this table's own store statements, its own constant and not <see cref="StorageCommandDeadlines.McpReadSeconds"/> (an interactive MCP read) or an inherited Npgsql default.
-    ///
-    /// <para>The outcome statements and the sighting upsert are single primary-key rows, far under 30 s. The capture UPDATE writes the fetched plan XML (megabytes of TOAST) and nothing encloses it:
-    /// the sweep's per-plan budget bounds the target fetch, and abandoning the write would discard content already paid for. So the deadline reports a stalled write without holding it,
-    /// and sits well above the largest plan measured (8.7 MB). The claim and trim read one server's rows, and the trim writes at most <c>OversizedPlanBacklogSweep.MaxRowsDroppedPerServerPerTick</c>
-    /// narrow rows a statement, which keeps them under it on a server far over the cap.</para>
+    /// The deadline for this table's own store statements. The capture UPDATE writes megabytes of plan XML, and abandoning it
+    /// discards content already paid for, so the value sits well above what the largest plan needs.
     /// </summary>
     public const int CommandTimeoutSeconds = 30;
 
@@ -73,11 +50,9 @@ public static class OversizedPlanBacklog
     public const string ProcedureStatsCollectorName = "procedure_stats";
 
     /// <summary>
-    /// The DDL, owned here and not copied into the migration rung: <c>PgMigrations</c> concatenates it into its rung (the V38 idiom), so the store's shape and the statements below cannot drift.
-    ///
-    /// <para><c>attempt_count</c> and <c>last_attempt_at</c> are not bookkeeping. Ranking the claim by <c>last_attempt_at</c> makes the tried rows a round-robin, and the tried rows hold at most
-    /// <see cref="TriedRowsPerClaim"/> of a claim's slots, so one plan that can never be fetched cannot keep every never-tried row out. The count is the sweep's retirement limit: it grows only when a plan
-    /// that had the whole judging budget to itself overran it (#5367), so a connect failure or an expiry does not move it.</para>
+    /// The DDL, concatenated into its <c>PgMigrations</c> rung so the store's shape and the statements cannot drift.
+    /// <para>Ranking the claim by <c>last_attempt_at</c> makes tried rows a round-robin in at most <see cref="TriedRowsPerClaim"/> slots, so
+    /// an unfetchable plan cannot starve new ones. <c>attempt_count</c> grows only when a plan overran a whole budget of its own (#5367).</para>
     /// </summary>
     public const string CreateTableSql = @"
 CREATE TABLE IF NOT EXISTS collect.oversized_plan_backlog
@@ -113,11 +88,8 @@ CREATE TABLE IF NOT EXISTS collect.oversized_plan_backlog
     public const string DropCountsTableName = "collect.oversized_plan_backlog_drops";
 
     /// <summary>
-    /// #8691: the DDL of the drop counts, owned here for the reason <see cref="CreateTableSql"/> is: the V264 rung concatenates it.
-    ///
-    /// <para>One row per server, collector and UTC hour. <c>rows_dropped</c> is how many rows the trim dropped in that hour, and <c>rows_first_seen</c> how many of them were first sighted in that hour,
-    /// which keeps a deleted row in the read's <c>rows_added_last_day</c>. The trim writes both in the statement that deletes the rows (<see cref="SupersedeSql"/>, <see cref="DropOverCapSql"/>),
-    /// and <see cref="PurgeDropCountsSql"/> removes the hours before the day the read counts. The primary key serves the read's sums and the purge.</para>
+    /// #8691: the drop counts' DDL, concatenated by the V264 rung: one row per server, collector and UTC hour.
+    /// <c>rows_first_seen</c> keeps a deleted row in the read's <c>rows_added_last_day</c>.
     /// </summary>
     public const string CreateDropCountsTableSql = @"
 CREATE TABLE IF NOT EXISTS collect.oversized_plan_backlog_drops
@@ -142,9 +114,8 @@ CREATE TABLE IF NOT EXISTS collect.oversized_plan_backlog_drops
     public const string LeftOutStateOwner = "oversized_plan_backlog";
 
     /// <summary>
-    /// #8789: the sweep's once-per-pass step that takes what <see cref="RecordSightingsSql"/> recorded as left out. $1 is the server and $2 the pass's clock.
-    /// It deletes the server's numbers (so the next cycle starts a new one), adds each to the hour of $2 in <c>collect.oversized_plan_backlog_drops</c> as <c>rows_dropped</c> and <c>rows_first_seen</c>,
-    /// and returns the total. One statement, so a number is never deleted without being counted.
+    /// #8789: moves what <see cref="RecordSightingsSql"/> recorded as left out into the drop counts. $1 server, $2 the pass's clock.
+    /// One statement, so a number is never deleted without being counted.
     /// </summary>
     public const string TakeLeftOutSql = @"
 WITH taken AS
@@ -188,9 +159,8 @@ AND   statement_start_offset = $5
 AND   statement_end_offset = $6";
 
     /// <summary>
-    /// The order the pending cap ranks rows in, written once for <see cref="DropOverCapSql"/> and for the cap's simulation in <see cref="RecordSightingsSql"/>, so the two cannot drift.
-    /// Most recently sighted first. #8789: among rows sighted at the same instant, the one that has waited longest (oldest <c>first_seen_at</c>) ranks first.
-    /// Ranking the newest first would let a row the cap dropped come back with a fresh <c>first_seen_at</c> and push a stayer out, deleting and inserting the same rows every pass.
+    /// The pending cap's rank order, shared by <see cref="DropOverCapSql"/> and <see cref="RecordSightingsSql"/>. #8789: at equal
+    /// sighting the oldest ranks first, else a dropped row returns with a fresh <c>first_seen_at</c> and pushes out a stayer every pass.
     /// </summary>
     private const string PendingRankOrder = @"last_seen_at DESC,
                 first_seen_at ASC,
@@ -209,16 +179,9 @@ AND   statement_end_offset = $6";
     private static string SameKey(string alias) => SameKeyAs.Replace("{0}", alias, StringComparison.Ordinal);
 
     /// <summary>
-    /// The refresh width W, in minutes: how far behind a stored <c>last_seen_at</c> may be before a re-sighting rewrites it. A re-sighting inside W that records nothing new writes nothing,
-    /// so a plan seen every cycle is written once per W. W is at or above a store's checkpoint interval because a rewrite costs the page image
-    /// (the first change to a page after each checkpoint writes the whole page to the WAL). Every reader of the stamp therefore sees one up to W old:
-    /// <list type="bullet">
-    /// <item>the supersede rule compares against the query's newest stamp less W (<see cref="SupersedeSql"/> and the simulation in <see cref="RecordSightingsSql"/>), so a plan still in cache is never superseded
-    /// by another plan of its query whose refresh came later, and a plan not sighted for more than W is;</item>
-    /// <item>retention (<c>DarlingRetention.OversizedPlanBacklogRetentionDays</c>, whole days) trails the stamp by far more than W;</item>
-    /// <item>the pending cap ranks by the stored stamp (<see cref="PendingRankOrder"/>), which resolves recency to W, and rows sighted in the last W are told apart by first sighting;</item>
-    /// <item>the gate's second test counts rows by the stored stamp too (<see cref="RecentPendingFilter"/>), the one the ranking reads, so a stale stamp can only send a cycle past the ranking, never lose a row.</item>
-    /// </list>
+    /// How far a stored <c>last_seen_at</c> may lag before a re-sighting rewrites it. Keep it at or above a checkpoint interval: the
+    /// first change to a page after a checkpoint writes the whole page to the WAL. Readers see stamps up to this old, so the supersede
+    /// rule subtracts it (<see cref="SupersedeSql"/>) and the cap's gate reads the stored stamp (<see cref="RecentPendingFilter"/>).
     /// </summary>
     public const int SightingRefreshWidthMinutes = 60;
 
@@ -234,10 +197,8 @@ AND   statement_end_offset = $6";
         "interval '" + SightingRefreshWidthMinutes.ToString(CultureInfo.InvariantCulture) + " minutes'";
 
     /// <summary>
-    /// The sightings <see cref="RecordSightingsSql"/> writes while the gate does not rank: an incoming row (alias <c>i</c>) against the row stored for its key (alias <c>e</c>, the <c>existing</c> CTE).
-    /// One of these keeps it: no row is stored, the stored row is expired (the sighting clears it), the stored <c>last_seen_at</c> is more than <see cref="SightingRefreshWidthMinutes"/> behind,
-    /// the observed bytes differ, or the sighting names a database or query hash the stored row lacks or holds differently (the columns the conflict arm takes with COALESCE).
-    /// Every other sighting would write the row it already is, and is dropped before the INSERT because a WHERE on <c>DO UPDATE</c> still locks and logs the row it skips.
+    /// Which sightings are written while the gate does not rank. The rest are dropped before the INSERT, because a WHERE on
+    /// <c>DO UPDATE</c> still locks and logs the row it skips.
     /// </summary>
     private static readonly string KeepSightingPredicate = @"(
         e.plan_handle IS NULL
@@ -347,31 +308,13 @@ gate AS
     public static readonly string GateDecisionSql = "WITH " + IncomingCtes + ",\n" + GateCtes + "\nSELECT g.over_cap FROM gate AS g;";
 
     /// <summary>
-    /// The sightings of one collection cycle for one server, as ONE statement and so one transaction. $1 is the server, $2 the collector, $3 to $9 the sightings as parallel arrays
-    /// (plan handle, sql handle, start offset, end offset, database, query hash, observed bytes), $10 the sighting time, $11 the pending cap and $12 the most rows a trim drops in one pass
-    /// (<c>OversizedPlanBacklogSweep.PendingRowsPerServerCap</c> and <c>MaxRowsDroppedPerServerPerTick</c>). Returns how many new rows it did not insert.
-    ///
-    /// <para>One upsert: <c>first_seen_at</c> and <c>last_seen_at</c> both take $10 on the insert, so a first sighting reads as seen once. A key given twice in one batch ends as the two statements run one at a time:
-    /// the later observed bytes, and the later database and query hash that is not null.</para>
-    ///
-    /// <para>A sighting that records nothing new is not written (#10219): it is kept only when <see cref="KeepSightingPredicate"/> holds against the row in the <c>existing</c> CTE, in the SELECT that feeds the INSERT
-    /// (a WHERE on the conflict arm would still lock and log every row it skips). The conflict arm stays for a row a concurrent writer stored after the read.
-    /// While the gate ranks (<c>over_cap</c>) every sighting is written: the simulation below gives each incoming row the sighting time, and writing them all makes that what the table holds.</para>
-    ///
-    /// <para><c>expired_at</c> is CLEARED on a re-sighting, and that is load-bearing: a collector sees a row only while its plan is in cache, so a fresh sighting is positive evidence the handle resolves.
-    /// Without the clear one transient miss would retire the row for good, the blind spot this table exists to close.</para>
-    ///
-    /// <para><c>captured_at</c> and <c>plan_xml</c> are left alone: the key pins the handle and the offsets, so a captured row describes the same document.</para>
-    ///
-    /// <para>A new row the trim would drop in the same pass is not inserted (#8789), because inserting it only to have the next trim delete it churned the table. The statement runs the trim's two rules
-    /// (<see cref="SupersedeSql"/>, then <see cref="DropOverCapSql"/>) over the rows the table would hold after this write and leaves out the new rows the cap would drop. It leaves a row in, for the trim to handle,
-    /// when leaving it out could change what the trim does to another row: when the supersede or the cap would stop at the pass's drop limit, and when the row is the newest sighting of a query whose older rows only it supersedes.
-    /// It runs none of this unless the server's pending rows plus the new ones are past the cap, so a server under the cap pays one count (#9452, an index-only scan of <see cref="PendingIndexName"/>).
-    /// It also skips it when no new row can rank past the cap (the gate CTE): a new row ranks behind every pending row seen at or after the sighting time.</para>
-    ///
-    /// <para>How many it left out is recorded, not counted. A collector cycle runs far more often than a sweep pass, and the same plans are left out each cycle, so adding to <c>collect.oversized_plan_backlog_drops</c> here
-    /// would read far too high. The statement overwrites one number per server and collector in <c>collect.collector_state</c> (<see cref="LeftOutStateOwner"/>, state key the collector): the rows left out on its latest cycle.
-    /// It writes 0 when a cycle leaves none out and the number was not 0, so a server back under the cap keeps no stale number. The sweep takes the number once per pass (<see cref="TakeLeftOutSql"/>).</para>
+    /// One cycle's sightings for one server, as one statement. $1 server, $2 collector, $3 to $9 parallel arrays, $10 sighting time,
+    /// $11 pending cap, $12 most rows a trim drops in one pass. Returns how many new rows it did not insert.
+    /// <para>A sighting that records nothing new is filtered before the INSERT (#10219, <see cref="KeepSightingPredicate"/>), except
+    /// while the gate ranks. <c>expired_at</c> is cleared on a re-sighting: one transient miss would otherwise retire the row for good.</para>
+    /// <para>A new row the trim would drop in the same pass is not inserted (#8789), unless leaving it out could change what the trim
+    /// does to another row. The number left out is overwritten in <c>collect.collector_state</c> (<see cref="LeftOutStateOwner"/>),
+    /// not added up, because the same rows recur every cycle.</para>
     /// </summary>
     public static readonly string RecordSightingsSql = "WITH " + IncomingCtes + ",\n" + GateCtes + @",
 pending_after AS
@@ -583,22 +526,15 @@ SELECT count(*)::integer
 FROM skipped;";
 
     /// <summary>
-    /// How many already-tried rows one claim of <paramref name="limit"/> rows may take while never-tried rows remain: half, rounded down.
-    /// The other half is reserved for never-tried rows, so a backlog of tried rows whose fetch keeps failing cannot keep a new row out for good (#5367).
-    /// A side with fewer rows than its share leaves the rest to the other.
+    /// The most already-tried rows one claim of <paramref name="limit"/> rows takes while never-tried rows remain, so failing
+    /// fetches cannot keep new rows out (#5367). A side short of its share leaves the rest to the other.
     /// </summary>
     public static int TriedRowsPerClaim(int limit) => limit / 2;
 
     /// <summary>
-    /// The sweep's claim for one server: the rows with no content yet and no standing expiry, at most <paramref name="limit"/>, in the order the sweep works them: rows already tried first, oldest ATTEMPT first,
-    /// then the rows never attempted, largest plan first (the plans the cap cost the most visibility on).
-    ///
-    /// <para>Tried rows get at most <see cref="TriedRowsPerClaim"/> of the slots and never-tried rows the rest. A side that is short leaves its unused slots to the other (#5367).
-    /// The sweep judges a tried row on a session of its own (<c>OversizedPlanBacklogSweep.SessionFor</c>) so each claim of it makes progress. A tried row whose fetch succeeds leaves in at most two claims
-    /// after the one that tried it: judged, or a judge timeout counted and then the marker. A tried row whose fetch FAILS is not counted and never retires, so it stays in the round-robin,
-    /// <see cref="TriedRowsPerClaim"/> rows a pass, and the cap stops it taking every slot.</para>
-    ///
-    /// <para>The limit is interpolated from the caller's own constant, so the statement and the policy cannot disagree on how many plans one tick may fetch. It is never user input.</para>
+    /// The sweep's claim for one server: rows with no content and no standing expiry, tried rows first (oldest attempt first),
+    /// then never-tried rows, largest plan first. The split is <see cref="TriedRowsPerClaim"/> (#5367). A tried row whose fetch
+    /// fails is not counted and never retires. <paramref name="limit"/> is interpolated from the caller's constant, never user input.
     /// </summary>
     public static string ClaimSql(int limit)
     {
@@ -721,11 +657,9 @@ SET last_attempt_at = $7,
     public const int PendingIndexVersion = 310;
 
     /// <summary>
-    /// #9452: the partial index of the rows <see cref="NeverTriedPendingPredicate"/> names, on <c>(server_id)</c> and nothing else.
-    /// <see cref="RecordSightingsSql"/> counts a server's pending rows every collection cycle. Through <c>idx_oversized_plan_backlog_server_bytes</c> that count fetched the heap row of nearly every row
-    /// the server has (about 20,000 buffers a call). This index holds exactly the pending rows, so the count is an index-only scan. It is built from the same predicate text the statements use so the planner can match them.
-    /// It carries no <c>last_seen_at</c> (key, INCLUDE or WHERE): a re-sighting writes that column every cycle, and an index on it would end the upsert's heap-only update.
-    /// None of the predicate's columns changes on a re-sighting of a waiting row, so only a row entering or leaving the pending set writes an entry.
+    /// #9452: the partial index of the rows <see cref="NeverTriedPendingPredicate"/> names, so the per-cycle pending count is an
+    /// index-only scan. It carries no <c>last_seen_at</c>: a re-sighting writes that column, and an index on it would end the
+    /// upsert's heap-only update.
     /// </summary>
     public const string PendingIndexName = "idx_oversized_plan_backlog_pending";
 
@@ -734,13 +668,9 @@ SET last_attempt_at = $7,
         "CREATE INDEX IF NOT EXISTS " + PendingIndexName + " ON collect.oversized_plan_backlog (server_id) WHERE " + NeverTriedPendingPredicate + ";";
 
     /// <summary>
-    /// #8691: the head of both trim statements: the rows they drop are deleted, and the statement goes on to count them (<see cref="DeleteAndCountDroppedRows"/>).
-    /// A deleted row's re-sighting inserts it again as a new pending row, so the backlog ends the same except that the row's first sighting is the new one.
-    ///
-    /// <para>The rows are joined by <c>ctid</c>, not by key (#9452). On a table with no statistics that match its pending rows the planner estimates one pending row, and with that estimate
-    /// <see cref="PendingIndexName"/> made the cheapest join one that reads every pending row of the server and reruns the whole window subquery for each. A 68,000-row backlog ran past
-    /// <see cref="CommandTimeoutSeconds"/> where the key join without that index took 0.3 seconds. Joined on <c>ctid</c> the cheapest plan under any estimate is the subquery first and one TID fetch per row it names.
-    /// A row a collector re-sighted between the subquery and the delete has a new ctid and is left alone, as the still-waiting conditions of <see cref="DeleteAndCountDroppedRows"/> already ask.</para>
+    /// #8691: the head of both trim statements. Rows are joined by <c>ctid</c>, not by key (#9452): on stale statistics the planner
+    /// estimates one pending row and picks a join that reruns the window subquery for every row. A row re-sighted between the
+    /// subquery and the delete has a new ctid and is left alone.
     /// </summary>
     private const string DeleteDroppedRowsHead = @"
 WITH gone AS
@@ -750,10 +680,8 @@ USING
 (";
 
     /// <summary>
-    /// #8691: the tail of both trim statements. Deletes the listed rows that are still waiting untried (a row the sweep attempted in between is left as it is) and in the same statement adds them to the hour's counts
-    /// (<see cref="CreateDropCountsTableSql"/>): every row to the hour of $2, the pass's clock, and each row first sighted at or after the hour $3 falls in to the hour of that first sighting.
-    /// $3 is the start of the day the counts are kept for (<c>OversizedPlanBacklogSweep.DroppedRowHold</c> before $2): an earlier first sighting cannot count in any read's day.
-    /// One statement, so a drop is never deleted without being counted nor counted without being deleted. Returns how many rows it dropped.
+    /// #8691: the tail of both trim statements: deletes the listed rows still waiting untried and adds them to the hour counts in
+    /// one statement. $2 is the pass's clock, $3 the start of the day the counts are kept for. Returns how many it dropped.
     /// </summary>
     private const string DeleteAndCountDroppedRows = @") AS dropped
 WHERE b.ctid = dropped.row_id
@@ -803,19 +731,11 @@ SELECT count(*)::integer
 FROM gone;";
 
     /// <summary>
-    /// #8567: drops, unfetched, every never-tried pending row of one server ($1) that was last sighted more than <see cref="SightingRefreshWidthMinutes"/> before the newest sighting among the never-tried pending rows of its query,
-    /// at most $4 rows, and counts them at $2's hour (#8691: <see cref="DeleteAndCountDroppedRows"/>, which also says what $3 is). Returns how many it dropped.
-    ///
-    /// <para>One query, many keys: plan-cache churn re-keys one query's plan under a fresh <c>plan_handle</c> on every recompile, and an ad hoc workload gives one <c>query_hash</c> a fresh <c>sql_handle</c> per literal,
-    /// so the key that makes a sighting an upsert admits a new row for a plan the table already waits on. The read surfaces serve the latest capture for a query (<see cref="QueryStatsFallbackSql"/> keys on <c>query_hash</c> and the database),
-    /// so the rows of a query's latest sighting are all a fetch can add, and theirs are the handles most likely still in cache.</para>
-    ///
-    /// <para>Only a LATER sighting supersedes. Rows of one query sighted in the same collection were in cache together, so all keep waiting. Keeping one would drop the others before every claim while the collector's next sighting
-    /// returned them to pending, so they would read as waiting without ever being claimed. Later means by more than <see cref="SightingRefreshWidthMinutes"/> (#10219): a plan in cache has a stamp up to that far behind
-    /// its query's other plans, so a smaller gap is a refresh phase and not a later sighting.</para>
-    ///
-    /// <para>A row with no <c>query_hash</c> is left alone: the module-grain collector describes none, and its fallbacks key on the handles, so each is a plan of its own.
-    /// A later sighting inserts a dropped row again (<see cref="RecordSightingsSql"/>), except a new row this trim would drop at once (#8789). Oldest sighting first under the limit, so a server far over it sheds its stalest rows first.</para>
+    /// #8567: drops one server's ($1) never-tried pending rows last sighted more than <see cref="SightingRefreshWidthMinutes"/> before
+    /// the newest sighting of their query, at most $4, oldest first ($2, $3: <see cref="DeleteAndCountDroppedRows"/>).
+    /// <para>Plan cache churn re-keys one query under new handles, and reads serve a query's latest capture. Only a sighting later
+    /// by more than the refresh width supersedes (#10219), since rows of one collection were in cache together.
+    /// A row with no <c>query_hash</c> is left alone.</para>
     /// </summary>
     public static readonly string SupersedeSql = DeleteDroppedRowsHead + @"
     SELECT
@@ -841,13 +761,10 @@ FROM gone;";
 " + DeleteAndCountDroppedRows;
 
     /// <summary>
-    /// #8567: drops, unfetched, the never-tried pending rows of one server ($1) past the pending cap ($4), least recently sighted first, at most $5 rows, and counts them at $2's hour
-    /// (#8691: <see cref="DeleteAndCountDroppedRows"/>, which also says what $3 is). Returns how many it dropped. Rows sighted at the same instant rank the longest-waiting first
-    /// (<see cref="PendingRankOrder"/>, #8789), so a row already in the table is not the one a new row replaces.
-    ///
-    /// <para>The claim takes never-tried rows largest first, so on a server whose distinct plans arrive faster than the claim drains them a small plan is never reached, and only the retention horizon removes it.
-    /// The cap is what the sweep's ceiling drains in one retention period (<c>OversizedPlanBacklogSweep.PendingRowsPerServerCap</c>). The most recently sighted are kept: a collector sees a row only while its plan is in cache,
-    /// so those handles most likely still resolve.</para>
+    /// #8567: drops one server's ($1) never-tried pending rows past the cap ($4), least recently sighted first, at most $5
+    /// ($2, $3: <see cref="DeleteAndCountDroppedRows"/>). Ranked by <see cref="PendingRankOrder"/> (#8789).
+    /// <para>The claim takes largest first, so a small plan may never be reached. The newest sightings are kept because their
+    /// handles most likely still resolve.</para>
     /// </summary>
     public const string DropOverCapSql = DeleteDroppedRowsHead + @"
     SELECT
@@ -871,9 +788,8 @@ FROM gone;";
 " + DeleteAndCountDroppedRows;
 
     /// <summary>
-    /// #8567: removes one server's ($1) rows that were dropped unfetched before $2. A trim deletes a row when it drops it (#8691), so this removes only the rows an older build dropped and held
-    /// (<c>OversizedPlanBacklogSweep.DroppedRowHold</c>): those of an upgraded store for a day, and those of an older build run against the store again. A row a fetch expired carries <c>last_attempt_at</c>,
-    /// is not matched, and leaves on the retention horizon. These conditions imply the predicate of <c>idx_oversized_plan_backlog_dropped</c> (V258), which lets the statement read that index.
+    /// #8567: removes one server's ($1) rows dropped unfetched before $2. A trim deletes what it drops (#8691), so only rows an
+    /// older build dropped and held match. These conditions imply the predicate of <c>idx_oversized_plan_backlog_dropped</c> (V258).
     /// </summary>
     public const string PurgeDroppedSql = @"
 DELETE FROM collect.oversized_plan_backlog
@@ -883,23 +799,17 @@ AND   last_attempt_at IS NULL
 AND   expired_at < $2;";
 
     /// <summary>
-    /// #8691: removes every server's drop counts for the hours before the hour $1 falls in, $1 being the start of the day the counts are kept for
-    /// (<c>OversizedPlanBacklogSweep.DroppedRowHold</c> before the pass's clock). The hour $1 falls in stays, because a read counts from the start of the hour its day starts in.
-    /// Every server's and not one's: a server the sweep stops reaching keeps no counts past their day.
+    /// #8691: removes every server's drop counts before the hour $1 falls in (that hour stays, as a read counts from its start).
+    /// All servers, so one the sweep stops reaching keeps no counts past their day.
     /// </summary>
     public const string PurgeDropCountsSql = @"
 DELETE FROM collect.oversized_plan_backlog_drops
 WHERE hour_start < date_trunc('hour', $1::timestamp);";
 
     /// <summary>
-    /// The read-surface fallback for <c>query_stats</c>: the most recently captured over-cap plan for a (server, query_hash), optionally narrowed to one database,
-    /// the shape both the MCP read (database optional) and the viewer's (database required) need from one statement.
-    ///
-    /// <para>Read from the backlog, not joined to the fact table: before V128 (#3540) <c>query_stats</c> did not store the statement offsets, and a join on <c>plan_handle</c> + <c>sql_handle</c> alone matches several backlog rows
-    /// describing DIFFERENT statements of a multi-statement plan, which is worse than serving nothing. An exact join is possible for rows written since V128, but the readers ask at the <c>query_hash</c> grain,
-    /// which <c>query_hash</c> on the backlog row already serves, and every row before V128 has NULL offsets, so an exact join would go dark on an upgraded store for a raw retention's worth of history.</para>
-    ///
-    /// <para>A non-null <c>plan_xml</c> is itself the "this row was capped" test: the row exists only because the measurement exceeded the cap.</para>
+    /// The <c>query_stats</c> read fallback: the latest captured over-cap plan for a (server, query_hash), database optional.
+    /// It does not join the fact table: rows before V128 have NULL statement offsets (#3540), and <c>plan_handle</c> +
+    /// <c>sql_handle</c> alone can match a different statement. A non-null <c>plan_xml</c> means the row was capped.
     /// </summary>
     public const string QueryStatsFallbackSql = @"
 SELECT plan_xml
@@ -927,10 +837,8 @@ ORDER BY captured_at DESC
 LIMIT 1;";
 
     /// <summary>
-    /// The read-surface fallback for <c>procedure_stats</c> keyed on the OBJECT, matching the viewer's Top Procedures grid, which groups by (database, schema, object) and never sees a handle.
-    ///
-    /// <para>Unlike its <c>query_stats</c> sibling this one CAN join the fact table exactly: the module-level DMVs aggregate at the whole-object grain and expose no offsets,
-    /// so this collector's plan fetch passes fixed literals and every backlog row carries that same pair. Joining on <c>plan_handle</c> + <c>sql_handle</c> + those offsets is the full key.</para>
+    /// The <c>procedure_stats</c> read fallback keyed on the object, as the Top Procedures grid groups. It joins the fact table
+    /// exactly because module DMVs expose no offsets, so this collector's rows all carry the same fixed pair.
     /// </summary>
     public const string ProcedureStatsFallbackByObjectSql = @"
 SELECT b.plan_xml
@@ -949,20 +857,19 @@ ORDER BY ps.collection_time DESC
 LIMIT 1;";
 
     /// <summary>One claimed backlog row: its identity, and what the cap measured.</summary>
-    /// <param name="CollectorName">Which collector saw it. It decides nothing about the fetch but the outcome statements address the full key.</param>
-    /// <param name="Observation">The cache coordinates and the measured size, in the shape the collector described it.</param>
-    /// <param name="AttemptCount">The row's <c>attempt_count</c> at claim time: how many times the plan had the whole judging budget to itself and overran it.
-    /// The sweep retires the plan once this reaches its limit (#5320). A connect failure or an expiry does not add to it.</param>
-    /// <param name="Tried">Whether the row had been attempted before this claim (<c>last_attempt_at</c> is set), whatever the outcome. The sweep judges a tried row on a judging session of its own (#5367).</param>
+    /// <param name="CollectorName">Which collector saw it. The outcome statements address the full key.</param>
+    /// <param name="Observation">The cache coordinates and the measured size.</param>
+    /// <param name="AttemptCount">The row's <c>attempt_count</c>: times the plan overran a whole judging budget of its own.
+    /// The sweep retires it at its limit (#5320).</param>
+    /// <param name="Tried">Whether <c>last_attempt_at</c> is set. A tried row is judged on its own session (#5367).</param>
     public sealed record PendingPlan(string CollectorName, OversizedPlanObservation Observation, int AttemptCount = 0, bool Tried = false);
 
     /// <summary>
-    /// Records this cycle's over-cap sightings for one server. Opens NO connection when there are none, the common case.
-    ///
-    /// <para>Never throws. A backlog that cannot be written is a lost opportunity to go back for a plan, not a reason to fail a collection cycle that stored every row it read.</para>
+    /// Records this cycle's over-cap sightings for one server. Opens no connection when there are none.
+    /// Never throws: a failed backlog write must not fail a collection cycle that stored its rows.
     /// </summary>
-    /// <returns>How many sightings were recorded: the batch less the new rows the statement left out for the trim (#8789), all or nothing in one transaction, or 0 when none were attempted or the write failed.
-    /// A re-sighting inside <see cref="SightingRefreshWidthMinutes"/> that records nothing new counts as recorded and writes no row, so this is the number of sightings the table reflects, not rows written.</returns>
+    /// <returns>The sightings the table reflects (not rows written): the batch less the new rows left out for the trim (#8789),
+    /// or 0 when none were attempted or the write failed.</returns>
     public static async Task<int> RecordSightingsAsync(
         NpgsqlDataSource postgres,
         int serverId,

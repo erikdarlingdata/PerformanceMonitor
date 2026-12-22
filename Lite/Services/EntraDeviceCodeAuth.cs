@@ -13,27 +13,14 @@ using Microsoft.Data.SqlClient;
 
 namespace PerformanceMonitorLite.Services;
 
-/// <summary>
-/// What the tenant issued for one device-code sign-in, reduced to the two values a user acts on.
-/// <para>Not the driver's <c>DeviceCodeResult</c>: the rest of the app has no reference to
-/// <c>Microsoft.Identity.Client</c>, and that type carries <c>DeviceCode</c>, the <b>secret</b> half of the exchange,
-/// which must not reach a window, log line or crash dump. <c>ExpiresOn</c> is when the TENANT stops accepting the code,
-/// not the user's deadline (the driver gives up after three minutes, see
-/// <see cref="PerformanceMonitor.Common.AuthenticationTypes.EntraDeviceCode"/>, while tenants typically issue fifteen),
-/// so showing it would be the wrong number.</para>
-/// </summary>
+/// <summary>The two values of a device-code sign-in that a user acts on. Not the driver's <c>DeviceCodeResult</c>, which
+/// carries the SECRET <c>DeviceCode</c>. No expiry: the tenant's outlasts the driver's three-minute wait.</summary>
 /// <param name="UserCode">The short code the user types into the browser.</param>
 /// <param name="VerificationUrl">The page to type it into.</param>
 public sealed record EntraDeviceCodeChallenge(string UserCode, string VerificationUrl);
 
-/// <summary>
-/// Which way attribution degraded on one attribution, or <see cref="None"/> when neither did.
-/// <para>Returned, not just logged, because the prompt cannot carry it and <see cref="AppLogger"/> is static with no sink
-/// a test can assert on. Reporting the DECISION makes an inverted condition a red test.</para>
-/// <para>Not <c>Claim</c>'s <c>unowned</c>, which answers whether the prompt's Cancel completes a waiting
-/// <c>OpenAsync</c>. An unowned prompt is usually <see cref="None"/>: a background read with no sign-in waiting, or a
-/// stray code for a sign-in that already holds its own.</para>
-/// </summary>
+/// <summary>How attribution degraded, or <see cref="None"/>. Returned, not just logged, so tests can assert it
+/// (<see cref="AppLogger"/> is static with no sink). Not the same as <c>Claim</c>'s <c>unowned</c>.</summary>
 internal enum EntraDeviceCodeDegradation
 {
     /// <summary>
@@ -42,40 +29,25 @@ internal enum EntraDeviceCodeDegradation
     /// </summary>
     None,
 
-    /// <summary>
-    /// No acquisition identity reached the callback, so the challenge was shown unnamed. Every acquisition through Lite's
-    /// provider records one, so the driver refused that provider at startup or the execution context does not reach the
-    /// callback.
-    /// </summary>
+    /// <summary>No acquisition identity reached the callback, so the challenge shows unnamed: the driver refused Lite's
+    /// provider at startup, or the execution context did not flow.</summary>
     NoAcquisitionIdentity,
 
-    /// <summary>
-    /// A challenge naming one server arrived while a sign-in to a different one was still waiting for its own code. It is
-    /// shown as its own named prompt, and the waiting caller loses its early return because its prompt's Cancel is not
-    /// the one on screen.
-    /// </summary>
+    /// <summary>A challenge for another server arrived while a sign-in waited for its own code. It is shown separately,
+    /// and the waiting caller loses its early return.</summary>
     SignInStillAwaitingItsOwnCode,
 }
 
-/// <summary>
-/// One in-flight device-code sign-in: the rendezvous between the driver's callback, the window that shows the code, and
-/// the connection attempt that can be cancelled. One object because all three need the same identity, see
-/// <see cref="EntraDeviceCodeAuth.Begin"/>.
-/// </summary>
+/// <summary>One in-flight device-code sign-in. The driver's callback, the code window and the connection attempt share
+/// this identity, see <see cref="EntraDeviceCodeAuth.Begin"/>.</summary>
 public sealed class EntraDeviceCodeAttempt : IDisposable
 {
     private readonly CancellationTokenSource _cancellation = new();
     private EntraDeviceCodeChallenge? _challenge;
     private int _finished;
 
-    /// <summary>
-    /// Pass this to <c>SqlConnection.OpenAsync</c>. Cancelling it completes the caller's <c>OpenAsync</c> as cancelled and
-    /// frees the UI thread.
-    /// <para>It does <b>not</b> stop the driver's poll loop: SqlClient gives MSAL a <c>CancellationTokenSource</c> of its
-    /// own making (<c>Extensions.Azure</c> 7.0.2, <c>:687-689</c>), so the abandoned acquisition polls until the user
-    /// completes it or its three minutes run out. A user who cancels and then finishes the sign-in in the browser mints a
-    /// token nothing collects, and the next attempt in the process may complete silently from MSAL's cache.</para>
-    /// </summary>
+    /// <summary>Pass to <c>SqlConnection.OpenAsync</c>: cancelling frees the caller and the UI thread. It does NOT stop the
+    /// driver's poll, since SqlClient gives MSAL its own token, so a later browser sign-in still caches a token.</summary>
     public CancellationToken Token => _cancellation.Token;
 
     /// <summary>
@@ -84,26 +56,12 @@ public sealed class EntraDeviceCodeAttempt : IDisposable
     /// </summary>
     public EntraDeviceCodeChallenge? Challenge => Volatile.Read(ref _challenge);
 
-    /// <summary>
-    /// The server this attempt is signing in to, for the prompt to name, or <c>null</c> when nothing names it. Two prompts
-    /// can be on screen at once (a user's sign-in and a background read), and two anonymous windows holding different
-    /// codes is a trap.
-    /// <para>Every value comes from a token acquisition. On an attempt <see cref="EntraDeviceCodeAuth.Begin"/> created it
-    /// is read off that caller's builder, and a challenge reaches it only when the producing acquisition names the same
-    /// target (see <c>Claim</c>). On an attempt the driver's callback created it is that acquisition's own server and
-    /// database. So it never names a server other than the one the code beside it signs in to.</para>
-    /// </summary>
+    /// <summary>The server being signed in to, or <c>null</c>. It comes from the acquisition that produced the code (see
+    /// <c>Claim</c>), so two prompts on screen never name the wrong server.</summary>
     public string? Target { get; internal set; }
 
-    /// <summary>
-    /// Publishes the tenant's challenge onto this attempt, once. Returns false if one is already published, and the caller
-    /// must NOT assume the new one belongs here.
-    /// <para>The second, weaker test a challenge passes to take this slot. The driver invokes its callback once per
-    /// acquisition, so a challenge arriving while one is published cannot belong to the publisher. It cannot tell whether
-    /// a challenge came from THIS attempt's connection, because an empty slot looks the same for the owner's code and an
-    /// unrelated connection's. <c>Claim</c> settles that first, off the identity of the acquisition.</para>
-    /// <para>Atomic, because two connections' callbacks can arrive on different threads at once.</para>
-    /// </summary>
+    /// <summary>Publishes the challenge once, atomically, since callbacks can race. False if one is already published: do not
+    /// assume the new one belongs here. <c>Claim</c> checks the acquisition identity first.</summary>
     internal bool TryPublish(EntraDeviceCodeChallenge challenge) =>
         Interlocked.CompareExchange(ref _challenge, challenge, null) is null;
 
@@ -128,13 +86,8 @@ public sealed class EntraDeviceCodeAttempt : IDisposable
         }
     }
 
-    /// <summary>
-    /// Ends the attempt: gives up the slot the driver's callback publishes into, raises <see cref="Finished"/> once so the
-    /// window closes, then releases the token source.
-    /// <para>The slot has to be released: a disposed attempt left in it would receive the next device-code challenge,
-    /// whose window never closes (<see cref="Finished"/> already fired) and whose Cancel does nothing. Released
-    /// conditionally, so an attempt already displaced by a newer one does not take the newer one's slot.</para>
-    /// </summary>
+    /// <summary>Ends the attempt. Releasing the slot is required: a disposed attempt left in it would take the next challenge
+    /// and never close. Released conditionally, so a newer attempt keeps its own slot.</summary>
     public void Dispose()
     {
         EntraDeviceCodeAuth.Release(this);
@@ -148,22 +101,10 @@ public sealed class EntraDeviceCodeAttempt : IDisposable
     }
 }
 
-/// <summary>
-/// The device-code provider Lite installs with the driver: the driver's own
-/// <see cref="ActiveDirectoryAuthenticationProvider"/> with the identity of each token acquisition recorded around it, so
-/// the callback that acquisition triggers knows which connection it is for.
-/// <para>The callback cannot be told, but the frame above it can. <c>DeviceCodeResult</c> names no SQL connection, and
-/// SqlClient invokes the callback with that result alone (<c>Extensions.Azure</c> 7.0.2 and 7.0.3,
-/// <c>AcquireTokenInteractiveDeviceFlowAsync</c>). A <see cref="SqlAuthenticationProvider"/> is handed
-/// <see cref="SqlAuthenticationParameters"/> naming the server, database and connection id on every acquisition.</para>
-/// <para>Carried on an async-local. MSAL awaits the callback directly inside the request the provider started
-/// (<c>DeviceCodeRequest.ExecuteAsync</c>, <c>Microsoft.Identity.Client</c> 4.84.2) and neither assembly suppresses
-/// execution-context flow, so a value written here is in scope in the callback. <c>ConfigureAwait(false)</c> governs the
-/// synchronization context, not the execution context.</para>
-/// <para>A wrapper because the driver's provider is sealed. <see cref="IsSupported"/> answers from the inner provider,
-/// not a literal, because <c>SqlAuthenticationProviderManager.SetProvider</c> rejects a provider that says no
-/// (<c>Microsoft.Data.SqlClient</c> 7.0.2 and 7.0.3) and the mode would be silently dead.</para>
-/// </summary>
+/// <summary>The driver's device-code provider, wrapped to record each acquisition's identity: the callback gets only a
+/// <c>DeviceCodeResult</c>, which names no connection. An async-local reaches it because MSAL awaits the callback inside
+/// the provider's request (<c>Microsoft.Identity.Client</c> 4.84.2). A wrapper because the driver's provider is sealed, and
+/// <see cref="IsSupported"/> asks it because <c>SetProvider</c> rejects a provider that says no.</summary>
 internal sealed class EntraDeviceCodeProvider : SqlAuthenticationProvider
 {
     private readonly ActiveDirectoryAuthenticationProvider _inner;
@@ -203,28 +144,16 @@ internal sealed class EntraDeviceCodeProvider : SqlAuthenticationProvider
     }
 }
 
-/// <summary>
-/// Makes <c>Authentication=ActiveDirectoryDeviceCodeFlow</c> usable from a GUI by giving the driver somewhere to put the
-/// code.
-/// <para>This mode has a human step in the middle: the driver calls back with a code and a URL and then polls, so a mode
-/// with no callback installed waits three minutes for a code nobody was shown. The driver's default callback is
-/// <c>Console.WriteLine(result.Message)</c> (<c>Extensions.Azure</c> 7.0.2, <c>ActiveDirectoryAuthenticationProvider.cs:698-703</c>),
-/// which writes to nowhere in a WPF process.</para>
-/// <para>Registration is process-wide, like <see cref="EntraInteractiveAuth"/>: <see cref="SqlAuthenticationProvider.SetProvider"/>
-/// installs against the authentication METHOD, so one call at startup covers the Add/Edit dialog's Test Connection and
-/// the Manage Servers check.</para>
-/// </summary>
+/// <summary>Gives the driver's device-code callback somewhere to show the code in a GUI: its default is
+/// <c>Console.WriteLine</c> (<c>Extensions.Azure</c> 7.0.2), invisible in WPF. Registration is process-wide, per
+/// authentication method.</summary>
 public static class EntraDeviceCodeAuth
 {
     /// <summary>The <c>AppLogger</c> source column for this type's lines.</summary>
     internal const string LogSource = "EntraDeviceCode";
 
-    /// <summary>
-    /// How long the driver waits for the user, plus slack: <c>CancelAfter(TimeSpan.FromMinutes(3))</c> in
-    /// <c>AcquireTokenInteractiveDeviceFlowAsync</c> (<c>Microsoft.Data.SqlClient.Extensions.Azure</c> 7.0.2, <c>:688</c>).
-    /// A copy of a driver value, used only to bound how long an unowned prompt window stays on screen, so a driver change
-    /// costs a window that closes slightly early or late, not a failed connection.
-    /// </summary>
+    /// <summary>Copy of the driver's three-minute wait (<c>Extensions.Azure</c> 7.0.2, <c>:688</c>), plus slack. It only
+    /// bounds how long an unowned prompt window stays open.</summary>
     internal static readonly TimeSpan UnownedPromptLifetime =
         TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(10);
 
@@ -252,13 +181,9 @@ public static class EntraDeviceCodeAuth
        replaces that with an immediate, named failure. */
     private static EntraDeviceCodeAttempt? s_current;
 
-    /// <summary>
-    /// Registers the device-code provider, routing the driver's callback to <paramref name="present"/>.
-    /// </summary>
-    /// <param name="present">
-    /// Shows the code to the user. Invoked on the driver's token-acquisition thread, never the UI thread, so a WPF
-    /// implementation must marshal. It must return promptly: the driver awaits it before polling for the token.
-    /// </param>
+    /// <summary>Registers the device-code provider, routing the driver's callback to <paramref name="present"/>.</summary>
+    /// <param name="present">Shows the code. Runs on the driver's thread (WPF must marshal) and must return promptly: the
+    /// driver awaits it before polling for the token.</param>
     /// <returns>True if this call registered the provider, false if already registered.</returns>
     public static bool Register(Action<EntraDeviceCodeAttempt> present)
     {
@@ -300,28 +225,10 @@ public static class EntraDeviceCodeAuth
         }
     }
 
-    /// <summary>
-    /// An attempt for a connection about to be opened with
-    /// <see cref="SqlAuthenticationMethod.ActiveDirectoryDeviceCodeFlow"/> (what
-    /// <see cref="PerformanceMonitor.Common.AuthenticationTypes.EntraDeviceCode"/> maps to), or <c>null</c> for every
-    /// other mode.
-    /// <para>Keyed off the BUILDER, as <c>EntraCredentialSelectionLog.Begin</c> explains: it is the keyword the driver
-    /// acts on, so the gate cannot disagree with the connection string.</para>
-    /// <para><b>ONE attempt may be in flight at a time, and this method ENFORCES it.</b> A second overlapping call throws
-    /// <see cref="InvalidOperationException"/> with <see cref="ConcurrentSignInMessage"/>. The acquisition's server and
-    /// database separate sign-ins to DIFFERENT servers, but two to the same server describe identically and there is one
-    /// slot, so a second claim could publish the EARLIER attempt's code onto the LATER attempt's window: the user
-    /// completes a sign-in for another's server while the watched connection fails three minutes later for no visible
-    /// reason.</para>
-    /// <para>The overlap is reachable. Three sites call this (the Add/Edit dialog's connection test,
-    /// <c>ServerManager.CheckConnectionAsync</c> and <c>RemoteCollectorService.CreateConnectionAsync</c>) and the third
-    /// runs on a collection timer. The collector's interactive-auth semaphore holds nothing the UI paths take, and dialog
-    /// modality does not cover it.</para>
-    /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// A device-code sign-in is already in flight. The dialog shows the message, and a collector logs it and tries again
-    /// next cycle.
-    /// </exception>
+    /// <summary>An attempt for a <see cref="SqlAuthenticationMethod.ActiveDirectoryDeviceCodeFlow"/> connection, else
+    /// <c>null</c>. Keyed off the builder so it cannot disagree with the connection string. ONE in flight at a time:
+    /// two sign-ins to one server look identical and could show each other's code. A collection timer also calls this.</summary>
+    /// <exception cref="InvalidOperationException">A device-code sign-in is already in flight.</exception>
     public static EntraDeviceCodeAttempt? Begin(SqlConnectionStringBuilder? builder)
     {
         if (builder?.Authentication != SqlAuthenticationMethod.ActiveDirectoryDeviceCodeFlow)
@@ -364,11 +271,7 @@ public static class EntraDeviceCodeAuth
             + "window to cancel it, and then try again. Only one device code sign-in can run at a "
             + "time because two sign-ins to the same server cannot be told apart.";
 
-    /// <summary>
-    /// Whether an attempt currently owns the slot the driver's callback publishes into. Internal so a test can assert it:
-    /// a disposed attempt still owning the slot has no other observable consequence until the next device-code connection
-    /// arrives.
-    /// </summary>
+    /// <summary>Whether an attempt owns the callback's publish slot. Internal for tests: nothing else shows a leaked slot.</summary>
     internal static bool SignInInFlight => Volatile.Read(ref s_current) is not null;
 
     /* The identity of the token acquisition running on this async flow, or null outside one. Set
@@ -377,11 +280,8 @@ public static class EntraDeviceCodeAuth
        it runs inside the acquisition the provider started. */
     private static readonly AsyncLocal<string?> s_acquisitionTarget = new();
 
-    /// <summary>
-    /// What the acquisition on this async flow is signing in to, or <c>null</c> outside one (any caller that is not the
-    /// driver asking for a token, or a broken execution-context flow). Both are handled the safe way: an unidentified
-    /// challenge is presented unnamed rather than borrowing a name. See <c>Claim</c>.
-    /// </summary>
+    /// <summary>The target of the acquisition on this async flow, or <c>null</c> outside one or if context flow broke.
+    /// An unidentified challenge is shown unnamed (see <c>Claim</c>).</summary>
     internal static string? CurrentAcquisitionTarget => s_acquisitionTarget.Value;
 
     /// <summary>
@@ -409,38 +309,14 @@ public static class EntraDeviceCodeAuth
     }
 
     /// <summary>
-    /// Decides which attempt a challenge belongs to and returns the attempt whose window will show it.
-    /// <paramref name="unowned"/> is true when the challenge did not take a waiting caller's slot, and the returned attempt
-    /// is then a fresh one with a bounded lifetime and nothing awaiting its token.
-    /// <para>Two tests, in this order: a challenge takes the waiting attempt's slot only when the acquisition that
-    /// produced it names that attempt's own target, and then only when the slot is still empty. "Is the slot empty" alone
-    /// is true both of an attempt whose own code just arrived AND of an attempt still waiting while another connection's
-    /// code arrives first, which would name a user's server beside a different connection's code.</para>
-    /// <para>A failed first test costs a prompt its early return, never its label. An unvouched challenge is shown on its
-    /// own attempt named from its own acquisition, and the prompt's Cancel does not complete a waiting
-    /// <c>OpenAsync</c>, so a caller who gives up waits out the driver's three minutes. A slow prompt is recoverable and a
-    /// confidently mislabelled one is not.</para>
-    /// <para>Both degradations (no acquisition identity, and an acquisition naming a different server than the waiting
-    /// sign-in) are classified here off the same read the decision used and reported through
-    /// <paramref name="degradation"/>, so the warning's condition and the returned value cannot drift.</para>
-    /// <para>The identity does NOT separate two acquisitions for the SAME server: an unwrapped read can take that
-    /// sign-in's slot. Both prompts then name that server and both codes are its, so nobody is pointed at another server,
-    /// but the Cancel of the user's own attempt can sit on the other prompt. Separating them needs the connection id,
-    /// which <see cref="Begin"/> cannot know because it runs before the connection exists.</para>
+    /// Picks the attempt whose window shows a challenge. It takes the waiting slot only if its acquisition names that
+    /// attempt's target AND the slot is empty: an empty slot alone also matches another connection's code. Two
+    /// acquisitions for one server cannot be told apart, since <see cref="Begin"/> runs before a connection id exists.
     /// </summary>
     /// <param name="challenge">The code and URL the tenant issued.</param>
-    /// <param name="acquiredTarget">
-    /// What the acquisition that produced <paramref name="challenge"/> is signing in to, or <c>null</c> when no identity
-    /// reached the callback.
-    /// </param>
-    /// <param name="unowned">
-    /// True when the challenge did not take a waiting caller's slot, so cancelling its prompt completes no
-    /// <c>OpenAsync</c>.
-    /// </param>
-    /// <param name="degradation">
-    /// Which way attribution degraded, or <see cref="EntraDeviceCodeDegradation.None"/>. The same classification
-    /// <see cref="DescribeDegradation"/> is handed to pick the warning.
-    /// </param>
+    /// <param name="acquiredTarget">The producing acquisition's target, or <c>null</c> if no identity arrived.</param>
+    /// <param name="unowned">True if no waiting slot was taken: the prompt's Cancel completes no <c>OpenAsync</c>.</param>
+    /// <param name="degradation">How attribution degraded, as handed to <see cref="DescribeDegradation"/>.</param>
     internal static EntraDeviceCodeAttempt Claim(
         EntraDeviceCodeChallenge challenge,
         string? acquiredTarget,
@@ -508,25 +384,11 @@ public static class EntraDeviceCodeAuth
         return orphan;
     }
 
-    /// <summary>
-    /// What an operator is told about one degraded attribution, or <c>null</c> for
-    /// <see cref="EntraDeviceCodeDegradation.None"/>.
-    /// <para>A function so the ASSOCIATION is assertable (#3433): <see cref="AppLogger"/> has no sink to capture, and two
-    /// messages inline at the branch could be swapped, inverted or deleted with the suite green. Each message ends in a
-    /// different remedy, so the wrong one sends an operator to the wrong place.</para>
-    /// <para>No word of either message is pinned, since an improvement to wording would fail the test. What is pinned is
-    /// what each NAMES: the missing-identity one names no server (a name invented here is the mislabelling this file
-    /// exists to prevent), and the waiting-sign-in one names both, which code arrived and which sign-in it did not
-    /// serve.</para>
-    /// </summary>
+    /// <summary>The warning for a degraded attribution, or <c>null</c>. A function so tests can assert which message goes
+    /// with which case (#3433). The missing-identity message names no server, so none is invented.</summary>
     /// <param name="degradation">Which way attribution degraded, as <see cref="Claim"/> classified it.</param>
-    /// <param name="acquiredTarget">
-    /// What the acquisition that produced the challenge is signing in to, or <c>null</c> when no identity reached the
-    /// callback.
-    /// </param>
-    /// <param name="waitingTarget">
-    /// What the sign-in holding the rendezvous slot is signing in to, or <c>null</c> when no sign-in holds it.
-    /// </param>
+    /// <param name="acquiredTarget">The producing acquisition's target, or <c>null</c> if no identity arrived.</param>
+    /// <param name="waitingTarget">The target of the sign-in holding the slot, or <c>null</c> if none holds it.</param>
     internal static string? DescribeDegradation(
         EntraDeviceCodeDegradation degradation,
         string? acquiredTarget,
@@ -557,17 +419,8 @@ public static class EntraDeviceCodeAuth
     internal static string? DescribeTarget(SqlConnectionStringBuilder builder) =>
         DescribeTarget(builder.DataSource, builder.InitialCatalog);
 
-    /// <summary>
-    /// The same name, built from the two values the driver hands an authentication provider.
-    /// <para>One implementation because the two callers' results are COMPARED: <see cref="Begin"/> describes the builder
-    /// and <c>EntraDeviceCodeProvider</c> the acquisition, and a challenge takes a waiting slot only when the strings
-    /// agree.</para>
-    /// <para>The comparison holds because SqlClient builds its <see cref="SqlAuthenticationParameters"/> from
-    /// <c>ConnectionOptions.DataSource</c> and <c>InitialCatalog</c> with only a length check
-    /// (<c>Microsoft.Data.SqlClient</c> 7.0.2 and 7.0.3). A driver that normalised them, or a failover that re-resolved
-    /// the data source mid-login, would make them disagree, costing a prompt its early return and not its label, as
-    /// <c>Claim</c> describes.</para>
-    /// </summary>
+    /// <summary>The same name from the two values the driver hands a provider. One implementation because the results are
+    /// compared: SqlClient passes <c>DataSource</c> and <c>InitialCatalog</c> through unnormalized (7.0.2, 7.0.3).</summary>
     internal static string? DescribeTarget(string? server, string? database)
     {
         if (string.IsNullOrWhiteSpace(server))
@@ -578,11 +431,7 @@ public static class EntraDeviceCodeAuth
         return string.IsNullOrWhiteSpace(database) ? server : $"{server} ({database})";
     }
 
-    /// <summary>
-    /// Forgets the registration flag and any in-flight attempt so a test can observe registration order. Registration is
-    /// irreversible in production (<see cref="SqlAuthenticationProvider"/> has no unregister), and tests open no
-    /// connections, so the installed provider is inert.
-    /// </summary>
+    /// <summary>Clears registration and any in-flight attempt for tests. Production cannot unregister a provider.</summary>
     internal static void ResetForTests()
     {
         lock (Gate)
@@ -594,14 +443,8 @@ public static class EntraDeviceCodeAuth
         }
     }
 
-    /// <summary>
-    /// The driver's callback. Attributes the challenge, then hands the attempt that will show it to the presenter.
-    /// <para>Returns a completed task: the driver awaits this before polling, so anything awaited here is subtracted from
-    /// the user's three minutes.</para>
-    /// <para>A throwing presenter cancels the attempt instead of propagating. <c>DeviceCodeRequest.ExecuteAsync</c> awaits
-    /// this callback with no <c>catch</c>, so an exception would surface as an authentication failure about a window, and
-    /// not ending the attempt means a three-minute wait for a code that was never displayed.</para>
-    /// </summary>
+    /// <summary>The driver's callback. Returns a completed task: anything awaited comes out of the user's three minutes.
+    /// A throwing presenter cancels the attempt, because the driver has no catch and nobody would see the code.</summary>
     private static Task OnDeviceCodeIssued(Microsoft.Identity.Client.DeviceCodeResult result)
     {
         /* DeviceCode is deliberately not copied across - see EntraDeviceCodeChallenge. */
