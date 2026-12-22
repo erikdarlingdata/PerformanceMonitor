@@ -351,6 +351,7 @@ public sealed class PlanSync4535NodeRulesATests
         NodeId = 0,
         PhysicalOp = "Table Scan",
         LogicalOp = "Table Scan",
+        SchemaName = "dbo",
         ObjectName = "dbo.t",
         HasActualStats = true,
         ActualExecutions = 1,

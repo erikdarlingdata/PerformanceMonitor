@@ -369,10 +369,10 @@ public static class ShowPlanParser
                 {
                     psp.Statistics.Add(new OptimizerStatsUsageItem
                     {
-                        StatisticsName = statEl.Attribute("Statistics")?.Value?.Replace("[", "").Replace("]", "") ?? "",
-                        TableName = statEl.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "") ?? "",
-                        DatabaseName = statEl.Attribute("Database")?.Value?.Replace("[", "").Replace("]", ""),
-                        SchemaName = statEl.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", ""),
+                        StatisticsName = UnbracketName(statEl.Attribute("Statistics")?.Value),
+                        TableName = UnbracketName(statEl.Attribute("Table")?.Value),
+                        DatabaseName = UnbracketOptional(statEl.Attribute("Database")?.Value),
+                        SchemaName = UnbracketOptional(statEl.Attribute("Schema")?.Value),
                         ModificationCount = ParseLong(statEl.Attribute("ModificationCount")?.Value),
                         SamplingPercent = ParseDouble(statEl.Attribute("SamplingPercent")?.Value),
                         LastUpdate = statEl.Attribute("LastUpdate")?.Value
@@ -715,10 +715,10 @@ public static class ShowPlanParser
             {
                 stmt.StatsUsage.Add(new OptimizerStatsUsageItem
                 {
-                    StatisticsName = statEl.Attribute("Statistics")?.Value?.Replace("[", "").Replace("]", "") ?? "",
-                    TableName = CleanTempTableName(statEl.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "") ?? ""),
-                    DatabaseName = statEl.Attribute("Database")?.Value?.Replace("[", "").Replace("]", ""),
-                    SchemaName = statEl.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", ""),
+                    StatisticsName = UnbracketName(statEl.Attribute("Statistics")?.Value),
+                    TableName = CleanTempTableName(UnbracketName(statEl.Attribute("Table")?.Value)),
+                    DatabaseName = UnbracketOptional(statEl.Attribute("Database")?.Value),
+                    SchemaName = UnbracketOptional(statEl.Attribute("Schema")?.Value),
                     ModificationCount = ParseLong(statEl.Attribute("ModificationCount")?.Value),
                     SamplingPercent = ParseDouble(statEl.Attribute("SamplingPercent")?.Value),
                     LastUpdate = statEl.Attribute("LastUpdate")?.Value
@@ -810,10 +810,10 @@ public static class ShowPlanParser
         {
             foreach (var objEl in ivInfoEl.Elements(Ns + "Object"))
             {
-                var db = objEl.Attribute("Database")?.Value?.Replace("[", "").Replace("]", "");
-                var schema = objEl.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", "");
-                var table = objEl.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "");
-                var index = objEl.Attribute("Index")?.Value?.Replace("[", "").Replace("]", "");
+                var db = UnbracketOptional(objEl.Attribute("Database")?.Value);
+                var schema = UnbracketOptional(objEl.Attribute("Schema")?.Value);
+                var table = UnbracketOptional(objEl.Attribute("Table")?.Value);
+                var index = UnbracketOptional(objEl.Attribute("Index")?.Value);
                 var parts = new List<string>();
                 if (!string.IsNullOrEmpty(db)) parts.Add(db);
                 if (!string.IsNullOrEmpty(schema)) parts.Add(schema);
@@ -905,10 +905,10 @@ public static class ShowPlanParser
             var objEl = ScopedDescendants(physicalOpEl, Ns + "Object").FirstOrDefault();
             if (objEl != null)
             {
-                var db = objEl.Attribute("Database")?.Value?.Replace("[", "").Replace("]", "");
-                var schema = objEl.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", "");
-                var table = CleanTempTableName(objEl.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "") ?? "");
-                var index = objEl.Attribute("Index")?.Value?.Replace("[", "").Replace("]", "");
+                var db = UnbracketOptional(objEl.Attribute("Database")?.Value);
+                var schema = UnbracketOptional(objEl.Attribute("Schema")?.Value);
+                var table = CleanTempTableName(UnbracketName(objEl.Attribute("Table")?.Value));
+                var index = UnbracketOptional(objEl.Attribute("Index")?.Value);
 
                 node.DatabaseName = db;
                 node.SchemaName = schema;
@@ -929,8 +929,8 @@ public static class ShowPlanParser
                 node.FullObjectName = !string.IsNullOrEmpty(fullName) ? fullName : null;
 
                 node.StorageType = objEl.Attribute("Storage")?.Value;
-                node.ServerName = objEl.Attribute("Server")?.Value?.Replace("[", "").Replace("]", "");
-                node.ObjectAlias = objEl.Attribute("Alias")?.Value?.Replace("[", "").Replace("]", "");
+                node.ServerName = UnbracketOptional(objEl.Attribute("Server")?.Value);
+                node.ObjectAlias = UnbracketOptional(objEl.Attribute("Alias")?.Value);
                 node.IndexKind = objEl.Attribute("IndexKind")?.Value;
                 node.FilteredIndex = objEl.Attribute("Filtered")?.Value is "true" or "1";
                 node.TableReferenceId = (int)ParseDouble(objEl.Attribute("TableReferenceId")?.Value);
@@ -1192,8 +1192,8 @@ public static class ShowPlanParser
                         var colName = col.Attribute("Column")?.Value;
                         if (!string.IsNullOrEmpty(colName))
                             keyColumns.Add(colName);
-                        tblSchema ??= col.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", "");
-                        tblName ??= col.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "");
+                        tblSchema ??= UnbracketOptional(col.Attribute("Schema")?.Value);
+                        tblName ??= UnbracketOptional(col.Attribute("Table")?.Value);
                     }
 
                     if (keyColumns.Count > 0 && !string.IsNullOrEmpty(tblName))
@@ -1230,7 +1230,7 @@ public static class ShowPlanParser
                 node.NonClusteredIndexCount = ncObjects.Count;
                 foreach (var ncObj in ncObjects)
                 {
-                    var ixName = ncObj.Attribute("Index")?.Value?.Replace("[", "").Replace("]", "");
+                    var ixName = UnbracketOptional(ncObj.Attribute("Index")?.Value);
                     if (!string.IsNullOrEmpty(ixName))
                         node.NonClusteredIndexNames.Add(ixName);
                 }
@@ -1322,7 +1322,7 @@ public static class ShowPlanParser
             {
                 var udfRef = new ScalarUdfReference
                 {
-                    FunctionName = udfEl.Attribute("FunctionName")?.Value?.Replace("[", "").Replace("]", "") ?? "",
+                    FunctionName = UnbracketMultiPart(udfEl.Attribute("FunctionName")?.Value ?? ""),
                     IsClrFunction = udfEl.Attribute("IsClrFunction")?.Value is "true" or "1"
                 };
                 var clrEl = udfEl.Element(Ns + "CLRFunction");
@@ -1348,10 +1348,10 @@ public static class ShowPlanParser
             {
                 foreach (var ivObjEl in opIvInfoEl.Elements(Ns + "Object"))
                 {
-                    var ivDb = ivObjEl.Attribute("Database")?.Value?.Replace("[", "").Replace("]", "");
-                    var ivSchema = ivObjEl.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", "");
-                    var ivTable = ivObjEl.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "");
-                    var ivIndex = ivObjEl.Attribute("Index")?.Value?.Replace("[", "").Replace("]", "");
+                    var ivDb = UnbracketOptional(ivObjEl.Attribute("Database")?.Value);
+                    var ivSchema = UnbracketOptional(ivObjEl.Attribute("Schema")?.Value);
+                    var ivTable = UnbracketOptional(ivObjEl.Attribute("Table")?.Value);
+                    var ivIndex = UnbracketOptional(ivObjEl.Attribute("Index")?.Value);
                     var ivParts = new List<string>();
                     if (!string.IsNullOrEmpty(ivDb)) ivParts.Add(ivDb);
                     if (!string.IsNullOrEmpty(ivSchema)) ivParts.Add(ivSchema);
@@ -1428,16 +1428,11 @@ public static class ShowPlanParser
         if (outputList != null)
         {
             var cols = outputList.Elements(Ns + "ColumnReference")
-                .Select(c =>
-                {
-                    var col = c.Attribute("Column")?.Value ?? "";
-                    var tbl = c.Attribute("Table")?.Value ?? "";
-                    return string.IsNullOrEmpty(tbl) ? col : $"{tbl}.{col}";
-                })
+                .Select(c => FormatColumnRef(c))
                 .Where(s => !string.IsNullOrEmpty(s));
             var colList = string.Join(", ", cols);
             if (!string.IsNullOrEmpty(colList))
-                node.OutputColumns = colList.Replace("[", "").Replace("]", "");
+                node.OutputColumns = colList;
         }
 
         // Warnings
@@ -1655,9 +1650,9 @@ public static class ShowPlanParser
             {
                 var mi = new MissingIndex
                 {
-                    Database = indexEl.Attribute("Database")?.Value?.Replace("[", "").Replace("]", "") ?? "",
-                    Schema = indexEl.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", "") ?? "",
-                    Table = CleanTempTableName(indexEl.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "") ?? ""),
+                    Database = UnbracketName(indexEl.Attribute("Database")?.Value),
+                    Schema = UnbracketName(indexEl.Attribute("Schema")?.Value),
+                    Table = CleanTempTableName(UnbracketName(indexEl.Attribute("Table")?.Value)),
                     Impact = impact
                 };
 
@@ -1665,7 +1660,7 @@ public static class ShowPlanParser
                 {
                     var usage = colGroup.Attribute("Usage")?.Value ?? "";
                     var cols = colGroup.Elements(Ns + "Column")
-                        .Select(c => c.Attribute("Name")?.Value?.Replace("[", "").Replace("]", "") ?? "")
+                        .Select(c => UnbracketName(c.Attribute("Name")?.Value))
                         .Where(s => !string.IsNullOrEmpty(s))
                         .ToList();
 
@@ -1680,11 +1675,12 @@ public static class ShowPlanParser
                 var keyCols = mi.EqualityColumns.Concat(mi.InequalityColumns).ToList();
                 if (keyCols.Count > 0)
                 {
-                    var quotedKeyCols = keyCols.Select(c => $"[{c}]");
-                    var create = $"CREATE NONCLUSTERED INDEX [{mi.Table}_{string.Join("_", keyCols.Take(3))}]\nON [{mi.Schema}].[{mi.Table}] ({string.Join(", ", quotedKeyCols)})";
+                    var quotedKeyCols = keyCols.Select(BracketName);
+                    var indexName = $"{mi.Table}_{string.Join("_", keyCols.Take(3))}";
+                    var create = $"CREATE NONCLUSTERED INDEX {BracketName(indexName)}\nON {BracketName(mi.Schema)}.{BracketName(mi.Table)} ({string.Join(", ", quotedKeyCols)})";
                     if (mi.IncludeColumns.Count > 0)
                     {
-                        var quotedIncludes = mi.IncludeColumns.Select(c => $"[{c}]");
+                        var quotedIncludes = mi.IncludeColumns.Select(BracketName);
                         create += $"\nINCLUDE ({string.Join(", ", quotedIncludes)})";
                     }
                     create += ";";
@@ -1744,10 +1740,10 @@ public static class ShowPlanParser
                 var unmatchedDetails = new List<string>();
                 foreach (var paramEl in unmatchedEl.Elements(Ns + "Parameterization"))
                 {
-                    var db = paramEl.Attribute("Database")?.Value?.Replace("[", "").Replace("]", "");
-                    var schema = paramEl.Attribute("Schema")?.Value?.Replace("[", "").Replace("]", "");
-                    var table = paramEl.Attribute("Table")?.Value?.Replace("[", "").Replace("]", "");
-                    var index = paramEl.Attribute("Index")?.Value?.Replace("[", "").Replace("]", "");
+                    var db = UnbracketOptional(paramEl.Attribute("Database")?.Value);
+                    var schema = UnbracketOptional(paramEl.Attribute("Schema")?.Value);
+                    var table = UnbracketOptional(paramEl.Attribute("Table")?.Value);
+                    var index = UnbracketOptional(paramEl.Attribute("Index")?.Value);
                     var parts = new List<string>();
                     if (!string.IsNullOrEmpty(db)) parts.Add(db);
                     if (!string.IsNullOrEmpty(schema)) parts.Add(schema);
@@ -2063,12 +2059,57 @@ public static class ShowPlanParser
         return string.IsNullOrEmpty(result) ? null : result;
     }
 
+    /// <summary>A showplan name part without its outer brackets: "[a]]b]" is the name a]b. Null reads as "".</summary>
+    internal static string UnbracketName(string? value)
+    {
+        if (value == null) return "";
+        return value.Length >= 2 && value[0] == '[' && value[^1] == ']'
+            ? value[1..^1].Replace("]]", "]")
+            : value;
+    }
+
+    /// <summary><see cref="UnbracketName"/> for an optional attribute: null when the plan leaves it out.</summary>
+    internal static string? UnbracketOptional(string? value) =>
+        value == null ? null : UnbracketName(value);
+
+    /// <summary>Unquotes each part of a several-part name on its own: "[db].[dbo].[f]" is db.dbo.f.</summary>
+    internal static string UnbracketMultiPart(string value)
+    {
+        var result = new System.Text.StringBuilder(value.Length);
+        var i = 0;
+        while (i < value.Length)
+        {
+            if (value[i] != '[')
+            {
+                result.Append(value[i++]);
+                continue;
+            }
+
+            // A part ends at the first "]" that is not half of a "]]" pair.
+            var end = i + 1;
+            while (end < value.Length && !(value[end] == ']' && (end + 1 >= value.Length || value[end + 1] != ']')))
+                end += value[end] == ']' ? 2 : 1;
+
+            if (end >= value.Length)
+            {
+                result.Append(value, i, value.Length - i);
+                break;
+            }
+
+            result.Append(UnbracketName(value.Substring(i, end - i + 1)));
+            i = end + 1;
+        }
+
+        return result.ToString();
+    }
+
+    private static string BracketName(string name) => "[" + name.Replace("]", "]]") + "]";
+
     private static string FormatColumnRef(XElement colRef)
     {
-        var col = colRef.Attribute("Column")?.Value ?? "";
-        var tbl = colRef.Attribute("Table")?.Value ?? "";
-        var result = string.IsNullOrEmpty(tbl) ? col : $"{tbl}.{col}";
-        return result.Replace("[", "").Replace("]", "");
+        var col = UnbracketName(colRef.Attribute("Column")?.Value);
+        var tbl = UnbracketName(colRef.Attribute("Table")?.Value);
+        return string.IsNullOrEmpty(tbl) ? col : $"{tbl}.{col}";
     }
 
     /// <summary>

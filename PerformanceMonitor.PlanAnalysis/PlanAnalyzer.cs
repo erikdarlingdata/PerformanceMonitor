@@ -14,9 +14,9 @@ namespace PerformanceMonitor.PlanAnalysis;
 /// <c>DetectNonSargablePredicate</c> and threaded to <c>DetectNonSargablePattern</c>. Internal so string-level tests can
 /// build one.
 /// </summary>
-/// <param name="Alias">The scan's alias, or null when it has none. The parser strips brackets.</param>
+/// <param name="Alias">The scan's alias, or null when it has none. The parser unquotes it.</param>
 /// <param name="Table">
-/// The last part of the scan's object name: a table's bare name, a temp table cleaned to <c>#t</c>, or a table
+/// The scan's object name without its schema: a table's bare name, a temp table cleaned to <c>#t</c>, or a table
 /// variable's <c>@tv</c> (its ObjectName never carries a schema).
 /// </param>
 /// <param name="IsTableVariable">Mirrors <c>PlanAnalyzer.IsTableVariable(node)</c>.</param>
@@ -1914,8 +1914,11 @@ public static partial class PlanAnalyzer
 
         // ObjectName is "schema.table" (a table variable's has no schema, so it's just "@tv");
         // the owner a predicate names is always the bare table, never schema-qualified.
-        var dot = node.ObjectName.LastIndexOf('.');
-        var table = dot >= 0 ? node.ObjectName[(dot + 1)..] : node.ObjectName;
+        // Either part can hold a dot, so the schema is cut off by its length (#12713).
+        var table = !string.IsNullOrEmpty(node.SchemaName)
+            && node.ObjectName.StartsWith(node.SchemaName + ".", StringComparison.Ordinal)
+                ? node.ObjectName[(node.SchemaName.Length + 1)..]
+                : node.ObjectName;
 
         return new ScanIdentity(node.ObjectAlias, table, IsTableVariable(node), CollectBareOuterReferences(node));
     }
@@ -3178,7 +3181,7 @@ public static partial class PlanAnalyzer
 
             if (parts.Count >= 2)
             {
-                var owner = StripBrackets(parts[^2].Value);
+                var owner = ShowPlanParser.UnbracketName(parts[^2].Value);
 
                 if (PrecededByAs(text, match.Index))
                 {
@@ -3216,7 +3219,7 @@ public static partial class PlanAnalyzer
                 continue; // an optimizer-generated expression, not an actual column: [Expr1003]
 
             if (scan.IsTableVariable && string.IsNullOrEmpty(scan.Alias) &&
-                !scan.BareOuterReferences.Contains(StripBrackets(name)))
+                !scan.BareOuterReferences.Contains(ShowPlanParser.UnbracketName(name)))
                 return true; // a bare name — this unaliased table variable's own column
         }
 
@@ -3239,13 +3242,6 @@ public static partial class PlanAnalyzer
     /// </summary>
     private static bool PrecededByAs(string text, int index) =>
         index >= 4 && text.AsSpan(index - 4, 4).Equals(" as ", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Strips the brackets off one bracket part matched by <see cref="NamePartRegex"/>, never a whole
-    /// dotted chain, so a plain Replace is enough.
-    /// </summary>
-    private static string StripBrackets(string bracketPart) =>
-        bracketPart.Replace("[", "").Replace("]", "");
 
     private const int NoClosingParenthesis = -1;
     private const int ScanTimedOut = -2;
