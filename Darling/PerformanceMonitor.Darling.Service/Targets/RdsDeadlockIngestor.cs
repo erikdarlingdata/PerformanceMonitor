@@ -206,9 +206,9 @@ public sealed class RdsDeadlockIngestor
             csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
         }
 
-        /* The held report moves with the marker for the same reason, and only when it advanced: on a replay the same
+        /* The held report moves with the position for the same reason, and only when it moved: on a replay the same
            chunk comes back, and holding its tail twice would glue it onto itself. */
-        if (reportKey is not null && resumeAdvanced)
+        if (reportKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             _reportCarry.Commit(reportKey, reportFileName, nextReport);
         }
