@@ -46,7 +46,7 @@ public sealed class ViewerPostgresSessionStates12707LiveTests
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var rows = await DarlingPgSessionStatesReader.GetPgSessionStatesAsync(postgres, ServerId, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, 25, ct);
 
-            Assert.False(ViewerPostgresDisplay.SessionState(Assert.Single(rows)).IsLongIdleTransaction);
+            Assert.False(PgDisplay.SessionState(Assert.Single(rows)).IsLongIdleTransaction);
             bodySucceeded = true;
         }
         finally
