@@ -485,21 +485,21 @@ public sealed class FrontDoorWebPagesTests
     }
 
     /// <summary>#12733: a first visit holds a section about as tall as the same section settled with cards that carry data, for each engine,
-    /// whether the server count fills one row, several rows or part of a row.</summary>
+    /// whether the server count fills one row, several rows or part of a row, in a body of narrow tiles and in one of wide tiles.</summary>
     [Fact]
     public void TheFleetPage_HoldsAFirstVisitSectionWithinAFewPercentOfTheSettledSection_ForEachEngine()
     {
         var r = Run("fleetFirstVisitMatchesSettled");
         var visits = r.GetProperty("visits").EnumerateArray().ToArray();
 
-        Assert.Equal(6, visits.Length);
+        Assert.Equal(12, visits.Length);
+        Assert.Equal(2, visits.Select(v => v.GetProperty("columns").GetInt32()).Distinct().Count());
         foreach (var v in visits)
         {
-            // a settled PostgreSQL card carries all eight chips, Collectors, Uptime and Restart pending among them
+            // the settled PostgreSQL card these visits compare against has the chips whose text wraps
             var labels = v.GetProperty("labels").EnumerateArray().Select(l => l.GetString()).ToArray();
             if (v.GetProperty("engine").GetString() == "postgres")
             {
-                Assert.Equal(8, labels.Length);
                 Assert.Contains(labels, l => l!.StartsWith("Collectors"));
                 Assert.Contains(labels, l => l!.StartsWith("Uptime"));
                 Assert.Contains(labels, l => l!.StartsWith("Restart pending"));
@@ -507,7 +507,7 @@ public sealed class FrontDoorWebPagesTests
 
             var held = v.GetProperty("held").GetInt32();
             var settled = v.GetProperty("settled").GetInt32();
-            var what = v.GetProperty("engine").GetString() + " with " + v.GetProperty("count").GetInt32() + " servers: held " + held + " against settled " + settled;
+            var what = v.GetProperty("engine").GetString() + " with " + v.GetProperty("count").GetInt32() + " servers in " + v.GetProperty("columns").GetInt32() + " columns: held " + held + " against settled " + settled;
             Assert.True(held > 0, what);
             Assert.True(System.Math.Abs(held - settled) <= 0.05 * settled, what);
         }

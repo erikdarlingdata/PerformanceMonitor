@@ -107,6 +107,7 @@ const HEIGHTS_KEY = "darling.fleet.sectionHeights";
 let bodyWidth = 0;
 Object.defineProperty(FakeNode.prototype, "clientWidth", { get() { return this.className === "fleet-store-body" ? bodyWidth : undefined; } });
 const WIDE = 1200;
+const TWO_COLUMNS = 1130;
 const NARROW = 700;
 const measureBodyHeights = () => Object.defineProperty(FakeNode.prototype, "offsetHeight", {
   get() { return this.className === "fleet-store-body" ? 1000 + 100 * all(this, (n) => String(n.className).startsWith("server-card")).length : undefined; },
@@ -158,7 +159,7 @@ const typicalCard = (engine, id, name) => ({
   metric_count: 6, measured_metric_count: 6, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0, not_collected_collector_count: 3,
   no_permission_collector_count: 1,
   ...(engine === "postgres"
-    ? { is_postgres: true, pg_uptime_seconds: 259200, pg_pending_restart_count: 3, pg_pending_restart_advisory: "3 settings are waiting for a restart: shared_buffers, max_connections, wal_level" }
+    ? { is_postgres: true, pg_uptime_seconds: 259200, pg_pending_restart_count: 5, pg_pending_restart_advisory: "5 settings are waiting for a restart: max_connections, max_locks_per_transaction, shared_buffers, shared_preload_libraries, wal_level" }
     : { database_protection_overdue: [{ database: "Sales", text: "full backup overdue" }] }),
 });
 /* One store of `count` servers that answers with a typical card each when its gate opens. */
@@ -748,16 +749,14 @@ try {
         sqlCard: bandCardPx(page, "sqlserver"), pgCard: bandCardPx(page, "postgres"), loading,
       };
     },
-    /* #12733: the section a first visit holds is about as tall as the same section settled with cards that carry data, for each engine and for a
-       count that fills one row, several rows and a part of a row. */
+    /* #12733: the section a first visit holds is about as tall as the same section settled with cards that carry data, for each engine, for a
+       count that fills one row, several rows and a part of a row, and for a body of narrow tiles and one of wide tiles. */
     fleetFirstVisitMatchesSettled: async () => {
       measureSectionProbe();
       util.setFrontDoor(true);
       util.setStore("use1");
       const page = await load("pages/fleet.js");
-      bodyWidth = WIDE;
-      const columns = page.gridColumns({ clientWidth: WIDE });
-      const visit = async (engine, count) => {
+      const visit = async (engine, columns, count) => {
         gates.clear();
         mem.delete(HEIGHTS_KEY);
         handler = settledFleet(engine, count);
@@ -770,13 +769,20 @@ try {
         const body = all(main, (n) => n.tag === "section")[0].children[1];
         const first = all(body, (n) => String(n.className).startsWith("server-card"))[0];
         const labels = all(first, (n) => n.className === "label").map((n) => n.textContent);
-        return { engine, count, held, settled: settledPx(body, columns, page.GRID_GAP_PX), labels };
+        return { engine, columns, count, held, settled: settledPx(body, columns, page.GRID_GAP_PX), labels };
       };
       const visits = [];
-      for (const engine of ["sqlserver", "postgres"]) {
-        for (const count of [columns, 4 * columns + 1, 12 * columns]) visits.push(await visit(engine, count));
+      const usualWrap = PROBE.wrapChars;
+      for (const [width, wrapChars] of [[WIDE, 20], [TWO_COLUMNS, 32]]) {
+        bodyWidth = width;
+        PROBE.wrapChars = wrapChars;
+        const columns = page.gridColumns({ clientWidth: width });
+        for (const engine of ["sqlserver", "postgres"]) {
+          for (const count of [columns, 4 * columns + 1, 12 * columns]) visits.push(await visit(engine, columns, count));
+        }
       }
-      return { columns, visits };
+      PROBE.wrapChars = usualWrap;
+      return { visits };
     },
     /* #12567: a page that cannot measure the probe (no layout) or measures a card of no height keeps the plain loading strip, and leaves no probe
        behind. The same visit with a layout holds an estimate. */
