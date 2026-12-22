@@ -2198,7 +2198,7 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             }
 
             /* #12597: whether the first-run import is done, which is what says an empty server list is the operator's own. */
-            var importRecorded = await CountAsync(connection, "config_service", ct) != 0;
+            var importRecorded = await CountAsync(connection, "config_service", cancellationToken) != 0;
 
             return new StoreConfigView
             {
