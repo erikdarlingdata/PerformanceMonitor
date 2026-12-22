@@ -640,17 +640,20 @@ public partial class App : Application
                hand-off to a running Lite: it leaves a reason in the log (AppLogger.Initialize has not run, so the log folder is
                created here) and ends with the init-failed code, where a quiet exit 0 would read as success to a scheduled task.
                A start with a window also shows the reason once. */
+            var startLogRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var startLogDirectory = Services.DataRootMigration.LogDirectoryForStart(
+                Path.Combine(startLogRoot, Services.DataRootMigration.LegacyRootName),
+                Path.Combine(startLogRoot, Services.DataRootMigration.DataRootName));
             if (_instanceCoordinator.FailureReason is { } startFailure)
             {
-                var failureRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                StartFailureLog.Write(startFailure, Services.DataRootMigration.LogDirectoryForStart(
-                    Path.Combine(failureRoot, Services.DataRootMigration.LegacyRootName),
-                    Path.Combine(failureRoot, Services.DataRootMigration.DataRootName)));
+                StartFailureLog.Write(startFailure, startLogDirectory);
                 Shutdown(_startupPlan.ExitCodeAfterOwnershipFailure(
                     startFailure, reason => MessageBoxHandoffPrompts.ShowStartFailed("Performance Monitor Lite", reason)));
                 return;
             }
 
+            /* #12563: the logger is not initialized yet, so a headless hand-off exit writes the lines the check buffered. */
+            _startupPlan.WritesStartLogAfterHandoffExit(startLogDirectory);
             Shutdown();
             return;
         }
