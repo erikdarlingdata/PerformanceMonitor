@@ -104,7 +104,7 @@ public sealed class DarlingMcpPgProgressTools
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
                 captured_at = Format(runs.NewestRunAt),
-                running = rows.Count(r => r.Running),
+                running = rows[0].RunningOperations,
                 operations_in_window = total,
                 truncated = rows.Count < total,
                 operations = rows.Select(r => new

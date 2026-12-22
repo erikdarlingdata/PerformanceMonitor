@@ -27,10 +27,11 @@ public static class DarlingPgProgressReader
     /// <param name="LastMoved">The last capture whose done or phase differed from the one before. The first capture counts.</param>
     /// <param name="Percent">Of the current phase, NULL when the phase has no total.</param>
     /// <param name="Operations">The count of operations in the window before the limit.</param>
+    /// <param name="RunningOperations">The count of those still running, also before the limit.</param>
     public sealed record PgProgressRow(
         int? Pid, DateTime? BackendStart, string? Datname, long? Relid, string? Relation, string? Operation, string? Command, string? Phase,
         long? Done, long? Total, string? Unit, int? WaitingOnPid, bool Running, DateTime FirstSeen, DateTime LastSeen, DateTime LastMoved,
-        int Samples, int Operations)
+        int Samples, int Operations, int RunningOperations)
     {
         public double? Percent => Total is > 0 && Done is { } done ? Math.Round(Math.Min(100.0 * done / Total.Value, 100.0), 1) : null;
     }
@@ -86,7 +87,8 @@ public static class DarlingPgProgressReader
             WHERE r.rn = 1
         )
         SELECT pid, backend_start, datname, relid, relation, operation, command, phase, done, total, unit, current_locker_pid,
-               running, first_seen, collection_time, last_moved, samples::int, (count(*) OVER ())::int AS operations
+               running, first_seen, collection_time, last_moved, samples::int, (count(*) OVER ())::int AS operations,
+               (count(*) FILTER (WHERE running) OVER ())::int AS running_operations
         FROM operations
         ORDER BY running DESC, collection_time DESC, first_seen DESC, pid
         LIMIT $4
@@ -134,7 +136,7 @@ public static class DarlingPgProgressReader
             DateTime? T(int i) => reader.IsDBNull(i) ? null : Utc(reader.GetDateTime(i));
             rows.Add(new PgProgressRow(
                 I(0), T(1), S(2), L(3), S(4), S(5), S(6), S(7), L(8), L(9), S(10), I(11),
-                reader.GetBoolean(12), T(13)!.Value, T(14)!.Value, T(15)!.Value, reader.GetInt32(16), reader.GetInt32(17)));
+                reader.GetBoolean(12), T(13)!.Value, T(14)!.Value, T(15)!.Value, reader.GetInt32(16), reader.GetInt32(17), reader.GetInt32(18)));
         }
 
         return rows;

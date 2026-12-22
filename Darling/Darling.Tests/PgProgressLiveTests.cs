@@ -141,6 +141,13 @@ public sealed class PgProgressLiveTests
         Assert.Equal("public.old", finished.GetProperty("relation").GetString());
         Assert.Equal(20, finished.GetProperty("done").GetInt64());
         Assert.Equal(JsonValueKind.Null, finished.GetProperty("percent").ValueKind);
+
+        /* The counts cover the window, not the page that the limit leaves. */
+        await InsertAsync(connection, ct, now, 702, second, "public.other", "create_index", "building index: scanning table", 1, 100, null);
+        using var page = JsonDocument.Parse(await DarlingMcpPgProgressTools.GetPgProgress(dataSource, "progress-srv", 24, limit: 1, cancellationToken: ct));
+        Assert.Equal(1, page.RootElement.GetProperty("operations").GetArrayLength());
+        Assert.Equal(2, page.RootElement.GetProperty("running").GetInt32());
+        Assert.Equal(3, page.RootElement.GetProperty("operations_in_window").GetInt32());
     }
 
     [Fact]

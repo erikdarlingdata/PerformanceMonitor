@@ -22,7 +22,7 @@ public sealed class ViewerPgProgressTests
 
     private static DarlingPgProgressReader.PgProgressRow Row(long? done, long? total, bool running) =>
         new(10, Seen, "appdb", 1L, "public.orders", "create_index", "CREATE INDEX", "building index", done, total, "blocks",
-            null, running, Seen.AddMinutes(-10), Seen, Seen.AddMinutes(-2), 3, 1);
+            null, running, Seen.AddMinutes(-10), Seen, Seen.AddMinutes(-2), 3, 1, running ? 1 : 0);
 
     [Fact]
     public void ARunningOperation_ShowsItsPercentAndHowLongItHasNotMoved()

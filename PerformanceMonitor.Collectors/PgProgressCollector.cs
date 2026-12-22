@@ -47,9 +47,6 @@ public sealed class PgProgressCollector : PostgresCollectorDefinitionBase<PgProg
     /// <summary>The first major with <c>pg_stat_progress_create_index</c> and <c>_cluster</c>.</summary>
     internal const int FirstMajorVersion = 12;
 
-    /// <summary>The statement for a current server (PostgreSQL 14 and later), for the live test that runs it against a real one.</summary>
-    internal static readonly string QueryText = BuildQueryText(14);
-
     /* An unknown version (0) takes every view, as the other version-gated collectors treat it. PostgreSQL 19 keeps
        pg_stat_progress_cluster as a compatibility view over pg_stat_progress_repack. */
     internal static string BuildQueryText(int postgresMajorVersion)
