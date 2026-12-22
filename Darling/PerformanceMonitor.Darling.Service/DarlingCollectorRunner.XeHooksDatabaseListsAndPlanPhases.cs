@@ -1352,7 +1352,7 @@ public sealed partial class DarlingCollectorRunner
 
         try
         {
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             /* #12189: the per-database tick confirms the encrypted session too (see the server-wide open). */
             await PostgresTargetProvider.ConfirmTlsStillInUseAsync(connection, cancellationToken);
             return connection;
@@ -1381,7 +1381,7 @@ public sealed partial class DarlingCollectorRunner
         var databases = new List<string>();
 
         using var connection = provider.CreateConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
+        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
         using var command = CreateCollectorCommand(provider, query, connection, CommandTimeoutSeconds);
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -1412,7 +1412,7 @@ public sealed partial class DarlingCollectorRunner
     private async Task<string?> ReadPostgresSettingAsync(ServerRuntime server, string settingName, CancellationToken cancellationToken)
     {
         using var connection = TargetProviders.For(server.Target).CreateConnection(server.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
+        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
         return await ReadPostgresSettingAsync(connection, settingName, CommandTimeoutSeconds, cancellationToken);
     }
 

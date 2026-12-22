@@ -1402,7 +1402,7 @@ public sealed partial class DarlingCollectorRunner
             /* #5320: the provider resolved at the top of this method (the test override when one is set, TargetProviders.For
                otherwise), so the server-wide path has the same fake-reader seam the per-database path has. */
             using var targetConnection = CreateTargetConnection(server, targetProvider);
-            await targetConnection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(targetConnection, cancellationToken);
             /* #12189: a pooled session never handshakes again, so a tick says its session is still encrypted when the recorded certificate has gone unconfirmed for an hour. */
             await PostgresTargetProvider.ConfirmTlsStillInUseAsync(targetConnection, cancellationToken);
 

@@ -95,6 +95,25 @@ public static class AlertContextBuilders
         return context.Details.Count == 0 ? null : context;
     }
 
+    /// <summary>One mute-check event per blocked process the blocking alerts count (#12626), with the statements unjudged and whole.</summary>
+    public static IReadOnlyList<AlertMuteEvent> BlockingMuteEvents(
+        IReadOnlyList<BlockedProcessAlertRow>? events, IReadOnlyList<string> excludedDatabases) =>
+        events == null
+            ? Array.Empty<AlertMuteEvent>()
+            : BlockingWaitRows(events, excludedDatabases)
+                .Select(e => new AlertMuteEvent(e.DatabaseName, new[] { e.BlockedSqlText, e.BlockingSqlText }))
+                .ToList();
+
+    /// <summary>One mute-check event per deadlock the alert counts (#12626), its databases as the card writes them.</summary>
+    public static IReadOnlyList<AlertMuteEvent> DeadlockMuteEvents(
+        IReadOnlyList<DeadlockAlertRow>? deadlocks, IReadOnlyList<string> excludedDatabases) =>
+        deadlocks == null
+            ? Array.Empty<AlertMuteEvent>()
+            : ParseDeadlocks(FilterDeadlocks(deadlocks, excludedDatabases))
+                .Select(p => new AlertMuteEvent(
+                    p.Databases.Count > 0 ? string.Join(", ", p.Databases) : null, new[] { p.Row.VictimSqlText }))
+                .ToList();
+
     /// <summary>
     /// The deadlock-alert context from the store's deadlock rows. Deadlocks whose processes all ran in excluded databases are
     /// dropped (<see cref="IsDeadlockExcluded"/>). The first graph XML becomes the attachment. All deadlocks in the window feed

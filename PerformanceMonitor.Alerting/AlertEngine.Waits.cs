@@ -317,6 +317,7 @@ public sealed partial class AlertEngine
                 if (!suppressed && hasFreshRun && CooldownElapsed(_lastWaitPileupAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = WaitPileupEvaluator.MetricName, WaitType = worst.WaitType };
+                    muteCtx.Events = findings.Select(f => new AlertMuteEvent(WaitType: f.WaitType)).ToList(); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastWaitPileupAlert[key] = now;
                     _lastWaitPileupRunTime[key] = reading.NewestRunTime;
