@@ -140,6 +140,12 @@ END $$", ct);
     /// <summary>A value only this column has, away from any shipped default.</summary>
     private static object ValueFor((string Name, string Type, int Number) column, bool on) => column.Type switch
     {
+        /* The Viewer's save keeps these inside their bounds, so each takes its own value from inside them. */
+        _ when column.Name == "identity_capacity_warning_percent" => 61,
+        _ when column.Name == "identity_capacity_critical_percent" => 62,
+        _ when column.Name == "tempdb_log_space_threshold_percent" => 63,
+        _ when column.Name == "wait_pileup_window_minutes" => 17,
+        _ when column.Name == "analysis_uncorroborated_route" => "page",
         "boolean" => on,
         "integer" or "smallint" => 1000 + column.Number,
         "bigint" => 5_000_000_000L + column.Number,
