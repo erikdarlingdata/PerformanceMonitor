@@ -53,9 +53,9 @@ internal sealed record IntervalFloorWarmUpResult(
 internal static class QueryStoreIntervalFloorWarmUp
 {
     /// <summary>
-    /// The client-side command timeout for one server's floor read, in seconds. The slowest first read measured after a drain
-    /// was 38.9 s, so this is about 7x that. A read that passes it is logged and skipped, but it has already marked the dead
-    /// entries it walked past, so the next pass continues from there.
+    /// The client-side command timeout for one server's floor read, in seconds, well above a slow first read after a drain.
+    /// A read that passes it is logged and skipped, but it has marked the dead entries it walked past, so the next pass
+    /// continues from there.
     /// </summary>
     internal const int FloorReadTimeoutSeconds = 300;
 
