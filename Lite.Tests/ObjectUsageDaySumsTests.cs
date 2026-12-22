@@ -429,18 +429,27 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>
-    /// A poll clock that never times out: a writer asks again only when its wake is raised, as the builder's yield raises it. Once the
-    /// builder has yielded, <paramref name="onYield"/> runs before the writer's next ask, so that ask finds the lock free.
+    /// A poll clock that never times out: a writer asks again when the builder's yield raises its wake, or at once when the yield is already
+    /// counted (a raise before the writer took its wake is not seen by the wait). <paramref name="asked"/> shows the writer queued after a
+    /// failed ask, and <paramref name="onYield"/> runs once, before the writer's next ask, so that ask finds the lock free.
     /// </summary>
-    private sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop) : IWritePollClock
+    private sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop, Action asked) : IWritePollClock
     {
+        private bool _released;
+
         public long NowTicks() => 0;
 
         public void WaitForWakeOrTime(Task wake, TimeSpan duration)
         {
-            Task.WaitAny(new[] { wake, stop }, TimeSpan.FromSeconds(30));
-            if (wake.IsCompleted && yielded())
+            asked();
+            if (_released || !yielded())
             {
+                Task.WaitAny(new[] { wake, stop }, TimeSpan.FromSeconds(30));
+            }
+
+            if (!_released && yielded())
+            {
+                _released = true;
                 onYield();
             }
         }
@@ -450,6 +459,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     private sealed class PollingWriterRig(DuckDbInitializer store)
     {
         private static readonly TimeSpan Hang = TimeSpan.FromSeconds(30);
+        private readonly ManualResetEventSlim _writerAsked = new(false);
         private readonly ManualResetEventSlim _otherHeld = new(false);
         private readonly ManualResetEventSlim _otherRelease = new(false);
         private readonly ManualResetEventSlim _writerHeld = new(false);
@@ -492,8 +502,14 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
                 }
             }) { IsBackground = true };
             _writer.Start();
-            TestWait.WaitUntil(() => store.PollingWriterCountForTests > 0, Hang, TimeSpan.FromMilliseconds(1), "the writer polling for the lock");
+            if (!_writerAsked.Wait(Hang))
+            {
+                throw new TimeoutException("the writer never asked for the lock");
+            }
         }
+
+        /// <summary>Raised by the poll clock when the writer's ask has failed and it is about to wait.</summary>
+        internal void WriterAsked() => _writerAsked.Set();
 
         internal bool WriterHoldsTheLock() => _writerHeld.Wait(Hang);
 
@@ -530,7 +546,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         store.NotesNoMeasuredReadHoldForTests = true;
         var rig = new PollingWriterRig(store);
-        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 0, rig.ReleaseOtherReader, rig.Stop);
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 0, rig.ReleaseOtherReader, rig.Stop, rig.WriterAsked);
         var yields = -1;
         var heldBeforeNextStep = false;
         try
@@ -922,7 +938,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         store.NotesNoMeasuredReadHoldForTests = true;
         var rig = new PollingWriterRig(store);
-        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 1, rig.ReleaseOtherReader, rig.Stop);
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 1, rig.ReleaseOtherReader, rig.Stop, rig.WriterAsked);
         var queued = false;
         var heldBeforeReferences = false;
         try
