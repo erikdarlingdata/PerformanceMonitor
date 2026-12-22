@@ -28,6 +28,7 @@ namespace Darling.Tests;
 /// availability latch that reads false, and a failed role provisioning is retried until it succeeds. Both run
 /// on the real worker, with the store set through <see cref="DarlingWorker.StoreForTests"/>.
 /// </summary>
+/* #1776 own-store: the live test mints its own database through ScratchPostgres. */
 public sealed class TimescaleAvailabilityReprobeTests
 {
     [Fact]
