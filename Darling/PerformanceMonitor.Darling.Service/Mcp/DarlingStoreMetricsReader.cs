@@ -582,12 +582,10 @@ WHERE m.metric_time = COALESCE
 )";
 
     /// <summary>
-    /// Whether TimescaleDB job history is recording (#3175): successful runs are logged only while
-    /// <c>timescaledb.enable_job_execution_logging</c> is on. $1 setting name.
-    /// <para>Reads effective value and <c>source</c>, since <c>postgresql.auto.conf</c> can override the managed block. No
-    /// rows is <see cref="JobExecutionLoggingStatus.NotRegistered"/>, which <c>current_setting</c> would turn into NULL.
-    /// <c>sourcefile</c> is NULL for the <c>mcp</c> role, so <see cref="JobExecutionLoggingReading.OffByExplicitOverride"/>
-    /// keys on <c>source</c>. Do not escalate privileges.</para>
+    /// Whether TimescaleDB job history is recording (#3175). $1 setting name.
+    /// <para>Reads value and <c>source</c>, since <c>postgresql.auto.conf</c> can override the managed block. No rows is
+    /// <see cref="JobExecutionLoggingStatus.NotRegistered"/>. <c>sourcefile</c> is NULL for the <c>mcp</c> role, so
+    /// <see cref="JobExecutionLoggingReading.OffByExplicitOverride"/> keys on <c>source</c>. Do not escalate privileges.</para>
     /// </summary>
     public const string JobExecutionLoggingSql = @"
 SELECT
@@ -598,12 +596,10 @@ FROM pg_settings
 WHERE name = $1";
 
     /// <summary>
-    /// What this connection sees in <c>job_history</c> (#3574). The view shows rows only to owner-role members, so both
-    /// <c>pg_has_role</c> tests and <c>current_user</c> come back with the count, and jobs started (the unfiltered
-    /// <c>job_stats</c>) tells an empty history from a quiet one. $1 is the window start, bound as <c>timestamptz</c> UTC.
-    /// <para><c>'-infinity'</c> is the never-ran sentinel (#1760). The text lives in
-    /// <see cref="StoreSelfMetrics.JobHistoryEvidenceSql"/> because the sweep embeds it. <c>IS TRUE</c> mirrors the view, which
-    /// can meet a NULL owner. The window is fixed, not <c>days_back</c>: it asks whether history is written now.</para>
+    /// What this connection sees in <c>job_history</c> (#3574), which shows rows only to owner-role members, so
+    /// membership, <c>current_user</c> and jobs started come back with the count. $1 window start, <c>timestamptz</c> UTC.
+    /// <para><c>'-infinity'</c> is never-ran (#1760). <c>IS TRUE</c> allows a NULL owner. The window is fixed, not
+    /// <c>days_back</c>: it asks whether history is written now.</para>
     /// </summary>
     public const string JobHistoryEvidenceSql = StoreSelfMetrics.JobHistoryEvidenceSql;
 
@@ -754,18 +750,18 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// One reading of <see cref="JobHistoryEvidenceSql"/> (#3574): who read, what the view lets them see, what they saw
-    /// and whether anything ran. One value, so the count cannot lose its role.
+    /// One reading of <see cref="JobHistoryEvidenceSql"/> (#3574): who read, what the view allows, what was seen and
+    /// what ran.
     /// </summary>
     /// <param name="Status">Other fields are null unless <see cref="JobHistoryEvidenceStatus.Observed"/>.</param>
     /// <param name="ReaderRole"><c>current_user</c> on the counting connection.</param>
-    /// <param name="ReaderIsDatabaseOwnerMember">Membership in the database owner's role, which sees every row.</param>
-    /// <param name="JobCount">Every job in the unfiltered <c>timescaledb_information.jobs</c>.</param>
-    /// <param name="OwnerMemberJobCount">Jobs whose owner role this reader is a member of.</param>
+    /// <param name="ReaderIsDatabaseOwnerMember">Member of the database owner's role, which sees every row.</param>
+    /// <param name="JobCount">Every job in <c>timescaledb_information.jobs</c>.</param>
+    /// <param name="OwnerMemberJobCount">Jobs whose owner role the reader belongs to.</param>
     /// <param name="RowsObserved">Visible rows in the window, complete only at <see cref="JobHistoryVisibility.All"/>.</param>
-    /// <param name="NewestRowAt">Newest visible history start over all time, UTC, or null.</param>
-    /// <param name="JobsRunInWindow">Jobs whose last run started in the window, from <c>job_stats</c>.</param>
-    /// <param name="NewestRunStartedAt">Newest job start over all time, UTC, or null.</param>
+    /// <param name="NewestRowAt">Newest visible history start, UTC, or null.</param>
+    /// <param name="JobsRunInWindow">Jobs whose last run started in the window (<c>job_stats</c>).</param>
+    /// <param name="NewestRunStartedAt">Newest job start, UTC, or null.</param>
     public sealed record JobHistoryEvidence(
         JobHistoryEvidenceStatus Status,
         string? ReaderRole,
@@ -930,17 +926,17 @@ WHERE name = $1";
     public const int OwnerEvidenceFreshHours = 3;
 
     /// <summary>
-    /// The owner's reading of <c>job_history</c>, from the hourly sweep's <c>job_history</c> row (#3574). The <c>mcp</c>
-    /// role sees nothing through the view's ownership filter.
+    /// The owner's reading of <c>job_history</c> from the hourly sweep's row (#3574), since the <c>mcp</c> role sees
+    /// nothing through the view's ownership filter.
     /// </summary>
     /// <param name="Status">See <see cref="OwnerJobHistoryEvidenceStatus"/>.</param>
     /// <param name="ReaderRole">The role the sweep counted as. Null when Absent.</param>
     /// <param name="ObservedAt">The sweep's <c>metric_time</c>, UTC. Null when Absent.</param>
-    /// <param name="AgeHours">How long before <c>nowUtc</c> the sweep ran. Null when Absent.</param>
-    /// <param name="WindowHours">The row's evidence window, from <c>schedule_interval_ms</c>.</param>
-    /// <param name="RowsObserved">Rows the owner saw in the window. Null when Absent or Filtered.</param>
+    /// <param name="AgeHours">Age of the sweep at <c>nowUtc</c>. Null when Absent.</param>
+    /// <param name="WindowHours">The evidence window, from <c>schedule_interval_ms</c>.</param>
+    /// <param name="RowsObserved">Rows the owner saw. Null when Absent or Filtered.</param>
     /// <param name="NewestRowAt">Newest history start the owner saw, UTC, or null.</param>
-    /// <param name="JobsRunInWindow">Jobs started in the window, from the unfiltered <c>job_stats</c>.</param>
+    /// <param name="JobsRunInWindow">Jobs started in the window (<c>job_stats</c>).</param>
     public sealed record OwnerJobHistoryEvidence(
         OwnerJobHistoryEvidenceStatus Status,
         string? ReaderRole,
@@ -1030,23 +1026,23 @@ WHERE name = $1";
     public const long ReconciliationToleranceFloorBytes = 64L * 1024 * 1024;
 
     /// <summary>
-    /// One sweep's inventory reconciled against its own <c>pg_database_size</c> (#3582). Only rows with the store row's
-    /// <c>metric_time</c> are summed, since a half-finished sweep leaves older rows that would fake a gap.
+    /// One sweep's inventory reconciled against its <c>pg_database_size</c> (#3582). Only rows with the store row's
+    /// <c>metric_time</c> are summed, or a half-finished sweep fakes a gap.
     /// </summary>
     /// <param name="SweepAt">The store row's <c>metric_time</c>.</param>
-    /// <param name="DatabaseBytes"><c>pg_database_size</c> as that sweep recorded it.</param>
-    /// <param name="BytesByKind">Byte totals per kind, in sweep order. Kinds with no row are absent, never zero.</param>
-    /// <param name="EnumeratedBytes">Bytes under named objects, the coverage numerator.</param>
-    /// <param name="AttributedBytes">Enumerated plus catch-all bytes, the reconciliation numerator.</param>
-    /// <param name="UnenumeratedBytes">The <c>other</c> row's bytes, or null when missing.</param>
-    /// <param name="UnenumeratedRelationCount">The <c>other</c> row's relation count, null likewise.</param>
-    /// <param name="SystemBytes">The <c>system</c> row's bytes, or null when missing.</param>
-    /// <param name="SystemRelationCount">The <c>system</c> row's relation count, null likewise.</param>
+    /// <param name="DatabaseBytes"><c>pg_database_size</c> from that sweep.</param>
+    /// <param name="BytesByKind">Totals per kind in sweep order. A kind with no row is absent, never zero.</param>
+    /// <param name="EnumeratedBytes">Bytes under named objects (coverage numerator).</param>
+    /// <param name="AttributedBytes">Enumerated plus catch-all (reconciliation numerator).</param>
+    /// <param name="UnenumeratedBytes">The <c>other</c> row's bytes, or null.</param>
+    /// <param name="UnenumeratedRelationCount">The <c>other</c> row's relation count, or null.</param>
+    /// <param name="SystemBytes">The <c>system</c> row's bytes, or null.</param>
+    /// <param name="SystemRelationCount">The <c>system</c> row's relation count, or null.</param>
     /// <param name="ResidualBytes"><c>DatabaseBytes - AttributedBytes</c>, can be negative.</param>
-    /// <param name="StaleRowCount">Rows from another sweep whose object still exists (#4619), a partial sweep.</param>
-    /// <param name="UncheckedRowCount">Rows from another sweep whose existence could not be read, excluded from sums.</param>
-    /// <param name="DroppedObjects">Rows from another sweep whose object is gone (#4619, #4289, #3653), newest last row
-    /// first. The append-only table keeps them <see cref="StoreSelfMetrics.RetentionDays"/> days.</param>
+    /// <param name="StaleRowCount">Other-sweep rows whose object exists (#4619), a partial sweep.</param>
+    /// <param name="UncheckedRowCount">Other-sweep rows whose existence could not be read, excluded from sums.</param>
+    /// <param name="DroppedObjects">Other-sweep rows whose object is gone (#4619, #4289), newest first. Kept
+    /// <see cref="StoreSelfMetrics.RetentionDays"/> days.</param>
     public sealed record InventoryReconciliation(
         DateTime SweepAt,
         long DatabaseBytes,
@@ -1638,9 +1634,8 @@ LIMIT $2";
     /* ---------------- #3783: TOAST utilisation on the dimension rows ---------------- */
 
     /// <summary>
-    /// What a dimension row's TOAST pair means (#3783), shared so tool and self-alert cannot differ. Null for other kinds.
-    /// Utilisation is live bytes over file bytes, never from <c>total_bytes</c> or a tuple share, which reads 100 % on the
-    /// shape this exists to catch.
+    /// A dimension row's TOAST pair (#3783), shared by tool and self-alert. Null for other kinds. Utilisation is live
+    /// over file bytes, never from <c>total_bytes</c> or a tuple share, which reads 100 % on the bad shape.
     /// </summary>
     /// <param name="ToastBytes">TOAST main-fork size at the sweep.</param>
     /// <param name="ToastLiveBytes">Live bytes from the free-space map. NULL without <c>pg_freespacemap</c>.</param>
@@ -1819,27 +1814,27 @@ LIMIT $1";
     }
 
     /// <summary>
-    /// The checkpointer's last interval from the two newest rows (#3783), one value so a figure keeps its span. Pure.
+    /// The checkpointer's last interval from the two newest rows (#3783), so a figure keeps its span. Pure.
     /// </summary>
     /// <param name="Status">Delta fields are null unless <see cref="CheckpointerDeltaStatus.Observed"/>.</param>
-    /// <param name="ObservedAt">End of the interval, UTC. Null when Absent.</param>
-    /// <param name="PreviousAt">Start of the interval, UTC. Null when Absent or NoPrevious.</param>
-    /// <param name="IntervalSeconds">Measured between the two stamps. Null unless Observed.</param>
-    /// <param name="WriteMs">Checkpoint write-phase milliseconds in the interval.</param>
-    /// <param name="SyncMs">Checkpoint sync-phase milliseconds in the interval.</param>
-    /// <param name="Requested">Requested rather than timed checkpoints (<c>max_wal_size</c>, base backup, <c>CHECKPOINT</c>).</param>
+    /// <param name="ObservedAt">Interval end, UTC. Null when Absent.</param>
+    /// <param name="PreviousAt">Interval start, UTC. Null when Absent or NoPrevious.</param>
+    /// <param name="IntervalSeconds">Measured between the stamps. Null unless Observed.</param>
+    /// <param name="WriteMs">Checkpoint write-phase ms in the interval.</param>
+    /// <param name="SyncMs">Checkpoint sync-phase ms in the interval.</param>
+    /// <param name="Requested">Requested, not timed, checkpoints (<c>max_wal_size</c>, base backup, <c>CHECKPOINT</c>).</param>
     /// <param name="CumulativeWriteMs">The newest raw counter. Null when Absent.</param>
     /// <param name="CumulativeSyncMs">Likewise.</param>
     /// <param name="CumulativeRequested">Likewise.</param>
-    /// <param name="PostmasterRestarted">The interval spans a restart (<see cref="PostmasterRestart.Spans"/>, #3955), as on
-    /// every <see cref="CheckpointerDeltaStatus.Restarted"/> reading and unclean-restart Reset ones.</param>
+    /// <param name="PostmasterRestarted">The interval spans a restart (<see cref="PostmasterRestart.Spans"/>, #3955): all
+    /// <see cref="CheckpointerDeltaStatus.Restarted"/> readings and unclean-restart Reset ones.</param>
     /// <param name="PostmasterStartTime">The newest row's postmaster start, UTC, or null.</param>
     /// <param name="Timed">Timed checkpoints in the interval (#4037), null when either sample lacks it.</param>
     /// <param name="CumulativeTimed">The newest raw timed counter, or null.</param>
-    /// <param name="LongestSyncMs">Longest single sync in the interval (#4834), null unless Observed or with no sample
-    /// difference, never zero. <see cref="IsPressure"/> does not judge it (#9549).</param>
+    /// <param name="LongestSyncMs">Longest single sync (#4834), null unless Observed or with no sample difference, never
+    /// zero. <see cref="IsPressure"/> does not judge it (#9549).</param>
     /// <param name="LongestSyncAtUtc">UTC time of that sample. Null with <paramref name="LongestSyncMs"/>.</param>
-    /// <param name="HarmInsideSync">Store operations that suffered during the interval's syncs (#9549), set by
+    /// <param name="HarmInsideSync">Store operations that suffered during the syncs (#9549), set by
     /// <see cref="WithHarm"/>. Null without a judgment, zero when nothing suffered.</param>
     public sealed record CheckpointerReading(
         CheckpointerDeltaStatus Status,

@@ -17,20 +17,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Counts the store reads the alerting layer failed and swallowed (#3013). A swallowed read writes no
-/// <c>collection_log</c> row, so collection health stays green while the pass is blind.
+/// Counts the store reads the alerting layer failed and swallowed (#3013), which write no <c>collection_log</c> row.
 ///
-/// <para>Each failure carries its elapsed, the only way to tell a client deadline from a store fault. Call sites
-/// restart the clock between consecutive awaits so it covers one operation. Lite sets no deadline.</para>
+/// <para>In memory, since the store may be what is failing. Each failure carries its elapsed, so call sites restart
+/// the clock between awaits. It feeds no verdict (#3017).</para>
 ///
-/// <para>In memory, since a counter written to the store is unavailable when it matters. It feeds no verdict (#3017).</para>
+/// <para>Per-server keys are ordinal (<c>AlertReadFailureSurfaceTests</c> pins this). Fleet-scoped failures
+/// (<see cref="FleetScopedReads"/>) use a null key. Each bucket keeps a newest-failure trio (#3010).</para>
 ///
-/// <para>Per-server keys are the alert pass's own, ordinal (<c>AlertReadFailureSurfaceTests</c> pins this).
-/// Fleet-scoped failures (<see cref="FleetScopedReads"/>) use a null key. Each bucket keeps a newest-failure trio (#3010).</para>
-///
-/// <para>Counts are not atomic together, so order matters. <see cref="RecordReadFailure"/> publishes identity before
-/// count and instance before bucket. <see cref="ReadFor"/> reads each count before its trio and the total last,
-/// which keeps a subtraction from going negative. The trio is one reference swap.</para>
+/// <para>Order matters: <see cref="RecordReadFailure"/> publishes identity before count and instance before bucket.
+/// <see cref="ReadFor"/> reads each count before its trio and the total last, so no subtraction goes negative.</para>
 /// </summary>
 public sealed class AlertReadFailureCounter
 {
@@ -94,12 +90,12 @@ public sealed class AlertReadFailureCounter
     private readonly Func<DateTime> _utcNow;
 
     /// <summary>
-    /// One recent failed or retried read with its time, for Darling's Store Checkpointer Pressure self-alert (#9549).
+    /// One recent failed or retried read, for Darling's Store Checkpointer Pressure self-alert (#9549).
     /// </summary>
-    /// <param name="AtUtc">When the read, or its first attempt, ended, in UTC.</param>
-    /// <param name="Read">The read's short constant name, as its call site gave it.</param>
-    /// <param name="ElapsedMs">How long the read ran in milliseconds, zero when not given.</param>
-    /// <param name="Retried">True for a read re-asked after its deadline, false for one that failed and was swallowed.</param>
+    /// <param name="AtUtc">When the read, or its first attempt, ended (UTC).</param>
+    /// <param name="Read">The call site's constant name.</param>
+    /// <param name="ElapsedMs">How long it ran, 0 when not given.</param>
+    /// <param name="Retried">True if re-asked after its deadline, false if swallowed.</param>
     public readonly record struct RecentRead(DateTime AtUtc, string Read, long ElapsedMs, bool Retried);
 
     /// <summary>How many recent reads are kept, the newest: the oldest is dropped when another arrives. In memory like
@@ -146,16 +142,10 @@ public sealed class AlertReadFailureCounter
     /// <summary>
     /// Records one alerting-side store read that failed and was swallowed.
     /// </summary>
-    /// <param name="serverKey">
-    /// The alert pass's server key. Null or blank (fleet-scoped self-alerts) lands in the fleet bucket.
-    /// </param>
-    /// <param name="readName">
-    /// A short constant name. Never the exception message, which can carry host and database names that must not reach
-    /// an MCP response.
-    /// </param>
-    /// <param name="elapsedMilliseconds">
-    /// Wall clock from attempt start to fault, negative clamped to zero. No threshold, since the bound differs by SKU.
-    /// </param>
+    /// <param name="serverKey">The alert pass's server key. Null or blank goes to the fleet bucket.</param>
+    /// <param name="readName">A short constant name. Never the exception message: it can carry host and database names
+    /// that must not reach an MCP response.</param>
+    /// <param name="elapsedMilliseconds">Attempt start to fault, negative clamped to 0.</param>
     public void RecordReadFailure(string? serverKey, string readName, long elapsedMilliseconds)
     {
         var name = string.IsNullOrWhiteSpace(readName) ? "unnamed read" : readName;
@@ -198,19 +188,12 @@ public sealed class AlertReadFailureCounter
     }
 
     /// <summary>
-    /// Records a read that crossed its deadline and was retried once (#3848), counted whether or not the retry
-    /// answered. A read that timed out twice also calls <see cref="RecordReadFailure"/>. A retried read is not blind,
-    /// so there is no newest-retry trio.
+    /// Records a read retried once after its deadline (#3848), whether or not the retry answered. A second timeout also
+    /// calls <see cref="RecordReadFailure"/>.
     /// </summary>
-    /// <param name="serverKey">
-    /// The alert pass's server key, or null, keyed as in <see cref="RecordReadFailure"/>.
-    /// </param>
-    /// <param name="readName">
-    /// The failure site's name. Kept only in <see cref="RecentReads"/> (#9549).
-    /// </param>
-    /// <param name="elapsedMilliseconds">
-    /// How long the first attempt ran (#9549), negative clamped to zero.
-    /// </param>
+    /// <param name="serverKey">As in <see cref="RecordReadFailure"/>.</param>
+    /// <param name="readName">The failure site's name, kept only in <see cref="RecentReads"/> (#9549).</param>
+    /// <param name="elapsedMilliseconds">How long the first attempt ran (#9549), negative clamped to 0.</param>
     public void RecordRetriedRead(string? serverKey, string readName, long elapsedMilliseconds = 0)
     {
         var name = string.IsNullOrWhiteSpace(readName) ? "unnamed read" : readName;
@@ -228,8 +211,8 @@ public sealed class AlertReadFailureCounter
     }
 
     /// <summary>
-    /// Records one alert evaluation pass, the denominator for the failure count. A count, not a rate: a Darling sweep
-    /// runs two passes where Lite runs one, and each does many reads.
+    /// Records one alert evaluation pass, the denominator for failures. A count, not a rate: a Darling sweep runs two
+    /// passes where Lite runs one.
     /// </summary>
     /// <remarks>
     /// <para>Callers: <c>EvaluateCoreAsync</c>, <c>DarlingSelfAlertEvaluator.EvaluateStoreAlertsAsync</c> and
@@ -247,44 +230,26 @@ public sealed class AlertReadFailureCounter
     /// <summary>
     /// One server's alerting-read health plus the instance totals.
     /// </summary>
-    /// <param name="ServerReadFailures">Swallowed alerting-side store reads for this server.</param>
-    /// <param name="ServerAlertPasses">Alert evaluation passes for this server, the denominator.</param>
-    /// <param name="InstanceReadFailures">
-    /// Swallowed reads across every server and the fleet bucket. It can lead its parts by failures in flight,
-    /// never trail them.
-    /// </param>
-    /// <param name="LastFailureAtUtc">
-    /// When the newest failure for this server happened, or null. An old stamp means a healed episode (#3010).
-    /// </param>
-    /// <param name="LastFailureRead">Which read failed most recently for this server.</param>
-    /// <param name="LastFailureElapsedMs">
-    /// How long the newest failing read ran. At its command deadline, this process gave up, well below, the store
-    /// faulted. Lite has no deadline. Null exactly when <paramref name="LastFailureAtUtc"/> is.
-    /// </param>
-    /// <param name="CountingSinceUtc">When counting began, see <see cref="CountingSince"/>.</param>
-    /// <param name="FleetReadFailures">
-    /// Swallowed reads that belong to no server (<see cref="FleetScopedReads"/>).
-    /// </param>
-    /// <param name="FleetLastFailureAtUtc">
-    /// When the newest fleet-scoped failure happened, or null.
-    /// </param>
-    /// <param name="FleetLastFailureRead">Which fleet-scoped read failed most recently.</param>
-    /// <param name="FleetLastFailureElapsedMs">
-    /// How long that read ran, or null. The store background-job reads run on their own budget.
-    /// </param>
-    /// <param name="InstanceLastFailureAtUtc">
-    /// When the newest failure anywhere happened, or null. It may name a read on another server.
-    /// </param>
-    /// <param name="InstanceLastFailureRead">Which read failed most recently anywhere in this service.</param>
-    /// <param name="InstanceLastFailureElapsedMs">
-    /// How long that newest failing read anywhere ran before it faulted, or null.
-    /// </param>
-    /// <param name="ServerRetriedReads">
-    /// Reads for this server retried once after the deadline (#3848), see <see cref="RecordRetriedRead"/>.
-    /// </param>
-    /// <param name="InstanceRetriedReads">
-    /// The same across every server. No fleet part, because fleet reads run outside the retry seam (#3854).
-    /// </param>
+    /// <param name="ServerReadFailures">Swallowed reads for this server.</param>
+    /// <param name="ServerAlertPasses">Alert passes for this server, the denominator.</param>
+    /// <param name="InstanceReadFailures">Swallowed reads across servers and the fleet bucket. It can lead its parts,
+    /// never trail them.</param>
+    /// <param name="LastFailureAtUtc">Newest failure for this server, or null. An old stamp is a healed episode
+    /// (#3010).</param>
+    /// <param name="LastFailureRead">The read that failed most recently for this server.</param>
+    /// <param name="LastFailureElapsedMs">How long it ran: at the deadline means this process gave up, well below means
+    /// the store faulted. Lite has no deadline. Null exactly when <paramref name="LastFailureAtUtc"/> is.</param>
+    /// <param name="CountingSinceUtc">See <see cref="CountingSince"/>.</param>
+    /// <param name="FleetReadFailures">Swallowed reads with no server (<see cref="FleetScopedReads"/>).</param>
+    /// <param name="FleetLastFailureAtUtc">Newest fleet-scoped failure, or null.</param>
+    /// <param name="FleetLastFailureRead">The fleet-scoped read that failed most recently.</param>
+    /// <param name="FleetLastFailureElapsedMs">How long that read ran, or null.</param>
+    /// <param name="InstanceLastFailureAtUtc">Newest failure anywhere, or null. It may be another server's.</param>
+    /// <param name="InstanceLastFailureRead">The read that failed most recently anywhere.</param>
+    /// <param name="InstanceLastFailureElapsedMs">How long that read ran, or null.</param>
+    /// <param name="ServerRetriedReads">Retries after a deadline for this server (#3848), see
+    /// <see cref="RecordRetriedRead"/>.</param>
+    /// <param name="InstanceRetriedReads">The same across servers. Fleet reads are never retried (#3854).</param>
     public sealed record Reading(
         long ServerReadFailures,
         long ServerAlertPasses,

@@ -26,11 +26,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service-orchestrated in-place upgrade of an existing managed store (#1706, #1705). A changed zip hash in
-/// <see cref="RuntimeStampFileName"/> triggers it. The old runtime is rescued to <c>pg-runtime-prev\pgsql</c> BEFORE
-/// the new zip is extracted, since pg_upgrade needs both. TimescaleDB is first updated on the OLD cluster, because the
-/// new runtime ships only one versioned library. A failure records the zip hash in <see cref="RuntimeBlockedFileName"/>
-/// so the next start does not retry it (#3927).
+/// The in-place upgrade of an existing managed store (#1706, #1705), triggered by a changed zip hash in
+/// <see cref="RuntimeStampFileName"/>. The old runtime is rescued to <c>pg-runtime-prev\pgsql</c> BEFORE the new zip
+/// is extracted (pg_upgrade needs both). TimescaleDB is updated on the OLD cluster first, since the new runtime ships
+/// one versioned library. A failure records the hash in <see cref="RuntimeBlockedFileName"/> to stop retries (#3927).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed partial class DarlingStoreUpgrade
@@ -610,13 +609,10 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// <c>ALTER EXTENSION timescaledb UPDATE</c> as the FIRST and ONLY statement of a fresh session (#3908), the only form
-    /// TimescaleDB accepts: its loader loads the installed version's library on the first statement, so an earlier statement
-    /// fails with 58P01 when that library is absent, or makes the ALTER refuse ("cannot be updated after the old version has
-    /// already been loaded"). Npgsql's type-loading query counts as a first statement, so the data source disables it.
-    /// <paramref name="toVersion"/> null targets the control file's default_version, otherwise it must parse because it is
-    /// interpolated. Every failure throws, including 42704, which the update script raises for a missing catalog object.
-    /// Only the connection is retried, since a statement that may have run for most of an hour is not repeated.
+    /// <c>ALTER EXTENSION timescaledb UPDATE</c> as the FIRST and ONLY statement of a fresh session (#3908): the loader
+    /// refuses otherwise, so the data source disables Npgsql's type-loading query. A non-null
+    /// <paramref name="toVersion"/> must parse because it is interpolated. Every failure throws, 42704 included. Only the
+    /// connection is retried, never a statement that may have run for most of an hour.
     /// </summary>
     internal static async Task UpdateTimescaleAsFirstStatementAsync(
         string ownerConnectionString, string database, CancellationToken cancellationToken, string? toVersion = null)
@@ -711,21 +707,15 @@ internal sealed partial class DarlingStoreUpgrade
         new("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$", RegexOptions.Compiled);
 
     /// <summary>
-    /// Carries the pre-upgrade postgresql.auto.conf into the new cluster (#4253): pg_upgrade does not copy it and initdb starts
-    /// with none, so every ALTER SYSTEM setting would be lost.
-    /// Call AFTER pg_upgrade and the directory swap commit and BEFORE any start of the new cluster, the quiesced TimescaleDB
-    /// update (#3908) included.
-    /// Each candidate is probed against the NEW binaries with <c>postgres -C &lt;name&gt; -D &lt;newDataDirectory&gt;</c>, which exits
-    /// non-zero on an unrecognized name or out-of-range value. A failing setting is left out and logged by name.
-    /// <c>-C</c> exits before the checks between settings, <c>shared_preload_libraries</c> and SSL setup (a carried
-    /// <c>ssl = on</c> without certificates passes it and stops the next start, #4280). So after every probe passes, a real
-    /// start and stop of the NEW cluster runs on loopback (<see cref="StartClusterAsync"/> with
-    /// <see cref="QuiescedUpdateServerOptions"/>). If that fails every carried name is dropped and logged and the file is left
-    /// header-only.
-    /// The untouched original is kept at <see cref="PreUpgradeAutoConfFileName"/> in the new data directory's parent.
-    /// A probe that THROWS (<c>TimeoutException</c> past <see cref="s_confProbeTimeout"/>, or a service-stop cancellation) can
-    /// leave one unverified line, and the post-commit handler finishes the upgrade regardless, so the file is reset to the safe
-    /// header before the rethrow.
+    /// Carries the old postgresql.auto.conf into the new cluster (#4253): pg_upgrade does not copy it, so ALTER SYSTEM
+    /// settings would be lost. Call AFTER pg_upgrade and the directory swap commit, BEFORE any start of the new cluster
+    /// (the #3908 TimescaleDB update included).
+    /// Each setting is probed with <c>postgres -C</c> against the NEW binaries and dropped and logged if it fails.
+    /// <c>-C</c> skips cross-setting, preload and SSL checks (#4280), so a real start and stop on loopback follows
+    /// (<see cref="StartClusterAsync"/>, <see cref="QuiescedUpdateServerOptions"/>). If that fails every carried name is
+    /// dropped and the file is header-only.
+    /// The original is kept as <see cref="PreUpgradeAutoConfFileName"/> in the data directory's parent. A probe that
+    /// THROWS (<see cref="s_confProbeTimeout"/> or service stop) resets the file to the safe header before the rethrow.
     /// </summary>
     internal Task<AutoConfCarryResult> CarryAutoConfAsync(
         string oldDataDirectory,
@@ -1077,15 +1067,12 @@ internal sealed partial class DarlingStoreUpgrade
     private static readonly string[] s_confIncludeDirectiveNames = { "include", "include_if_exists", "include_dir" };
 
     /// <summary>
-    /// The new cluster of a major upgrade: initdb into <paramref name="newDataDirectory"/> beside the data directory, then its
-    /// restricted ACL before pg_upgrade copies the store in (#7363). The folder carries its parent's grants and the service
-    /// never changes a drive root, so under <c>D:\pg</c> it would stay open to the drive's users. The ACL goes through a handle
-    /// opened without following a link, anchored on the parent, as <c>RefuseUntrustedStoreContents</c> does. A refusal throws
-    /// into <see cref="RecoverFromPreCommitFailureAsync"/> before anything is copied.
+    /// The new cluster of a major upgrade: initdb into <paramref name="newDataDirectory"/>, then its restricted ACL
+    /// before pg_upgrade copies the store in (#7363), or it stays open to the parent's users. The ACL handle is opened
+    /// without following a link. A refusal throws into <see cref="RecoverFromPreCommitFailureAsync"/>, nothing copied.
     /// </summary>
-    /// <param name="runInitDb">Runs initdb: the real tool runner, or a test's stand-in that makes the folder.</param>
-    /// <param name="tightenItem">Applies the ACL to the folder (path, is a directory, anchor): null for the service's own,
-    /// or a test's stand-in that refuses.</param>
+    /// <param name="runInitDb">Runs initdb, or a test's stand-in.</param>
+    /// <param name="tightenItem">Applies the ACL (path, is directory, anchor). Null for the service's own.</param>
     internal async Task InitializeNewClusterAsync(
         UpgradeContext context,
         string newDataDirectory,
@@ -1465,15 +1452,12 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The two post-swap conf carries, with hard-link mode's removal of the retained pre-upgrade directory bound to them in a
-    /// <c>finally</c>. In hard-link mode that directory SHARES files with the upgraded cluster, so it is not a rollback copy and
-    /// must go even when a carry throws. Only these two steps are wrapped, never the outer try, since before the swap commits
-    /// the directory can be the only copy. <paramref name="setStep"/> names the step in flight for the post-commit handler.
-    /// The old postgresql.conf is the only place the operator's lines below the include still exist, and the auto.conf carry
-    /// can throw before the operator-lines carry reads it. So in every mode it is first copied beside
-    /// <paramref name="newDataDirectory"/> as <see cref="PreUpgradeConfFileName"/>. Hard-link mode removes the retained
-    /// directory only once that copy exists. A failed copy keeps the directory with a warning and the retention sweep ages it out.
-    /// <paramref name="carryOperatorConfLines"/> gets the path <see cref="TrySavePreUpgradeConf"/> reports as holding the old lines.
+    /// The two post-swap conf carries. In hard-link mode the retained pre-upgrade directory SHARES files with the new
+    /// cluster, so it is not a rollback copy and is removed in a <c>finally</c>. Only these steps are wrapped, since
+    /// before the swap commits it can be the only copy. <paramref name="setStep"/> names the step for the post-commit
+    /// handler. The old postgresql.conf holds the only copy of the operator's lines, so it is first saved beside
+    /// <paramref name="newDataDirectory"/> as <see cref="PreUpgradeConfFileName"/>, and hard-link mode removes nothing
+    /// until that copy exists. <paramref name="carryOperatorConfLines"/> gets <see cref="TrySavePreUpgradeConf"/>'s path.
     /// </summary>
     internal static async Task CarryConfAfterSwapAsync(
         FileTransferMode mode,
@@ -1706,15 +1690,13 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Puts the pre-upgrade data directory back where, and as, the old runtime needs it (#3927). Each undo runs only when the
-    /// evidence says this upgrade did it:
+    /// Puts the pre-upgrade data directory back for the old runtime (#3927). Each undo runs only on evidence this upgrade
+    /// did it:
     /// <list type="bullet">
-    /// <item>The directory swap moves it to its retained name and back if the second move fails. Nothing at the configured
-    /// path and a cluster under the retained name is that case, and the swap's undo is tried once more. If that fails the
-    /// start stops (<see cref="DescribeUnrecoveredUpgrade"/>) and later starts refuse the first-run initdb
-    /// (<see cref="FindDisplacedStoreCopies"/>).</item>
-    /// <item>In hard-link mode only, <c>global\pg_control</c> is renamed once linking starts (see
-    /// <see cref="RestoreLinkedControlFile"/>). A rename this upgrade did not produce is not this service's to undo.</item>
+    /// <item>A half-done swap (cluster only under the retained name) is undone once more. If that fails the start stops
+    /// (<see cref="DescribeUnrecoveredUpgrade"/>) and later starts refuse initdb (<see cref="FindDisplacedStoreCopies"/>).</item>
+    /// <item>Hard-link mode only: the <c>global\pg_control</c> rename (<see cref="RestoreLinkedControlFile"/>). A rename
+    /// this upgrade did not produce is not undone.</item>
     /// </list>
     /// </summary>
     private PreUpgradeDataDirectory PutBackPreUpgradeDataDirectory(UpgradeContext context, FileTransferMode mode)
@@ -1750,11 +1732,9 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Undoes the one change pg_upgrade makes to the OLD cluster in hard-link mode (#3927): once linking starts it renames
-    /// <c>global\pg_control</c> to <c>pg_control.old</c>. pg_upgrade's documentation gives the way back (remove the suffix if
-    /// the new cluster never started), and this service never starts the new cluster before the commit point.
-    /// Acts only on exactly that rename (<c>pg_control.old</c> present, <c>pg_control</c> absent) so it never overwrites a
-    /// control file. Static with the logger passed in so tests pin it on a planted directory.
+    /// Undoes hard-link mode's rename of <c>global\pg_control</c> to <c>pg_control.old</c> (#3927), valid because the new
+    /// cluster is never started before the commit point. Acts only when <c>.old</c> exists and <c>pg_control</c> does
+    /// not, so it never overwrites one.
     /// </summary>
     internal static PreUpgradeDataDirectory RestoreLinkedControlFile(string dataDirectory, ILogger logger)
     {
@@ -1985,12 +1965,10 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Makes every database's TimescaleDB extension one the NEW runtime can restore, before pg_upgrade runs (#1706, #3908):
-    /// pg_upgrade recreates it at the OLD cluster's version in each database, template1 included. When the new runtime carries
-    /// the installed version nothing moves here. Otherwise the database moves to <see cref="PlanTimescaleBridge"/>'s target
-    /// with the ALTER first on a fresh session. Every probe uses <c>timescaledb.disable_load</c>, since probing and updating on
-    /// one session loads the old library and TimescaleDB refuses the update (0A000). Returns the store database's version
-    /// before and after (null without the extension). A hard gate: any failure throws, because pg_upgrade would only fail later.
+    /// Makes each database's TimescaleDB extension one the NEW runtime can restore, before pg_upgrade (#1706, #3908),
+    /// which recreates it at the OLD version, template1 included. Otherwise it moves to <see cref="PlanTimescaleBridge"/>'s
+    /// target, ALTER first on a fresh session. Probes use <c>timescaledb.disable_load</c>, or the old library loads and
+    /// the update is refused (0A000). Returns the store database's before and after versions. Any failure throws.
     /// </summary>
     internal async Task<(string? Before, string? After)> BridgeTimescaleAsync(
         int port,
@@ -2078,12 +2056,9 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The credential every libpq tool in the upgrade authenticates with, handed over as <c>PGPASSWORD</c> in the child's
-    /// environment. Not <c>PGPASSFILE</c>: pg_upgrade re-execs under a RESTRICTED token on Windows, and a hardened file failed
-    /// with "password authentication failed" on a CI runner. Reading another user's environment block needs SeDebugPrivilege,
-    /// and the environment never touches disk. pg_dump, pg_restore and psql inherit it.
-    /// Set on the CHILD's <c>ProcessStartInfo.Environment</c>, never via <c>Environment.SetEnvironmentVariable</c>, so the
-    /// service's own environment never carries it.
+    /// The libpq credential for the upgrade tools, as <c>PGPASSWORD</c> in the CHILD's environment only. Not
+    /// <c>PGPASSFILE</c>: pg_upgrade re-execs under a restricted token on Windows and cannot authenticate from a
+    /// hardened file. The environment never touches disk.
     /// </summary>
     private static Dictionary<string, string> BuildLibpqCredentialEnvironment(string password)
         => new(StringComparer.OrdinalIgnoreCase) { ["PGPASSWORD"] = password };
@@ -2144,11 +2119,9 @@ internal sealed partial class DarlingStoreUpgrade
     /* ============================ post-start: verify, update, analyze ============================ */
 
     /// <summary>
-    /// Everything a major upgrade needs from a LIVE server, run once the normal bootstrap has started it, so the server is
-    /// owned by this process (starting it here would make it an "adopted" store this service refuses to stop).
-    /// It VERIFIES the upgrade landed (server major and a real read of a collector table, since "pg_upgrade exited 0" does not
-    /// mean the store works) and runs the post-upgrade analyze staging. The same-major TimescaleDB update (#1705, #3908) runs
-    /// earlier, in <see cref="UpdateTimescaleQuiescedAsync"/>.
+    /// What a major upgrade needs from a LIVE server, run after the normal bootstrap starts it, so this process owns it.
+    /// Verifies the server major and a real read of a collector table, then stages analyze. The same-major TimescaleDB
+    /// update (#1705, #3908) runs earlier in <see cref="UpdateTimescaleQuiescedAsync"/>.
     /// </summary>
     internal async Task<StoreUpgradeOutcome> CompleteAfterStartAsync(
         StoreUpgradeOutcome outcome,
