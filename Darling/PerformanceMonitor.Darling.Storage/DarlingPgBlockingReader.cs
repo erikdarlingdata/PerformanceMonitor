@@ -380,17 +380,7 @@ public static class DarlingPgBlockingReader
         CancellationToken cancellationToken)
     {
         var rows = new List<PgBlockingChainRow>();
-        /* The newest rows are often not analyzed yet, and a join planned for one row runs as a nested loop over every edge, past
-           the deadline during a pile-up. SET LOCAL ends with the transaction. */
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using (var plan = new NpgsqlCommand("SET LOCAL enable_nestloop = off", connection, transaction))
-        {
-            plan.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-            await plan.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified), not the bare value. Npgsql does not reject Kind=Utc — it infers
