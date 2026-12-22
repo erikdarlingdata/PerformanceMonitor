@@ -59,6 +59,35 @@ public sealed class PlanViewerIssue12798Tests
     }
 
     [Theory]
+    [InlineData("OPTIMIZE FOR (@p UNKNOWN)", "?")]
+    [InlineData("OPTIMIZE FOR UNKNOWN", "UNKNOWN")]
+    public void ACompiledCellTheHintCovers_SaysUnknown(string hint, string otherCell)
+    {
+        var text = $"SELECT c FROM t WHERE a = @p AND b = @q OPTION ({hint})";
+        PlanParameter[] parameters = [Parameter("@p"), Parameter("@q")];
+        var given = ParameterCard.ParametersGivenUnknown(parameters, text, PlanAnalyzer.MaskCommentsAndLiterals(text));
+
+        var hinted = ParameterCard.Row(parameters[0], allCompiledNull: false, given.Contains("@p"));
+        var other = ParameterCard.Row(parameters[1], allCompiledNull: false, given.Contains("@q"));
+
+        Assert.Equal(("UNKNOWN", false), (hinted.CompiledText, hinted.CompiledIsMissing));
+        Assert.Equal((otherCell, otherCell == "?"), (other.CompiledText, other.CompiledIsMissing));
+    }
+
+    [Fact]
+    public void AHintedParameter_KeepsTheCompiledColumn()
+    {
+        var text = "SELECT c FROM t WHERE a = @p OPTION (OPTIMIZE FOR (@p UNKNOWN))";
+        PlanParameter[] parameters = [new() { Name = "@p", DataType = "int", RuntimeValue = "1" }];
+        var given = ParameterCard.ParametersGivenUnknown(parameters, text, PlanAnalyzer.MaskCommentsAndLiterals(text));
+
+        var columns = ParameterCard.Columns(parameters, given);
+
+        Assert.True(columns.ShowCompiled);
+        Assert.Equal("Compiled", columns.CompiledHeaderText);
+    }
+
+    [Theory]
     [InlineData("SELECT 1 OPTION (OPTIMIZE FOR (@p UNKNOWN, @q = 'UNKNOWN', @r UNKNOWN))", "@p,@r")]
     [InlineData("SELECT 1 OPTION (RECOMPILE, OPTIMIZE /* (@z UNKNOWN) */ FOR\n(@p\tunknown))", "@p")]
     [InlineData("SELECT 'OPTIMIZE FOR (@p UNKNOWN)' -- OPTIMIZE FOR (@p UNKNOWN)", "")]
@@ -85,6 +114,15 @@ public sealed class PlanViewerIssue12798Tests
     [InlineData("SELECT c FROM t WHERE @p = 1 AND CASE WHEN @q = 2 THEN 1 END = 1", "@p,@q")]
     [InlineData("SELECT c, CASE @p WHEN 1 THEN 2 END FROM t WHERE a IN (@q, @r)", "@p,@q,@r")]
     [InlineData("SELECT @@ROWCOUNT", "")]
+    [InlineData("EXEC dbo.p @id = @x", "@x")]
+    [InlineData("EXECUTE @rc = dbo.p", "")]
+    [InlineData("EXEC dbo.p @a = 1, @b = @y", "@y")]
+    [InlineData("EXEC dbo.p @x, @b = 2", "@x")]
+    [InlineData("INSERT t EXEC p @a = @b", "@b")]
+    [InlineData("EXEC (@sql)", "@sql")]
+    [InlineData("dbo.p @a = @b", "@b")]
+    [InlineData("IF @x = 1 SELECT 1", "@x")]
+    [InlineData("EXEC dbo.p @a = 1 IF @x = 1 SELECT 1", "@x")]
     public void OnlyTheNamesAStatementReads_AreUnresolved(string text, string expected) =>
         Assert.Equal(expected, string.Join(",", ParameterCard.FindUnresolvedVariables(text, NoParameters)));
 

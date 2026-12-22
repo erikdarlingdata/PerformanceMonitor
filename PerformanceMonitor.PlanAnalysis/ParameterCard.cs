@@ -31,9 +31,10 @@ public static partial class ParameterCard
     /// That cannot arise from PM's model (no <see cref="PlanParameter"/> rows is the separate "no parameters" state), and
     /// the flags are kept for parity.
     /// </summary>
-    public static ParameterCardColumns Columns(IReadOnlyList<PlanParameter> parameters)
+    public static ParameterCardColumns Columns(
+        IReadOnlyList<PlanParameter> parameters, IReadOnlySet<string>? givenUnknown = null)
     {
-        var hasCompiled = parameters.Any(p => p.CompiledValue != null);
+        var hasCompiled = parameters.Any(p => p.CompiledValue != null || givenUnknown?.Contains(p.Name) == true);
         var hasRuntime = parameters.Any(p => p.RuntimeValue != null);
         return new ParameterCardColumns(
             ShowCompiled: hasCompiled || !hasRuntime,
@@ -41,15 +42,32 @@ public static partial class ParameterCard
             CompiledHeaderText: hasCompiled ? "Compiled" : "Value");
     }
 
+    /// <summary>The parameters <c>OPTIMIZE FOR</c> gives <c>UNKNOWN</c>, by list or for all of them.</summary>
+    public static IReadOnlySet<string> ParametersGivenUnknown(
+        IReadOnlyList<PlanParameter> parameters, string statementText, string maskedStatementText)
+    {
+        var named = VariableReferenceScanner.OptimizeForUnknownNames(maskedStatementText)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var all = CoversAllWithUnknown(statementText, maskedStatementText);
+        return parameters.Select(p => p.Name).Where(n => all || named.Contains(n))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    // #579 (mirrored via #4524's masked-text read): the phrase inside a string literal or a comment is not a hint.
+    private static bool CoversAllWithUnknown(string statementText, string maskedStatementText) =>
+        statementText.Contains("OPTIMIZE", StringComparison.OrdinalIgnoreCase)
+        && PlanRegex.IsMatch(OptimizeForUnknownRegExp(), maskedStatementText, "OPTIMIZE FOR UNKNOWN in the parameter card");
+
     /// <summary>
     /// One parameter's row: its compiled-value text ("" when every compiled value is null, else "?" for a parameter
-    /// missing its own), its runtime-value text, and whether the runtime value looks sniffed (present and different
+    /// missing its own, and "UNKNOWN" for one the hint gives UNKNOWN), its runtime-value text, and whether the runtime value looks sniffed (present and different
     /// from a present compiled value), as PerformanceStudio's <c>sniffed</c> flag.
     /// </summary>
-    public static ParameterCardRow Row(PlanParameter parameter, bool allCompiledNull)
+    public static ParameterCardRow Row(PlanParameter parameter, bool allCompiledNull, bool givenUnknown = false)
     {
-        var compiledText = parameter.CompiledValue ?? (allCompiledNull ? "" : "?");
-        var compiledIsMissing = parameter.CompiledValue == null && !allCompiledNull;
+        var compiled = parameter.CompiledValue ?? (givenUnknown ? "UNKNOWN" : null);
+        var compiledText = compiled ?? (allCompiledNull ? "" : "?");
+        var compiledIsMissing = compiled == null && !allCompiledNull;
         var runtimeText = parameter.RuntimeValue ?? "";
         var sniffed = parameter.RuntimeValue != null
             && parameter.CompiledValue != null
@@ -93,10 +111,8 @@ public static partial class ParameterCard
     {
         var annotations = new List<ParameterCardAnnotation>();
 
-        // #579 (mirrored via #4524's masked-text read): the phrase inside a string literal or a comment is not a
-        // hint, so both OPTIMIZE FOR checks run on the masked text.
-        var allUnknown = statementText.Contains("OPTIMIZE", StringComparison.OrdinalIgnoreCase)
-            && PlanRegex.IsMatch(OptimizeForUnknownRegExp(), maskedStatementText, "OPTIMIZE FOR UNKNOWN in the parameter card");
+        // Both OPTIMIZE FOR checks run on the masked text (#579).
+        var allUnknown = CoversAllWithUnknown(statementText, maskedStatementText);
         var namedUnknown = VariableReferenceScanner.OptimizeForUnknownNames(maskedStatementText);
         bool IsNamed(string name) => namedUnknown.Contains(name, StringComparer.OrdinalIgnoreCase);
 

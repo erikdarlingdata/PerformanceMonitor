@@ -35,8 +35,9 @@ public static class VariableReferenceScanner
 
     /// <summary>
     /// <see cref="Scan"/> without the names the statement only puts a value into (the target of a SELECT, SET or
-    /// UPDATE SET <c>=</c>, a DECLAREd name, a FETCH INTO name) and without <c>@@</c> functions. A name that is also
-    /// read is listed for the places that read it, and a compound assignment such as <c>+=</c> reads its target.
+    /// UPDATE SET <c>=</c>, a DECLAREd name, a FETCH INTO name, an EXECUTE argument's name or return code) and without
+    /// <c>@@</c> functions. A name that is also read is listed for the places that read it, and a compound assignment
+    /// such as <c>+=</c> reads its target.
     /// </summary>
     public static List<string> ScanReads(string? text)
     {
@@ -46,6 +47,7 @@ public static class VariableReferenceScanner
         var list = ListKind.None;
         var expect = false; // the next name starts an item of the list
         var previous = "";
+        var inExec = StartsWithProcedureName(tokens);
 
         for (var i = 0; i < tokens.Count; i++)
         {
@@ -54,9 +56,9 @@ public static class VariableReferenceScanner
 
             if (token.Kind == TokenKind.Variable)
             {
-                var isTarget = expect
-                    && (list is ListKind.Declare or ListKind.FetchInto
-                        || (i + 1 < tokens.Count && tokens[i + 1].Text == "="));
+                var assigned = i + 1 < tokens.Count && tokens[i + 1].Text == "=";
+                var isTarget = (inExec && assigned)
+                    || (expect && (list is ListKind.Declare or ListKind.FetchInto || assigned));
                 var isFunction = token.Start > 0 && text![token.Start - 1] == '@';
                 if (!isTarget && !isFunction)
                     names.Add(token.Text);
@@ -105,11 +107,31 @@ public static class VariableReferenceScanner
                 expect = false;
             }
 
+            if (word is "EXEC" or "EXECUTE")
+                inExec = true;
+            else if (EndsStatement(word))
+                inExec = false;
+
             previous = word;
         }
 
         return names;
     }
+
+    /// <summary>A batch can call a procedure without the word EXEC: <c>dbo.p @a = 1</c>.</summary>
+    private static bool StartsWithProcedureName(List<Token> tokens)
+    {
+        if (tokens.Count < 2 || tokens[0].Kind == TokenKind.Variable || tokens[0].Text == "(")
+            return false;
+
+        return (tokens[1].Text == "." || tokens[1].Kind == TokenKind.Variable)
+            && !EndsStatement(tokens[0].Text.ToUpperInvariant());
+    }
+
+    /// <summary>A statement needs no semicolon, so the words that can start the next one end it too.</summary>
+    private static bool EndsStatement(string word) =>
+        word is ";" or "DECLARE" or "SELECT" or "INSERT" or "UPDATE" or "DELETE" or "MERGE" or "WITH" or "SET" or "IF"
+            or "ELSE" or "WHILE" or "BEGIN" or "END" or "PRINT" or "RAISERROR" or "RETURN" or "CREATE";
 
     /// <summary>
     /// The variables an <c>OPTIMIZE FOR (...)</c> list gives <c>UNKNOWN</c>, in the order they are named.
