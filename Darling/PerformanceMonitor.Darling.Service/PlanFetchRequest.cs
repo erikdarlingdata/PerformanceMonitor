@@ -11,12 +11,10 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The parsed <c>fetch_plan</c> command payload an <c>args_json</c> carries (the viewer builds it, the service parses
-/// it). Exactly one handle mode is populated: <see cref="PlanHandle"/> for the query-grid fetch
-/// (<c>PgPlanFetcher.FetchPlanXmlAsync</c>), or <see cref="SqlHandle"/> plus the statement offsets for the deadlock-graph
-/// and blocked-process fetch (those payloads carry only a sql_handle, so they need
-/// <c>PgPlanFetcher.FetchPlanBySqlHandleAsync</c>). Property names are camelCase to match the viewer and parsed
-/// case-insensitively. Args model and validation (<see cref="TryParse"/>) only.
+/// The parsed <c>fetch_plan</c> <c>args_json</c> (viewer builds, service parses, camelCase, case-insensitive). Exactly one
+/// handle mode: <see cref="PlanHandle"/> for the query grid (<c>PgPlanFetcher.FetchPlanXmlAsync</c>), or <see cref="SqlHandle"/>
+/// plus offsets for deadlock and blocked-process payloads, which carry only a sql_handle
+/// (<c>PgPlanFetcher.FetchPlanBySqlHandleAsync</c>).
 /// </summary>
 public sealed record PlanFetchRequest(
     string? PlanHandle,

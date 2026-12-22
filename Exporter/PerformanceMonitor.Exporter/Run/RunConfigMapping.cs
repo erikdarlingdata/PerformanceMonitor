@@ -10,12 +10,10 @@ namespace PerformanceMonitor.Exporter.Run;
 public static class RunConfigMapping
 {
     /// <summary>
-    /// The settings for <paramref name="config"/>, loaded from <paramref name="configPath"/>. Throws a
-    /// <see cref="ConfigException"/> (exit 2) for a config the scheduler cannot run yet.
-    /// <para>The child is the flags-only `export ...` call when the config says only what the flags can say (a dpapi_file
-    /// password, the default host, port and database, any application_name). The login pair is added only for a non-default
-    /// login. Otherwise, or when the destination cannot be an `--upload` value (S3 endpoint, path style, checksum or credentials,
-    /// Azure Blob), the child is `export --config F ...` and reads those from the file.</para>
+    /// The settings for <paramref name="config"/>. Throws <see cref="ConfigException"/> (exit 2) for a config the scheduler cannot
+    /// run yet. <para>The child is the flags-only `export ...` call when flags can say it all (dpapi_file password, default host,
+    /// port and database, any application_name, login pair only if non-default). Otherwise, or if the destination cannot be an
+    /// `--upload` value (S3 endpoint, path style, checksum, credentials, Azure Blob), it is `export --config F ...`.</para>
     /// </summary>
     public static RunSettings ToRunSettings(ExporterConfig config, string configPath)
     {

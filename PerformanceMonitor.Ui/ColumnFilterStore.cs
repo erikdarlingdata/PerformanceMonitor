@@ -18,12 +18,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Keeps the active column filters across a restart (#5565): per server, grid and column, active filters only, removed when
-/// cleared. One JSON file, written debounced and atomically (temp file, then replace). Bounded: <see cref="MaxGrids"/> grids
-/// (least recently used go first), and a column naming more than <see cref="MaxValuesPerColumn"/> values keeps its text match
-/// and loses the value part. The file holds only what the user ticked or typed plus the names that key it, and no text match
-/// on a column that never gets a list (query, statement, plan, XML and prose columns). Every limit applies on read as well as
-/// write, and a null or wrong-typed entry is skipped. An unreadable file is reported once and ignored.
+/// Keeps active column filters across restarts (#5565), per server, grid and column, removed when cleared. One JSON file,
+/// written debounced and atomically. Bounded by <see cref="MaxGrids"/> (least recently used go first) and
+/// <see cref="MaxValuesPerColumn"/> (the text match stays, the values go). Holds only what the user ticked or typed plus the
+/// keying names, and no text match on never-listed columns (query, statement, plan, XML, prose). Limits apply on read and write,
+/// bad entries are skipped, and an unreadable file is reported once and ignored.
 /// </summary>
 public sealed class ColumnFilterStore : IDisposable
 {

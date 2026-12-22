@@ -13,12 +13,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// A single-flight, time-boxed memo for one async fetch shared by every caller that races a cold cache (#4477).
-/// <para>The fetch starts with <see cref="Task.Run(Func{Task})"/>, never inline under the lock. An inline fetch can
-/// finish before <c>_inFlight</c> is assigned, so its <c>finally</c> clears nothing and the finished (possibly
-/// faulted) task is then stored until the TTL.</para>
-/// <para>The shared fetch runs with <see cref="CancellationToken.None"/>. Only each caller's wait on it is
-/// cancellable, so one caller's token cannot cancel the fetch for the others.</para>
+/// A single-flight, time-boxed memo for one async fetch shared by racing callers (#4477).
+/// <para>The fetch starts with <see cref="Task.Run(Func{Task})"/>: inline under the lock it can finish before <c>_inFlight</c>
+/// is assigned, leaving a finished (maybe faulted) task stored until the TTL. It runs with
+/// <see cref="CancellationToken.None"/>: a caller's token cancels only its own wait.</para>
 /// </summary>
 public sealed class SingleFlightTtlCache<T>
 {
