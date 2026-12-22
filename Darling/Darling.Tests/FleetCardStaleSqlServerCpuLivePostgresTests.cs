@@ -116,15 +116,15 @@ public sealed class FleetCardStaleSqlServerCpuLivePostgresTests
             Assert.Null(fast.TotalCpuPercent);
             Assert.Equal(FleetCpuSource.NotCollected, fast.CpuSource);
 
-            var freshCard = await viewer.GetServerSummaryAsync(FreshServerId, FreshName, cancellationToken: ct);
-            var staleCard = await viewer.GetServerSummaryAsync(StaleServerId, StaleName, cancellationToken: ct);
+            var freshCard = await viewer.GetServerSummaryAsync(FreshServerId, FreshName, null, ct);
+            var staleCard = await viewer.GetServerSummaryAsync(StaleServerId, StaleName, null, ct);
             Assert.Equal(34.0, freshCard.TotalCpuPercent);
             Assert.Equal(FleetCpuSource.RingBuffer, freshCard.CpuSource);
             Assert.Null(staleCard.CpuPercent);
             Assert.Null(staleCard.TotalCpuPercent);
             Assert.Equal(FleetCpuSource.NotCollected, staleCard.CpuSource);
-            Assert.Equal(34.0, (await viewer.GetServerSummaryAsync(SlowScheduleServerId, SlowScheduleName, cancellationToken: ct)).TotalCpuPercent);
-            Assert.Null((await viewer.GetServerSummaryAsync(FastScheduleServerId, FastScheduleName, cancellationToken: ct)).TotalCpuPercent);
+            Assert.Equal(34.0, (await viewer.GetServerSummaryAsync(SlowScheduleServerId, SlowScheduleName, null, ct)).TotalCpuPercent);
+            Assert.Null((await viewer.GetServerSummaryAsync(FastScheduleServerId, FastScheduleName, null, ct)).TotalCpuPercent);
 
             /* get_server_summary: the same bound, and a reading that is shown keeps its own collection_time. */
             var freshSummary = await DarlingHealthReader.GetServerSummaryAsync(postgres, FreshServerId, cancellationToken: ct);
@@ -191,8 +191,8 @@ public sealed class FleetCardStaleSqlServerCpuLivePostgresTests
             Assert.Null(onLoadOld.TotalCpuPercent);
             Assert.Equal(FleetCpuSource.NotCollected, onLoadOld.CpuSource);
 
-            Assert.Equal(34.0, (await viewer.GetServerSummaryAsync(OnLoadServerId, OnLoadName, cancellationToken: ct)).TotalCpuPercent);
-            Assert.Null((await viewer.GetServerSummaryAsync(OnLoadOldServerId, OnLoadOldName, cancellationToken: ct)).TotalCpuPercent);
+            Assert.Equal(34.0, (await viewer.GetServerSummaryAsync(OnLoadServerId, OnLoadName, null, ct)).TotalCpuPercent);
+            Assert.Null((await viewer.GetServerSummaryAsync(OnLoadOldServerId, OnLoadOldName, null, ct)).TotalCpuPercent);
 
             var summary = await DarlingHealthReader.GetServerSummaryAsync(postgres, OnLoadServerId, cancellationToken: ct);
             var oldSummary = await DarlingHealthReader.GetServerSummaryAsync(postgres, OnLoadOldServerId, cancellationToken: ct);
@@ -244,7 +244,7 @@ public sealed class FleetCardStaleSqlServerCpuLivePostgresTests
             Assert.Null(card.TotalCpuPercent);
             Assert.Equal(FleetCpuSource.NotCollected, card.CpuSource);
 
-            Assert.Null((await viewer.GetServerSummaryAsync(DisabledSlowServerId, DisabledSlowName, cancellationToken: ct)).TotalCpuPercent);
+            Assert.Null((await viewer.GetServerSummaryAsync(DisabledSlowServerId, DisabledSlowName, null, ct)).TotalCpuPercent);
 
             var summary = await DarlingHealthReader.GetServerSummaryAsync(postgres, DisabledSlowServerId, cancellationToken: ct);
             Assert.Null(summary.CpuPercent);
