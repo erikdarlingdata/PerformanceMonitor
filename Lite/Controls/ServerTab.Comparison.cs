@@ -34,11 +34,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4284: pure day-shift for the Compare-to selection. Yesterday is 1 day back, Last week and Same day last week are 7,
-    /// None (index &lt;= 0) is no comparison. The shift is a fixed duration, so it works in either UTC or server-local basis.
-    /// When the window is longer than the shift (a 7-day window against Yesterday) the baseline ends where the window starts:
-    /// a straight shift would compare the window mostly with itself and every row would read as unchanged. Static so a test can
-    /// drive it without the WPF UserControl, as #4279 did for <see cref="LocalDataService.GetQueriesTabWindowUtc"/>.
+    /// #4284: day-shift for the Compare-to selection (Yesterday 1, Last week and Same day last week 7, None (index &lt;= 0)
+    /// none). A fixed duration, so it works in UTC or server-local basis. When the window is longer than the shift, the
+    /// baseline ends where the window starts, or the window would compare mostly with itself. Static for tests (as #4279
+    /// did for <see cref="LocalDataService.GetQueriesTabWindowUtc"/>).
     /// </summary>
     internal static (DateTime From, DateTime To)? ShiftComparisonRange(int selectedIndex, DateTime currentStart, DateTime currentEnd)
     {
@@ -56,14 +55,12 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4284: the comparison baseline for the Queries tab's three comparison reads (GetQueryStatsComparisonAsync,
-    /// GetProcedureStatsComparisonAsync, GetQueryStoreComparisonAsync), which compare their bounds against UTC collection_time
-    /// with no offset conversion. <paramref name="currentStartUtc"/> and <paramref name="currentEndUtc"/> MUST be the UTC window
-    /// the grid beside the caller read (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>, or a slicer's
-    /// <c>SlicerRangeEventArgs.StartUtc</c> and <c>EndUtc</c>): a server-local pair shifts the baseline by the UTC offset.
-    /// Returns null when "None" is selected.
-    ///
-    /// <para>Not used by <c>RefreshOverviewAsync</c>: the correlated lanes take their range from
+    /// #4284: comparison baseline for the Queries tab's three comparison reads, which compare bounds against UTC
+    /// collection_time with no offset conversion. <paramref name="currentStartUtc"/> and <paramref name="currentEndUtc"/>
+    /// MUST be the UTC window the grid read (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>, or a slicer's
+    /// <c>SlicerRangeEventArgs.StartUtc</c>/<c>EndUtc</c>): a server-local pair shifts the baseline by the UTC offset.
+    /// Null when "None" is selected.
+    /// <para>Not used by <c>RefreshOverviewAsync</c>: the correlated lanes use
     /// <see cref="CorrelatedTimelineLanesControl.GetOverviewComparisonRange"/>.</para>
     /// </summary>
     private (DateTime From, DateTime To)? GetComparisonRange(DateTime currentStartUtc, DateTime currentEndUtc)

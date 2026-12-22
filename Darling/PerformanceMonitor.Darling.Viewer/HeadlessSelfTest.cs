@@ -17,15 +17,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The headless <c>--test</c> flag (#2005): runs the same layered store connection self-test as the connect-failure
-/// overlay's button, printing to the console and the viewer log without creating a window. Config resolution prints the
-/// #1966 provenance block, then <see cref="StoreConnectionSelfTest.RunAsync"/> runs the six-layer ladder. Exit 0 when no
-/// layer failed, 1 otherwise.
-///
-/// <para>A WPF app is a GUI-subsystem binary with no console. <c>AttachConsole(-1)</c> joins the parent's console, or
-/// <c>AllocConsole</c> creates one when double-clicked. Standard output is rebound because <c>Console.Out</c> was
-/// initialized to the null device before any console existed. The launching shell does not wait for a GUI process, so
-/// script it with <c>Start-Process -Wait</c> to sequence on the exit code.</para>
+/// The headless <c>--test</c> flag (#2005): runs the connect-failure overlay's store self-test to the console and viewer
+/// log with no window. Prints the #1966 provenance block, then <see cref="StoreConnectionSelfTest.RunAsync"/>. Exit 0
+/// when no layer failed, 1 otherwise.
+/// <para>A GUI-subsystem binary has no console: <c>AttachConsole(-1)</c> or <c>AllocConsole</c>, then stdout is rebound
+/// because <c>Console.Out</c> was bound to the null device first. The shell does not wait for a GUI process, so script
+/// it with <c>Start-Process -Wait</c>.</para>
 /// </summary>
 public static class HeadlessSelfTest
 {

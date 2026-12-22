@@ -13,13 +13,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The shared answer to "an online user database the monitoring login cannot enter" (#6889). Every per-database list query
-/// screens with <c>HAS_DBACCESS(d.name) = 1</c>, which keeps the 916 error out of the cycle but also drops the database
-/// silently, so a Query Store read comes back as an ordinary empty result. These pieces let each list query report those
-/// databases through the probe-failure channel (the enumeration's second result set, or a payload collector's trailing
-/// one) and let <see cref="EnumeratedCollectorDriver.BuildNote(bool, IReadOnlyList{EnumerationProbeFailure}, bool)"/> turn
-/// them into ONE sentence on the run's SUCCESS row. <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/> refuses
-/// to call an empty read a true negative when the newest SUCCESS run carries a note.
+/// The shared answer to "an online user database the monitoring login cannot enter" (#6889). Per-database list queries
+/// screen with <c>HAS_DBACCESS(d.name) = 1</c> to avoid error 916, which silently drops the database. These pieces
+/// report it through the probe-failure channel, and
+/// <see cref="EnumeratedCollectorDriver.BuildNote(bool, IReadOnlyList{EnumerationProbeFailure}, bool)"/> turns them into
+/// ONE sentence on the run's SUCCESS row. <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/> will not call
+/// an empty read a true negative when the newest SUCCESS run carries a note.
 /// </summary>
 public static class NoDatabaseAccessNote
 {

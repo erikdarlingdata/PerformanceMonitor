@@ -14,13 +14,11 @@ using System.Text.Json;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Two-tier tool descriptions (#3898). A tool's <c>[Description]</c> literal may carry one <see cref="Marker"/>: the text before it
-/// is the head, which <c>tools/list</c> serves, and the text after it is the tail, which only <see cref="ToolName"/> serves.
-/// A description with no marker is served whole.
-///
-/// <para>The split happens in <c>McpSchemaCompat.WithGeminiCompatibleTools</c>, which both SKUs register every tool through.
-/// What a caller needs to choose a tool, call it, or read its answer without being misled (which fields are floors, which zeros are
-/// measurements, which windows are fixed, required parameters, read-only-ness) stays in the head, and each SKU pins that per tool.</para>
+/// Two-tier tool descriptions (#3898). A tool's <c>[Description]</c> may carry one <see cref="Marker"/>: the text before
+/// it is the head, served by <c>tools/list</c>, and after it the tail, served only by <see cref="ToolName"/>. No marker
+/// serves the whole. <c>McpSchemaCompat.WithGeminiCompatibleTools</c>, used by both SKUs, does the split.
+/// <para>What a caller needs to choose, call and read a tool without being misled (floors, real zeros, fixed windows,
+/// required parameters, read-only-ness) stays in the head, and each SKU pins that per tool.</para>
 /// </summary>
 public static class McpToolGuide
 {

@@ -12,14 +12,14 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The estimated plans <c>query_snapshots</c> fetched recently, held by the host between runs so a running
-/// statement is not asked for the same plan every minute (#9529). The collector names the held plans in its query,
-/// the target renders nothing for them, and the read fills each such row from here.
-/// <para>One instance per host process, handed to the definition through <see cref="CollectorContext.SnapshotPlanCache"/>.
-/// A context with no cache (Darling's on-demand live read) reuses nothing.</para>
-/// <para>A plan is held for <see cref="PlanLifetime"/>. A server holds at most <see cref="MaxKnownPlansPerServer"/>
-/// plans and <see cref="MaxServerChars"/> characters, the whole cache <see cref="MaxTotalChars"/>. A plan that does
-/// not fit is fetched again next run.</para>
+/// The estimated plans <c>query_snapshots</c> fetched recently, held by the host between runs so a running statement is
+/// not asked for the same plan every minute (#9529). The collector names held plans in its query, the target renders
+/// nothing for them, and the read fills those rows from here.
+/// <para>One instance per host process via <see cref="CollectorContext.SnapshotPlanCache"/>. A context with no cache
+/// (Darling's on-demand live read) reuses nothing.</para>
+/// <para>A plan is held for <see cref="PlanLifetime"/>, within <see cref="MaxKnownPlansPerServer"/> and
+/// <see cref="MaxServerChars"/> per server and <see cref="MaxTotalChars"/> overall. A plan that does not fit is fetched
+/// again next run.</para>
 /// </summary>
 public sealed class QuerySnapshotPlanCache
 {

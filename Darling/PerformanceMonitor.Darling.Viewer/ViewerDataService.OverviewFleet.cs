@@ -20,13 +20,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #11968: the fleet Overview's cards from one set-based pass over every enabled server. Each statement is the per-server statement of
-/// <c>ViewerDataService.Overview.cs</c> with <c>server_id = $1</c> turned into a probe per id, so a card equals the per-server
-/// <see cref="GetServerSummaryAsync"/> value for the same window, including offline, never-collected and NULL-metric servers.
-///
-/// <para>Not read here: the identity-capacity, database-state, agent-alert and database-protection facts (the <c>Read...ExtraAsync</c>
-/// methods read them), and the blocking and deadlock counts of an Azure SQL Database master with separately monitored databases, which
-/// <see cref="GetServerSummaryAsync"/> reads whole.</para>
+/// #11968: the fleet Overview's cards from one set-based pass over every enabled server. Each statement is the per-server
+/// one of <c>ViewerDataService.Overview.cs</c> probed per id, so a card equals <see cref="GetServerSummaryAsync"/> for
+/// the same window, including offline, never-collected and NULL-metric servers.
+/// <para>Not read here: the identity-capacity, database-state, agent-alert and database-protection facts
+/// (<c>Read...ExtraAsync</c> reads them), and blocking and deadlock counts of an Azure SQL Database master with
+/// separately monitored databases, which <see cref="GetServerSummaryAsync"/> reads whole.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -465,11 +464,10 @@ CROSS JOIN LATERAL
     }
 
     /// <summary>
-    /// The database-protection chip of every server in <paramref name="serverIds"/> (#11968). The fleet-wide inputs are read once
-    /// (<see cref="DarlingDatabaseProtectionReader.ReadFleetExcludedAsync"/>, and <see cref="DatabaseProtectionThresholdSettings.ReadFleetAsync"/>
-    /// only when a capture came back). Each server's capture is read through <see cref="ExtrasGate"/> and judged by
-    /// <see cref="ProtectionChipOf"/>, as <see cref="GetDatabaseProtectionChipAsync"/> does. A failed capture read leaves that server
-    /// with no chip. A store older than V223 has no table and no chip.
+    /// The database-protection chip of every server in <paramref name="serverIds"/> (#11968). Fleet-wide inputs are read once
+    /// (thresholds only when a capture came back). Each capture is read through <see cref="ExtrasGate"/> and judged by
+    /// <see cref="ProtectionChipOf"/>, as <see cref="GetDatabaseProtectionChipAsync"/> does. A failed capture read leaves
+    /// that server with no chip. A store older than V223 has no table and no chip.
     /// </summary>
     public async Task<Action<ServerSummaryItem>> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {

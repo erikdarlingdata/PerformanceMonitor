@@ -15,15 +15,13 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one place the MCP readers read a monitored server's clock (#4793). Several SQL Server columns hold the server's local wall-clock time
-/// (a blocked process's last transaction start, a Default Trace event, a running job's start, an index's last access, a version-store cleaner run),
-/// while every other MCP timestamp is naive UTC. Subtracting the one newest <c>server_properties.utc_offset_minutes</c> in SQL is right only for a value from
-/// after the zone's last daylight saving change, so each reader returns the raw local column and converts each row in C# through the <see cref="ServerClock"/> read here.
-/// Where the server reports its time zone (SQL Server 2022 and later) the clock follows the zone across a change. An older server keeps its fixed offset.
-/// <para>The clock is the newest <c>server_properties</c> row with an offset. Its <c>time_zone_id</c> (a Windows zone id such as "Eastern Standard Time",
-/// NULL before SQL Server 2022) and <c>utc_offset_minutes</c> come from the same row, so they describe one snapshot.
-/// <see cref="ServerClock.Resolve"/> picks the zone when one is reported and resolves on this machine, else the fixed offset, else UTC.
-/// A server with no offset collected yet reads as UTC.</para>
+/// The one place the MCP readers read a monitored server's clock (#4793). Several SQL Server columns hold server-local
+/// time while other MCP timestamps are naive UTC, and one <c>utc_offset_minutes</c> is wrong across a DST change, so
+/// readers return the raw local column and convert each row in C# through this <see cref="ServerClock"/>. SQL Server
+/// 2022+ reports a time zone, which the clock follows across a change. Older servers keep a fixed offset.
+/// <para>The clock is the newest <c>server_properties</c> row with an offset; <c>time_zone_id</c> (a Windows zone id)
+/// and <c>utc_offset_minutes</c> come from that same row. <see cref="ServerClock.Resolve"/> picks the zone when reported
+/// and resolvable here, else the fixed offset, else UTC. No offset collected yet reads as UTC.</para>
 /// </summary>
 internal static class DarlingServerClockReader
 {

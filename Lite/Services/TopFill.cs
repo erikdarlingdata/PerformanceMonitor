@@ -13,14 +13,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #5313: the bounded fill behind Lite's Top Queries and Query Store top reads, the twin of Darling's <c>TopFill</c>. Those
-/// statements rank candidate groups, look up each one's newest text, drop the WAITFOR shells, then cap at <c>top</c>. When a
-/// window's top groups hold more shells than the over-fetch of five covers (a WAITFOR runs long, so the Query Store duration
-/// ranking puts them high), the page comes up short. This asks again with a larger candidate limit while the page is short and
-/// the last round filled its candidate limit, up to <see cref="MaxRounds"/> rounds and <c>top + </c>
-/// <see cref="MaxExtraCandidates"/> candidates. Round one is <c>top + 5</c>.
-/// <para>Each round reports how many candidates its ranking produced, so a round whose candidates were all trimmed still says
-/// whether more exist.</para>
+/// #5313: the bounded fill behind Lite's Top Queries and Query Store top reads, the twin of Darling's <c>TopFill</c>.
+/// They rank candidate groups, drop WAITFOR shells, then cap at <c>top</c>, so a window with more shells than the
+/// over-fetch comes up short. This asks again with a larger candidate limit while the page is short and the last round
+/// filled its limit, up to <see cref="MaxRounds"/> rounds and <c>top + </c><see cref="MaxExtraCandidates"/> candidates.
+/// <para>Each round reports how many candidates its ranking produced, so an all-trimmed round still says whether more
+/// exist.</para>
 /// </summary>
 internal static class TopFill
 {

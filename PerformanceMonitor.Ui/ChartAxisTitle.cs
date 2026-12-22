@@ -13,11 +13,9 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// A left-axis title is drawn rotated along the plot's height, so on a short plot (1366x768, three or four
-    /// stacked charts) a long title ("Lock Wait Time (ms/sec)") is cut and the unit lost (#6652).
-    /// <see cref="Fit"/> is the pure rule (shrink the font, then trim the name and keep the unit last) and
-    /// <see cref="Attach"/> applies it on every render, so every chart through
-    /// <see cref="ChartStyle.ApplyThemeToChart"/> gets it.
+    /// A rotated left-axis title is cut on a short plot and the unit lost (#6652). <see cref="Fit"/> is the pure rule
+    /// (shrink the font, then trim the name, keep the unit last) and <see cref="Attach"/> applies it on every render, so
+    /// every chart through <see cref="ChartStyle.ApplyThemeToChart"/> gets it.
     /// </summary>
     public static class ChartAxisTitle
     {
@@ -141,13 +139,10 @@ namespace PerformanceMonitor.Ui
         public const double MinPlotShare = 0.55;
 
         /// <summary>
-        /// The row height that leaves <see cref="MinPlotAreaHeight"/> pixels, and <see cref="MinPlotShare"/> of the row,
-        /// for the plot when everything else takes <paramref name="chromeHeight"/>. A legend beside the plot is chosen
-        /// only while its whole column fits the plot's height (<see cref="WrappedLegendLayout"/>), so with a side legend
-        /// (<paramref name="sideLegendHeight"/> is its column, padding included, 0 under the plot) the row also stops at
-        /// the chrome plus that column. Otherwise the side layout's small chrome shrinks the row until the column
-        /// does not fit, the legend moves under the plot, its larger chrome grows the row, and the legend moves
-        /// back on every layout pass, which freezes the window (#8220).
+        /// The row height that leaves <see cref="MinPlotAreaHeight"/> pixels, and <see cref="MinPlotShare"/> of the row, for the
+        /// plot after <paramref name="chromeHeight"/>. With a side legend (<paramref name="sideLegendHeight"/> is its column,
+        /// padding included, 0 under the plot) the row also stops at chrome plus that column. Otherwise the legend flips between
+        /// beside and under the plot on every layout pass, which freezes the window (#8220, <see cref="WrappedLegendLayout"/>).
         /// </summary>
         public static double RowMinHeightFor(double chromeHeight, double sideLegendHeight = 0) =>
             Math.Max(
@@ -178,11 +173,10 @@ namespace PerformanceMonitor.Ui
             s_chrome.TryGetValue(plot, out var c) && !double.IsNaN(c.Height) ? c.Height : null;
 
         /// <summary>
-        /// Measures every render of the chart. When the chart sits in a star row of a Grid whose XAML minimum is
-        /// <see cref="MinPlotHeight"/> or more, it raises that row's minimum to <see cref="RowMinHeightFor(double, double)"/>
-        /// and the Grid's minimum to the rows' total, so the tab's scroll viewer scrolls instead of clipping.
-        /// A chart anywhere else is only measured. Safe to call more than once per plot. The row is adjusted after
-        /// the UI-thread render, at background priority.
+        /// Measures every render of the chart. In a star row of a Grid whose XAML minimum is <see cref="MinPlotHeight"/> or
+        /// more, raises that row's minimum to <see cref="RowMinHeightFor(double, double)"/> and the Grid's to the rows' total,
+        /// so the tab scrolls instead of clipping. A chart elsewhere is only measured. Safe to call more than once per plot.
+        /// The row is adjusted after the UI-thread render, at background priority.
         /// </summary>
         public static void Attach(WpfPlot chart)
         {

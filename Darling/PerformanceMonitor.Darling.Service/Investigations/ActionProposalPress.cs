@@ -27,15 +27,15 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 public sealed record ProposalPressResult(string Status, string? Code, string Message, JsonObject? Facts = null, IReadOnlyList<string>? Changed = null);
 
 /// <summary>
-/// The two presses of a proposal (#7109), the API the web proposal page and the Viewer call. No MCP tool reaches it and no agent token maps to
-/// a person, so the agent never decides a proposal.
-/// <para>The first press runs the tool's prepare step and a dry run against the stored server. Facts that differ from the binding end the
-/// proposal <c>superseded</c>. Otherwise it records the first press and returns the facts. The confirming press, by the same approver, prepares
-/// and dry runs again and compares with the binding and the first press's facts, then runs
+/// The two presses of a proposal (#7109), for the web proposal page and the Viewer. No MCP tool reaches it and no agent
+/// token maps to a person, so the agent never decides a proposal.
+/// <para>The first press runs the tool's prepare step and a dry run against the stored server. Facts that differ from
+/// the binding end the proposal <c>superseded</c>. Otherwise it records the press and returns the facts. The confirming
+/// press, by the same approver, repeats both, compares with the binding and the first press's facts, then runs
 /// <see cref="InvestigationRequestStore.ApproveProposalForRunAsync"/> (transaction 1) and
-/// <see cref="InvestigationRequestStore.RunApprovedActionAsync"/> (transaction 2, the tool's write step).</para>
-/// <para>Every Level 3 tool runs here. The binding each press compares is built by the helper that built the proposal's binding
-/// (<c>DarlingMcpPlanForceTools.Binding.cs</c>), so the two sides cannot drift.</para>
+/// <see cref="InvestigationRequestStore.RunApprovedActionAsync"/> (transaction 2, the write step).</para>
+/// <para>Every Level 3 tool runs here. Each press builds its binding with the helper that built the proposal's
+/// (<c>DarlingMcpPlanForceTools.Binding.cs</c>), so the two cannot drift.</para>
 /// </summary>
 public sealed class ActionProposalPress
 {
