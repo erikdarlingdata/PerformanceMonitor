@@ -121,6 +121,25 @@ public sealed class OverviewLanesUtcFrameTests
         });
 
     /// <summary>
+    /// Initialize takes the display zone and gives it to the crosshair manager BEFORE the first lane is added: the
+    /// manager words the tooltip time from it, and a lane wired first would read X as the app's server-time value.
+    /// The tab passes its own picker zone, so a tab that is not the selected one words its lanes in its own server's
+    /// zone when the mode is Server Time.
+    /// </summary>
+    [Fact]
+    public void Initialize_TakesTheDisplayZone_AndSetsTheCrosshairZoneBeforeAnyLaneIsAdded()
+    {
+        var code = CodeOnly(ReadControl("CorrelatedTimelineLanesControl.xaml.cs"));
+
+        var zone = code.IndexOf("DisplayZoneProvider = displayZone", StringComparison.Ordinal);
+        var firstLane = code.IndexOf("_crosshairManager.AddLane(", StringComparison.Ordinal);
+        Assert.True(zone > 0 && firstLane > zone, "the crosshair manager has to be given the display zone before its first lane.");
+
+        var tab = CodeOnly(ReadControl("ServerTab.xaml.cs"));
+        Assert.Contains("CorrelatedLanes.Initialize(_dataService, _serverId, GetPickerZone);", tab, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The drill from a lane: the clicked X is the instant, with no conversion, and it reaches the host as it is.
     /// The two readings of the repeated autumn hour (05:30 and 06:30 UTC on 1 November 2026 both read 01:30 on a US
     /// Eastern clock) stay two instants an hour apart, so a drill on each opens its own window.

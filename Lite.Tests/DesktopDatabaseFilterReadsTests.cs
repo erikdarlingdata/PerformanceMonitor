@@ -21,8 +21,8 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #5312: the saved per-server database filter narrows the desktop reads the web filter narrows. Per read: the filter
 /// returns only the chosen databases, no filter (null or empty) leaves every row, and a parity check against the reader
-/// the MCP tool uses for the same seed. One check at the bottom reads the source text: the FinOps health score's free
-/// space read stays server-wide, whatever the filter says.
+/// the MCP tool uses for the same seed. The statement-shape pins at the bottom read the source text so a tab that stops
+/// passing the filter into its read fails here.
 /// </summary>
 public sealed class DesktopDatabaseFilterReadsTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
@@ -410,7 +410,7 @@ WITH file_totals AS (
         Assert.NotNull(await _service.GetOptimizedLockingNoteAsync(ServerId, null, new List<string>()));
     }
 
-    /* ───────────────────────── The health score's read ───────────────────────── */
+    /* ───────────────────────── Source pins: each tab passes the filter into its read ───────────────────────── */
 
     private static string Source(params string[] parts)
     {
@@ -421,6 +421,37 @@ WITH file_totals AS (
         }
         Assert.NotNull(dir);
         return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
+    }
+
+    [Fact]
+    public void ServerTab_PassesTheSavedFilterIntoBothFileIoReads()
+    {
+        var src = Source("Lite", "Controls", "ServerTab.Refresh.cs");
+        Assert.Contains("GetFileIoLatencyTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter)", src, StringComparison.Ordinal);
+        Assert.Contains("GetFileIoThroughputTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter)", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FinOpsTab_PassesTheSavedFilterIntoSizesPvsAndLockingReads()
+    {
+        var tab = Source("Lite", "Controls", "FinOpsTab.xaml.cs");
+        Assert.Contains("GetDatabaseSizeLatestWithCostShareAsync(serverId, sizesFilter, monthlyCost)", tab, StringComparison.Ordinal);
+        Assert.Contains("GetDatabaseSizeSummaryAsync(serverId, 10, sizeChartFilter)", tab, StringComparison.Ordinal);
+        Assert.Contains("GetPvsStatsLatestWithNoteAsync(serverId, serverManager, pvsFilter)", tab, StringComparison.Ordinal);
+        Assert.Contains("GetPvsTrendAsync(serverId, DateTime.UtcNow.AddDays(-7), pvsFilter)", tab, StringComparison.Ordinal);
+
+        var locking = Source("Lite", "Controls", "FinOpsTab.Locking.cs");
+        Assert.Contains("GetIndexLockingDatabasesAsync(serverId, lockingFilter)", locking, StringComparison.Ordinal);
+        Assert.Contains("GetIndexLockingAsync(serverId, 200, db, lockingFilter)", locking, StringComparison.Ordinal);
+        Assert.Contains("GetOptimizedLockingNoteAsync(serverId, db, lockingFilter)", locking, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FinOpsTab_PassesTheSavedFilterIntoTheStorageGrowthRead()
+    {
+        var tab = Source("Lite", "Controls", "FinOpsTab.xaml.cs");
+        Assert.Contains("var storageGrowthFilter = SelectedDatabaseFilter();", tab, StringComparison.Ordinal);
+        Assert.Contains("GetStorageGrowthAsync(serverId, storageGrowthFilter)", tab, StringComparison.Ordinal);
     }
 
     [Fact]
