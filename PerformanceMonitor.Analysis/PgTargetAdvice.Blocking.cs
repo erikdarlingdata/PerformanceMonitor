@@ -323,7 +323,7 @@ public static partial class PgTargetAdvice
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture,
-            $"Find the statement: get_pg_session_states shows pid {pid:0}'s row with its wait event and query_id{(queryId != 0 ? ", and pg_statement_stats joins on that query_id for the normalised text and the plan-level counters" : string.Empty)}. A statement holds every lock it has taken and pins the xmin horizon for its whole life, so shortening it pays twice: smaller batches with a commit between them, a plan check for the scan it should not be doing (an index is a possibility to verify, not DDL to paste), or a job scheduler for work that was never interactive.");
+            $"Find the statement: get_pg_session_states shows pid {pid:0}'s row with its wait event and query_id{(fact.QueryId is not null ? ", and pg_statement_stats joins on that query_id for the normalised text and the plan-level counters" : string.Empty)}. A statement holds every lock it has taken and pins the xmin horizon for its whole life, so shortening it pays twice: smaller batches with a commit between them, a plan check for the scan it should not be doing (an index is a possibility to verify, not DDL to paste), or a job scheduler for work that was never interactive.");
         rem.Append(" statement_timeout ends any statement past the interval and ROLLS IT BACK, so set it above the longest statement the application runs on purpose; pg_cancel_backend(pid) does the same to this one now.");
         if (chain is not null && chain.BaseSeverity > 0)
             rem.Append(" get_pg_blocking shows the chain behind it.");
