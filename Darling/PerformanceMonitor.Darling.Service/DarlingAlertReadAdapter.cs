@@ -830,7 +830,7 @@ ORDER BY collection_time DESC
             return rows;
         }, cancellationToken);
 
-        return AttentionBaselineMath.Compute(minutes);
+        return AttentionBaselineMath.ComputeOrExplain(minutes);
     }
 
     /// <summary>The bounded twin (final round of #5714, L2): <c>$2</c> the exclusive floor, <c>$3</c> the inclusive ceiling, both typed as
