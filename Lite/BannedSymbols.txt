@@ -5,3 +5,6 @@ M:System.DateTime.TryParse(System.ReadOnlySpan{System.Char},System.DateTime@);Pa
 M:System.DateTimeOffset.Parse(System.String);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
 M:System.DateTimeOffset.TryParse(System.String,System.DateTimeOffset@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
 M:System.DateTimeOffset.TryParse(System.ReadOnlySpan{System.Char},System.DateTimeOffset@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+
+# The device code is the half of the challenge that signs in: it is never read, so it cannot be logged or shown (#12531).
+P:Microsoft.Identity.Client.DeviceCodeResult.DeviceCode;The device code is a secret: show UserCode, and read DeviceCode nowhere (#12531)
