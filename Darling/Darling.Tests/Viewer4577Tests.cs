@@ -96,7 +96,7 @@ public class Viewer4577Tests
     // A second and up: seconds with one decimal.
     [InlineData(1000L, "1.0s")]
     [InlineData(3475L, "3.5s")]
-    [InlineData(59_999L, "60.0s")]
+    [InlineData(59_999L, "1m 0s")]
     // A minute and up: minutes plus whole seconds.
     [InlineData(60_000L, "1m 0s")]
     [InlineData(1_235_000L, "20m 35s")]
