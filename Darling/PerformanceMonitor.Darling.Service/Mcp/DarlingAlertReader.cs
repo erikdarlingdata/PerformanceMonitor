@@ -426,7 +426,7 @@ LIMIT 1";
     /// <c>server_id = $4</c> when <paramref name="serverScoped"/> (a fleet-level alert has no server id), then
     /// <c>alert_time &lt;&gt; $N</c> (next free number) when <paramref name="excludesAlertTime"/>, so the re-fire read skips
     /// the matched row. The <c>(server_id, metric_name, alert_time)</c> index serves the server-scoped shape.</summary>
-    public static string FirstAlertAfterSql(bool serverScoped, bool excludesAlertTime)
+    public static string FirstAlertAfterSql(bool serverScoped, bool excludesAlertTime, bool sameKey = false)
     {
         var sql = FirstAlertAfterHead;
         var next = 4;
@@ -439,6 +439,12 @@ LIMIT 1";
         if (excludesAlertTime)
         {
             sql += "\nAND   a.alert_time <> $" + next.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            next++;
+        }
+
+        if (sameKey)
+        {
+            sql += SameAlertKeyClause(next);
         }
 
         return sql + FirstAlertAfterTail;
@@ -575,13 +581,13 @@ LIMIT 2";
 
     /// <summary>
     /// The first later firing of a metric (#4755): the earliest row after <paramref name="anchorUtc"/> named exactly
-    /// <paramref name="firingMetricName"/> and not at <paramref name="matchedAlertTimeUtc"/> (an alert is not its own re-fire).
+    /// <paramref name="firingMetricName"/> other than <paramref name="matched"/>, with its alert key (an alert is not its own re-fire).
     /// Same unwindowed, dismissed-included shape as <see cref="GetFirstResolutionAfterAsync"/>.
     /// </summary>
     public static Task<AlertHistoryReadRow?> GetFirstRefireAfterAsync(
         NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId,
-        string firingMetricName, DateTime? matchedAlertTimeUtc, CancellationToken cancellationToken = default) =>
-        ReadFirstAlertAfterAsync(postgres, anchorUtc, untilUtc, serverId, new[] { firingMetricName }, matchedAlertTimeUtc, cancellationToken);
+        string firingMetricName, AlertHistoryReadRow? matched, CancellationToken cancellationToken = default) =>
+        ReadFirstAlertAfterAsync(postgres, anchorUtc, untilUtc, serverId, new[] { firingMetricName }, matched, cancellationToken);
 
     /// <summary>The "newest firing at or before an alert" read (#8095): the LATEST row no later than the anchor ($1) whose stored
     /// <c>metric_name</c> is exactly $2, dismissed rows included, then <c>server_id = $3</c> when the server is known. The notebook
@@ -631,9 +637,9 @@ LIMIT 1";
 
     private static async Task<AlertHistoryReadRow?> ReadFirstAlertAfterAsync(
         NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId,
-        string[] metricNames, DateTime? excludedAlertTimeUtc, CancellationToken cancellationToken)
+        string[] metricNames, AlertHistoryReadRow? matched, CancellationToken cancellationToken)
     {
-        await using var command = postgres.CreateCommand(FirstAlertAfterSql(serverId.HasValue, excludedAlertTimeUtc.HasValue));
+        await using var command = postgres.CreateCommand(FirstAlertAfterSql(serverId.HasValue, matched is not null, matched is not null));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddTimestamp(command, anchorUtc);
         DarlingMcpReadParameters.AddTimestamp(command, untilUtc);
@@ -643,9 +649,10 @@ LIMIT 1";
             DarlingMcpReadParameters.AddInt(command, serverId.Value);
         }
 
-        if (excludedAlertTimeUtc.HasValue)
+        if (matched is not null)
         {
-            DarlingMcpReadParameters.AddTimestamp(command, excludedAlertTimeUtc.Value);
+            DarlingMcpReadParameters.AddTimestamp(command, matched.AlertTime);
+            BindSameAlertKey(command, matched);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

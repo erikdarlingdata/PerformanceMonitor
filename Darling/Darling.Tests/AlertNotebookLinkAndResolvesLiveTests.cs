@@ -254,7 +254,7 @@ FROM generate_series(1, 201) AS n",
     }
 
     [Fact]
-    public async Task KeyedStoreAlert_IsNotResolvedByAnotherKeysClear()
+    public async Task KeyedStoreAlert_IsNotResolvedOrFiredAgainByAnotherKey()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await OpenAsync(ct);
@@ -267,6 +267,7 @@ INSERT INTO config_alert_log
      alert_sent, notification_type, muted, dismissed, context_json, alert_key)
 VALUES ($1, 0, 'store', 'Keyed Store Cleared', 0, 0, FALSE, 'none', FALSE, FALSE, $2, 'job-b')",
             DarlingMcpTestData.Naive(fired.AddHours(1)), "{\"Resolves\":\"" + metric + "\"}");
+        await FireAsync(store, fired.AddHours(2), 0, "store", metric, ct, alertKey: "job-b");
         var matched = new DarlingAlertReader.AlertHistoryReadRow(
             fired, 0, "store", metric, 1, 1, true, "webhook", null, false, null, false);
 
@@ -274,5 +275,11 @@ VALUES ($1, 0, 'store', 'Keyed Store Cleared', 0, 0, FALSE, 'none', FALSE, FALSE
             store.Postgres, serverId: null, fleetLevelStore: true, metric, fired, DateTime.UtcNow, matched, ct);
 
         Assert.Empty(rows);
+
+        await FireAsync(store, fired.AddHours(3), 0, "store", metric, ct, alertKey: "job-a");
+        rows = await AlertNotebookEndpoint.ReadStatusRowsAsync(
+            store.Postgres, serverId: null, fleetLevelStore: true, metric, fired, DateTime.UtcNow, matched, ct);
+
+        Assert.Equal(fired.AddHours(3), Assert.Single(rows).AlertTime);
     }
 }

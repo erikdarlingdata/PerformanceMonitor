@@ -1403,7 +1403,7 @@ internal static partial class AlertNotebookEndpoint
         /* The re-fire read compares the stored name with `=`, so it uses the matched row's own spelling when
            there is a match, and the trimmed input otherwise. The matched row itself is not its own re-fire. */
         var refire = await DarlingAlertReader.GetFirstRefireAfterAsync(
-            postgres, anchor, now, serverId, firingName, matchedRow?.AlertTime, cancellationToken);
+            postgres, anchor, now, serverId, firingName, matchedRow, cancellationToken);
         if (refire is not null)
         {
             rows.Add(refire);
