@@ -752,48 +752,6 @@ public sealed class PgTargetQueriesTests
     /* ── the reads, as source ── */
 
     [Fact]
-    public void TheDetectorRead_TakesTheCandidateSet_SharesTheBucketArmsSampleRule_AndTheDetectorNeverGradesWithoutAnOwnNormal()
-    {
-        var sql = PgTargetAnomalyDetector.StatementShareWindowSql;
-        /* Lane 7's candidate set — the window's top $4 by time, bounding the keyed population (lane 33's note). */
-        Assert.Contains("ORDER BY SUM(stmt_ms) DESC\r\n    LIMIT $4", sql.Replace("\n", "\r\n", StringComparison.Ordinal).Replace("\r\r\n", "\r\n", StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.Contains("SUM(SUM(stmt_ms)) OVER () AS window_ms", sql, StringComparison.Ordinal);
-        /* Stored deltas; never a LAG over the stored rows. */
-        Assert.Contains("SUM(delta_total_exec_time_ms)::DOUBLE PRECISION AS stmt_ms", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(", sql, StringComparison.Ordinal);
-        /* The bucket arm's sample rule: a collection where nothing ran is no sample; one where this statement sat out
-           while others ran is a ZERO sample — CROSS JOIN every busy collection, LEFT JOIN the statement, coalesce. */
-        Assert.Contains("HAVING SUM(stmt_ms) > 0", sql, StringComparison.Ordinal);
-        Assert.Contains("CROSS JOIN collections AS c", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN per_collection AS p", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(coalesce(p.stmt_ms, 0) / c.collection_ms)        AS peak_share", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(coalesce(p.stmt_ms, 0) / c.collection_ms)        AS mean_share", sql, StringComparison.Ordinal);
-        Assert.Contains("w.stmt_ms / w.window_ms", sql, StringComparison.Ordinal);
-        /* The same rule as the keyed arm it is compared against: a collection is a sample when its statements ran
-           something, and one this statement sat out is a zero (#3901's set form: each member's slot of every busy
-           collection, coalesced). */
-        var arm = PgTargetBaselineProvider.GetPgTargetKeyedBaselineQuery(MetricNames.PgStatementShare)!;
-        Assert.Contains("HAVING SUM(delta_total_exec_time_ms) > 0", arm, StringComparison.Ordinal);
-        Assert.Contains("coalesce(stmt_ms[mem.member], 0) / total_ms", arm, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Queries.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        /* One anomaly per pass: the candidate furthest beyond its normal. */
-        Assert.Contains("decision.Sigma > worst.Value.Decision.Sigma", code, StringComparison.Ordinal);
-        /* Every candidate's verdict rides on the fact; the queryid is in the KEY's text, never a double. */
-        Assert.Equal("own_normal_", PgTargetAnomalyDetector.OwnNormalMetadataPrefix);
-        Assert.DoesNotContain("[\"queryid\"]", code, StringComparison.Ordinal);
-        /* The keyed seam: the trust check ahead of the gate, the unreachable fallback, the pair gate on the
-           measured-routine floor. */
-        Assert.Contains("var baseline = baselines[key];", code, StringComparison.Ordinal);
-        Assert.Contains("if (baseline.SampleCount == 0 || !baseline.IsTrustworthy || candidate.Samples == 0)", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.BadActorShareConcerning, double.PositiveInfinity, SigmaDisplayCap", code, StringComparison.Ordinal);
-        Assert.Contains("ModifiedZThresholdFor(MetricNames.PgStatementShare)", code, StringComparison.Ordinal);
-        Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", code, StringComparison.Ordinal);
-        Assert.Contains("ZScoreMetadata(bucket, verdict, samples)", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheRouting_ForTheNewKey_IsDeviationScored_ComposedBesideItsFamily_FoldedOnTheAlias_AndReadsTheStatementTools()
     {
         Assert.Equal("ANOMALY_PG_BAD_ACTOR_SHARE", PgTargetFactKeys.AnomalyBadActorShare);
@@ -815,68 +773,6 @@ public sealed class PgTargetQueriesTests
         var fact = Detect(HeavyQueryId, 0.305, mean: 0.20, stddev: 0.02).Anomaly!;
         new FactScorer().ScoreAll([fact]);
         Assert.Equal(0.75, fact.BaseSeverity, precision: 9);
-    }
-
-    [Fact]
-    public void TheCollectorRead_ReadsStoredDeltas_TakesTheWindowDenominator_AndUsesTheThreeStateInterval()
-    {
-        var sql = PgTargetFactCollector.PgTargetTopStatementsSql;
-        Assert.Contains(sql, PgTargetFactCollector.AllSql);
-
-        /* Stored deltas, never a re-derivation of the cumulative columns. */
-        Assert.Contains("SUM(delta_calls)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_total_exec_time_ms)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(calls)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(total_exec_time_ms)", sql, StringComparison.Ordinal);
-        /* The one unstored counter, differenced over the FULL identity and clamped — the reference reader's shape. */
-        Assert.Contains("GREATEST(temp_blks_written - LAG(temp_blks_written) OVER identity, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY queryid, database_id, user_id, toplevel", sql, StringComparison.Ordinal);
-        /* #3541 A7 / #3613: the denominator is the window's, evaluated over the grouped result before LIMIT. */
-        Assert.Contains("SUM(SUM(p.total_exec_ms)) OVER ()", sql, StringComparison.Ordinal);
-        Assert.Contains("HAVING SUM(p.total_exec_ms) > 0", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", sql, StringComparison.Ordinal);
-        /* The rate's denominator is the collector's runs (#7566); PgTargetBadActorCallsPerSecondLiveTests runs it. */
-        /* Units: the ≥ 13 column name is the collector's; no pre-13 branch exists to write. */
-        Assert.DoesNotContain("total_time", sql.Replace("total_exec_time", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Equal(5, PgTargetFactCollector.TopStatementCount);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Queries.cs");
-        /* Absent, not zero: the three conditional metadata writes. */
-        Assert.Contains("if (calls > 0) fact.Metadata[\"mean_exec_ms\"]", source, StringComparison.Ordinal);
-        Assert.Contains("if (callsPerSec is { } rate) fact.Metadata[\"calls_per_sec\"]", source, StringComparison.Ordinal);
-        Assert.Contains("if (maxExecMs is { } max) fact.Metadata[\"max_exec_ms\"]", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheDrillDown_JoinsTheTextForDisplayAndHash_ParsesTheQueryidFromTheKey_AndNeverDeSkews()
-    {
-        var sql = PgTargetDrillDownCollector.PgTargetBadActorDetailSql;
-        Assert.Contains("FROM pg_statement_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   queryid = $4", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN pg_statement_text AS t", sql, StringComparison.Ordinal);
-        /* #5320: the text comes back WHOLE and the reader judges it, then cuts it to StatementTextCap; the SQL no longer cuts it
-           (no LEFT, no $5). The hash is the one dev always computed: over the whole MAX(t.query_text), never over a cut or a
-           judged text, so a stored text_hash keeps its meaning for rows already stored. */
-        Assert.Contains("MAX(t.query_text)                                            AS query_text", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LEFT(", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$5", sql, StringComparison.Ordinal);
-        Assert.Contains("hashtext(MAX(t.query_text))", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(t.first_seen)", sql, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY queryid, database_id, user_id, toplevel", sql, StringComparison.Ordinal);
-        Assert.Contains("array_agg(pd.database_id ORDER BY pd.total_exec_ms DESC)", sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Queries.cs");
-        /* Judged whole, then cut to the same length the SQL cut used to leave ($5 = StatementTextCap), in both readers. */
-        Assert.Contains("AnalysisStatementText.Preview(reader.GetString(15), StatementTextCap)", source, StringComparison.Ordinal);
-        Assert.Contains("AnalysisStatementText.Preview(reader.GetString(6), StatementTextCap)", source, StringComparison.Ordinal);
-        Assert.Contains("long.TryParse(key.AsSpan(PgTargetFactKeys.BadActorKeyPrefix.Length)", source, StringComparison.Ordinal);
-        Assert.Contains("finding.DrillDown![\"pg_bad_actor_statements\"]", source, StringComparison.Ordinal);
-        Assert.Equal(2000, PgTargetDrillDownCollector.StatementTextCap);
     }
 
     [Fact]

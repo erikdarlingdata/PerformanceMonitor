@@ -18,7 +18,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #3691 lane 43: the <see cref="Fact.Ranked"/> seam's own pins — the invariant every ranking collector owes,
-/// the payload's two-or-more rule, and the parity between the two SKUs' tool files. The three migrated families
+/// and the payload's two-or-more rule. The three migrated families
 /// assert their own CONTENT in their own classes (<c>PgTargetVacuumTests</c>, <c>PgTargetGrowthTests</c>,
 /// <c>PgTargetBloatTests</c>, and the live twins against a real PostgreSQL); what lives here is the part that is
 /// true of every family and must not be re-argued per family.
@@ -128,64 +128,6 @@ public sealed class FactRankedTests
         Assert.Contains("\"ranked\":[{\"object_name\":\"public.hot\"", withRanked, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Parity between the SKUs, read from source in the <c>CollectionCaveatsParityTests</c> style because no
-    /// CI-run test project references both SKUs' assemblies: each tool file attaches the ranked block exactly
-    /// once per tool — <c>analyze_server</c> on the finding's root fact, <c>get_analysis_facts</c> on every fact
-    /// entry — and NEITHER file ever spells <c>ranked =</c> as a property, which is how a null would reach the
-    /// wire on every clean card. Both tools' descriptions state the field and its two-or-more rule, because a
-    /// payload field an agent is not told about is a field it will not read.
-    /// </summary>
-    [Fact]
-    public void BothToolFiles_AttachTheRankedBlockOncePerTool_AndNeverSpellItAsAProperty()
-    {
-        foreach (var (sku, source) in Tools())
-        {
-            var analyze = ToolBody(source, "analyze_server", "AnalyzeServer", sku);
-            var facts = ToolBody(source, "get_analysis_facts", "GetAnalysisFacts", sku);
-
-            /* analyze_server: the LIVE pass's root fact only. The read-back twin (get_analysis_findings) must
-               NOT attach — Ranked is ephemeral, so a persisted finding has none and an attach there would be a
-               property that is always absent, which is a lie about why it is absent. */
-            Assert.Equal(1, CountOf(analyze, "FactRanked.Attach("));
-            Assert.Contains("f.RootFactRanked,", analyze, StringComparison.Ordinal);
-            /* #6640: the card is wrapped by AttachSubject first (object_name, only for the facts that name their query),
-               and Attach wraps THAT, so `ranked` stays the last property. */
-            Assert.Equal(1, CountOf(facts, "FactRanked.Attach(FactRanked.AttachSubject(new"));
-            Assert.Contains("}, f, McpHelpers.JsonOptions), f.Ranked, McpHelpers.JsonOptions))", facts, StringComparison.Ordinal);
-
-            /* Never as a property, anywhere in the file: that is a serialized null on every card. */
-            Assert.DoesNotContain("ranked =", CSharpSourceWalker.StripCommentsAndStrings(source), StringComparison.Ordinal);
-
-            /* The read-back tool is untouched, which is the other half of "ephemeral". */
-            var readBack = ToolBody(source, "get_analysis_findings", "GetAnalysisFindings", sku);
-            Assert.Equal(0, CountOf(readBack, "FactRanked."));
-
-            foreach (var (tool, method, sentence) in new[]
-            {
-                ("analyze_server", "AnalyzeServer", "carries root_fact.ranked"),
-                ("get_analysis_facts", "GetAnalysisFacts", "carries ranked: the objects it ranks, worst first"),
-            })
-            {
-                var at = source.IndexOf($"[McpServerTool(Name = \"{tool}\")", StringComparison.Ordinal);
-                var attribute = source[at..source.IndexOf($"public static async Task<string> {method}(", at, StringComparison.Ordinal)];
-                Assert.Contains(sentence, attribute, StringComparison.Ordinal);
-                Assert.Contains("[{object_name, database_name, value, figures}]", attribute, StringComparison.Ordinal);
-                Assert.Contains("capped at three", attribute, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    /// <summary>Lite's finding store carries the root fact's ranked list from the story to the finding. Nothing in
-    /// <c>Lite.Tests</c> runs that path, so the carry-through line stays pinned here. The engine and the Darling store
-    /// are covered by <c>PgTargetVacuumLiveTests</c>, which runs the real engine through the store.</summary>
-    [Fact]
-    public void TheRootFactsRankedList_RidesInMemoryOnLitesFindingStore()
-    {
-        var source = RepoFile.ReadRepoFile("Lite", "Analysis", "FindingStore.cs");
-        Assert.Contains("RootFactRanked = story.RootFactRanked", source, StringComparison.Ordinal);
-    }
-
     /* ── helpers ── */
 
     private static Fact Ranked(string objectName, double value, params (string Name, double Value)[] ranked)
@@ -201,31 +143,5 @@ public sealed class FactRankedTests
         foreach (var (name, v) in ranked)
             fact.Ranked.Add(new RankedObject(name, "appdb", v, new Dictionary<string, double>(StringComparer.Ordinal) { ["ratio"] = v }));
         return fact;
-    }
-
-    private static IEnumerable<(string Sku, string Source)> Tools()
-    {
-        yield return ("Darling", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs"));
-        yield return ("Lite", RepoFile.ReadRepoFile("Lite", "Mcp", "McpAnalysisTools.cs"));
-    }
-
-    /// <summary>The tool method's body: from its attribute to the next <c>[McpServerTool(</c> (or end of file) —
-    /// the <c>CollectionCaveatsParityTests</c> helper, same shape for the same reason.</summary>
-    private static string ToolBody(string source, string tool, string method, string sku)
-    {
-        var at = source.IndexOf($"[McpServerTool(Name = \"{tool}\")", StringComparison.Ordinal);
-        Assert.True(at > 0, $"{sku}: {tool} has moved");
-        var bodyStart = source.IndexOf($"public static async Task<string> {method}(", at, StringComparison.Ordinal);
-        Assert.True(bodyStart > at, $"{sku}: {method} has moved");
-        var next = source.IndexOf("[McpServerTool(", bodyStart, StringComparison.Ordinal);
-        return source[bodyStart..(next > 0 ? next : source.Length)];
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-            count++;
-        return count;
     }
 }

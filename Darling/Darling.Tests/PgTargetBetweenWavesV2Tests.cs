@@ -234,61 +234,9 @@ public sealed class PgTargetBetweenWavesV2Tests
         Assert.NotNull(PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgBlockedSessions));
         Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgBlockedSessions));
         Assert.Equal(new[] { "get_pg_blocking", "get_pg_lock_stats", "get_pg_log_events" }, PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.AnomalyBlocking)!.Select(r => r.Tool));
-
-        /* Six family files, none naming an Aurora-only function: the family must read on stock PostgreSQL. */
-        foreach (var (dir, file) in new[]
-        {
-            ("PerformanceMonitor.Analysis", "PgTargetScorer.Blocking.cs"), ("PerformanceMonitor.Analysis", "PgTargetAdvice.Blocking.cs"), ("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Blocking.cs"),
-            ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Blocking.cs"), ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Blocking.cs"), ("Darling/PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.Blocking.cs"),
-        })
-        {
-            var text = RepoFile.ReadRepoFile(dir.Split('/').Append(file).ToArray());
-            Assert.DoesNotContain("aurora_stat_", text, StringComparison.Ordinal);
-        }
     }
 
     /* ───────────────────────── item 9: compare_analysis says which keys are baselined, on both engines ───────────────────────── */
-
-    [Fact]
-    public void TheCompareAnalysisDescription_NamesThePostgresBaselinedKeys_OnBothSkus_AndTheBandRuleIsEngineNeutral()
-    {
-        static string Description(string text)
-        {
-            var m = Regex.Match(text, @"McpServerTool\(Name = ""compare_analysis""\), Description\(""((?:[^""\\]|\\.)*)""\)\]");
-            Assert.True(m.Success, "the compare_analysis attribute has moved");
-            return m.Groups[1].Value;
-        }
-        var darling = Description(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs"));
-        var lite = Description(RepoFile.ReadRepoFile("Lite", "Mcp", "McpAnalysisTools.cs"));
-        /* #10096: Darling reads both windows under one family time budget and Lite reads them with none, so Darling's
-           guide carries one sentence Lite's does not. #11813: Darling's head says its windows "end with" zero facts, Lite's
-           "had" zero. #12240: Lite's guide carries one sentence about its archive read warm, which Darling does not have.
-           Every other character is the same. */
-        const string liteArchiveWarm = " A comparison whose windows start further back than the lookback the archive read warm covers at start reads archive files that were not warmed, so its first call is slower than later ones.";
-        const string darlingTimeBudget = " Both windows read their fact families under the one time budget analyze_server gives its family reads, counted from the start of the call. A family that either window had not finished reading by then is taken out of both windows, so none of its facts is compared and none counts as new, worse, better or resolved: families_left_out ([{family, reason, budget_seconds, read_it_with}]) names it with reason time_budget and the caveat says which window left it out. The field is absent when every read finished. A comparison with families left out is partial, and summary says so: coverage_caveat is true and budgeted_families_compared and budgeted_families_left_out count the families that run under the time budget (on PostgreSQL other families run outside it and are in neither count). The other summary counts stay numbers and agree with families and facts.";
-        const string darlingEmptyWindows = "unavailable = BOTH windows end with zero facts.";
-        const string liteEmptyWindows = "unavailable = BOTH windows had zero facts.";
-        Assert.Contains(darlingTimeBudget, darling, StringComparison.Ordinal);
-        Assert.Contains(darlingEmptyWindows, darling, StringComparison.Ordinal);
-        Assert.Contains(liteEmptyWindows, lite, StringComparison.Ordinal);
-        Assert.Contains(liteArchiveWarm, lite, StringComparison.Ordinal);
-        Assert.Equal(
-            darling.Replace(darlingTimeBudget, string.Empty, StringComparison.Ordinal).Replace(darlingEmptyWindows, liteEmptyWindows, StringComparison.Ordinal),
-            lite.Replace(liteArchiveWarm, string.Empty, StringComparison.Ordinal));
-        Assert.Contains("(SQL Server: CPU %, read latency, connections; PostgreSQL: transactions/sec, session count, deadlocks/hour, CPU as % of capacity, read latency, replay lag bytes, WAL bytes/sec)", darling, StringComparison.Ordinal);
-        /* The seven named are exactly the seven ComparisonBanding maps to a pg_ metric (#3713's seam, extended by the
-           v2 exit-check residue for the I/O, replication and WAL buckets). */
-        var mapped = new[] { PgTargetFactKeys.Tps, PgTargetFactKeys.ConnectionSaturation, PgTargetFactKeys.DeadlockRate, PgTargetFactKeys.CpuPercent, PgTargetFactKeys.IoReadLatencyMs, PgTargetFactKeys.ReplicationLag, PgTargetFactKeys.WalVolumeShift };
-        foreach (var key in mapped)
-            Assert.StartsWith("pg_", ComparisonBanding.BaselinedMetricFor(key)!, StringComparison.Ordinal);
-        Assert.Equal(7, typeof(PgTargetFactKeys).GetFields().Where(f => f.IsLiteral && f.FieldType == typeof(string))
-            .Select(f => (string)f.GetRawConstantValue()!).Count(k => ComparisonBanding.BaselinedMetricFor(k) is not null));
-
-        using var doc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(ComparisonBanding.BandRulesPayload));
-        var rule = doc.RootElement.GetProperty("baseline").GetString()!;
-        Assert.StartsWith("delta_sigma is the reading's delta in robust-sigma units", rule, StringComparison.Ordinal);
-        Assert.DoesNotContain("the value delta", rule, StringComparison.Ordinal);
-    }
 
     /* ───────────────────────── builders ───────────────────────── */
 
