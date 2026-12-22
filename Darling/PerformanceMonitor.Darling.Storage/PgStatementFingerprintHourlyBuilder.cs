@@ -19,30 +19,21 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The builder of <see cref="PgStatementFingerprintHourly"/> (#12050): a tenant of the hourly store-maintenance tick, built like
-/// <see cref="PgIoStatsHourlyBuilder"/>. One transaction per batch of consecutive hours of one server under a per-server advisory lock, a
-/// <c>statement_timeout</c> on the build, a per-tick time bound (<see cref="TickBudget"/>), and a failed build that is logged and retried by the next tick.
+/// Builds <see cref="PgStatementFingerprintHourly"/> on the hourly store-maintenance tick (#12050), like
+/// <see cref="PgIoStatsHourlyBuilder"/>: consecutive hours of one server per transaction under a per-server advisory lock,
+/// bounded by a <c>statement_timeout</c> and <see cref="TickBudget"/>, with a failed build retried next tick.
 ///
-/// <para>Order and the state row: the first fill builds NEWEST hour first, so a read of the last week is covered after a fraction of a 31 day fill.
-/// The state row is the block of consecutive built hours [<c>first_hour</c>, <c>built_through</c>), moved in the same transaction as the rows, so an older hour
-/// is never read as built before it is. An hour is closed <see cref="CloseMarginMinutes"/> after its end. A tick works in three phases over every enabled
-/// server, so one slow server cannot starve the others: (1) the hours after the watermark (less the rebuild span), and the newest closed hour of a server
-/// with no state row, (2) older hours back to <see cref="RecentHours"/> before the newest closed hour, (3) older hours back to the fill floor, the oldest
-/// raw row but no earlier than <see cref="FillDays"/> back.</para>
+/// <para>The state row is the block of built hours [<c>first_hour</c>, <c>built_through</c>), moved with the rows, so an
+/// older hour is never read as built early. The first fill goes newest first, in three passes over all servers so a slow
+/// one cannot starve the others.</para>
 ///
-/// <para>Every tick rebuilds the last <see cref="RebuildHours"/> built hours in one transaction, because the fingerprint comes from the text table, which the hourly
-/// text fetch fills after the stats of the same hour. A text that arrives within that span moves the hour's rows from the NULL fingerprint to the real one.
-/// A later text leaves them under NULL, counted as withheld by the read. A server's older hours are built only after <see cref="PgStatementTextStamp"/>
-/// has stamped the rows stored before V371 (see <see cref="ServersSql"/>).</para>
+/// <para>Each tick rebuilds the last <see cref="RebuildHours"/> hours, because the text that gives the fingerprint is
+/// fetched after the stats. A later text leaves them under NULL. Older hours wait for <see cref="PgStatementTextStamp"/>
+/// (see <see cref="ServersSql"/>).</para>
 ///
-/// <para>The repair pass (#12181): an hour built before the server's stored text was stamped (the hold ran out after <see cref="StampWaitHours"/>, or an older
-/// build built it) holds its calls under NULL. Once the stamp has finished, <see cref="RepairAsync"/> rebuilds those hours in place, newest first, between
-/// passes 2 and 3 inside the same tick budget, and keeps its progress in two <c>collect.collector_state</c> keys per server
-/// (<see cref="PgStatementText.RollupRepairCursorStateKey"/> while it runs, <see cref="PgStatementText.RollupRepairedStateKey"/> when it ended).
-/// A batch reads the server's raw edge again after its builds and rolls back when a retention purge puts it above the batch
-/// (<see cref="RepairOutcome.EdgeMoved"/>). An hour with raw rows that builds to no rollup row (every statement is the service's own) does not end the repair.
-/// The repair floors at the block's first hour as the tick read it where the repair started (#12215), ends under the server's lock, and a server with no progress
-/// for <see cref="RepairStalledHours"/> hours is counted in the tick's result.</para>
+/// <para><see cref="RepairAsync"/> rebuilds hours built before the stamp finished (#12181), between passes 2 and 3, and
+/// ends under the server's lock. A batch a retention purge overtook rolls back (<see cref="RepairOutcome.EdgeMoved"/>).
+/// An hour that builds to no row does not end the repair.</para>
 /// </summary>
 public static class PgStatementFingerprintHourlyBuilder
 {
@@ -96,12 +87,10 @@ public static class PgStatementFingerprintHourlyBuilder
     private const string StateTimeFormat = "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffff";
 
     /// <summary>
-    /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), whether the server is
-    /// ready for the older hours (#12181), whether its stored text stamp finished, whether its repair pass ended, the stored cursor text with its write time,
-    /// the time the stamp finished and the stored first hour of the repair (#12215). State values come back as text and are parsed by the caller, so one
-    /// value that is not a time is NULL for its server and does not fail the list.
-    /// Ready means the stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key existence only), or V371 was applied at or before `$1`, the
-    /// tick's time less <see cref="StampWaitHours"/> (naive UTC), so a store that cannot finish the stamp does not hold the fill for ever.
+    /// The enabled servers with their state: oldest raw time, block, readiness for older hours (#12181) and repair progress
+    /// (#12215). State values come back as text, so one bad value is NULL for its server, not a failed list. Ready means the
+    /// stored text stamp finished, or V371 applied at or before `$1` (now less <see cref="StampWaitHours"/>, naive UTC), so a
+    /// store that cannot finish the stamp does not hold the fill forever.
     /// </summary>
     public static readonly string ServersSql = FormattableString.Invariant($"""
 SELECT sv.server_id, {OldestRawExpression("sv.server_id")},
@@ -523,16 +512,15 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     }
 
     /// <summary>
-    /// The repair pass (#12181): rebuilds in place the hours of each server whose text stamp finished and whose repair has not ended, newest first, from
-    /// <see cref="RebuildHours"/> before the end of its block down to its repair floor, the later of the block's first hour and the first whole hour at or after
-    /// the oldest raw row plus <see cref="RepairMarginHours"/>. The block's first hour is the one read where the repair started, stored with the first cursor (#12215),
-    /// so hours the older fill builds after that already carry the fingerprint. A repair with no stored hour (a cursor from before it existed) floors at the
-    /// block's first hour as each tick reads it. A batch is <see cref="RepairBatchHours"/> hours in one transaction that also stores the cursor, the due servers
-    /// take one batch each in turn, and no batch starts once the tick's budget is spent.
+    /// The repair pass (#12181): rebuilds the hours of each stamped server, newest first, from <see cref="RebuildHours"/>
+    /// before the block end down to the later of the block's first hour and the oldest raw row plus
+    /// <see cref="RepairMarginHours"/>. The first hour is stored with the first cursor (#12215), since hours the older fill
+    /// builds later already carry the fingerprint. A cursor without one floors at the current first hour. Each batch commits
+    /// with its cursor, and servers take turns until the tick budget is spent.
     ///
-    /// <para>A server ends at once when it had no block when the tick started (no hour built under NULL), or its rollup has no NULL-fingerprint row in the
-    /// hours the repair would rebuild (<see cref="RepairNullRowsSql"/>, #12215), or no closed hour has a raw row (nothing to rebuild). A server pass 1
-    /// deferred or skipped gets the repaired key on a later tick, and so does one whose cursor is at or below its floor (the raw edge moved past it).</para>
+    /// <para>A server ends at once when it had no block, no NULL-fingerprint row to rebuild (<see cref="RepairNullRowsSql"/>,
+    /// #12215) or no closed raw hour. One that pass 1 deferred, or whose cursor is at or below the floor, ends on a later
+    /// tick.</para>
     /// </summary>
     private static async Task RepairAsync(
         NpgsqlConnection connection, List<ServerFill> servers, List<int> serversWithoutRaw, DateTime nowUtc, TickCounts counts, Func<TickStep, bool> mayStart, ILogger logger, CancellationToken cancellationToken)
@@ -744,12 +732,10 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     }
 
     /// <summary>
-    /// One tick: drop disabled servers' rows, then three passes over the enabled servers (#12050). (1) The newest closed hour of a server with no built
-    /// block, or the hours after its block's end (less <see cref="RebuildHours"/>) in order. (2) Older hours, newest first, back to <see cref="RecentHours"/>
-    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its text is stamped (#12181, see <see cref="ServersSql"/>),
-    /// and pass 3 alone counts its unbuilt hours as held.
-    /// Every batch is one hour (the rebuild span aside) in one transaction with its block move, so a tick that ends anywhere leaves a block with no unbuilt hour in it.
-    /// The time budget ends every pass, and the earlier passes run first, so a slow server cannot keep another server's recent hours from being built.
+    /// One tick (#12050): drops disabled servers' rows, then (1) the newest closed hour of a server with no block, or the hours
+    /// after its block, (2) older hours back to <see cref="RecentHours"/>, (3) older hours back to the fill floor. Passes 2 and
+    /// 3 skip a server until its text is stamped (#12181). Each batch commits with its block move, so a tick ending anywhere
+    /// leaves no gap in a block.
     /// </summary>
     public static Task<TickResult> RunTickAsync(NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, CancellationToken cancellationToken)
     {

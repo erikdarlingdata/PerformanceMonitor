@@ -21,23 +21,15 @@ namespace PerformanceMonitor.Darling.Storage;
 
 
 /// <summary>
-/// The store operations of Level 1 investigations (#5632): open or join a request, claim it, submit its report, list
-/// requests, and the expiry sweep. Every time is bound as a UTC <c>timestamptz</c> parameter from the injected clock, never
-/// a bare <c>now()</c>, so the windows do not depend on the session's zone and a test can move the clock.
-/// <para>Open or join is one transaction. A transaction-scoped advisory lock on the server and family stops two alerts of
-/// one incident from both opening a request. An alert joins an open or claimed request (or a reported one that takes a quiet
-/// re-fire, #6778) of that server and family only while it fires within 30 minutes of the request's latest alert and no
-/// later than 4 hours after its first (<see cref="InvestigationRules.GroupingWindow"/>,
-/// <see cref="InvestigationRules.GroupingWindowCap"/>). Otherwise <c>pg_advisory_xact_lock(5632, route_id)</c> covers the
-/// count of the route's requests and the INSERT, so two families of one route cannot both pass the limit. At a limit it
-/// journals <c>limit_reached</c> once per route per hour (the journal's <c>once_key</c>) and opens nothing. Joins never
-/// count toward a limit.</para>
-/// <para>Claim is one conditional UPDATE (open, or claimed with a lapsed lease, fewer than three claims, not expired) with
-/// <c>RETURNING</c>, so two agents cannot both win. When no row returns, one SELECT says why and the refusal is journaled
-/// once per request and reason. Submit accepts the current claim's report while the request is claimed or expired under that
-/// claim, until a newer claim supersedes it. List writes nothing, so the SELECT-only web role can serve it. The sweep only
-/// expires: it journals each lapsed lease once per claim and moves a request past its expiry, or out of claims, to
-/// <c>expired</c> (journaled <c>expired</c> or <c>claims_exhausted</c>, once per request). A release keeps its claim counted.</para>
+/// The store operations of Level 1 investigations (#5632). Times are UTC <c>timestamptz</c> parameters from the injected clock,
+/// never <c>now()</c>.
+/// <para>Open or join is one transaction under an advisory lock on server and family. An alert joins only inside
+/// <see cref="InvestigationRules.GroupingWindow"/> and <see cref="InvestigationRules.GroupingWindowCap"/> (reported ones
+/// quietly, #6778). <c>pg_advisory_xact_lock(5632, route_id)</c> covers the route count and INSERT, so two families cannot
+/// both pass the limit. Joins never count toward a limit.</para>
+/// <para>Claim is one conditional UPDATE with <c>RETURNING</c>, so two agents cannot both win. Submit accepts the current
+/// claim's report while claimed or expired under that claim. List writes nothing, so the SELECT-only web role can serve it.
+/// The sweep only expires. A release keeps its claim counted.</para>
 /// </summary>
 public sealed partial class InvestigationRequestStore : IInvestigationRequestStore, IInvestigationNoteStore
 {
@@ -726,12 +718,10 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     private NpgsqlDataSource AgentActionSource => _agentActionSource ?? _dataSource;
 
     /// <summary>
-    /// <paramref name="dataSource"/> must connect as a role that may write the investigation tables: the store owner for open,
-    /// join and the sweep, the owner or the <c>mcp</c> role for claim and submit. <paramref name="commandTimeoutSeconds"/> applies
-    /// to every command. <paramref name="utcNow"/> is the clock (tests move it). <paramref name="agentActionSource"/> is the store
-    /// owner's data source for <see cref="RunAgentActionAsync"/>: the service's MCP tools pass it because their own
-    /// <paramref name="dataSource"/> is the <c>mcp</c> login, which the journal's trigger keeps from writing the agent action rows
-    /// (#6569). Null runs the change on <paramref name="dataSource"/>.
+    /// <paramref name="dataSource"/> needs write access to the investigation tables: owner for open, join and sweep, owner or
+    /// <c>mcp</c> for claim and submit. <paramref name="agentActionSource"/> is the owner's source for
+    /// <see cref="RunAgentActionAsync"/>, because the journal's trigger keeps the <c>mcp</c> login from writing agent action rows
+    /// (#6569). Null uses <paramref name="dataSource"/>.
     /// </summary>
     public InvestigationRequestStore(NpgsqlDataSource dataSource, int commandTimeoutSeconds, Func<DateTime>? utcNow = null,
         NpgsqlDataSource? agentActionSource = null)
@@ -745,21 +735,15 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     private DateTime Now() => DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc);
 
     /// <summary>
-    /// Opens a request for <paramref name="alert"/>, joins it to an open or claimed request (or a reported one, #6778) of the
-    /// same server and family, or refuses at the route's limit, in one transaction. See the class remarks for the locks.
+    /// Opens a request for <paramref name="alert"/>, joins it to one of the same server and family, or refuses at the route's limit,
+    /// in one transaction. See the class remarks for the locks.
     /// </summary>
     /// <remarks>
-    /// <para>An alert joins only a request that is <c>open</c> or <c>claimed</c> and opened at most
-    /// <see cref="InvestigationRules.GroupingWindow"/> ago. A dedup key never decides a join: the send path's key falls back to
-    /// the constant <c>{server}:{metric}</c> for an alert with no incidents, so a key arm would join every later alert of that
-    /// metric for the request's whole life. The keys are recorded as the request's alert rows only.</para>
-    /// <para>A closed request is final. An alert joins a reported request only when its metric is already on the request, its
-    /// severity is not above <c>max_severity</c>, the request has no <c>resolved</c> journal row (#6003), and the alert is inside
-    /// the grouping window and the 4-hour cap. Such a join is journaled <c>joined_quiet</c>
-    /// (<see cref="InvestigationEvents.QuietJoin"/>), which no reader delivers, and changes neither state nor report. Anything
-    /// else opens a NEW request. <c>expires_at</c> applies to open and claimed requests only. The send path's cooldown cannot
-    /// decide this, because the request is opened or joined before the throttle runs (the generic webhook's
-    /// <c>{{investigation_json}}</c> needs it, #5821).</para>
+    /// <para>A join needs the alert inside the sliding <c>window_until</c> (see <c>FindJoinSql</c>). A dedup key never decides a
+    /// join: the send path's key falls back to <c>{server}:{metric}</c>, which would join every later alert of that metric.</para>
+    /// <para>A closed request is final. A reported one takes only a quiet join (<see cref="InvestigationEvents.QuietJoin"/>,
+    /// delivered by no reader, no state or report change): same metric, severity not above <c>max_severity</c>, no <c>resolved</c>
+    /// journal row (#6003). The send path's cooldown cannot decide this, because the join runs before the throttle (#5821).</para>
     /// </remarks>
     public async Task<InvestigationOpenResult> OpenOrJoinAsync(InvestigationAlert alert, CancellationToken cancellationToken = default)
     {
@@ -888,12 +872,10 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
         "{\"new_metric\":" + (newMetric ? "true" : "false") + ",\"severity\":\"" + severity + "\"}";
 
     /// <summary>
-    /// Claims <paramref name="requestId"/> for <paramref name="agentId"/> under a new claim id with one conditional UPDATE. When
-    /// no row returns, one SELECT says why and the refusal is journaled once per request and reason (an unknown id once per hour).
-    /// An agent id <see cref="InvestigationRules.IsValidAgentId"/> refuses (journaled once per request under
-    /// <see cref="InvestigationRules.InvalidAgentId"/>), or a request whose agent journal is full
-    /// (<see cref="InvestigationRules.MaxAgentJournalRows"/>), is refused first. The <c>claimed</c> row's reason is null: the
-    /// claim id is a lease identity, so it lives only in that row's <c>once_key</c>, which no reader returns (#5632).
+    /// Claims <paramref name="requestId"/> for <paramref name="agentId"/> with one conditional UPDATE. A refusal is journaled once
+    /// per request and reason (an unknown id once per hour). An invalid agent id or a full agent journal is refused first.
+    /// The <c>claimed</c> row's reason is null: the claim id is a lease identity and lives only in <c>once_key</c>, which no reader
+    /// returns (#5632).
     /// </summary>
     public Task<InvestigationClaimResult> ClaimAsync(Guid requestId, string agentId, CancellationToken cancellationToken = default) =>
         ClaimAsync(requestId, agentId, allowReclaim: false, cancellationToken);
@@ -1024,11 +1006,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// Accepts the current claim's report while the request is claimed (lease live or lapsed) or expired under that claim, until
-    /// a newer claim supersedes it. A refusal is journaled once per request and reason, never per claim id, so guessed claim ids
-    /// cannot fill the agent journal (#5632; an unknown id once per hour). An agent id
-    /// <see cref="InvestigationRules.IsValidAgentId"/> refuses, or a request whose agent journal is full
-    /// (<see cref="InvestigationRules.MaxAgentJournalRows"/>), is refused first.
+    /// Accepts the current claim's report while the request is claimed (lease live or lapsed) or expired under that claim, until a
+    /// newer claim supersedes it. A refusal is journaled once per request and reason, never per claim id, so guessed claim ids
+    /// cannot fill the agent journal (#5632). An invalid agent id or a full agent journal is refused first.
     /// </summary>
     public async Task<InvestigationSubmitOutcome> SubmitAsync(InvestigationReportSubmission report, CancellationToken cancellationToken = default)
     {
@@ -1306,11 +1286,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
                 reader.IsDBNull(firstOrdinal + 3) ? null : reader.GetFieldValue<DateTime>(firstOrdinal + 3));
 
     /// <summary>
-    /// Reads requests with their reports and journal (<c>get_investigation_reports</c>): one request by id (with its stored
-    /// brief), or the requests opened since <paramref name="sinceUtc"/>, optionally on one server. The state is computed as
-    /// <see cref="ListAsync"/> computes it. Each page reads one row past its limit and trims, so the read says when the window
-    /// held more requests, or those requests more journal rows, than it returns (#5834). Reports and journal are read for the
-    /// returned requests only.
+    /// Reads requests with reports and journal (<c>get_investigation_reports</c>): one by id with its brief, or those opened since
+    /// <paramref name="sinceUtc"/>. State is computed as in <see cref="ListAsync"/>. Each page reads one row past its limit, so
+    /// truncation is reported (#5834).
     /// </summary>
     public async Task<InvestigationReportsRead> ReadReportsAsync(Guid? requestId, int? serverId, DateTime sinceUtc, int limit,
         int journalLimit, CancellationToken cancellationToken = default)
@@ -1654,11 +1632,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// The expiry sweep: journals each lapsed lease once per claim, then moves every request past its expiry, or out of claims,
-    /// to <c>expired</c> and journals that once (<c>expired</c> past the expiry, <c>claims_exhausted</c> before it). It never
-    /// reopens a lease. Then, in a transaction of its own so a failure cannot hold back the expiry (#6003), it journals each live
-    /// request whose every metric has cleared (<see cref="ResolveCandidatesSql"/>). Last, the action proposals (#7109,
-    /// <see cref="SweepProposalsAsync"/>).
+    /// The expiry sweep: journals lapsed leases and expires requests past expiry or out of claims. It never reopens a lease.
+    /// Then, in its own transaction so a failure cannot hold back the expiry (#6003), journals requests whose metrics have all
+    /// cleared. Last, action proposals (#7109).
     /// </summary>
     public async Task<InvestigationSweepResult> SweepAsync(CancellationToken cancellationToken = default)
     {

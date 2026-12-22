@@ -20,34 +20,21 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// What the PLAN_REGRESSION cost statement reads in place of <c>v_query_store_stats</c> (#9994 part 2): the newest row of every
-/// Query Store interval, plus the raw rows of the intervals the window cuts through. It is built per hold of the read lock, in
-/// one read transaction on the hold's connection (<see cref="RunAsync{T}"/>), so the pre-queries and the statements see one
-/// snapshot.
+/// What the PLAN_REGRESSION cost statement reads in place of <c>v_query_store_stats</c> (#9994): the newest row of every Query Store
+/// interval, plus raw rows of intervals the window cuts. Built per read-lock hold in one read transaction (<see cref="RunAsync{T}"/>),
+/// so all statements see one snapshot. It reads the hot table and archives itself, so history survives the database reset.
 ///
-/// <para>One rule serves the hot store and every archive file (<see cref="QueryStoreIntervalNewestSql"/>). For a window (S, E) an
-/// interval is exact when every row passes the statement's filter (<c>min_let &gt;= S AND newest collection_time &lt;= E</c>) or
-/// none does (<c>max_let &lt; S OR first_ct &gt; E</c>). Any other interval straddles. The source is every newest row (the hot
-/// table's, the pending rows, and the archive's derived files') plus the raw rows of the straddling intervals, so the statement's
-/// own filter and aggregate give the full read's answer, and a row held twice is harmless (the aggregate is a max).</para>
+/// <para>For a window (S, E) an interval is exact when every row passes the filter (<c>min_let &gt;= S AND newest collection_time &lt;=
+/// E</c>)
+/// or none does (<c>max_let &lt; S OR first_ct &gt; E</c>), else it straddles. A duplicate row is harmless (the aggregate is a max).
+/// A store that is not ready, or an archive file without a current derived file, is read raw: that costs time, never rows.</para>
 ///
-/// <para>It lives in Database, not Analysis, because it reads storage the way the <c>v_</c> views do: the hot table and every
-/// archive source itself, so history survives the 512 MB reset.</para>
+/// <para><b>Regressions</b> (<see cref="Kind.Regressions"/>, #11245) keeps the newest snapshot per interval and type inside the window,
+/// so a derived row stands for its file only if it is in the window or no row of the key is. A key whose newest row is after the end,
+/// with an earlier one at or before it, reads raw. The hot part is the raw table, as the newest table holds Regular rows only.</para>
 ///
-/// <para>A store that is not ready reads its hot part raw. An archive file with no derived file matching its current length and
-/// write time is read raw. Both cost time, never rows.</para>
-///
-/// <para><b>The regressions read (<see cref="Kind.Regressions"/>, #11245)</b> ranks the snapshots of every execution type by
-/// <c>collection_time</c> inside <c>[Start, End]</c> and keeps the newest of each interval and type. A derived file's row is the
-/// newest of its file, so it stands in for its file's rows of that key and type when it is in the window or when no row of the key
-/// is. The key is cut by the window's end only when its newest row is after the end and an earlier row is at or before it, and
-/// then the raw rows of that key and type are read. The hot part is the raw table, because the newest table holds Regular rows only.</para>
-///
-/// <para><b>The failures read (<see cref="Kind.Failures"/>, #11734)</b> takes the cost read's filter and its straddle test
-/// (<see cref="Straddles"/>) over the keys that are not Regular, because its statement reads the non-Regular rows. The bounds are
-/// the regressions read's, over every row of a file: a file with no row passing a window holds no non-Regular row passing it. Its
-/// hot part is the raw table. A statement over it may be one slice of the read's collection times, and the rows it holds are the
-/// same whatever slice reads them, because a slice only filters.</para>
+/// <para><b>Failures</b> (<see cref="Kind.Failures"/>, #11734) applies the cost read's <see cref="Straddles"/> test to non-Regular keys,
+/// with the regressions read's bounds. The hot part is the raw table. Slicing by collection time is safe: a slice only filters.</para>
 /// </summary>
 internal sealed class QueryStoreReducedSource
 {
@@ -139,11 +126,9 @@ internal sealed class QueryStoreReducedSource
     internal const string Marker = "/*QSS*/v_query_store_stats";
 
     /// <summary>
-    /// A test seam, per async flow: what the sources built on the flow cost. <see cref="Builds"/> is the sources built,
-    /// <see cref="KeyReads"/> the builds that read the keys of the derived files a window may cut through,
-    /// <see cref="DerivedFileReads"/> the reads of every derived file (one per place a statement reads a source that holds
-    /// derived files), and <see cref="OutsideFilesSkipped"/> the archive files wholly outside every window that a statement
-    /// does not read, counted for each statement that reads the source.
+    /// Test seam, per async flow. <see cref="Builds"/> is sources built, <see cref="KeyReads"/> builds that read derived-file keys,
+    /// <see cref="DerivedFileReads"/> derived-file reads per place in a statement, and <see cref="OutsideFilesSkipped"/> the files
+    /// outside every window that a statement skips.
     /// </summary>
     internal sealed class ReadTally
     {
@@ -411,12 +396,9 @@ internal sealed class QueryStoreReducedSource
         DateTime? MinFirstCt, DateTime? MaxCollectionTime, DateTime? MinMinLet, bool AnyNullMinLet, DateTime? MaxMaxLet, bool AnyNullMaxLet)
     {
         /// <summary>
-        /// False only when no key inside these bounds can straddle <paramref name="window"/>. A key straddles when it is neither
-        /// exact in (<c>min_let &gt;= S AND collection_time &lt;= E</c>) nor exact out (<c>max_let &lt; S OR first_ct &gt; E</c>),
-        /// so it needs <c>first_ct &lt;= E</c>, a <c>max_let</c> that is NULL or at least S, and a <c>min_let</c> that is NULL or
-        /// below S or a <c>collection_time</c> after E. The start is cut to the microsecond (<see cref="Micro"/>) as the
-        /// statement's parameter is: a <c>max_let</c> equal to the cut start passes <c>max_let &lt; S</c>, so a start with
-        /// sub-microsecond ticks must not rule that file out.
+        /// False only when no key inside these bounds can straddle <paramref name="window"/> (neither wholly in nor wholly out).
+        /// The start is cut to the microsecond (<see cref="Micro"/>) as the statement's parameter is, so sub-microsecond ticks cannot
+        /// rule out a file whose <c>max_let</c> equals the cut start.
         /// </summary>
         internal bool MayStraddle(Window window) =>
             MinFirstCt is { } firstCt && firstCt <= window.End
@@ -494,11 +476,9 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
     }
 
     /// <summary>
-    /// #11245: reads the bounds of the derived file at <paramref name="path"/> for both kinds, the Regular rows (the cost read) and
-    /// every row (the regressions and recent-plan reads), in one aggregate, and keeps them under the file's current length and write
-    /// time, so the first read after a build or a start runs no aggregate. The values are <see cref="BoundsAsync"/>'s.
-    /// <paramref name="readPath"/> is the file to read when it is not yet at <paramref name="path"/> (a build reads its temp file
-    /// before moving it, and a move keeps the length and write time).
+    /// #11245: reads both kinds' bounds of the derived file at <paramref name="path"/> in one aggregate and keeps them under its length and
+    /// write time. <paramref name="readPath"/> is the file to read when it is not yet at <paramref name="path"/> (a build's temp file,
+    /// and a move keeps length and write time).
     /// </summary>
     internal static void KeepBoundsOf(DuckDBConnection connection, string path, string? readPath = null)
     {
@@ -567,11 +547,9 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         string.Join(" AND ", QueryStoreIntervalNewestSql.KeyColumns.Select(c => $"{left}.{c} IS NOT DISTINCT FROM {right}.{c}"));
 
     /// <summary>
-    /// <paramref name="sql"/> with every <see cref="Marker"/> replaced by this source, its parameters added to <paramref name="cmd"/>
-    /// after the ones already there. The statement keeps its own filters. The straddling keys' subqueries carry the statement's
-    /// <c>/*DB*/</c> marker, which the caller replaces after this, so a batch of databases reads only its own keys. The raw rows
-    /// of the straddling keys are bounded by literal collection times, from the earliest straddling key's <c>first_ct</c> to the
-    /// window's end, so their scans skip the rest of the table and of each file.
+    /// <paramref name="sql"/> with every <see cref="Marker"/> replaced by this source, its parameters appended to <paramref name="cmd"/>.
+    /// Straddling-key subqueries carry the statement's <c>/*DB*/</c> marker, which the caller must replace after this.
+    /// Their raw rows are bounded by literal collection times so the scans skip the rest of the table and files.
     /// </summary>
     internal string Apply(DuckDBCommand cmd, string sql)
     {
@@ -717,12 +695,8 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
     }
 
     /// <summary>
-    /// <see cref="Apply"/> for the failures read (#11734): the hot table's non-Regular rows (the newest table holds Regular rows
-    /// only), the derived rows of the archive files that have one, every row of the files that have none, and, for each window,
-    /// the raw rows of the keys and types the cost read's test (<see cref="Straddles"/>) calls cut by it. The statement's own
-    /// filter and rank apply to all of them. A derived row stands for its file's rows of its key and type when every one passes a
-    /// window's filter or none does. Only non-Regular keys count, because the statement drops the Regular rows. The raw rows of a
-    /// cut key are bounded by literal collection times, from the earliest cut key's first row to the window's end.
+    /// <see cref="Apply"/> for the failures read (#11734): hot non-Regular rows, derived rows, files without a derived file raw, and raw
+    /// rows of keys the <see cref="Straddles"/> test calls cut. Only non-Regular keys count, as the statement drops Regular rows.
     /// </summary>
     private string ApplyFailures(DuckDBCommand cmd, string sql)
     {

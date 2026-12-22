@@ -21,13 +21,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service side of the store/service command plane: claims one <c>config.config_command</c> row at a time,
-/// executes it and reports the terminal outcome on the same row. Dispatch (<see cref="ResolvePlan"/>) is pure,
-/// and a bad command is reported <c>failed</c>, never thrown out of the poller.
-///
-/// <para>The claim uses <c>FOR UPDATE SKIP LOCKED</c>, so services sharing a store never grab the same row.
-/// Desired-state commands only write <c>config.*</c> and let the reconcile apply them. The imperative commands
-/// (<c>snapshot_now</c>/<c>analyze_now</c>) go to the worker through <see cref="IDarlingCommandHost"/>.</para>
+/// Claims one <c>config.config_command</c> row at a time (<c>FOR UPDATE SKIP LOCKED</c>, so services sharing a store
+/// never grab the same row), executes it and reports the outcome on the row. A bad command is reported <c>failed</c>,
+/// never thrown. Desired-state commands only write <c>config.*</c>. <c>snapshot_now</c>/<c>analyze_now</c> go to
+/// <see cref="IDarlingCommandHost"/>.
 /// </summary>
 public sealed class DarlingCommandExecutor
 {
@@ -80,11 +77,9 @@ RETURNING command_id, command_type, target_server_id, args_json, requested_by";
         FormattableString.Invariant($"expired: the service did not pick this up within {CommandLifetimeMinutes} minutes of the request");
 
     /// <summary>
-    /// Writes the terminal outcome back on the claimed row. $1 command_id, $2 status, $3 result_status, $4 result_json.
-    ///
-    /// <para>Nulls <c>args_json</c> at the terminal state (#1262): a <c>test_connect</c> command's args carry an
-    /// inline credential blob. The claim already captured it in memory and the Viewer's poll never reads it.
-    /// <see cref="ReclaimStaleCommandsSql"/> scrubs it the same way. result_json never holds a secret.</para>
+    /// Writes the terminal outcome on the claimed row. $1 command_id, $2 status, $3 result_status, $4 result_json.
+    /// Nulls <c>args_json</c> (#1262): <c>test_connect</c> args carry an inline credential blob.
+    /// <see cref="ReclaimStaleCommandsSql"/> scrubs it the same way. result_json never holds a secret.
     /// </summary>
     internal const string ReportCommandSql = @"
 UPDATE config.config_command
@@ -96,14 +91,10 @@ SET status = $2,
 WHERE command_id = $1";
 
     /// <summary>
-    /// The stale-command reaper (#1262): fails a command left <c>in_progress</c> because the claiming service
-    /// crashed between claim and report, so a Viewer polling for a result does not wait forever. A row whose
-    /// <c>claimed_at</c> is older than the stale timeout ($1, a PG interval) is marked <c>failed</c> and its
-    /// <c>args_json</c> is nulled.
-    ///
-    /// <para>Fail-terminal, not re-queue: the imperative commands are not all idempotent (a half-run
-    /// <c>snapshot_now</c> already wrote collector rows), and a command that crashed the service would crash it
-    /// again on every reclaim. <see cref="StaleCommandTimeout"/> is wide enough that a slow live command is never reaped.</para>
+    /// The stale-command reaper (#1262): fails a command left <c>in_progress</c> past the timeout ($1, a PG interval)
+    /// and nulls its <c>args_json</c>. It never re-queues: <c>snapshot_now</c> is not idempotent, and a command that
+    /// crashed the service would crash it again. <see cref="StaleCommandTimeout"/> is wide enough for a slow live
+    /// command.
     /// </summary>
     public const string ReclaimStaleCommandsSql = @"
 UPDATE config.config_command
@@ -651,12 +642,9 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// enable/disable_collector: upserts <c>config_collector_schedules.enabled</c> for the collector in args_json,
-    /// scoped to <c>target_server_id</c>, else args_json.server_id, else fleet-wide. Touches only the enabled column,
-    /// so a frequency/retention override is kept. The two ON CONFLICT arbiters match V17's partial unique indexes.
-    ///
-    /// <para>#3752: the <c>--enable-collector</c> / <c>--disable-collector</c> CLI verbs run this same plan through
-    /// <see cref="ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>, so the validation lives only here.</para>
+    /// enable/disable_collector: upserts only the <c>enabled</c> column, so a frequency/retention override is kept.
+    /// Scope is <c>target_server_id</c>, else args_json.server_id, else fleet-wide. The ON CONFLICT arbiters match V17's
+    /// partial unique indexes. The CLI verbs run this plan too, so validation lives only here (#3752).
     /// </summary>
     private static CommandPlan ResolveCollectorToggle(ClaimedCommand command, bool enabled)
     {
@@ -705,20 +693,14 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// set_collector_run_at: sets or clears the time of day a once-a-day collector runs (a row of
-    /// <c>config.config_collector_run_times</c>, #4938), scoped like <see cref="ResolveCollectorToggle"/>.
-    /// args_json.run_at is a 24-hour <c>HH:MM</c> (the monitored server's clock), <c>none</c> or <c>default</c>.
-    ///
-    /// <para>The run time has its own table because the viewer's schedule Save deletes and re-inserts a scope's
-    /// schedule rows with a fixed column list. The plan never touches those rows, so a time set on a collector with
-    /// no schedule row creates none and cannot switch a collector on or off.</para>
-    ///
-    /// <para>A time, or <c>none</c> on a server, is one INSERT ... ON CONFLICT DO UPDATE (the table's trigger bumps
-    /// <c>config_version</c>). <c>none</c> on a server writes -1 ("no fixed time here"). On the fleet it deletes the
-    /// fleet row, because the table's CHECK refuses -1 there. <c>default</c> deletes the scope's row.</para>
-    ///
-    /// <para>The once-a-day interval rule is not applied here because the plan is pure. The CLI verb checks it before
-    /// executing, and the service ignores a time on a collector that runs more often than daily.</para>
+    /// set_collector_run_at (#4938): sets or clears the time of day a once-a-day collector runs, scoped like
+    /// <see cref="ResolveCollectorToggle"/>. args_json.run_at is <c>HH:MM</c> (monitored server's clock), <c>none</c> or
+    /// <c>default</c> (deletes the scope's row). <c>none</c> writes -1 on a server and deletes the fleet row on the
+    /// fleet, where the CHECK refuses -1.
+    /// <para>Run times have their own table because the viewer's schedule Save deletes and re-inserts schedule rows with
+    /// a fixed column list. A time never creates a schedule row, so it cannot switch a collector on or off.</para>
+    /// <para>The plan is pure, so the CLI verb checks the once-a-day rule, and the service ignores a time on a collector
+    /// that runs more often than daily.</para>
     /// </summary>
     private static CommandPlan ResolveCollectorRunAt(ClaimedCommand command)
     {
@@ -786,12 +768,9 @@ WHERE status = 'in_progress'
 
     /// <summary>
     /// set_collector_frequency / set_collector_retention (#6227): sets or clears ONE column of the collector's
-    /// <c>config_collector_schedules</c> row, scoped like <see cref="ResolveCollectorToggle"/>. args_json carries
-    /// <c>collector_name</c> and a whole number or <c>default</c> (also <c>none</c>) to fall back to the next level.
-    ///
-    /// <para>The name goes through the catalog and the value through <see cref="CollectorScheduleBounds"/>, the
-    /// Viewer editor's bounds. The statements are <see cref="CollectorScheduleSql"/>'s and write one column. A row
-    /// created here stores a NULL enabled state (V206, "inherit"), so it never switches a collector on or off.</para>
+    /// <c>config_collector_schedules</c> row, within <see cref="CollectorScheduleBounds"/>. <c>default</c> or
+    /// <c>none</c> falls back to the next level. A new row stores a NULL enabled state (V206, "inherit"), so it never
+    /// switches a collector on or off.
     /// </summary>
     private static CommandPlan ResolveCollectorColumn(ClaimedCommand command, CollectorScheduleColumn column)
     {
@@ -859,11 +838,9 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// set_collector_databases (#6396): sets or clears the per-collector database scope (the V125 <c>databases</c>
-    /// allow-list) on one collector's row, scoped like <see cref="ResolveCollectorColumn"/>. args_json carries
-    /// <c>collector_name</c> and <c>databases</c> (a JSON array or comma-separated string, read by
-    /// <see cref="CollectorDatabaseScope.Parse"/>) or <c>default</c> to clear to NULL. An empty list is NULL at the fleet
-    /// scope, but on a server it is the explicit "no scope" that stops the fall-through to the fleet row.
+    /// set_collector_databases (#6396): sets or clears the V125 <c>databases</c> allow-list, scoped like
+    /// <see cref="ResolveCollectorColumn"/>. <c>default</c> clears to NULL. An empty list is NULL at the fleet scope, but
+    /// on a server it is the explicit "no scope" that stops the fall-through to the fleet row.
     /// </summary>
     private static CommandPlan ResolveCollectorDatabases(ClaimedCommand command)
     {
@@ -1034,11 +1011,10 @@ WHERE status = 'in_progress'
         "Enter the password again to test this server at a different address or with different connection settings: its stored password is only used for the server as it was saved.";
 
     /// <summary>
-    /// Pure over the one store read it is given: null when a <c>test_connect</c> may resolve its credential, else the
-    /// sentence to answer with. A reference (<see cref="DarlingSecretSource.IsReference"/>) is let through only when a
-    /// stored server holds that exact text and matches the test on every setting
-    /// <see cref="ServerConnectionIdentity.Differ"/> compares, so the stored password is never used elsewhere or with
-    /// other trust settings. The plain <c>password</c> slot never carries a reference from a command.
+    /// Null when a <c>test_connect</c> may resolve its credential, else the refusal text. A secret reference passes only
+    /// when a stored server holds that exact text and matches the test on every setting
+    /// <see cref="ServerConnectionIdentity.Differ"/> compares, so a stored password is never used elsewhere or with other
+    /// trust settings. The plain <c>password</c> slot never carries a reference from a command.
     /// </summary>
     internal static async Task<string?> TestConnectReferenceRefusalAsync(
         MonitoredServer server,

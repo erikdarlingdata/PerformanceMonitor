@@ -15,14 +15,9 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Secure credential storage backed by Windows Credential Manager (DPAPI, per user). NEVER stores passwords in plain
-/// text.
-///
-/// <para>
-/// Shared by Dashboard and Lite. The <c>credentialPrefix</c> namespaces each app's secrets: Dashboard uses
-/// <c>"PerformanceMonitor_"</c>, Lite <c>"PerformanceMonitorLite_"</c>. The prefixes are LOAD-BEARING and must stay
-/// distinct, or one app could read the other's credentials. Each app wraps this type in a thin adapter.
-/// </para>
+/// Secure credential storage in Windows Credential Manager (DPAPI, per user). NEVER stores passwords in plain text.
+/// <para>Shared by Dashboard and Lite. The <c>credentialPrefix</c> values (<c>"PerformanceMonitor_"</c>,
+/// <c>"PerformanceMonitorLite_"</c>) are LOAD-BEARING and must stay distinct, or one app could read the other's credentials.</para>
 /// </summary>
 public class CredentialStore : ICredentialStore
 {
@@ -76,9 +71,8 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Saves SQL Server credentials to Windows Credential Manager. A secret of up to
-    /// <see cref="MaxSecretLength"/> characters is saved. Use <see cref="TrySaveCredential"/> to tell the user why a
-    /// save failed.
+    /// Saves SQL Server credentials to Windows Credential Manager, up to <see cref="MaxSecretLength"/> characters.
+    /// <see cref="TrySaveCredential"/> says why a save failed.
     /// </summary>
     /// <param name="serverId">Unique server identifier</param>
     /// <param name="username">SQL Server username</param>
@@ -88,11 +82,9 @@ public class CredentialStore : ICredentialStore
         => TrySaveCredential(serverId, username, password).Succeeded;
 
     /// <summary>
-    /// Saves a credential through CredWriteW and reports why it failed, so a caller can show the reason instead of a
-    /// bare false (#5772). The entry layout matches the CredentialManagement package's <c>Credential.Save()</c>: target
-    /// <c>{prefix}{serverId}</c>, type Generic, persistence LocalComputer, this store's description as the comment, and
-    /// the secret as UTF-16LE with no terminating null. Entries written by older builds read back here and the reverse.
-    /// The failure text never contains the secret: it names the length and the Windows error only.
+    /// Saves through CredWriteW and reports why it failed (#5772). The entry layout matches CredentialManagement's
+    /// <c>Credential.Save()</c> (target <c>{prefix}{serverId}</c>, Generic, LocalComputer, UTF-16LE secret with no terminating
+    /// null), so either writer's entries read back. The failure text never contains the secret.
     /// </summary>
     /// <param name="serverId">Unique key; the Credential Manager target is the prefix plus this.</param>
     /// <param name="username">User name stored on the entry (not secret).</param>
@@ -174,9 +166,7 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Retrieves SQL Server credentials from Windows Credential Manager with CredReadW, decoding the blob as UTF-16LE
-    /// as the CredentialManagement package's <c>Credential.Load()</c> does, so entries from either writer come back
-    /// (#5772).
+    /// Reads with CredReadW, decoding UTF-16LE as CredentialManagement's <c>Credential.Load()</c> does (#5772).
     /// </summary>
     /// <param name="serverId">Unique server identifier</param>
     /// <returns>Tuple of (username, password) or null if not found</returns>
@@ -389,11 +379,9 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Lists the keys of this store's Generic credentials whose key starts with <paramref name="keyPrefix"/> (#5775).
-    /// A key is what <see cref="SaveCredential"/> took as <c>serverId</c> (the target without this store's prefix), so
-    /// the result feeds <see cref="DeleteCredential"/> and <see cref="GetCredential"/>. Only this store's own prefix is
-    /// searched, so the other app's credentials never appear. A failure to enumerate is logged and returns an empty
-    /// list, so a cleanup caller does nothing.
+    /// Lists this store's Generic credential keys (target minus prefix) that start with <paramref name="keyPrefix"/> (#5775).
+    /// Only this store's prefix is searched, so the other app's credentials never appear. An enumeration failure is logged and
+    /// returns an empty list.
     /// </summary>
     /// <param name="keyPrefix">The start of the key to look for; may not be empty.</param>
     public System.Collections.Generic.IReadOnlyList<string> ListKeys(string keyPrefix)

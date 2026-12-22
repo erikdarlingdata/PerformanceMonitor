@@ -21,21 +21,13 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The shared alert engine: Lite's <c>MainWindow.CheckPerformanceAlerts</c> behind <see cref="IAlertEngineSettings"/>,
-/// <see cref="IAlertReadAdapter"/> and <see cref="IAlertStateStore"/>, emitting every fired alert through
-/// <see cref="IAlertDeliverer"/>. Per alert: enabled flag, fetch, threshold, edge-trigger, mute, cooldown, deliver, record.
-/// <para>
-/// Tray toasts, server-tab badge flags (#754/#749), the #1141 delivery split and the #1236 per-server override stay app-side.
-/// Resolved/Cleared toasts go through the optional resolution callback (<see cref="AlertResolution"/>).
-/// </para>
-/// <para>
-/// Blocking and deadlock counts come from one adapter fetch so the numbers agree within a sweep. A failed fetch skips the
-/// check with state untouched, because a fabricated zero would reset the watermark and later re-fire.
-/// </para>
-/// <para>
-/// THREAD-SAFETY: a long-lived singleton per host. Evaluations for one server are serialized (per-key gate), and servers
-/// may evaluate concurrently.
-/// </para>
+/// The shared alert engine behind <see cref="IAlertEngineSettings"/>, <see cref="IAlertReadAdapter"/> and
+/// <see cref="IAlertStateStore"/>, emitting through <see cref="IAlertDeliverer"/>. Toasts, badges and the delivery split
+/// stay app-side (#754, #1141, #1236). Resolutions go through <see cref="AlertResolution"/>.
+/// <para>Blocking and deadlock counts come from one fetch so they agree. A failed fetch skips the check with state
+/// untouched: a fabricated zero would reset the watermark and re-fire.</para>
+/// <para>THREAD-SAFETY: a long-lived singleton per host. Evaluations are serialized per server, and servers may run
+/// concurrently.</para>
 /// </summary>
 public sealed partial class AlertEngine
 {
@@ -472,38 +464,36 @@ public sealed partial class AlertEngine
     /// <param name="stateStore">Restart-surviving watermark persistence (#1145).</param>
     /// <param name="deliverer">Record-and-send seam. The engine never touches SMTP or history itself.</param>
     /// <param name="isAlertMuted">
-    /// Mute check. A muted alert is still delivered (flagged <see cref="AlertOutcome.Muted"/>) so the host records it without sending.
+    /// Mute check. A muted alert is still delivered (flagged <see cref="AlertOutcome.Muted"/>) so the host records it unsent.
     /// </param>
     /// <param name="digestWindowReason">
-    /// #7083: Darling passes <c>MuteRuleService.DigestWindowReason</c>. A fire inside an open digest window with no matching mute
-    /// rule is delivered with <see cref="AlertOutcome.Hold"/> set and recorded as a digest row. Null (Lite) never holds.
+    /// #7083: a fire inside an open digest window with no matching mute rule is delivered with <see cref="AlertOutcome.Hold"/>
+    /// and recorded as a digest row. Null (Lite) never holds.
     /// </param>
     /// <param name="failedJobsFetcher">
-    /// The live msdb failed-jobs feed (serverKey, lookbackMinutes, ct), run by the host via <see cref="FailedJobsQuery"/>
-    /// with failures degraded to an empty list. Null disables the failed-jobs check.
+    /// Live msdb failed-jobs feed (<see cref="FailedJobsQuery"/>), failures degraded to an empty list. Null disables the check.
     /// </param>
     /// <param name="agentJobStepResolver">
-    /// #3497: live msdb job-name lookup (serverKey, parsed job/step keys, ct), run by the host via
-    /// <see cref="AgentJobStepQuery.BuildSql"/> with failures degraded to an empty map. Called only on the Long-Running Query
-    /// fire branch for sessions whose program_name parses as an Agent job step. Null disables the annotation.
+    /// Live msdb job-name lookup (<see cref="AgentJobStepQuery.BuildSql"/>, #3497), failures degraded to an empty map, called
+    /// only when a Long-Running Query fires on an Agent job step. Null disables the annotation.
     /// </param>
     /// <param name="resolutionCallback">
-    /// Optional condition-recovered hook (see <see cref="AlertResolution"/>). Null = resolutions are tracked but not reported.
+    /// Optional condition-recovered hook (<see cref="AlertResolution"/>). Null tracks resolutions without reporting them.
     /// </param>
     /// <param name="logger">Optional diagnostics logger.</param>
-    /// <param name="utcNow">Test seam for the cooldown clock; production leaves it null (UtcNow).</param>
+    /// <param name="utcNow">Test seam for the cooldown clock. Null means UtcNow.</param>
     /// <param name="readFailures">
-    /// Where a swallowed condition read is counted (#3013), because firing or resolving on absent evidence fabricates an alert
-    /// or a recovery. Null leaves the counting off.
+    /// Counts swallowed condition reads (#3013), since firing or resolving on absent evidence fabricates an alert or recovery.
+    /// Null leaves counting off.
     /// </param>
     /// <param name="escalationSeedReader">
-    /// #5715 part B: the alert-history read that seeds the six <see cref="TierEscalation"/> instances across a restart
-    /// (<see cref="EscalationSeed.ReaderFor"/>), called once per server key and family per process. A throw is logged and
-    /// counted, and retried on later sweeps until the seed ends. Null leaves the tier in memory only.
+    /// Alert-history read that seeds the <see cref="TierEscalation"/> instances after a restart
+    /// (<see cref="EscalationSeed.ReaderFor"/>, #5715), once per server key and family. A throw is logged, counted and retried
+    /// on later sweeps. Null leaves the tier in memory only.
     /// </param>
     /// <param name="overrides">
-    /// #5910: per-server and per-database threshold overrides, read through <see cref="IAlertThresholdOverrides.Resolve"/>
-    /// for every <see cref="AlertThresholdKey"/> member of <paramref name="settings"/>. Null (Lite) means every threshold is global.
+    /// Per-server and per-database threshold overrides (#5910), through <see cref="IAlertThresholdOverrides.Resolve"/>. Null
+    /// (Lite) means every threshold is global.
     /// </param>
     public AlertEngine(
         IAlertEngineSettings settings,

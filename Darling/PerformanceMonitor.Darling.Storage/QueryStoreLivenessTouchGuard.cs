@@ -11,47 +11,26 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one width of the liveness-touch guard, shared by every <c>last_seen</c> touch the Query Store fetch
-/// probe issues: <see cref="QueryStorePlanMap.TouchAndProbeSql"/>'s <c>touched</c> CTE, that statement's
-/// <c>dim_touch</c>, and the two sites of <see cref="QueryStoreTextStore.TouchSeenSql"/>.
+/// The one guard width for every <c>last_seen</c> touch by the Query Store fetch probe
+/// (<see cref="QueryStorePlanMap.TouchAndProbeSql"/> and <see cref="QueryStoreTextStore.TouchSeenSql"/>), so map and
+/// dimension rows cannot age out apart. <c>QueryStoreTouchGuardSingleSourceTests</c> pins it against its margin.
 ///
-/// <para><b>One constant</b>, so the map row and the dimension row cannot age out at different times.
-/// <c>QueryStoreTouchGuardSingleSourceTests</c> pins the width's relation to its margin.</para>
-///
-/// <para><b>A per-row predicate.</b> A row that keeps being referenced has its stamp refreshed at least once per guard window.
-/// Orphaning content needs a stamp as stale as the GC horizon. A wider guard reduces writes, not examinations: the verdict
-/// <c>SELECT</c> joins the whole batch regardless of this predicate.</para>
-///
-/// <para><b>Derived from the margin, not the horizon.</b> <c>DarlingRetention.ComputeMapCutoff</c> prunes the map at
-/// <c>now - (widestFactRetention + PruneMarginDays)</c> and <c>ComputeDimensionCutoff</c> at
-/// <c>now - (widestFactRetention + ChunkIntervalDays + 1)</c>. The retention term is the operator's and varies, the margin is
-/// reserved for this guard's staleness. So the width is a share of the margin and does not scale with retention.</para>
-///
-/// <para>It uses the TIGHTEST margin among the tables this touch writes, see <see cref="StampSkewMarginDays"/>.</para>
+/// <para>A referenced row is restamped once per window, and orphaning needs a stamp as old as the GC horizon. The width is
+/// a share of the prune margin, not of retention, using the tightest margin among the tables written
+/// (<see cref="StampSkewMarginDays"/>).</para>
 /// </summary>
 public static class QueryStoreLivenessTouchGuard
 {
     /// <summary>
-    /// The allowance the guard's staleness is sized against, in days: the SMALLEST <c>PruneMarginDays</c> of any table whose
-    /// <c>last_seen</c> this guard's touch writes, so one shared width is safe on all of them. A conservative proxy for the room
-    /// actually available.
+    /// The smallest <c>PruneMarginDays</c> of any table whose <c>last_seen</c> this touch writes, so one width is safe on all.
     ///
-    /// <para><b>Inclusion criterion.</b> A table contributes a term exactly when the touch writes its <c>last_seen</c>:
-    /// <c>query_store_plan_map</c> and <c>query_plan_dim</c> (<see cref="QueryStorePlanMap.TouchAndProbeSql"/>) and
-    /// <c>query_store_text_seen</c> (<see cref="QueryStoreTextStore.TouchSeenSql"/>, term <see cref="QueryStoreTextStore.PruneMarginDays"/>).
-    /// It is NOT every table with a <c>PruneMarginDays</c>.
-    /// <c>QueryStoreTouchGuardSingleSourceTests</c> checks the value, not the membership.</para>
+    /// <para>The touch writes <c>query_store_plan_map</c>, <c>query_plan_dim</c> and <c>query_store_text_seen</c>. Tests check the
+    /// value, not the membership. <c>query_plan_dim</c> needs no term, because
+    /// <see cref="QueryStorePlanMap.MarginOrderingHolds"/> pins <c>PruneMarginDays &lt; ChunkIntervalDays + 1</c>.
+    /// <see cref="PgStatementText.PruneMarginDays"/> is excluded: it has no guard site.</para>
     ///
-    /// <para><b>Proxy.</b> <c>PruneMarginDays</c> is the map's margin only while <c>ComputeMapCutoff</c>'s coupled arm wins. With
-    /// the plan-content knob enabled (default 21) the knob is the map's cutoff. Across shipped retention the least room is TWO days
-    /// (retention 1, knob off), 21 in the default configuration, so the one-day anchor keeps the guard inside it by a factor of two.</para>
-    ///
-    /// <para><c>query_plan_dim</c> needs no term: its room is <c>ChunkIntervalDays + 1</c> in <c>DarlingRetention.ComputeDimensionCutoff</c>, and
-    /// <see cref="QueryStorePlanMap.MarginOrderingHolds"/> pins <c>PruneMarginDays &lt; ChunkIntervalDays + 1</c>.</para>
-    ///
-    /// <para><see cref="PgStatementText.PruneMarginDays"/> is excluded. <see cref="PgStatementText"/> has no guard site: its conflict arm
-    /// advances <c>last_seen</c> under a monotonicity guard, and its margin keeps text outliving statistics rows, a different job. No
-    /// test covers the exclusion.</para>
+    /// <para>With the plan-content knob on, the knob is the map's cutoff. The least room across shipped retention is two days,
+    /// so the one-day anchor keeps a factor of two.</para>
     /// </summary>
     public const int StampSkewMarginDays =
         QueryStorePlanMap.PruneMarginDays < QueryStoreTextStore.PruneMarginDays
@@ -62,14 +41,9 @@ public static class QueryStoreLivenessTouchGuard
     public const int StampSkewMarginHours = StampSkewMarginDays * 24;
 
     /// <summary>
-    /// What share of <see cref="StampSkewMarginHours"/> the guard may consume, as a divisor.
-    ///
-    /// <para><b>Chosen, not measured.</b> Any value from 1 to <see cref="StampSkewMarginHours"/> stays inside the margin. The divisor
-    /// trades write volume against stamp freshness: <c>last_seen</c> is indexed, so every touch is a non-HOT update. At the old
-    /// 6-hour guard (#4250) the plan map and text tables took about 3.9 M touches a day, roughly 13.5% of one store's WAL.</para>
-    ///
-    /// <para>Half leaves 2x headroom inside the one-day margin for cadence, clock skew and a late sweep, and 4x against the
-    /// worst-case two-day room.</para>
+    /// The share of <see cref="StampSkewMarginHours"/> the guard may use, as a divisor. It trades write volume for stamp
+    /// freshness, since <c>last_seen</c> is indexed and every touch is a non-HOT update (#4250). Half keeps headroom in the
+    /// margin for cadence, clock skew and a late sweep.
     /// </summary>
     public const int MarginShareDivisor = 2;
 

@@ -15,38 +15,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// B-tree index bloat, ESTIMATED from catalog statistics with no page reads (#3234).
-///
-/// <para><c>pgstatindex</c> reads every page of the index, like <c>sys.dm_db_index_physical_stats</c> in <c>DETAILED</c> mode, which nobody schedules against
-/// production. This collector is the <c>LIMITED</c> equivalent. Every row carries the command that produces the exact figure on request. The exact census
-/// covered about 1 GiB per run, so indexes above that ceiling were never measured at any cadence, while the estimate covers them (#3234).</para>
-///
-/// <para>Accuracy is judged as <c>fillfactor - avg_leaf_density</c>, not <c>100 - avg_leaf_density</c>: a pristine fillfactor-90 index reads 89.98 to 91.48,
-/// so the latter invents about ten points of bloat and there is no constant to subtract (#2561).</para>
-///
-/// <para>Tuple-width model: a btree leaf tuple is <c>MAXALIGN(8 + null bitmap)</c> of header plus the per-attribute-aligned key data, plus a 4-byte line pointer.
-/// <c>pg_stats.avg_width</c> describes the entries that EXIST, so a nullable attribute contributes its ALIGNED width in that fraction of tuples. The null discount
-/// is applied to the aligned per-attribute width. Discounting the summed width before aligning (the ioguix query) collapses near-fully-null columns to nothing,
-/// and not discounting over-counts them and suppresses indexes as negative bloat.</para>
-///
-/// <para>Non-key INCLUDE columns are in the width, because a leaf tuple stores them, so the scan runs to <c>indnatts</c> rather than <c>indnkeyatts</c>.</para>
-///
-/// <para>Limits are reported per row. Deduplicated indexes (PostgreSQL 13+ stores duplicate keys once in a posting list) are denser than per-tuple arithmetic,
-/// so a correct model still over-predicts. Partial indexes cannot be modelled, because the row count available is the parent's. Both fall out as NEGATIVE bloat
-/// (#2561), and the on-request exact path covers them. Stale <c>reltuples</c> and dead index entries were tested as causes and refuted.</para>
-///
-/// <para>It needs no extension. It reads only <c>pg_class</c>, <c>pg_index</c>, <c>pg_attribute</c>, <c>pg_namespace</c> and <c>pg_stats</c>, but still reports whether
-/// pgstattuple is present, because that decides whether the escalation command needs a <c>CREATE EXTENSION</c> first (as <c>PgTableBloatStatsCollector</c> does).</para>
-///
-/// <para>It does need the <c>pg_stats</c> grant. <c>pg_stats</c> filters on <c>has_column_privilege</c> and <c>pg_monitor</c> confers no SELECT, so a role without
-/// <c>pg_read_all_data</c> sees no column widths and every index reports the widths-not-visible reason. See the runbook step "The one grant pg_monitor does not cover" (#2561).</para>
-///
-/// <para>No bloat percentage is stored from a density. The estimate is a page-count comparison, and its raw inputs (index pages, modelled tuple bytes, modelled
-/// leaf pages, fillfactor, parent row count) are stored beside it. The read ranks by reclaimable BYTES, never percentage, because a small index at a high percent
-/// outranks a large one worth far more, and page-count rounding dominates the percentage for indexes of a few thousand rows (#2561).</para>
-///
-/// <para>The pgstatindex columns stay and are written NULL, so the retained exact history stays readable and an on-request measurement has somewhere to land.
-/// NULL there means the row was estimated.</para>
+/// B-tree index bloat estimated from catalog statistics with no page reads (#3234): <c>pgstatindex</c> reads the whole index, and
+/// every row carries the command for the exact figure.
+/// <para>Judge against <c>fillfactor - avg_leaf_density</c>, not <c>100 - avg_leaf_density</c>, which invents bloat (#2561).</para>
+/// <para>Leaf tuple width: <c>MAXALIGN(8 + null bitmap)</c> header, aligned key and INCLUDE attributes (up to <c>indnatts</c>), and a
+/// 4-byte line pointer. The null fraction discounts each aligned attribute: discounting the summed width before aligning collapses
+/// near-null columns.</para>
+/// <para>Deduplicated (PG 13+) and partial indexes are over-predicted and show NEGATIVE bloat (#2561). No extension is needed, but
+/// pgstattuple presence is reported because it decides whether the exact command needs <c>CREATE EXTENSION</c>.</para>
+/// <para><c>pg_stats</c> filters on <c>has_column_privilege</c> and <c>pg_monitor</c> grants no SELECT, so a role without
+/// <c>pg_read_all_data</c> sees no widths (#2561).</para>
+/// <para>Reads rank by reclaimable bytes, never percentage (#2561). The pgstatindex columns are written NULL, which keeps exact
+/// history readable, and NULL there means estimated.</para>
 /// </summary>
 public sealed class PgIndexBloatCollector : PostgresCollectorDefinitionBase<PgIndexBloatCollector.Row>
 {

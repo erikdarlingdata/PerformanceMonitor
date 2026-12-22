@@ -19,31 +19,20 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V358 (#11247): <c>collect.query_stats_io_daily_cnt</c>, the stored count of distinct query hashes of one io daily day, per server. The
-/// long daily summary (<c>get_daily_summary_range</c>) counts a day's unique queries by reading every (day, hash) pair of the io daily
-/// for the window. A closed day's count never changes after the daily policy has refreshed it, so a stored count answers from one narrow row.
-/// <para>Key (server_id, bucket). <c>unique_hashes</c> is <c>count(DISTINCT query_hash)</c> of the day over every database, skipping NULL
-/// hashes as the read's <c>COUNT(query_hash)</c> does, so a day of only NULL hashes stores 0. <c>counted_at</c> is the key the verify
-/// sweep orders by.</para>
-/// <para><see cref="RecountDayAsync"/> deletes a day's rows and inserts them again from the io daily in one transaction, for all
-/// servers. A day is stored only below the boundary (<see cref="BoundarySql(string)"/>): the policy's window plus two whole days, so no
-/// policy run can refresh a stored day. The boundary is the larger of <see cref="BoundaryDays"/> and the policy job's <c>start_offset</c>
-/// plus two days (<see cref="EffectiveBoundaryDays"/>). The writer reads the offset in C# and a pass that cannot read it does nothing. A
-/// policy that refreshes from the beginning (<c>start_offset</c> NULL) can rewrite any day, so its boundary is
-/// <see cref="UnboundedBoundaryDays"/> back: every day reads live and the writer keeps no count. The read renders the same days from the
-/// job in SQL (<see cref="ReadBoundarySql"/>), so it stops trusting a stored day as soon as the policy can refresh it.</para>
-/// <para>A manual refresh of the io daily (<see cref="RollupBackfill"/>) is the only path that rewrites a closed day. It takes
-/// <see cref="LockKey"/> exclusively and deletes the range's count rows before and after the refresh (<see cref="DeleteRangeAsync"/>), so a
-/// crash leaves no stale count. The writer recounts under <c>pg_try_advisory_xact_lock_shared</c> on the same key and skips its pass when
+/// V358 (#11247): <c>collect.query_stats_io_daily_cnt</c>, the stored distinct query hash count per server and io daily day,
+/// so <c>get_daily_summary_range</c> need not count every (day, hash) pair. NULL hashes are skipped.
+/// <para><see cref="RecountDayAsync"/> replaces a day's rows for all servers in one transaction. A day is stored only below
+/// the boundary (<see cref="BoundarySql(string)"/>, <see cref="EffectiveBoundaryDays"/>), so no refresh policy run can
+/// change it. A policy that refreshes from the beginning gets <see cref="UnboundedBoundaryDays"/> and no counts, and a
+/// writer that cannot read the offset does nothing. The read computes the same boundary in SQL
+/// (<see cref="ReadBoundarySql"/>).</para>
+/// <para>A manual refresh (<see cref="RollupBackfill"/>) takes <see cref="LockKey"/> exclusively and deletes the range's
+/// counts before and after, so a crash leaves no stale count. The writer recounts under the shared try-lock and skips when
 /// refused.</para>
-/// <para>The pass (<see cref="RunPassAsync"/>, the hourly store-maintenance tick) deletes rows at or after the boundary, recounts up to
-/// <see cref="CatchUpDays"/> days with no row, newest first (the 7 and 30 day reads come before an old backlog), then recounts the
-/// <see cref="VerifyDays"/> stored days with the oldest <c>counted_at</c>. The verify sweep bounds a hand-run refresh with TimescaleDB's
-/// own call, a restore, and a rollback to an older build followed by a re-upgrade.</para>
-/// <para>The io daily has no purge. <see cref="PruneAsync"/> deletes the rows older than its oldest chunk, read from chunk metadata. When
-/// that read is null it deletes every row only if the io daily is missing or empty, and logs why. When the io daily has rows it deletes
-/// nothing and logs a Warning, so an unanswerable metadata read never wipes the counts.</para>
-/// <para>An older build never reads the table. See <c>docs/darling/admin.md</c> for the stale-count line.</para>
+/// <para><see cref="RunPassAsync"/> also re-verifies the oldest stored counts, which bounds a hand-run refresh, a restore,
+/// or a downgrade and re-upgrade.</para>
+/// <para>The io daily has no purge, so <see cref="PruneAsync"/> follows its oldest chunk, and never wipes counts on an
+/// unanswerable metadata read. See <c>docs/darling/admin.md</c> for the stale-count line.</para>
 /// </summary>
 public static class QueryStatsIoDailyCount
 {
@@ -206,14 +195,11 @@ END";
     }
 
     /// <summary>
-    /// Takes <see cref="LockKey"/> as an exclusive session lock. A refresh of the io daily holds it from before the count rows are
-    /// deleted until after the last delete.
-    /// <para>The lock is polled with <c>pg_try_advisory_lock</c>, never the blocking <c>pg_advisory_lock</c>, whose wait would end on the
-    /// connection's command timeout (#11247, see <c>StartupFailureTriage</c>). A refused try waits
-    /// <see cref="RollupBackfill.ConcurrentRefreshDelay"/> and tries again, up to <paramref name="attempts"/> tries and while
-    /// <paramref name="budgetLeft"/> (when given) exceeds the delay, telling <paramref name="concurrentWait"/> each refused try's time
-    /// plus its wait. Out of tries or budget it throws a <see cref="PostgresException"/> with
-    /// <see cref="RollupBackfill.ConcurrentRefreshSqlState"/>, as the refresh's own retry does.</para>
+    /// Takes <see cref="LockKey"/> as an exclusive session lock, which an io daily refresh takes before the first count
+    /// delete and releases after the last. It polls <c>pg_try_advisory_lock</c>, since a blocking wait would end on the command
+    /// timeout (#11247, <c>StartupFailureTriage</c>). <paramref name="concurrentWait"/> is told each refused try's time plus
+    /// wait. Out of <paramref name="attempts"/> or <paramref name="budgetLeft"/> it throws a <see cref="PostgresException"/>
+    /// with <see cref="RollupBackfill.ConcurrentRefreshSqlState"/>.
     /// </summary>
     public static async Task AcquireLockAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken, int attempts = RollupBackfill.ConcurrentRefreshAttempts,
@@ -419,12 +405,9 @@ LIMIT $1";
     }
 
     /// <summary>
-    /// The retention step: deletes the rows older than the io daily's oldest chunk, read from chunk metadata because no row probes the
-    /// io daily, whose old chunks are compressed. Returns the rows deleted.
-    /// <para>When the metadata reads null, every row is deleted only if the io daily is missing or has no row, with one Information
-    /// line. When the io daily has rows but the read was null or failed with a missing-relation error (a role that cannot see it, or no
-    /// <c>timescaledb_information</c>), nothing is deleted and one Warning names the reason, so an unanswerable read never wipes the
-    /// counts.</para>
+    /// The retention step: deletes rows older than the io daily's oldest chunk (read from chunk metadata, since old chunks are
+    /// compressed) and returns how many. On a null read or a missing-relation error, every row goes only if the io daily is
+    /// missing or empty. Otherwise nothing is deleted and a Warning names why, so an unanswerable read never wipes the counts.
     /// </summary>
     public static Task<long> PruneAsync(NpgsqlDataSource dataSource, ILogger? logger, CancellationToken cancellationToken)
         => PruneAsync(dataSource, logger, OldestChunkSql, cancellationToken);

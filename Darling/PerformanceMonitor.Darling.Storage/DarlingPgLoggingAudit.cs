@@ -15,31 +15,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The logging-settings audit for a PostgreSQL target (#3607): which logging GUCs produce the lines they can, judged facet by facet from the stored
-/// <c>pg_settings</c> snapshot, with what each unlocks, the recommended value and its cost, and the remedy in the syntax the hosting flavour needs.
-/// <para>A target with <c>log_lock_waits</c>, <c>log_temp_files</c>, <c>log_autovacuum_min_duration</c>, <c>log_checkpoints</c>,
-/// <c>log_connections</c>, <c>log_disconnections</c> and <c>log_min_duration_statement</c> all off looks identical to an instrumented one from every
-/// other read, and the operator finds out at incident time. This answers it per setting, since each has its own cost and consumer.</para>
-/// <para>A READ and not a collector: every setting is a plain core GUC that <c>PgServerConfigCollector</c> already stores hourly, so the judgment is a
-/// pure function over stored rows. No table, no schema rung. The snapshot's <c>collection_time</c> is the audit's <c>captured_at</c>.
-/// <c>PgPlanCaptureReadinessCollector</c> persists because it must PROBE the target.</para>
-/// <para>Four verdicts, and <c>partial</c> is not a lesser <c>instrumented</c>. <c>instrumented</c> writes every line, <c>off</c> none, <c>unknown</c>
-/// means the setting is not in the snapshot and nothing is inferred, <c>partial</c> means a THRESHOLD filters (statements under N ms, temp files
-/// under N kB, autovacuum runs under N ms) and the row states what falls below. For two settings the threshold is the RECOMMENDED posture:
-/// <c>log_min_duration_statement</c> of 0 logs every statement and #2565 measured that capture-everything shape at 31 percent of throughput.
-/// The summary names <c>off</c> and <c>unknown</c> as actionable, and a <c>partial</c> row's <c>cost_note</c> says whether the threshold is the recommendation.</para>
-/// <para>One facet can rest on two settings. PostgreSQL 19 limited <c>log_autovacuum_min_duration</c> to vacuum and added
-/// <c>log_autoanalyze_min_duration</c>. From <c>server_version_num</c> 19 the autovacuum facet judges both: <c>instrumented</c> only when both write
-/// every run, <c>unknown</c> when one is instrumented and the other is absent, otherwise <c>partial</c>. <see cref="Facet.Companion"/> carries the second setting.</para>
-/// <para>Every facet says <c>SHIPPED</c> with the read that consumes its lines: #3602 temp files, #3603 autovacuum, lock waits, connections and
-/// checkpoints (#12057), and <c>log_min_duration_statement</c> (#12049, the slow_statement family stores the masked statement). The log is
-/// worth filling whichever tool reads it.</para>
-/// <para>Plan capture's own settings (<c>shared_preload_libraries</c>, <c>auto_explain.log_min_duration</c>, <c>log_line_prefix</c>, <c>lc_messages</c>)
-/// are listed beside the readiness facet that owns each and not re-judged, since <c>get_pg_plan_capture_readiness</c> judges them. <c>lc_messages</c> matters
-/// to every row because the parsers match English text.</para>
-/// <para>Hosting flavour comes from the snapshot and not the registry: <c>MonitoredEngineKind</c> separates only Aurora, while self-hosted and RDS need
-/// OPPOSITE remedies (<c>ALTER SYSTEM</c> plus reload, or a parameter group where <c>ALTER SYSTEM</c> is refused). Any <c>rds.*</c> GUC in the snapshot is
-/// the evidence, and the response says how it decided.</para>
+/// The logging-settings audit for a PostgreSQL target (#3607): per logging GUC a verdict, what it unlocks, the recommended
+/// value and cost, and the remedy. A pure function over the stored <c>pg_settings</c> snapshot: no table, no schema rung.
+/// <para><c>unknown</c> means the setting is not in the snapshot and nothing is inferred. <c>partial</c> means a threshold
+/// filters. For some, such as <c>log_min_duration_statement</c>, the threshold is the recommendation, because logging every
+/// statement is costly (#2565). A <c>partial</c> row's <c>cost_note</c> says which.</para>
+/// <para>From <c>server_version_num</c> 19 <c>log_autovacuum_min_duration</c> covers vacuum only, so the autovacuum facet also
+/// judges <c>log_autoanalyze_min_duration</c> (<see cref="Facet.Companion"/>).</para>
+/// <para>Plan capture's settings are listed but not re-judged (<c>get_pg_plan_capture_readiness</c> judges them).
+/// <c>lc_messages</c> matters to every row because the parsers match English text.</para>
+/// <para>Hosting flavour comes from any <c>rds.*</c> GUC in the snapshot, not the registry: self-hosted and RDS need opposite
+/// remedies (<c>ALTER SYSTEM</c> plus reload, or a parameter group where <c>ALTER SYSTEM</c> is refused).</para>
 /// </summary>
 public static class DarlingPgLoggingAudit
 {
@@ -53,7 +39,7 @@ public static class DarlingPgLoggingAudit
     public const string ReadinessTool = "get_pg_plan_capture_readiness";
 
     /// <param name="Setting">The GUC.</param>
-    /// <param name="Value">What the snapshot holds, verbatim, or null when the setting is not in it.</param>
+    /// <param name="Value">The snapshot value verbatim, or null when the setting is not in it.</param>
     /// <param name="Unit">The unit <c>pg_settings</c> reports for a numeric setting.</param>
     /// <param name="DefaultValue">The compiled-in default, from the same snapshot.</param>
     /// <param name="Source">Where the value came from.</param>
@@ -63,13 +49,12 @@ public static class DarlingPgLoggingAudit
     /// <param name="Consumer">The Darling family that reads the lines.</param>
     /// <param name="Recommended">The value to set.</param>
     /// <param name="CostNote">What the recommended value costs, and when to deviate from it.</param>
-    /// <param name="Remedy">The change, in the syntax this server's hosting flavour needs, or why none is needed.</param>
-    /// <param name="ScopeNote">Set when the value came from a per-role or per-database override the monitoring
-    /// connection resolved, so the server-wide value may differ.</param>
+    /// <param name="Remedy">The change in the hosting flavour's syntax, or why none is needed.</param>
+    /// <param name="ScopeNote">Set when a per-role or per-database override resolved, so the server-wide value may differ.</param>
     /// <param name="PendingRestart">The file and the running server disagree, so the value judged is the RUNNING one.</param>
     /// <param name="RestartNote">The consequence of <paramref name="PendingRestart"/>, null when the two agree.</param>
-    /// <param name="Companion">The second setting a facet's verdict rests on, or null when the facet is one setting. On
-    /// PostgreSQL 19 and later the autovacuum facet carries <c>log_autoanalyze_min_duration</c> here.</param>
+    /// <param name="Companion">The second setting the verdict rests on (<c>log_autoanalyze_min_duration</c> on PostgreSQL 19+),
+    /// or null.</param>
     public sealed record Facet(
         string Setting,
         string? Value,

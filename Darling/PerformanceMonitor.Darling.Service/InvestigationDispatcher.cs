@@ -21,45 +21,29 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The dispatch hook of Level 1 investigations (#5632 Phase A): for an alert about to be sent, or whose history row was just written, it
-/// resolves the alert's agent route and hands it to <see cref="InvestigationRequestStore.OpenOrJoinAsync"/>, which opens a request, joins the
-/// alert to an open or claimed one of the same server and family while its alerts keep firing (within 30 minutes of its latest alert, up to
-/// 4 hours after its first), or refuses at the route's limit.
+/// The dispatch hook of Level 1 investigations (#5632): resolves an alert's agent route and hands it to
+/// <see cref="InvestigationRequestStore.OpenOrJoinAsync"/>, which opens a request, joins an open one of the same server
+/// and family, or refuses at the route's limit.
 ///
-/// <para>Call sites: <see cref="DarlingAlertDeliverer"/> per row (a Per-event split writes a row per incident) and
-/// <see cref="DarlingFindingAlertSender.SendFindingAlertAsync"/> for a single page (never a digest, which is a batch) call
-/// <see cref="OpenForWebhookAsync"/> before the send and before <c>RecordAlertAsync</c>. <see cref="DarlingFindingAlertSender.SendFindingSummaryAsync"/>
-/// calls <see cref="DispatchAsync"/> per held page it names, after its row is written. The other <c>RecordAlertAsync</c> callers write resolution
-/// rows only, which are not alerts.</para>
+/// <para>Per-row deliveries and single finding pages call <see cref="OpenForWebhookAsync"/> before the send and before
+/// <c>RecordAlertAsync</c>. A finding summary calls <see cref="DispatchAsync"/> per page after its row is written.</para>
 ///
-/// <para>Never starts one: a muted alert, an alert whose metric has no family in <see cref="InvestigationFamily.Of"/> (daily reports,
-/// recovery alerts), or an alert no route sends to an agent (<see cref="NotificationRouter.ResolveAgent"/> answers null).</para>
+/// <para>Never starts one for a muted alert, a metric with no <see cref="InvestigationFamily.Of"/> family, or an alert no
+/// route sends to an agent (<see cref="NotificationRouter.ResolveAgent"/>).</para>
 ///
-/// <para>The request's alert row carries the history row's <see cref="AlertHistoryRecord.AlertTimeUtc"/> (written into
-/// <c>config_alert_log.alert_time</c>), its server and metric, the values the history row stores (<see cref="InvestigationAlertFacts"/>, #5821),
-/// and the dedup key the send path derives (<see cref="WebhookAlertService.DerivePagerDutyDedupKeyForSend"/>) followed by every incident's own
-/// key. The keys are the link only and never decide a join (#5632), since the send path's key is the constant <c>{server}:{metric}</c> for an
-/// alert with no incidents.</para>
+/// <para>The dedup keys are a link only and never decide a join: an alert with no incidents has the constant
+/// <c>{server}:{metric}</c> (#5632).</para>
 ///
-/// <para>#5821: <see cref="OpenForWebhookAsync"/> runs before the channels post and before the row is written, with the instant the row will
-/// carry, so the generic webhook's <c>{{investigation_json}}</c> token can name the request. Only an alert with an agent route waits on the
-/// store there. The wait is the open or join, plus one read-back only when the webhook's body template has the token, each under the store's
-/// command timeout. The finding summary still dispatches after its row, because one page naming several alerts is no one request's own.</para>
+/// <para>Only an alert with an agent route waits on the store before the send, so the webhook's
+/// <c>{{investigation_json}}</c> token can name the request (#5821). The brief stays NULL until an agent claims it.</para>
 ///
-/// <para>The brief is not composed here: it is built when an agent claims the request (<see cref="InvestigationRequestStore.SetBriefAsync"/>
-/// needs the claim id), so the dispatcher leaves <c>brief</c> NULL.</para>
+/// <para>A new request, or a journaled join, fires <see cref="InvestigationOpenSignal.Opened"/> to wake long-polls (#5822,
+/// #6003).</para>
 ///
-/// <para>Long-poll wake-up (#5822, #6003): when the store answers <see cref="InvestigationOpenOutcome.Opened"/>, or a join it journaled as
-/// <c>joined</c> (a new metric or a higher severity), the dispatcher fires <see cref="InvestigationOpenSignal.Opened"/> through the
-/// <c>opened</c> delegate, waking every <c>wait_for_investigation_requests</c> call on the route. The signal carries nothing: the woken call
-/// reads the committed request.</para>
+/// <para>Never throws, cancellation included: a caller's catch would report a sent page as undelivered. A slow store is
+/// bounded by the command timeout and <see cref="WithLockTimeout"/>.</para>
 ///
-/// <para>Never throws: a failure, cancellation included, is logged and the delivery goes on, because the callers' catch would turn a throw
-/// into a null delivery that misreports a sent page. Store connections carry a 5-second <c>lock_timeout</c> (<see cref="WithLockTimeout"/>);
-/// a slow store is bounded by the command timeout.</para>
-///
-/// <para>Shared core (#5820): the rules live in <see cref="InvestigationDispatchCore"/> in <c>PerformanceMonitor.Notifications</c> so Lite runs
-/// the same ones. This wrapper adds the PostgreSQL store, the lock timeout, the process's open signal, and the webhook token read-back.</para>
+/// <para>The rules live in <see cref="InvestigationDispatchCore"/>, shared with Lite (#5820).</para>
 /// </summary>
 public sealed class InvestigationDispatcher
 {
@@ -71,13 +55,15 @@ public sealed class InvestigationDispatcher
     private readonly McpDataDetail _dataDetail;
 
     /// <param name="store">The store, over a data source built from <see cref="WithLockTimeout"/>.</param>
-    /// <param name="settings">The live alert settings: the route list and the PagerDuty auto-resolve flag are read per call.</param>
+    /// <param name="settings">Live alert settings, read per call.</param>
     /// <param name="logger">Where a failure is logged.</param>
-    /// <param name="dataDetail">#5821: the <c>mcp.dataDetail</c> level the webhook token's brief is masked at. The default is the strictest.</param>
-    /// <param name="openSignal">Fired when a request opens (#5822); null fires nothing.</param>
-    /// <param name="keys">#6066: the store's pseudonym key source, read over the owner connection when the token's brief is masked at <c>metadataOnly</c>; null numbers per answer.</param>
-    /// <param name="agentGate">#6005: asked with the server id and metric before an agent request is opened or joined. False holds the agent
-    /// request back and nothing else. Null (every caller but the worker) holds nothing back.</param>
+    /// <param name="dataDetail">The <c>mcp.dataDetail</c> level the webhook token's brief is masked at (#5821). Defaults to the
+    /// strictest.</param>
+    /// <param name="openSignal">Fired when a request opens (#5822). Null fires nothing.</param>
+    /// <param name="keys">Pseudonym key source, read over the owner connection when masking at <c>metadataOnly</c> (#6066).
+    /// Null numbers per answer.</param>
+    /// <param name="agentGate">Asked with server id and metric before opening or joining (#6005). False holds back only the
+    /// agent request. Null holds nothing back.</param>
     public InvestigationDispatcher(InvestigationRequestStore store, IAlertSettings settings, ILogger logger,
         McpDataDetail dataDetail = McpDataDetail.MetadataOnly, InvestigationOpenSignal? openSignal = null,
         Func<string, string, CancellationToken, Task<bool>>? agentGate = null, IPseudonymKeySource? keys = null)
@@ -140,12 +126,10 @@ public sealed class InvestigationDispatcher
             currentValueText, numericCurrentValue, thresholdValueText, numericThresholdValue, muted, detailText, contextJson);
 
     /// <summary>
-    /// #5821: opens or joins the request for an alert about to be sent and recorded, and returns the generic webhook's
-    /// <c>{{investigation_json}}</c> value (<see cref="InvestigationWebhookToken"/>), or null when no request was opened or joined.
-    /// Call it before the send, with the exact <paramref name="alertTimeUtc"/> the history row will carry and <paramref name="facts"/> holding the
-    /// values it will store, and do not also call <see cref="DispatchAsync"/> for that row. The request is read back only when the webhook's
-    /// body template has the token (<see cref="WebhookAlertService.TemplateCarriesInvestigationToken"/>), otherwise the value names the id only.
-    /// Never throws: a failed read-back or an unrenderable brief still renders the request id.
+    /// Opens or joins the request for an alert about to be sent, and returns the webhook's <c>{{investigation_json}}</c> value
+    /// (<see cref="InvestigationWebhookToken"/>), or null when none opened or joined (#5821). Call it before the send with the
+    /// exact <paramref name="alertTimeUtc"/> and <paramref name="facts"/> the history row will carry, and do not also call
+    /// <see cref="DispatchAsync"/> for that row. Never throws: a failed read-back still renders the request id.
     /// </summary>
     public Task<string?> OpenForWebhookAsync(
         string serverId, string serverName, string metricName, bool muted, DateTime alertTimeUtc, AlertContext? context,
