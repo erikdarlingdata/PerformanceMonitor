@@ -526,7 +526,7 @@ public sealed class LongQueryTraceDropRetry
 }
 
 /// <summary>
-/// A long-query trace reconcile that could not finish its drops (on Azure SQL Database, listing or some databases; else
+/// A long-query trace reconcile that could not finish its drops (on Azure SQL Database, listing or some databases, else
 /// the server session, <see cref="ForServer"/>). The reconcile is not marked done, so it retries up to
 /// <see cref="LongQueryTraceDatabases.DropAttemptCap"/> passes, then hourly (<see cref="LongQueryTraceDropRetry"/>).
 /// Drop failures arrive as this type, so the general handler stays for the create side.
