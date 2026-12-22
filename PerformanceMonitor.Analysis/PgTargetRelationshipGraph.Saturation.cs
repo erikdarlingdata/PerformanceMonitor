@@ -11,14 +11,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The saturation chain: <c>PG_CONNECTION_SATURATION</c> ↔ <c>Lock</c>-type waits, and ↔ <c>PG_IDLE_IN_TRANSACTION</c>.
-/// The idle fact's edges into all three chains (blocking, xmin, saturation) are declared here, including the
-/// vacuum-side edge, as are the edges from the Lock waits and the idle fact into <c>PG_BLOCKING_CHAIN</c>. The chain's
-/// own edges are in <c>PgTargetRelationshipGraph.Blocking.cs</c>.
-///
-/// <para>No edge to <c>CONFIG_PG_MAX_CONNECTIONS</c> or <c>CONFIG_PG_SUPERUSER_RESERVED</c>: both score 0 and are stated
-/// in the saturation advice. The idle edge is gated on the same <c>peak_idle_in_transaction_share</c> as the amplifier,
-/// so the two agree about whether parked sessions fill the pool.</para>
+/// The saturation chain: <c>PG_CONNECTION_SATURATION</c> with <c>Lock</c> waits and with <c>PG_IDLE_IN_TRANSACTION</c>. The idle fact's
+/// edges into the blocking, xmin and saturation chains are declared here (including vacuum-side), as are the Lock-wait and idle edges into
+/// <c>PG_BLOCKING_CHAIN</c>, whose own edges are in <c>PgTargetRelationshipGraph.Blocking.cs</c>.
+/// <para>No edge to <c>CONFIG_PG_MAX_CONNECTIONS</c> or <c>CONFIG_PG_SUPERUSER_RESERVED</c>: both score 0 and the advice states them. The
+/// idle edge is gated on the amplifier's <c>peak_idle_in_transaction_share</c>, so the two agree on whether parked sessions fill the
+/// pool.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

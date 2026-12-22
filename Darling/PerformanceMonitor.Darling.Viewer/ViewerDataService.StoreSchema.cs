@@ -21,13 +21,13 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Probes the store's effective schema version through <c>information_schema</c> (<c>pg_indexes</c> for the V22 index sentinel),
-    /// the version the connect gate reads (finding B1). <c>darling_schema_version</c> is owner-only and even <c>MAX(version)</c> can
-    /// throw 42501, so this checks which schema objects exist, which any role can see. <see cref="MapProbedSchemaVersion"/> reduces the flags.
-    /// <para>V23 makes <c>collection_log</c> a TimescaleDB hypertable and is a no-op on plain PostgreSQL, so its sentinel is
-    /// "is a hypertable OR no <c>timescaledb</c> extension". It reads core <c>pg_inherits</c>, because
-    /// <c>timescaledb_information.hypertables</c> does not exist without the extension and would throw the whole probe.
-    /// Its plain-PG arm is true for every plain-PG store, so <see cref="MapProbedSchemaVersion"/> gates it behind the V22 sentinel.</para>
+    /// Probes the store's effective schema version through <c>information_schema</c> (and <c>pg_indexes</c> for V22), for the connect gate
+    /// (finding B1). <c>darling_schema_version</c> is owner-only and can throw 42501, so this checks which objects exist, which any role
+    /// can see.
+    /// <para>V23 (<c>collection_log</c> hypertable) is a no-op on plain PostgreSQL, so its sentinel is "is a hypertable OR no
+    /// <c>timescaledb</c> extension", read from core <c>pg_inherits</c> (<c>timescaledb_information.hypertables</c> would throw the probe
+    /// without the extension). That plain-PG arm is always true there, so <see cref="MapProbedSchemaVersion"/> gates it
+    /// behind the V22 sentinel.</para>
     /// </summary>
     public const string StoreSchemaProbeSql = @"
 SELECT
