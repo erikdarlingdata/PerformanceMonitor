@@ -36,12 +36,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ---------------- store disk pressure (fleet-level, polled) ---------------- */
 
     /// <summary>
-    /// Pure disk-pressure decision at the shipped defaults: under pressure when FREE space is below
-    /// <see cref="DiskFreeWarnPercent"/> of the total AND below <see cref="DiskFreeWarnFloorGb"/> absolute (#3528). A
-    /// non-positive total is "can't tell" (false).
-    /// <para><paramref name="percentFree"/> is the measured value, returned so the fire site stores a numeric instead of
-    /// scanning <paramref name="reason"/> for digits (#1881). It is set whenever the total is usable, so 0 always means a full
-    /// volume.</para>
+    /// Under pressure when free space is below <see cref="DiskFreeWarnPercent"/> AND below <see cref="DiskFreeWarnFloorGb"/>
+    /// (#3528). A non-positive total is false. <paramref name="percentFree"/> is stored as a numeric (#1881), so 0 means a full volume.
     /// </summary>
     internal static bool IsDiskPressure(long freeBytes, long totalBytes, out string reason, out double percentFree)
         => IsDiskPressure(freeBytes, totalBytes, DiskFreeWarnPercent, DiskFreeWarnFloorGb, out reason, out percentFree);
@@ -101,13 +97,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the fleet-level Store Disk Pressure condition: fire once on entry, re-fire only after the alert cooldown,
-    /// write one "Store Disk Pressure Resolved" row on recovery. Gated on the master alerts switch. A null free/total (a remote
-    /// BYO store whose volume the service cannot see) is a no-op.
-    /// <paramref name="storeSizeBytes"/> is context for the alert text only, never the trigger, which is why the text names the
-    /// sample rather than the current size (#3199). <paramref name="storeSizeEstimated"/> (#6245) is that row's
-    /// <c>size_estimated</c>: true marks the figure "~" and "(estimate)". The worker calls
-    /// <see cref="EvaluateDiskPressureAsync"/>.
+    /// Edge-applies Store Disk Pressure, gated on the master switch. A null free/total (unseen remote volume) is a no-op.
+    /// <paramref name="storeSizeBytes"/> is text context only, never the trigger (#3199).
+    /// <paramref name="storeSizeEstimated"/> (#6245) marks that figure "~" and "(estimate)".
     /// </summary>
     internal async Task ApplyDiskPressureAsync(
         long? freeBytes, long? totalBytes, long? storeSizeBytes, CancellationToken cancellationToken,
@@ -283,16 +275,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the fleet-level Store Growth condition (#9000). Each line an alert names (the store line and every crossed
-    /// object) keeps its own mark (#10871). An alert is sent when a crossed line is new, or after its
-    /// <see cref="StoreGrowthSettleWindow"/> has grown to <see cref="StoreGrowthWorseningFactor"/> times its mark, and the shared
-    /// cooldown has run out. Only the store line and the objects the text lists (<see cref="StoreGrowthVerdict.Listed"/>) can
-    /// send it. Inside a line's window its growth only raises its mark. A line stays open only while each reading judges it
-    /// crossed or held, and the judge keeps it crossed while it grows two days running over its line (#10897). The first reading
-    /// that judges the store line against a typical day with no line crossed or held clears the state and, if the alert had
-    /// fired, writes one "Store Growth Resolved" row. A null reading (failed read), an unjudgeable store line (too few hourly
-    /// samples), a store line with no typical day, and a held line with no growth value change nothing, except that a line judged
-    /// neither crossed nor held is closed, on a missing store-line day too (#10911).
+    /// Edge-applies Store Growth (#9000). Each named line keeps its own mark (#10871), and an alert needs a new crossed line, or
+    /// growth to <see cref="StoreGrowthWorseningFactor"/> times the mark after <see cref="StoreGrowthSettleWindow"/>, plus the cooldown.
+    /// A line stays open while judged crossed or held (#10897), and one judged neither is closed even on a missing store-line day (#10911).
+    /// A failed or unjudgeable reading changes nothing else.
     /// </summary>
     internal async Task ApplyStoreGrowthAsync(StoreGrowthReading? reading, long? freeBytes, CancellationToken cancellationToken)
     {
@@ -596,11 +582,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         || (reading.WorstRatio is double ratio && ratio >= prior.Ratio * AutovacuumWorseningFactor);
 
     /// <summary>
-    /// The worker's hourly autovacuum entry point. Skips the read when the master alerts switch is off, reads the store once
-    /// (<see cref="StoreAutovacuumReader"/>), and hands the reading to <see cref="ApplyAutovacuumBehindAsync"/> in the
-    /// disk-pressure sweep's failure isolation. A failed read changes no state: it neither counts toward the two reads nor
-    /// resolves a standing alert. <paramref name="managedStore"/> only picks the sentence that says where to change a PostgreSQL
-    /// setting.
+    /// The worker's hourly autovacuum entry point, gated on the master switch. A failed read changes no state: it neither counts
+    /// toward the two reads nor resolves. <paramref name="managedStore"/> picks where the text says to change a setting.
     /// </summary>
     public async Task EvaluateAutovacuumBehindAsync(
         NpgsqlDataSource postgres, bool managedStore, CancellationToken cancellationToken)
@@ -639,11 +622,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the fleet-level Store Autovacuum Behind condition (#7368). A reading with a table over the line counts toward
-    /// <see cref="AutovacuumBehindReadsToFire"/>, and the alert fires on the second such read in a row. It re-fires only when
-    /// worse than the last alert (<see cref="AutovacuumBehindWorsened"/>) and the shared cooldown has run out. The first read with
-    /// no table over the line clears the count and, if the alert had fired, writes one "Store Autovacuum Behind Resolved" row. A
-    /// null reading (failed read) changes nothing. Gated on the master alerts switch.
+    /// Edge-applies Store Autovacuum Behind (#7368): fires on the second read in a row over the line, re-fires only when worse
+    /// (<see cref="AutovacuumBehindWorsened"/>) and past cooldown. A null reading changes nothing.
     /// </summary>
     internal async Task ApplyAutovacuumBehindAsync(
         StoreAutovacuumReading? reading, bool managedStore, CancellationToken cancellationToken)
@@ -870,11 +850,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the fleet-level Store Vacuum Stalled condition (#8950). A reading with a stalled table counts toward
-    /// <see cref="VacuumStalledReadsToFire"/>, and the alert fires on the second such read in a row. It re-fires only when worse
-    /// than the last alert (<see cref="VacuumStalledWorsened"/>) and the shared cooldown has run out. The first read with no
-    /// stalled table clears the count and, if the alert had fired, writes one "Store Vacuum Stalled Resolved" row. A null
-    /// reading (failed read) changes nothing. Gated on the master alerts switch.
+    /// Edge-applies Store Vacuum Stalled (#8950): fires on the second stalled read in a row, re-fires only when worse
+    /// (<see cref="VacuumStalledWorsened"/>) and past cooldown. A null reading changes nothing.
     /// </summary>
     internal async Task ApplyVacuumStalledAsync(
         StoreVacuumStalledReading? reading, bool managedStore, CancellationToken cancellationToken)
@@ -1039,11 +1016,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the fleet-level "some custom alert rules are broken or never firing" condition from the
-    /// <see cref="CustomAlertHealthReport"/>: fire once on entry, again when a rule joins the unhealthy set (naming the new ones,
-    /// #5493), repeat per <c>connection_refire_minutes</c>, and write one resolution row when every rule is healthy. One alert
-    /// aggregates all unhealthy rules, because a <c>pg_*</c> rename can break many at once. Gated on the master alerts switch.
-    /// The detail never contains the compiled SQL, only the rule id/name and the catalog parse error.
+    /// Edge-applies the one fleet-level alert for broken or never-firing custom rules, again when a rule joins (#5493).
+    /// The detail carries only rule id/name and parse error, never the compiled SQL.
     /// </summary>
     internal async Task ApplyCustomRuleHealthAsync(CustomAlertHealthReport report, CancellationToken cancellationToken)
     {
@@ -1301,18 +1275,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the fleet-level "a mute rule has outlived its reason" condition (#3306): a rule that is enabled, has no
-    /// expiry, and is older than <see cref="StaleMuteAge"/>. A mute is a blind spot that nothing else reports, and all three
-    /// halves are needed: an unbounded rule alone may be deliberate, a rule with an expiry has its reviewer built in, and a
-    /// disabled rule suppresses nothing.
-    /// <para>Two exclusions (#7183): a recurring rule with a real bound (it leaves at least an hour of every day unmuted or skips
-    /// a weekday, see <see cref="MuteRecurrence.CoversNearlyEveryHour"/>), and a digest rule, which suppresses nothing. A
-    /// recurring rule open 23 hours or longer on all seven days has no bound and is reported.</para>
-    /// <para>It never deletes or expires a rule: silent un-muting would flood the channel unannounced.</para>
-    /// <para>Severity follows blast radius: a rule that constrains nothing (<see cref="MuteRule.MatchesEveryAlert"/>) is
-    /// CRITICAL, a scoped rule is WARNING.</para>
-    /// <para>A standing condition that re-states on its own <see cref="StaleMuteRefire"/>, not the shared cooldown. One
-    /// resolution row when no rule qualifies. Gated on the master alerts switch.</para>
+    /// Edge-applies "a mute rule has outlived its reason" (#3306): enabled, no expiry, older than <see cref="StaleMuteAge"/>.
+    /// Excludes digest rules and recurring rules with a real bound (#7183, <see cref="MuteRecurrence.CoversNearlyEveryHour"/>).
+    /// <para>Never deletes or expires a rule, since silent un-muting floods the channel. CRITICAL when the rule
+    /// <see cref="MuteRule.MatchesEveryAlert"/>, else WARNING. Re-states on <see cref="StaleMuteRefire"/>.</para>
     /// </summary>
     internal async Task ApplyStaleMuteRulesAsync(
         IReadOnlyList<MuteRule> rules, CancellationToken cancellationToken)
@@ -1414,17 +1380,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The one mute rule that deliberately silences this alert, or null (#3348). The shared <c>_isAlertMuted</c> seam cannot be
-    /// asked, because a blanket rule matches every alert, this one included, and honoring it would lose the report where it matters
-    /// most.
-    /// <para>"Explicit" is the matcher's own answer: the metric dimension is exact full-string equality
-    /// (<see cref="MuteRule.NamesMetric"/>, as in <see cref="MuteRule.MatchesAt"/>) with no substring, glob or regex form, so a
-    /// rule either spells out <see cref="StaleMuteMetric"/> or does not constrain metrics, and a blanket mute never reaches this
-    /// decision. A naming rule must still pass the full matcher against this alert's context, so a rule scoped to a monitored
-    /// server, or carrying a database or wait pattern, does not match. The context carries the same server label as the fired row
-    /// (<see cref="StoreServerLabel"/> or the opted-in <c>peers.storeName</c>, #3500).</para>
-    /// <para>Judged on the injected clock via <see cref="MuteRule.MatchesAt"/>, so expiry is read on the instant the ages are. A
-    /// muted alert is still recorded in history, naming the rule that silenced the channels.</para>
+    /// The mute rule that explicitly silences this alert, or null (#3348). The shared <c>_isAlertMuted</c> seam is not used,
+    /// because a blanket rule would mute this report. A rule must name <see cref="StaleMuteMetric"/>
+    /// (<see cref="MuteRule.NamesMetric"/>, exact match) and pass the full matcher with the fired row's server label (#3500).
+    /// <para>A muted alert is still recorded in history, naming the rule.</para>
     /// </summary>
     private MuteRule? FindExplicitMute(IReadOnlyList<MuteRule> rules, DateTime now)
     {
@@ -1451,11 +1410,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Renders the stale-mute alert's one-line summary and multi-line <c>detail_text</c>. Each rule line starts with
-    /// <c>"- Rule &lt;id&gt;"</c>, which <see cref="AlertMuteContext.PopulateFromDetailText"/> cannot read as a mute-context
-    /// label. The operator-authored reason and match summary go through <see cref="CustomAlertEvaluator.SanitizeDisplayText"/>
-    /// (as in #3304) because either could carry a forged label line. The list is capped at <see cref="MaxListedStaleMuteRules"/>
-    /// with a "+N more" tail.
+    /// Renders the stale-mute summary and <c>detail_text</c>. Rule lines start "- Rule &lt;id&gt;" so
+    /// <see cref="AlertMuteContext.PopulateFromDetailText"/> cannot read them as labels, and operator text is sanitized
+    /// (#3304) against forged label lines.
     /// </summary>
     private static (string ShortMessage, string Detail) RenderStaleMuteRules(
         List<MuteRule> stale, DateTime nowUtc, bool blanket)
@@ -1515,14 +1472,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ---------------- managed store settings needing attention (fleet-level, polled — #4215) ---------------- */
 
     /// <summary>
-    /// What DarlingWorker knows, once per sweep tick, about the managed store's <c>darling-managed.conf</c> outcome (#4215).
-    /// <paramref name="IsManagedStore"/> false (a bring-your-own store or a non-Windows host) means the alert never fires and the
-    /// other fields are meaningless. <paramref name="UsedLastGoodConf"/> and <paramref name="HandEdited"/> are this start's
-    /// in-process facts (<see cref="DarlingManagedPostgres.LastStartUsedLastGoodManagedConf"/>,
-    /// <see cref="ManagedConfWriteResult.HandEdited"/>), re-derived every start. <paramref name="RejectedSettingNames"/> is the
-    /// <see cref="HostSettingVerdict.RejectedValue"/> rows <c>collect.managed_conf_verdicts</c> (V146) holds, read fresh each
-    /// tick. Null means the read failed, so the evaluator neither fires nor resolves on it alone, and one bad read cannot write a
-    /// false "Store Settings Resolved".
+    /// The managed store's <c>darling-managed.conf</c> outcome, once per tick (#4215). <paramref name="IsManagedStore"/> false
+    /// means never fire. A null <paramref name="RejectedSettingNames"/> means the read failed, so it neither fires nor resolves
+    /// on it alone (no false "Store Settings Resolved").
     /// </summary>
     internal sealed record StoreSettingsReport(
         bool IsManagedStore,
@@ -1576,17 +1528,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the "a managed store's settings need an operator's attention" condition (#4215, #4336). It fires while any of
-    /// four facts about this start holds: <c>UsedLastGoodConf</c> (the new file failed <c>postgres -C</c> validation or the write
-    /// failed, so the last good file ran), <c>HandEdited</c> (a hand edit is kept), a stored verdict of
-    /// <see cref="HostSettingVerdict.RejectedValue"/>, or <c>Verification</c> status
-    /// <see cref="ManagedConfVerificationStatus.Failed"/> (the written snapshot did not match <c>pg_file_settings</c> and the
-    /// previous file was restored). <see cref="HostSettingVerdict.PendingRestart"/>,
-    /// <see cref="HostSettingVerdict.StaleAfterHardwareChange"/> and <see cref="ManagedConfVerificationStatus.Unknown"/> do not
-    /// fire it, as none is evidence that something is wrong.
-    /// <para>Never fires for a bring-your-own store or off Windows (<c>IsManagedStore</c> false).</para>
-    /// <para>A standing condition: fire on entry, re-state per <see cref="StoreSettingsRefire"/> with the current set, and one
-    /// resolution when none holds. Gated on the master alerts switch.</para>
+    /// Edge-applies "managed store settings need attention" (#4215, #4336): <c>UsedLastGoodConf</c>, <c>HandEdited</c>, a
+    /// <see cref="HostSettingVerdict.RejectedValue"/> verdict, or <see cref="ManagedConfVerificationStatus.Failed"/>.
+    /// PendingRestart, StaleAfterHardwareChange and Unknown are not evidence of a fault. Never fires for a BYO store or off Windows.
     /// </summary>
     internal async Task ApplyStoreSettingsAsync(StoreSettingsReport report, CancellationToken cancellationToken)
     {
@@ -2150,19 +2094,10 @@ WHERE c.is_enabled";
     }
 
     /// <summary>
-    /// Edge-applies the "the collection schedule is falling behind" condition (#4732). A slot that comes due while its run is late
-    /// is skipped, not replayed (<see cref="CollectorCadence.NextDue"/>), so a gate that cannot keep up leaves only gaps in the
-    /// series and one Info line. This counts skipped slots against slots that ran.
-    /// <para>Judges (#5597) only slots counted at or after start + <see cref="FleetGateStartupMinutes"/> minutes (the service's
-    /// own start), over at most the last hour. While that is shorter than <see cref="FleetGateMinJudgedMinutes"/> it neither fires
-    /// nor resolves. Which counts are left out is decided when each slot is recorded, on the monotonic uptime
-    /// (<see cref="FleetGateStats.SnapshotJudged"/>), so a wall-clock step cannot bring a start-up count into the judged set.</para>
-    /// <para>Fires when at least <see cref="FleetGateBehindMinSkipped"/> slots were skipped and they are at least
-    /// <see cref="FleetGateBehindPercent"/> of the slots that came due. Resolves once the share has stayed under
-    /// <see cref="FleetGateQuietPercent"/> for a full <see cref="FleetGateQuietHold"/>. A share in between neither re-fires nor
-    /// resolves, so a fleet near the threshold does not flap.</para>
-    /// <para>A standing condition: re-states per the shared cooldown while over the fire threshold, one resolution. Gated on the
-    /// master alerts switch.</para>
+    /// Edge-applies "the collection schedule is falling behind" (#4732): late slots are skipped, not replayed
+    /// (<see cref="CollectorCadence.NextDue"/>), leaving only gaps.
+    /// <para>Start-up slots are left out on monotonic uptime (<see cref="FleetGateStats.SnapshotJudged"/>), so a wall-clock step
+    /// cannot bring them back (#5597). A share between the quiet and fire thresholds neither re-fires nor resolves (no flapping).</para>
     /// </summary>
     internal async Task ApplyFleetGateAsync(FleetGateReport report, CancellationToken cancellationToken)
     {
@@ -2299,15 +2234,9 @@ WHERE c.is_enabled";
     /* ---------------- web dashboard and MCP TLS certificate expiry (#3514, #5288) ---------------- */
 
     /// <summary>
-    /// What a listener's host knows about its served TLS certificate (the web host's, #3514, or the MCP host's, #5288), as a
-    /// platform-neutral copy so the alert path never touches an X.509 type. One record serves both listeners.
-    /// <paramref name="Configured"/> is false when there is no LAN TLS certificate to watch (loopback-only, no <c>tls</c> block,
-    /// or an unusable one), and the other fields mean something only when it is true.
-    /// <paramref name="RefusedNotYetValid"/> is the host's load-time verdict (#3517): it judged
-    /// <paramref name="NotBeforeUtc"/> ahead of the clock and bound loopback-only until its next start, so it travels as a flag
-    /// and is not re-derived from the date. <paramref name="LoadRefusal"/> is the host's other load-time verdict (#5288): the
-    /// certificate could not be loaded at all and this is why. Null when it loaded. A report that carries it has blank date and
-    /// identity fields that are never read.
+    /// A listener's served TLS certificate, web (#3514) or MCP (#5288), with no X.509 type. Other fields mean something only when
+    /// <paramref name="Configured"/>. <paramref name="RefusedNotYetValid"/> is the host's load-time verdict (#3517), not
+    /// re-derived from the date. <paramref name="LoadRefusal"/> (#5288) says why it failed to load, and dates are then blank.
     /// </summary>
     internal sealed record WebTlsCertReport(
         bool Configured,
@@ -2378,28 +2307,12 @@ WHERE c.is_enabled";
         ApplyListenerTlsCertificateAsync(TlsListener.Mcp, report, cancellationToken);
 
     /// <summary>
-    /// Edge-applies the "a listener's served TLS certificate is expiring" condition: the web dashboard's (#3514, key
-    /// <c>webtlscert</c>) or the MCP endpoint's (#5288, key <c>mcptlscert</c>). One body serves both, and a
-    /// <see cref="TlsListenerDescriptor"/> (the local <c>tls</c>) supplies the fleet key, metric pair and wording. A certificate
-    /// both listeners serve fires and resolves twice, because each has its own key, active flag and re-state stamp. The text
-    /// below says "dashboard" and reads as "listener" for MCP.
-    /// <para>The certificate is loaded once at start, so on a headless service nothing re-fires as the clock crosses the window
-    /// and the listener silently drops to loopback-only the day it lapses. This re-reads the served certificate's expiry against
-    /// the evaluator's clock every sweep. It warns inside <see cref="WebTlsCertWarnWindow"/> (WARNING, the listener still serves)
-    /// and escalates to CRITICAL once lapsed, without a restart.</para>
-    /// <para>Not-yet-valid arm (#3517): a certificate whose <c>NotBefore</c> was ahead of the clock at load is refused and the
-    /// listener is loopback-only from the start, yet its far <c>NotAfter</c> would read as healthy. It fires CRITICAL under the
-    /// same key and metric, on the host's carried verdict and not on <c>NotBefore</c> against the clock, because the host stays
-    /// loopback-only until restart and a date-derived arm would resolve for a listener still down.</para>
-    /// <para>Load-refusal arm (#5288): a certificate that could not be loaded (a changed password, a mismatched key) leaves nothing
-    /// to read a date from. The host reports <see cref="WebTlsCertReport.LoadRefusal"/> instead of clearing its state, because a
-    /// cleared state is the healthy "no certificate" reading and would resolve a standing alert under "Renewed" while the endpoint
-    /// is down. It fires CRITICAL on its own re-state stamp so it is raised at once even after a recent in-window warning, and it
-    /// ignores the date fields so a blank date cannot read as expired.</para>
-    /// <para>A standing condition: fire on entry, re-state per <see cref="WebTlsCertRefire"/>, and one resolution when the
-    /// certificate is healthy again (renewed past the window) or TLS is not configured. The not-yet-valid arm shares that
-    /// resolution: a fresh host start gives a fresh evaluator and so writes no resolution row (#3514), while a stopped dashboard
-    /// clears the snapshot (<c>Configured=false</c>), which does. Gated on the master alerts switch.</para>
+    /// Edge-applies "a listener's TLS certificate is expiring", web (#3514) or MCP (#5288), each with its own key and state.
+    /// The certificate is loaded once at start, so this re-reads its expiry every sweep: WARNING inside
+    /// <see cref="WebTlsCertWarnWindow"/>, CRITICAL once lapsed.
+    /// <para>Not-yet-valid (#3517) fires CRITICAL on the host's carried verdict, since the host stays loopback-only until restart.
+    /// A load refusal (#5288) fires CRITICAL on its own stamp and ignores the dates: clearing state would read as healthy and
+    /// falsely resolve.</para>
     /// </summary>
     internal async Task ApplyListenerTlsCertificateAsync(
         TlsListener listener, WebTlsCertReport report, CancellationToken cancellationToken)
