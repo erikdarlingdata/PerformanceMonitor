@@ -28,7 +28,7 @@ namespace Lite.Tests;
 /// and that "no run recorded a note" - the last being the bug described as its own evidence.</para>
 ///
 /// <para>Three places produced that. This suite pins the health finding. The runners' partial note and all-failed
-/// record are in <c>QueryStoreReplicaRunnerTests</c>, and the long-query reconcile reaching its run is in
+/// record are in <c>QueryStoreReplicaRunnerTests</c> (Darling's in <c>QueryStoreReplicaRunnerLiveTests</c>), and the long-query reconcile reaching its run is in
 /// <c>LongQueryTraceLifecycleLiteTests</c>. The ENUMERATED fan-out's
 /// per-item catch handed the exception to a host closure that only logged it, so the driver now keeps the
 /// account (<c>EnumeratedCollectorDriverTests</c> pins the driver) and both runners compose the #2623 partial

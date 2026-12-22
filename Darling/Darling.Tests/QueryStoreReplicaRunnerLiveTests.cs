@@ -55,6 +55,7 @@ public sealed class QueryStoreReplicaRunnerLiveTests
     private sealed class Target
     {
         public List<object[]> Rows { get; } = new();
+        public List<string> Databases { get; } = [Db];
         public int FlushSeconds { get; set; } = 60;
         public bool ReplicaOpenFails { get; set; }
         public bool ReplicaReadFails { get; set; }
@@ -393,6 +394,25 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         await runner.PersistQueryStoreLandedAsync(LiveServerId, [delete!.Value], token);
         Assert.Null(await ReadBackfillStateAsync(rig, landedKey, token));
         Assert.Null(reports.Land(LiveServerId, Db, null, DateTime.UtcNow));
+    }
+
+    /// <summary>A run that read only some databases says so on its record.</summary>
+    [Fact]
+    public async Task ARunThatCouldNotReadOneDatabase_CarriesTheNote()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the partial failure note test.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.Databases.Add("OtherDb");
+        target.PrimaryReadFault = text => text.Contains("[OtherDb]", StringComparison.Ordinal)
+            ? new InvalidOperationException("OtherDb cannot be read")
+            : null;
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var result = await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token);
+
+        Assert.Contains("1 of 2 database(s) failed", result.HostNote, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -930,8 +950,12 @@ public sealed class QueryStoreReplicaRunnerLiveTests
             var facts = new DataTable();
             facts.Columns.Add("name", typeof(string));
             facts.Columns.Add("flush_interval_seconds", typeof(int));
-            names.Rows.Add(Db);
-            facts.Rows.Add(Db, target.FlushSeconds);
+            foreach (var database in target.Databases)
+            {
+                names.Rows.Add(database);
+                facts.Rows.Add(database, target.FlushSeconds);
+            }
+
             return new DataTableReader([names, failures, facts]);
         }
     }
