@@ -4060,6 +4060,10 @@ public sealed class DarlingSelfAlertTests
         return list;
     }
 
+    /// <summary>A pass that read these jobs and flagged none (#12628: not the same as an unread pass).</summary>
+    private static StorePolicyJobHealth Answered(IReadOnlyList<PolicyJobRunReading> jobs) =>
+        new(Array.Empty<StuckPolicyJob>(), jobs);
+
     /// <summary>One pass whose census is exactly its stuck jobs, plus any extra healthy rows a pin needs.</summary>
     private static StorePolicyJobHealth Reading(
         IReadOnlyList<StuckPolicyJob> stuck, params PolicyJobRunReading[] alsoRead) =>
@@ -4290,7 +4294,7 @@ public sealed class DarlingSelfAlertTests
 
         /* No longer stuck: exactly one "Compression Job Recovered" audit row (BuildResolutionRecord maps the
            resolution Title onto the history MetricName, mirroring the disk-pressure recovery). */
-        await e.ApplyPolicyJobsStuckAsync(Stuck(), rearm.Delegate, Ct);
+        await e.ApplyPolicyJobsStuckAsync(Answered(Stuck(1001).Jobs), rearm.Delegate, Ct); /* read, job healthy (#12628) */
         var resolved = Assert.Single(h.History.Records);
         Assert.Equal("Compression Job Recovered", resolved.MetricName);
         Assert.False(resolved.AlertSent); /* #3169: a resolution has no send channel to have used */
