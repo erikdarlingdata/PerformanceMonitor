@@ -1322,6 +1322,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
             "ALTER TABLE IF EXISTS collect.pg_replication_slot_stats DROP COLUMN IF EXISTS spill_txns, DROP COLUMN IF EXISTS spill_count, DROP COLUMN IF EXISTS spill_bytes, "
             + "DROP COLUMN IF EXISTS stream_txns, DROP COLUMN IF EXISTS stream_count, DROP COLUMN IF EXISTS stream_bytes, DROP COLUMN IF EXISTS total_txns, "
             + "DROP COLUMN IF EXISTS total_bytes, DROP COLUMN IF EXISTS stats_reset;"),
+        // V401 (#12770): the daily capacity forecast table, no probe sentinel. The rewind drops the table.
+        new(401, null,
+            "DROP TABLE IF EXISTS collect.capacity_forecast;"),
     ];
 
     /// <summary>

@@ -157,6 +157,11 @@ internal static class DailyHealthReportRenderer
               .Append(MoreEvents(server, shown.Count));
         }
 
+        if (server.Capacity.Count > 0)
+        {
+            sb.Append("\n  Capacity: ").Append(Capped(server.Capacity.Select(CapacityLine)));
+        }
+
         if (server.CollectionProblems.Count > 0)
         {
             sb.Append("\n  Collection: ").Append(Capped(server.CollectionProblems));
@@ -164,6 +169,10 @@ internal static class DailyHealthReportRenderer
 
         return sb.ToString();
     }
+
+    private static string CapacityLine(DailyHealthCapacityItem item) =>
+        item.What + " full on " + item.DateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        + " (" + item.DaysLeft.ToString(CultureInfo.InvariantCulture) + (item.DaysLeft == 1 ? " day left)" : " days left)");
 
     /// <summary>" and N more" when the period holds more events than the section shows, counting the ones the read left out too (#12056).</summary>
     private static string MoreEvents(DailyHealthServerReport server, int shown)
@@ -267,6 +276,11 @@ internal static class DailyHealthReportRenderer
                     + (string.IsNullOrWhiteSpace(e.SourceId) ? "" : ", " + E(e.SourceId))
                     + (string.IsNullOrWhiteSpace(e.Message) ? "" : ": " + E(Clip(e.Message, MessageCap)))))
                     + E(MoreEvents(server, server.InstanceEvents.Count)));
+            }
+
+            if (server.Capacity.Count > 0)
+            {
+                Row(sb, "Capacity", string.Join("<br/>", server.Capacity.Select(c => E(CapacityLine(c)))));
             }
 
             if (server.CollectionProblems.Count > 0)

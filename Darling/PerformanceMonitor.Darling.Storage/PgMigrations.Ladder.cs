@@ -1416,5 +1416,7 @@ END $$;";
         new Migration(PgBlockingEdgeWait.Version, "pg-blocking-edge-wait", PgBlockingEdgeWait.MigrationSql),
         /* V397 (#12755): collect.pg_replication_slot_stats gains nine nullable decoding columns with no default and no backfill, a catalog change only. An older build never names them, so a rollback reads nothing differently. */
         new Migration(PgSlotDecodingStats.Version, "pg-slot-decoding-stats", PgSlotDecodingStats.MigrationSql),
+        /* V401 (#12770): collect.capacity_forecast, a plain table the daily capacity pass replaces per server. A new table, so a rollback reads nothing differently. */
+        new Migration(PgCapacityForecastStore.Version, "pg-capacity-forecast", PgCapacityForecastStore.MigrationSql),
     };
 }
