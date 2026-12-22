@@ -152,7 +152,7 @@ public sealed class DatabaseStatesCoverIndexLiveTests
         var (body, now) = await SeedOlderStoreAsync(scratch, ct);
         await using var bodyConnection = body;
         await TuningStartPasses.ConvergeAsync(body, ct);
-        await ExecAsync(body, "VACUUM (ANALYZE) collect.database_states", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(body, "collect.database_states", ct);
 
         /* The planner chooses by cost on a few rows, so the other paths are switched off to ask only whether the cover can serve the read. */
         await ExecAsync(body, "SET enable_seqscan = off", ct);

@@ -340,7 +340,7 @@ public sealed class QueryStoreServerCoveringIndexLiveTests
             await QueryStoreIntervalFloorWarmUp.FlushWalAsync(source, null, ct);
         }
 
-        await Exec(c, $"VACUUM (ANALYZE) {materialization}", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(c, materialization, ct);
     }
 
     /// <summary>The 7-day duration trend's rollup arm, on a seeded store with the covering index, reads one server's rows from that index and answers from it

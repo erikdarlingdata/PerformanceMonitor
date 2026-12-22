@@ -73,7 +73,7 @@ public sealed class CollectionLogHourlyCoverLiveTests
 
         await TuningStartPasses.ConvergeAsync(connection, ct);
         Assert.True(await IndexExistsAsync(connection, PgTableTuning.CollectionLogHourlyCoverIndexName, ct), "the start pass builds the cover");
-        await ExecAsync(connection, "VACUUM (ANALYZE) collect.collection_log_hourly", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.collection_log_hourly", ct);
 
         Assert.Equal(expected, await ReadSummaryCollAsync(connection, start, end, ct));
         Assert.Contains(await PlanAsync(connection, start, end, ct),

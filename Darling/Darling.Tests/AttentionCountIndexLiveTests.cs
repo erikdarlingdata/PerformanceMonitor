@@ -100,7 +100,7 @@ public sealed class AttentionCountIndexLiveTests
             Assert.NotNull(built);
             await RunRungAsync(connection, rung, ct);
             Assert.Equal(built, await IndexOidAsync(connection, ct));
-            await ExecAsync(connection, "VACUUM (ANALYZE) collect.attention_events", ct);
+            await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.attention_events", ct);
 
             var after = await ReadPlanAsync(connection, end, ct);
             Assert.True(after.ReadsTheCountIndexOnly, "after the rung the counts read does not use the counter-row index only. Plan: " + after.Shape);
@@ -170,7 +170,7 @@ CROSS JOIN generate_series(0, 25) AS k(n)";
             await command.ExecuteNonQueryAsync(ct);
         }
 
-        await ExecAsync(connection, "VACUUM (ANALYZE) collect.attention_events", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.attention_events", ct);
         return end;
     }
 
