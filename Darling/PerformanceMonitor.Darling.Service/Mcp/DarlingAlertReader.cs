@@ -699,8 +699,8 @@ LIMIT 1";
         int ReportFailureLookbackMinutes = ReportFailureAlert.DefaultLookbackMinutes);
 
     /// <summary>The single global alert-settings row (id=1), the viewer's <c>AlertSettingsSelectSql</c>. Columns are in the
-    /// order the service reads them (<c>StoreConfigProvider</c>). <c>AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead</c>
-    /// pins the count against the positional read, so no numeral is kept here.</summary>
+    /// order the service reads them (<c>StoreConfigProvider</c>). <c>AlertSettingsColumnReadLiveTests</c>
+    /// checks each column against the positional read, so no numeral is kept here.</summary>
     public const string AlertSettingsSelectSql = @"
 SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, blocking_count_threshold,
        deadlock_enabled, deadlock_count_threshold, poison_wait_enabled, poison_wait_threshold_ms,

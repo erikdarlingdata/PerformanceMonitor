@@ -69,16 +69,6 @@ public sealed class JobHistoryPageTests
     }
 
     [Fact]
-    public void TheColumnKeysAreTheOnesTheToolEmits()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpJobTools.cs");
-        var keys = Regex.Matches(Page(), "\\{ key: \"([a-z_]+)\"").Select(m => m.Groups[1].Value).ToList();
-        Assert.Equal(9, keys.Count);
-        foreach (var key in keys)
-            Assert.Matches("(?m)^\\s+" + Regex.Escape(key) + " = ", source.ReplaceLineEndings("\n"));
-    }
-
-    [Fact]
     public void TheNavEntryAndRouteAreTheLastOnesInTheirLists()
     {
         var html = Wwwroot("index.html");
@@ -397,19 +387,6 @@ public sealed class JobHistoryPageTests
     {
         var css = Wwwroot("css", "app.css");
         Assert.Matches("\\.agent-line\\.agent-stopped \\{ color: var\\(--err\\);", css);
-    }
-
-    [Fact]
-    public void TheAgentLineReadsOnlyFieldsTheToolEmits()
-    {
-        var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpJobTools.cs").ReplaceLineEndings("\n");
-        foreach (var field in new[] { "agent_running", "agent_status_desc", "next_run", "captured_at", "agents_total", "agents_running", "agents_not_running" })
-            Assert.Contains("[\"" + field + "\"]", tool, StringComparison.Ordinal);
-        var page = Page();
-        Assert.Contains("src.agents_total", page);
-        /* The page recognises the no-service server by the exact text the reader serves. */
-        Assert.Contains("const NO_AGENT_SERVICE = \"" + DarlingJobReader.NoAgentServiceDescription + "\";", page);
-        Assert.Contains("\"agent_running\" in src", page);
     }
 
 

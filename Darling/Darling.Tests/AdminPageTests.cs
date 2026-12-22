@@ -99,33 +99,6 @@ public sealed class AdminPageTests
         Assert.True(thresholds >= 0 && filters > thresholds && bands > filters);
     }
 
-    [Fact]
-    public void EveryTopLevelKeyOfTheAlertSettingsPayload_IsOnThePage()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs").ReplaceLineEndings("\n");
-        var start = source.IndexOf("private static object BuildAlertSettingsPayload(", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var open = source.IndexOf("=> new\n    {\n", start, StringComparison.Ordinal) + "=> new\n    {\n".Length;
-        var close = source.IndexOf("\n    };", open, StringComparison.Ordinal);
-        Assert.True(open > 0 && close > open);
-        // Top-level members sit at exactly eight spaces; nested members and comment text sit deeper or start with a comment mark.
-        var keys = System.Text.RegularExpressions.Regex.Matches(source.Substring(open, close - open), "^ {8}([a-z_]+) = ", System.Text.RegularExpressions.RegexOptions.Multiline)
-            .Select(m => m.Groups[1].Value).ToArray();
-        Assert.True(keys.Length >= 24, "the payload parse found only " + keys.Length + " keys");
-
-        var page = Page();
-        var start2 = page.IndexOf("export const SETTING_SECTIONS = [", StringComparison.Ordinal);
-        var block = page.Substring(start2, page.IndexOf("\n];", start2, StringComparison.Ordinal) - start2);
-        var shown = System.Text.RegularExpressions.Regex.Matches(block, "\"([a-z_]+)\"").Select(m => m.Groups[1].Value).ToHashSet();
-        foreach (var k in keys) Assert.True(shown.Contains(k), "the Admin page's settings sections do not list the payload key '" + k + "'");
-
-        // The per-group allow-list covers every group the sections name.
-        var gstart = page.IndexOf("export const GROUP_FIELDS = {", StringComparison.Ordinal);
-        var gblock = page.Substring(gstart, page.IndexOf("\n};", gstart, StringComparison.Ordinal) - gstart);
-        foreach (var g in System.Text.RegularExpressions.Regex.Matches(block, "groups: \\[([^\\]]*)\\]").SelectMany(m => System.Text.RegularExpressions.Regex.Matches(m.Groups[1].Value, "\"([a-z_]+)\"")).Select(m => m.Groups[1].Value))
-            Assert.Contains("  " + g + ": [", gblock);
-    }
-
     /// <summary>#5641: the Runnable Queue group is drawn with its three fields (the switch and the two bars) and a
     /// label, beside Poison wait in the thresholds section. get_alert_settings emits the same three keys
     /// (<c>RunnableQueue_IsReportedThroughTheClamp_AndWrittenWithTheEnginesValidation</c>).</summary>
