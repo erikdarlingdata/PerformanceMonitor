@@ -1201,6 +1201,15 @@ public static class AlertContextBuilders
     /// <summary>How many volumes or databases a Volume Free Space or Version Store (PVS) card lists.</summary>
     public const int CapacityCardItems = 5;
 
+    private const string VolumeHeadingEnd = "% Free";
+    private const string PvsHeadingEnd = "% of database";
+
+    /// <summary>True when the card listed as many volumes or databases as it can, so more may have been breached. The
+    /// per-incident items a card also carries are not counted.</summary>
+    public static bool CapacityCardWasFull(IReadOnlyList<string> headings) =>
+        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal))
+            >= CapacityCardItems;
+
     /// <summary>The percent a capacity card's heading shows for <paramref name="name"/> (<c>"E:\: 6% Free"</c>,
     /// <c>"sales: PVS 40% of database"</c>).</summary>
     public static bool TryReadHeadingPercent(IReadOnlyList<string> headings, string name, out double percent)
@@ -1254,7 +1263,7 @@ public static class AlertContextBuilders
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
-                Heading = $"{v.MountPoint}: {v.FreePercent:F0}% Free",
+                Heading = $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
                 Fields = new()
                 {
                     ("Free Space", $"{v.FreeGb:F1} GB"),
@@ -1331,7 +1340,7 @@ public static class AlertContextBuilders
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = PvsPressureIncident(serverName, d)?.DedupKey, /* #10433 */
-                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}% of database",
+                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}{PvsHeadingEnd}",
                 Fields = fields
             });
         }

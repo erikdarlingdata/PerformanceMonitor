@@ -868,7 +868,7 @@ public sealed partial class AlertEngine
                     : current;
         }
 
-        if (levels.Count > 0 && headings.Count >= AlertContextBuilders.CapacityCardItems)
+        if (levels.Count > 0 && AlertContextBuilders.CapacityCardWasFull(headings))
         {
             foreach (var item in breached)
             {

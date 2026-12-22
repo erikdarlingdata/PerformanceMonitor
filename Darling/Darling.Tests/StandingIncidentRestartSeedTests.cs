@@ -327,6 +327,28 @@ public sealed class StandingIncidentRestartSeedTests
         Assert.Equal(2, Fires(h, "Volume Free Space"));
     }
 
+    /// <summary>A card with three items also carries three incident items, and it is not full.</summary>
+    [Fact]
+    public async Task AVolumeOrDatabaseThatBreachedWhileTheServiceWasDown_IsAnnounced_WhenTheCardHadRoom()
+    {
+        var h = Armed();
+        var history = new History(h);
+        var low = new (string, double)[] { ("D:\\", 6656), ("E:\\", 6860), ("F:\\", 7168) };
+        foreach (var name in new[] { "shop", "ledger", "stock" })
+        {
+            h.Adapter.PvsDatabases.Add(new PvsPressureInfo { DatabaseName = name, PvsSizeMb = 6144, DatabaseDataSizeMb = 10240 });
+        }
+
+        await SweepAsync(h, h.Build(), history, low);
+        Assert.Equal(1, Fires(h, "Volume Free Space"));
+        Assert.Equal(1, Fires(h, "Version Store (PVS)"));
+
+        h.Adapter.PvsDatabases.Add(new PvsPressureInfo { DatabaseName = "audit", PvsSizeMb = 5632, DatabaseDataSizeMb = 10240 });
+        await SweepAsync(h, Restart(h, history, seeded: true), history, [.. low, ("G:\\", 7475)]);
+        Assert.Equal(2, Fires(h, "Volume Free Space"));
+        Assert.Equal(2, Fires(h, "Version Store (PVS)"));
+    }
+
     [Fact]
     public async Task ASecondDatabaseWithALargeVersionStore_IsAnnounced_AndARestartRepeatsNeither()
     {
