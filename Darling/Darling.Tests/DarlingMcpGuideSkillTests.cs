@@ -57,12 +57,13 @@ public sealed class DarlingMcpGuideSkillTests
         var toolName = names.GetProperty("tools_with_guides")[0].GetString()!;
         var topicName = names.GetProperty("topics")[0].GetProperty("name").GetString()!;
 
-        var guide = await client.CallToolAsync("get_tool_guide", new Dictionary<string, object?> { ["tools"] = new[] { toolName }, ["topics"] = new[] { topicName } });
+        var guide = await JudgedInTimeAsync(
+            async () => await client.CallToolAsync("get_tool_guide", new Dictionary<string, object?> { ["tools"] = new[] { toolName }, ["topics"] = new[] { topicName } }), ToolText);
         var answer = JsonDocument.Parse(ToolText(guide)).RootElement;
 
-        var toolFile = await McpSkillsClientExtensions.ReadSkillResourceAsync(client, skill, McpGuideSkill.FileUri(SkillName, McpGuideSkill.ToolFilePath(toolName)));
-        var topicFile = await McpSkillsClientExtensions.ReadSkillResourceAsync(client, skill, McpGuideSkill.FileUri(SkillName, McpGuideSkill.TopicFilePath(topicName)));
-        var main = await McpSkillsClientExtensions.ReadSkillResourceAsync(client, skill, skill.Uri);
+        var toolFile = await JudgedInTimeAsync(async () => await McpSkillsClientExtensions.ReadSkillResourceAsync(client, skill, McpGuideSkill.FileUri(SkillName, McpGuideSkill.ToolFilePath(toolName))), TextOf);
+        var topicFile = await JudgedInTimeAsync(async () => await McpSkillsClientExtensions.ReadSkillResourceAsync(client, skill, McpGuideSkill.FileUri(SkillName, McpGuideSkill.TopicFilePath(topicName))), TextOf);
+        var main = await JudgedInTimeAsync(async () => await McpSkillsClientExtensions.ReadSkillResourceAsync(client, skill, skill.Uri), TextOf);
 
         Assert.Equal(answer.GetProperty("tools")[0].GetProperty("guide").GetString(), TextOf(toolFile));
         Assert.Equal(answer.GetProperty("topics")[0].GetProperty("guide").GetString(), TextOf(topicFile));
@@ -120,6 +121,24 @@ public sealed class DarlingMcpGuideSkillTests
 
         Assert.Equal(SensitiveStatements.PlaceholderText, ((TextResourceContents)withheld.Contents[0]).Text);
         Assert.Equal(clean, ((TextResourceContents)readable.Contents[0]).Text);
+    }
+
+    /// <summary>Reads again, five times at most, while the statement filter withheld the text: it has 1.5 s of clock time, which a
+    /// busy machine can use up (#12724). A withheld skill file fails the client's digest check, so a throw is retried too.</summary>
+    private static async Task<T> JudgedInTimeAsync<T>(Func<Task<T>> read, Func<T, string> textOf)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var result = await read();
+                if (attempt == 5 || !textOf(result).Contains(SensitiveStatements.PlaceholderText, StringComparison.Ordinal))
+                    return result;
+            }
+            catch (Exception) when (attempt < 5)
+            {
+            }
+        }
     }
 
     private static string ToolText(CallToolResult result) => ((TextContentBlock)result.Content[0]).Text!;
