@@ -13,6 +13,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -32,19 +33,16 @@ public class DarlingPgBlockingReaderTests
 {
     private static string ChainsSql => DarlingPgBlockingReader.PgBlockingChainsSql;
 
-    private static string CyclesSql => DarlingPgBlockingReader.PgBlockingCyclesSql;
-
     /// <summary>
     /// <c>WITH RECURSIVE</c>, not <c>WITH</c>. PostgreSQL scopes <c>RECURSIVE</c> to the entire WITH clause
     /// rather than to the one CTE that needs it, so a self-referencing CTE behind a plain <c>WITH</c> fails
     /// with <c>relation "chain" does not exist</c> — at runtime, on the first call, never at build time.
-    /// Both queries here recurse.
+    /// The chain query recurses.
     /// </summary>
     [Fact]
-    public void BothRecursiveQueriesDeclareWithRecursive()
+    public void TheChainQueryDeclaresWithRecursive()
     {
         Assert.StartsWith("WITH RECURSIVE", ChainsSql.TrimStart(), StringComparison.Ordinal);
-        Assert.StartsWith("WITH RECURSIVE", CyclesSql.TrimStart(), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -88,7 +86,7 @@ public class DarlingPgBlockingReaderTests
     public void RecurrenceIsKeyedOnTheBackendIdNotThePid()
     {
         Assert.Contains(
-            "count(DISTINCT collection_id) AS samples_as_root", ChainsSql, StringComparison.Ordinal);
+            "count(DISTINCT collection_time) AS samples_as_root", ChainsSql, StringComparison.Ordinal);
         Assert.Contains("GROUP BY blocking_backend_id", ChainsSql, StringComparison.Ordinal);
         Assert.DoesNotContain("GROUP BY blocking_pid", ChainsSql, StringComparison.Ordinal);
     }
@@ -129,7 +127,7 @@ public class DarlingPgBlockingReaderTests
     [Fact]
     public void EveryOutputColumnIsAliased()
     {
-        foreach (var (name, sql) in new[] { ("chains", ChainsSql), ("cycles", CyclesSql) })
+        foreach (var (name, sql) in new[] { ("chains", ChainsSql) })
         {
             /* The final SELECT is the last one in the text; its items are the output columns. Any that is a
                bare function call with no AS is the hazard. */
@@ -172,46 +170,6 @@ public class DarlingPgBlockingReaderTests
     public void TheRowLimitIsAParameter()
     {
         Assert.Contains("LIMIT $4", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", CyclesSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Both queries scope to one server and one window. A read that forgot either would silently mix
-    /// servers' pids together, and a pid is only unique within one instance.
-    /// </summary>
-    [Fact]
-    public void BothQueriesScopeToOneServerAndWindow()
-    {
-        foreach (var sql in new[] { ChainsSql, CyclesSql })
-        {
-            Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-            Assert.Matches(@"collection_time >=? \$2", sql);
-            Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// Sessions queued BEHIND a cycle must be reported. Before this, a "lollipop" — X blocked by A where
-    /// A/B/C form a cycle — put X in neither read: <c>chains</c> cannot reach it because no cycle member
-    /// qualifies as a root, and the cycle walk cannot either because a walk starting at X's edge extends into
-    /// the cycle and is barred from closing on its own start, so it never lands in <c>closed</c>. A real,
-    /// captured blocking relationship appeared nowhere at all — the one outcome this collector's whole design
-    /// forbids.
-    /// <para>Transitive, and members are excluded, so a session two hops behind the cycle still counts and a
-    /// participant is never double-reported as its own victim. Verified live: 910 and 911 appear as neither a
-    /// chain root nor a cycle participant, and surface only through this count.</para>
-    /// </summary>
-    [Fact]
-    public void SessionsQueuedBehindACycleAreReported()
-    {
-        Assert.Contains("behind AS (", CyclesSql, StringComparison.Ordinal);
-        /* Transitive: the CTE must recurse on itself, not just take direct victims. */
-        Assert.Contains("FROM behind AS b", CyclesSql, StringComparison.Ordinal);
-        /* Members are never counted as being behind their own cycle. */
-        Assert.Contains("e.blocked_pid <> ALL(c.members)", CyclesSql, StringComparison.Ordinal);
-        Assert.Contains("blocked_behind_count", CyclesSql, StringComparison.Ordinal);
-        /* Zero, not NULL, for a cycle with nothing behind it — an absent count would read as unknown. */
-        Assert.Contains("coalesce(max(b.blocked_behind_count), 0)", CyclesSql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -587,6 +545,139 @@ public sealed class PgBlockingQueueLivePostgresTests
         });
     }
 
+    /// <summary>A capture's rows share only <c>collection_time</c>: the collector's store write gives each row its own id.</summary>
+    [Fact]
+    public async Task RowsFromTheStoreWriter_AreReadAsOneCapture()
+    {
+        /* 1 holds the lock and 2, 3 and 4 queue behind it, each blocked by everyone ahead. 10 and 11 block each other. */
+        await ReadAsync([], async (postgres, start, end, ct) =>
+        {
+            var capturedAt = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-10), DateTimeKind.Unspecified);
+            await WriteAsync(postgres, capturedAt, [(2, 1), (3, 1), (3, 2), (4, 1), (4, 2), (4, 3), (10, 11), (11, 10)], ct);
+
+            var chain = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsAsync(postgres, ServerId, start, end, 20, ct));
+            Assert.Equal((1, 3, 3, 1), (chain.RootPid, chain.TotalVictims, chain.DirectVictims, chain.MaxDepth));
+
+            /* The alert read: one root blocker, with every waiter behind it. */
+            var root = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(postgres, ServerId, start, end, 20, ct));
+            Assert.Equal((1, 3), (root.RootPid, root.TotalVictims));
+
+            var cycle = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 20, ct));
+            Assert.Equal(new[] { 10, 11 }, cycle.Pids);
+        });
+    }
+
+    [Fact]
+    public async Task CycleRows_KeepEveryShape_NewestCaptureFirst_UpToTheLimit()
+    {
+        var edges = new List<(long Capture, int Blocked, int Blocking, string Database)>
+        {
+            /* A session waiting on itself, with one behind it. Blocker 0 is a prepared transaction. */
+            (1, 5, 5, "appdb"), (1, 6, 5, "appdb"), (1, 7, 0, "appdb"),
+            /* Two rings, the second queued behind the first. The same pair is stored twice. */
+            (2, 20, 21, "b_db"), (2, 21, 20, "b_db"), (2, 30, 31, "b_db"), (2, 31, 30, "b_db"), (2, 30, 20, "A_db"),
+            (2, 40, 31, "b_db"), (2, 40, 31, "b_db"),
+            /* Two rings that share session 50, and a queue of three behind them. */
+            (3, 50, 51, "appdb"), (3, 51, 50, "appdb"), (3, 50, 52, "appdb"), (3, 52, 50, "appdb"),
+            (3, 60, 52, "appdb"), (3, 61, 60, "appdb"), (3, 62, 61, "appdb"),
+            /* The first capture's self-wait again, later. */
+            (4, 5, 5, "appdb"),
+        };
+
+        await ReadAsync(edges, async (postgres, start, end, ct) =>
+        {
+            var rows = await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 20, ct);
+
+            Assert.Equal(
+                new[] { "5 | appdb | ", "50,51,52 | appdb | 60,61,62", "20,21 | b_db | 30,31,40", "30,31 | A_db | 40", "5 | appdb | 6" },
+                rows.Select(r => $"{string.Join(",", r.Pids)} | {r.DatabaseName} | {string.Join(",", r.BlockedBehindPids)}"));
+            Assert.All(rows, r => Assert.Equal((r.Pids.Length, r.BlockedBehindPids.Length), (r.ParticipantCount, r.BlockedBehindCount)));
+            Assert.Equal(new[] { 4, 3, 2, 2, 1 }, rows.Select(r => (int)(r.CapturedAt - rows[^1].CapturedAt).TotalSeconds + 1));
+
+            var cut = await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 3, ct);
+            Assert.Equal(rows.Take(3).Select(r => string.Join(",", r.Pids)), cut.Select(r => string.Join(",", r.Pids)));
+        });
+    }
+
+    /// <summary>A pid means something only within one server, and the window is after its start, up to and including its end.</summary>
+    [Fact]
+    public async Task TheChainReads_StayInTheServerAndTheWindow()
+    {
+        await ReadAsync([], async (postgres, _, _, ct) =>
+        {
+            var start = await WriteAroundTheWindowAsync(postgres, ct);
+
+            foreach (var end in new[] { start.AddSeconds(1), start.AddSeconds(2) })
+            {
+                var chain = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsAsync(postgres, ServerId, start, end, 20, ct));
+                var root = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(postgres, ServerId, start, end, 20, ct));
+                Assert.All(new[] { chain, root }, row => Assert.Equal((1, 1, (long?)1), (row.RootPid, row.TotalVictims, row.SamplesAsRoot)));
+            }
+        });
+    }
+
+    [Fact]
+    public async Task TheCycleRead_StaysInTheServerAndTheWindow()
+    {
+        await ReadAsync([], async (postgres, _, _, ct) =>
+        {
+            var start = await WriteAroundTheWindowAsync(postgres, ct);
+
+            /* At a limit of one, a newer cycle that is out of scope would take the only place. */
+            foreach (var (end, limit) in new[] { (start.AddSeconds(1), 20), (start.AddSeconds(2), 20), (start.AddSeconds(2), 1) })
+            {
+                var cycle = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, limit, ct));
+                Assert.Equal(new[] { 10, 11 }, cycle.Pids);
+                Assert.Equal(new[] { 12 }, cycle.BlockedBehindPids);
+            }
+        });
+    }
+
+    /// <summary>One capture inside the window (one second after the returned start). The rest is on the start, after the end, or another server's.</summary>
+    private static async Task<DateTime> WriteAroundTheWindowAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        const int otherServer = ServerId + 1;
+        var now = DateTime.UtcNow.AddMinutes(-10);
+        var start = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Unspecified);
+        (int, int)[] inside = [(2, 1), (10, 11), (11, 10), (12, 11)];
+
+        await WriteAsync(postgres, start, inside, ct);
+        await WriteAsync(postgres, start.AddSeconds(1), inside, ct);
+        await WriteAsync(postgres, start.AddSeconds(3), inside, ct);
+        await WriteAsync(postgres, start.AddSeconds(1), [(3, 1), (1, 4), (10, 13), (13, 10), (14, 11)], ct, otherServer);
+        await WriteAsync(postgres, start.AddSeconds(2), inside, ct, otherServer);
+        return start;
+    }
+
+    /// <summary>The collector's own payload through the store's binary writer, with a new collection id on every row.</summary>
+    private static async Task WriteAsync(
+        NpgsqlDataSource postgres, DateTime capturedAt, (int Blocked, int Blocking)[] edges, CancellationToken ct, int serverId = ServerId)
+    {
+        var definition = PgBlockingCollector.Instance;
+        var context = new CollectorContext { ServerId = serverId, ServerName = "queue", CollectionTime = capturedAt, Deltas = null! };
+
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        var writer = new PgCollectorRowWriter();
+        await using var importer = await connection.BeginBinaryImportAsync(PgCollectorRowWriter.CopyCommandFor(definition), ct);
+        writer.Importer = importer;
+
+        foreach (var (blocked, blocking) in edges)
+        {
+            await importer.StartRowAsync(ct);
+            writer.Value(CollectionIdGenerator.Next());
+            writer.Value(capturedAt).Value(serverId).Value("queue");
+            writer.BeginPayload();
+            definition.WritePayload(
+                new PgBlockingCollector.Row(
+                    blocked, blocked, blocking, blocking, "appdb", "app", "web", null, "active", "Lock", "transactionid", "update t",
+                    1_000, 1_000, "app", "web", null, "active", null, null, "update t", 2_000, 2_000, 1, false, false),
+                writer, context);
+            writer.EndPayload(definition.PayloadColumns.Count);
+        }
+
+        await importer.CompleteAsync(ct);
+    }
+
     private static async Task ReadAsync(
         List<(long Capture, int Blocked, int Blocking, string Database)> edges,
         Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> assert)
@@ -610,9 +701,9 @@ public sealed class PgBlockingQueueLivePostgresTests
                     (collection_id, collection_time, server_id, server_name, blocked_pid, blocking_pid,
                      blocking_backend_id, database_name, blocked_query, blocked_query_duration_ms, blocking_query,
                      query_text_may_be_truncated, blocking_is_idle_in_transaction)
-                SELECT e.capture, $1 + e.capture * interval '1 second', $2, 'queue', e.blocked, e.blocking,
+                SELECT e.n, $1 + e.capture * interval '1 second', $2, 'queue', e.blocked, e.blocking,
                        e.blocking, e.database, 'waiter ' || e.blocked, e.blocked * 1000, 'update queue', false, false
-                FROM unnest($3, $4, $5, $6) AS e (capture, blocked, blocking, database)
+                FROM unnest($3, $4, $5, $6) WITH ORDINALITY AS e (capture, blocked, blocking, database, n)
                 """;
             insert.Parameters.AddWithValue(capturedAt);
             insert.Parameters.AddWithValue(ServerId);

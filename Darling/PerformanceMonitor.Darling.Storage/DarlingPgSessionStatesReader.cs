@@ -117,7 +117,7 @@ public static class DarlingPgSessionStatesReader
     /// <para><c>capture_was_truncated</c> compares the collector's pre-limit count with the rows stored, per capture. The collector caps rows per capture, so
     /// on an instance parking thousands of sessions the stored set is a worst-first sample.</para>
     /// <para>#11776: one pass over the window, no join. The per-capture row count and reportable maximum are window functions over <c>PARTITION BY
-    /// collection_id</c> (NOT NULL in the DDL), and the per-backend rollup is window aggregates over <c>PARTITION BY backend_id</c> read through
+    /// collection_time</c> (one per capture, where <c>collection_id</c> is one per row), and the per-backend rollup is window aggregates over <c>PARTITION BY backend_id</c> read through
     /// <c>DISTINCT ON (backend_id)</c>. <c>backend_id</c> is nullable and a partition and a <c>DISTINCT ON</c> group treat NULLs as equal, so those rows form
     /// one group as under <c>GROUP BY</c>. A join on <c>IS NOT DISTINCT FROM</c> is neither hashable nor mergeable and plans as a nested loop quadratic in group count.</para>
     /// <para>#7428: <c>last_query_text</c> is a scalar lookup in the select list and not a join, so it stays out of the rollup and the ORDER BY. PostgreSQL
@@ -155,8 +155,8 @@ public static class DarlingPgSessionStatesReader
                 active_sessions,
                 idle_in_transaction_sessions,
                 reportable_sessions,
-                count(*) OVER (PARTITION BY collection_id)::bigint  AS rows_stored,
-                max(reportable_sessions) OVER (PARTITION BY collection_id) AS capture_reportable
+                count(*) OVER (PARTITION BY collection_time)::bigint  AS rows_stored,
+                max(reportable_sessions) OVER (PARTITION BY collection_time) AS capture_reportable
             FROM pg_session_states
             WHERE server_id = $1
             AND   collection_time > $2
