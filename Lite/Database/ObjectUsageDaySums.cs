@@ -316,6 +316,8 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// servers newest first. Older days follow, asked servers first (#12771). A pass stays within <paramref name="maxDays"/> and
     /// <paramref name="budget"/> (#12496). No new day or grown rebuild goes past <see cref="BuildTargetBytes"/> of
     /// <paramref name="resetPoint"/> (#12536, #12575), or past <see cref="UnaskedShare"/> of it for a server nobody asked about.
+    /// Each asked server gets the newest days a read needs before any gets more. When the target holds back a new day of an asked
+    /// server's last <see cref="AskedDays"/> days, the pass removes the sums of every day outside those (#12496).
     /// Returns the days built. <paramref name="moreDueNow"/> runs when the budget ended the pass with days due, no day cap held one
     /// back, the size target held back none for an asked server and no writer waits, so the next pass runs at once (#12565).
     /// <paramref name="moreDueAfterMeasure"/> runs when the day cap left days, the size target held back none for an asked server and
@@ -675,12 +677,15 @@ AND   c.day < CAST($3 AS DATE)";
 
         /* The last 30 days go first, and asked servers go first within them and within the older days. Recent days of asked servers go
            one server at a time, so a read of the server asked last is served soonest; all other days go newest first (#12771). */
-        var recentDaysFrom = today.AddDays(-AskedDays);
+        var recentDaysFrom = DateTime.SpecifyKind(today.AddDays(-AskedDays), DateTimeKind.Unspecified);
+        /* A read of AskedDays takes the sums only with at most MaxResidualDays days read from rows, today one of them. */
+        var neededFrom = today.AddDays(-(AskedDays + 1 - MaxResidualDays));
         var asked = s_asked.GetOrCreateValue(duckDb)
             .Where(a => nowUtc - a.Value <= TimeSpan.FromDays(AskedDays))
             .ToDictionary(a => a.Key, a => a.Value);
         var ordered = due.OrderByDescending(d => d.Day >= recentDaysFrom)
             .ThenByDescending(d => asked.ContainsKey(d.ServerId))
+            .ThenByDescending(d => d.Day >= neededFrom && asked.ContainsKey(d.ServerId))
             .ThenByDescending(d => d.Day >= recentDaysFrom ? asked.GetValueOrDefault(d.ServerId) : default)
             .ThenByDescending(d => d.Day)
             .ThenBy(d => d.ServerId);
@@ -692,6 +697,7 @@ AND   c.day < CAST($3 AS DATE)";
         var heldBack = false;
         var askedHeldBack = false;
         var anyCapped = false;
+        var askedWindowHeld = false;
         var budgetSpent = false;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
         /* The budget's clock starts after the due scans, so a first pass builds as many days as a later one (#12565). */
@@ -721,10 +727,19 @@ AND   c.day < CAST($3 AS DATE)";
                A day a cap alone leaves is due at the next pass and is no stop. */
             var capped = false;
             var isAsked = asked.ContainsKey(serverId);
+            var inAskedWindow = isAsked && day >= recentDaysFrom;
+
+            /* Making room removes every day outside the asked windows, so none of them is built while a window day waits (#12496). */
+            if (askedWindowHeld && !inAskedWindow)
+            {
+                continue;
+            }
+
             if (bounded && !(isNew ? bound.TakeNew(dayRows, isAsked, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, isAsked, out capped)))
             {
                 heldBack |= !capped;
                 askedHeldBack |= isAsked && !capped;
+                askedWindowHeld |= isNew && inAskedWindow && !capped && measureFailure is null;
                 anyCapped |= capped;
                 continue;
             }
@@ -807,6 +822,31 @@ AND   c.day < CAST($3 AS DATE)";
             }
 
             state.MeasureFailed = measureFailure is not null;
+        }
+
+        /* The bytes fall at the next CHECKPOINT, so the next pass, after its interval, finds the room. A removed day is due again: the
+           server's resume point goes, and its old days are scanned from the floor (#12496). */
+        if (askedWindowHeld)
+        {
+            var outside = cataloged.Keys.Where(k => k.Day < recentDaysFrom || !asked.ContainsKey(k.ServerId)).ToList();
+            try
+            {
+                foreach (var serverId in outside.Select(k => k.ServerId).Distinct())
+                {
+                    var before = asked.ContainsKey(serverId) ? recentDaysFrom : DateTime.SpecifyKind(today, DateTimeKind.Unspecified);
+                    holds.Run("make room", connection => InTransactionDo(connection, () => RemoveDaysBefore(connection, serverId, before)));
+                    marks.TryRemove(serverId, out _);
+                }
+
+                if (outside.Count > 0)
+                {
+                    logger?.LogInformation("Object usage day sums: removed the sums of {Days} days, because a server that was read needs the room for its last {Window} days", outside.Count, AskedDays);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(ex, "Could not remove object usage sums to make room");
+            }
         }
 
         /* A pass that holds a day back still prunes, so the days that age out of the kept range free the room for the next pass. */
@@ -1035,6 +1075,15 @@ INSERT INTO object_usage_day_catalog
 SELECT $1, CAST($2 AS DATE), count(*), max(collection_id), sum(execution_count), min(collection_time), max(collection_time), $4
 " + DayRows + @"
 HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
+
+    /// <summary>Removes a server's sums of the days before <paramref name="before"/>. The caller holds the read lock and a transaction.</summary>
+    private static void RemoveDaysBefore(DuckDBConnection connection, int serverId, DateTime before)
+    {
+        foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
+        {
+            Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day < CAST($2 AS DATE)", serverId, before);
+        }
+    }
 
     /// <summary>Removes the days before <see cref="FirstKeptDay"/> and the texts no day names.</summary>
     internal static void Prune(DuckDBConnection connection, DateTime nowUtc)

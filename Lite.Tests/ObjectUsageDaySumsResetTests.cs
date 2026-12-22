@@ -1243,4 +1243,150 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Contains(summed.Modules, m => m.ModuleName == "dbo.ReportProc");
         await AssertReadEqualsScanAsync(service, start, plan);
     }
+
+    private const int OtherServerId = ServerId + 1;
+
+    private async Task OpenStoreAsync()
+    {
+        Directory.CreateDirectory(_root);
+        _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
+        await _store.InitializeFromTemplateAsync();
+    }
+
+    /// <summary>One snapshot of the server on each of the days.</summary>
+    private void AddSnapshots(int serverId, params int[] daysAgo)
+    {
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            foreach (var d in daysAgo)
+            {
+                Snapshot(connection, _today.AddDays(-d).AddHours(3), d, d, "dbo.OrderProc", serverId);
+            }
+        }
+    }
+
+    private List<(int Server, int DaysAgo)> CatalogDays()
+    {
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT server_id, CAST(day AS TIMESTAMP) FROM object_usage_day_catalog ORDER BY server_id, day DESC";
+            using var reader = command.ExecuteReader();
+            var days = new List<(int Server, int DaysAgo)>();
+            while (reader.Read())
+            {
+                days.Add((reader.GetInt32(0), (_today - reader.GetDateTime(1)).Days));
+            }
+
+            return days;
+        }
+    }
+
+    private Task<int> UnboundedPassAsync(int maxDays = 100) =>
+        ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task AServerThatWasRead_GetsSums_ThoughTheSumsOfAServerNobodyReadFillTheTarget()
+    {
+        await OpenStoreAsync();
+        for (var d = 1; d <= 12; d++)
+        {
+            AddFiller(OtherServerId, _today.AddDays(-d).AddHours(3), 10_000, d * 1_000_000L);
+        }
+
+        Assert.Equal(12, await UnboundedPassAsync());
+        /* The other server's sums are past this target, so no day fits beside them. */
+        var target = 0.9 * CheckpointedSumsBytes();
+        var limit = LimitWithTarget(target);
+        for (var d = 1; d <= ObjectUsageDaySums.AskedDays; d++)
+        {
+            AddFiller(ServerId, _today.AddDays(-d).AddHours(3), 200, 100_000_000L + d * 1_000L);
+        }
+
+        for (var pass = 0; pass < 14; pass++)
+        {
+            _ = await PassAsync(limit);
+            _ = CheckpointedSumsBytes();
+        }
+
+        var plan = await new LocalDataService(_store!).PlanObjectUsageDaysAsync(ServerId, _today.AddDays(-ObjectUsageDaySums.AskedDays));
+        Assert.True(plan.UsesSums);
+        var kept = CheckpointedSumsBytes();
+        Assert.True(kept <= target, $"the sums take {kept} bytes of a target of {target}");
+
+        /* Settled: a later pass builds nothing and removes nothing. */
+        var days = CatalogDays();
+        Assert.Equal(0, await PassAsync(limit));
+        Assert.Equal(days, CatalogDays());
+    }
+
+    [Fact]
+    public async Task MakingRoom_KeepsAReadServersDaysInTheAskedWindow_AndTheOtherDaysAreDueAgain()
+    {
+        await OpenStoreAsync();
+        AddSnapshots(ServerId, 2, 3, 40, 41);
+        AddSnapshots(OtherServerId, 2, 40);
+        Assert.Equal(6, await UnboundedPassAsync());
+        _ = CheckpointedSumsBytes();
+        AddSnapshots(ServerId, 4);
+
+        /* Any sums are past this target, so the window's new day waits. */
+        Assert.Equal(0, await PassAsync(Tiny()));
+
+        Assert.Equal(new[] { (ServerId, 2), (ServerId, 3) }, CatalogDays());
+        foreach (var table in new[] { ObjectUsageDaySums.StatementsTable, ObjectUsageDaySums.ModulesTable, ObjectUsageDaySums.TextsTable })
+        {
+            Assert.Equal(2L, CountOf($"SELECT count(*) FROM {table}"));
+        }
+
+        /* The removed days are read from their rows. */
+        var service = new LocalDataService(_store!);
+        var start = _today.AddDays(-50);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(2, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+
+        Assert.Equal(5, await BuildTheRestWithRoomAsync());
+        Assert.Equal(7, CatalogDays().Count);
+    }
+
+    [Fact]
+    public async Task TwoServersThatWereRead_EachGetTheDaysAReadNeeds_BeforeEitherGetsMore()
+    {
+        await OpenStoreAsync();
+        var days = Enumerable.Range(1, ObjectUsageDaySums.AskedDays).ToArray();
+        AddSnapshots(ServerId, days);
+        AddSnapshots(OtherServerId, days);
+        ObjectUsageDaySums.NoteAsked(_store!, OtherServerId, _today.AddHours(11));
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(12));
+
+        /* Room for what a read of the window needs from each server, and no more. */
+        await UnboundedPassAsync(maxDays: 2 * (ObjectUsageDaySums.AskedDays + 1 - ObjectUsageDaySums.MaxResidualDays));
+
+        var service = new LocalDataService(_store!);
+        var start = _today.AddDays(-ObjectUsageDaySums.AskedDays);
+        Assert.True((await service.PlanObjectUsageDaysAsync(ServerId, start)).UsesSums);
+        Assert.True((await service.PlanObjectUsageDaysAsync(OtherServerId, start)).UsesSums);
+    }
+
+    [Fact]
+    public async Task WhileAWindowDayOfAReadServerDoesNotFit_NoDayThatMakingRoomWouldRemoveIsBuilt()
+    {
+        await OpenStoreAsync();
+        AddSnapshots(ServerId, 2);
+        Assert.Equal(1, await UnboundedPassAsync());
+        var limit = LimitWithTarget(4 * CheckpointedSumsBytes());
+        AddFiller(ServerId, _today.AddDays(-3).AddHours(3), 100_000, 200_000_000L);
+        AddSnapshots(ServerId, 40);
+
+        /* The day outside the window fits, and building it would only be to remove it again. */
+        Assert.Equal(0, await PassAsync(limit));
+        Assert.Equal(0, await PassAsync(limit));
+
+        Assert.Equal(new[] { (ServerId, 2) }, CatalogDays());
+    }
 }
