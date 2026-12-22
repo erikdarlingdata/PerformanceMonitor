@@ -8,6 +8,8 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -25,6 +27,7 @@ namespace Darling.Tests;
 /// facts keep theirs. These facts pin the rung, the knob's clamps, the cutoff arithmetic in both
 /// directions (bounding when enabled, byte-identical old behavior when disabled), and the viewer probe.
 /// </summary>
+/* #1776 own-store: the one live test works inside its own ScratchPostgres database. */
 public sealed class PlanContentRetentionTests
 {
     private static readonly DateTime Now = new(2026, 8, 18, 12, 0, 0, DateTimeKind.Unspecified);
@@ -182,27 +185,37 @@ public sealed class PlanContentRetentionTests
     }
 
     /// <summary>
-    /// The destructive-sink clamp (review catch, twice: the first "fix" commit lost the edit to a
-    /// failed batch-script assertion and shipped only its comment). PurgeAsync cannot be executed here
-    /// without a live store, so this pins the clamp the way the repo pins other unexecutable seams —
-    /// at the source: the sink must re-clamp before first use, because on a store-unreachable boot the
-    /// worker passes darling.json's RAW value and a file value of 1-6 would prune plan content below
-    /// the [7,365] contract. Proven to fail against the unclamped code before the fix landed.
+    /// The destructive-sink clamp: on a store-unreachable boot the worker passes darling.json's RAW value, so a file value
+    /// of 1 reaches the purge unclamped. The sink raises it to the 7 day minimum: a plan last seen 5 days ago survives the
+    /// pass, and one last seen 30 days ago does not (so the dedicated horizon did run).
     /// </summary>
     [Fact]
-    public void PurgeAsyncClampsTheKnobAtTheDestructiveSink()
+    public async Task PurgeAsync_WithTheKnobUnderTheMinimum_KeepsThePlansInsideTheMinimum()
     {
-        var source = ReadRetentionSource();
-        var body = source[source.IndexOf("public static async Task<PurgeSummary> PurgeAsync", StringComparison.Ordinal)..];
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the plan retention live test.");
 
-        var clampAt = body.IndexOf("planContentRetentionDays = StoreConfigProvider.ClampPlanContentRetentionDays(planContentRetentionDays);", StringComparison.Ordinal);
-        Assert.True(clampAt > 0, "PurgeAsync no longer clamps planContentRetentionDays at the destructive sink");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
 
-        /* And the clamp must come BEFORE the first use — both cutoff computations. */
-        var firstUse = body.IndexOf("ComputeDimensionCutoff(", StringComparison.Ordinal);
-        var mapUse = body.IndexOf("ComputeMapCutoff(", StringComparison.Ordinal);
-        Assert.True(clampAt < firstUse, "the clamp sits after the dimension cutoff computation");
-        Assert.True(clampAt < mapUse, "the clamp sits after the map cutoff computation");
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var seed = new NpgsqlCommand(
+            "WITH dim AS (INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES ('\\x05', 'inside', $1), ('\\x1e', 'outside', $2)) " +
+            "INSERT INTO collect.query_plan_dim_seen (digest, last_seen) VALUES ('\\x05', $1), ('\\x1e', $2)", connection))
+        {
+            seed.Parameters.AddWithValue(now.AddDays(-5));
+            seed.Parameters.AddWithValue(now.AddDays(-30));
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, logger: null, ct, planContentRetentionDays: 1);
+
+        await using var kept = new NpgsqlCommand("SELECT string_agg(query_plan_xml, ',' ORDER BY query_plan_xml) FROM collect.query_plan_dim", connection);
+        Assert.Equal("inside", await kept.ExecuteScalarAsync(ct) as string);
     }
 
     /* ---------------- the viewer probe ---------------- */
@@ -248,18 +261,5 @@ public sealed class PlanContentRetentionTests
         Assert.Equal(method.GetParameters().Length, args.Length);
 
         return (int)method.Invoke(null, args)!;
-    }
-
-    private static string ReadRetentionSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var dir = System.IO.Path.GetDirectoryName(thisFile)!;
-        var relative = System.IO.Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, relative)))
-        {
-            dir = System.IO.Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return System.IO.File.ReadAllText(System.IO.Path.Combine(dir!, relative));
     }
 }
