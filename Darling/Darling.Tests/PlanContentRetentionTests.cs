@@ -27,6 +27,7 @@ namespace Darling.Tests;
 /// facts keep theirs. These facts pin the rung, the knob's clamps, the cutoff arithmetic in both
 /// directions (bounding when enabled, byte-identical old behavior when disabled), and the viewer probe.
 /// </summary>
+/* #1776 own-store: the one live test works inside its own ScratchPostgres database. */
 public sealed class PlanContentRetentionTests
 {
     private static readonly DateTime Now = new(2026, 8, 18, 12, 0, 0, DateTimeKind.Unspecified);
