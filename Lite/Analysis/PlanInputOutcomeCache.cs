@@ -15,31 +15,22 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #9195: what the PLAN_REGRESSION inputs check decided about a pair of Query Store plans, kept across analysis passes so the
-/// same two plans are not fetched live from the monitored server every 30 minutes. Only the outcome is cached, never the plan
-/// XML, which is customer text and stays in the locals of one comparison.
-///
-/// <para>Two kinds of outcome go in: a conclusive one (both plans fetched and compared, a drop or a keep with a reason such as
-/// <see cref="PlanInputOutcome.KeepSameValues"/>), and through <see cref="StoreUncomparable"/> a pair that compared
-/// <see cref="PlanInputOutcome.KeepUnverified"/> while neither plan carried text the statement filter withheld. A budget that ran
-/// out, a timeout, a missing plan, a fault, a compare that threw and a pair with withheld text are never stored as outcomes:
-/// the filter withholds what it cannot judge in time, so a plan read at a busy moment compares as unverified and must not be
-/// remembered as that. <see cref="Store"/> refuses <see cref="PlanInputOutcome.KeepUnverified"/> so "unknown" is not remembered
-/// by accident.</para>
-///
-/// <para>A Query Store <c>query_plan</c> is written once and the filter's pattern is fixed in the build, so the same pair
-/// judges the same way. What can change is the key: <c>plan_id</c> restarts when a database of the same name is dropped and
-/// recreated or restored, and Query Store can be cleared. An entry therefore expires after <see cref="Lifetime"/>. The cache
-/// holds at most <see cref="MaxEntries"/> entries and evicts the oldest.</para>
-///
-/// <para>Skip entries (#9195): a fetch that timed out, came back with no plan or faulted, and a pair that compared unverified
-/// because a plan carried withheld text, are each remembered for <see cref="SkipLifetime"/> so a busy server does not spend the
-/// pass's fetch budget on them every pass. While an entry is live the plan is not fetched and the candidate stays unverified.
-/// A skip entry says "do not try yet", never "the answer is unverified", so a conclusive outcome never reads it. The pass's own
-/// cancellation and a spent budget make no entry. Skip entries are capped at <see cref="MaxSkipEntries"/> per kind, oldest evicted.</para>
-///
-/// <para>One instance per <see cref="DuckDbInitializer"/>, never a process static, like <see cref="BaselineCache"/>, because the
-/// scheduler builds a fresh analysis service per pass.</para>
+/// #9195: what the PLAN_REGRESSION inputs check decided about a pair of Query Store plans, kept across passes so the pair is not
+/// fetched live from the monitored server every pass. Only the outcome is cached, never plan XML, which is customer text.
+/// <para>Stored as outcomes: a conclusive compare (a drop, or a keep with a reason such as
+/// <see cref="PlanInputOutcome.KeepSameValues"/>), and through <see cref="StoreUncomparable"/> a
+/// <see cref="PlanInputOutcome.KeepUnverified"/> pair where neither plan had withheld text. A spent budget, a timeout, a missing
+/// plan, a fault, a thrown compare and withheld text are never stored: the filter withholds what it cannot judge in time, so a plan
+/// read at a busy moment compares unverified. <see cref="Store"/> refuses <see cref="PlanInputOutcome.KeepUnverified"/>.</para>
+/// <para>A plan is written once and the filter is fixed in the build, but <c>plan_id</c> restarts when a database is recreated or
+/// restored and Query Store can be cleared, so entries expire after <see cref="Lifetime"/>. Capped at <see cref="MaxEntries"/>,
+/// oldest evicted.</para>
+/// <para>Skip entries: a fetch that timed out, returned no plan or faulted, and an unverified pair with withheld text, are
+/// remembered for <see cref="SkipLifetime"/> so they do not eat each pass's fetch budget. A live one means "do not try yet", never
+/// "unverified", so a conclusive lookup never reads it. Cancellation and a spent budget make none. Capped at
+/// <see cref="MaxSkipEntries"/> per kind, oldest evicted.</para>
+/// <para>One instance per <see cref="DuckDbInitializer"/>, never a process static (like <see cref="BaselineCache"/>): the scheduler
+/// builds a new analysis service per pass.</para>
 /// </summary>
 public sealed class PlanInputOutcomeCache
 {

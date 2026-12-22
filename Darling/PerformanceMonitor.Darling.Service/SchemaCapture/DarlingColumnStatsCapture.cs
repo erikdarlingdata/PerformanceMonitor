@@ -23,28 +23,21 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Column selectivity (#8798), the <c>column_stats</c> run of one server. Reads the header and density vector of each candidate
-/// statistic with DBCC SHOW_STATISTICS and keeps the current rows in <c>collect.column_stats</c>, with one run row per database in
-/// <c>collect.column_stats_runs</c>.
-///
-/// <para><b>Which databases.</b> Only on a server where <c>schema_objects</c> is enabled, and only the databases both its scope and
-/// <c>column_stats</c>' own scope cover (exclusions win), writable by the schema pass's rules
-/// (<see cref="SchemaWorkPlanner.NotWritableReason"/>). Oldest full read first, a never-read database before any. A named run of a
-/// collector that is off reads nothing. A database in scope that is not read is still stamped. A database the run had before and no
-/// longer has loses its state row and, unless another server still points at the same history, its rows.</para>
-///
-/// <para><b>Incremental.</b> A statistic is read when it is new, its <c>STATS_DATE</c> differs from the stored one, or a name it was
-/// stored under changed (a rename keeps <c>STATS_DATE</c>). Stored rows of a statistic that is gone are deleted. A database with no
-/// state, a new recovery fork (a restore) or a new history key starts from nothing: its rows are deleted first, so a baseline cut
-/// short continues on the next run. Run now re-reads every candidate. Statistics are read in batches of <see cref="BatchSize"/>,
-/// largest tables first, and each batch is stored before the next starts.</para>
-///
+/// Column selectivity (#8798), the <c>column_stats</c> run of one server: the DBCC SHOW_STATISTICS header and density vector of each
+/// candidate statistic, kept in <c>collect.column_stats</c>, with one run row per database in <c>collect.column_stats_runs</c>.
+/// <para><b>Which databases.</b> Only where <c>schema_objects</c> is enabled, and only those both its scope and <c>column_stats</c>'
+/// own scope cover (exclusions win), writable by <see cref="SchemaWorkPlanner.NotWritableReason"/>. Never-read first, then oldest
+/// full read. A named run of a collector that is off reads nothing. A database in scope that is not read is still stamped. A
+/// database that has left the run loses its state row and, unless another server still points at the same history, its rows.</para>
+/// <para><b>Incremental.</b> A statistic is read when it is new, its <c>STATS_DATE</c> differs, or a name it was stored under
+/// changed (a rename keeps <c>STATS_DATE</c>). Rows of a gone statistic are deleted. A database with no state, a new recovery fork
+/// (a restore) or a new history key starts from nothing: its rows are deleted first, so a baseline cut short continues next run.
+/// Run now re-reads every candidate. Batches go largest tables first, each stored before the next starts.</para>
 /// <para><b>Permissions.</b> A database where the login lacks SELECT is skipped (<c>refused = no_select</c>) and named in the note,
 /// with one run row until the answer changes. The note names a precondition only when no database had the grant or a database in
-/// <c>column_stats</c>' own list lacked it, because an empty list means every database while the grant goes to a few. Trace flag
-/// 9485 makes SELECT insufficient for DBCC SHOW_STATISTICS: while it is on, a database where nothing could be read records
-/// <c>refused = tf9485</c>, and a refusal among readable statistics is an error.</para>
-///
+/// <c>column_stats</c>' own list lacked it (an empty list means every database, and the grant goes to a few). Trace flag 9485 makes
+/// SELECT insufficient: while it is on, a database where nothing could be read records <c>refused = tf9485</c>, and a refusal among
+/// readable statistics is an error.</para>
 /// <para><b>Budgets.</b> The schema pass's values, checked before a database starts and between batches. A database budget also
 /// cancels a batch in flight. Every skip ends in the note, never in an exception.</para>
 /// </summary>
