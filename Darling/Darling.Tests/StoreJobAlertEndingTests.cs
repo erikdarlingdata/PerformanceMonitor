@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -10,7 +11,7 @@ using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>
 /// #12628: when the store's own alerts may end. A failed read ends nothing, a closing row says only what was read, an
