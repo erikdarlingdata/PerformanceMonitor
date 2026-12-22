@@ -35,12 +35,10 @@ public sealed partial class ViewerDataService
     private static readonly TimeSpan RollupReprobeInterval = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// The store's rollup availability and each rollup's materialized-coverage floor, probed lazily and cached (<see cref="RollupReprobeInterval"/>).
-    /// A failed probe answers <see cref="RollupAvailability.None"/> + <see cref="RollupCoverage.Unknown"/>: raw always exists, so routing everything to raw is the
-    /// never-wrong fallback, and no coverage evidence leaves the age ladder in charge.
-    /// Benignly racy: concurrent tab loads may probe twice, and last-write-wins caches the same answer.
-    /// <para>The TTL is unconditional (#1759). A created aggregate is never dropped, but its coverage moves backwards on a backfill and forwards on a retention drop,
-    /// so a permanent cache once every rollup exists would pin a pre-backfill floor for the whole session.</para>
+    /// The store's rollup availability and coverage floors, probed lazily and cached (<see cref="RollupReprobeInterval"/>). A failed
+    /// probe answers <see cref="RollupAvailability.None"/> and <see cref="RollupCoverage.Unknown"/>: raw always exists, so it routes
+    /// there. Concurrent probes may race, harmlessly. The TTL is unconditional (#1759): coverage moves backwards on backfill and
+    /// forwards on a retention drop. No coverage evidence leaves the age ladder in charge.
     /// </summary>
     internal ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
         CancellationToken cancellationToken)
@@ -109,11 +107,9 @@ public sealed partial class ViewerDataService
     private static string ScopeKeyOf(IReadOnlyCollection<string> views) => string.Join('|', views.OrderBy(view => view, StringComparer.Ordinal));
 
     /// <summary>
-    /// #5329: whether the hourly route for a window starting at <paramref name="startUtc"/> can read the io hourly rollup <paramref name="ioView"/>
-    /// (<c>query_stats_io_hourly</c> / <c>procedure_stats_io_hourly</c>), the siblings that also keep logical reads, physical reads and logical writes.
-    /// True only when the store has the view and its first materialized bucket is at or before the window's start. A view that starts later
-    /// (built recently, not backfilled) would leave out the early window and under-report reads, so the route stays on the interval rollup.
-    /// An absent or empty view gives the same answer, with no error.
+    /// #5329: whether the hourly route from <paramref name="startUtc"/> can read <paramref name="ioView"/>, the io sibling with
+    /// reads and writes. Only when the view exists and its first bucket is at or before the start: a later-starting view (not
+    /// backfilled) would under-report, so the route stays on the interval rollup. An absent or empty view is false, not an error.
     /// </summary>
     internal static bool IoHourlyCoversWindow(
         RollupAvailability rollups, RollupCoverage coverage, string ioView, DateTime startUtc)

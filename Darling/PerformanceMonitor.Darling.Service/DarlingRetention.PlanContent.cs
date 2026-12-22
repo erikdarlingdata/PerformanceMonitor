@@ -194,11 +194,10 @@ public static partial class DarlingRetention
     }
 
     /// <summary>
-    /// The drain loop with pacing (#4823): the executor also reports the batch's WAL, and <paramref name="pacer"/> waits after every
-    /// batch, the last of a table included, so a table's final debt is paid before the next table writes. A null pacer never waits.
-    /// <para>#5592: with a <see cref="RetentionCollectionYield"/> on the pacer, every batch waits for collection before it runs and
-    /// pauses for its own run time after it, and a pass whose wall budget is spent stops at the batch boundary. The pause comes
-    /// before the WAL wait because the WAL bucket refills by elapsed time, so the two overlap.</para>
+    /// The drain loop with pacing (#4823): <paramref name="pacer"/> waits after every batch, a table's last included, so its debt
+    /// is paid before the next table writes. A null pacer never waits. #5592: with a <see cref="RetentionCollectionYield"/>, a batch
+    /// waits for collection first and pauses its own run time after, before the WAL wait so they overlap.
+    /// A pass out of wall budget stops at the batch boundary.
     /// </summary>
     internal static async Task<int> DrainBatchesAsync(
         Func<CancellationToken, Task<(int Deleted, int Cap, long WalBytes)>> executeBatch,
@@ -269,12 +268,11 @@ public static partial class DarlingRetention
     internal const double PlanDimBatchTargetSeconds = 60;
 
     /// <summary>
-    /// The plan-dim purge's next batch cap (#4130): a batch slower than <see cref="PlanDimBatchTargetSeconds"/> halves (floored at
-    /// <paramref name="floorCap"/>), one faster than half that target doubles (ceilinged at <paramref name="ceilingCap"/>), and one
-    /// in between holds. Nothing persists between runs, because throughput depends on that night's load.
-    /// <para>#4823: the next cap is also at most <c>lastCap * walTargetBytes / lastBatchWalBytes</c>, where
-    /// <paramref name="walTargetBytes"/> is 30 s of the pacer's rate (<paramref name="lastBatchWalBytes"/>). Zero for either
-    /// leaves the time rule alone.</para>
+    /// The plan-dim purge's next batch cap (#4130): slower than <see cref="PlanDimBatchTargetSeconds"/> halves (floor
+    /// <paramref name="floorCap"/>), faster than half of it doubles (ceiling <paramref name="ceilingCap"/>), else holds.
+    /// <para>#4823: also at most <c>lastCap * walTargetBytes / lastBatchWalBytes</c>. Zero for <paramref name="walTargetBytes"/> or
+    /// <paramref name="lastBatchWalBytes"/> leaves the time rule alone.
+    /// Nothing persists between runs: throughput depends on that night's load.</para>
     /// </summary>
     internal static int NextPlanDimBatchCap(
         int lastCap, double lastBatchSeconds, int floorCap, int ceilingCap,
@@ -310,11 +308,10 @@ public static partial class DarlingRetention
     }
 
     /// <summary>
-    /// True when <paramref name="exception"/> is the plan-dim batch's own command timeout expiring (#4130), not a shutdown cancel or
-    /// another fault. Two arms: a <see cref="NpgsqlException"/> wrapping a <see cref="TimeoutException"/> (Npgsql gave up on the
-    /// socket read first), and a <see cref="PostgresException"/> at SQLSTATE 57014 when the server's cancel acknowledgement arrives
-    /// first. The second counts only when <paramref name="cancellationToken"/> was not the reason: a shutdown cancels the same
-    /// statement the same way and must propagate. An <see cref="OperationCanceledException"/> is never a timeout here.
+    /// True when the plan-dim batch's own command timeout expired (#4130): an <see cref="NpgsqlException"/> wrapping a
+    /// <see cref="TimeoutException"/>, or a <see cref="PostgresException"/> 57014. The latter counts only when
+    /// <paramref name="cancellationToken"/> was not the reason: a shutdown cancel must propagate, and so does any
+    /// <see cref="OperationCanceledException"/>.
     /// </summary>
     internal static bool IsPlanDimBatchTimeout(Exception exception, CancellationToken cancellationToken)
     {
@@ -345,11 +342,9 @@ public static partial class DarlingRetention
     }
 
     /// <summary>
-    /// One row-capped purge batch (#4130, #5569): runs <paramref name="executeAttempt"/> at <paramref name="cap"/>, and on a command
-    /// timeout (<see cref="IsPlanDimBatchTimeout"/>) retries the same slice at half the cap, floored at <paramref name="floorCap"/>.
-    /// A batch that still times out at the floor propagates, and <see cref="PurgeOneAsync"/> fails the table.
-    /// <paramref name="tableName"/> labels the timeout warning.
-    /// <para>Returns the cap and elapsed time of the successful attempt only, or one slow stretch would shrink the next batch twice.</para>
+    /// One row-capped purge batch (#4130, #5569): on a command timeout (<see cref="IsPlanDimBatchTimeout"/>) retries the same slice
+    /// at half the cap, floored at <paramref name="floorCap"/>. A timeout at the floor propagates and <see cref="PurgeOneAsync"/>
+    /// fails the table. Returns the successful attempt's cap and elapsed time only, so a slow stretch does not shrink twice.
     /// </summary>
     internal static async Task<(int Deleted, int Cap, TimeSpan Elapsed)> RunPlanDimBatchAsync(
         Func<int, CancellationToken, Task<int>> executeAttempt,

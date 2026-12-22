@@ -24,13 +24,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_default_trace_events</c>, a STORED read of Darling's collected default trace (<see cref="DarlingDefaultTraceReader"/>), gated through the
-/// shared <see cref="DefaultTraceEventSignificance"/> like the viewer's System Events surface. Each row is tagged with its
-/// <see cref="DefaultTraceEventCategory"/>.
-///
-/// <para>The collector already curates the event set (#10358, #10366), so this layer adds only the ErrorLog severity floor.
-/// Config-change events are not here: <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and
-/// <c>get_trace_flag_changes</c> cover them.</para>
+/// <c>get_default_trace_events</c>, a stored read (<see cref="DarlingDefaultTraceReader"/>) gated by the shared
+/// <see cref="DefaultTraceEventSignificance"/> like the viewer's System Events, tagged with <see cref="DefaultTraceEventCategory"/>.
+/// <para>The collector curates the event set (#10358, #10366), so this adds only the ErrorLog severity floor. Config changes are
+/// covered by <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and <c>get_trace_flag_changes</c>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpDefaultTraceTools

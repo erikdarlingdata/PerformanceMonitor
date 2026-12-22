@@ -20,12 +20,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
 /// <summary>
-/// #6234, the PostgreSQL pass: the evaluation of a PostgreSQL target's watch. The same three windows, thresholds
-/// (<see cref="WaitMoved"/>, <see cref="CpuMoved"/>, <see cref="DurationMoved"/>) and week-earlier rule as the SQL Server
-/// evaluation, over the PostgreSQL readers: <c>pg_wait_stats</c> (Aurora) or <see cref="DarlingPgWaitSamplingReader"/> for
-/// waits, <see cref="DarlingPgCpuUtilizationReader"/> for CPU, <see cref="DarlingPgStatementReader"/> for duration.
-/// <para>A measure the target lacks a signal for is reported in <see cref="ChangeWatchEvaluation.NotMeasured"/> with the
-/// reason: absent data is never read as flat.</para>
+/// #6234, the PostgreSQL pass: the SQL Server evaluation's windows, thresholds (<see cref="WaitMoved"/>, <see cref="CpuMoved"/>,
+/// <see cref="DurationMoved"/>) and week-earlier rule over the PostgreSQL readers: <c>pg_wait_stats</c> (Aurora) or
+/// <see cref="DarlingPgWaitSamplingReader"/>, <see cref="DarlingPgCpuUtilizationReader"/>, <see cref="DarlingPgStatementReader"/>.
+/// <para>A measure with no signal is reported in <see cref="ChangeWatchEvaluation.NotMeasured"/> with the reason, never read as
+/// flat.</para>
 /// </summary>
 public sealed partial class ChangeWatchEvaluator
 {

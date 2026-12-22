@@ -149,12 +149,11 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Puts every cell of a heatmap matrix into one of <paramref name="bandCount"/> discrete bands, the discrete form of the
-        /// desktop's colour scale. A cell above 0 is placed by <c>floor(t * bandCount)</c> (clamped to <c>bandCount - 1</c>), where
-        /// <c>t</c> normalizes <c>log1p(value)</c> across the whole matrix from the smallest positive cell to the largest. When every
-        /// positive cell is equal there is no range and they all take band 0. A cell of 0, with no sample, or non-finite has no band
-        /// (null) and is left out of the range. <paramref name="bandCount"/> below 1 throws
-        /// <see cref="ArgumentOutOfRangeException"/> and a null <paramref name="matrix"/> throws <see cref="ArgumentNullException"/>.
+        /// Puts each heatmap cell into one of <paramref name="bandCount"/> bands, the discrete form of the desktop's colour scale: cells
+        /// above 0 go by <c>floor(t * bandCount)</c> (clamped), <c>t</c> being <c>log1p</c> normalized over the positive cells (all
+        /// equal is band 0). A zero, unsampled or non-finite cell is null and left out of the range. Throws
+        /// <see cref="ArgumentOutOfRangeException"/> for <paramref name="bandCount"/> below 1, <see cref="ArgumentNullException"/> for
+        /// a null <paramref name="matrix"/>.
         /// </summary>
         public static int?[,] MatrixLogBands(FinOpsHeatmapMatrix matrix, int bandCount)
         {

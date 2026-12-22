@@ -22,12 +22,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The threshold-overrides routes (#5916 part 4), mapped in <see cref="DarlingWebEndpoints"/> (the statement census allows no other mapper
-/// file): <c>GET /api/threshold-overrides</c> lists every override and <c>PUT</c> sets or clears one. The write is
-/// <see cref="DarlingMcpThresholdOverrideTools.SetAsync"/> on the writes arm, so the key registry, bounds, database scope and statement are
-/// the tool's. As for the note decisions (#5903): <c>application/json</c> required, gated by the host's write gate, 403 with
-/// <see cref="RefusedMessage"/> when the store login holds no write grant (the <c>viewer</c> role, or a brought non-admin login), 400 for a
-/// refused key, value or server, a fixed-sentence 500 otherwise. The change is stamped with <see cref="DarlingWebSeat.EditorPrincipal"/>.
+/// The threshold-overrides routes (#5916 part 4), mapped in <see cref="DarlingWebEndpoints"/> (the statement census allows no
+/// other mapper file): <c>GET</c> lists, <c>PUT</c> sets or clears <c>/api/threshold-overrides</c> through
+/// <see cref="DarlingMcpThresholdOverrideTools.SetAsync"/>, so validation matches the tool. As note decisions (#5903):
+/// <c>application/json</c> required, host write gate, 403 <see cref="RefusedMessage"/> without a write grant (<c>viewer</c> or
+/// a brought non-admin login), 400 for a refused key, value or server, a fixed-sentence 500 otherwise. Changes are stamped with
+/// <see cref="DarlingWebSeat.EditorPrincipal"/>.
 /// </summary>
 internal static class DarlingWebThresholdOverrides
 {
