@@ -30,7 +30,7 @@ public sealed class GroupedTrendLegendNamesTests
         {
             var chart = new ScottPlot.WPF.WpfPlot();
             var data = names.Select((name, i) => (Name: name, Time: SampleUtc.AddMinutes(i))).ToList();
-            new GroupedTrendChartRenderer(new ChartRenderHelper(), t => t)
+            new GroupedTrendChartRenderer(new ChartRenderHelper(), t => t, displayZone: null)
                 .Render(chart, null, data, d => d.Time, d => d.Name, _ => 4.0, "empty", "Y", SampleUtc.AddHours(-1).ToOADate(), SampleUtc.AddHours(1).ToOADate());
             return chart.Plot.GetPlottables().OfType<ScottPlot.Plottables.Scatter>().Select(s => s.LegendText).ToList();
         });

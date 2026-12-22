@@ -22,6 +22,30 @@ public static class AlertResolutionRecords
     /// <summary>The member of a resolution row's <c>context_json</c> that names the metric the row resolves.</summary>
     public const string ResolvesMember = "Resolves";
 
+    /// <summary>The metric a stored row's <c>context_json</c> says it resolves; null when it names none.</summary>
+    public static string? ReadResolves(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(contextJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty(ResolvesMember, out var member)
+                && member.ValueKind == JsonValueKind.String
+                    ? member.GetString()
+                    : null;
+        }
+        catch (JsonException)
+        {
+            /* A context that is not JSON names nothing; the row is stored data, not a store read. */
+            return null;
+        }
+    }
+
     /// <summary>
     /// Builds a resolved-flavored history row: the resolution title as the metric, <c>resolved</c> as the value,
     /// and a context naming the FIRING metric.
