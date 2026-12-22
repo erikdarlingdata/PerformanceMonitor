@@ -297,6 +297,7 @@ public sealed partial class AlertEngine
                     var jobNames = string.Join(", ", failedJobs.Select(j => j.JobName).Distinct().Take(3)); /* :673 */
 
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Failed Agent Job", JobName = mostRecent.JobName }; /* :675 */
+                    muteCtx.Events = failedJobs.ConvertAll(j => new AlertMuteEvent(JobName: j.JobName)); /* #12626 */
                     var mute = JudgeMute(muteCtx);                          /* :676 */
                     DateTime? priorWatermark = hasWatermark ? lastFailure : null;   /* #4752: what a fire nobody received puts back in memory */
                     _lastFailedJobAlert[key] = now;                                 /* :677 */

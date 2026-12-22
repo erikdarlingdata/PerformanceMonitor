@@ -71,7 +71,7 @@ internal sealed class SessionStatsChartRenderer
     /// (<paramref name="project"/> is not applied) and the bottom axis prints wall-clock times of the zone
     /// (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>).
     /// </param>
-    internal SessionStatsChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone = null)
+    internal SessionStatsChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone)
     {
         _chartHelper = chartHelper;
         _project = project;

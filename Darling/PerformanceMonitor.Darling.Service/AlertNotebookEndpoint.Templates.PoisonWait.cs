@@ -8,6 +8,8 @@
 
 using System;
 using System.Text.Json.Nodes;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Notifications;
@@ -17,7 +19,7 @@ namespace PerformanceMonitor.Darling.Service;
 internal static partial class AlertNotebookEndpoint
 {
     /// <summary>Poison Wait template version (#4223). Bumped only if this template's SHAPE changes.</summary>
-    internal const int PoisonWaitTemplateVersion = 3;
+    internal const int PoisonWaitTemplateVersion = 4;
 
     /// <summary>The one wait type this alert fires on, RESOURCE_SEMAPHORE (ordinal, case-insensitive) — the
     /// only type whose remedy is "raise a memory grant/worker ceiling", so its two supporting reads
@@ -40,9 +42,9 @@ internal static partial class AlertNotebookEndpoint
         + "get_health_parser_scheduler_issues and get_health_parser_system_health (the monitored server's own events, read after the episode), "
         + "and get_memory_pressure_events.";
 
-    /// <summary>Poison Wait (#4223, both engines): header, status, each engine's own top-waits read (<c>get_wait_stats</c> /
-    /// <c>get_pg_wait_stats</c>, titled by engine so the wrong-engine read answers "not applicable", the #2719 convention),
-    /// <c>get_waiting_tasks</c>, <c>get_resource_semaphore</c> + <c>get_memory_grants</c> only when the firing wait type is
+    /// <summary>Poison Wait (#4223, both engines): header, status, then the cells of the server's engine, or of both engines when
+    /// the engine is unknown. PostgreSQL gets <c>get_pg_wait_stats</c> and <c>get_pg_wait_trend</c>. SQL Server gets
+    /// <c>get_wait_stats</c>, <c>get_waiting_tasks</c>, <c>get_resource_semaphore</c> + <c>get_memory_grants</c> only when the firing wait type is
     /// RESOURCE_SEMAPHORE, then <c>get_wait_trend</c> for the wait type the alert names, or a note cell when no incident or row
     /// carries one (the call would 400 on a missing <c>wait_type</c>).
     ///
@@ -52,7 +54,7 @@ internal static partial class AlertNotebookEndpoint
     /// </summary>
     private static JsonArray BuildPoisonWaitCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
-        AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status)
+        AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)
     {
         /* The wait type rides the ROW's persisted context (AlertContext.WaitType), not the incident —
            AlertIncident carries no wait-type member; the two engines' Poison Wait fire sites set the
@@ -65,13 +67,33 @@ internal static partial class AlertNotebookEndpoint
         {
             HeaderCell(metric, serverName, incident, row),
             StatusCell(status),
-            AuthoredReadCell("get_wait_stats", "Top waits (SQL Server)", serverName, asOf,
-                ("hours", "24"), ("limit", "20")),
-            AuthoredReadCell("get_pg_wait_stats", "Top waits (PostgreSQL)", serverName, asOf,
-                ("hours", "24"), ("limit", "20")),
-            AuthoredReadCell("get_waiting_tasks", "Waiting tasks", serverName, asOf,
-                ("hours", "1"), ("limit", "30")),
         };
+
+        var engine = MonitoredEngineKind.EngineOf(context.EngineKind);
+        if (engine is null or CollectorTargetEngine.SqlServer)
+        {
+            cells.Add(AuthoredReadCell("get_wait_stats", "Top waits (SQL Server)", serverName, asOf,
+                ("hours", "24"), ("limit", "20")));
+        }
+
+        if (engine is null or CollectorTargetEngine.PostgreSql)
+        {
+            cells.Add(AuthoredReadCell("get_pg_wait_stats", "Top waits (PostgreSQL)", serverName, asOf,
+                ("hours", "24"), ("limit", "20")));
+        }
+
+        if (engine is CollectorTargetEngine.PostgreSql)
+        {
+            /* The alert's wait type is "type:event"; the trend read takes the event, or follows the dominant one when omitted. */
+            var waitEvent = waitType?[(waitType.IndexOf(':', StringComparison.Ordinal) + 1)..];
+            cells.Add(string.IsNullOrWhiteSpace(waitEvent)
+                ? AuthoredReadCell("get_pg_wait_trend", "Wait trend", serverName, asOf, ("hours", "24"))
+                : AuthoredReadCell("get_pg_wait_trend", "Wait trend", serverName, asOf, ("hours", "24"), ("wait_event", waitEvent)));
+            return cells;
+        }
+
+        cells.Add(AuthoredReadCell("get_waiting_tasks", "Waiting tasks", serverName, asOf,
+            ("hours", "1"), ("limit", "30")));
 
         if (string.Equals(waitType, ThreadPoolWaitType, StringComparison.OrdinalIgnoreCase))
         {
