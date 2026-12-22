@@ -28,8 +28,8 @@ public static partial class TimescaleSupport
     /// <see cref="DateTime.MaxValue"/> when the aggregate holds rows.</para>
     /// <para>The corrected hourly and daily read the same interval hourly. The corrected daily is clamped here only without a copy marker
     /// (<see cref="ReadQueryStoreDailyRefreshFloorAsync"/>) (#10720). Source chunks retention could drop during a long repair also raise
-    /// the
-    /// floor (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>) over [<paramref name="fromUtc"/>, <paramref name="toUtc"/>).</para>
+    /// the floor (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>) over [<paramref name="fromUtc"/>,
+    /// <paramref name="toUtc"/>).</para>
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,

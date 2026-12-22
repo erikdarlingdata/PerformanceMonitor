@@ -59,14 +59,12 @@ ORDER BY n.server_id";
 
     /// <summary>#9065: the stored spellings of <paramref name="databaseName"/> on one server for the MCP <c>database_name</c> resolution
     /// (<c>McpDatabaseNames</c>): names on the newest <c>database_states</c> list equal ignoring case, plus the given spelling when an
-    /// earlier
-    /// list in <see cref="FindDatabaseLookBack"/> holds it exactly. Null when no list is in the look-back, empty when the newest holds no
-    /// such
+    /// earlier list in <see cref="FindDatabaseLookBack"/> holds it exactly. Null when no list is in the look-back,
+    /// empty when the newest holds no such
     /// name. Darling's twin is <c>DarlingMcpDatabaseNames</c>.
     /// <para>The hot table is read first. <c>v_database_states</c> (hot plus archive) gives the newest list only when hot has none (just
-    /// after
-    /// archive-and-reset), and the earlier spelling only when hot neither holds it nor reaches the look-back start: rows leave hot oldest
-    /// first.</para></summary>
+    /// after archive-and-reset), and the earlier spelling only when hot neither holds it nor reaches the look-back
+    /// start: rows leave hot oldest first.</para></summary>
     internal async Task<PerformanceMonitor.Common.McpDatabaseNameLookup?> DatabaseNameCandidatesAsync(
         int serverId, string databaseName, DateTime? nowUtc = null, CancellationToken cancellationToken = default)
     {

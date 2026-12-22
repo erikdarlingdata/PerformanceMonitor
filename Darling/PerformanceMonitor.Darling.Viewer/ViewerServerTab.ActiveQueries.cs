@@ -320,9 +320,8 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Deep link from the Recommendations tab's "Open in Active Queries": scopes this server tab's Active Queries to a finding's window. It
-    /// sets
-    /// the server clock and a one-shot <see cref="_pendingActiveQueriesWindow">shield</see> so the concurrent tab-activation refresh loads
-    /// the
+    /// sets the server clock and a one-shot <see cref="_pendingActiveQueriesWindow">shield</see> so the concurrent
+    /// tab-activation refresh loads the
     /// same narrow window. The UTC window is the finding's range, or #1409's 30-minute band either side of a point.
     /// </summary>
     internal async Task DeepLinkToActiveQueriesAsync(DateTime fromUtc, DateTime toUtc)

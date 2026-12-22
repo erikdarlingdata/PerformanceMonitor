@@ -17,9 +17,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// #10959: a monitored server whose clock runs ahead writes rows stamped later than they were collected, which the raw Query Store reads'
 /// <c>collection_time</c> floor (window start less an hour, <see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/>) drops. The skew
-/// is
-/// measured from the newest collected hour (<see cref="ReadAsync"/>, <see cref="ReadRawAsync"/>) and moves the floor down for the read's
-/// transaction (<see cref="ApplyAsync"/>). Both products read the one probe.
+/// is measured from the newest collected hour (<see cref="ReadAsync"/>, <see cref="ReadRawAsync"/>) and moves the floor
+/// down for the read's transaction (<see cref="ApplyAsync"/>). Both products read the one probe.
 /// </summary>
 public static class QueryStoreClockAhead
 {
@@ -88,12 +87,10 @@ public static class QueryStoreClockAhead
 
     /// <summary>
     /// The raw route's probe ($1 server). Reads <c>collect.query_store_stats</c> alone, because the wide table or coverage row can be
-    /// missing or
-    /// denied without taking a raw read down. Takes the newest <c>collection_time</c>, then the newest execution time over the hour before
-    /// it.
+    /// missing or denied without taking a raw read down. Takes the newest <c>collection_time</c>, then the newest
+    /// execution time over the hour before it.
     /// The hour's bound is a scalar subquery (InitPlan), not a join on the newest-row CTE (#10959): a join condition gives no index bound
-    /// or
-    /// chunk exclusion. Returns one row, both NULL when the server has no raw row.
+    /// or chunk exclusion. Returns one row, both NULL when the server has no raw row.
     /// </summary>
     public static readonly string RawProbeSql = $"""
         SELECT max(r.collection_time), max(r.last_execution_time)

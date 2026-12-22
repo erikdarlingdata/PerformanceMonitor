@@ -463,12 +463,12 @@ internal static class DarlingWhoDroveItReader
     /// <summary>
     /// The window's active-query snapshots grouped by (host_name, program_name, login_name), ranked by cpu_ms. A request carries cumulative
     /// times, so each counts once at its largest figure. Its identity is session_id plus start time cut to the second, so millisecond
-    /// jitter
-    /// near a boundary can count it twice (an overcount, never a loss). <c>elapsed_ms</c> is cut to the window at each capture (#8090), the
-    /// start key is not. A multi-statement request adds its figure to each, so statement figures can sum above the caller's. WAITFOR shells
-    /// are dropped as get_active_queries drops them. So is sp_server_diagnostics (#8090), which runs for the life of the instance.
-    /// It is matched by wait type and statement text as the long-running-query alert does, because it also does Extended Events work.
-    /// Totals are window functions over every group before the cap.
+    /// jitter near a boundary can count it twice (an overcount, never a loss). <c>elapsed_ms</c> is cut to the window
+    /// at each capture (#8090), the start key is not. A multi-statement request adds its figure to each, so statement
+    /// figures can sum above the caller's. WAITFOR shells are dropped as get_active_queries drops them. So is
+    /// sp_server_diagnostics (#8090), which runs for the life of the instance. It is matched by wait type and statement
+    /// text as the long-running-query alert does, because it also does Extended Events work. Totals are window
+    /// functions over every group before the cap.
     /// </summary>
     internal const string LoadByCallerSql = $"""
         WITH snap AS MATERIALIZED (

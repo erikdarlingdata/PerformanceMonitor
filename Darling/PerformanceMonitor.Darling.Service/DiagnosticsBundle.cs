@@ -1331,12 +1331,12 @@ internal static class DiagnosticsBundle
 
     /// <summary>
     /// Writes to a temp file beside the target, then moves it over. The name is random and created with <see cref="FileMode.CreateNew"/>,
-    /// so
-    /// a planted path in a shared directory is never written through. The temp file is deleted on every path that does not end in the move.
+    /// so a planted path in a shared directory is never written through. The temp file is deleted on every path that
+    /// does not end in the move.
     /// <para>With <paramref name="restricted"/> on Windows, access is limited to SYSTEM, Administrators and the running account
     /// (<see cref="DarlingFileSecurity.CreateHardenedFile"/>), kept by the move, because the alias map names real servers. Elsewhere the
-    /// temp
-    /// file is owner read and write only (<see cref="InvestigationExportFile.CreateOwnerOnly"/>), whatever the umask.</para>
+    /// temp file is owner read and write only (<see cref="InvestigationExportFile.CreateOwnerOnly"/>), whatever the
+    /// umask.</para>
     /// </summary>
     internal static string? WriteAtomically(string path, string text, bool force, bool restricted = false)
     {

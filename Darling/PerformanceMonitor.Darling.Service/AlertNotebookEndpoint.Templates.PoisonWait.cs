@@ -45,8 +45,7 @@ internal static partial class AlertNotebookEndpoint
     /// <summary>Poison Wait (#4223): header, status, then the cells of the server's engine, or both when unknown. PostgreSQL gets
     /// <c>get_pg_wait_stats</c> and <c>get_pg_wait_trend</c>. SQL Server gets <c>get_wait_stats</c>, <c>get_waiting_tasks</c>,
     /// <c>get_resource_semaphore</c> + <c>get_memory_grants</c> only for RESOURCE_SEMAPHORE, then <c>get_wait_trend</c> for the alert's
-    /// wait
-    /// type, or a note cell when none is carried (the call would 400 without <c>wait_type</c>).
+    /// wait type, or a note cell when none is carried (the call would 400 without <c>wait_type</c>).
     /// <para>The wait type is <see cref="AlertContext.WaitType"/>, set at both fire sites (<c>AlertEngine.CheckPoisonWaitsAsync</c>,
     /// <c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>) and keyed by <c>AlertMuteContext.WaitType</c>, so it is not re-derived from
     /// prose.</para>

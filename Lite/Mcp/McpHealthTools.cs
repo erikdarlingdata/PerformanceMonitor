@@ -1623,8 +1623,8 @@ public sealed class McpHealthTools
     /// deadlocks. Within blocking the floor is the earlier of the two (<see cref="LocalDataService.EarlierCoverageFloor"/>), since either
     /// covering the window covers it. Across the two series it is the later (<see cref="LocalDataService.LaterCoverageFloor"/>): a series
     /// started inside the window has an empty head that reads as "none happened". A null probe gives way to the other floor. Each probe
-    /// reads
-    /// its series' window column. A data answer over 90 minutes or less starts no probe, an empty answer always probes both.
+    /// reads its series' window column. A data answer over 90 minutes or less starts no probe, an empty answer always
+    /// probes both.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> BlockingStatsWindowNoticeAsync(
         LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool emptyAnswer = false)

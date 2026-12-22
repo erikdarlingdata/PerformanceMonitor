@@ -578,8 +578,8 @@ public partial class ServerTab : UserControl
     /// <c>ViewerServerTab.Perfmon.cs</c>), by STORED <c>cntr_type</c> (v62): a rate plots delta / interval, a gauge its raw value, anything
     /// else its raw delta with " (Δ/interval)" in the legend. A series with no stored type (older rows, mixed instances) falls back to the
     /// name suffix <c>/sec</c> (#3702) and never says "gauge". A type does not change, so ANY point's non-null type counts. A stored
-    /// interval
-    /// of 0 plots NaN on a delta series, so a restart draws as a gap. A level ignores the interval. The Y ceiling ignores NaNs.
+    /// interval of 0 plots NaN on a delta series, so a restart draws as a gap. A level ignores the interval. The Y
+    /// ceiling ignores NaNs.
     /// </summary>
     private async System.Threading.Tasks.Task UpdatePerfmonChartFromPickerAsync()
     {

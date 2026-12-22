@@ -98,11 +98,9 @@ internal sealed class ReadPhaseTimer
 
     /// <summary>
     /// Logs the read as a slow method when its total passes the profiler's threshold. <paramref name="sink"/> replaces the profiler's
-    /// writer (a
-    /// test's seam).
+    /// writer (a test's seam).
     /// <para>A <paramref name="cancelled"/> read (a newer request stopped it) logs one plain line, <c>cancelled after N ms
-    /// (superseded)</c>,
-    /// with no <c>SLOW METHOD</c> block. It still has to pass the threshold.</para>
+    /// (superseded)</c>, with no <c>SLOW METHOD</c> block. It still has to pass the threshold.</para>
     /// </summary>
     internal void Report(string readName, Action<string, double, string>? sink = null, bool cancelled = false, [CallerFilePath] string filePath = "", [CallerLineNumber] int lineNumber = 0)
     {

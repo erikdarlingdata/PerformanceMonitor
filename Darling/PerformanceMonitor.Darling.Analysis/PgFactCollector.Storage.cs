@@ -160,13 +160,12 @@ SELECT
     /// <summary>
     /// Total database data size: the sum of the latest size_mb across files seen within
     /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896). The sum comes from
-    /// the
-    /// newest snapshot alone (#5516). When a file in the probed older snapshots is missing from it, <see cref="DatabaseSizeSql"/> takes
-    /// that
+    /// the newest snapshot alone (#5516). When a file in the probed older snapshots is missing from it,
+    /// <see cref="DatabaseSizeSql"/> takes that
     /// file's size from the probed snapshot that holds it: the one before the newest, else the oldest in the lookback (#9049).
     /// Accepted: a file seen only strictly between the two probed snapshots is not carried (and can reappear later), and a dropped file
-    /// last
-    /// seen between the oldest and the one before the newest counts at the oldest size. The total has no scoring weight.
+    /// last seen between the oldest and the one before the newest counts at the oldest size. The total has no scoring
+    /// weight.
     /// </summary>
     private async Task CollectDatabaseSizeFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -487,8 +486,7 @@ AND   database_name NOT IN ('master', 'msdb', 'model', 'tempdb')
 
     /// <summary>
     /// The percent-autogrowth-on-large-files fact (WS3): data/log files of 10 GB or more that grow in percentage steps, where one growth is
-    /// a
-    /// huge stalling allocation. Reads the latest snapshot per file within
+    /// a huge stalling allocation. Reads the latest snapshot per file within
     /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> (#3896), excludes system databases, and emits one
     /// aggregate FILE_AUTOGROWTH_PERCENT fact. The drill-down collector adds per-file detail.
     /// </summary>

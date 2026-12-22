@@ -29,9 +29,8 @@ public static class CollectorObservedQuietRuns
     /// <summary>
     /// One row per requested (server, collector) pair: run count after the streak break, sum of gaps of
     /// <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, and each longer gap. $1 server ids, $2 collector names, $3 streak
-    /// break
-    /// times (parallel arrays, a NULL break is found as every health read defines it), $4 window start (naive UTC), $5 gap floor in
-    /// minutes.
+    /// break times (parallel arrays, a NULL break is found as every health read defines it), $4 window start (naive
+    /// UTC), $5 gap floor in minutes.
     /// The first run's gap starts at the break.
     /// </summary>
     public static readonly string FleetRunsSql = $@"

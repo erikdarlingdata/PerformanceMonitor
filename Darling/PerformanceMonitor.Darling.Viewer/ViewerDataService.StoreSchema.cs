@@ -26,9 +26,8 @@ public sealed partial class ViewerDataService
     /// can see.
     /// <para>V23 (<c>collection_log</c> hypertable) is a no-op on plain PostgreSQL, so its sentinel is "is a hypertable OR no
     /// <c>timescaledb</c> extension", read from core <c>pg_inherits</c> (<c>timescaledb_information.hypertables</c> would throw the probe
-    /// without
-    /// the extension). That plain-PG arm is always true there, so <see cref="MapProbedSchemaVersion"/> gates it behind the V22
-    /// sentinel.</para>
+    /// without the extension). That plain-PG arm is always true there, so <see cref="MapProbedSchemaVersion"/> gates it
+    /// behind the V22 sentinel.</para>
     /// </summary>
     public const string StoreSchemaProbeSql = @"
 SELECT

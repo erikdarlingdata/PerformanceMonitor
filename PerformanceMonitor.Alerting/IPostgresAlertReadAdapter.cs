@@ -91,9 +91,8 @@ public interface IPostgresAlertReadAdapter
 
     /// <summary>
     /// #12274: free space of each volume the server has a source for. Self-hosted: the data directory's volume and other real mounts from
-    /// the
-    /// newest <c>pg_host_stats</c> row (<c>system_stats</c>). RDS: <c>FreeStorageSpace</c> and stored allocated size. Aurora:
-    /// <c>FreeLocalStorage</c>.
+    /// the newest <c>pg_host_stats</c> row (<c>system_stats</c>). RDS: <c>FreeStorageSpace</c> and stored allocated
+    /// size. Aurora: <c>FreeLocalStorage</c>.
     /// <see cref="PostgresReadStatus.Precondition"/> when a self-hosted server lacks <c>system_stats</c> (or its grant),
     /// <see cref="PostgresReadStatus.NoSample"/> when the source is set up and stored nothing fresh.
     /// </summary>
@@ -103,10 +102,9 @@ public interface IPostgresAlertReadAdapter
     /// Accumulated wait time per poison wait event over the alert's window (#2711), the one departure from this interface's current-state
     /// convention (see <see cref="PostgresAlertEvaluator.PoisonWaitWindowMinutes"/>).
     /// <para>An empty <see cref="PostgresPoisonWaitWindow.Waits"/> is the healthy case and the only possible answer where the engine does
-    /// not
-    /// populate the source (cumulative wait counters are Aurora-only), and both are silence. An unobserved window is not (#3653): a
-    /// standing
-    /// alert clears only when <see cref="PostgresPoisonWaitWindow.Observed"/> says the window was looked at.</para>
+    /// not populate the source (cumulative wait counters are Aurora-only), and both are silence. An unobserved window
+    /// is not (#3653): a standing alert clears only when <see cref="PostgresPoisonWaitWindow.Observed"/> says the
+    /// window was looked at.</para>
     /// </summary>
     Task<PostgresPoisonWaitWindow> GetPoisonWaitPressureAsync(
         int serverId, CancellationToken cancellationToken = default);
