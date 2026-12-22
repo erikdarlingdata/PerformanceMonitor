@@ -953,6 +953,7 @@ internal static partial class AlertNotebookEndpoint
            with no PLimit). get_memory_grants and get_resource_semaphore declare no limit param at all
            (DarlingWebEndpoints.CatalogDescriptors). */
         "get_wait_trend",
+        "get_pg_wait_trend",
         "get_memory_grants",
         "get_resource_semaphore",
         /* #4223: get_top_queries_by_cpu / get_top_procedures_by_cpu / get_cpu_scheduler_pressure declare no
@@ -1030,6 +1031,7 @@ internal static partial class AlertNotebookEndpoint
     {
         "get_deadlock_trend",
         "get_wait_trend",
+        "get_pg_wait_trend",
         "get_tempdb_trend",
         "get_cpu_utilization",
         "get_pg_cpu_utilization",

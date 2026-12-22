@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -37,7 +38,6 @@ public sealed class AlertNotebookLinkAndResolvesLiveTests
 {
     private const int Mine = -1262701;
     private const int Other = -1262702;
-    private const int Third = -1262703;
 
     private static string RequireLivePostgres()
     {
