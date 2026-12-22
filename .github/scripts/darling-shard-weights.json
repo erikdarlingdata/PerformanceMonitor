@@ -1807,7 +1807,6 @@
     "Darling.Tests.ListServersDisabledServerLiveTests": 0.83,
     "Darling.Tests.ListServersEmptyRegistryRouteLiveTests": 1,
     "Darling.Tests.ListenerTlsFailedStartTests": 0.11,
-    "Darling.Tests.LiteJobHistorySourceTests": 0,
     "Darling.Tests.LiteReadsTraitGuardTests": 0,
     "Darling.Tests.LiveCleanupBatchTests": 0.79,
     "Darling.Tests.LiveClockCensusTests": 1.39,

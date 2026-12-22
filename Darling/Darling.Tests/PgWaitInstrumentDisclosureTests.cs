@@ -12,6 +12,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using ModelContextProtocol.Server;
+using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -193,8 +194,9 @@ public sealed class PgWaitInstrumentDisclosureTests
     {
         Assert.Equal(MonitoredServerConnection.RemediationApplicationName, PgWaitSamplingCollector.ServiceRemediationApplicationName);
 
-        var connector = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "MonitoredServerConnection.cs");
-        Assert.Contains($"ApplicationName = \"{PgWaitSamplingCollector.ServiceApplicationName}\"", connector, StringComparison.Ordinal);
+        var connector = new NpgsqlConnectionStringBuilder(MonitoredServerConnection.BuildConnectionString(
+            new MonitoredServer { Name = "pg", Engine = "postgres", Host = "h", Auth = "sql", Username = "u" }, "secret"));
+        Assert.Equal(PgWaitSamplingCollector.ServiceApplicationName, connector.ApplicationName);
     }
 
     [Fact]

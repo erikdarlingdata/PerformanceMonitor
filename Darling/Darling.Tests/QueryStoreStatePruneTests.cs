@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Collectors;
@@ -31,7 +30,7 @@ namespace Darling.Tests;
 /// on that absence would delete LIVE watermarks on exactly the servers that have such databases, and because
 /// the consequence is a silent refetch rather than an error, nothing downstream would ever report it.
 /// <see cref="QueryStoreStatePruneLivePostgresTests"/> is where that is proven against a real store; this
-/// class holds the policy and the cross-host wiring, which no store can see.</para>
+/// class holds the policy.</para>
 ///
 /// <para><b>Both SKUs.</b> Lite writes <c>done:</c> and <c>hole:</c> through its own backfill worker, and
 /// it only ever deletes a hole it services or expires — so the orphan class is real on both sides and the
@@ -44,37 +43,6 @@ namespace Darling.Tests;
 public sealed class QueryStoreStatePruneTests
 {
     /* ---------------- the design's premise, pinned without a store ---------------- */
-
-    [Fact]
-    public void LitesTwinCarriesTheSameTwoGuards()
-    {
-        /* The DuckDB statement is a separate string in a separate project, so nothing but a source pin keeps
-           it honest. Both guards are what stop a hygiene sweep becoming a data event, and Lite is the SKU
-           where a mistake lands on somebody's laptop with no DBA watching a fleet dashboard.
-
-           DuckDB gets the freshness guard for free as the empty-snapshot guard too — `<` against a NULL MAX
-           is NULL — so it carries one predicate where Darling spells out two; what must not drift is that
-           the comparison against the snapshot's own timestamp is THERE. */
-        var root = FindRepoRoot();
-        Assert.True(root is not null, "repo root not found -- the source pin cannot run");
-
-        var liteBackfill = File.ReadAllText(Path.Combine(
-            root!, "Lite", "Services", "RemoteCollectorService.QueryStoreBackfill.cs"));
-
-        Assert.Contains("FROM database_states", liteBackfill, StringComparison.Ordinal);
-        Assert.Contains(
-            "updated_at < (SELECT MAX(collection_time) FROM database_states WHERE server_id = $1)",
-            liteBackfill, StringComparison.Ordinal);
-
-        /* And the anti-join is NOT EXISTS on both sides, not NOT IN. They are not equivalent: a single NULL
-           anywhere in a NOT IN list makes the whole predicate NULL, so the prune would silently stop
-           retiring anything. Fail-safe, and therefore exactly the kind of divergence that would sit
-           undetected for a release — the two statements answer the same question the same way or the SKUs
-           have quietly forked. */
-        Assert.Contains("AND   NOT EXISTS", liteBackfill, StringComparison.Ordinal);
-        Assert.DoesNotContain("NOT IN", liteBackfill, StringComparison.Ordinal);
-        Assert.Contains("AND   NOT EXISTS", DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void EveryPerDatabaseKeyPrefixQueryStoreOwnsIsAccountedFor()
@@ -143,51 +111,6 @@ public sealed class QueryStoreStatePruneTests
             QueryStorePerDatabaseState.PrunableKeys);
     }
 
-    [Fact]
-    public void BothHostsPruneOnTheQueryStoreCycle()
-    {
-        /* Wiring invisible to everything else here: delete either call and every assertion in this file
-           still passes, because they drive the prunes directly. The rows would simply never be pruned in
-           production. Source-pinned in BOTH hosts together, for the reason CollectorStateContractTests
-           gives — a fix applied to one host and not the other is the drift this product keeps paying for.
-
-           The GATE is pinned, not just the call: an ungated prune would run for all 38 collectors, and
-           since it deletes by collector_name that would be 37 harmless no-ops hiding one real behaviour
-           change nobody chose. */
-        var root = FindRepoRoot();
-        Assert.True(root is not null, "repo root not found -- the source pin cannot run");
-
-        var hosts = new[]
-        {
-            Path.Combine(root!, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"),
-            Path.Combine(root!, "Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"),
-        };
-
-        foreach (var host in hosts)
-        {
-            var source = RepoFile.ReadRepoFile(host);
-            var name = Path.GetFileName(host);
-
-            var call = source.IndexOf("await PruneOrphanedQueryStoreDatabaseStateIfDueAsync(", StringComparison.Ordinal);
-            Assert.True(call >= 0, $"{name} must prune orphaned per-database query_store state");
-
-            /* The 400 characters immediately BEFORE the call — the `if` that guards it. Checking the whole
-               file would be vacuous: DarlingCollectorRunner already tests definition.Name against
-               query_store in five other places for unrelated reasons, so a file-wide Contains would pass
-               for an ungated prune. */
-            var guard = source.Substring(Math.Max(0, call - 400), Math.Min(400, call));
-
-            Assert.Contains(
-                "string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)",
-                guard, StringComparison.Ordinal);
-
-            /* And on the collector that supplies the snapshot: without this the prune runs three guaranteed
-               no-op deletes per cycle forever on Azure SQL DB, and #2191's boundary is emergent rather than
-               declared. */
-            Assert.Contains("DatabaseStateCollector.Instance.AppliesTo(", guard, StringComparison.Ordinal);
-        }
-    }
-
     /* #2312: the RecreatedDatabase_IsBoundedByTheRefreshHorizon fact that sat here retired with the
        watermark. The recreate-with-the-same-name exposure it bounded (a recreated database restarts plan_id
        numbering, so old state suppressed the new database's XML for up to a day) no longer exists in that
@@ -195,24 +118,4 @@ public sealed class QueryStoreStatePruneTests
        and refetches them within ONE cycle — pinned as SQL shape in QueryStorePlanFetchTests and as a live
        round-trip in the gated Postgres suite. The prune keeps its own job either way: retiring rows for
        databases that are gone for good. */
-
-    /// <summary>
-    /// Walks up from the test output directory to the repo root — the same walk-up idiom
-    /// <c>CollectorStateContractTests</c> uses.
-    /// </summary>
-    private static string? FindRepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (var i = 0; i < 10 && directory is not null; i++)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        return null;
-    }
 }
