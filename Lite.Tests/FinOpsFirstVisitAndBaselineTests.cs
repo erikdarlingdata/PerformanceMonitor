@@ -7,13 +7,19 @@
  */
 
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
+using System.Reflection;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
 using Xunit;
@@ -84,59 +90,73 @@ public sealed class FinOpsShowReloadPolicyTests
     {
         Assert.Equal(reload, FinOpsShowReloadPolicy.ShouldReloadOnShow(Now.AddSeconds(-secondsAgo), Now));
     }
+}
 
-    private static string ReadFinOpsTab([CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.Combine(RepoRoot(thisFile), "Lite", "Controls", "FinOpsTab.xaml.cs")).Replace("\r\n", "\n", StringComparison.Ordinal);
+/// <summary>
+/// #5639: switching servers empties the per-server grids before anything is reloaded, so no grid shows the previous server's rows
+/// under the new selection. The tab is built and never shown, so the switch loads nothing and what is left is what the switch did.
+/// </summary>
+[Collection("application-theme")]
+[InMemoryCredentials]
+public sealed class FinOpsServerSwitchTests
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    private static string RepoRoot(string thisFile)
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "Lite", "Controls", "FinOpsTab.xaml.cs")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
+    /* The fleet-wide inventory and the on-demand index analysis grids are not part of the per-server load. */
+    private static readonly string[] NotPerServer = { "_serverInventoryFilterMgr", "_indexSummaryFilterMgr", "_indexDetailFilterMgr" };
 
-        Assert.NotNull(dir);
-        return dir!;
-    }
+    private static ServerConnection Server(string name) =>
+        new() { Id = Guid.NewGuid().ToString(), ServerName = name, DisplayName = name, IsEnabled = true };
 
-    private static string BodyOf(string source, string name)
-    {
-        var decl = Regex.Matches(source, @"private (?:async )?[\w.<>]+ " + Regex.Escape(name) + @"\(");
-        Assert.Single(decl);
-        var start = decl[0].Index;
-        var next = Regex.Match(source[(start + 10)..], @"\n    (?:private|public|internal|protected) ");
-        return next.Success ? source.Substring(start, next.Index + 10) : source[start..];
-    }
-
-    /// <summary>
-    /// #5639: switching servers empties the per-server grids before the reload starts. Until the reload paints, the grids
-    /// would show the previous server's rows under the new selection, and a Get Actual Plan click in that window would pair
-    /// the new server with the old server's row.
-    /// </summary>
     [Fact]
-    public void SwitchingServers_EmptiesThePerServerGrids_BeforeTheReloadStarts()
+    public void SwitchingServers_EmptiesEveryPerServerGrid() => StaTestThread.Run(() =>
     {
-        var src = ReadFinOpsTab();
-        var handler = BodyOf(src, "ServerSelector_SelectionChanged");
-        var clear = handler.IndexOf("ClearPerServerGrids();", StringComparison.Ordinal);
-        var reload = handler.IndexOf("await LoadPerServerDataAsync();", StringComparison.Ordinal);
-        Assert.True(clear >= 0 && reload > clear, "the grids are emptied before the reload starts");
-
-        // Every grid the whole per-server load refills is emptied; the fleet-wide inventory and the on-demand index analysis
-        // grids are not part of that load.
-        var clearBody = BodyOf(src, "ClearPerServerGrids");
-        var notReloaded = new[] { "_serverInventoryFilterMgr", "_indexSummaryFilterMgr", "_indexDetailFilterMgr" };
-        var managers = Regex.Matches(src, @"private DataGridFilterManager<\w+>\? (_\w+FilterMgr);")
-            .Select(m => m.Groups[1].Value)
-            .Where(name => !notReloaded.Contains(name))
-            .ToList();
-        Assert.True(managers.Count >= 12, "the per-server grid managers were found");
-        foreach (var manager in managers)
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
         {
-            Assert.Contains(manager + "?.UpdateData(new List<", clearBody, StringComparison.Ordinal);
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
         }
-    }
+
+        try
+        {
+            var tab = new FinOpsTab();
+            var selector = (ComboBox)tab.FindName("ServerSelector");
+            var populating = typeof(FinOpsTab).GetField("_populatingServers", Private)!;
+            var servers = new[] { Server("first"), Server("second") };
+            populating.SetValue(tab, true);   // the first pick is not a switch
+            selector.ItemsSource = servers;
+            selector.SelectedItem = servers[0];
+            populating.SetValue(tab, false);
+
+            var grids = new List<(string Manager, DataGrid Grid)>();
+            foreach (var field in typeof(FinOpsTab).GetFields(Private).Where(f => f.FieldType.IsGenericType
+                && f.FieldType.GetGenericTypeDefinition() == typeof(DataGridFilterManager<>) && !NotPerServer.Contains(f.Name)))
+            {
+                var manager = field.GetValue(tab)!;
+                var row = field.FieldType.GetGenericArguments()[0];
+                var rows = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(row))!;
+                rows.Add(Activator.CreateInstance(row));
+                field.FieldType.GetMethod("UpdateData")!.Invoke(manager, new object[] { rows });
+                grids.Add((field.Name, (DataGrid)field.FieldType.GetField("_dataGrid", Private)!.GetValue(manager)!));
+            }
+
+            Assert.True(grids.Count >= 12, "the per-server grid managers were found");
+            Assert.All(grids, g => Assert.Single(g.Grid.ItemsSource.Cast<object>()));
+
+            selector.SelectedItem = servers[1];
+
+            Assert.Empty(grids.Where(g => g.Grid.ItemsSource.Cast<object>().Any()).Select(g => g.Manager));
+        }
+        finally
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
+    });
 }
 
 /// <summary>
