@@ -500,7 +500,7 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
                     var spilled = d.SpillBytes ?? 0;
                     if (spilled <= 0 || !slots.TryGetValue(slotName, out var slot) || slot.Gone) continue;
 
-                    var share = (double)spilled / Math.Max(spilled, d.TotalBytes ?? 0);
+                    var share = DarlingPgSlotReader.SpilledShare(spilled, d.TotalBytes) ?? 0;
                     var rank = (Graded: PgTargetScorer.IsSlotSpill(spilled, share), Bytes: spilled);
                     if (worst is not null && rank.CompareTo(worstRank) <= 0) continue;
 
