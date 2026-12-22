@@ -11,16 +11,11 @@ using System;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Which seat this viewer is connected with, as one status-bar field (#2479).
-///
-/// <para>The viewer learns its seat once at connect (<c>has_table_privilege</c>), and shows it so an operator does not
-/// find out when a write is refused. A local seat takes <c>postgres.connectAs</c> (default <c>admin</c>, read-write), a
-/// seat over the LAN takes <c>postgres.network.role</c> (default <c>viewer</c>, read-only), so read-only is the expected
-/// state for a remote desktop.</para>
-///
-/// <para>Unreachable is its own state, not a read-only verdict. <c>DetectReadOnlyAsync</c> fails safe to read-only for
-/// an unexpected response but raises <see cref="ViewerStoreUnreachableException"/> when the store cannot be reached
-/// (#2117), and a "read-only" line for a down service would send an operator to fix a role that is fine.</para>
+/// Which seat this viewer connected with, shown in the status bar (#2479) so a refused write is no surprise. A local seat takes
+/// <c>postgres.connectAs</c> (default <c>admin</c>, read-write), a LAN seat <c>postgres.network.role</c> (default <c>viewer</c>,
+/// read-only).
+/// <para>Unreachable is its own state: <c>DetectReadOnlyAsync</c> fails safe to read-only on an odd response but raises
+/// <see cref="ViewerStoreUnreachableException"/> (#2117), and "read-only" for a down service would mislead.</para>
 /// </summary>
 internal enum ViewerSeatState
 {

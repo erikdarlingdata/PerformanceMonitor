@@ -11,17 +11,10 @@ using System;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Carries the database a per-database collection fault happened in, on the exception, so a fault handler
-/// upstream can name it (#2997).
-///
-/// <para>A <c>RunsPerDatabase</c> collector opens one connection per database. When every database fails the
-/// loop rethrows only the first failure, and <c>ServerRuntime.ConnectedDatabase</c> (stamped once at the initial
-/// probe) would name the wrong database for it (#5498).</para>
-///
-/// <para>It rides on <see cref="Exception.Data"/> and not a wrapper exception because fault classification keys
-/// on the exception's type and SQLSTATE (<c>PostgresTargetProvider.Classify</c>), and a wrapper would re-route it.</para>
-///
-/// <para>Reading is total: an unstamped exception, or one whose payload is not a string, falls back to what the caller had.</para>
+/// Carries on an exception the database a per-database collection fault happened in (#2997), because when every database fails the loop
+/// rethrows the first failure and <c>ServerRuntime.ConnectedDatabase</c> would name the wrong one (#5498).
+/// <para>It rides on <see cref="Exception.Data"/>, not a wrapper, because classification keys on the exception type and SQLSTATE
+/// (<c>PostgresTargetProvider.Classify</c>). An unstamped or non-string payload falls back to what the caller had.</para>
 /// </summary>
 internal static class CollectorFaultDatabase
 {

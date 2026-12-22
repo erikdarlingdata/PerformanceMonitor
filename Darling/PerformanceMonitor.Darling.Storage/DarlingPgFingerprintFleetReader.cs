@@ -19,16 +19,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The PostgreSQL arm of <c>get_query_fleet_summary</c> (#12050): where one statement fingerprint runs across databases and servers, from
-/// <see cref="PgStatementFingerprintHourly"/> plus the raw rows of the recent hours it has not built. A server whose older hours are not
-/// built is counted in <see cref="PgFingerprintFleetResult.UnbuiltServers"/>.
-///
-/// <para>The fingerprint is a lowercase UUID string. A SQL Server <c>query_hash</c> is <c>0x</c> and 16 hex digits, so
-/// <see cref="IsFingerprint"/> cannot take one for the other.</para>
-///
-/// <para>The window starts at the hour that holds <c>start</c>: the rollup keeps whole hours. Statements with no fingerprint are never rows
-/// and are totalled apart as <see cref="PgFingerprintFleetResult.WithheldCalls"/> and
-/// <see cref="PgFingerprintFleetResult.WithheldTotalExecTimeMs"/>.</para>
+/// The PostgreSQL arm of <c>get_query_fleet_summary</c> (#12050): where one fingerprint runs across databases and servers, from
+/// <see cref="PgStatementFingerprintHourly"/> plus recent raw rows not yet built. Servers with unbuilt older hours count in
+/// <see cref="PgFingerprintFleetResult.UnbuiltServers"/>.
+/// <para>A fingerprint is a lowercase UUID, so <see cref="IsFingerprint"/> cannot take a SQL Server <c>query_hash</c> (<c>0x</c> + 16 hex)
+/// for one.</para>
+/// <para>The window starts at the hour holding <c>start</c>. Statements with no fingerprint are never rows, only
+/// <see cref="PgFingerprintFleetResult.WithheldCalls"/> and <see cref="PgFingerprintFleetResult.WithheldTotalExecTimeMs"/>.</para>
 /// </summary>
 public static class DarlingPgFingerprintFleetReader
 {

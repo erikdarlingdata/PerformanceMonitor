@@ -173,16 +173,13 @@ ORDER BY p.rk";
     public sealed record CallerStatement(string QueryHash, long Samples, long Requests, double CpuMs, string? QueryText);
 
     /// <summary>
-    /// The active-query snapshots of the window grouped by (host_name, program_name, login_name), ranked by cpu_ms. $1 server_id, $2/$3
-    /// window, $4 groups on the page, $5 statements per group. A snapshot carries its request's CUMULATIVE cpu_time_ms and
-    /// total_elapsed_time_ms, so each request counts ONCE at its largest figure over its captures. A request is a session_id plus
-    /// its start (collection_time minus total_elapsed_time_ms, cut to the second, since the table has no request start column).
-    /// A start within the few-millisecond jitter of a second boundary can land in two buckets and count twice, the same trade Darling's
-    /// twin makes. A request that runs several statements adds its figure to each statement's total, so per-statement figures can
-    /// add up to more than the caller's. <c>elapsed_ms</c> is cut to the window at each capture (#8090), so a request that began
-    /// before the window counts only the elapsed inside it. WAITFOR shells and the sp_server_diagnostics session are dropped (#8090),
-    /// matched as the long-running-query alert matches it (wait type and statement text), since it runs for the life of the
-    /// instance and would take the whole of <c>total_elapsed_ms</c>. The totals are window functions over every group BEFORE the cap.
+    /// Active-query snapshots grouped by (host_name, program_name, login_name), ranked by cpu_ms. $1 server_id, $2/$3 window, $4 groups,
+    /// $5 statements per group. CPU and elapsed are cumulative, so each request counts ONCE at its largest capture. A request is session_id
+    /// plus start (collection_time minus total_elapsed_time_ms, cut to the second), so jitter at a second boundary can count one twice, as
+    /// in Darling's twin. A multi-statement request adds to each statement, so those can exceed the caller's total. <c>elapsed_ms</c> is
+    /// cut
+    /// to the window (#8090). WAITFOR shells and sp_server_diagnostics are dropped (#8090), matched like the long-running-query alert (wait
+    /// type and text). Totals are window functions over every group BEFORE the cap.
     /// </summary>
     internal const string LoadByCallerSql = $@"
 WITH snap AS (

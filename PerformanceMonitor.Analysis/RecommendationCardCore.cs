@@ -63,16 +63,17 @@ public sealed class RecommendationCardCore
     private readonly ServerClock _serverClock;
 
     /// <param name="severity">The finding's band.</param>
-    /// <param name="title">The card heading, already in the words the app shows.</param>
-    /// <param name="database">The affected database, or null or empty for a server-scoped finding.</param>
+    /// <param name="title">The card heading, as the app shows it.</param>
+    /// <param name="database">The affected database, or null or empty if server-scoped.</param>
     /// <param name="adviceText">The advice prose, or null.</param>
     /// <param name="copyPasteSql">The copy-paste fix, or null.</param>
-    /// <param name="notPagedReason">#3712: the routing gate's reason this finding was kept off email, the webhooks and the tray, or null.</param>
+    /// <param name="notPagedReason">#3712: why routing kept this off email, webhooks and tray, or null.</param>
     /// <param name="serverName">The monitored server's name, for the Ask-AI prompt.</param>
     /// <param name="windowStartUtc">UTC start of the finding's window, or null.</param>
     /// <param name="windowEndUtc">UTC end of the finding's window, or null.</param>
-    /// <param name="serverClock">The monitored server's clock (#4766), for the Ask-AI window. Null reads the window in UTC.</param>
-    /// <param name="notPagedRouteAssumed">#10486: true when the route behind <paramref name="notPagedReason"/> was the shipped default, not a value read.</param>
+    /// <param name="serverClock">The server's clock (#4766) for the Ask-AI window. Null reads it in UTC.</param>
+    /// <param name="notPagedRouteAssumed">#10486: the route behind <paramref name="notPagedReason"/> was the shipped default, not
+    /// read.</param>
     public RecommendationCardCore(
         RecommendationSeverityBand severity, string title, string? database, string? adviceText, string? copyPasteSql,
         string? notPagedReason, string serverName, DateTime? windowStartUtc, DateTime? windowEndUtc, ServerClock? serverClock = null,

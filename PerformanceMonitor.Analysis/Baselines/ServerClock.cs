@@ -13,16 +13,12 @@ using System.Threading;
 namespace PerformanceMonitor.Analysis.Baselines;
 
 /// <summary>
-/// A monitored server's wall clock for the viewer: naive UTC to the server's local time and back, with the offset following the server's own time zone
-/// across a daylight-saving change (#4766).
-///
-/// <para>One <c>utc_offset_minutes</c> per tab is an hour off on the far side of a change, so this keeps the zone. It is not <see cref="LocalClockWindow"/>,
-/// which holds one transition inside one baseline window while a viewer range can cross two.</para>
-///
-/// <para><see cref="Resolve"/> picks the input in the order <see cref="BaselineLocalClock"/> does and finds the zone with its
-/// <see cref="BaselineLocalClock.TryFindZone"/>: the zone id, else the stored offset as a fixed shift, else UTC.</para>
-///
-/// <para>Every value in and out is naive (<see cref="DateTimeKind.Unspecified"/>). The instance is immutable, so a tab can hand it to a background read.</para>
+/// A monitored server's wall clock for the viewer: naive UTC to server local time and back, following the server's time zone
+/// across daylight saving (#4766). One offset per tab is an hour off past a change. Unlike <see cref="LocalClockWindow"/> (one
+/// transition), a viewer range can cross two.
+/// <para><see cref="Resolve"/> picks the input in <see cref="BaselineLocalClock"/>'s order, with its
+/// <see cref="BaselineLocalClock.TryFindZone"/>: zone id, else the stored offset as a fixed shift, else UTC.</para>
+/// <para>All values are naive (<see cref="DateTimeKind.Unspecified"/>). Immutable, so safe to hand to a background read.</para>
 /// </summary>
 public sealed class ServerClock
 {
@@ -112,11 +108,9 @@ public sealed class ServerClock
         => Shift(DateTime.SpecifyKind(utc, DateTimeKind.Unspecified), OffsetMinutesAt(utc));
 
     /// <summary>
-    /// The naive-UTC instant of a server wall-clock time, Kind Unspecified. Never throws, because a picker can hand it any wall-clock value:
-    /// <list type="bullet">
-    ///   <item>A SKIPPED local time (spring forward) moves forward by the gap.</item>
-    ///   <item>A REPEATED local time (fall back) takes the FIRST occurrence, the daylight offset, since a stored server-local time cannot say which one it was.</item>
-    /// </list>
+    /// The naive-UTC instant of a server wall-clock time, Kind Unspecified. Never throws, since a picker can hand it any value.
+    /// A SKIPPED local time (spring forward) moves forward by the gap. A REPEATED one (fall back) takes the FIRST occurrence, the
+    /// daylight offset, since a stored local time cannot say which it was.
     /// </summary>
     public DateTime ToUtc(DateTime serverLocal)
     {

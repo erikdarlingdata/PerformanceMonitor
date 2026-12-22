@@ -21,15 +21,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #9882: <c>get_query_store_clutter</c>'s fleet reference, computed once per store, <c>hours_back</c> and clock hour of the window end.
-/// <para>One computation runs at a time per store, detached from any call, in its own <see cref="ReadScope"/> under its own cap
-/// (<see cref="CapSeconds"/>). Calls that arrive while it runs share it, and a call for another key answers at once. It takes no
-/// read-admission slot: a call at a limit of one would otherwise wait out its budget for a computation queued behind itself.
-/// When it is slow, capped or fails, it is one row of the slow-read record under <see cref="Route"/>.</para>
-/// <para>A call waits only until the computation is as old as the call's wait (<c>DarlingMcpQueryStoreClutterTools.FleetWait</c>).
-/// After that a call for the same key answers at once with the kept reference, or unfinished.</para>
-/// <para>A reference is kept to the end of its clock hour when it took longer than <see cref="KeepAboveSeconds"/>, when a call that waited
-/// answered without it, or when it did not finish. Otherwise it is dropped as it finishes, and the next call reads the store again.
-/// Nothing is written to the store.</para>
+/// <para>One computation per store at a time, detached from calls, in its own <see cref="ReadScope"/> under <see cref="CapSeconds"/>.
+/// Same-key callers share it, others answer at once. It takes no read-admission slot, or a limit of one would wait on itself. Slow,
+/// capped or failed runs are a slow-read row under <see cref="Route"/>.</para>
+/// <para>A call waits until the computation is as old as <c>DarlingMcpQueryStoreClutterTools.FleetWait</c>, then answers with the kept
+/// reference or unfinished.</para>
+/// <para>Kept to the end of its clock hour if it took over <see cref="KeepAboveSeconds"/>, a waiting call answered without it, or it did
+/// not finish. Otherwise dropped. Nothing is written to the store.</para>
 /// </summary>
 internal static class QueryStoreClutterFleetReference
 {

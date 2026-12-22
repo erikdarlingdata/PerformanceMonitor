@@ -83,11 +83,10 @@ ORDER BY
     }
 
     /// <summary>
-    /// #1984 stage 2: the PVS trend behind the FinOps chart, every stored point over the window for the TOP-5 databases by PVS size at the
-    /// newest collection. Percent-of-database is computed per POINT from the same row's data-file denominator, the ratio the grid shows.
-    /// Mirrored by the Darling viewer's <c>GetPvsTrendAsync</c> (same columns, top-N pin and ordering).
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter (null or empty = every database). The top five
-    /// are ranked among the chosen databases.</para>
+    /// #1984: the PVS trend behind the FinOps chart: every stored point in the window for the top 5 databases by PVS size at the newest
+    /// collection, percent-of-database computed per point. Darling's <c>GetPvsTrendAsync</c> is the twin (same columns, pin and order).
+    /// <para>#5312: <paramref name="databaseNames"/> is the saved database filter (null or empty = all). The top 5 rank among the
+    /// chosen.</para>
     /// </summary>
     public async Task<List<PvsTrendPoint>> GetPvsTrendAsync(int serverId, DateTime sinceUtc, IReadOnlyList<string>? databaseNames = null)
     {
@@ -152,11 +151,11 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     }
 
     /// <summary>
-    /// #7706: the latest PVS rows plus the note for a database this server holds only as an availability group secondary copy and that has
-    /// no row here (<see cref="PvsSecondaryNote"/>, the sentence Darling's tool and grid use). The note is built for an empty row set too: a
-    /// database filter that picks only secondary copies returns no rows, which is the case it explains. It is judged at the time of the
-    /// snapshot it explains (the rows' collection time, else the server's newest snapshot, else now), so an old snapshot is not judged
-    /// against today's replica roles. It fails open: stale or missing snapshots, a standalone server and Azure SQL Database give no note.
+    /// #7706: the latest PVS rows plus the note for a database held only as an AG secondary with no row here
+    /// (<see cref="PvsSecondaryNote"/>, shared with Darling's tool and grid). Also built for an empty row set, such as a filter that picks
+    /// only
+    /// secondaries. Judged at the snapshot's own time (the rows', else the server's newest, else now), not against today's replica roles.
+    /// Fails open: stale or missing snapshots, a standalone server and Azure SQL Database give no note.
     /// </summary>
     public async Task<(List<PvsStatsRow> Rows, string? SecondaryNote)> GetPvsStatsLatestWithNoteAsync(
         int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null)
@@ -166,11 +165,10 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     }
 
     /// <summary>
-    /// #7822: <see cref="GetPvsStatsLatestWithNoteAsync"/> with the unfiltered newest snapshot it had to read handed back, so the MCP tool's
-    /// "the snapshot holds other databases" probe does not read it twice. A server whose SQL Server version has no persistent version store
-    /// (before 2019, judged from <paramref name="serverManager"/>) gets no note: no database has a row there, so the replica scope is not read.
+    /// #7822: <see cref="GetPvsStatsLatestWithNoteAsync"/> plus the unfiltered newest snapshot, so the MCP tool's "other databases" probe
+    /// does not read it twice. A version before 2019 (judged from <paramref name="serverManager"/>) has no PVS, so no note is read.
     /// </summary>
-    /// <returns><c>UnfilteredRows</c> is the server's newest snapshot with every database, read only when a filter matched nothing in it
+    /// <returns><c>UnfilteredRows</c> is the newest snapshot with every database, read only when a filter matched nothing in it
     /// (null otherwise).</returns>
     public async Task<PvsLatestRead> ReadPvsStatsLatestAsync(
         int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null)
@@ -197,11 +195,10 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     }
 
     /// <summary>
-    /// Latest ADR persistent version store snapshot, one row per database (#1951). Reads the hot table, and the archive view only for a
-    /// server with no hot row (#7216). Pins to the newest collection_time like the sibling database-size read: this grid answers "what is my
-    /// version store doing right now".
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter (null or empty = every database). It narrows
-    /// the OUTER rows only, so the newest snapshot is still the server's.</para>
+    /// The latest PVS snapshot, one row per database (#1951). Reads the hot table, and the archive view only for a server with no hot row
+    /// (#7216). Pins to the newest collection_time, like the database-size read.
+    /// <para>#5312: <paramref name="databaseNames"/> is the saved database filter (null or empty = all). It narrows the outer rows only,
+    /// so the newest snapshot is still the server's.</para>
     /// </summary>
     public async Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
     {
@@ -315,15 +312,11 @@ public class PvsStatsRow
             : null;
 
     /// <summary>
-    /// How far the oldest ABORTED transaction lags the oldest ACTIVE one, in the DMV's internal sequence numbers: the input to Microsoft's
-    /// documented read ("if the oldest_aborted_transaction_id is much lower than oldest_active_transaction_id, and the
-    /// current_abort_transaction_count value is large, there's likely an old aborted transaction preventing PVS cleanup"), shown as the gap.
-    ///
-    /// <para>Deliberately not a boolean: "much lower" and "large" have no documented thresholds and the numbers' scale is instance- and
-    /// workload-specific, so a flag would fire constantly on benign state. The operator sees the gap, the aborted count and the skipped-page counters.</para>
-    ///
-    /// <para>Null unless BOTH ids are non-zero: zero is the DMV's "none tracked" sentinel, so subtracting through it would manufacture a huge
-    /// fake gap on an idle database.</para>
+    /// The oldest ACTIVE minus the oldest ABORTED transaction id: Microsoft documents that a much lower aborted id with a large aborted
+    /// count
+    /// likely means an old aborted transaction is preventing PVS cleanup.
+    /// <para>Not a boolean: "much lower" and "large" have no documented thresholds.</para>
+    /// <para>Null unless both ids are non-zero: zero is the DMV's "none tracked" value and would fake a huge gap.</para>
     /// </summary>
     public long? AbortedTransactionLag =>
         OldestAbortedTransactionId > 0 && OldestActiveTransactionId > 0

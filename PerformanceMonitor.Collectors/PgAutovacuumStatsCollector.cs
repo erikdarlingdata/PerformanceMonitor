@@ -15,15 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-table autovacuum state: whether autovacuum is keeping up, table by table.
-/// <para>Dead tuples alone are not a finding. What matters is the count relative to the threshold that triggers a vacuum,
-/// <c>autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor * reltuples</c>, so the same count is routine on a large
-/// table and an emergency on a small one. This collector computes that threshold per table and stores it with the counts.</para>
-/// <para>The threshold is computed per table rather than read from the GUCs, because
-/// <c>ALTER TABLE ... SET (autovacuum_vacuum_scale_factor = ...)</c> is common on the big hot tables. The GUC alone would
-/// report a threshold the server is not using.</para>
-/// <para>Runs once per database: <c>pg_stat_user_tables</c> shows only the connected database's tables. On PostgreSQL that
-/// is one connection per database per cycle, which is why the cadence is hourly.</para>
+/// Per-table autovacuum state: whether autovacuum is keeping up.
+/// <para>Dead tuples matter only relative to the vacuum threshold, <c>autovacuum_vacuum_threshold +
+/// autovacuum_vacuum_scale_factor * reltuples</c>, computed per table because <c>ALTER TABLE ... SET</c> overrides are common.</para>
+/// <para>Runs once per database (<c>pg_stat_user_tables</c> shows only the connected one), one connection each, so it is hourly.</para>
 /// </summary>
 public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase<PgAutovacuumStatsCollector.Row>
 {
@@ -247,11 +242,8 @@ ORDER BY dead_tuples DESC";
     public override string TargetTable => "pg_autovacuum_stats";
 
     /// <summary>
-    /// Writers only. The view is readable on a standby, but every counter it reports there is ZERO: they are the writer's stats
-    /// collector's numbers and are not replicated. Measured on Aurora PostgreSQL 17.7: the reader reported 0 for n_dead_tup,
-    /// n_mod_since_analyze, n_ins_since_vacuum and n_live_tup where the writer reported millions.
-    /// <para>Left ungated, a reader target would produce zero rows, the activity filter would read that as "no table has pending
-    /// work", and the tool would report perfect autovacuum health. A confidently wrong healthy answer is worse than none.</para>
+    /// Writers only. On a standby the view is readable but every counter is ZERO, since the writer's statistics are not replicated.
+    /// Ungated, a reader would report no pending work and perfect autovacuum health.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 

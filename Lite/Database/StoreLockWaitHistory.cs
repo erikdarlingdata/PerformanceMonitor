@@ -15,16 +15,12 @@ using System.Threading;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #11654: what stood between a read and the store lock while it waited, so the read lock wait of an MCP call (#9195) can name its blockers
-/// (the hold watchdog, #5731, names a holder only past 5 s).
-///
-/// <para>Every write hold and every queued-writer park that ends leaves one immutable span in a ring of the newest spans. A reader that waited
-/// longer than <see cref="AttributionFloor"/> asks which spans overlapped its wait and gets the wait split among their members. A hold still open
-/// when it asks (a cancelled wait) comes from the holder registry. The ring takes one <see cref="Interlocked"/> increment and one
-/// <see cref="Volatile"/> store of an immutable record, so the read path takes no lock.</para>
-///
-/// <para>A hold wins over a queued writer where they overlap, since the reader is behind the hold first. A writer that polls for the lock
-/// without parking (#7256) lets readers pass, so only its hold counts.</para>
+/// #11654: what blocked a read on the store lock, so an MCP call's read lock wait (#9195) can name it (the hold watchdog, #5731, names
+/// only long holds).
+/// <para>Every ended write hold and queued-writer park leaves an immutable span in a ring. A reader that waited past
+/// <see cref="AttributionFloor"/> gets its wait split among overlapping spans, plus any hold still open (a cancelled wait) from the holder
+/// registry. The read path takes no lock: one <see cref="Interlocked"/> increment and one <see cref="Volatile"/> store.</para>
+/// <para>A hold wins over a queued writer where they overlap. A writer that polls without parking (#7256) counts only its hold.</para>
 /// </summary>
 internal static class StoreLockWaitHistory
 {

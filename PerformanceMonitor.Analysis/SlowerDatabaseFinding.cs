@@ -9,16 +9,13 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The names behind <see cref="PgTargetFactKeys.SlowerDatabase"/> (#12050): one database of a server runs a statement much slower
-/// than the fleet's other databases run it. The decision is made by the PostgreSQL arm of <c>get_query_fleet_summary</c>
-/// (<c>PgFingerprintSignal</c> in the store project, which this shared project cannot reference), so the tool's
-/// <c>slower_than_median_x</c> and this fact agree. This class holds the metadata the collector writes and the advice reads.
-/// <para>The same statement in several databases is a database-per-tenant server, so one slow database is that database's own
-/// state: its statistics, bloat or plan. The two bars that flag a database (a multiple of the median mean, a call count) are chosen,
-/// not measured.</para>
-/// <para>A flagged database counts only when its extra statement time, <c>(mean - median mean) x calls</c>, reaches
-/// <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour read (<c>window_hours</c>, #12213), and the severity
-/// rises with that extra time.</para>
+/// The names behind <see cref="PgTargetFactKeys.SlowerDatabase"/> (#12050): one database runs a statement much slower than the fleet's
+/// others. <c>PgFingerprintSignal</c> (the PostgreSQL arm of <c>get_query_fleet_summary</c>, in the store project) decides, so the tool's
+/// <c>slower_than_median_x</c> agrees. This holds the metadata the collector writes and the advice reads.
+/// <para>The same statement in several databases is database-per-tenant, so one slow database is its own statistics, bloat or plan.
+/// The flag bars are chosen, not measured.</para>
+/// <para>A flagged database counts only when its extra time, <c>(mean - median mean) x calls</c>, reaches
+/// <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour (<c>window_hours</c>, #12213). Severity rises with it.</para>
 /// </summary>
 public static class SlowerDatabaseFinding
 {

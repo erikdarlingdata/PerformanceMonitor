@@ -12,16 +12,10 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The cross-tool reading guides <c>get_tool_guide</c> serves by name (#3898). A topic is guidance that belongs to several tools,
-/// stated once. The texts are <c>const</c> so a tool's tail can include one verbatim (attribute arguments must be constants).
-/// Both SKUs serve the same set.
-///
-/// <para>A partial class, one file per tool family: <c>McpToolGuideTopics.&lt;Family&gt;.cs</c> declares that family's own
-/// <c>private static readonly McpToolGuideTopic[]</c> field (<see cref="s_healthParser"/> is the first), so two families'
-/// topic work never conflicts.</para>
-///
-/// <para><see cref="All"/> is built in a static constructor because static field initializers in different partial files run in
-/// an unspecified order, while a static constructor runs after every part's initializers.</para>
+/// The cross-tool reading guides <c>get_tool_guide</c> serves by name (#3898), stated once. Texts are <c>const</c> so a tool's tail
+/// can include one verbatim in an attribute. Both SKUs serve the same set.
+/// <para>One partial file per tool family (<c>McpToolGuideTopics.&lt;Family&gt;.cs</c>, e.g. <see cref="s_healthParser"/>).
+/// <see cref="All"/> is built in a static constructor, which runs after every part's field initializers.</para>
 /// </summary>
 public static partial class McpToolGuideTopics
 {

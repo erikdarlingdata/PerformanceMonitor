@@ -15,15 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server-wide session SUMMARY snapshot from sys.dm_exec_sessions (+ sys.dm_exec_requests for the memory-wait count), the
-/// connection-leak / idle-session signal ported from install/36_collect_session_stats.sql. A point-in-time snapshot with ONE
-/// aggregate row per collection and no delta groups. Counts total/running/sleeping/background/dormant sessions, idle sessions over
-/// 30 minutes, sessions waiting on memory, distinct databases with connections, and the top application/host by connection count.
-/// Distinct from <see cref="SessionStatsCollector"/> (ONE ROW PER program_name), hence the name session_summary_stats.
-///
-/// <para>Available on SQL Server, Azure SQL Database and Managed Instance, so <see cref="AppliesTo"/> is true. On Azure SQL
-/// Database the counts are scoped: sys.dm_exec_sessions with VIEW DATABASE STATE sees only the current database, and
-/// sys.dm_exec_requests only the current connection.</para>
+/// A server-wide session summary from sys.dm_exec_sessions and sys.dm_exec_requests (port of install/36_collect_session_stats.sql),
+/// the connection-leak and idle-session signal: one aggregate row per collection, no deltas.
+/// <see cref="SessionStatsCollector"/> is one row per program_name.
+/// <para>Runs on every edition. On Azure SQL Database, sys.dm_exec_sessions with VIEW DATABASE STATE sees only the current database,
+/// and sys.dm_exec_requests only the current connection.</para>
 /// </summary>
 public sealed class SessionSummaryStatsCollector : CollectorDefinitionBase<SessionSummaryStatsCollector.Row>
 {

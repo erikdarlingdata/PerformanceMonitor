@@ -18,16 +18,10 @@ namespace PerformanceMonitor.Ui;
 public static class AnomalyMarks
 {
     /// <summary>
-    /// A run of neighbouring marked points (above or below the band) is ONE mark, drawn as a thicker stretch
-    /// of the lane's own line in the anomaly colour, and a lone marked point is one small dot (#7678). A 6 px
-    /// circle per point turned a quiet lane into a solid row of dots. <paramref name="indices"/> ascend, and
-    /// neighbours are one index apart.
-    /// <para>
-    /// Call AFTER the lane's own series is added: ScottPlot paints in add order and the mark must sit over the
-    /// 1.5 px line. A run splits at the same collection gap as the line (<see cref="TimeSeriesGaps.GapThreshold"/>),
-    /// so no segment crosses a hole. <paramref name="times"/> must be the lane's FULL series, where the
-    /// threshold comes from.
-    /// </para>
+    /// A run of neighbouring marked points is ONE mark, a thick stretch of the lane's line, and a lone point is one dot (#7678).
+    /// <paramref name="indices"/> ascend.
+    /// <para>Call AFTER the lane's series is added, since ScottPlot paints in add order. Runs split at the line's collection gaps
+    /// (<see cref="TimeSeriesGaps.GapThreshold"/>). <paramref name="times"/> must be the FULL series, which sets the threshold.</para>
     /// </summary>
     public static void Add(ScottPlot.Plot plot, double[] times, double[] values, IReadOnlyList<int> indices)
     {

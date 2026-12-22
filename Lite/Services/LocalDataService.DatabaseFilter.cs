@@ -14,16 +14,14 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Builds the positional DuckDB predicate for the global database filter (#1319): <c>" AND {column} IN ($k, $k+1, ...)"</c>.
-    /// Returns <c>""</c> with <paramref name="values"/> empty when the selection is null or empty, and the caller then adds no database
-    /// parameters. Otherwise one object per database is appended to <paramref name="values"/> in <c>$k</c> order, and the caller adds them as
-    /// DuckDBParameters IMMEDIATELY AFTER its fixed parameters so <paramref name="firstParamIndex"/> lines up. The clause may be spliced into
-    /// more than one WHERE (a positional parameter can be referenced repeatedly), but add <paramref name="values"/> only once.
+    /// The positional DuckDB predicate for the global database filter (#1319): <c>" AND {column} IN ($k, $k+1, ...)"</c>, or <c>""</c>
+    /// with empty <paramref name="values"/> when nothing is selected. Bind <paramref name="values"/> as DuckDBParameters IMMEDIATELY AFTER
+    /// the fixed parameters. The clause may be spliced into several WHEREs, but add the values only once.
     /// </summary>
-    /// <param name="databases">Selected databases, or null/empty for "All" (no filter).</param>
-    /// <param name="column">The unqualified/qualified database-name column to filter (e.g. "database_name").</param>
-    /// <param name="firstParamIndex">The 1-based positional index of the FIRST database parameter (one past the caller's fixed params).</param>
-    /// <param name="values">Receives the database values to bind, in order; empty when no clause is emitted.</param>
+    /// <param name="databases">Selected databases, or null/empty for "All".</param>
+    /// <param name="column">The database-name column (e.g. "database_name").</param>
+    /// <param name="firstParamIndex">1-based index of the first database parameter.</param>
+    /// <param name="values">Receives the values to bind, in order.</param>
     internal static string BuildDbInClause(
         IReadOnlyList<string>? databases,
         string column,

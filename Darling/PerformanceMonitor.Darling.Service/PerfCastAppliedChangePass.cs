@@ -21,18 +21,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>What one applied-change pass did (#10536).</summary>
-/// <param name="Started">Recorded rows whose control set was chosen this pass and that went on to measuring.</param>
-/// <param name="Measured">Rows that reached measured this pass.</param>
-/// <param name="Unmeasured">Rows that reached unmeasured this pass, at start or at measurement.</param>
-/// <param name="StillMeasuring">Measuring rows whose after window is not settled yet: their counted hours were written.</param>
-/// <param name="Waiting">Recorded rows whose before window has not settled yet, so no set was chosen.</param>
-/// <param name="Deferred">Rows the pass did not reach before its deadline.</param>
+/// <param name="Started">Rows whose control set was chosen this pass and went on to measuring.</param>
+/// <param name="Measured">Rows that reached measured.</param>
+/// <param name="Unmeasured">Rows that reached unmeasured, at start or at measurement.</param>
+/// <param name="StillMeasuring">Rows whose after window is not settled: their counted hours were written.</param>
+/// <param name="Waiting">Rows whose before window is not settled, so no set was chosen.</param>
+/// <param name="Deferred">Rows not reached before the deadline.</param>
 /// <param name="Failed">Rows whose read or write threw.</param>
-/// <param name="DeadlineReached">True when the deadline stopped the pass with rows left.</param>
-/// <param name="StartedElsewhere">Recorded rows another service started first, so this pass measured nothing for them.</param>
-/// <param name="ResumeAfterId">The row the deadline stopped the pass on, or 0. The next pass reads the open rows after it first and this one last,
+/// <param name="DeadlineReached">The deadline stopped the pass with rows left.</param>
+/// <param name="StartedElsewhere">Rows another service started first, so this pass measured nothing for them.</param>
+/// <param name="ResumeAfterId">The row the deadline stopped on, or 0. The next pass reads later rows first and this one last,
 /// so one slow row never holds back the rest.</param>
-/// <param name="Reopened">Measured rows sent back to measuring at the pass's start because a later record falls inside their windows.</param>
+/// <param name="Reopened">Measured rows sent back to measuring because a later record falls inside their windows.</param>
 internal sealed record PerfCastAppliedChangePassResult(
     int Started, int Measured, int Unmeasured, int StillMeasuring, int Waiting, int Deferred, int Failed, bool DeadlineReached,
     int StartedElsewhere = 0, long ResumeAfterId = 0, int Reopened = 0);
@@ -87,11 +87,10 @@ internal sealed class PerfCastAppliedChangeReads
 }
 
 /// <summary>
-/// #10536: the hourly applied-change pass, on the store-maintenance tick after the PerfCast mark rules. For each recorded change whose before window
-/// has settled (<see cref="AppliedChangeRules.SettleHours"/> after it ends) it chooses the control set once, from data before the applied time
-/// (<see cref="AppliedChangeEffectEngine.SelectControls"/>), and writes it with the ceiling at start. The start's write applies only to a row still
-/// recorded with no set. For each measuring change it measures the effect (<see cref="AppliedChangeEffectEngine.Measure"/>) against that set, reading
-/// the members' hours once the after window has settled. A run out of budget leaves the rest for the next run. The MCP read never computes.
+/// #10536: the hourly applied-change pass, after the PerfCast mark rules. Once a change's before window settles
+/// (<see cref="AppliedChangeRules.SettleHours"/>), it chooses the control set once from data before the applied time
+/// (<see cref="AppliedChangeEffectEngine.SelectControls"/>) and writes it only to a row still recorded with no set. It then measures
+/// (<see cref="AppliedChangeEffectEngine.Measure"/>) once the after window settles. The MCP read never computes.
 /// </summary>
 internal static class PerfCastAppliedChangePass
 {
