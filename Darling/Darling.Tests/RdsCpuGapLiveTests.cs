@@ -15,6 +15,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>pg_cpu_utilization reads from the last stored sample to now, however long ago that was.</summary>
+/* #1776 own-store: ScratchPostgres mints a database of its own. */
 public sealed class RdsCpuGapLiveTests
 {
     private const string Host = "solo.abc123.us-east-1.rds.amazonaws.com";
