@@ -773,6 +773,7 @@ try {
       };
       const visits = [];
       const usualWrap = PROBE.wrapChars;
+      /* Each width with roughly the characters one line of a tile's detail holds there. */
       for (const [width, wrapChars] of [[WIDE, 20], [TWO_COLUMNS, 32]]) {
         bodyWidth = width;
         PROBE.wrapChars = wrapChars;

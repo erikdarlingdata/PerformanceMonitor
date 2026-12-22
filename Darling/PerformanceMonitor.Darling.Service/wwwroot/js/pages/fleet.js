@@ -342,8 +342,8 @@ const PROBE_FLEET = {
   deadlock_coverage: { servers_total: 1, servers_read: 1, note: "" },
 };
 
-/* #12733: a PostgreSQL card with settings waiting for a restart. Its Collectors and Restart pending lines wrap, so the probe's text is as long as the
-   service sends. A store with none waiting settles shorter than this. */
+/* #12733: a PostgreSQL card with settings waiting for a restart. Its Collectors and Restart pending lines wrap, so the probe names as many
+   settings as the service's advisory lists by name. A store with fewer waiting settles shorter than this. */
 const PROBE_PG_CARD = {
   is_postgres: true, total_cpu_percent: 10, cpu_severity: "Healthy", pg_connections: 40, pg_max_connections: 100, pg_connection_percent: 40, memory_mb: 4096,
   memory_severity: "Unknown", blocking_count: 0, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy", window_hours: 1,
