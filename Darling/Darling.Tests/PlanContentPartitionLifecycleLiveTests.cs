@@ -562,7 +562,8 @@ public sealed class PlanContentPartitionLifecycleLiveTests
         Assert.Equal(1, first.Expiry.Held);
         Assert.Equal(1, PlanContentLifecycleReadings.ExpiryHeld);
         Assert.Equal(1, first.DanglingDeleted);
-        Assert.Equal(1, PlanContentLifecycleReadings.TakeDanglingDeleted());
+        Assert.Equal(1, PlanContentLifecycleReadings.DanglingDeleted);
+        PlanContentLifecycleReadings.ConsumeDanglingDeleted(1);
 
         var second = await DarlingRetention.RunPlanContentLifecycleAsync(postgres, now.AddHours(1), RetentionDays, unfinished, NullLogger.Instance, ct, gate);
         Assert.Null(second.DanglingDeleted);

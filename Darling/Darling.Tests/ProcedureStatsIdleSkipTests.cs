@@ -177,6 +177,29 @@ public sealed class ProcedureStatsIdleSkipTests
         Assert.Equal(0, row.Interval);
     }
 
+    /// <summary>The interval stored is the least of the seven counters' own: any one counter that went backwards leaves the
+    /// row with no measured interval, so no reader divides the other counters' deltas by it.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    public async Task OneCounterGoingBackwards_StoresNoInterval(int counter)
+    {
+        var calc = new CountingCalculator();
+        await CycleAsync(calc, s_t0, new Counters("01", 10, 10, 10, 10, 10, 10, 10));
+        var next = new long[] { 20, 20, 20, 20, 20, 20, 20 };
+        next[counter] = 5;
+
+        var written = await CycleAsync(calc, s_t0.AddSeconds(60),
+            new Counters("01", next[0], next[1], next[2], next[3], next[4], next[5], next[6]));
+
+        Assert.Equal(0, Assert.Single(written).Interval);
+    }
+
     [Fact]
     public async Task AnUnchangedRow_OverAMeasuredInterval_IsDropped_AndItsBaselineAdvances()
     {

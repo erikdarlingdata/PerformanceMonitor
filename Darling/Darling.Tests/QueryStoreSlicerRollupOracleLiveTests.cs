@@ -23,7 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #10111: the Query Store slicer's read through the closed-day rollup returns the buckets and values of the one-floor statement
 /// (<see cref="OneFloorSql"/>: each interval-table arm with the 26 hour floor and the 25 hour upper slack, the distinct-query count over
-/// (bucket, query_id) pairs). The store is <see cref="QueryStoreClosedDayRollupLiveTests"/>'s, with every seeded day built, plus four rows
+/// (bucket, database_name, query_id) rows). The store is <see cref="QueryStoreClosedDayRollupLiveTests"/>'s, with every seeded day built, plus four rows
 /// that sit on the arms' own bounds: a row whose interval starts on the midnight after the last served day and whose first execution is
 /// in the served day before it, a row with no interval start collected two hours after that midnight and first executed twenty hours
 /// before it, and the same two shapes at a window start inside a day. Each window is read with
@@ -49,6 +49,7 @@ public sealed class QueryStoreSlicerRollupOracleLiveTests
     private const string OneFloorSql = """
         WITH binned AS NOT MATERIALIZED (
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', COALESCE(interval_start_time_utc, collection_time), TIMESTAMP '2000-01-01 00:00:00') AS bucket,
                 CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
@@ -65,6 +66,7 @@ public sealed class QueryStoreSlicerRollupOracleLiveTests
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', COALESCE(interval_start_time_utc, collection_time), TIMESTAMP '2000-01-01 00:00:00') AS bucket,
                 CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
@@ -81,6 +83,7 @@ public sealed class QueryStoreSlicerRollupOracleLiveTests
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
             SELECT
+                database_name,
                 query_id,
                 date_bin(CAST($5 AS integer) * INTERVAL '1 minute', hour_utc, TIMESTAMP '2000-01-01 00:00:00') AS bucket,
                 cpu_wsum AS cpu,
@@ -109,17 +112,17 @@ public sealed class QueryStoreSlicerRollupOracleLiveTests
             GROUP BY bucket
         ),
         counts AS (
-            /* One narrow row per (bucket, query_id): the grouping carries two columns and no sums. A NULL query_id is never counted, as
+            /* One narrow row per (bucket, database_name, query_id): the grouping carries no sums. A NULL query_id is never counted, as
                COUNT(DISTINCT) skips it, but its work is still in sums above. */
             SELECT
                 bucket,
                 COUNT(*) AS query_count
             FROM
             (
-                SELECT bucket, query_id
+                SELECT bucket, database_name, query_id
                 FROM binned
                 WHERE query_id IS NOT NULL
-                GROUP BY bucket, query_id
+                GROUP BY bucket, database_name, query_id
             ) AS pairs
             GROUP BY bucket
         ),
@@ -166,8 +169,8 @@ FROM (VALUES
     /// <summary>An hour inside every window's served run that holds one query id in both databases.</summary>
     private static readonly DateTime TwinHour = EdgeMidnight.AddDays(-2).AddHours(6);
 
-    /// <summary>#10111: query 9005 in rollA and in rollB in the hour @twin, so the hour's distinct query count takes it once where a
-    /// count of the rollup's (database, query) rows would take it twice.</summary>
+    /// <summary>#10111, #12644: query 9005 in rollA and in rollB in the hour @twin. Query ids start at 1 in each database, so the hour
+    /// counts them as two queries.</summary>
     private const string TwinRowsSql = @"
 INSERT INTO collect.query_store_interval_wide
     (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,

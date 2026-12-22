@@ -143,7 +143,8 @@ public sealed class AnalysisNotificationService : IDisposable
     /// <param name="logger">Diagnostic logger.</param>
     /// <param name="isServerSilenced">
     /// Optional predicate (keyed by resolved <c>serverId</c>) that suppresses notifications for a silenced
-    /// server. Dashboard passes <c>AlertStateService.IsAnySilencingActive</c>. Lite leaves it null.
+    /// server. Dashboard passes <c>AlertStateService.IsAnySilencingActive</c>. Lite passes
+    /// <c>AlertStateService.IsDeliverySilenced</c> for the finding's server.
     /// </param>
     /// <param name="showTrayNotification">
     /// Optional <c>(title, message)</c> sink raised for every finding that notifies, so a local-only user with no

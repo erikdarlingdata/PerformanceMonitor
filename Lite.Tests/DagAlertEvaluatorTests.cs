@@ -45,6 +45,20 @@ public class DagAlertEvaluatorTests
 
     private static readonly TimeSpan Cap = TimeSpan.FromMinutes(15);
 
+    [Fact]
+    public void WhenTheJudgingServerStopsReporting_TheOtherServerTakesOver()
+    {
+        var now = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        var e = new DagAlertEvaluator(() => now);
+        Assert.Empty(Links(e, PrimaryServerId, PrimaryView(), null, null));
+        Assert.Empty(Links(e, ForwarderServerId, ForwarderView("DISCONNECTED"), null, null));
+
+        now = now.AddMinutes(31);
+
+        var alert = Assert.Single(Links(e, ForwarderServerId, ForwarderView("DISCONNECTED"), null, null));
+        Assert.Equal(DagAlertPolicy.LinkDisconnectedMetric, alert.MetricName);
+    }
+
     private static AlertDelivery Failed() => AlertDelivery.FromFanout(
         new EmailFanoutResult(
             EmailOutcome: AlertChannelOutcome.NotAttempted, SendError: null,

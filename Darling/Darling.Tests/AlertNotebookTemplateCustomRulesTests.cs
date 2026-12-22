@@ -126,6 +126,20 @@ public sealed class AlertNotebookTemplateCustomRulesTests
         Assert.True(validation.IsValid, validation.Error);
     }
 
+    [Fact]
+    public void SumRule_OverADay_DrawsNoThresholdOnHourlyPoints_AndStatesItsWindow()
+    {
+        var rule = RuleWithDefinition(
+            "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":24}," +
+            "\"predicate\":{\"op\":\"gt\",\"warnThreshold\":80,\"criticalThreshold\":95}}");
+
+        var panel = InvokeCustomRuleTemplate(ContextFor(rule, missing: false))
+            .OfType<JsonObject>().Single(c => (string?)c["type"] == "panel");
+
+        Assert.Null(panel["thresholds"]);
+        Assert.Equal("Wait time out of band (rule window 24 h)", (string?)panel["title"]);
+    }
+
     /* ═══════════════════════════ a range rule ═══════════════════════════ */
 
     [Fact]

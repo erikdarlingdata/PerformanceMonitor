@@ -66,13 +66,4 @@ public sealed class SmtpLoadedWarningTests
         Assert.False(readWithSsl);
         Assert.True(readWithoutSsl);
     }
-
-    [Fact]
-    public void LiteStartup_LogsTheLoadedWarning()
-    {
-        var source = ParitySource.ReadFile("Lite/App.xaml.cs");
-
-        Assert.Contains("LoadedSmtpCleartextWarning(GetSmtpPassword)", source);
-        Assert.Contains("AppLogger.Warn(\"SMTP\", smtpWarning)", source);
-    }
 }

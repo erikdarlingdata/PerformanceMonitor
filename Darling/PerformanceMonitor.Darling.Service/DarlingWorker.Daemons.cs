@@ -909,7 +909,7 @@ public sealed partial class DarlingWorker
         var seen = new HashSet<long>();
 
         await using var connection = PostgresTargetProvider.CreatePinnedConnection(runtime.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
+        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
 
         /* #6143: the view and the Aurora function are named by the schema read on this connection, as the collectors
            name them, never by public. */

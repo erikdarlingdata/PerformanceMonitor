@@ -385,7 +385,7 @@ AND   metric_name = $2"
            a far-past or far-future instant, so the statement keeps one shape. */
         using var fireCommand = connection.CreateCommand();
         fireCommand.CommandText = @"
-SELECT alert_time, current_value, context_json
+SELECT alert_time, current_value, context_json, detail_text
 FROM v_config_alert_log
 WHERE server_id = $1
 AND   metric_name = $2
@@ -411,7 +411,8 @@ AND   alert_time < $4"
                 fires.Add(new AlertHistoryFire(
                     DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
                     reader.IsDBNull(1) ? 0 : reader.GetDouble(1),
-                    reader.IsDBNull(2) ? null : reader.GetString(2)));
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3)));
             }
         }
 

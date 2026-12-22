@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Threading;
+using System.Threading.Tasks;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -28,6 +30,26 @@ public sealed class PostgresTargetProvider : ITargetProvider
     public CollectorTargetEngine Engine => CollectorTargetEngine.PostgreSql;
 
     public DbConnection CreateConnection(string connectionString) => CreatePinnedConnection(connectionString);
+
+    /* An open that timed out carries this key on its exception, so Classify reads it as a failed connection. */
+    private const string OpenTimedOutKey = "PerformanceMonitor.OpenTimedOut";
+
+    /// <summary>
+    /// Opens a target connection a collector reads from. A PostgreSQL open that times out is stamped as a failed connection, so it is not
+    /// classed as a statement deadline.
+    /// </summary>
+    internal static async Task OpenTargetAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+        }
+        catch (NpgsqlException ex) when (ex.GetBaseException() is TimeoutException)
+        {
+            ex.Data[OpenTimedOutKey] = true;
+            throw;
+        }
+    }
 
     /* #6143: one data source per connection string, as Npgsql's own pool keeps one per connection string. */
     private static readonly ConcurrentDictionary<string, Lazy<NpgsqlDataSource>> s_dataSources = new(StringComparer.Ordinal);
@@ -250,6 +272,11 @@ public sealed class PostgresTargetProvider : ITargetProvider
            throws. Checking only the outer type sent every real command timeout down the NpgsqlException arm
            below and classified it ConnectionFatal, so a slow query forced a reconnect: precisely the
            reconnect storm the SQLSTATE arm is careful to avoid. */
+        if (exception.Data.Contains(OpenTimedOutKey))
+        {
+            return CollectorTargetFault.ConnectionFatal;
+        }
+
         if (exception is TimeoutException
             || exception.InnerException is TimeoutException
             || (exception is NpgsqlException && exception.GetBaseException() is TimeoutException))

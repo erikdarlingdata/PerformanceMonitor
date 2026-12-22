@@ -298,7 +298,7 @@ public sealed partial class DarlingWorker : BackgroundService
 
         /// <summary>The UNGATED block: the baseline relations, on every store shape. Deliberately not behind
         /// the availability latch — a relation goes missing three ways and only one of them is "no
-        /// TimescaleDB" (the reasoning is at the start path's call site and in <c>BaselineSupplyTests</c>).</summary>
+        /// TimescaleDB" (the reasoning is at the start path's call site).</summary>
         Ungated,
 
         /// <summary>The composer/alerting performance tuning: results-invariant covering indexes and the
@@ -1025,6 +1025,7 @@ public sealed partial class DarlingWorker : BackgroundService
     /// The config_version this process has APPLIED. Only a reload that applied something moves it: a reload that
     /// could not read the store leaves it behind, so the next pass sees the same bump and tries again (#2918).
     /// Advancing on detection instead would drop the operator's change until some later write bumped the version.
+    /// It takes the version the reload applied, which can be newer than the one the beacon read.
     /// </summary>
     internal sealed class ConfigVersionWatermark
     {

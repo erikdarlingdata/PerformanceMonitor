@@ -73,6 +73,9 @@ public sealed partial class DarlingCollectorRunner
        not once per collector, and ForgetRdsVerdicts clears both when the server's definition changes. */
     private readonly RdsEndpointVerifier _rdsVerifier = new();
 
+    /// <summary>The tests' way to hand the runner a verifier they can seed and count.</summary>
+    internal RdsEndpointVerifier RdsVerifierForTests { init => _rdsVerifier = value; }
+
     /* #9522: one cache of AWS answers for the four RDS readers, handed to each. The readers of one cycle ask AWS the same
        things about the same instance seconds apart, so the first to ask calls AWS and the others read its answer. A reader
        gets another's download only when its own position is the one that download was made from. */
@@ -125,6 +128,15 @@ public sealed partial class DarlingCollectorRunner
         => LazyInitializer.EnsureInitialized(
             ref _rdsLogEvents,
             () => new RdsLogEventIngestor(_postgres, logHashKey, logger: _logger, resume: RdsResumeStoreFor(PgLogEventsCollector.Instance.Name), verifier: _rdsVerifier, lookups: _rdsLookups, roles: _awsRoles));
+
+    /// <summary>#12603: hands this runner the deadlock ingestor <see cref="PublishedRdsDeadlockIngestor"/> returns, so a test can run <see cref="IngestRdsDeadlocksAsync"/> over a scripted RDS client.</summary>
+    internal void UseRdsDeadlockIngestorForTests(RdsDeadlockIngestor ingestor) => Volatile.Write(ref _rdsDeadlocks, ingestor);
+
+    /// <summary>#12603: hands this runner the log-event ingestor <see cref="PublishedRdsLogEventIngestor"/> returns, so a test can run <see cref="IngestRdsLogEventsAsync"/> over a scripted RDS client.</summary>
+    internal void UseRdsLogEventIngestorForTests(RdsLogEventIngestor ingestor) => Volatile.Write(ref _rdsLogEvents, ingestor);
+
+    /// <summary>#12603: when set, the RDS routes take their <c>log_timezone</c> and <c>log_destination</c> answers from here and open no connection to the target, so a test can run a csvlog route with no target to read.</summary>
+    internal (bool TimezoneIsUtc, bool UsesCsvlog)? TargetLogSettingsForTests { get; set; }
 
     /// <summary>The one CPU ingestor of this runner, built the first time a target needs it.</summary>
     internal RdsCpuIngestor PublishedRdsCpuIngestor()
@@ -294,7 +306,8 @@ public sealed partial class DarlingCollectorRunner
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + outcome.StoreMs);
 
         var measurements = MeasurementsFor(server, foreignZoneLines: 0, outcome.CsvRecordsDiscarded,
-            outcome.ForgedCaptures, filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing);
+            outcome.ForgedCaptures, filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing,
+            csvDiscards: outcome.CsvDiscards);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsPlanLogNotReachedNote, RdsPlanLogEmptyNote));
@@ -430,7 +443,7 @@ LIMIT 1";
 
         var measurements = MeasurementsFor(
             server, outcome.ForeignZoneLines, outcome.CsvRecordsDiscarded, raiseShapedSkipped: outcome.RaiseShapedSkipped,
-            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing);
+            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing, csvDiscards: outcome.CsvDiscards);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsDeadlockLogNotReachedNote, RdsDeadlockLogEmptyNote));
@@ -444,11 +457,16 @@ LIMIT 1";
     private async Task<(bool IsUtc, PgLogZoneCheck? ZoneCheck)> TryReadLogTimezoneAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
+        if (TargetLogSettingsForTests is { } fixedSettings)
+        {
+            return (fixedSettings.TimezoneIsUtc, null);
+        }
+
         try
         {
             var provider = TargetProviders.For(server.Target);
             await using var connection = provider.CreateConnection(server.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             var setting = await ReadLogTimezoneSettingAsync(connection, cancellationToken);
             var isUtc = PgDeadlockLogParser.IsUtcLogTimezoneSetting(setting);
 
@@ -532,19 +550,20 @@ LIMIT 1";
         {
             var provider = TargetProviders.For(server.Target);
             await using var connection = provider.CreateConnection(server.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             return await PgLogNamedZone.ResolveAsync(connection, setting, pairs, CommandTimeoutSeconds, cancellationToken);
         };
 
     /// <summary>#4046 part 1b: the managed route's foreign-zone count, on a throwaway context so the RDS ingest
     /// path can report it the same way <see cref="PgServerLogTail.MeasureForeignZoneLines"/> does for the
     /// self-hosted collectors.</summary>
-    private IReadOnlyList<CollectorMeasurement> MeasurementsFor(
+    internal IReadOnlyList<CollectorMeasurement> MeasurementsFor(
         ServerRuntime server, int foreignZoneLines, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
-        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0)
+        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0,
+        CsvDiscardCounts csvDiscards = default)
     {
         if (foreignZoneLines <= 0 && csvRecordsDiscarded <= 0 && forgedCaptures <= 0 && raiseShapedSkipped <= 0
-            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0)
+            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0 && csvDiscards.Total <= 0)
         {
             return CollectorContext.NoMeasurements;
         }
@@ -565,6 +584,8 @@ LIMIT 1";
         {
             context.Measure(PgLogEventsCollector.CsvRecordsDiscardedMeasurement, csvRecordsDiscarded);
         }
+
+        MeasureCsvDiscardCauses(context, csvDiscards);
 
         /* #4053 part c3: the RDS plan ingestor's forged-capture count, under the label the self-hosted collector records.
            DarlingWorker's WithForgedCaptureNote reads that label off any collector's measurements, so this attaches the
@@ -592,6 +613,52 @@ LIMIT 1";
         }
 
         return context.Measurements;
+    }
+
+    /// <summary>Records that failed the csvlog shape check (#12603). The five per-cause counts sit beside the unchanged
+    /// <c>csv_records_discarded</c> total, each written only when it fired.</summary>
+    internal const string CsvDiscardShapeMeasurement = "csv_discard_shape";
+
+    /// <summary>Records cut at the head of a read that began inside a record (#12603).</summary>
+    internal const string CsvDiscardHeadFragmentMeasurement = "csv_discard_head_fragment";
+
+    /// <summary>Carried unfinished records dropped for passing the carry bound (#12603).</summary>
+    internal const string CsvDiscardCarryBoundMeasurement = "csv_discard_carry_bound";
+
+    /// <summary>Portions RDS cut at its size limit and ended with its truncation notice (#12603).</summary>
+    internal const string CsvDiscardTruncationNoticeMeasurement = "csv_discard_truncation_notice";
+
+    /// <summary>Carried unfinished records dropped when their file rotated away (#12603).</summary>
+    internal const string CsvDiscardRotationMeasurement = "csv_discard_rotation";
+
+    internal static void MeasureCsvDiscardCauses(CollectorContext context, CsvDiscardCounts discards)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (discards.ShapeRejected > 0)
+        {
+            context.Measure(CsvDiscardShapeMeasurement, discards.ShapeRejected);
+        }
+
+        if (discards.HeadFragment > 0)
+        {
+            context.Measure(CsvDiscardHeadFragmentMeasurement, discards.HeadFragment);
+        }
+
+        if (discards.CarryOverBound > 0)
+        {
+            context.Measure(CsvDiscardCarryBoundMeasurement, discards.CarryOverBound);
+        }
+
+        if (discards.TruncationNotice > 0)
+        {
+            context.Measure(CsvDiscardTruncationNoticeMeasurement, discards.TruncationNotice);
+        }
+
+        if (discards.RotationDrop > 0)
+        {
+            context.Measure(CsvDiscardRotationMeasurement, discards.RotationDrop);
+        }
     }
 
     /// <summary>
@@ -653,7 +720,7 @@ LIMIT 1";
 
         var measurements = MeasurementsFor(server, outcome.ForeignZoneLines, outcome.CsvRecordsDiscarded,
             filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing,
-            slowStatementsDropped: outcome.SlowStatementsDropped);
+            slowStatementsDropped: outcome.SlowStatementsDropped, csvDiscards: outcome.CsvDiscards);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsLogEventsNotReachedNote, RdsLogEventsEmptyNote));
@@ -675,11 +742,16 @@ LIMIT 1";
     private async Task<(bool UsesCsvlog, PgLogErrorVerbosity ErrorVerbosity)> TryReadPgLogUsesCsvlogAsync(
         ServerRuntime server, CancellationToken cancellationToken, bool readErrorVerbosity = false)
     {
+        if (TargetLogSettingsForTests is { } fixedSettings)
+        {
+            return (fixedSettings.UsesCsvlog, PgLogErrorVerbosity.Unknown);
+        }
+
         try
         {
             var provider = TargetProviders.For(server.Target);
             await using var connection = provider.CreateConnection(server.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
 
@@ -765,7 +837,9 @@ LIMIT 1";
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
-            RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote));
+            outcome.ReadGapNote is { } gap
+                ? EnumeratedCollectorDriver.MergeNotes(RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote), gap)
+                : RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote));
     }
 
     /// <summary>
@@ -782,12 +856,15 @@ LIMIT 1";
         var started = Stopwatch.GetTimestamp();
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey,
+            CollectorFrequencyMinutesFor("pg_wait_insights", server.ServerId), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
+        var note = RdsIngestNote(outcome, PiWaitsNotReachedNote, PiWaitsEmptyNote);
+
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
-            RdsIngestNote(outcome, PiWaitsNotReachedNote, PiWaitsEmptyNote));
+            outcome.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
     }
 
     /// <summary>

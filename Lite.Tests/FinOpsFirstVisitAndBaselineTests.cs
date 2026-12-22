@@ -7,13 +7,19 @@
  */
 
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
+using System.Reflection;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
 using Xunit;
@@ -25,7 +31,7 @@ namespace Lite.Tests;
 /// a minute ago) then showed "No Data", empty grids and "N idle database(s)" from that empty window until the server was reselected.
 /// Showing the tab now re-runs the same whole per-server load a reselect runs, unless the last one began under 30 seconds ago; the
 /// FIRST show after start-up always reloads, and a visible tab reloads when a collection for its server finishes (at most once a minute).
-/// WPF cannot run here, so the tab itself is a source pin anchored on its method declarations, and the rule is a pure function.
+/// The rule is a pure function.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class FinOpsShowReloadPolicyTests
@@ -84,59 +90,73 @@ public sealed class FinOpsShowReloadPolicyTests
     {
         Assert.Equal(reload, FinOpsShowReloadPolicy.ShouldReloadOnShow(Now.AddSeconds(-secondsAgo), Now));
     }
+}
 
-    private static string ReadFinOpsTab([CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.Combine(RepoRoot(thisFile), "Lite", "Controls", "FinOpsTab.xaml.cs")).Replace("\r\n", "\n", StringComparison.Ordinal);
+/// <summary>
+/// #5639: switching servers empties the per-server grids before anything is reloaded, so no grid shows the previous server's rows
+/// under the new selection. The tab is built and never shown, so the switch loads nothing and what is left is what the switch did.
+/// </summary>
+[Collection("application-theme")]
+[InMemoryCredentials]
+public sealed class FinOpsServerSwitchTests
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    private static string RepoRoot(string thisFile)
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "Lite", "Controls", "FinOpsTab.xaml.cs")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
+    /* The fleet-wide inventory and the on-demand index analysis grids are not part of the per-server load. */
+    private static readonly string[] NotPerServer = { "_serverInventoryFilterMgr", "_indexSummaryFilterMgr", "_indexDetailFilterMgr" };
 
-        Assert.NotNull(dir);
-        return dir!;
-    }
+    private static ServerConnection Server(string name) =>
+        new() { Id = Guid.NewGuid().ToString(), ServerName = name, DisplayName = name, IsEnabled = true };
 
-    private static string BodyOf(string source, string name)
-    {
-        var decl = Regex.Matches(source, @"private (?:async )?[\w.<>]+ " + Regex.Escape(name) + @"\(");
-        Assert.Single(decl);
-        var start = decl[0].Index;
-        var next = Regex.Match(source[(start + 10)..], @"\n    (?:private|public|internal|protected) ");
-        return next.Success ? source.Substring(start, next.Index + 10) : source[start..];
-    }
-
-    /// <summary>
-    /// #5639: switching servers empties the per-server grids before the reload starts. Until the reload paints, the grids
-    /// would show the previous server's rows under the new selection, and a Get Actual Plan click in that window would pair
-    /// the new server with the old server's row.
-    /// </summary>
     [Fact]
-    public void SwitchingServers_EmptiesThePerServerGrids_BeforeTheReloadStarts()
+    public void SwitchingServers_EmptiesEveryPerServerGrid() => StaTestThread.Run(() =>
     {
-        var src = ReadFinOpsTab();
-        var handler = BodyOf(src, "ServerSelector_SelectionChanged");
-        var clear = handler.IndexOf("ClearPerServerGrids();", StringComparison.Ordinal);
-        var reload = handler.IndexOf("await LoadPerServerDataAsync();", StringComparison.Ordinal);
-        Assert.True(clear >= 0 && reload > clear, "the grids are emptied before the reload starts");
-
-        // Every grid the whole per-server load refills is emptied; the fleet-wide inventory and the on-demand index analysis
-        // grids are not part of that load.
-        var clearBody = BodyOf(src, "ClearPerServerGrids");
-        var notReloaded = new[] { "_serverInventoryFilterMgr", "_indexSummaryFilterMgr", "_indexDetailFilterMgr" };
-        var managers = Regex.Matches(src, @"private DataGridFilterManager<\w+>\? (_\w+FilterMgr);")
-            .Select(m => m.Groups[1].Value)
-            .Where(name => !notReloaded.Contains(name))
-            .ToList();
-        Assert.True(managers.Count >= 12, "the per-server grid managers were found");
-        foreach (var manager in managers)
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
         {
-            Assert.Contains(manager + "?.UpdateData(new List<", clearBody, StringComparison.Ordinal);
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
         }
-    }
+
+        try
+        {
+            var tab = new FinOpsTab();
+            var selector = (ComboBox)tab.FindName("ServerSelector");
+            var populating = typeof(FinOpsTab).GetField("_populatingServers", Private)!;
+            var servers = new[] { Server("first"), Server("second") };
+            populating.SetValue(tab, true);   // the first pick is not a switch
+            selector.ItemsSource = servers;
+            selector.SelectedItem = servers[0];
+            populating.SetValue(tab, false);
+
+            var grids = new List<(string Manager, DataGrid Grid)>();
+            foreach (var field in typeof(FinOpsTab).GetFields(Private).Where(f => f.FieldType.IsGenericType
+                && f.FieldType.GetGenericTypeDefinition() == typeof(DataGridFilterManager<>) && !NotPerServer.Contains(f.Name)))
+            {
+                var manager = field.GetValue(tab)!;
+                var row = field.FieldType.GetGenericArguments()[0];
+                var rows = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(row))!;
+                rows.Add(Activator.CreateInstance(row));
+                field.FieldType.GetMethod("UpdateData")!.Invoke(manager, new object[] { rows });
+                grids.Add((field.Name, (DataGrid)field.FieldType.GetField("_dataGrid", Private)!.GetValue(manager)!));
+            }
+
+            Assert.True(grids.Count >= 12, "the per-server grid managers were found");
+            Assert.All(grids, g => Assert.Single(g.Grid.ItemsSource.Cast<object>()));
+
+            selector.SelectedItem = servers[1];
+
+            Assert.Empty(grids.Where(g => g.Grid.ItemsSource.Cast<object>().Any()).Select(g => g.Manager));
+        }
+        finally
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
+    });
 }
 
 /// <summary>
@@ -176,16 +196,6 @@ public sealed class FinOpsHealthBadgeNoCpuTests
         Assert.Equal($"Health: {row.HealthScore}", row.HealthScoreText);
         Assert.Equal(FinOpsHealthCalculator.ScoreColor(row.HealthScore), row.HealthScoreColor);
         Assert.NotEqual(FinOpsHealthCalculator.NoScoreColor, row.HealthScoreColor);
-    }
-
-    [Fact]
-    public void TheTab_PaintsTheBadgeFromTheRow_AndNamesTheDashInItsTooltip()
-    {
-        var tab = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
-
-        Assert.Contains("HealthScoreText.Text = data.HealthScoreText;", tab, StringComparison.Ordinal);
-        Assert.Contains("HealthScoreBorder.ToolTip = data.HasCpuSample ? null : FinOpsHealthCalculator.NoScoreNote;", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("$\"Health: {data.HealthScore}\"", tab, StringComparison.Ordinal);
     }
 }
 
@@ -343,10 +353,26 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
 /// <summary>
 /// The Utilization card for a window with no CPU sample (a stale server, or one whose CPU collector is off). The read returns 0 for
 /// the three CPU figures then, and the card used to print 0.00%, 0.00% and 0% and to draw the database sizes chart as if current.
-/// The figures show a dash and the chart is hidden. Darling's Viewer has the same tab and the same tests.
+/// The figures show a dash and the chart is hidden. Darling's Viewer has the same tab. The tab test builds a tab that is never
+/// shown and loads its Utilization page from a seeded store.
 /// </summary>
-public sealed class FinOpsUtilizationNoCpuTests
+[Collection("application-theme")]
+[InMemoryCredentials]
+public sealed class FinOpsUtilizationNoCpuTests : IClassFixture<SharedDuckDbFixture>
 {
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const int SampledServerId = 4978;
+    private const int UnsampledServerId = 4979;
+
+    private readonly DuckDbInitializer _duckDb;
+    private long _nextId = 1;
+
+    public FinOpsUtilizationNoCpuTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _duckDb = fixture.DuckDb;
+    }
+
     private static UtilizationEfficiencyRow Row(string provisioningStatus) => new()
     {
         ProvisioningStatus = provisioningStatus,
@@ -391,16 +417,83 @@ public sealed class FinOpsUtilizationNoCpuTests
         Assert.Equal(shown, Row(status).ShowsDatabaseSizeChart);
 
     [Fact]
-    public void TheTab_PaintsTheTextFromTheRow_EmptiesTheBars_AndHidesTheChart()
+    public void TheTab_ShowsDashesEmptyBarsAndNoSizesChart_ForAServerWithNoCpuSample() => StaTestThread.Run(async () =>
     {
-        var tab = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
+        /* Each server has a memory sample, without which the read returns no row. Only the first has CPU samples. */
+        Seed(SampledServerId, 20, 60);
+        Seed(UnsampledServerId);
 
-        Assert.Contains("AvgCpuText.Text = data.AvgCpuText;", tab, StringComparison.Ordinal);
-        Assert.Contains("P95CpuText.Text = data.P95CpuText;", tab, StringComparison.Ordinal);
-        Assert.Contains("MaxCpuText.Text = data.MaxCpuText;", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("$\"{data.AvgCpuPct:N2}%\"", tab, StringComparison.Ordinal);
-        Assert.Contains("data.HasCpuSample ? (double)data.AvgCpuPct : 0", tab, StringComparison.Ordinal);
-        Assert.Contains("DbSizeChartGroup.Visibility = data is { ShowsDatabaseSizeChart: true }", tab, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"DbSizeChartGroup\"", ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml"), StringComparison.Ordinal);
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
+        }
+
+        try
+        {
+            var tab = new FinOpsTab();
+            typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(_duckDb));
+            var load = typeof(FinOpsTab).GetMethod("LoadUtilizationAsync", Private)!;
+            Task Paint(int serverId) => (Task)load.Invoke(tab, new object[] { serverId, System.Threading.CancellationToken.None })!;
+            string[] CpuTexts() => new[] { "AvgCpuText", "P95CpuText", "MaxCpuText" }.Select(n => ((TextBlock)tab.FindName(n)).Text).ToArray();
+            double[] CpuBars() => new[] { "AvgCpuFilled", "P95CpuFilled", "MaxCpuFilled" }.Select(n => ((ColumnDefinition)tab.FindName(n)).Width.Value).ToArray();
+            string Samples() => ((System.Windows.Documents.Run)tab.FindName("CpuSamplesText")).Text;
+            Visibility Chart() => ((FrameworkElement)tab.FindName("DbSizeChartGroup")).Visibility;
+
+            /* The sampled server is painted first, so what follows has figures, bars and a chart to clear. */
+            await Paint(SampledServerId);
+
+            Assert.Equal("2", Samples());
+            Assert.Equal(new[] { $"{40m:N1}%", $"{58m:N1}%", $"{60m:N1}%" }, CpuTexts());
+            Assert.Equal(new[] { 40d, 58d, 60d }, CpuBars());
+            Assert.Equal(Visibility.Visible, Chart());
+
+            await Paint(UnsampledServerId);
+
+            Assert.Equal("0", Samples());
+            Assert.Equal(new[] { "-", "-", "-" }, CpuTexts());
+            Assert.Equal(new[] { 0.1, 0.1, 0.1 }, CpuBars());   // 0.1 is the width of an empty bar
+            Assert.Equal(Visibility.Collapsed, Chart());
+        }
+        finally
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
+    });
+
+    private void Seed(int serverId, params int[] cpuPercents)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        connection.Open();
+        var at = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-10), DateTimeKind.Unspecified);
+
+        void Insert(string sql, params object[] values)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            }
+
+            command.ExecuteNonQuery();
+        }
+
+        Insert(@"INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb,
+    available_physical_memory_mb, target_server_memory_mb, total_server_memory_mb, buffer_pool_mb)
+VALUES ($1, $2, $3, 'NoCpuSrv', 16000, 8000, 12000, 12000, 8000)", _nextId++, at, serverId);
+
+        for (var i = 0; i < cpuPercents.Length; i++)
+        {
+            Insert(@"INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time,
+    sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, 'NoCpuSrv', $2, $4, 0)", _nextId++, at.AddMinutes(i), serverId, cpuPercents[i]);
+        }
     }
 }

@@ -1,0 +1,10 @@
+# A timestamp parse names its culture. Darling/BannedSymbols.txt holds the same lines.
+M:System.DateTime.Parse(System.String);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTime.TryParse(System.String,System.DateTime@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTime.TryParse(System.ReadOnlySpan{System.Char},System.DateTime@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTimeOffset.Parse(System.String);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTimeOffset.TryParse(System.String,System.DateTimeOffset@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTimeOffset.TryParse(System.ReadOnlySpan{System.Char},System.DateTimeOffset@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+# #4766: a chart X is the UTC instant, and these plain time axes print ticks with no zone. PerformanceMonitor.Ui, which wraps them, does not include this list.
+M:ScottPlot.AxisManager.DateTimeTicksBottom;Use DateTimeTicksBottomUtc, which words the ticks in the display zone (#4766)
+M:PerformanceMonitor.Ui.AxesExtensions.DateTimeTicksBottomDateChange(ScottPlot.AxisManager);Use DateTimeTicksBottomUtc, which words the ticks in the display zone (#4766)

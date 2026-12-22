@@ -220,7 +220,7 @@ public sealed class McpLatestSnapshotStampLivePostgresTests
     [
         "memory_grant_stats", "cpu_scheduler_stats", "server_config", "trace_flags", "memory_clerks", "latch_stats",
         "memory_stats", "cpu_utilization_stats", "collection_log",
-        /* #3653: the four reads that moved from the retired collection_time spelling. */
+        /* #3653: the reads that moved from the retired collection_time spelling. index_object_stats seeds the FinOps storage_growth drill. */
         "database_size_stats", "running_jobs", "server_properties", "session_stats", "index_object_stats",
     ];
 

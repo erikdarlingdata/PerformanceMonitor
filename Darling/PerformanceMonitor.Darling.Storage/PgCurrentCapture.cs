@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -47,18 +48,25 @@ public static class PgCurrentCapture
     /* A run that recorded the partial-database-failure note still logs SUCCESS, but it did not read every database, so a
        row missing from it proves nothing for the databases it skipped. Such a run is not a capture for this rule. The LIKE
        is built from the writer's own marker (the one CollectionHealthRollupSupport.PartialFailureRunPredicateSql uses), so a
-       reworded note moves the writer and this rule together. The three server-level collectors never write the note. */
-    private const string Tail = $"""
+       reworded note moves the writer and this rule together. The three server-level collectors never write the note.
+       A run that enumerated no database read nothing at all, so it is not a capture either (#12636). */
+    private const string Filters = $"""
         '
                 AND   status = 'SUCCESS'
                 AND   (error_message IS NULL OR error_message NOT LIKE '%{PartialDatabaseFailureNote.Marker}%')
-                AND   collection_time > $2
+                AND   (error_message IS NULL OR error_message NOT LIKE '%{EnumeratedCollectorDriver.EmptyEnumerationMessage}%')
                 AND   collection_time <= $3
+        """;
+
+    private const string Newest = """
+
                 ORDER BY collection_time DESC
                 FETCH FIRST 2 ROWS ONLY
             ) AS runs
         )
         """;
+
+    private const string Tail = Filters + " AND collection_time > $2" + Newest;
 
     /// <summary>The CTE for the xmin horizon collector. Join it as <c>cw</c>.</summary>
     public const string XminCte = Head + "pg_xmin_horizon" + Tail;
@@ -71,6 +79,29 @@ public static class PgCurrentCapture
 
     /// <summary>The CTE for the wraparound collector. Join it as <c>cw</c>.</summary>
     public const string WraparoundCte = Head + "pg_wraparound_stats" + Tail;
+
+    /* The collectors below write a row for every object on every run, so an object with no row since the cut was not in the newest
+       run (#12636). A run that found nothing still counts, and with fewer than two eligible runs nothing is dropped. */
+
+    /// <summary>The CTE for the index bloat collector.</summary>
+    public const string IndexBloatCte = Head + "pg_index_bloat" + Tail;
+
+    /// <summary>The CTE for the column statistics collector.</summary>
+    public const string ColumnStatsCte = Head + "pg_column_stats" + Tail;
+
+    /* The table bloat collector stores only tables above 1 MB, so a table that shrank below that leaves the list as a dropped one does. */
+
+    /// <summary>The CTE for the table bloat collector.</summary>
+    public const string TableBloatCte = Head + "pg_table_bloat_stats" + Tail;
+
+    /// <summary><see cref="TableBloatCte"/> for a read that looks back <c>$4</c> days before <c>$2</c>.</summary>
+    public const string TableBloatLookbackCte = Head + "pg_table_bloat_stats" + Filters + " AND collection_time > $2 - make_interval(days => $4)" + Newest;
+
+    /// <summary>The CTE for the extension availability collector.</summary>
+    public const string ExtensionsCte = Head + "pg_extension_availability" + Tail;
+
+    /// <summary>The instant an object's newest row must be later than, read from the <c>capture_window</c> CTE.</summary>
+    public const string CutSql = "COALESCE((SELECT previous_at FROM capture_window), '-infinity'::timestamp)";
 
     /// <summary>
     /// The current test for a row aliased <c>l</c> beside the <c>cw</c> CTE. NULL <c>previous_at</c> (fewer than two runs)

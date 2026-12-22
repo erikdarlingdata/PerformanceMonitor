@@ -152,11 +152,11 @@ public static class QueryStoreClutter
         IEnumerable<DarlingQueryStoreClutterReader.PlanChurnRow> planChurn,
         IEnumerable<DarlingQueryStoreClutterReader.ConfigRow> config)
     {
-        var a = readCost.ToDictionary(r => r.DatabaseName, StringComparer.OrdinalIgnoreCase);
-        var b = planChurn.ToDictionary(r => r.DatabaseName, StringComparer.OrdinalIgnoreCase);
-        var c = config.ToDictionary(r => r.DatabaseName, StringComparer.OrdinalIgnoreCase);
+        var a = readCost.ToDictionary(r => r.DatabaseName, StringComparer.Ordinal);
+        var b = planChurn.ToDictionary(r => r.DatabaseName, StringComparer.Ordinal);
+        var c = config.ToDictionary(r => r.DatabaseName, StringComparer.Ordinal);
 
-        var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new SortedSet<string>(StringComparer.Ordinal);
         names.UnionWith(a.Keys);
         names.UnionWith(b.Keys);
         names.UnionWith(c.Keys);
@@ -354,6 +354,13 @@ public static class QueryStoreClutter
     public static double? WaitMsPerHour(long ratedWaitMs, long measuredSeconds) =>
         measuredSeconds > 0 ? 3600.0 * ratedWaitMs / measuredSeconds : null;
 
+    /// <summary>One server's figure: the sum of its wait types' rates, or null when no type has a rate (#12644).</summary>
+    public static double? TotalWaitMsPerHour(IEnumerable<DarlingQueryStoreClutterReader.QdsWaitRow> waits)
+    {
+        var rates = waits.Select(w => WaitMsPerHour(w.RatedWaitMs, w.MeasuredSeconds)).OfType<double>().ToList();
+        return rates.Count == 0 ? null : rates.Sum();
+    }
+
     /// <summary>
     /// The <c>QDS_*</c> wait types <c>IgnoredWaitDefaults</c> drops at collection on both SKUs, derived from the shared list.
     /// </summary>
@@ -463,7 +470,8 @@ public static class QueryStoreClutter
         var waitValues = waits
             .Where(w => included.Contains(w.ServerId) && !IsExcludedWaitType(w.WaitType))
             .GroupBy(w => w.ServerId)
-            .Select(g => g.Sum(w => WaitMsPerHour(w.RatedWaitMs, w.MeasuredSeconds) ?? 0))
+            .Select(TotalWaitMsPerHour)
+            .OfType<double>()
             .ToList();
 
         return new FleetMedian(

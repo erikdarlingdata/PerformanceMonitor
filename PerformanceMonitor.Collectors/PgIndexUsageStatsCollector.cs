@@ -80,7 +80,8 @@ public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase
         int ColumnCount,
         string IndexDefinition,
         DateTime? LastScan,
-        DateTime? StatsReset);
+        DateTime? StatsReset,
+        bool? IsAttached = null);
 
     /* VERSION FLOORS, measured against live PostgreSQL 13, 14, 15, 16, 17 and 18 rather than read out of the
        documentation, by listing the actual columns of the actual catalogs on each major. Exactly one column
@@ -111,6 +112,8 @@ public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase
        re-evaluated by the filter and the ordering. The outer WHERE reads the computed column. */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
+        /* relispartition on an index, PostgreSQL 10 and later: the copy of a partitioned parent's index, which DROP INDEX refuses on its own. */
+        var attached = postgresMajorVersion >= 10 ? "ic.relispartition" : "false";
         var lastScan = postgresMajorVersion >= 16
             ? "(i.last_idx_scan AT TIME ZONE 'UTC')"
             : "NULL::timestamp";
@@ -139,7 +142,8 @@ SELECT
     s.column_count,
     s.index_definition,
     s.last_scan,
-    s.stats_reset
+    s.stats_reset,
+    s.is_attached
 FROM
 (
     SELECT
@@ -167,7 +171,8 @@ FROM
         pg_get_indexdef(i.indexrelid)                                    AS index_definition,
         {lastScan}                                                       AS last_scan,
         ((SELECT d.stats_reset FROM pg_catalog.pg_stat_database AS d
-          WHERE d.datname = current_database()) AT TIME ZONE 'UTC')      AS stats_reset
+          WHERE d.datname = current_database()) AT TIME ZONE 'UTC')      AS stats_reset,
+        {attached}                                                       AS is_attached
     FROM pg_catalog.pg_stat_user_indexes AS i
     JOIN pg_catalog.pg_index AS x
       ON x.indexrelid = i.indexrelid
@@ -279,6 +284,8 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
            crash recovery and an immediate shutdown discard them without writing a reset, and from PG15 the
            column then stays NULL. The read has to say so, and has to watch the counter itself fall. */
         new CollectorColumn("stats_reset", CollectorColumnType.Timestamp),
+        /* True when the index is attached to a partitioned index of the parent table. NULL in rows collected before the column existed. */
+        new CollectorColumn("is_attached", CollectorColumnType.Boolean),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -314,7 +321,8 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
                    since the counters were reset; stats_reset is NULL until the first reset ever. A -1
                    sentinel is not available to a timestamp and a zero date would read as a real instant. */
                 LastScan: reader.IsDBNull(21) ? null : reader.GetDateTime(21),
-                StatsReset: reader.IsDBNull(22) ? null : reader.GetDateTime(22)));
+                StatsReset: reader.IsDBNull(22) ? null : reader.GetDateTime(22),
+                IsAttached: reader.IsDBNull(23) ? null : reader.GetBoolean(23)));
         }
 
         return rows;
@@ -360,6 +368,7 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
             .Value(row.ColumnCount)
             .Value(row.IndexDefinition)
             .Value(row.LastScan)
-            .Value(row.StatsReset);
+            .Value(row.StatsReset)
+            .Value(row.IsAttached);
     }
 }

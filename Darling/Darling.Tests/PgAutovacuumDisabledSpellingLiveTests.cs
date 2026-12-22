@@ -54,28 +54,32 @@ public sealed class PgAutovacuumDisabledSpellingLiveTests
         await connection.OpenAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
 
+        /* A schema of its own, not temporary tables: the collector leaves those out (#12636). */
+        await using (var schema = new NpgsqlCommand("CREATE SCHEMA av_spelling; SET LOCAL search_path = av_spelling", connection, tx))
+        {
+            await schema.ExecuteNonQueryAsync(ct);
+        }
+
         /* One table per spelling, each empty and never written, so activity cannot be what admits it. The
            names carry the spelling so the assertion below can read the result set by name. */
         var offSpellings = new[] { "off", "false", "0", "no", "f", "n" };
         foreach (var spelling in offSpellings)
         {
             await using var create = new NpgsqlCommand(
-                $"CREATE TABLE pg_temp.av_spelling_{spelling} (id int) WITH (autovacuum_enabled = {spelling})", connection, tx);
+                $"CREATE TABLE av_spelling_{spelling} (id int) WITH (autovacuum_enabled = {spelling})", connection, tx);
             await create.ExecuteNonQueryAsync(ct);
         }
 
-        await using (var on = new NpgsqlCommand("CREATE TABLE pg_temp.av_spelling_on (id int) WITH (autovacuum_enabled = on)", connection, tx))
+        await using (var on = new NpgsqlCommand("CREATE TABLE av_spelling_on (id int) WITH (autovacuum_enabled = on)", connection, tx))
         {
             await on.ExecuteNonQueryAsync(ct);
         }
 
-        await using (var plain = new NpgsqlCommand("CREATE TABLE pg_temp.av_spelling_plain (id int)", connection, tx))
+        await using (var plain = new NpgsqlCommand("CREATE TABLE av_spelling_plain (id int)", connection, tx))
         {
             await plain.ExecuteNonQueryAsync(ct);
         }
 
-        /* Temp tables are the current session's own and DO appear in pg_stat_user_tables (schemaname pg_temp_N),
-           which is what lets the collector's unmodified statement see them without a committed CREATE. */
         var context = new CollectorContext
         {
             ServerId = 1,

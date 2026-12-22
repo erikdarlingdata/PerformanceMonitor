@@ -473,7 +473,7 @@ public static class CollectorScheduleDefaults
            PostgreSQL configuration snapshots: an instance reports a handful of events a day, and "when did it last fail over" is asked
            months later. */
         /* #12055 Performance Insights load by statement and wait event. FIVE MINUTES like pg_cpu_utilization, which reads the same service: Performance Insights samples every
-           second, so one DescribeDimensionKeys call per cycle covers the whole window and a missed cycle is backfilled (the window reaches back at most fifteen minutes).
+           second, so one DescribeDimensionKeys call per cycle covers the whole window and a missed cycle is backfilled (up to 24 hours, one call per fifteen minutes).
            FOURTEEN DAYS: up to 25 statements by a few wait events each is a few hundred rows a cycle, so a short window is a trend and not a record. */
         ["pg_wait_insights"] = new(5, 14),
         ["pg_instance_events"] = new(15, 365),

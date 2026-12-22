@@ -1265,6 +1265,8 @@ public sealed partial class DarlingWorker
                     ServerName = snapshot.ServerName,
                     ServerId = snapshot.ServerId,
                     MetricName = metricName,
+                    /* #12626: one event per report, so a rule naming a statement covers all of them or none. */
+                    Events = rows.Select(r => new AlertMuteEvent(Queries: new[] { r.VictimStatement })).ToList(),
                 });
 
                 var deadlockDetail = BuildPgDeadlockDetailText(rows, patterns);
@@ -1837,6 +1839,9 @@ public sealed partial class DarlingWorker
                     ServerName = snapshot.ServerName,
                     ServerId = snapshot.ServerId,
                     MetricName = metricName,
+                    Events = worstPerRoot.Select(r => new AlertMuteEvent(
+                        r.Databases.Length > 0 ? string.Join(", ", r.Databases) : null,
+                        new[] { r.RootQuery, r.WorstVictimQuery })).ToList(), /* #12626 */
                 });
 
                 /* #3653 (A8e, the PostgreSQL host): an explicit tier in place of Severity: null, so the row
@@ -2074,7 +2079,7 @@ public sealed partial class DarlingWorker
                 var sessions = rows.ToList();
                 if (dataDetailMode != McpDataDetail.MetadataOnly)
                 {
-                    for (var i = 0; i < Math.Min(AlertContextBuilders.LongRunningQueryDisplayCap, sessions.Count); i++)
+                    for (var i = 0; i < sessions.Count; i++) /* #12626: the mute check needs every session's statement */
                     {
                         if (sessions[i].QueryId is not { } shownQueryId)
                         {
@@ -2126,6 +2131,11 @@ public sealed partial class DarlingWorker
                     ServerId = snapshot.ServerId,
                     MetricName = metricName,
                     DatabaseName = worst.DatabaseName,
+                    /* #12626: the statement as stored and as the card masks it, so a pattern from either matches. */
+                    Events = sessions.Select(x => new AlertMuteEvent(x.DatabaseName,
+                        dataDetailMode == McpDataDetail.MaskLiterals && !string.IsNullOrWhiteSpace(x.StatementText)
+                            ? new[] { x.StatementText, McpDataDetailMasker.MaskLiterals(x.StatementText) }
+                            : new[] { x.StatementText })).ToList(),
                 });
 
                 /* #3653 (A8e, the PostgreSQL host): an explicit tier in place of Severity: null, for the

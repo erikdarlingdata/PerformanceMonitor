@@ -79,6 +79,24 @@ public sealed class PostCollectionCheckpointHoldLogTests : IDisposable
     }
 
     [Fact]
+    public async Task ALockWaitPastASecond_LogsTheLineWithTheHoldersItQueuedBehind_WhateverTheHold()
+    {
+        /* A read hold registered five minutes ago sorts ahead of any hold another test class has open. */
+        var fiveMinutes = 5 * 60 * TimeProvider.System.TimestampFrequency;
+        var holder = StoreLockHolders.Register("ReadForTest", "FakeReader.cs", write: false, TimeProvider.System.GetTimestamp() - fiveMinutes);
+        try
+        {
+            var line = Assert.Single(await RunCheckpointAsync(lockWaitMs: 1500, holdMs: 10));
+
+            Assert.Contains(StoreLockHolders.Name("ReadForTest", "FakeReader.cs"), line);
+        }
+        finally
+        {
+            StoreLockHolders.Unregister(holder);
+        }
+    }
+
+    [Fact]
     public async Task AHoldUnderTheThreshold_LogsNothing()
     {
         var threshold = (long)RemoteCollectorService.CheckpointHoldLogThreshold.TotalMilliseconds;
