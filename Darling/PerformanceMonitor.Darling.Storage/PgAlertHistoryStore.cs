@@ -161,7 +161,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
     /// (<c>CustomAlertEvaluator.WriteTeardownResolutionAsync</c>) already wraps it best-effort, and swallowing here would hide a missing
     /// grant or function.
     /// </summary>
-    public async Task RecordCustomAlertResolutionAsync(
+    internal async Task RecordCustomAlertResolutionAsync(
         int serverId, string serverName, string metricName, string detailText, System.Threading.CancellationToken cancellationToken = default)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, cancellationToken);
