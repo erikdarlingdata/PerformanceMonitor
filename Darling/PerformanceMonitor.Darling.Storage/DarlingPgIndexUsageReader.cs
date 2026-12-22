@@ -49,7 +49,8 @@ public static class DarlingPgIndexUsageReader
         DateTime FirstSeenAt,
         int SampleCount,
         bool StatsWereResetInWindow,
-        bool IsUnscannedCandidate = false);
+        bool IsUnscannedCandidate = false,
+        bool? IsAttached = null);
 
     /// <summary>
     /// Below this many samples the read has not watched the index long enough to say anything about disuse. Two is the floor: the
@@ -68,7 +69,7 @@ public static class DarlingPgIndexUsageReader
                 index_scans, tuples_read, tuples_fetched, blocks_read, blocks_hit,
                 index_bytes, table_bytes, is_unique, is_primary_key, is_valid, is_ready,
                 is_replica_identity, is_partial, is_expression, supports_constraint,
-                index_method, column_count, index_definition, last_scan, stats_reset
+                index_method, column_count, index_definition, last_scan, stats_reset, is_attached
             FROM pg_index_usage_stats
             WHERE server_id = $1
             AND   collection_time > $2
@@ -133,11 +134,12 @@ public static class DarlingPgIndexUsageReader
     /// The unscanned rule as SQL, spliced into the page's classing and the whole-window tiles (#7575): no scans in the window, no reset, valid,
     /// nothing structural holding it, and enough samples to claim disuse. $4 is <see cref="MinimumSamplesForADisuseClaim"/>. A NULL
     /// <c>is_valid</c> reads as valid and a NULL <c>supports_constraint</c> as a blocker, as the row reader maps them.
+    /// An attached partition index is a blocker. A NULL <c>is_attached</c> is unknown and blocks nothing, and the row's finding says it is unknown.
     /// </summary>
     public const string UnscannedConditionSql =
         "(GREATEST(l.index_scans - e.first_scans, 0) = 0 AND NOT " + StatsResetConditionSql
         + " AND COALESCE(l.is_valid, TRUE) AND NOT COALESCE(l.is_primary_key, FALSE) AND NOT COALESCE(l.supports_constraint, TRUE)"
-        + " AND NOT COALESCE(l.is_unique, FALSE) AND NOT COALESCE(l.is_replica_identity, FALSE)"
+        + " AND NOT COALESCE(l.is_unique, FALSE) AND NOT COALESCE(l.is_replica_identity, FALSE) AND l.is_attached IS NOT TRUE"
         + " AND e.sample_count >= $4)";
 
     /// <summary>The invalid rule as SQL: an index whose <c>is_valid</c> is false. A NULL reads as valid, as the row reader does.</summary>
@@ -190,7 +192,8 @@ public static class DarlingPgIndexUsageReader
             e.sample_count,
             {StatsResetConditionSql} AS stats_were_reset_in_window,
             /* The page's own class of the row, from the one shared rule (#7575): the tiles tally the same condition over every index. */
-            {UnscannedConditionSql} AS is_unscanned_candidate
+            {UnscannedConditionSql} AS is_unscanned_candidate,
+            l.is_attached
         {WindowJoinSql}
         /* Biggest unscanned index first. An INVALID index sorts above everything: it is the one case where
            "unused" and "safe to drop" genuinely coincide (the planner will not use it, writes still
@@ -259,7 +262,8 @@ public static class DarlingPgIndexUsageReader
                 reader.GetDateTime(26),
                 reader.IsDBNull(27) ? 0 : (int)reader.GetInt64(27),
                 !reader.IsDBNull(28) && reader.GetBoolean(28),
-                !reader.IsDBNull(29) && reader.GetBoolean(29)));
+                !reader.IsDBNull(29) && reader.GetBoolean(29),
+                reader.IsDBNull(30) ? null : reader.GetBoolean(30)));
         }
 
         return rows;
@@ -345,7 +349,7 @@ public static class DarlingPgIndexUsageReader
     /// newest sample, <c>InvalidSince</c> the oldest invalid sample inside the window, <c>IsReady</c> is read from the newest sample.
     /// </summary>
     public sealed record PgInvalidIndexRow(
-        string? DatabaseName, string? SchemaName, string? TableName, string? IndexName, bool IsReady, long IndexBytes, DateTime CollectedAt, DateTime InvalidSince);
+        string? DatabaseName, string? SchemaName, string? TableName, string? IndexName, bool IsReady, long IndexBytes, DateTime CollectedAt, DateTime InvalidSince, bool? IsAttached = null);
 
     /// <summary>
     /// #12131: the invalid indexes of a server, by <see cref="InvalidConditionSql"/>. A NULL <c>is_valid</c> reads as valid and a NULL
@@ -367,7 +371,7 @@ public static class DarlingPgIndexUsageReader
             GROUP BY database_name
         ),
         invalid AS (
-            SELECT l.database_name, l.schema_name, l.table_name, l.index_name, l.collection_time, l.is_ready, l.index_bytes
+            SELECT l.database_name, l.schema_name, l.table_name, l.index_name, l.collection_time, l.is_ready, l.index_bytes, l.is_attached
             FROM pg_index_usage_stats AS l
             WHERE l.server_id = $1
             AND   l.collection_time > $2
@@ -375,7 +379,7 @@ public static class DarlingPgIndexUsageReader
             AND   NOT COALESCE(l.is_valid, TRUE)
         )
         SELECT c.database_name, c.schema_name, c.table_name, c.index_name,
-               COALESCE(c.is_ready, TRUE) AS is_ready, c.index_bytes, c.collection_time, o.invalid_since
+               COALESCE(c.is_ready, TRUE) AS is_ready, c.index_bytes, c.collection_time, o.invalid_since, c.is_attached
         FROM invalid AS c
         JOIN newest AS n
           ON  n.database_name IS NOT DISTINCT FROM c.database_name
@@ -415,7 +419,8 @@ public static class DarlingPgIndexUsageReader
                 reader.GetBoolean(4),
                 reader.IsDBNull(5) ? -1 : reader.GetInt64(5),
                 reader.GetDateTime(6),
-                reader.GetDateTime(7)));
+                reader.GetDateTime(7),
+                reader.IsDBNull(8) ? null : reader.GetBoolean(8)));
         }
 
         return rows;

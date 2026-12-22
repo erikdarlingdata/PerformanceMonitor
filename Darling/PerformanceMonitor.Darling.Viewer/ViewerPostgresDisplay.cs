@@ -1298,7 +1298,7 @@ internal static class PgDisplay
 
     internal static IndexUsageRow IndexUsage(DarlingPgIndexUsageReader.PgIndexUsageRow row)
     {
-        var blocked = row.IsPrimaryKey || row.SupportsConstraint || row.IsUnique || row.IsReplicaIdentity;
+        var blocked = row.IsPrimaryKey || row.SupportsConstraint || row.IsUnique || row.IsReplicaIdentity || row.IsAttached == true;
         var unscanned = row.IsValid && !blocked && row.ScansInWindow == 0 && row.SampleCount >= 2;
 
         var droppability = !row.IsValid
@@ -2675,7 +2675,7 @@ internal static class PgDisplay
                     TableBytes = foreignKey ? r.TableBytes : null,
                     Scans = foreignKey ? null : r.Scans,
                     CoveringScans = foreignKey ? null : r.CoveringScans,
-                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity",
+                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity, or enforces uniqueness the covering index does not",
                     Fix = DarlingPgIndexGapsReader.FixStatement(r) ?? "",
                     CaptureTime = SnapshotTime(r.CapturedAt),
                     CaptureTimeUtc = r.CapturedAt,

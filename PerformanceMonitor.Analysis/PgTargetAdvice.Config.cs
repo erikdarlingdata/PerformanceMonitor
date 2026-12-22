@@ -377,6 +377,8 @@ public static partial class PgTargetAdvice
     /// <summary>A ranked invalid index's own figures (#12131): 1 when it is not ready, and its size in bytes.</summary>
     public const string InvalidIndexFigureNotReady = "not_ready";
     public const string InvalidIndexFigureBytes = "index_bytes";
+    /// <summary>1 when the index is attached to a partitioned index: it cannot be dropped on its own, so no DROP INDEX names it (#12640).</summary>
+    public const string InvalidIndexFigureAttached = "attached";
     /// <summary>What a ranked invalid index's <see cref="RankedObject.ObjectName"/> puts between the index and its table (#12131): <c>schema.index ON table</c>.</summary>
     public const string InvalidIndexTableSeparator = " ON ";
 
@@ -411,7 +413,10 @@ public static partial class PgTargetAdvice
                 var bytes = o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureBytes, out var b) && b >= 0 ? $", {FmtBytes(b)}" : string.Empty;
                 named.Add($"{o.DatabaseName ?? "(unknown database)"}: {o.ObjectName} ({ready}{bytes})");
                 var cut = o.ObjectName.IndexOf(InvalidIndexTableSeparator, StringComparison.Ordinal);
-                dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {(cut > 0 ? o.ObjectName[..cut] : o.ObjectName)};");
+                if (o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureAttached, out var attached) && attached >= 1)
+                    dropTargets.Add($"{o.ObjectName} is attached to a partitioned index, so it cannot be dropped on its own: rebuild it with REINDEX INDEX CONCURRENTLY.");
+                else
+                    dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {(cut > 0 ? o.ObjectName[..cut] : o.ObjectName)};");
             }
         }
 
@@ -602,7 +607,7 @@ public static partial class PgTargetAdvice
             Headline: headline,
             Investigation:
                 "Two indexes on one table that serve the same lookups both cost a write on every INSERT, DELETE and non-HOT UPDATE, both hold their own disk and cache, and VACUUM works through both. " +
-                "The stored capture marks the redundant one droppable only when it backs no primary key, unique, exclusion or foreign key target constraint and is not the replica identity: an index that does is never named here. " +
+                "The stored capture marks the redundant one droppable only when it backs no primary key, unique, exclusion or foreign key target constraint, is not the replica identity and enforces no uniqueness the covering one lacks: an index that does is never named here. " +
                 "Scans are counted since the last statistics reset, so a count read soon after one says little." +
                 (described.Count > 0 ? " Named: " + string.Join("; ", described) + "." : string.Empty) + more,
             Remediation:
