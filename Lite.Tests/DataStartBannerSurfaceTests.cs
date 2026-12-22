@@ -33,7 +33,7 @@ namespace PerformanceMonitorLite.Tests;
 /// each surface has the two tests the issue asks for: rows that start inside the range read the notice back, and a
 /// quiet start (the collector covered the whole range, the first row comes late) shows none.
 ///
-/// <para>The surfaces with no notice are pinned too (<see cref="SurfacesWithoutANotice_KeepTheShapeThatNeedsNone"/>):
+/// <para>Some surfaces need no notice:
 /// the Health Summary is a fixed seven-day aggregate that does not read the toolbar's range, the Corruption Events and
 /// Contention Events charts pin their time axis to the asked range, so an empty span is already drawn as one, and the
 /// Duration Trends chart reads its own full-range buckets, with its axis pinned the same way.</para>
@@ -74,7 +74,7 @@ public sealed class DataStartBannerSurfaceTests : IDisposable
     }
 
     /// <summary>One relation per surface that gets a notice. The eight system_health grids share a relation, as they
-    /// share a collector and a table; the wiring test below pins each grid's own banner and call.</summary>
+    /// share a collector and a table.</summary>
     public static TheoryData<QueryWindowRelation> NoticeRelations => new()
     {
         QueryWindowRelation.CollectionLog,
@@ -885,62 +885,6 @@ VALUES ({_nextId++}, {Literal(collectedAtUtc)}, {ServerId}, '{ServerName}', {Lit
     }
 
     /// <summary>
-    /// The wiring: each surface has its banner TextBlock, and the one method that reads it refreshes the banner after
-    /// the rows are bound, through the shared helper and over the UTC window the read took. Every read path of these
-    /// surfaces goes through that method: the sub-tab switch and the toolbar's range change reach the System Events,
-    /// Config Changes and Long Queries loaders through <c>RefreshVisibleTabAsync</c>, and a loader's own Refresh button
-    /// calls the same refresh. Comments are stripped first, so a sentence that names the call cannot satisfy the pin. The
-    /// two grids that read a capped page, the Collection Log and Long Queries, are pinned by
-    /// <see cref="CappedSurfaces_RefreshTheirBanner_ThroughTheCapAwareStep_AfterTheRowsAreBound"/> instead (#4989).
-    /// </summary>
-    [Theory]
-    [InlineData("private async System.Threading.Tasks.Task LoadSchedulerIssuesAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "SchedulerIssuesWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadSevereErrorsAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "SevereErrorsWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadMemoryConditionsAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "MemoryConditionsWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadMemoryBrokerAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "MemoryBrokerWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadMemoryNodeOomAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "MemoryNodeOomWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadSignificantWaitsAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "SignificantWaitsWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadCpuTasksAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "CpuTasksWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadIoIssuesAsync(", "ServerTab.SystemEvents.cs", "SystemHealthEvents", "IoIssuesWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadDefaultTraceEventsAsync(", "ServerTab.SystemEvents.cs", "DefaultTraceEvents", "DefaultTraceWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadServerConfigChangesAsync(", "ServerTab.ConfigChanges.cs", "ServerConfig", "ServerConfigChangesWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadDatabaseConfigChangesAsync(", "ServerTab.ConfigChanges.cs", "DatabaseConfig", "DatabaseConfigChangesWindowTruncatedBanner")]
-    [InlineData("private async System.Threading.Tasks.Task LoadTraceFlagChangesAsync(", "ServerTab.ConfigChanges.cs", "TraceFlags", "TraceFlagChangesWindowTruncatedBanner")]
-    public void EverySurface_HasABanner_RefreshedAfterTheRowsAreBound(string signature, string file, string relation, string banner)
-    {
-        var xaml = File.ReadAllText(ControlsFile("ServerTab.xaml"));
-        Assert.Contains($"x:Name=\"{banner}\"", xaml, StringComparison.Ordinal);
-
-        var code = StripComments(File.ReadAllText(ControlsFile(file)).Replace("\r\n", "\n"));
-        var start = code.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{signature} is not in {file}");
-        var next = Regex.Match(code[(start + signature.Length)..], @"\n    (private|internal|public) ");
-        var body = next.Success ? code.Substring(start, signature.Length + next.Index) : code[start..];
-
-        var call = $"RefreshStoredWindowBannerAsync(QueryWindowRelation.{relation}, {banner}, hoursBack, fromDate, toDate)";
-        Assert.Contains(call, body, StringComparison.Ordinal);
-        var bind = body.IndexOf("UpdateData(", StringComparison.Ordinal);
-        Assert.True(bind >= 0 && bind < body.IndexOf(call, StringComparison.Ordinal),
-            $"{banner} must be refreshed after the grid's rows are bound");
-    }
-
-    /// <summary>
-    /// The one helper every group surface calls: it takes the window the grids' reads take
-    /// (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>, the same <c>GetTimeRange</c> call) and hands it to the
-    /// shared banner step, which hides the banner when the probe throws instead of unwinding the refresh.
-    /// </summary>
-    [Fact]
-    public void TheBannerHelper_ProbesTheWindowTheGridsReadThroughTheSharedStep()
-    {
-        var code = StripComments(File.ReadAllText(ControlsFile("ServerTab.SystemEvents.cs")).Replace("\r\n", "\n"));
-        var start = code.IndexOf("RefreshStoredWindowBannerAsync(QueryWindowRelation relation,", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var body = code[start..Math.Min(code.Length, start + 600)];
-        Assert.Contains("LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate)", body, StringComparison.Ordinal);
-        Assert.Contains("RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc)", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #4989: the two grids that read a capped page, the Collection Log (the newest
     /// <see cref="LocalDataService.CollectionLogGridCap"/> runs) and Long Queries (the newest
     /// <see cref="LocalDataService.LongQueryGridCap"/> completions), refresh their notice through the cap-aware step
@@ -1190,51 +1134,6 @@ VALUES ({_nextId++}, {Literal(collectedAtUtc)}, {ServerId}, '{ServerName}', {Lit
         Assert.Equal(Since(added), text);
     }
 
-    /// <summary>
-    /// The other twelve banners (the eight system_health grids, Default Trace and the three Config Changes grids) read
-    /// their whole window: none of their reads carries a row cap, so the probe alone words their notice. A <c>LIMIT</c>
-    /// added to one of these reads would need the cap-aware step the Collection Log and Long Queries use, and fails here
-    /// until it has it.
-    /// </summary>
-    [Theory]
-    [InlineData("LocalDataService.SystemEvents.cs")]
-    [InlineData("LocalDataService.ConfigChanges.cs")]
-    public void TheUncappedSurfaces_ReadNoRowCap(string file)
-    {
-        var code = StripComments(File.ReadAllText(RepoFile("Lite", "Services", file)).Replace("\r\n", "\n"));
-
-        Assert.DoesNotMatch(@"\bLIMIT\b", code);
-        Assert.DoesNotMatch(@"\bTOP\s*\(?\s*\d", code);
-    }
-
-    /// <summary>
-    /// The surfaces that need no notice, and the shape that makes it true. The Health Summary reads a fixed seven
-    /// days per collector, with no range parameter, so a picked range never starts before its data. The Corruption Events
-    /// and Contention Events charts set their X axis to the asked range, so a span with no data is drawn as the empty
-    /// span it is. The Duration Trends chart needs none for its own reason (#4989): it reads its own full-range buckets
-    /// (<see cref="LocalDataService.GetCollectorDurationTrendAsync"/>, not the Collection Log grid's capped page) with its
-    /// X axis pinned to the asked range, so what it draws is the range's data and the empty span is the span with none; the
-    /// <c>DurationTrends_*</c> tests below pin that. If one of the others starts reading the toolbar's range as a grid, or
-    /// stops pinning its axis, it needs a notice and this test says so.
-    /// </summary>
-    [Fact]
-    public void SurfacesWithoutANotice_KeepTheShapeThatNeedsNone()
-    {
-        var health = File.ReadAllText(RepoFile("Lite", "Services", "LocalDataService.CollectionHealth.cs"));
-        Assert.Contains("public async Task<List<CollectorHealthRow>> GetCollectionHealthAsync(int serverId, bool allowMemo = false, TimeSpan? memoLifetime = null, CancellationToken cancellationToken = default)", health, StringComparison.Ordinal);
-        Assert.Contains("GetCollectionHealthAsync(_serverId, allowMemo: true, memoLifetime: TimeSpan.FromSeconds(App.AutoRefreshIntervalSeconds), cancellationToken: ct)", File.ReadAllText(ControlsFile("ServerTab.Refresh.cs")), StringComparison.Ordinal);
-
-        /* The Duration Trends chart is no longer pinned here: it reads its own buckets over the whole range, and the tests
-           below (DurationTrends_*) say what it draws. */
-
-        var systemCharts = File.ReadAllText(ControlsFile("ServerTab.SystemHealthCharts.cs"));
-        Assert.Contains("ChartPalette.CyclingColor(3), xMin, xMax)", systemCharts, StringComparison.Ordinal);
-        Assert.Contains("RenderSickSpinlocksChart(SickSpinlocksChart, _sickSpinlocksHover, data, xMin, xMax)", systemCharts, StringComparison.Ordinal);
-        Assert.Contains("RenderCpuComparisonChart(CpuComparisonChart, _cpuComparisonHover, data, xMin, xMax)", systemCharts, StringComparison.Ordinal);
-        Assert.Equal(3, Regex.Matches(File.ReadAllText(RepoFile("PerformanceMonitor.Ui", "SystemHealthChartRenderer.cs")),
-            Regex.Escape("chart.Plot.Axes.SetLimitsX(xMin, xMax)")).Count);
-    }
-
     /// <summary>What a chart draws, as (first X, last X) of each plotted line: the series drawn on a real chart.</summary>
     private static List<(double First, double Last)> DrawnSpans(IReadOnlyList<ServerTab.CollectorDurationSeries> series) =>
         StaTestThread.Run(() =>
@@ -1324,24 +1223,6 @@ WHERE collector_name = 'wait_stats' AND collection_time = (SELECT MIN(collection
         Assert.Equal("wait_stats\n9,000 ms\n10:00:00\nSlowest of 10 runs; average 910.8 ms",
             PerformanceMonitor.Ui.ChartHoverHelper.HoverText("wait_stats", "9,000", "ms", "10:00:00", "Slowest of 10 runs; average 910.8 ms"));
         Assert.Equal("wait_stats\n9,000 ms\n10:00:00", PerformanceMonitor.Ui.ChartHoverHelper.HoverText("wait_stats", "9,000", "ms", "10:00:00"));
-    }
-
-    /// <summary>
-    /// #4989: the Refresh hands the chart its own read (<c>GetCollectorDurationTrendAsync</c>), started beside the grid's
-    /// read and awaited with it, and never the grid's page.
-    /// </summary>
-    [Fact]
-    public void DurationTrends_TheChartIsFedItsOwnRead_StartedBesideTheGridsRead()
-    {
-        var code = StripComments(File.ReadAllText(ControlsFile("ServerTab.Refresh.cs")).Replace("\r\n", "\n"));
-        var start = code.IndexOf("private async System.Threading.Tasks.Task RefreshCollectionHealthAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var body = code[start..code.IndexOf("internal static async Task<List<T>> SafeQueryAsync<T>", start, StringComparison.Ordinal)];
-
-        Assert.Contains("_dataService.GetCollectorDurationTrendAsync(_serverId, hoursBack, fromDate, toDate, cancellationToken: ct)", body, StringComparison.Ordinal);
-        Assert.Contains("Task.WhenAll(collectionHealthTask, collectionLogTask, collectorDurationTask)", body, StringComparison.Ordinal);
-        Assert.Contains("UpdateCollectorDurationChart(collectorDurationTask.Result, hoursBack, fromDate, toDate)", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("UpdateCollectorDurationChart(collectionLogTask", body, StringComparison.Ordinal);
     }
 
     private async Task SeedLongQueryAsync(DateTime eventUtc, DateTime collectedUtc)

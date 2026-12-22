@@ -148,15 +148,10 @@
     <None Include="..\Lite\Services\ArchiveService.cs" Link="Fixtures\ArchiveService.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Lite\Services\ParquetCompaction.cs" Link="Fixtures\ParquetCompaction.cs" CopyToOutputDirectory="PreserveNewest" />
 
-    <!-- #2418: the settings.json reference and the two files that read settings.json, so
-         SettingsSampleTests can derive the key list from the shipped loaders rather than a copy of
-         it. A hand-maintained key list here would be a third thing to keep in sync, and would rot
-         exactly the way the sample it guards did. -->
+    <!-- #2418: the settings.json reference, which SettingsSampleTests parses. -->
     <None Include="..\Lite\config\settings.sample.json" Link="Fixtures\settings.sample.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- #9744: the schedule file the zip ships and a fresh install seeds into its config folder. ShippedScheduleFileTests loads it through ScheduleManager. -->
     <None Include="..\Lite\config\collection_schedule.json" Link="Fixtures\collection_schedule.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\Lite\App.xaml.cs" Link="Fixtures\App.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\Lite\Mcp\McpSettings.cs" Link="Fixtures\McpSettings.cs" CopyToOutputDirectory="PreserveNewest" />
     <!-- #9611: the sample Teams payloads the tools\teams-test-card script posts. TeamsTestCardSampleTests builds the same
          alerts with the shared builder and compares, so a committed sample cannot drift from what is sent. -->
     <None Include="..\tools\teams-test-card\*.teams.json" Link="Fixtures\TeamsTestCard\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

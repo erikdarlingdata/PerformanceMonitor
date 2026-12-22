@@ -7,7 +7,8 @@
  */
 
 using System;
-using System.IO;
+using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
 
@@ -34,6 +35,7 @@ namespace Darling.Tests;
 /// </para>
 /// </summary>
 [Trait("Stage", "Guard")]
+[Collection("live-postgres")]
 public sealed class HypotheticalIndexSingleStatementGuardTests
 {
     /// <summary>
@@ -193,66 +195,47 @@ public sealed class HypotheticalIndexSingleStatementGuardTests
     public void AnythingThatIsNotExactlyOneStatement_IsRefused(string? statement)
         => Assert.False(HypotheticalIndexExperiment.IsSingleStatement(statement));
 
+    [Fact]
+    public async Task TheGuardRunsAtTheEntryPointAndAtTheSink()
+    {
+        const string twoStatements = "SELECT 1; DROP TABLE t";
+        var ct = TestContext.Current.CancellationToken;
+
+        /* Never opened: a missing guard reaches for the connection and fails here. */
+        await using var connection = new NpgsqlConnection();
+
+        var result = await HypotheticalIndexExperiment.RunAsync(
+            connection, twoStatements, "CREATE INDEX ON t (c)", postgresMajorVersion: 18, ct);
+        Assert.False(result.PlannerWouldUseIt);
+        Assert.Contains("exactly one PostgreSQL statement", result.Explanation, StringComparison.Ordinal);
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => HypotheticalIndexExperiment.ExplainAsync(connection, null!, twoStatements, ct));
+        Assert.Contains("exactly one PostgreSQL statement", refused.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>
-    /// The guard runs at BOTH ends: the entry point, so a refused candidate costs the monitored server no
-    /// round trip at all, and the sink, so a second caller of the private EXPLAIN helper cannot reach the
-    /// concatenation without it.
+    /// The EXPLAIN under the guard only plans: the text comes from the monitored server, so it must never execute.
     /// </summary>
     [Fact]
-    public void TheGuardRunsAtTheEntryPointAndAtTheSink()
+    public async Task TheExplainStillOnlyPlans()
     {
-        var source = ExperimentSource();
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the EXPLAIN against a live PostgreSQL.");
+        var ct = TestContext.Current.CancellationToken;
 
-        Assert.Contains("if (!IsSingleStatement(normalizedStatementText))", source, StringComparison.Ordinal);
-        Assert.Contains("if (!IsSingleStatement(statementText))", source, StringComparison.Ordinal);
-    }
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var setup = new NpgsqlCommand(
+            "CREATE TEMPORARY SEQUENCE explain_probe; SELECT set_config('pm.search_path', current_setting('search_path'), true)",
+            connection, transaction);
+        await setup.ExecuteNonQueryAsync(ct);
 
-    /// <summary>
-    /// And the barrier the guard sits UNDER rather than replaces: the EXPLAIN only PLANS. A refactor that
-    /// added <c>ANALYZE</c> would execute monitored-server text as the monitoring credential on the
-    /// monitored server, and no single-statement check makes that acceptable. Asserted against the SQL
-    /// itself, not the file, because the surrounding prose says the word too.
-    /// </summary>
-    [Fact]
-    public void TheExplainStillOnlyPlans()
-    {
-        var sql = ExplainSql();
+        var plan = await HypotheticalIndexExperiment.ExplainAsync(connection, transaction, "SELECT nextval('explain_probe')", ct);
 
-        Assert.Contains("EXPLAIN (GENERIC_PLAN, FORMAT JSON) ", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ANALYZE", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// The body of the <c>ExplainThroughGucSql</c> raw string literal, which is the SQL that actually
-    /// reaches the monitored server.
-    /// </summary>
-    private static string ExplainSql()
-    {
-        var source = ExperimentSource();
-        const string opening = "ExplainThroughGucSql = \"\"\"";
-
-        var start = source.IndexOf(opening, StringComparison.Ordinal);
-        Assert.True(start >= 0, "ExplainThroughGucSql is gone or renamed — this pin needs re-anchoring.");
-
-        start += opening.Length;
-        var end = source.IndexOf("\"\"\";", start, StringComparison.Ordinal);
-        Assert.True(end > start, "ExplainThroughGucSql is no longer a raw string literal.");
-
-        return source[start..end];
-    }
-
-    private static string ExperimentSource()
-        => File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Targets", "HypotheticalIndexExperiment.cs"));
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
+        Assert.Contains("Plan", plan, StringComparison.Ordinal);
+        await using var called = new NpgsqlCommand("SELECT is_called FROM explain_probe", connection, transaction);
+        Assert.False((bool)(await called.ExecuteScalarAsync(ct))!, "the EXPLAIN executed the statement");
     }
 }
