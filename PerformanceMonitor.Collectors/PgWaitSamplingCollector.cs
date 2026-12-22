@@ -16,41 +16,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Wait events attributed to the query that waited, from <c>pg_wait_sampling</c> (#2603).
-/// <para><c>Activity</c> waits are idle background loops (autovacuum, WAL writer) that accumulate samples forever,
-/// so that class is excluded from the ranked set. <c>is_idle_class</c> lets a read say why a quiet server has no rows.</para>
-/// <para><c>count</c> is SAMPLES, not milliseconds. The sampling period travels with it, and a reader that wants time
-/// multiplies the two.</para>
-/// <para>Cumulative since server start or the last <c>pg_wait_sampling_reset_profile()</c>, stored raw. A counter that
-/// goes backwards is a reset, not a negative wait.</para>
-/// <para>Cluster-wide with no <c>database_name</c>: version 1.1 exposes <c>(pid, event_type, event, queryid, count)</c>
-/// with no database column, and attributing rows to the connected database is the scope error #2599 fixed elsewhere
-/// (<see cref="RunsPerDatabase"/> is false).</para>
-/// <para>Aggregated away from <c>pid</c> by <c>(event_type, event, queryid)</c>. <c>backend_count</c> is not a current
-/// count (#7428): on the extension arm it is the distinct pids in the cumulative profile, which only rises between
-/// resets, and on the sampler arm it is the last window's.</para>
-/// <para>Two arms, one table (#3604). When <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> is false the
-/// definition polls <c>pg_stat_activity</c> itself: <see cref="SamplerSnapshotsPerCycle"/> one-second snapshots per cycle
-/// as ONE multi-statement command, accumulated across cycles in per-server state (<see cref="TallyStateKey"/>) so the
-/// rows are cumulative like the extension's. The sampler writes a series only when its window changed it, the whole
-/// tally hourly (<see cref="SamplerFullAtStateKey"/>), and one heartbeat row when nothing moved (#12233). The arm that
-/// ran is recorded in <see cref="InstrumentStateKey"/> (a <see cref="PgWaitInstrument"/> token). It is one definition
-/// and not a second collector because one-collector-one-table is what the schema generator and retention rest on.</para>
-/// <para>The sampler is a FLOOR: a 10% duty cycle sampled from outside, so shares of the profile are trustworthy for
-/// steady fractions but short rare waits are under-counted. The window is 30 s because
-/// <c>SweepPressureClassifier</c> sums every collector's cost against a 60,000 ms body budget, and a longer run would
-/// read as <c>BODY_OVERRUN</c>. Every row carries <c>sampled_ms</c> (V133, #3691), the milliseconds the window observed,
-/// so rate reads can correct the duty cycle. The extension arm writes NULL there.</para>
-/// <para>Each snapshot is its own statement, preceded by <c>pg_stat_clear_snapshot()</c> and a <c>pg_sleep</c>, because
-/// <c>pg_stat_activity</c> is snapshotted once per transaction and one looping statement would return one instant
-/// thirty times. <see cref="ReadAsync"/> walks result sets rather than rows. Under <c>pg_monitor</c> all three are
-/// callable.</para>
-/// <para>The sampler excludes its own backend (<c>pg_backend_pid()</c>), this service's other connections (by
-/// <c>application_name</c>), and the same three wait TYPES as the extension arm, from the same set. A running backend
-/// is <c>CPU</c>/<c>Running</c>. <c>query_id</c> is PostgreSQL 14+, and on 13 the column is not selected.</para>
-/// <para>Aurora takes the sampler arm always (#12055): <c>pg_wait_stats</c> there is server-level only, and Aurora
-/// cannot preload <c>pg_wait_sampling</c> (<see cref="UsesExtensionArm"/>). The two sources answer different questions
-/// and are never added together.</para>
+/// Wait events by the query that waited, from <c>pg_wait_sampling</c> (#2603). <c>Activity</c> (idle background loops)
+/// is excluded from the ranked set, and <c>is_idle_class</c> lets a read explain a quiet server.
+/// <para><c>count</c> is SAMPLES, not milliseconds: a reader multiplies by the period. Cumulative since start or
+/// reset, so a counter that goes backwards is a reset.</para>
+/// <para>Cluster-wide with no <c>database_name</c>, as the profile has no database column (#2599,
+/// <see cref="RunsPerDatabase"/> is false). <c>backend_count</c> is not a current count (#7428).</para>
+/// <para>Two arms, one table (#3604). Without the extension the collector polls <c>pg_stat_activity</c>:
+/// <see cref="SamplerSnapshotsPerCycle"/> one-second snapshots per cycle as one multi-statement command, accumulated in
+/// <see cref="TallyStateKey"/>. It writes only changed series, the whole tally at <see cref="SamplerFullAtStateKey"/>
+/// intervals, and a heartbeat row when nothing moved (#12233). The arm that ran is in <see cref="InstrumentStateKey"/>.
+/// It is one definition because one collector writes one table.</para>
+/// <para>The sampler is a 10% duty cycle, so short rare waits are under-counted. The 30 s window fits
+/// <c>SweepPressureClassifier</c>'s body budget. Rows carry <c>sampled_ms</c> (#3691) so rate reads can correct it.</para>
+/// <para>Each snapshot is its own statement after <c>pg_stat_clear_snapshot()</c>, because <c>pg_stat_activity</c> is
+/// snapshotted once per transaction.</para>
+/// <para>The sampler excludes its own backend and this service's other connections (by <c>application_name</c>).
+/// A running backend is <c>CPU</c>/<c>Running</c>. <c>query_id</c> needs PostgreSQL 14+.</para>
+/// <para>Aurora always takes the sampler arm, as it cannot preload <c>pg_wait_sampling</c> (#12055,
+/// <see cref="UsesExtensionArm"/>). The two sources are never added together.</para>
 /// </summary>
 public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<PgWaitSamplingCollector.Row>
 {
@@ -60,15 +44,15 @@ public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<Pg
     {
     }
 
-    /// <param name="EventType">PostgreSQL's wait-event class (<c>Lock</c>, <c>IO</c>, <c>LWLock</c>, <c>Client</c>,
-    /// <c>Timeout</c>). <c>Activity</c> never reaches here. A backend that was not waiting is <c>CPU</c>/<c>Running</c>.</param>
-    /// <param name="QueryId">Joins <c>pg_statement_stats.queryid</c>. Zero means a background process, no statement.
-    /// NULL (#6836) means the target reports no query id (sampler arm on PostgreSQL 10 to 13), a different statement from zero.</param>
+    /// <param name="EventType">Wait-event class. <c>Activity</c> never reaches here. Not waiting is
+    /// <c>CPU</c>/<c>Running</c>.</param>
+    /// <param name="QueryId">Joins <c>pg_statement_stats.queryid</c>. Zero means a background process. NULL means the
+    /// target reports none (PostgreSQL 10 to 13 sampler arm, #6836).</param>
     /// <param name="SampleCount">A tally of observations, NOT a duration.</param>
-    /// <param name="ProfilePeriodMs">The sampling period the counts were gathered at.</param>
-    /// <param name="BackendCount">Distinct backends that contributed, since the per-pid rows are aggregated away.</param>
-    /// <param name="SampledMs">Milliseconds of observation THIS collection folded into the tally (V133, #3691): snapshots read
-    /// × <see cref="SamplerPeriodMs"/>. NULL on the extension arm, which has no duty cycle. See <see cref="PayloadColumns"/>.</param>
+    /// <param name="ProfilePeriodMs">Sampling period of the counts.</param>
+    /// <param name="BackendCount">Distinct backends that contributed.</param>
+    /// <param name="SampledMs">Observation this collection added (#3691). NULL on the extension arm. See
+    /// <see cref="PayloadColumns"/>.</param>
     public readonly record struct Row(
         string? EventType,
         string? Event,
@@ -144,12 +128,9 @@ public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<Pg
     public const string ServiceRemediationApplicationName = "PerformanceMonitorDarling-Remediation";
 
     /// <summary>
-    /// One <c>pg_stat_activity</c> snapshot as the sampler arm reads it, one row per backend that is waiting on something
-    /// the profile counts or is on CPU. Public so a test can run it alone.
-    /// <para>#8916: the generic <c>Extension</c> / <c>Extension</c> wait of a non-<c>client backend</c> is dropped (background
-    /// workers sleep in it around the clock). A client session's generic Extension wait still counts.</para>
-    /// <para><c>query_id</c> exists from PostgreSQL 14. When <paramref name="hasQueryId"/> is false the column is a constant
-    /// NULL (#6836), "not reported", not the 0 that means no statement.</para>
+    /// One <c>pg_stat_activity</c> snapshot: a row per backend waiting on a counted wait or on CPU. Drops the generic
+    /// <c>Extension</c>/<c>Extension</c> wait of non-client backends (#8916). Without <paramref name="hasQueryId"/> (before
+    /// PostgreSQL 14) <c>query_id</c> is NULL, "not reported", not the 0 that means no statement (#6836).
     /// </summary>
     public static string SamplerSnapshotSql(bool hasQueryId) => @"
 SELECT
@@ -197,15 +178,11 @@ WHERE a.pid <> pg_backend_pid()
     public static string SamplerSleepLoggedText { get; } = PgOwnStatement.Mark(SamplerSleepSql);
 
     /// <summary>
-    /// A SQL predicate (#12088), true when the <c>pg_statement_stats</c> row aliased <paramref name="statsAlias"/> is NOT the
-    /// sampler's own sleep: not an own entry (<see cref="PgOwnStatement.NotOwnOnStats"/>'s test) of a queryid whose stored
-    /// text is <see cref="SamplerSleepStoredText"/> or <see cref="SamplerSleepUnmarkedStoredText"/> (#7567, #7681), compared
-    /// whole after collapsing whitespace. The sleep is idle time that <c>pg_stat_statements</c> books as execution time. An
-    /// application's own <c>pg_sleep($1)</c> stays (its entry is not in <c>own_entries</c>), and so does a row with no stored
-    /// text or no own entries. The text comparison is the only restriction on the text store, so the planner anti-joins it
-    /// against the stats rows. Two cheap quals precede the regexp so the whitespace collapse (a pass over a text of several
-    /// KB) runs only for a row that can be the sleep. The <c>$</c> is spelled <c>chr(36)</c> so no positional-parameter
-    /// scanner reads it as a bind.
+    /// SQL predicate, true when the row aliased <paramref name="statsAlias"/> is NOT the sampler's own sleep (#12088): an
+    /// own entry whose stored text is <see cref="SamplerSleepStoredText"/> or <see cref="SamplerSleepUnmarkedStoredText"/>
+    /// (#7567, #7681). An application's own <c>pg_sleep($1)</c> stays. The text test is the only text-store restriction so
+    /// the planner anti-joins, and two cheap quals guard the regexp. <c>$</c> is <c>chr(36)</c> so no parameter scanner
+    /// reads it as a bind.
     /// </summary>
     public static string NotSamplerSleepOnStats(string statsAlias)
     {
@@ -274,12 +251,9 @@ LIMIT " + SamplerTallyCap;
     public override string TargetTable => "pg_wait_sampling";
 
     /// <summary>
-    /// Any PostgreSQL target. A missing module is a non-fatal skip: reading <c>pg_wait_sampling_profile</c> where it was never
-    /// loaded raises <c>42P01</c>, recorded as <c>EXTENSION_MISSING</c> (#3240). <c>pg_extension_availability</c> says which
-    /// install would light it up.
-    /// <para>No version gate: the extension supports PostgreSQL 13+ and the query uses nothing version-conditional.</para>
-    /// <para>Aurora is included (#12055): the extension arm cannot run there but <c>pg_wait_stats</c> is server-level only,
-    /// so the sampler arm answers by statement and <see cref="UsesExtensionArm"/> keeps Aurora off the extension arm.</para>
+    /// Any PostgreSQL target (13+, no version gate). A module never loaded raises <c>42P01</c>, recorded as
+    /// <c>EXTENSION_MISSING</c> (#3240). Aurora is included: it takes the sampler arm (#12055,
+    /// <see cref="UsesExtensionArm"/>).
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
@@ -297,12 +271,9 @@ LIMIT " + SamplerTallyCap;
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
     /// <summary>
-    /// Preloaded, and the restart is why an operator sees nothing here for so long. This is the one dependency
-    /// <c>PgExtensionAvailabilityCollector</c>'s roster omits, so a consumer reading that roster as the dependency set
-    /// misses this collector.
-    /// <para>Declared after #3604 with a narrower meaning: only the EXTENSION arm needs it. It stays because the README's
-    /// permissions paragraph is pinned to it, and because a module dropped mid-connection still fails with <c>42P01</c>,
-    /// which this declaration classifies as <c>EXTENSION_MISSING</c> rather than a permissions fault.</para>
+    /// Preload needs a restart. <c>PgExtensionAvailabilityCollector</c>'s roster omits this dependency. Only the extension
+    /// arm needs it (#3604), and it stays because the README pins it and a module dropped mid-connection raises
+    /// <c>42P01</c>, classified <c>EXTENSION_MISSING</c>.
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]
     {
@@ -420,18 +391,11 @@ LIMIT " + SamplerTallyCap;
     }
 
     /// <summary>
-    /// The sampler arm's read (#3604): walks the batch's result sets, tallies every four-column snapshot row by
-    /// (event_type, event, query_id), folds the window into the tally from the previous cycle, and emits CUMULATIVE values in
-    /// the extension arm's shape (#12233): the series this window moved, the whole tally when
-    /// <see cref="SamplerFullCaptureMinutes"/> have passed since the last full capture (<see cref="SamplerFullAtStateKey"/>)
-    /// or the previous capture came from another arm, and, when nothing moved, the heaviest key alone as a heartbeat with
-    /// backend_count 0. Internal so a test can drive it with a fixture batch.
-    /// <para>Result sets are the unit: a <c>pg_sleep</c> or <c>pg_stat_clear_snapshot()</c> result set is one column wide and
-    /// is drained, a snapshot is four. Counting by shape rather than position survives a reordered batch.</para>
-    /// <para>backend_count is the WINDOW's distinct pids, because pids recycle and a distinct count across cycles would grow
-    /// without meaning.</para>
-    /// <para>sampled_ms is the WINDOW's observed time (V133, #3691): snapshots actually yielded × <see cref="SamplerPeriodMs"/>,
-    /// so a batch cut short stores what it watched. Every row of the cycle carries it.</para>
+    /// The sampler arm's read (#3604): tallies the four-column snapshot rows by (event_type, event, query_id), folds the
+    /// window into the previous tally and emits CUMULATIVE values. It emits the moved series, the whole tally every
+    /// <see cref="SamplerFullCaptureMinutes"/> or after another arm ran, or a heartbeat (#12233). One-column result sets
+    /// (sleep, clear snapshot) are drained, so shape beats position. backend_count is the window's distinct pids, since
+    /// pids recycle. <c>sampled_ms</c> is snapshots actually read × <see cref="SamplerPeriodMs"/> (#3691).
     /// </summary>
     internal static async ValueTask<List<Row>> ReadSamplerAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
