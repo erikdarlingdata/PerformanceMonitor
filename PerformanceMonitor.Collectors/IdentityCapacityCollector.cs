@@ -19,30 +19,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// How full the identity columns are (#6875), per database: <c>sys.identity_columns</c> joined to <c>sys.objects</c>
-/// (user objects only), for <c>tinyint</c>, <c>smallint</c>, <c>int</c>, <c>bigint</c> and <c>decimal(p,0)</c>. A column
-/// that runs out stops every insert into its table, and nothing else collected warns before it does.
-///
-/// <para>Per scanned database it stores the top <see cref="IdentityCapacityMath.MaxColumnsPerDatabase"/> columns more
-/// than <see cref="IdentityCapacityMath.MinimumPercentKept"/> percent used, plus one marker row (every payload column but
-/// <c>database_name</c> NULL), written even when no column is high, so a database that was not scanned has no marker and
-/// never reads as clean. The query ships the marker only when it could see the catalog (see
-/// <see cref="BuildPayloadBody"/>).</para>
-///
-/// <para>The databases are the Query Store collectors' (online, not a snapshot, not a secondary replica, not a system or
-/// vendor database, inside the server's database scope), plus the snapshot screen, since a snapshot repeats its source's
-/// identity values.</para>
-///
-/// <para>Load: catalog views only, READ UNCOMMITTED, a short lock timeout and a command timeout. The database prunes to
-/// its highest candidates before anything crosses the wire with float arithmetic that only has to be close, and
-/// <see cref="KeepTop"/> makes the final cut from <see cref="IdentityCapacityMath"/>. A database that runs past its
-/// <see cref="PerItemWallClockBudget"/> ships no rows, so no marker.</para>
-///
-/// <para>A pass that spends its <see cref="PassWallClockBudget"/> starts no further database, and the next pass resumes
-/// after the last one started and wraps (<see cref="PassBudget"/>). A database a pass did not reach writes nothing,
-/// marker included.</para>
-///
-/// <para>A plain table on every store (<see cref="StaysPlainTable"/>).</para>
+/// How full the identity columns are (#6875): a column that runs out stops every insert, and nothing else collected
+/// warns first.
+/// <para>Each scanned database stores its top <see cref="IdentityCapacityMath.MaxColumnsPerDatabase"/> columns over
+/// <see cref="IdentityCapacityMath.MinimumPercentKept"/> percent plus a marker row (NULL payload but
+/// <c>database_name</c>), so an unscanned database has no marker and never reads as clean.</para>
+/// <para>Databases are the Query Store collectors' set plus the snapshot screen, since a snapshot repeats its source's
+/// values.</para>
+/// <para>Load: catalog views only, READ UNCOMMITTED, short lock and command timeouts. <see cref="KeepTop"/> makes the
+/// exact cut. A database over <see cref="PerItemWallClockBudget"/> ships nothing, and a pass over
+/// <see cref="PassWallClockBudget"/> resumes next time (<see cref="PassBudget"/>).</para>
 /// </summary>
 public sealed class IdentityCapacityCollector : CollectorDefinitionBase<IdentityCapacityCollector.Row>
 {
@@ -204,15 +190,11 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// The per-database read, one body for both paths (on-prem quote-doubles it into <c>[db].sys.sp_executesql</c>, Azure
-    /// runs it as-is). Identity metadata is hidden without VIEW DEFINITION (a catalog view hides rows and does not fail),
-    /// so every database would read "scanned, clean". The gate returns one skip row then (<see cref="SkipNoViewDefinition"/>)
-    /// with no marker, and the reason names the grant (#10202). Otherwise it returns one all-NULL marker row, then the
-    /// highest candidates.
-    ///
-    /// <para>The candidate cut is float arithmetic shaped like <see cref="IdentityCapacityMath.Calculate"/>, with a lower
-    /// bar than the final 10 percent so a rounding difference never drops a column the exact math keeps. Values cross as
-    /// text because a <c>decimal(38,0)</c> value does not fit a CLR decimal.</para>
+    /// The per-database read, one body for both paths. Without VIEW DEFINITION the catalog views hide rows instead of
+    /// failing, so the gate returns a skip row (<see cref="SkipNoViewDefinition"/>) with no marker and names the grant
+    /// (#10202).
+    /// <para>The candidate cut is float arithmetic with a lower bar than the final one, so rounding never drops a column
+    /// <see cref="IdentityCapacityMath.Calculate"/> keeps. Values cross as text: <c>decimal(38,0)</c> exceeds CLR decimal.</para>
     /// </summary>
     internal static string BuildPayloadBody() => $@"
 SET NOCOUNT ON;

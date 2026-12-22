@@ -16,28 +16,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Four questions off one cheap view, <c>pg_stat_database</c> (#2539).
-///
-/// <para>Temp-file spills are the reason this exists. <c>temp_files</c> and <c>temp_bytes</c> count work pushed
-/// to disk because <c>work_mem</c> could not hold a sort or hash. A stock PostgreSQL target has no other source:
-/// <see cref="PgStatementStatsCollector"/> reads <c>aurora_stat_statements()</c>, is Aurora-only and is a top-N.
-/// This is the ground truth the per-query numbers are a share of. The other columns come free:
-/// <c>blks_hit</c>/<c>blks_read</c> (cache hit ratio), <c>deadlocks</c>, <c>xact_commit</c>/<c>xact_rollback</c>.</para>
-///
-/// <para><c>numbackends</c> (V133, #3691) is the one gauge, not a cumulative counter: client backends connected at
-/// the instant of the read. It is the numerator for connection saturation, since <c>pg_session_states</c> holds
-/// only sessions with an old open transaction.</para>
-///
-/// <para>Rows are stored per database because <c>stats_reset</c> is per database: <c>pg_stat_reset()</c> resets
-/// the connected database only, so an aggregate would let one reset corrupt the cluster's delta with nothing
-/// in the data to say so. The view is cluster-wide, so this opens no extra connections.</para>
-///
-/// <para>The <c>datname IS NULL</c> row is kept. It covers SHARED relations: its temp, deadlock and transaction
-/// counters are zero but its block counters are not, so dropping it would overstate everyone else's hit ratio.
-/// The read labels it.</para>
-///
-/// <para>Cumulative since reset except <c>numbackends</c>, differenced at read time like
-/// <see cref="PgIoStatsCollector"/>, so every window stays recomputable.</para>
+/// Reads <c>pg_stat_database</c> (#2539), mainly for temp-file spills (work that <c>work_mem</c> could not hold): a stock
+/// target has no other source, as <see cref="PgStatementStatsCollector"/> is Aurora-only and top-N.
+/// <para><c>numbackends</c> (#3691) is a gauge, not a counter, the numerator for connection saturation since
+/// <c>pg_session_states</c> holds only sessions with an old open transaction. The rest is cumulative since reset,
+/// differenced at read time like <see cref="PgIoStatsCollector"/>.</para>
+/// <para>Rows are per database because <c>pg_stat_reset()</c> resets only the connected database. The view is
+/// cluster-wide, so no extra connections. The <c>datname IS NULL</c> row (shared relations) is kept: its block counters
+/// are not zero, and dropping it would overstate everyone else's hit ratio.</para>
 /// </summary>
 public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<PgDatabaseStatsCollector.Row>
 {
@@ -226,19 +212,11 @@ ORDER BY d.datname";
     public override string TargetTable => "pg_database_stats";
 
     /// <summary>
-    /// Every PostgreSQL target, with no gate.
-    ///
-    /// <para>No version floor: the newest column selected arrived in 9.2 (see the version audit above
-    /// <see cref="QueryText"/>). No Aurora gate: this is core PostgreSQL and the only temp-file signal a stock
-    /// target has.</para>
-    ///
-    /// <para>No recovery gate: a standby keeps its own <c>pg_stat_database</c> counters, including
-    /// <c>temp_files</c>, and reporting queries are routinely aimed at replicas. Follows
-    /// <see cref="PgBlockingCollector"/> and <see cref="PgIoStatsCollector"/>, not
-    /// <see cref="PgAutovacuumStatsCollector"/>, whose source reports zeros on a replica.</para>
-    ///
-    /// <para>Reading no <see cref="CollectorTargetInfo"/> fact keeps this clear of
-    /// <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c>.</para>
+    /// Every PostgreSQL target: the newest column arrived in 9.2 (see the version audit above <see cref="QueryText"/>) and the
+    /// view is core PostgreSQL. No recovery gate: a standby keeps its own <c>pg_stat_database</c> counters, and reporting
+    /// queries often run on replicas (unlike <see cref="PgAutovacuumStatsCollector"/>, whose source reports zeros there).
+    /// Reading no <see cref="CollectorTargetInfo"/> fact keeps this clear of
+    /// <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c>.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

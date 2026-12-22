@@ -368,11 +368,11 @@ public sealed partial class DarlingManagedPostgres
     internal readonly record struct ConfAssignment(string File, int Line, string Value);
 
     /// <summary>
-    /// Every active assignment of <paramref name="name"/> reachable from <paramref name="confPath"/>, in the order PostgreSQL processes them, so
-    /// the last is in force (before <c>postgresql.auto.conf</c>, read after all of it). Follows <c>include</c>, <c>include_if_exists</c> and
-    /// <c>include_dir</c> as the server does (a directory contributes its <c>*.conf</c> files in name order) and stops at
-    /// <see cref="MaxConfIncludeDepth"/>. An unreadable file contributes nothing. Includes are followed because the v13 block is appended
-    /// after every include, so a list set in an included file would be replaced silently (#3904).
+    /// Every active assignment of <paramref name="name"/> reachable from <paramref name="confPath"/>, in PostgreSQL's
+    /// processing order: the last wins (before <c>postgresql.auto.conf</c>). Follows <c>include</c>,
+    /// <c>include_if_exists</c> and <c>include_dir</c> (<c>*.conf</c> in name order) up to
+    /// <see cref="MaxConfIncludeDepth"/>, and an unreadable file contributes nothing. Includes matter because the v13 block
+    /// is appended after them and would silently replace a list set in one (#3904).
     /// </summary>
     internal static List<ConfAssignment> ReadConfAssignments(string confPath, string name)
     {
@@ -585,17 +585,18 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v13 every-start check (#3899): which <c>shared_preload_libraries</c> assignment is in force, across postgresql.conf with its includes
-    /// then <c>postgresql.auto.conf</c> (an <c>ALTER SYSTEM</c> override wins), and whether it loads what it should. Edits neither file and
-    /// never throws. Each outcome is logged with its exact fix:
+    /// The v13 every-start check (#3899): which <c>shared_preload_libraries</c> assignment is in force across postgresql.conf,
+    /// its includes and <c>postgresql.auto.conf</c> (an <c>ALTER SYSTEM</c> override wins), and whether it loads what it
+    /// should. Edits neither file and never throws. Each outcome is logged with its fix:
     /// <list type="bullet">
-    /// <item><description>The list is not one PostgreSQL accepts (<see cref="IsValidPreloadList"/>): the server loads nothing from it,
-    /// TimescaleDB included. An Error.</description></item>
-    /// <item><description>A library name holds a comma (the one-literal <c>ALTER SYSTEM</c> mistake), so the store will not start. An Error,
-    /// with a remedy that works on a store that is down.</description></item>
-    /// <item><description>The list lacks <see cref="StatementStatisticsLibrary"/> (or <see cref="AutoExplainLibrary"/>, #5097).</description></item>
-    /// <item><description>A library named by an earlier assignment is missing from the one in force, since the later assignment replaces
-    /// the whole list (#3904).</description></item>
+    /// <item><description>A list PostgreSQL rejects (<see cref="IsValidPreloadList"/>) loads nothing, TimescaleDB included.
+    /// An Error.</description></item>
+    /// <item><description>A library name holding a comma (the one-literal <c>ALTER SYSTEM</c> mistake) stops the store
+    /// starting. An Error, with a remedy that works on a down store.</description></item>
+    /// <item><description>The list lacks <see cref="StatementStatisticsLibrary"/> or <see cref="AutoExplainLibrary"/>
+    /// (#5097).</description></item>
+    /// <item><description>A library from an earlier assignment is missing from the one in force, which replaces the whole
+    /// list (#3904).</description></item>
     /// </list>
     /// </summary>
     internal void LogStatementStatisticsPreloadCoverage(string dataDirectory)
@@ -760,17 +761,13 @@ public sealed partial class DarlingManagedPostgres
     internal const string RandomPageCostValue = "1.1";
 
     /// <summary>
-    /// The planner page-cost block: <c>random_page_cost = 1.1</c> only. Rendered into <c>darling-managed.conf</c> by
-    /// <see cref="ManagedConfFile.RenderBody"/> with no marker, reaching a legacy-conf store when that conf migrates
-    /// (<see cref="ManagedConfFile.ManagedOnlyKeys"/>) and reloaded once verified (<c>EnsureRunningAsync</c>, #7446). An operator's own
-    /// <c>random_page_cost</c> above the include would override it: <see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/> finds such a
-    /// line and the render leaves the key out.
-    ///
-    /// <para>At the default of 4 on SSD volumes the planner priced a BRIN index's lossy heap pages as random reads and chose a sequential
-    /// scan over all of <c>query_store_interval_wide</c> for a 12-hour window. 1.1, not 1.0, since a value below <c>seq_page_cost</c> is not
-    /// physically sensible. 1.1 is a measured figure, not a documented one.</para>
-    ///
-    /// <para><c>user</c>-context, so a reload applies it. <c>ALTER SYSTEM</c> in <c>postgresql.auto.conf</c> wins over this file.</para>
+    /// The planner page-cost block: <c>random_page_cost = 1.1</c>. <see cref="ManagedConfFile.RenderBody"/> renders it with
+    /// no marker, and it reaches a legacy-conf store when that conf migrates (<see cref="ManagedConfFile.ManagedOnlyKeys"/>),
+    /// reloaded once verified (#7446). An operator's own <c>random_page_cost</c> above the include makes the render leave the
+    /// key out (<see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
+    /// <para>At the default of 4 on SSD the planner priced BRIN lossy heap pages as random reads and chose a sequential scan.
+    /// Not 1.0, as a value below <c>seq_page_cost</c> is not sensible. 1.1 is measured, not documented. <c>user</c>-context,
+    /// so a reload applies it. <c>ALTER SYSTEM</c> wins over this file.</para>
     /// </summary>
     public static string BuildPlannerPageCostConfAppend()
     {
@@ -805,16 +802,12 @@ public sealed partial class DarlingManagedPostgres
     /* ===================== autovacuum throttle on Windows (#11520) ===================== */
 
     /// <summary>
-    /// The autovacuum throttle block (#11520): <see cref="WindowsVacuumTick.CostDelaySetting"/> and
-    /// <see cref="WindowsVacuumTick.CostLimitSetting"/>, written only for a store on Windows
-    /// (<see cref="ManagedConfFile.RenderInputs.IsWindowsHost"/>) and rendered into <c>darling-managed.conf</c> with no marker.
-    ///
-    /// <para>PostgreSQL sleeps a vacuum cost delay on a timer that wakes at the Windows tick, so a delay below one tick sleeps about one tick
-    /// and the default throttles far harder than its nominal rate. A 20 ms delay with a limit of 2000 matches the nominal rate a Linux
-    /// store gets (#11520). <see cref="WindowsVacuumTick.CostLimitValue"/> says why the limit is not raised further.</para>
-    ///
-    /// <para><c>sighup</c>-context, so a reload applies it. <c>ALTER SYSTEM</c> in <c>postgresql.auto.conf</c> wins. The maintenance
-    /// <c>VACUUM</c> sessions of <c>TimescaleSupport</c> copy autovacuum's delay and limit, so they follow these values.</para>
+    /// The autovacuum throttle block (#11520), written only for a Windows store
+    /// (<see cref="ManagedConfFile.RenderInputs.IsWindowsHost"/>), with no marker. A vacuum cost delay below one Windows
+    /// timer tick sleeps about a whole tick, throttling far harder than nominal. These values match the nominal rate a Linux
+    /// store gets (<see cref="WindowsVacuumTick.CostLimitValue"/> says why the limit is not higher).
+    /// <para><c>sighup</c>-context, so a reload applies it. <c>ALTER SYSTEM</c> wins. <c>TimescaleSupport</c>'s maintenance
+    /// <c>VACUUM</c> sessions copy autovacuum's delay and limit, so they follow.</para>
     /// </summary>
     public static string BuildWindowsVacuumTickConfAppend()
     {

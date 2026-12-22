@@ -17,30 +17,19 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The procedure plan locator (#10442, V335): one row per (server, sql_handle) naming the newest <c>collect.procedure_stats</c>
-/// row that carries a plan, so the plan read by sql_handle is two key lookups (this table, then <c>query_plan_dim</c>) instead of
-/// a walk of every row of the server. <c>procedure_stats</c> has no index leading with <c>sql_handle</c> (#4247, #4954).
-///
-/// <para><c>collection_time</c> is when the plan was last seen (refreshed at least hourly while unchanged) and
-/// <c>query_plan_digest</c> is its <c>query_plan_dim</c> key. A NULL digest means the plan is inline in
-/// <c>procedure_stats.query_plan_xml</c> at that <c>collection_time</c> (rows written before #1767).</para>
-///
-/// <para><see cref="TryWriteBatchAsync"/> upserts once per batch behind a savepoint. A failure is logged, never fails the
-/// batch, counts as lost after the commit attempt (<see cref="CountLostWrite"/>) and is healed by the catch-up the next hourly
-/// pass launches (<see cref="CatchUpAsync"/>). Until then the plan read walks procedure_stats. A handle is written only when its
-/// digest changed or its stored time is over <see cref="Heartbeat"/> older than the batch, and the conflict arm updates only
-/// when the incoming <c>collection_time</c> is later.</para>
-///
-/// <para><see cref="StateTable"/> holds one row. <c>high_water</c> is the instant up to which every procedure_stats row is in
-/// the locator, NULL until the first full catch-up finishes. <c>backfill_cursor</c> is the end of the last finished slice, so a
-/// cut catch-up resumes there. Each start catches up from <c>high_water</c> less <see cref="CatchUpOverlap"/> in the background
-/// (<see cref="CatchUpAfterCollectorsStartAsync"/>), covering rows an older build wrote after a rollback and failed locator
-/// writes. The plan read uses the locator only once this process's catch-up has walked every slice with no write lost since and
-/// the mark is set (<see cref="IsCaughtUpAsync"/>). The hourly pass moves the mark to one hour ago under the same predicate
-/// (<see cref="NeedsCatchUp"/>, <see cref="AdvanceMarkAsync"/>) and, while it is true, launches the catch-up again.</para>
-///
-/// <para>A plain table on both store kinds, in the <c>collect</c> schema. The only index is the key, which no update changes, so
-/// with fillfactor 80 an update is HOT. Retention is <see cref="PrunePredicate"/>.</para>
+/// The procedure plan locator (#10442, V335): per (server, sql_handle), the newest <c>procedure_stats</c> row with a
+/// plan, because no index leads with <c>sql_handle</c> (#4247, #4954). A NULL <c>query_plan_digest</c> means the plan
+/// is inline in that row (#1767).
+/// <para><see cref="TryWriteBatchAsync"/> upserts behind a savepoint: a failure never fails the batch, is counted
+/// (<see cref="CountLostWrite"/>) and healed by <see cref="CatchUpAsync"/>. A handle is written only when its digest
+/// changed or its stored time is over <see cref="Heartbeat"/> older, and only a later <c>collection_time</c> updates it.
+/// The hourly pass moves the mark (<see cref="AdvanceMarkAsync"/>) only once caught up, and relaunches the catch-up
+/// while <see cref="NeedsCatchUp"/> is true.</para>
+/// <para><see cref="StateTable"/>: <c>high_water</c> is how far the locator is complete (NULL until the first full
+/// catch-up), <c>backfill_cursor</c> lets a cut catch-up resume. Each start re-reads from
+/// <see cref="CatchUpOverlap"/> before the mark, to cover rows from a rolled-back build.</para>
+/// <para>The plan read uses the locator only when <see cref="IsCaughtUpAsync"/> is true, else walks procedure_stats.
+/// No update changes the indexed key, so with fillfactor 80 updates are HOT.</para>
 /// </summary>
 public static class ProcedurePlanLocator
 {
@@ -223,11 +212,9 @@ ORDER BY range_start
     private static readonly object s_found = new();
 
     /// <summary>
-    /// Whether the plan read may use the locator: this process's catch-up has walked every slice since the last lost locator
-    /// write (<see cref="NeedsCatchUp"/> is false) and the store's mark is set. The first part matters on every start after the
-    /// first, because rows an older build wrote after a rollback have no locator row until a catch-up walks them and the mark
-    /// is already set. Once true it is remembered per data source, as <see cref="ProcedureStatsNameIndex.IsPresentAsync"/> does,
-    /// because nothing sets the mark back to NULL. A store below V335 or a failed probe answers false, which is the walk.
+    /// True when this process's catch-up has walked every slice since the last lost write and the mark is set. The mark
+    /// alone is not enough: rows written by a rolled-back build have no locator row until a catch-up walks them. A true
+    /// answer is cached per data source, and a store below V335 or a failed probe answers false (the walk).
     /// </summary>
     public static async ValueTask<bool> IsCaughtUpAsync(NpgsqlDataSource postgres, int timeoutSeconds, CancellationToken cancellationToken)
     {
@@ -323,11 +310,9 @@ ORDER BY range_start
     public static bool CaughtUpThisProcess => Interlocked.Read(ref _caughtUpThisProcess) == 1;
 
     /// <summary>
-    /// The service's post-start catch-up: waits for <paramref name="collectorsStarted"/>, then runs <see cref="CatchUpAsync"/> on
-    /// its own connection, as a tracked background task like the module map's refresh (#5578), so no collector waits on it. A
-    /// failure is logged and returns -1. A run its budget cuts, or one that failed, is launched again by the next hourly pass and
-    /// resumes at the last committed slice. Cancellation escapes to the caller and a slice cut by it commits nothing. Returns the
-    /// locator rows written.
+    /// Runs <see cref="CatchUpAsync"/> after <paramref name="collectorsStarted"/> on its own connection as a tracked
+    /// background task, so no collector waits on it (#5578). Returns rows written, or -1 on failure. Cancellation escapes
+    /// and a slice cut by it commits nothing.
     /// </summary>
     public static async Task<int> CatchUpAfterCollectorsStartAsync(
         Task collectorsStarted,
@@ -415,13 +400,10 @@ ORDER BY range_start
     }
 
     /// <summary>
-    /// The catch-up that <see cref="CatchUpAfterCollectorsStartAsync"/> runs after each start and at each hourly pass that finds
-    /// <see cref="NeedsCatchUp"/> true. With a mark it walks rows from the mark less <see cref="CatchUpOverlap"/>. Without one it
-    /// walks from <c>backfill_cursor</c>, or the oldest row, and sets the mark when the walk ends. One slice per TimescaleDB chunk
-    /// (one day on a plain table), each its own transaction, with the mark or cursor moving as each commits, so a walk cut by
-    /// <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes. The mark never passes the walk's start time. A walk
-    /// that reaches its last slice sets <see cref="CaughtUpThisProcess"/> and heals the lost writes counted when it started. A first
-    /// slice that alone outlasts the budget is logged with its bounds. Returns the locator rows written.
+    /// Walks from the mark less <see cref="CatchUpOverlap"/>, or without a mark from <c>backfill_cursor</c> or the oldest
+    /// row. One transaction per slice moves the mark or cursor, so a walk cut by <paramref name="budgetSeconds"/> or
+    /// <paramref name="sliceLimit"/> resumes. The mark never passes the walk's start. A completed walk sets
+    /// <see cref="CaughtUpThisProcess"/>. Returns rows written.
     /// </summary>
     public static async Task<int> CatchUpAsync(
         NpgsqlConnection connection,

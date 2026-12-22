@@ -18,40 +18,27 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's delta calculator: the shared <see cref="CollectorDeltaCalculator"/> core (baseline, counter-reset and gap-policy
-/// semantics) plus the Postgres seeding that lets the first collection after a restart produce accurate deltas instead of 0.
-/// It is the twin of Lite's DuckDB-seeding DeltaCalculator, with seed queries, delta-group names and key formats mirrored so
-/// the two hosts cannot restore different baselines. Seeds every delta family the service monitors, keys and pass window both
-/// (#3540 A4). The two PostgreSQL families exist on this host only.
+/// The shared <see cref="CollectorDeltaCalculator"/> core plus Postgres seeding, so the first collection after a
+/// restart yields deltas, not 0. Twin of Lite's DuckDB-seeding DeltaCalculator: seed queries, delta-group names and
+/// key formats match. Seeds every delta family the service monitors (#3540). The two PostgreSQL families are here only.
 /// </summary>
 public sealed class DarlingDeltaCalculator : CollectorDeltaCalculator
 {
-    // The seed queries are verbatim from Lite's DeltaCalculator, in the PG-shared dialect (row-value latest-row form, DISTINCT ON
-    // for latest-row-per-key, a reused $1) that runs on either engine. Pinned by DarlingDeltaSeederTests and LiteDeltaSeederTests.
-    // Every delta family a host monitors needs a seed here, or a restart stores one interval of quiet for it (#3540).
+    // Seed queries are verbatim from Lite's DeltaCalculator, in a dialect both engines run. Pinned by
+    // DarlingDeltaSeederTests and LiteDeltaSeederTests. Every monitored delta family needs a seed (#3540).
     //
-    // $1 is CollectorDeltaCalculator.SeedCutoff(), bound on both the outer read and the inner MAX(). Either left unbounded scans
-    // every chunk of the hypertable: that was #1772, where the unbounded form could not finish inside the 30-second command timeout
-    // on a large store and restart continuity silently degraded to first-cycle-zero deltas. The bound costs nothing, because the
-    // delta gap policy discards older rows anyway (CollectorDeltaCalculator.SeedLookback).
+    // $1 is CollectorDeltaCalculator.SeedCutoff(), bound on both the outer read and the inner MAX(). Either unbounded
+    // scans every hypertable chunk and can time out (#1772). The delta gap policy discards older rows anyway.
     //
-    // Two shapes, chosen per family by how the collector writes (#3540 A4):
-    // - Latest collection per server (the original four, latch_stats, spinlock_stats, resource_governor_stats): these collectors
-    //   write every key on every pass, so the row-value probe is the cheapest exact read.
-    // - Latest row per key (procedure_stats, query_stats, pg_wait_stats, pg_statement_stats): these do not write every key every
-    //   pass (TOP (n) reads that churn, or idle rows skipped at the write), so the newest collection misses keys whose counters
-    //   are unchanged. DISTINCT ON (server_id, key) ... ORDER BY collection_time DESC over the cutoff window returns each key's
-    //   newest row. The single collection_time >= $1 bound keeps the read to the window's chunks (the #1772 chunk exclusion), and
-    //   the window's rows are one family's working set, not a hypertable (#7156, #7252). A key seeded from an older row in the
-    //   window carries that row's timestamp, so its first delta spans a longer interval. The value is exact because the counter
-    //   was idle, and the gap policy still bounds the span.
+    // Two shapes, by how the collector writes (#3540):
+    // - Latest collection per server (wait_stats and other families that write every key each pass).
+    // - Latest row per key (procedure_stats, query_stats, pg_wait_stats, pg_statement_stats), which skip idle or
+    //   churned keys: DISTINCT ON (server_id, key) ... ORDER BY collection_time DESC within the cutoff (#7156, #7252).
+    //   An older seed row gives a longer first interval, still bounded by the gap policy.
     //
-    // query_stats joined the per-key shape with Darling V128 / Lite v61 (#3540). Its delta key is
-    // sql_handle:statement_start_offset:statement_end_offset:plan_handle, and before V128 the store persisted no offsets, so only
-    // the pass window could be seeded (the #2235 series-age rescue's input). The seed rebuilds the key from the raw stored offsets
-    // (-1 means "to the end of the batch"). A row with NULL offsets (every pre-V128 row) seeds no key, since a key built from a
-    // fabricated 0/-1 is one nothing presents. Every row, NULL offsets or not, still feeds the pass window (#3614). One read
-    // serves both, so the offset filter is not in the WHERE.
+    // query_stats keys on sql_handle:statement_start_offset:statement_end_offset:plan_handle, offsets stored since
+    // Darling V128 / Lite v61 (#3540), -1 meaning end of batch. A row with NULL offsets seeds no key but still feeds
+    // the pass window (#3614), so the offset filter is not in the WHERE.
 
     public const string WaitStatsSeedSql = @"
 SELECT server_id, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, collection_time
@@ -209,13 +196,9 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
     internal static readonly string[] PgStatementStatsGroups = { "pg_statement_stats_calls", "pg_statement_stats_time", "pg_statement_stats_rows" };
 
     /// <summary>
-    /// Seeds the delta cache from the Postgres store so the first collection after a restart produces accurate deltas instead of
-    /// 0. A seed failure logs a warning and the service proceeds with first-cycle-zero deltas: restart continuity must never
-    /// block collection.
-    ///
-    /// <para>Each family seeds under its own guard (#3540), so a family that throws or reads slowly on one store does not cost the
-    /// others their continuity. A failing family logs a warning naming itself. Every command carries the bootstrap deadline: these
-    /// run once, awaited, ahead of the collection loop, and the startup deadline census pins each one.</para>
+    /// Seeds the delta cache from the store. A failure logs a warning and collection proceeds with first-cycle-zero
+    /// deltas. Each family seeds under its own guard (#3540), so one failure does not cost the others. Every command
+    /// carries the bootstrap deadline, pinned by a test.
     /// </summary>
     public async Task SeedFromStoreAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {

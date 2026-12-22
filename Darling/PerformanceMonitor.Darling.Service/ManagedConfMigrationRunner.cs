@@ -60,16 +60,16 @@ internal static class ManagedConfMigrationRunner
     /// <item>snapshot the old conf (a throw leaves nothing written, <c>Unknown</c>);</item>
     /// <item><see cref="ManagedConfMigrationSteps.WritePending"/> (a throw aborts before the backup, <c>Unknown</c>);</item>
     /// <item><see cref="ManagedConfMigrationSteps.BackupOriginal"/>;</item>
-    /// <item><see cref="ManagedConfMigration.Rewrite"/> over <paramref name="derived"/>, collecting the keys it dropped
-    /// that this render does not derive (#4336);</item>
-    /// <item><see cref="ManagedConfFile.RenderWithValues"/> over the before snapshot's applied values plus those keys;</item>
-    /// <item>the rewrite's log lines through <paramref name="logger"/>;</item>
+    /// <item><see cref="ManagedConfMigration.Rewrite"/> over <paramref name="derived"/>, collecting dropped keys this
+    /// render does not derive (#4336);</item>
+    /// <item><see cref="ManagedConfFile.RenderWithValues"/> over the applied before values plus those keys;</item>
+    /// <item>log the rewrite through <paramref name="logger"/>;</item>
     /// <item><see cref="ManagedConfMigrationSteps.WriteTwoSteps"/>;</item>
     /// <item>re-snapshot (a throw restores both files via <see cref="ManagedConfMigrationSteps.RestoreOriginal"/>,
-    /// deletes the pending file, no stamp, <c>Unknown</c>);</item>
+    /// deletes pending, no stamp, <c>Unknown</c>);</item>
     /// <item><see cref="ManagedConfFileSettings.Compare"/> the snapshots;</item>
-    /// <item>a match: <see cref="ManagedConfMigrationSteps.WriteVerifiedStamp"/>, delete pending, <c>Verified</c>.
-    /// A mismatch: restore, delete pending, <c>Failed</c> with the mismatched keys.</item>
+    /// <item>match: <see cref="ManagedConfMigrationSteps.WriteVerifiedStamp"/>, delete pending, <c>Verified</c>.
+    /// Mismatch: restore, delete pending, <c>Failed</c> with the mismatched keys.</item>
     /// </list>
     /// </summary>
     internal static async Task<ManagedConfMigrationOutcome> RunStepA(
@@ -210,10 +210,9 @@ internal static class ManagedConfMigrationRunner
 
     /// <summary>
     /// Resumes a run left <c>PendingVerify</c> by a crash after <see cref="ManagedConfMigrationSteps.WriteTwoSteps"/>:
-    /// reads the persisted before snapshot (<see cref="ManagedConfMigrationSteps.TryReadPending"/>), takes a fresh after
-    /// snapshot, and runs the same tail as <see cref="RunStepA"/>. A snapshot throw restores, deletes pending, <c>Unknown</c>.
-    /// A pending file that cannot be parsed (#4336) restores from <paramref name="backupPath"/>, deletes pending and reports
-    /// <c>Failed</c> not <c>Unknown</c>, so the store-settings alert fires instead of staying silent on a stuck PendingVerify.
+    /// persisted before snapshot, fresh after snapshot, then the tail of <see cref="RunStepA"/> (a snapshot throw
+    /// restores, deletes pending, <c>Unknown</c>). An unparsable pending file restores from <paramref name="backupPath"/>
+    /// and reports <c>Failed</c> not <c>Unknown</c>, so the store-settings alert fires (#4336).
     /// </summary>
     internal static async Task<ManagedConfMigrationOutcome> ResumePending(
         string dataDir,
@@ -280,12 +279,11 @@ internal static class ManagedConfMigrationRunner
     }
 
     /// <summary>
-    /// Re-verification of a <see cref="ManagedConfMigrationState.Kind.MigratedUnstamped"/> store: every error row in a fresh
-    /// <c>pg_file_settings</c> snapshot whose <c>sourcefile</c> file name is <see cref="ManagedConfFile.FileName"/> (by
-    /// <see cref="Path.GetFileName(string)"/>, not a suffix match, so <c>old-darling-managed.conf</c> is a different file),
-    /// except <see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/>. The command line always outranks the file for those,
-    /// so PostgreSQL reports <c>error = 'setting could not be applied'</c> on every start. <c>HasError</c> is true for any
-    /// other error row, including one with no <c>Name</c>.
+    /// Re-verifies a <see cref="ManagedConfMigrationState.Kind.MigratedUnstamped"/> store: error rows of a fresh
+    /// <c>pg_file_settings</c> whose file name (<see cref="Path.GetFileName(string)"/>, not a suffix match) is
+    /// <see cref="ManagedConfFile.FileName"/>, except <see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/>: the
+    /// command line outranks the file, so PostgreSQL always reports "setting could not be applied" for them.
+    /// <c>HasError</c> is true for any other error row, even with no <c>Name</c>.
     /// </summary>
     internal static (bool HasError, IReadOnlyList<string> MismatchedKeys) FindUnstampedManagedFileErrors(
         IReadOnlyList<FileSettingRow> rows)
@@ -316,15 +314,13 @@ internal static class ManagedConfMigrationRunner
     }
 
     /// <summary>
-    /// Step B: after <c>darling-managed.conf</c> is rendered and written, checks that <paramref name="rows"/> (a fresh
-    /// <c>pg_file_settings</c> snapshot) shows every key <paramref name="renderedText"/> declares with the rendered value
-    /// and no error, from a row whose file name is <see cref="ManagedConfFile.FileName"/> (#4336, by
-    /// <see cref="Path.GetFileName(string)"/>, not a suffix match). <c>applied</c> may be false, since an operator line below
-    /// the include can override it. Only the value and the absence of an error matter.
-    /// <para><see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/> are skipped: <c>BuildServerRuntimeOptions</c> starts
-    /// PostgreSQL with them on the <c>pg_ctl -o "-c ..."</c> command line, which outranks the conf file. An exposed store's
-    /// <c>listen_addresses</c> carries the network IP while the file renders loopback only (#4215), so PostgreSQL reports the
-    /// file row as <c>setting could not be applied</c>. Comparing them would fail Step B on every start.</para>
+    /// Step B: checks a fresh <c>pg_file_settings</c> (<paramref name="rows"/>) shows every key
+    /// <paramref name="renderedText"/> declares with that value and no error, from a row whose file name is
+    /// <see cref="ManagedConfFile.FileName"/> (#4336). <c>applied</c> may be false: an operator line below the include
+    /// can override it.
+    /// <para><see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/> are skipped: <c>pg_ctl -o "-c ..."</c> outranks
+    /// the file, and an exposed store's <c>listen_addresses</c> differs from the rendered loopback (#4215), so comparing
+    /// them would fail Step B on every start.</para>
     /// </summary>
     internal static ManagedConfMigrationOutcome VerifyStepB(
         string dataDir,

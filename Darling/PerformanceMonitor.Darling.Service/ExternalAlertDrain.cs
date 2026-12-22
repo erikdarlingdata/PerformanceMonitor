@@ -29,30 +29,24 @@ public sealed record ExternalAlertDrainResult(
     int Delivered, int Muted, int NoChannel, int Retried, int Failed, int Ignored, int Interrupted);
 
 /// <summary>
-/// Delivers the alerts other services queued through <c>config.submit_external_alert</c> (#5654) through the pipeline
-/// Darling's own alerts use: the same mute check, the same record-and-send deliverer, and a resolution row the way Darling's
-/// own clears write one.
+/// Delivers the alerts other services queued through <c>config.submit_external_alert</c> (#5654) through Darling's own
+/// pipeline: same mute check, deliverer and resolution row.
 ///
-/// <para>At least once. A row is claimed, handled, then marked. The send happens before the mark, so a run that dies
-/// between them leaves a claimed row. The reap, which every pass runs, marks it <c>delivered</c> when the alert history holds
-/// the row the deliverer writes after a send (it carries the pending id in its <c>context_json</c>), else
-/// <c>interrupted</c>, once its claim is older than <see cref="ReapClaimsOlderThan"/>. A pass restamps its claims before
-/// each row, so a live pass never reaches that age. A reaped row is not claimed again. A row goes back to <c>pending</c> for
-/// a state write that timed out on a lock, a fire every channel failed to send, a failed PagerDuty resolve, and the rows of
-/// a stopping pass that were never attempted. A failed fire waits 1, 2 and 4 minutes and is marked <c>failed</c> on the
-/// fourth attempt. A send that timed out after its request left can post twice: PagerDuty drops a repeat trigger with the
-/// same dedup key, but Slack, Teams, a webhook and email can show a duplicate. A row goes back to <c>pending</c> with no
-/// cancellation token and a short timeout, so a stop right after a failed send keeps the retry. Two cases still end a row
-/// <c>interrupted</c>: a release that fails because the store is unreachable, and two services on one store, where a batch
-/// whose sends run past <see cref="ReapClaimsOlderThan"/> has its remaining rows reaped by the other service.</para>
+/// <para>At least once: claim, send, then mark. Each pass reaps claims older than <see cref="ReapClaimsOlderThan"/>,
+/// marked <c>delivered</c> if the alert history holds the send's pending id, else <c>interrupted</c>, and never claimed
+/// again. A pass restamps claims before each row, so a live pass is never reaped. A row returns to <c>pending</c> on a
+/// state-write lock timeout, a send every channel failed, a failed PagerDuty resolve, or a stopping pass that never tried
+/// it, with no cancellation token and a short timeout so a stop keeps the retry. Failed fires wait 1, 2 and 4 minutes,
+/// then <c>failed</c> on the fourth attempt. A send that times out after its request left can post twice (PagerDuty
+/// dedups, other channels may not). A row also ends <c>interrupted</c> if its release cannot reach the store, or two services
+/// share one store and a batch outlasts the reap age.</para>
 ///
-/// <para>Order. The store's claim hands out at most one row per source and key per call, and none while an earlier row of the
-/// key is pending or claimed, so a fire and its clear are handled in submission order. A fire waiting for a retry holds its
-/// clear back.</para>
+/// <para>Order: the claim hands out one row per source and key, none while an earlier row of the key is pending or
+/// claimed, so a fire and its clear stay in submission order.</para>
 ///
-/// <para>The submitting service controls the source name (from its login), the key, severity, title, detail, server name and
-/// a number. The context and the history row are built here. Titles, details and server names are cut to one line and
-/// capped, so they cannot forge the label lines the mute-from-history pre-fill reads.</para>
+/// <para>The submitter controls source name (its login), key, severity, title, detail, server name and a number. Titles,
+/// details and server names are cut to one line and capped so they cannot forge the label lines the mute-from-history
+/// pre-fill reads.</para>
 /// </summary>
 public sealed class ExternalAlertDrain
 {
@@ -127,11 +121,9 @@ public sealed class ExternalAlertDrain
     public static string ResolvedMetricNameFor(string source, string key) => MetricNameFor(source, key) + " Resolved";
 
     /// <summary>
-    /// One pass, run on the drain's own loop every 15 seconds: expire what nobody took in time, reap what a stopped run left
-    /// claimed, then claim a batch and handle each row. Expiry and the reap run while the master switch is off, so rows left while
-    /// alerts were off still age out. The claim and the sends run only while it is on. Before each row's send the pass restamps
-    /// the claims of that row and those after it. A pass that stops with rows unattempted gives them back to <c>pending</c> with
-    /// no attempt counted.
+    /// One pass, every 15 seconds: expire, reap, then claim a batch and send. Expiry and reap run while the master switch is
+    /// off so old rows age out; claim and send only while it is on. Each row's claim and later ones are restamped before its
+    /// send. Unattempted rows go back to <c>pending</c> with no attempt counted.
     /// </summary>
     public async Task<ExternalAlertDrainResult> RunPassAsync(CancellationToken cancellationToken)
     {
@@ -573,15 +565,12 @@ public sealed class ExternalAlertDrain
     }
 
     /// <summary>
-    /// The detail's own sanitizer (#9576). Line feeds survive, and only they: <c>\r\n</c> and a lone <c>\r</c> become one, other
-    /// control characters (a tab too), U+0085, U+2028 and U+2029 become a space, and invisible and reordering characters are
-    /// dropped, as <see cref="CleanText"/> does (#5654). Spaces inside a line are kept and trailing spaces are cut. Each channel
-    /// shows the kept spaces its own way (#9608): plain-text email indents every line two spaces, HTML email shows leading
-    /// spaces and runs of two or more as non-breaking spaces, Slack gets them as they are, and Teams reads markdown, which drops
-    /// leading spaces and collapses runs, so a table-shaped detail reads best there as one line per row with a separator such as
-    /// <c> | </c>. A detail with one line or none is cleaned by <see cref="CleanText"/> instead. A run of blank lines becomes one,
-    /// blank lines at either end go, and a detail past <see cref="MaxDetailLines"/> lines ends in a line of "...". The code
-    /// point cap then applies. The title and the server name never come through here, so a card's header stays on one line.
+    /// The detail's sanitizer (#9576). Only line feeds survive (<c>\r\n</c> and lone <c>\r</c> become one); other control
+    /// characters, U+0085, U+2028 and U+2029 become spaces; invisible and reordering characters are dropped (#5654).
+    /// Interior spaces are kept, trailing ones cut, and each channel renders them its own way (#9608; Teams collapses runs,
+    /// so use a separator such as <c> | </c>). Blank runs collapse to one, edge blank lines go, past
+    /// <see cref="MaxDetailLines"/> lines it ends in "...", then the code point cap applies. A one-line or empty detail goes to
+    /// <see cref="CleanText"/>. Title and server name never come here.
     /// </summary>
     internal static string CleanDetail(string? value, int maxLength)
     {

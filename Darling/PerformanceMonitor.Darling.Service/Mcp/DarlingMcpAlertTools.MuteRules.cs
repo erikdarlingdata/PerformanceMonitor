@@ -131,17 +131,14 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The web dashboard's create half (#3450) over the <see cref="IMuteRuleStore"/> seam: create_mute_rule's semantics with the fields
-    /// as ONE JSON object. The body is parsed by <see cref="BuildMuteRuleUpdate"/>, the update verb's whitelist-and-first-error
-    /// authority, so the two cannot disagree about a field name, a bad expiry or the refused keys (<c>id</c>, <c>created_at_utc</c>,
-    /// <c>enabled</c>, <c>summary</c>). A blank string is refused (on a JSON body <c>""</c> is more likely a mistake), and an explicit
-    /// JSON null is accepted as a no-op. An empty object is legal, as for the MCP tool: a rule with no constraining fields mutes every
-    /// alert, and that warning belongs on the surface's description.
-    /// <para>Safe to repeat (#4734): <see cref="InsertUnlessDuplicateAsync"/> answers <c>already_exists</c> and writes nothing for a body
-    /// that repeats an enabled, unexpired rule's seven scope and pattern fields and expiry. The web route maps that to HTTP 409
-    /// (<see cref="DarlingWebEndpoints.MuteRuleEnvelopeStatus"/>).</para>
-    /// <para>The new rule is born enabled with a fresh GUID id and <c>created_at_utc</c> = now. The reported rule is re-read from
-    /// the store after the insert, so <c>created_at_utc</c> (the #3306 clock) is the value the store holds.</para>
+    /// The web dashboard's create half (#3450) over the <see cref="IMuteRuleStore"/> seam: create_mute_rule with the fields in
+    /// ONE JSON object. <see cref="BuildMuteRuleUpdate"/> parses it, so create and update cannot disagree about a field name,
+    /// a bad expiry or the refused keys. A blank string is refused and an explicit null is a no-op. An empty object is legal
+    /// and mutes every alert, and that warning belongs on the surface's description.
+    /// <para>Safe to repeat (#4734): <see cref="InsertUnlessDuplicateAsync"/> answers <c>already_exists</c> and writes nothing
+    /// for a body that repeats an enabled, unexpired rule's scope, pattern and expiry fields, which the web route maps to 409
+    /// (<see cref="DarlingWebEndpoints.MuteRuleEnvelopeStatus"/>). The rule is born enabled and re-read after the insert, so
+    /// <c>created_at_utc</c> (the #3306 clock) is the stored value.</para>
     /// </summary>
     internal static async Task<string> CreateMuteRuleCore(IMuteRuleStore store, string fieldsJson,
         Func<int, Task<string?>>? serverNameLookup = null)
@@ -387,13 +384,10 @@ public sealed partial class DarlingMcpAlertTools
             : SetMuteRuleEnabledCore(new PgMuteRuleStore(postgres), rule_id, enabled);
 
     /// <summary>
-    /// set_mute_rule_enabled's body over the <see cref="IMuteRuleStore"/> seam, so the tool's decisions run without a store.
-    /// <para>The flag is the only field written, through <see cref="IMuteRuleStore.SetEnabledAsync"/> (a narrow UPDATE of <c>enabled</c>).
-    /// <c>created_at_utc</c> is when the rule was authored and the Stale Mute Rules self-alert (#3306) ages it from there, so a
-    /// disable and re-enable must not reset it.</para>
-    /// <para>The reported rule is re-read from the store after the write, so <c>created_at_utc</c> is the stored value.</para>
-    /// <para>Setting the flag to the value it holds writes nothing and reports <c>unchanged</c>, so a retry is safe. The existence read
-    /// that decides <c>not_found</c> carries the current flag.</para>
+    /// set_mute_rule_enabled's body over the <see cref="IMuteRuleStore"/> seam, so it runs without a store. It writes only the
+    /// flag (<see cref="IMuteRuleStore.SetEnabledAsync"/>): the Stale Mute Rules self-alert (#3306) ages a rule from
+    /// <c>created_at_utc</c>, so a disable and re-enable must not reset it. The rule is re-read after the write. Setting the
+    /// value it already holds writes nothing and reports <c>unchanged</c>, so a retry is safe.
     /// </summary>
     internal static async Task<string> SetMuteRuleEnabledCore(IMuteRuleStore store, string ruleId, bool enabled)
     {
@@ -508,16 +502,13 @@ public sealed partial class DarlingMcpAlertTools
             : UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id));
 
     /// <summary>
-    /// update_mute_rule's body over the <see cref="IMuteRuleStore"/> seam, so the tool's decisions run without a store.
-    /// <para>The partial update is a merge onto the stored rule, written through <see cref="IMuteRuleStore.UpdateAsync"/>, a full-row
-    /// write of every editable column as the Viewer's Edit dialog saves. A field the caller did not send is restated at the value just read,
-    /// and an explicit null is a value (the dialog clears one by blanking it), so removing an expires_at needs no delete and re-create.</para>
-    /// <para><c>created_at_utc</c> is out of reach: UpdateAsync's SET list does not name it (pinned by
-    /// <c>TheShippedMuteRuleUpdates_NeverSetTheCreationDate</c>), so no edit resets the #3306 clock.</para>
-    /// <para><c>enabled</c> is carried, never edited. A concurrent set_mute_rule_enabled landing between the read and the write is
-    /// overwritten, as in the Edit dialog. Flag changes stay on the narrow verb.</para>
-    /// <para>An edit that changes nothing writes nothing and reports <c>unchanged</c>. The comparison is ordinal, so a case-only edit
-    /// is an edit. The reported rule is re-read after the write, and a rule deleted in that window reports the absence.</para>
+    /// update_mute_rule's body over the <see cref="IMuteRuleStore"/> seam. The partial update is merged onto the stored rule
+    /// and written by <see cref="IMuteRuleStore.UpdateAsync"/>, a full-row write, so a field not sent is restated at the value
+    /// just read and an explicit null clears it. UpdateAsync's SET list does not name <c>created_at_utc</c> (pinned by
+    /// <c>TheShippedMuteRuleUpdates_NeverSetTheCreationDate</c>), so no edit resets the #3306 clock.
+    /// <para><c>enabled</c> is carried, never edited, so a concurrent set_mute_rule_enabled between the read and the write is
+    /// overwritten. An edit that changes nothing writes nothing and reports <c>unchanged</c> (ordinal, so a case-only edit
+    /// counts). A rule deleted before the re-read reports the absence.</para>
     /// </summary>
     internal static async Task<string> UpdateMuteRuleCore(IMuteRuleStore store, string ruleId, string changesJson,
         Func<int, Task<string?>>? serverNameLookup = null)
@@ -796,11 +787,10 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// #7414: runs an agent's mute create with <see cref="s_createGate"/> taken before the write locks the agent switch row. An operator's
-    /// create takes the gate first and its insert then waits on that row (a trigger reads it), so an agent holding the row and waiting on
-    /// the gate would wait on an operator who waits on the agent. PostgreSQL cannot see the gate, so only the operator's 10 second timeout
-    /// breaks it. Gate first, row second, on both sides, leaves no cycle. <see cref="InsertUnlessDuplicateAsync"/> skips its own wait
-    /// while this holds the gate.
+    /// #7414: takes <see cref="s_createGate"/> before an agent's mute create locks the agent switch row. An operator's create
+    /// takes the gate first and its insert then waits on that row (a trigger reads it), so the opposite order here would
+    /// deadlock where PostgreSQL cannot see it, until the operator's timeout. Gate first, row second, on both sides.
+    /// <see cref="InsertUnlessDuplicateAsync"/> skips its own wait while this holds the gate.
     /// </summary>
     internal static async Task<string> WithCreateGateAsync(Func<Task<string>> body)
     {

@@ -20,15 +20,14 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Deadlock events from the app-managed PerformanceMonitor_Deadlock XE ring-buffer session: the server-scoped read
-/// (on-prem/MI/RDS, event xml_deadlock_report) vs the database-scoped read (Azure SQL DB, event database_xml_deadlock_report,
-/// run once per monitored database with a per-database watermark since #1535), the deadlock_time watermark that keeps ring-buffer
-/// lingerers from re-inserting (10-minute fallback window), and the victim-inputbuf extraction from the graph XML in the SQL/read
-/// phase (XElement.Parse is expensive). The session name lives here so the reader and the host-side lifecycle agree on it.
+/// Deadlock events from the PerformanceMonitor_Deadlock XE ring buffer: server-scoped (on-prem/MI/RDS,
+/// xml_deadlock_report) or database-scoped (Azure SQL DB, database_xml_deadlock_report, per database with its own
+/// watermark, #1535). The deadlock_time watermark (10-minute fallback) stops ring-buffer lingerers re-inserting.
+/// Victim inputbuf is extracted in the read phase (XElement.Parse is expensive). The session name lives here so reader
+/// and host lifecycle agree.
 ///
-/// <para>#3307: a victim inside a stored procedure arrives as <c>Proc [Database Id = N Object Id = M]</c>, and the read notes the
-/// ids so <see cref="BuildSupplementalQuery"/> can resolve them to <c>schema.object</c> in one lookup per cycle. See
-/// <see cref="ProcPlaceholder"/> for the client-side parse and the unanswered-lookup case.</para>
+/// <para>#3307: a victim in a procedure arrives as <c>Proc [Database Id = N Object Id = M]</c>, and
+/// <see cref="BuildSupplementalQuery"/> resolves the ids in one lookup per cycle (<see cref="ProcPlaceholder"/>).</para>
 /// </summary>
 public sealed class DeadlocksCollector : CollectorDefinitionBase<DeadlocksCollector.Row>,
     IStoredIdentityDedupedCollector<DeadlocksCollector.Row>
@@ -400,18 +399,15 @@ OUTER APPLY
     public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, TelemetryCursorStateKey, RingCursorStateKey, LastReadStateKey, RingBufferLossAccounting.StateKey };
 
     /// <summary>
-    /// The Azure telemetry arm's own cursor: the newest <c>deadlock_time</c> that arm itself returned.
+    /// The Azure telemetry arm's own cursor: the newest <c>deadlock_time</c> that arm returned.
     ///
-    /// <para>On a logical-server registration the <c>master</c> item reads the server-wide telemetry blob and stamps each row with its
-    /// SOURCE database, so the per-database watermark (<c>database_name = 'master'</c>) rarely finds a row and every run would store
-    /// the same deadlocks again. The newest row over the whole target is not exact either: a sibling item's ring-buffer row can be
-    /// newer than a deadlock only the blob holds. A non-NULL <c>source_database_name</c> identifies this arm's output, because both
-    /// ring-buffer arms project NULL there.</para>
+    /// <para>The <c>master</c> item stamps each telemetry row with its SOURCE database, so the per-database watermark
+    /// would not stop re-storing, and a sibling's ring-buffer row can be newer than a deadlock only the blob holds. A
+    /// non-NULL <c>source_database_name</c> identifies this arm (ring-buffer arms project NULL).</para>
     ///
-    /// <para>Server-level, one blob per logical server. The cursor is staged in <see cref="ReadAsync"/> into
-    /// <see cref="CollectorContext.StagedItemState"/>, not <see cref="CollectorContext.PendingState"/>: the host saves it only after
-    /// the <c>master</c> item's rows were written, so a failed write cannot leave a cursor past unstored rows. The next read starts
-    /// <see cref="CursorReReadOverlap"/> behind it.</para>
+    /// <para>Staged into <see cref="CollectorContext.StagedItemState"/>, not <see cref="CollectorContext.PendingState"/>,
+    /// so it is saved only after the <c>master</c> rows were written. Reads start <see cref="CursorReReadOverlap"/>
+    /// behind it.</para>
     /// </summary>
     public const string TelemetryCursorStateKey = "dl_telemetry_cursor";
 
@@ -430,18 +426,15 @@ OUTER APPLY
             : null;
 
     /// <summary>
-    /// The key prefix of the Azure ring-buffer arm's per-database cursor: the newest <c>deadlock_time</c> that database's ring-buffer
-    /// arm returned, keyed via <see cref="RingCursorKey"/>. Like <see cref="XeShredGate.KeyFor"/>, it is not retired when its database
-    /// goes away (about 100 bytes per database name).
+    /// Key prefix of the Azure ring-buffer arm's per-database cursor (<see cref="RingCursorKey"/>), the newest
+    /// <c>deadlock_time</c> that arm returned. Not retired when its database goes away.
     ///
-    /// <para>On a logical-server registration the <c>master</c> item's telemetry arm also stores a user database's events, so that
-    /// database's stored watermark (<c>MAX(deadlock_time) WHERE database_name = 'zeta'</c>) can run ahead of what its ring buffer
-    /// returned: items run in name order, and a cutoff from that watermark would skip a ring-only event for good. The ring arm's
-    /// cutoff comes from this cursor, which only the ring arm moves.</para>
+    /// <para>The telemetry arm stores user databases' events too, so a database's stored watermark can run ahead of its
+    /// ring buffer and would skip a ring-only event. Only the ring arm moves this cursor.</para>
     ///
-    /// <para><see cref="PendingRingCursor"/> computes it from the rows an item's read returned, and <see cref="ReadAsync"/> stages it
-    /// into <see cref="CollectorContext.StagedItemState"/>, not <see cref="CollectorContext.PendingState"/>: the host lands it after
-    /// that item's read and write both succeeded. The next read starts <see cref="CursorReReadOverlap"/> behind it.</para>
+    /// <para><see cref="PendingRingCursor"/> computes it and <see cref="ReadAsync"/> stages it into
+    /// <see cref="CollectorContext.StagedItemState"/>, so it lands only after that item's read and write succeeded.
+    /// Reads start <see cref="CursorReReadOverlap"/> behind it.</para>
     /// </summary>
     public const string RingCursorStateKey = "dl_ring_cursor";
 
@@ -744,11 +737,9 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// One batched <c>OBJECT_SCHEMA_NAME</c>/<c>OBJECT_NAME</c> lookup for every <c>Proc [Database Id = N Object Id = M]</c> the
-    /// cycle's victims carry (#3307), or null when none did.
-    ///
-    /// <para>The host runs it on the same connection right after <see cref="ReadAsync"/>, skips it on an empty primary, and isolates
-    /// its failure, so a login that cannot read the victim's database leaves every <c>victim_sql_text</c> as the graph wrote it.</para>
+    /// One batched <c>OBJECT_SCHEMA_NAME</c>/<c>OBJECT_NAME</c> lookup for the cycle's <c>Proc [...]</c> victims (#3307),
+    /// or null when none. Run on the same connection after <see cref="ReadAsync"/>, skipped on an empty primary, and its
+    /// failure is isolated, so an unreadable database leaves <c>victim_sql_text</c> as the graph wrote it.
     /// </summary>
     public override CollectorQuery? BuildSupplementalQuery(CollectorContext context)
         => ProcPlaceholder.BuildResolutionQuery(context.ProcPlaceholderIds);

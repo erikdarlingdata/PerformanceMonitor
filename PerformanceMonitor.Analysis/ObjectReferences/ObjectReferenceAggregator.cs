@@ -55,12 +55,10 @@ public sealed record AggregatedReference(
 public sealed record AggregatedDatabase(string DatabaseName, long Statements, long StatementsWithoutText, long StatementsUnparsed, long Executions);
 
 /// <summary>
-/// A bounded cache of statement scans keyed by a hash of the text (#8784 part 2), since a parse costs far more than a
-/// hash. Thread-safe.
+/// A bounded, thread-safe cache of statement scans keyed by a hash of the text (#8784).
 ///
-/// <para>Two generations: new scans go into the current one, a hit in the previous one is moved up, and a full current
-/// one becomes the previous while the old previous is dropped. A full cache drops only scans unused for a whole
-/// generation, so texts that recur from day to day survive. It holds at most twice <c>capacity</c>.</para>
+/// <para>Two generations: new scans go into the current one, a previous hit moves up, and a full current one replaces the
+/// previous. Recurring texts survive. It holds at most twice <c>capacity</c>.</para>
 /// </summary>
 public sealed class QueryTextScanCache
 {
@@ -144,21 +142,17 @@ public sealed class QueryTextScanCache
 }
 
 /// <summary>
-/// Adds up which names Query Store statements reference, and the executions of the statements that reference each
-/// (#8784 part 2). Darling runs it over one server's day for its per-day summary, Lite at read time over the window.
+/// Totals which names Query Store statements reference and their executions (#8784). Darling runs it per server-day,
+/// Lite at read time.
 ///
-/// <para>Each statement is scanned (<see cref="QueryTextReferenceScanner"/>). A name on a linked server, or in the
-/// <c>sys</c> or <c>INFORMATION_SCHEMA</c> schema, is dropped, as never a user view. A database part naming the
-/// statement's own database is cleared, so <c>Sales.dbo.v</c> run in <c>Sales</c> and <c>dbo.v</c> are one name. One
-/// naming another database is kept.</para>
+/// <para>Linked-server, <c>sys</c> and <c>INFORMATION_SCHEMA</c> names are dropped. A database part naming the statement's
+/// own database is cleared so both spellings are one name.</para>
 ///
-/// <para>A statement that does not parse is searched as text, whole words only (<see cref="SqlWholeWordMatcher"/>),
-/// for the names <c>fallbackNames</c> returns for its database. A match is recorded with no schema. With no names to
-/// search for (Lite has no object list), it is only counted.</para>
+/// <para>An unparsable statement is searched as whole words (<see cref="SqlWholeWordMatcher"/>) for its database's
+/// <c>fallbackNames</c>, recording no schema. With none (Lite) it is only counted.</para>
 ///
-/// <para>Names compare ignoring case and are spelled the first way seen. The comparison is <see cref="FoldName"/>, the
-/// same fold Darling stores as its key, so two names kept apart here never fold to one stored key and make the upsert
-/// touch a row twice (#8784).</para>
+/// <para>Names ignore case, spelled as first seen, folded by <see cref="FoldName"/> like Darling's stored key, so two names
+/// kept apart here never collide and make the upsert touch a row twice.</para>
 /// </summary>
 public sealed class ObjectReferenceAggregator
 {

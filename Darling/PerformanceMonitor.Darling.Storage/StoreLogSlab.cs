@@ -30,19 +30,12 @@ public static class StoreLogSlab
     public readonly record struct ResumePoint(long Offset, bool OffsetReset, bool HasWork);
 
     /// <summary>
-    /// Decides where to resume in one log file.
-    ///
-    /// <para><paramref name="storedLastSize"/> exists because the managed store's log is a SELF-CAPPING weekday ring
-    /// (<c>log_filename = 'postgresql-%a.log'</c>, <c>log_truncate_on_rotation = on</c>): <c>postgresql-Fri.log</c> is
-    /// TRUNCATED next Friday, so a marker held over it points past the end of a small file and would read nothing forever.
-    /// Comparing the current size with the size at the last read detects that, including a regrown file that reaches exactly
-    /// the old offset, which comparing size against the OFFSET misses and would skip a week silently. The reset is REPORTED
-    /// (<c>collect.store_log_captures.offset_reset</c>) because this capture's counts cover an interval the previous ones did
-    /// not.</para>
-    ///
-    /// <para>Residual gap: if the service is down long enough for a weekday file to truncate AND regrow past the stored
-    /// offset, that interval is under-read and nothing here can tell. The tell is the capture DENOMINATOR (a window missing
-    /// captures), which is why <c>collect.store_log_captures</c> is a table and not a log line.</para>
+    /// Decides where to resume in one log file. The managed store's log is a weekday ring (<c>postgresql-%a.log</c>,
+    /// <c>log_truncate_on_rotation = on</c>), so a marker can point past the end of a truncated file and read nothing forever.
+    /// <paramref name="storedLastSize"/> detects that by comparing sizes, which also catches a file regrown to exactly the
+    /// old offset. The reset is reported (<c>collect.store_log_captures.offset_reset</c>).
+    /// <para>Gap: a file that truncates and regrows past the offset while the service is down is under-read, undetectably.
+    /// The sign is missing captures, which is why <c>collect.store_log_captures</c> is a table.</para>
     /// </summary>
     public static ResumePoint ResolveResume(long? storedOffset, long? storedLastSize, long currentSize)
     {
@@ -67,26 +60,15 @@ public static class StoreLogSlab
 
     /// <summary>The text of a read that is safe to classify, and how many bytes it accounts for.</summary>
     /// <param name="Text">Complete lines only, decoded UTF-8.</param>
-    /// <param name="BytesConsumed">What the marker advances by: exactly the bytes <paramref name="Text"/> came from, except for
-    /// a line longer than one read (#9314), where <paramref name="Text"/> is the line's first bytes and this is the whole line
-    /// through its newline.</param>
-    /// <param name="Cut">True when <paramref name="Text"/>'s last line is only the start of a longer line (#9314), so the
-    /// classifier treats it as cut text.</param>
+    /// <param name="BytesConsumed">What the marker advances by: the bytes <paramref name="Text"/> came from, but for a line
+    /// longer than one read (#9314) the whole line through its newline.</param>
+    /// <param name="Cut">True when the last line of <paramref name="Text"/> is only the start of a longer line (#9314).</param>
     public readonly record struct Slab(string Text, int BytesConsumed, bool Cut = false);
 
     /// <summary>
-    /// Trims a raw read to its last complete line and decodes it.
-    ///
-    /// <para>A file being appended to while read ends mid-line, as does a read that hit <see cref="MaxBytesPerRead"/>. Cutting
-    /// at the last <c>0x0A</c> and advancing the marker by exactly those bytes makes the NEXT read begin at a line start. It is
-    /// done on bytes because <c>0x0A</c> is never a UTF-8 continuation byte (those are <c>0x80</c>-<c>0xBF</c>), so the cut
-    /// cannot split a multi-byte character, which a cut at a character index computed from a byte length could.</para>
-    ///
-    /// <para>Decoding uses the REPLACEMENT fallback, not the throwing one: a message can carry an identifier in any encoding
-    /// the client sent, and an exception would abandon the whole capture over one byte.</para>
-    ///
-    /// <para>A read with no newline consumes NOTHING and returns empty: the marker stays and the line is read whole once the
-    /// server finishes writing it.</para>
+    /// Trims a raw read to its last complete line and decodes it, so the next read begins at a line start. The cut is on the
+    /// byte <c>0x0A</c>, never a UTF-8 continuation byte, so it cannot split a character. Decoding replaces bad bytes, as a
+    /// client can send any encoding and one byte must not abandon the capture. A read with no newline consumes nothing.
     /// </summary>
     public static Slab TrimToLastNewline(ReadOnlySpan<byte> bytes)
     {
@@ -101,12 +83,10 @@ public static class StoreLogSlab
     }
 
     /// <summary>
-    /// A finished line longer than one read (#9314): <paramref name="slab"/> is its first <see cref="MaxBytesPerRead"/> bytes,
-    /// with no newline inside, and <paramref name="lineBytes"/> its whole length through the newline. The text is the slab cut
-    /// to whole UTF-8 characters (a character split by the cut loses its leading bytes instead of decoding to a replacement
-    /// character), and the marker advances by the whole line. The classifier caps a retained sample at
-    /// <see cref="StoreLogClassifier.MaxSampleLength"/> and treats a capped sample as cut, so a cut line is marked like every
-    /// long line.
+    /// A finished line longer than one read (#9314): <paramref name="slab"/> is its first <see cref="MaxBytesPerRead"/> bytes
+    /// and <paramref name="lineBytes"/> its whole length with the newline, which the marker advances by. The text is cut to
+    /// whole UTF-8 characters. The classifier treats a sample capped at <see cref="StoreLogClassifier.MaxSampleLength"/> as
+    /// cut, so a cut line is marked like every long line.
     /// </summary>
     public static Slab TrimLongLine(ReadOnlySpan<byte> slab, int lineBytes)
     {
