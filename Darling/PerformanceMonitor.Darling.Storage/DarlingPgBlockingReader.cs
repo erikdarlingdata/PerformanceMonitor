@@ -118,6 +118,7 @@ public static class DarlingPgBlockingReader
                 blocking_pid,
                 blocked_pid
             FROM edges
+            WHERE blocked_pid IS NOT NULL
         ),
         direct AS (
             SELECT
@@ -151,13 +152,15 @@ public static class DarlingPgBlockingReader
             /* The cap also ends the recursion on a cycle hanging off a root (the cycle itself is PgBlockingCyclesSql's). */
             WHERE c.depth < 32
             /* A direct victim is already at its shortest depth. This is what keeps a plain queue, where every waiter is a
-               direct victim of the holder, to one pass over the edges. */
-            AND   NOT EXISTS (
-                SELECT 1
+               direct victim of the holder, to one pass over the edges. NOT IN, not NOT EXISTS: it runs as a hashed
+               subplan whatever the planner estimates, and it estimates one row for these CTEs, which turns an anti-join
+               into a nested loop over every (chain row, direct victim) pair. pairs holds no NULL blocked_pid. */
+            AND   (c.collection_id, c.root_pid, p.blocked_pid) NOT IN (
+                SELECT
+                    d.collection_id,
+                    d.root_pid,
+                    d.blocked_pid
                 FROM direct AS d
-                WHERE d.collection_id = c.collection_id
-                AND   d.root_pid = c.root_pid
-                AND   d.blocked_pid = p.blocked_pid
             )
         ),
         /* One row per victim, at its SHORTEST distance from the root. The longest path through a queue is as long as the queue
