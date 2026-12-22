@@ -37,8 +37,9 @@ public sealed class PgLockStatsWaitLiveTests
         Assert.SkipWhen(major < 14, "pg_locks.waitstart needs PostgreSQL 14.");
         await ExecAsync(collector, "CREATE TABLE pm12639_wait (id int)", ct);
 
-        await using var holder = await OpenAsync(scratch.ConnectionString, ct);
+        /* The holder is declared after the waiter, so it closes first: a failed assert then frees the waiter instead of hanging. */
         await using var waiter = await OpenAsync(scratch.ConnectionString, ct);
+        await using var holder = await OpenAsync(scratch.ConnectionString, ct);
         await ExecAsync(holder, "BEGIN; LOCK TABLE pm12639_wait IN ACCESS EXCLUSIVE MODE", ct);
 
         /* One statement that runs for 3 seconds and only then asks for the lock. */
@@ -76,6 +77,8 @@ public sealed class PgLockStatsWaitLiveTests
 
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var prepared = new List<string>();
+        await using var waiter = await OpenAsync(scratch.ConnectionString, ct);
+        var blocked = Task.CompletedTask;
         try
         {
             foreach (var (gid, sql) in new[]
@@ -89,8 +92,7 @@ public sealed class PgLockStatsWaitLiveTests
                 prepared.Add(gid);
             }
 
-            await using var waiter = await OpenAsync(scratch.ConnectionString, ct);
-            var blocked = ExecAsync(waiter, "SELECT count(*) FROM pm12639_one", ct);
+            blocked = ExecAsync(waiter, "SELECT count(*) FROM pm12639_one", ct);
             await WaitForAsync(collector, $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {waiter.ProcessID} AND NOT granted)", ct);
 
             var rows = await CollectAsync(collector, major, ct);
@@ -102,9 +104,6 @@ public sealed class PgLockStatsWaitLiveTests
             Assert.Null(held.OldestWaitMs);
             Assert.Equal(2, Assert.Single(rows, r => r.RelationName == "pm12639_two" && r.Granted).BackendCount);
 
-            await ExecAsync(collector, $"ROLLBACK PREPARED '{prepared[0]}'", ct);
-            prepared.RemoveAt(0);
-            await blocked;
         }
         finally
         {
@@ -112,6 +111,9 @@ public sealed class PgLockStatsWaitLiveTests
             {
                 await ExecAsync(collector, $"ROLLBACK PREPARED '{gid}'", CancellationToken.None);
             }
+
+            /* The waiter finishes once nothing prepared holds its table. */
+            await blocked;
         }
     }
 
