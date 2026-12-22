@@ -1546,7 +1546,7 @@ pre.code {
    1.45, a 1px rule, a 1rem margin) so the panels do not move down when the bar appears, and the tab's note line (a .strip.source: 2 x 0.6rem padding and a
    0.7225rem line at 1.45) for a tab whose note is always there, by the PostgreSQL registry alone for a server remembered as PostgreSQL (server-tabs.js tabAlwaysHasNote). */
 .subtabs-slot { min-height: calc(2.1325rem + 1px + 1rem); }
-.subtabs-slot.with-note { min-height: calc(2.1325rem + 1px + 1rem + 2.2476rem); }
+.subtabs-slot.with-note { min-height: calc(2.1325rem + 1px + 1rem + var(--tab-note-height, 2.2476rem)); } /* #12588: --tab-note-height is the height the note last drew for the tab and engine, one line when none is remembered. */
 
 /* The tab's honesty note sits between the tab strip and the panels — it describes what this tab does NOT do,
    so it belongs above the panels it qualifies rather than buried under them. */
