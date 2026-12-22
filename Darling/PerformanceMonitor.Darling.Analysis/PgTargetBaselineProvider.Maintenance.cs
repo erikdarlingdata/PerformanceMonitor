@@ -11,15 +11,13 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_autovacuum_workers</c> (#12132): the share of <c>autovacuum_max_workers</c> slots busy per sample, a point
-    /// series in the <c>PgSessionCount</c> arm's shape. A sample with no worker is one row with a NULL pid and
-    /// <c>workers_running</c> 0, which is a real zero share. A sample from a login that could not see other backends
-    /// (<c>readable</c> false) or with no positive <c>max_workers</c> is left out, the rule <c>PgTargetAutovacuumWorkersRead</c>
-    /// applies to the saturation fact.
-    ///
-    /// <para>The arm ends in <c>clean(collection_time, v)</c> followed by the one
-    /// <see cref="PgBaselineProvider.RobustTierScaffold"/>. <c>pg_autovacuum_workers</c> is in
-    /// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> so a shortened retention cannot starve the window.</para>
+    /// <c>pg_autovacuum_workers</c> (#12132): the share of <c>autovacuum_max_workers</c> slots busy per sample. A sample with no worker is
+    /// one
+    /// NULL-pid row with <c>workers_running</c> 0, a real zero. A sample from a login that could not see other backends (<c>readable</c>
+    /// false)
+    /// or with no positive <c>max_workers</c> is left out, as <c>PgTargetAutovacuumWorkersRead</c> does for the saturation fact.
+    /// <para>Ends in <c>clean(collection_time, v)</c> and <see cref="PgBaselineProvider.RobustTierScaffold"/>. The table is in
+    /// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> so shortened retention cannot starve the window.</para>
     /// </summary>
     private static partial string? AutovacuumWorkersShareBaselineQuery() => @"
 WITH samples AS (

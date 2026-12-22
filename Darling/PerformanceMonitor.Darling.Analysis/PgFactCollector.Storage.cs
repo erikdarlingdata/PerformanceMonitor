@@ -158,14 +158,15 @@ SELECT
     ) AS dropped_out";
 
     /// <summary>
-    /// Collects total database data size from file_io_stats: the sum of the latest size_mb across the files seen within
-    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896). A file not seen in that
-    /// span belongs to a database that no longer exists. The sum comes from the newest snapshot alone (#5516). When a file in the probed
-    /// older snapshots is missing from it, <see cref="DatabaseSizeSql"/> decides and takes that file's size from the probed snapshot that
-    /// holds it: the one just before the newest, else the oldest in the lookback (#9049). Two differences from a read of every row are
-    /// accepted: a file seen only strictly between the two probed snapshots is not carried as a ghost (and can reappear when the oldest
-    /// snapshot later falls inside its life), and a dropped file last seen between the oldest snapshot and the one before the newest counts
-    /// at the oldest snapshot's size. The total has no scoring weight, and #3896 treats such a ghost as not a database anyway.
+    /// Total database data size: the sum of the latest size_mb across files seen within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896). The sum comes from
+    /// the
+    /// newest snapshot alone (#5516). When a file in the probed older snapshots is missing from it, <see cref="DatabaseSizeSql"/> takes
+    /// that
+    /// file's size from the probed snapshot that holds it: the one before the newest, else the oldest in the lookback (#9049).
+    /// Accepted: a file seen only strictly between the two probed snapshots is not carried (and can reappear later), and a dropped file
+    /// last
+    /// seen between the oldest and the one before the newest counts at the oldest size. The total has no scoring weight.
     /// </summary>
     private async Task CollectDatabaseSizeFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -485,11 +486,11 @@ AND   database_name NOT IN ('master', 'msdb', 'model', 'tempdb')
 /*SEC*/";
 
     /// <summary>
-    /// Collects the percent-autogrowth-on-large-files config fact (WS3): data/log files set to grow in PERCENTAGE steps that are also large
-    /// (>= 10 GB), where one growth is a huge, stalling allocation. Reads the latest snapshot per file from database_size_stats within
-    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896), excludes system
-    /// databases, and emits ONE aggregate FILE_AUTOGROWTH_PERCENT fact with the offending-file/database counts. The drill-down collector
-    /// attaches the per-file detail and fix.
+    /// The percent-autogrowth-on-large-files fact (WS3): data/log files of 10 GB or more that grow in percentage steps, where one growth is
+    /// a
+    /// huge stalling allocation. Reads the latest snapshot per file within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> (#3896), excludes system databases, and emits one
+    /// aggregate FILE_AUTOGROWTH_PERCENT fact. The drill-down collector adds per-file detail.
     /// </summary>
     private async Task CollectFileAutogrowthFactsAsync(AnalysisContext context, List<Fact> facts)
     {

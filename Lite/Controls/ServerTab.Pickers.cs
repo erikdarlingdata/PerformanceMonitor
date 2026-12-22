@@ -574,14 +574,12 @@ public partial class ServerTab : UserControl
     private int _perfmonPickerGen;
 
     /// <summary>
-    /// Redraws the picker's selected counters. Each series goes through the shared <see cref="DeltaSeriesShaping"/> (#3653 A7, twin
-    /// of the viewer's <c>ViewerServerTab.Perfmon.cs</c>), classified by its STORED <c>cntr_type</c> (v62): a rate counter plots
-    /// delta / interval, a gauge plots its raw value as a level, and anything else plots its raw delta with " (Δ/interval)" on its
-    /// legend entry. A series with no stored type (older rows, or a counter whose instances mix types) falls back to the #3702
-    /// name-suffix proxy (<c>/sec</c> = rate) and never says "gauge". A counter's type does not change, so the series takes ANY
-    /// point's non-null type. A stored interval of 0 plots NaN on a delta series, which ScottPlot draws as a line break, so a
-    /// restart reads as absence (with #1944's cadence gap rule on X). A level ignores the interval. The Y label is composed from the
-    /// bases plotted, and the Y ceiling ignores the NaNs.
+    /// Redraws the picker's selected counters through <see cref="DeltaSeriesShaping"/> (#3653 A7, twin of the viewer's
+    /// <c>ViewerServerTab.Perfmon.cs</c>), by STORED <c>cntr_type</c> (v62): a rate plots delta / interval, a gauge its raw value, anything
+    /// else its raw delta with " (Δ/interval)" in the legend. A series with no stored type (older rows, mixed instances) falls back to the
+    /// name suffix <c>/sec</c> (#3702) and never says "gauge". A type does not change, so ANY point's non-null type counts. A stored
+    /// interval
+    /// of 0 plots NaN on a delta series, so a restart draws as a gap. A level ignores the interval. The Y ceiling ignores NaNs.
     /// </summary>
     private async System.Threading.Tasks.Task UpdatePerfmonChartFromPickerAsync()
     {

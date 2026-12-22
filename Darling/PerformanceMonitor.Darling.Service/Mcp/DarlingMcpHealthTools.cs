@@ -23,15 +23,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The health-overview MCP tools: get_server_summary (Lite's one-shot per-server health), get_daily_summary (the Dashboard's rollup for ONE
-/// day) and get_daily_summary_range (#2484, the same rollup across a span of days, which the Performance Calendar's month grid draws). All
-/// STORED reads through <see cref="DarlingHealthReader"/>. The two daily reads fold a day's signals into the shared band
-/// (<c>DailyHealthBandCalculator</c>), so an agent gets the same Healthy / Warning / Critical verdict the Performance Calendar shows.
-///
-/// <para>The range is a sibling of get_daily_summary, not a wider one: the response SHAPE is the contract (a flat object of scalars for a stat
-/// tile against rows for a range), the questions and defaults differ, and get_daily_summary is a shipped name on both SKUs. Both share one
-/// aggregate (<c>DailySummarySql.RangeSql</c>) so they never disagree about a day. Since #3905 the web server page draws the tile from the range's
-/// anchor-day row.</para>
+/// The health-overview MCP tools: get_server_summary (Lite's per-server health), get_daily_summary (the Dashboard's rollup for one day) and
+/// get_daily_summary_range (#2484, a span of days, drawn by the Performance Calendar). Stored reads through
+/// <see cref="DarlingHealthReader"/>, with the daily reads using <c>DailyHealthBandCalculator</c> so an agent gets the calendar's verdict.
+/// <para>The range is a sibling because the response shape is the contract (flat scalars against rows), defaults differ and
+/// get_daily_summary ships on both SKUs. Both share <c>DailySummarySql.RangeSql</c>, so they agree about a day. The web server page draws
+/// the tile from the range's anchor-day row (#3905).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpHealthTools

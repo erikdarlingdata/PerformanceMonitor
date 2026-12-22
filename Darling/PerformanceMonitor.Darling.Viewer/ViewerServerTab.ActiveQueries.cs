@@ -19,13 +19,11 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries Active Queries sub-tab: <c>ActiveQueriesSlicer</c> and <c>QuerySnapshotsGrid</c> of captured running-query
-/// snapshots, copied from Lite's <c>ServerTab</c> with reads on <see cref="ViewerDataService"/>. The grid loads every stored
-/// snapshot over the toolbar window (newest first). Dragging the slicer re-reads the grid over the selection, and sorting
-/// re-labels the slicer's curve. Two deviations from Lite:
-///   (1) "Latest Snapshot" does not query the monitored server, the viewer reads only stored data, so it re-reads the newest
-///       batch (<see cref="ViewerDataService.GetLatestQuerySnapshotBatchAsync"/>).
-///   (2) Estimated and Actual plan buttons open the stored plan through <see cref="OpenPlanTab"/> rather than save to file.
+/// The Queries Active Queries sub-tab, copied from Lite's <c>ServerTab</c> with reads on <see cref="ViewerDataService"/>. Two deviations
+/// from Lite:
+///   (1) "Latest Snapshot" re-reads the newest stored batch (<see cref="ViewerDataService.GetLatestQuerySnapshotBatchAsync"/>), not the
+///       monitored server.
+///   (2) Plan buttons open the stored plan through <see cref="OpenPlanTab"/> rather than save to file.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -321,11 +319,11 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Deep link from the Recommendations tab's "Open in Active Queries": navigates this server tab to Active Queries scoped to
-    /// a finding's window. Points the process-wide time helper at this server's clock, sets a one-shot
-    /// <see cref="_pendingActiveQueriesWindow">shield</see> so the concurrent tab-activation refresh loads the same narrow
-    /// window, builds the indicator, then reuses <see cref="NavigateToActiveQueriesForWindowAsync"/>. The UTC window is the
-    /// finding's range, or #1409's 30-minute band either side of a point.
+    /// Deep link from the Recommendations tab's "Open in Active Queries": scopes this server tab's Active Queries to a finding's window. It
+    /// sets
+    /// the server clock and a one-shot <see cref="_pendingActiveQueriesWindow">shield</see> so the concurrent tab-activation refresh loads
+    /// the
+    /// same narrow window. The UTC window is the finding's range, or #1409's 30-minute band either side of a point.
     /// </summary>
     internal async Task DeepLinkToActiveQueriesAsync(DateTime fromUtc, DateTime toUtc)
     {

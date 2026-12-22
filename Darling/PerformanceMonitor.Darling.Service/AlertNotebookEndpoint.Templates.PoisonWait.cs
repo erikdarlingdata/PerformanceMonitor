@@ -42,15 +42,14 @@ internal static partial class AlertNotebookEndpoint
         + "get_health_parser_scheduler_issues and get_health_parser_system_health (the monitored server's own events, read after the episode), "
         + "and get_memory_pressure_events.";
 
-    /// <summary>Poison Wait (#4223, both engines): header, status, then the cells of the server's engine, or of both engines when
-    /// the engine is unknown. PostgreSQL gets <c>get_pg_wait_stats</c> and <c>get_pg_wait_trend</c>. SQL Server gets
-    /// <c>get_wait_stats</c>, <c>get_waiting_tasks</c>, <c>get_resource_semaphore</c> + <c>get_memory_grants</c> only when the firing wait type is
-    /// RESOURCE_SEMAPHORE, then <c>get_wait_trend</c> for the wait type the alert names, or a note cell when no incident or row
-    /// carries one (the call would 400 on a missing <c>wait_type</c>).
-    ///
-    /// <para>The wait type rides the alert's context as <see cref="AlertContext.WaitType"/>, set at both fire sites
-    /// (<c>AlertEngine.CheckPoisonWaitsAsync</c>, <c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>) and already keyed by
-    /// <c>AlertMuteContext.WaitType</c>, so it is reused rather than re-derived from prose.</para>
+    /// <summary>Poison Wait (#4223): header, status, then the cells of the server's engine, or both when unknown. PostgreSQL gets
+    /// <c>get_pg_wait_stats</c> and <c>get_pg_wait_trend</c>. SQL Server gets <c>get_wait_stats</c>, <c>get_waiting_tasks</c>,
+    /// <c>get_resource_semaphore</c> + <c>get_memory_grants</c> only for RESOURCE_SEMAPHORE, then <c>get_wait_trend</c> for the alert's
+    /// wait
+    /// type, or a note cell when none is carried (the call would 400 without <c>wait_type</c>).
+    /// <para>The wait type is <see cref="AlertContext.WaitType"/>, set at both fire sites (<c>AlertEngine.CheckPoisonWaitsAsync</c>,
+    /// <c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>) and keyed by <c>AlertMuteContext.WaitType</c>, so it is not re-derived from
+    /// prose.</para>
     /// </summary>
     private static JsonArray BuildPoisonWaitCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,

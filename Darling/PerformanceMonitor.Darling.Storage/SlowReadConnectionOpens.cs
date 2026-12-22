@@ -9,14 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V321 (#9923): <c>collect.slow_reads</c> gains <c>connection_opens</c>, how many physical connection opens the read's own
-/// statements waited on, and <c>connection_open_ms</c>, their sum in milliseconds. An open is not a statement, so
-/// <c>statement_count</c> counts statements and these columns count opens beside it. Both are nullable <c>integer</c> with no
-/// default: a row from a read that captured no statements, or written before this rung, has NULL where a 0 would claim a read that
-/// opened no connection.
-///
-/// <para>An older build names its own column list, so it neither fills nor reads them. Its <c>statement_count</c> still includes
-/// the opens it saw as statements.</para>
+/// V321 (#9923): <c>collect.slow_reads</c> gains <c>connection_opens</c> (physical opens the read's statements waited on) and
+/// <c>connection_open_ms</c>. Opens are not statements, so they are counted beside <c>statement_count</c>. Both are nullable with no
+/// default, because NULL (no statements captured, or a row from before the rung) is not 0 opens.
+/// <para>An older build names its own column list, so it neither fills nor reads them. Its <c>statement_count</c> includes opens.</para>
 /// </summary>
 public static class SlowReadConnectionOpens
 {

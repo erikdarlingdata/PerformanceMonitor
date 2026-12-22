@@ -23,14 +23,13 @@ public static partial class TimescaleSupport
 {
     /// <summary>
     /// The first instant a refresh of <paramref name="view"/> may start from, or null when no clamp is needed.
-    /// <para>A refresh over a range its source holds no row in deletes the aggregate's rows there, so the floor is the first
-    /// midnight at or after the source's oldest bucket. A partly held day is skipped only when the aggregate holds a row for
-    /// it. An empty source gives <see cref="DateTime.MaxValue"/> when the aggregate holds rows.</para>
-    /// <para>The corrected hourly and daily read the same interval hourly. The corrected daily is clamped here only without a
-    /// copy marker (<see cref="ReadQueryStoreDailyRefreshFloorAsync"/>) (#10720).</para>
-    /// <para>Source chunks retention could drop during a long repair also raise the floor
-    /// (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>), over [<paramref name="fromUtc"/>, <paramref name="toUtc"/>).
-    /// </para>
+    /// <para>A refresh over a range its source holds no row in deletes the aggregate's rows there, so the floor is the first midnight at or
+    /// after the source's oldest bucket. A partly held day is skipped only when the aggregate holds a row for it. An empty source gives
+    /// <see cref="DateTime.MaxValue"/> when the aggregate holds rows.</para>
+    /// <para>The corrected hourly and daily read the same interval hourly. The corrected daily is clamped here only without a copy marker
+    /// (<see cref="ReadQueryStoreDailyRefreshFloorAsync"/>) (#10720). Source chunks retention could drop during a long repair also raise
+    /// the
+    /// floor (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>) over [<paramref name="fromUtc"/>, <paramref name="toUtc"/>).</para>
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,
