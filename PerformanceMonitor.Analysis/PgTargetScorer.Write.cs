@@ -13,25 +13,17 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_write</c>: checkpoint / WAL pressure. <c>PG_CHECKPOINT_PRESSURE</c> grades the requested-vs-timed
-/// checkpoint ratio over the window. The bars are rates, never absolute totals (A7).
+/// <c>pg_write</c>: checkpoint / WAL pressure. <c>PG_CHECKPOINT_PRESSURE</c> grades the requested-vs-timed checkpoint ratio, as a rate.
 ///
-/// <para>Lineage: the signal is engine-defined (a requested checkpoint is PostgreSQL's report that WAL reached
-/// <c>max_wal_size</c> before <c>checkpoint_timeout</c> elapsed), but the share at which it becomes a finding is not
-/// an engine line, so the ramp is unmeasured and the fact carries <c>threshold_lineage = 0</c>. <c>checkpoint_warning</c>
-/// (30 s) is a spacing the one-minute counters cannot resolve, so it is not borrowed as a bar.</para>
+/// <para>A requested checkpoint means WAL reached <c>max_wal_size</c> first, but the finding share is not an engine line, so the fact
+/// carries <c>threshold_lineage = 0</c>. One-minute counters cannot resolve the <c>checkpoint_warning</c> spacing, so it is not a
+/// bar.</para>
 ///
-/// <para>Aurora (#3691 calibration): a pressure fact stamped <c>not_applicable</c> by the collector (Aurora storage
-/// owns checkpointing and the counters are synthetic) scores 0 before any bar is consulted and takes no lineage
-/// stamp. Base 0 makes the rest follow: the graph's edges and the knob's co-fire amplifier read
-/// <c>BaseSeverity &gt; 0</c> and <c>InferenceEngine</c> roots nothing at 0, so the checkpoint to
-/// <c>max_wal_size</c> story cannot form on Aurora even from planted counters (pinned).</para>
+/// <para>Aurora (#3691): a fact stamped <c>not_applicable</c> (Aurora storage owns checkpointing) scores 0 with no lineage stamp, so
+/// no edge, amplifier or root forms from it.</para>
 ///
-/// <para><c>PG_WAL_VOLUME_SHIFT</c> is context, graded only through its anomaly (design 3.11). WAL volume is
-/// server-relative, so this file draws no bar: the fact scores 0 here always and the collector stamps
-/// <c>threshold_lineage = 1</c>. The grading is <c>ANOMALY_PG_WAL_VOLUME</c>'s (the window's peak against the
-/// server's own hour-of-week bucket), and that anomaly, not the context fact, is what the checkpoint trigger
-/// amplifier below reads. The <c>unavailable</c> shape (Aurora, PG &lt; 14) scores 0 by the same rule.</para>
+/// <para><c>PG_WAL_VOLUME_SHIFT</c> is context: WAL volume is server-relative, so it scores 0 (<c>unavailable</c> included) with
+/// <c>threshold_lineage = 1</c>. <c>ANOMALY_PG_WAL_VOLUME</c> does the grading and feeds the amplifier below.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -146,13 +138,11 @@ public static partial class PgTargetScorer
     public const double CheckpointTriggerBoost = 0.2;
 
     /// <summary>
-    /// The write chain's Layer-2 amplifiers. <c>CONFIG_PG_MAX_WAL_SIZE</c> is lifted to the incident line by
-    /// <c>PG_CHECKPOINT_PRESSURE</c> firing (<c>BaseSeverity &gt; 0</c>, never mere presence, since a quiet server's
-    /// 0 %-requested fact must not arm the knob). <c>PG_CHECKPOINT_PRESSURE</c> is corroborated by the knob at its
-    /// default and by <c>ANOMALY_PG_WAL_VOLUME</c> having fired: the anomaly is the graded instrument behind the
-    /// context fact, and the <c>anomaly</c> source is in <c>FactScorer.ScoreAll</c>'s lookup. Never on Aurora, where
-    /// the pressure fact is base 0 (<c>not_applicable</c>) and the amplifier pass skips it. <c>PG_WAL_VOLUME_SHIFT</c>
-    /// has no amplifier here (base 0, amplifiers never run on it).
+    /// The write chain's Layer-2 amplifiers. <c>PG_CHECKPOINT_PRESSURE</c> must be firing (<c>BaseSeverity &gt; 0</c>, not merely present)
+    /// to
+    /// lift <c>CONFIG_PG_MAX_WAL_SIZE</c>, since a quiet server's 0 %-requested fact must not arm the knob. It is corroborated by the knob
+    /// at
+    /// its default and by <c>ANOMALY_PG_WAL_VOLUME</c>. Never on Aurora (base 0). <c>PG_WAL_VOLUME_SHIFT</c> has no amplifier.
     /// </summary>
     private static partial List<AmplifierDefinition> WriteAmplifiers(string key)
     {

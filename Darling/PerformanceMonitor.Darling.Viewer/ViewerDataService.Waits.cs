@@ -36,12 +36,10 @@ public sealed partial class ViewerDataService
     private readonly ViewerNameListCache _distinctWaitTypesCache = new();
 
     /// <summary>
-    /// The wait-type picker's population: every wait_type collected over the window, heaviest total delta wait first
-    /// (the picker's checked-to-top order and "Top Waits" fill rely on it). Reads the <c>v_wait_stats</c> view.
-    /// <para>A wait stored under two spellings is one name (#4884): older stores hold a trailing-space spelling.
-    /// The read sums per stored spelling, then merges on <c>rtrim(wait_type)</c> so the <c>rtrim</c> runs once per group.
-    /// <see cref="WaitTrendsSql"/> matches both spellings.</para>
-    /// $1 server_id, $2 window start, $3 window end (all naive UTC).
+    /// The wait-type picker's list, heaviest total delta wait first (the checked-to-top order and "Top Waits" fill rely on it). Older
+    /// stores
+    /// hold a trailing-space spelling (#4884), so it sums per stored spelling, then merges on <c>rtrim(wait_type)</c> once per group.
+    /// <see cref="WaitTrendsSql"/> matches both. $1 server_id, $2 window start, $3 window end (all naive UTC).
     /// </summary>
     public const string DistinctWaitTypesSql = """
         SELECT
@@ -63,18 +61,14 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The per-second trend for all selected wait types in one query, bucketed per type (#4234). The <c>LAG</c> window
-    /// is partitioned by wait_type. The <c>wait_type IN (...)</c> list takes <c>$4</c> onward and the bucket width is the
-    /// last parameter, so the list's numbering does not shift. <paramref name="waitTypeCount"/> = 0 is a bug
-    /// <see cref="GetWaitStatsTrendsByTypesAsync"/> guards.
-    /// <para>A bucket's rate is its summed wait over its summed rated seconds, never an average of per-collection rates,
-    /// and a bucket with no rated collection is dropped (<c>HAVING</c>). <c>avg_ms_per_wait</c> follows the same rule and
-    /// is guarded explicitly because Postgres raises <c>division_by_zero</c> when every rated collection logged zero waiting
-    /// tasks. Twin: <c>DarlingDataReader.WaitTrendBucketedSql</c> (#3960).</para>
-    /// <para>A wait stored under two spellings is one series (#4884). The <c>IN</c> list names each wait as <c>$n</c> and
-    /// <c>$n || ' '</c>, and the <c>LAG</c> partition and bucket grouping key on <c>rtrim(wait_type)</c>.</para>
-    /// <para><c>first_collection_time</c> and <c>collection_count</c> (over every row in <c>rated</c>) let the caller tell a
-    /// singleton bucket from a merged one, see <c>GetWaitStatsTrendsByTypesAsync</c>.</para>
+    /// Per-second trend for the selected wait types, bucketed per type (#4234). <c>$4</c> onward are the wait types and the bucket width is
+    /// last. <paramref name="waitTypeCount"/> = 0 is a bug <see cref="GetWaitStatsTrendsByTypesAsync"/> guards.
+    /// <para>A bucket's rate is summed wait over summed rated seconds, never an average of rates, and an unrated bucket is dropped.
+    /// <c>avg_ms_per_wait</c> is guarded because Postgres raises <c>division_by_zero</c> when a bucket logged zero waiting tasks. Twin:
+    /// <c>DarlingDataReader.WaitTrendBucketedSql</c> (#3960).</para>
+    /// <para>Both stored spellings of a wait are one series (#4884). <c>first_collection_time</c> and <c>collection_count</c> let the
+    /// caller
+    /// tell a singleton bucket from a merged one.</para>
     /// $1 server_id, $2/$3 window (naive UTC), $4.. wait types, last $ the bucket width in minutes.
     /// </summary>
     public static string WaitTrendsSql(int waitTypeCount)
@@ -173,13 +167,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The per-second (and avg-per-wait) trend for every selected wait type in one query, grouped by type.
-    /// An empty selection returns an empty map without a store read.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series, so <c>seriesCount</c> into
-    /// <see cref="TrendBuckets.AutoMinutes"/> is always 1.</para>
-    /// <para>When every bucket in the call holds exactly one collection (<c>collection_count</c> from <see cref="WaitTrendsSql"/>),
-    /// each point is stamped at its <c>first_collection_time</c>, so a raw point keeps its own timestamp. One merged bucket
-    /// anywhere keeps <c>bucket_start</c> throughout, like the MCP twins.</para>
+    /// The per-second and avg-per-wait trend for the selected wait types, grouped by type. An empty selection reads nothing.
+    /// <para>#4234: <see cref="TrendBudget.Chart"/>'s point budget applies per series. When every bucket in the call holds one collection,
+    /// points are stamped at <c>first_collection_time</c>. One merged bucket anywhere keeps <c>bucket_start</c> throughout, like the MCP
+    /// twins.</para>
     /// </summary>
     public async Task<Dictionary<string, List<WaitStatsTrendPoint>>> GetWaitStatsTrendsByTypesAsync(
         int serverId, List<string> waitTypes, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

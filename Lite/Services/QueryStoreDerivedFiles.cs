@@ -22,26 +22,17 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The derived newest-row file of each <c>query_store_stats</c> archive file (#9994 part 2): the interval table the plan-regression
-/// cost read would otherwise rebuild from every raw row of the window. A derived file holds one row per interval key and execution type
-/// of its source, the newest one, plus that key's bounds. The cost read takes the Regular rows. The regressions read (#11245) takes
-/// Regular, Aborted and Exception rows.
-/// <para><c>archive/qs_newest/{sourceName}.{length}.{lastWriteTicks}.v4.parquet</c>. Every archive listing (the views' globs,
-/// compaction, retention, the store health read, the layout reader, import, slice repair) reads the archive's top level only, and
-/// DuckDB's <c>*</c> does not cross a slash, so a file in <c>qs_newest/</c> is in none of them. The only directory sweep in the store
-/// (the reset's preserve directories) matches its own prefix.</para>
-/// <para>The name carries the source's length and write time. A rewritten source (compaction's merge, a recut, slice repair, a
-/// re-import) is a different file with a different key, so its old derived file is unmatched, a reader never reads a stale file, and
-/// no path is overwritten in place (DuckDB can serve a path it has read from its file cache, the trap
-/// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c> documents). <c>.v4</c> is the format generation
-/// (<see cref="FormatVersion"/>, v3 #10262 added <c>query_hash</c>, v4 #11245 added a row per execution type). A file of another
-/// generation matches no source, so its source is read whole until the next pass rebuilds it.</para>
-/// <para>Every batch of a plan regression read reads every derived file three times, and each read parses the footer and opens every
-/// row group the footer stats do not skip. The rows are written sorted by server, database and time at <see cref="RowGroupSize"/>
-/// rows a group, so a server's keys of one source are a handful of groups.</para>
-/// <para>The build reads one source on a private in-memory connection like compaction's merges, takes one slot of the shared
-/// <see cref="ArchiveReadLimiter"/> and no store lock. A source with no derived file is read whole, so a build that has not run
-/// or failed costs time only.</para>
+/// The derived newest-row file of each <c>query_store_stats</c> archive file (#9994), so the plan-regression cost read need not rebuild it
+/// from every raw row. One row per interval key and execution type, the newest, plus the key's bounds. The cost read takes Regular rows,
+/// the regressions read (#11245) Regular, Aborted and Exception.
+/// <para><c>archive/qs_newest/{sourceName}.{length}.{lastWriteTicks}.v4.parquet</c>. Archive listings read the top level only and DuckDB's
+/// <c>*</c> does not cross a slash, so these files are in none of them.</para>
+/// <para>A rewritten source gets a new name, so a reader never reads a stale file and no path is overwritten in place (DuckDB can serve a
+/// read path from its file cache, see <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c>). <c>.v4</c> is
+/// <see cref="FormatVersion"/> (#10262, #11245). Another generation matches no source.</para>
+/// <para>Rows are sorted by server, database and time at <see cref="RowGroupSize"/> rows a group, so reads skip row groups. The build
+/// takes one <see cref="ArchiveReadLimiter"/> slot and no store lock. A source with no derived file is read whole, so a missing or failed
+/// build costs time only.</para>
 /// </summary>
 internal static class QueryStoreDerivedFiles
 {
@@ -137,13 +128,11 @@ internal static class QueryStoreDerivedFiles
     }
 
     /// <summary>
-    /// Makes the derived files match the archive: builds the file of every <c>query_store_stats</c> source that has none, and deletes
-    /// every file in the folder that no source names (a rewritten or retention-deleted source's file, a temp a crash left). One pass
-    /// covers export, compaction, recut, import, slice repair, retention, a crash and a store migration, so each calls it and none
-    /// keeps its own bookkeeping. A failed build is logged and counted, never thrown, and the source is read whole until the next pass.
-    /// <paramref name="beforeMoveForTests"/> (tests only, passed per call) is called with the temp path after a build wrote it and
-    /// before it moves: a throw of <see cref="ArchiveService.SimulatedKillException"/> leaves the temp where a crash would, and a block
-    /// holds the build there.
+    /// Makes the derived files match the archive: builds each missing one and deletes every file no source names (stale, or a crash's
+    /// temp).
+    /// Each writer of the archive calls it. A failed build is logged and counted, never thrown. <paramref name="beforeMoveForTests"/>
+    /// (tests
+    /// only) gets the temp path before the move: a <see cref="ArchiveService.SimulatedKillException"/> leaves the temp as a crash would.
     /// </summary>
     internal static async Task<ReconcileResult> ReconcileAsync(
         string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null,

@@ -66,16 +66,11 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     string? WatermarkColumn { get; }
 
     /// <summary>
-    /// A UTC column stored beside <see cref="WatermarkColumn"/> that the host prefers as the watermark where the
-    /// store has it (#3778). The host reads <c>MAX</c> of both, hands the definition the UTC value when non-null,
-    /// and says which through <see cref="CollectorContext.WatermarkFromUtcColumn"/>. Only <c>cpu_utilization</c> sets it.
-    ///
-    /// <para>The local sample_time repeats an hour at the autumn fall-back, so client-side dedup dropped every sample
-    /// for that hour. Re-pointing the watermark at the UTC column outright would make it NULL on a store with no
-    /// post-rung rows and re-collect rows the store holds under local stamps, hence the pair.</para>
-    ///
-    /// <para>Honoured on the server-scoped watermark read only. A definition must not declare this together with
-    /// <see cref="PerDatabaseWatermarkColumn"/> (<c>CpuUtilizationCollectorDefinitionTests</c> pins that).</para>
+    /// UTC column beside <see cref="WatermarkColumn"/>, preferred as the watermark where non-null (#3778) and signalled through
+    /// <see cref="CollectorContext.WatermarkFromUtcColumn"/>. The local column repeats an hour at autumn fall-back, and the UTC column
+    /// alone
+    /// would be NULL on a store with only older rows and re-collect them, hence both. Server-scoped watermark read only: never declare it
+    /// with <see cref="PerDatabaseWatermarkColumn"/>.
     /// </summary>
     string? UtcWatermarkColumn { get; }
 
@@ -103,11 +98,10 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
        so the declaring collectors are enumerable off CollectorCatalog.All without the row type. */
 
     /// <summary>
-    /// Column that scopes <see cref="WatermarkColumn"/> per database when the collector <see cref="RunsPerDatabase"/>
-    /// or enumerates (<see cref="BuildEnumerationQuery"/>). When set, each database gets its own watermark
-    /// (<c>MAX(WatermarkColumn) WHERE PerDatabaseWatermarkColumn = db</c>), so one database's newer event cannot
-    /// watermark past another's older event still in its ring buffer. Only query_store's per-item value is clamped to
-    /// the catch-up horizon. Null keeps the single server-wide watermark.
+    /// Column that scopes <see cref="WatermarkColumn"/> per database for per-database or enumerating collectors, so one database's newer
+    /// event
+    /// cannot watermark past another's older one still in its ring buffer. Only query_store's per-item value is clamped to the catch-up
+    /// horizon. Null keeps one server-wide watermark.
     /// </summary>
     string? PerDatabaseWatermarkColumn { get; }
 
@@ -119,11 +113,10 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     int? PerItemRowCountWarnThreshold { get; }
 
     /// <summary>
-    /// Cumulative per-database text byte budget (#1556). A definition carrying large nvarchar(max) payloads
-    /// (query_store's query text and plan XML) enforces it client-side in <see cref="ReadItemAsync"/> or, on the Azure
-    /// per-database path, <see cref="ReadAsync"/> (#1836), and signals truncation via
-    /// <see cref="CollectorContext.PerItemTextBudgetExceeded"/>. It is the primary memory bound, because a row count
-    /// cap does not bound bytes (50k rows of 40KB plans is 2GB). Null = no budget.
+    /// Cumulative per-database text byte budget (#1556), the primary memory bound since a row cap does not bound bytes. Enforced
+    /// client-side in
+    /// <see cref="ReadItemAsync"/>, or <see cref="ReadAsync"/> on the Azure per-database path (#1836), and signalled by
+    /// <see cref="CollectorContext.PerItemTextBudgetExceeded"/>. Null = no budget.
     /// </summary>
     int? PerItemTextByteBudget { get; }
 
@@ -145,13 +138,9 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     ValueTask ApplySupplementalAsync(List<TRow> rows, DbDataReader reader, CollectorContext context, CancellationToken cancellationToken);
 
     /// <summary>
-    /// True when the batch may return an optional trailing (item_name, error_text) result set after its payload rows,
-    /// naming items it reached but could not probe (#1851). The host reads it through
-    /// <see cref="EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync"/> and summarizes it on the collection_log row.
-    /// The declaration is required because a payload reader can carry several result sets of its own
-    /// (<c>tempdb_stats</c> reads two). A declaring collector may return only its payload, which reads as zero failures
-    /// (<c>database_size_stats</c> emits the set from its on-prem cursor only). Not consulted on the per-database or
-    /// enumeration paths.
+    /// True when the batch may return a trailing (item_name, error_text) set naming items it could not probe (#1851). Declared, because
+    /// a payload reader can have several result sets of its own. Returning only the payload counts as zero failures. Not read on the
+    /// per-database or enumeration paths.
     /// </summary>
     bool EmitsProbeFailures { get; }
 
@@ -190,13 +179,9 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     void WritePayload(TRow row, ICollectorRowWriter writer, CollectorContext context);
 
     /// <summary>
-    /// Describes one already-read row as an oversized-plan backlog entry (#3392), or null when the plan XML was not
-    /// measured, is at or under <see cref="QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes"/>, or has no usable cached
-    /// handles. Null for every collector that captures no cached-plan XML.
-    ///
-    /// <para>It lives on the definition because the definition chose the plan fetch's arguments (statement offsets for
-    /// <c>query_stats</c>, module-grain literals for <c>procedure_stats</c>) and a deferred fetch must pass the same ones.
-    /// It writes nothing, so the shared definition needs no table only one SKU has.</para>
+    /// The oversized-plan backlog entry for a read row (#3392), or null when the plan XML was not measured, is within
+    /// <see cref="QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes"/>, or has no usable cached handles. It is on the definition because a
+    /// deferred fetch must pass the same plan-fetch arguments. Writes nothing, so it needs no table only one SKU has.
     /// </summary>
     OversizedPlanObservation? DescribeOversizedPlan(TRow row) => null;
 

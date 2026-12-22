@@ -17,14 +17,11 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Typed CRUD over <c>config.custom_alert_rules</c> (#3285), the same store discipline as <see cref="CustomViewStore"/>: public-const
-/// SQL, bound <c>$N</c> parameters, <c>definition</c> bound as <c>jsonb</c>, bare table name (the pool's <c>search_path</c> resolves it).
-/// The CRUD callers (web editor, MCP tools) connect on the viewer/mcp pool, which carries the narrow
-/// <c>INSERT/UPDATE/DELETE ON config.custom_alert_rules</c> grant (<c>DarlingManagedRoles</c>). <c>CustomAlertEvaluator</c> instead
-/// uses the worker's owner pool to <see cref="ListEnabledAsync"/> each sweep.
-/// <para>One column beyond the <c>custom_views</c> shape: <c>enabled</c>, so a rule can be paused without losing its
-/// <c>custom_alert_state</c>. Optimistic concurrency and the NotFound-vs-Conflict disambiguation match <see cref="CustomViewStore"/>.
-/// The route/tool layer owns definition structure validation. This store adds only light argument guards.</para>
+/// Typed CRUD over <c>config.custom_alert_rules</c> (#3285): public-const SQL, bound <c>$N</c> parameters, <c>definition</c> as
+/// <c>jsonb</c>,
+/// bare table name (the pool's <c>search_path</c> resolves it). CRUD callers use the viewer/mcp pool, which has the narrow write grant
+/// (<c>DarlingManagedRoles</c>). <c>CustomAlertEvaluator</c> lists enabled rules on the worker's owner pool. The route/tool layer
+/// validates definition structure, not this store.
 /// </summary>
 public sealed class CustomAlertRuleStore
 {
@@ -69,16 +66,10 @@ public sealed class CustomAlertRuleStore
         PgStoreScope.OpenAsync(_dataSource, _connection, _transaction, transactional: true, applicationName: StoreSessionNames.CustomAlertRules, cancellationToken: cancellationToken);
 
     /// <summary>
-    /// The lightweight list read: the (potentially large) <c>definition</c> body is never selected. LEFT JOINs each rule to when it last
-    /// fired (#3360): <c>MAX(alert_time)</c> over the <c>config_alert_log</c> rows keyed on the rule's immutable fire key
-    /// <c>'Custom:' || id</c> (<c>CustomAlertEvaluator.MetricNameFor</c>).
-    /// <para>Only that exact key correlates. Resolve and teardown rows use a different <c>metric_name</c>
-    /// (<c>'&lt;display name&gt; Resolved'</c>), so a resolve is never counted as a fire. <c>LIKE 'Custom:%'</c> is only a pre-filter:
-    /// a row like <c>'Custom:5 Resolved'</c> passes it but does not join to rule 5.</para>
-    /// <para>Every fire delivery writes a <c>Custom:&lt;id&gt;</c> row even when muted or channel-less, so the read is deliberately not
-    /// filtered on <c>alert_sent</c> or <c>notification_type</c>. It is one round-trip. <c>idx_config_alert_log_time</c> leads with
-    /// <c>server_id</c>, so this cross-server aggregate scans rather than seeks, which is fine for a cold operator-triggered list over
-    /// retention-bounded history. A rule that never fired gets a NULL <c>last_fired</c>.</para>
+    /// List read without <c>definition</c>, plus each rule's last fire (#3360): <c>MAX(alert_time)</c> on the exact key <c>'Custom:' ||
+    /// id</c>.
+    /// Resolve and teardown rows use another <c>metric_name</c>, so <c>LIKE 'Custom:%'</c> is only a pre-filter. Not filtered on
+    /// <c>alert_sent</c> or <c>notification_type</c>: muted and channel-less fires write a row too. NULL <c>last_fired</c> = never fired.
     /// </summary>
     public const string ListSql = @"
 SELECT
@@ -121,16 +112,11 @@ WHERE enabled
 ORDER BY id
 LIMIT $1";
 
-    /// <summary>Resolves each requested fleet-tag id to the server ids under its whole subtree (#3367): the tag plus every descendant
-    /// tag's directly-assigned servers, in one round-trip via <c>= ANY($1)</c>. A recursive CTE walks <c>server_tags</c> down through
-    /// <c>parent_id</c>, carrying the requested root id so the rows are <c>(requested_root_tag_id, server_id)</c>. $1 the tag ids.
-    /// <para>A leaf tag resolves to exactly its direct members. A tag absent from <c>server_tags</c> produces no anchor row and is absent
-    /// from the result, which the caller treats as "no server", so a tag-scoped rule on it never fires (#3350, surfaced by #3304). The final
-    /// <c>DISTINCT</c> collapses a server under several descendant tags of one root.</para>
-    /// <para>Cycle- and dangling-parent-safe, like the frontend fleet-forest projection (<c>wwwroot/js/pages/fleet.js</c>). The terminator
-    /// for a malformed tree (A to B to A, or a self-parent) is <c>depth &lt; 64</c>, far above the 4-level nesting <c>ServerTagRules</c>
-    /// enforces, so a legitimate subtree is never truncated. A <c>parent_id</c> at a missing row ends that branch. <c>UNION</c>, not
-    /// <c>UNION ALL</c>, collapses duplicate walk rows.</para></summary>
+    /// <summary>Server ids under each requested fleet tag's whole subtree (#3367). $1 the tag ids. Rows are (requested root tag id, server
+    /// id).
+    /// A tag absent from <c>server_tags</c> returns nothing, so a rule scoped to it never fires (#3350). <c>depth &lt; 64</c> terminates a
+    /// cyclic tree, far above the nesting <c>ServerTagRules</c> allows. <c>UNION</c>, not <c>UNION ALL</c>, collapses duplicate walk
+    /// rows.</summary>
     public const string ListTagMembersSql = @"
 WITH RECURSIVE tag_subtree (root_id, tag_id, depth) AS
 (
@@ -313,11 +299,8 @@ RETURNING id, name, definition, description, enabled, version, created_at, updat
     }
 
     /// <summary>
-    /// Resolves each fleet-tag id to the server ids under its whole subtree, the tag plus every descendant tag's directly-assigned servers
-    /// (#3367), in one round-trip via <see cref="ListTagMembersSql"/>. The one shared tag-membership read: the evaluator calls it on the
-    /// owner pool and the evaluate-now test tool on the mcp/viewer pool, both of which hold <c>SELECT</c> on <c>config.server_tags</c> and
-    /// <c>config.server_tag_map</c>. A tag that resolves to no servers is absent from the map (the rule matches no server). Returns an
-    /// empty map for an empty input without touching the store.
+    /// Server ids under each fleet tag's subtree via <see cref="ListTagMembersSql"/> (#3367), shared by the evaluator (owner pool) and the
+    /// evaluate-now test tool (mcp/viewer pool). A tag with no servers is absent from the map. Empty input does not touch the store.
     /// </summary>
     public async Task<IReadOnlyDictionary<int, IReadOnlySet<int>>> ListTagMembersAsync(
         IReadOnlyCollection<int> tagIds, CancellationToken cancellationToken = default)
@@ -467,11 +450,10 @@ RETURNING id, name, definition, description, enabled, version, created_at, updat
     }
 
     /// <summary>
-    /// Updates a rule under optimistic concurrency. Returns <see cref="CustomAlertRuleResult.Ok"/> with the new row (version bumped),
-    /// <see cref="CustomAlertRuleResult.Conflict"/> on a stale <paramref name="expectedVersion"/> or a duplicate name,
-    /// <see cref="CustomAlertRuleResult.NotFound"/> when the id is gone, or <see cref="CustomAlertRuleResult.Invalid"/> on a failed
-    /// argument guard or a disabled-&gt;enabled transition past <see cref="EnabledRuleCap"/> (else creating disabled then enabling would
-    /// bypass the cap). Disabling, or re-saving an enabled rule, is never capped.
+    /// Updates a rule under optimistic concurrency. Returns <see cref="CustomAlertRuleResult.Ok"/> with the new row,
+    /// <see cref="CustomAlertRuleResult.Conflict"/> (stale <paramref name="expectedVersion"/> or duplicate name),
+    /// <see cref="CustomAlertRuleResult.NotFound"/> or <see cref="CustomAlertRuleResult.Invalid"/>. Enabling a disabled rule past
+    /// <see cref="EnabledRuleCap"/> is Invalid, else creating disabled then enabling would bypass the cap. Other saves are never capped.
     /// </summary>
     public async Task<CustomAlertRuleResult> UpdateAsync(
         long id, string name, string? description, string definitionJson, bool enabled, int expectedVersion,

@@ -9,33 +9,24 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one statement text that turns the stored <c>cpu_scheduler_stats</c> rows of ONE collection back into ONE row
-/// (#5710). Stores written by the old collector hold collections split across several rows that share a
-/// <c>collection_time</c>, each covering some schedulers, all saying the same <c>scheduler_count</c>. Old rows stay
-/// as they are, so every reader combines them with this text. Plain SQL that PostgreSQL (Darling) and DuckDB (Lite) both run.
+/// Turns the stored <c>cpu_scheduler_stats</c> rows of ONE collection back into ONE row (#5710): older stores split a collection across
+/// rows sharing a <c>collection_time</c>. Runs on PostgreSQL (Darling) and DuckDB (Lite).
 ///
-/// <para>Combine rule: the three <c>total_*_count</c> columns are SUMs. <c>avg_runnable_tasks_count</c> is the stored
-/// average for a one-row collection, otherwise the summed total over <c>scheduler_count</c>, rounded to 2 places so both engines
-/// round a half value alike. The other single-row DMV columns take the MAX, except the request and memory groups below.
-/// <c>worker_thread_exhaustion_warning</c> is always recomputed from the summed work queue (#8778: stored rows can carry a
-/// flag raised by current workers at 90 % of max worker threads, which an idle server with pooled workers passes).
-/// <c>runnable_tasks_warning</c> is recomputed for a split collection. <c>physical_memory_pressure_warning</c> is recomputed
-/// from the shown row's memory pair by the collector's rule (available below 10 % of total, not while the high-memory signal
-/// is set, read from <c>system_memory_state_desc</c>). The other flags are OR-ed, which follows the MAX shown.</para>
+/// <para>The <c>total_*_count</c> columns are SUMs. <c>avg_runnable_tasks_count</c> is the stored value for one row, else summed total over
+/// <c>scheduler_count</c> rounded to 2 places (both engines round halves alike). Other single-row DMV columns take the MAX, except the
+/// groups below. <c>worker_thread_exhaustion_warning</c> is always recomputed from the summed work queue (#8778: stored flags can be false
+/// alarms). <c>runnable_tasks_warning</c> is recomputed for a split collection. <c>physical_memory_pressure_warning</c> is recomputed from
+/// the shown memory pair (available below 10 % of total unless <c>system_memory_state_desc</c> reports high). Other flags are OR-ed.</para>
 ///
-/// <para>Groups by <c>server_id</c> as well as <c>collection_time</c>, so a filter that reaches several servers never adds
-/// two servers' rows that share a timestamp.</para>
+/// <para>Groups by <c>server_id</c> too, so servers sharing a timestamp are never added together.</para>
 ///
-/// <para>The split average's divisor is <c>NULLIF(MAX(scheduler_count), 0)</c> with nothing subtracted for
-/// <c>offline_cpu_count</c>: the stored <c>scheduler_count</c> (<c>sys.dm_os_sys_info.scheduler_count</c>) is already the
-/// VISIBLE ONLINE count, which is what the collector's own average runs over (checked with
-/// <c>ALTER SERVER CONFIGURATION SET PROCESS AFFINITY CPU = 0</c>: cpu_count 4, scheduler_count 1).</para>
+/// <para>The split average divides by <c>NULLIF(MAX(scheduler_count), 0)</c> without subtracting <c>offline_cpu_count</c>: it is already
+/// the VISIBLE ONLINE count.</para>
 ///
-/// <para>Correlated columns come from ONE stored row, so independent maxima cannot print a percent that contradicts its
-/// counts. <c>runnable_request_count</c>, <c>total_request_count</c> and <c>runnable_percent</c> come from the row with the
-/// most requests (ties: most runnable, then newest <c>collection_id</c>). The <c>sys.dm_os_sys_memory</c> group comes from
-/// the row with the LEAST available memory, and the pressure flag is recomputed from that row's pair. The pick is
-/// <c>(ARRAY_AGG(col ORDER BY ...))[1]</c>, which PostgreSQL and DuckDB both run.</para>
+/// <para>Correlated columns come from ONE row, so maxima cannot contradict each other. The request group (<c>runnable_request_count</c>,
+/// <c>total_request_count</c>, <c>runnable_percent</c>) takes the row with most requests (ties: most runnable, newest
+/// <c>collection_id</c>). The <c>sys.dm_os_sys_memory</c> group takes the row with LEAST available memory. The pick is
+/// <c>(ARRAY_AGG(col ORDER BY ...))[1]</c>, which both engines run.</para>
 /// </summary>
 public static class CpuSchedulerCollectionSql
 {

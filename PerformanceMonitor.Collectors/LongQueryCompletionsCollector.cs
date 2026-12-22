@@ -17,24 +17,17 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Long-running query completions from the install's own XE ring-buffer session,
-/// PerformanceMonitor_{product}_{id}_LongQueryCompletions (see <see cref="XeSessionNameFor"/>) (#1496).
-/// Captures <c>rpc_completed</c> and <c>sql_batch_completed</c> filtered by <c>duration &gt;= @long_query_threshold</c>
-/// (microseconds), plus <c>attention</c> UNFILTERED: the attention event's <c>duration</c> is the cancellation handling
-/// time (tens of milliseconds), so a duration predicate would drop exactly the cancelled long queries the trace is for.
-/// A killed long query shows as a completed row with <c>result</c> = <c>Abort</c> and an attention row on the same session_id.
+/// Long-running query completions from the install's own XE ring-buffer session (<see cref="XeSessionNameFor"/>, #1496):
+/// <c>rpc_completed</c> and <c>sql_batch_completed</c> filtered by duration, plus <c>attention</c> UNFILTERED, because its
+/// <c>duration</c> is the cancellation handling time and a predicate would drop the cancelled long queries.
 ///
-/// <para>Opt-in, default OFF (<see cref="CollectorScheduleDefaults"/> DefaultEnabled = false): rpc_completed and
-/// sql_batch_completed fire per statement even though the predicate discards most. The session lifecycle follows the
-/// flag: enabling creates the session on the monitored servers and disabling DROPS it, because the session itself is
-/// the cost. Both SKUs build the DDL from <see cref="BuildCreateSessionSql"/>, <see cref="BuildStartSessionSql"/> and
-/// <see cref="BuildDropSessionSql"/> so the hosts cannot drift.</para>
+/// <para>Opt-in, default OFF: the completed events fire per statement, so the session itself is the cost, and disabling DROPS it.
+/// Both SKUs build the DDL here (<see cref="BuildCreateSessionSql"/>, <see cref="BuildStartSessionSql"/>,
+/// <see cref="BuildDropSessionSql"/>) so they cannot drift.</para>
 ///
-/// <para>The ring buffer is read like <see cref="BlockedProcessReportCollector"/>: server-scoped on on-prem, MI and RDS,
-/// database-scoped per monitored database on Azure SQL DB (#1535), with an <c>event_time</c> watermark. The Azure action
-/// surface is narrower than the event surface (#3753), so the Azure DDL is built from the closed list
-/// <see cref="AzureSqlDbUnavailableActions"/>, with <see cref="AzureSqlDbUsernameAction"/> as the principal name. See
-/// <see cref="ActionList"/>.</para>
+/// <para>Read like <see cref="BlockedProcessReportCollector"/>: server-scoped, or per monitored database on Azure SQL DB (#1535), with an
+/// <c>event_time</c> watermark. Azure rejects some actions (#3753), see <see cref="ActionList"/>,
+/// <see cref="AzureSqlDbUnavailableActions"/> and <see cref="AzureSqlDbUsernameAction"/>.</para>
 /// </summary>
 public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<LongQueryCompletionsCollector.Row>
 {
@@ -487,12 +480,11 @@ SELECT
     };
 
     /// <summary>
-    /// The actions Azure SQL DB rejects in a database-scoped session (#3753), and the only ones the Azure DDL strips.
-    /// The engine fails the whole CREATE with error 25744, <c>The action '%.*ls' is not available for Azure SQL Database</c>,
-    /// so one rejected action leaves the collector dead on every Azure database.
-    /// MS Learn publishes no per-action availability table (https://learn.microsoft.com/azure/azure-sql/database/xevent-db-diff-from-svr),
-    /// so membership follows Azure Data Studio's <c>Standard_Azure</c> profiler template, which drops exactly these two and
-    /// substitutes <see cref="AzureSqlDbUsernameAction"/>
+    /// The actions Azure SQL DB rejects in a database-scoped session (#3753), the only ones the Azure DDL strips. One rejected action fails
+    /// the
+    /// whole CREATE with error 25744. MS Learn publishes no per-action table
+    /// (https://learn.microsoft.com/azure/azure-sql/database/xevent-db-diff-from-svr), so this follows Azure Data Studio's
+    /// <c>Standard_Azure</c> template, which substitutes <see cref="AzureSqlDbUsernameAction"/>
     /// (https://github.com/microsoft/azuredatastudio/blob/main/src/sql/workbench/contrib/profiler/browser/profiler.contribution.ts).
     /// </summary>
     public static readonly IReadOnlyList<string> AzureSqlDbUnavailableActions = new[]
@@ -529,11 +521,10 @@ SELECT
     }
 
     /// <summary>
-    /// The <c>CREATE EVENT SESSION</c> for the long-query completion trace. <paramref name="databaseScoped"/> selects the
-    /// Azure SQL DB (ON DATABASE) form. The server-scoped form uses MEMORY_PARTITION_MODE = NONE for a single readable ring
-    /// buffer and AWS RDS compatibility. <paramref name="thresholdMicroseconds"/> applies to the two COMPLETED events only,
-    /// and <c>attention</c> is unfiltered (see the class doc). The statement and batch_text columns are customizable and
-    /// turned on via SET. object_name needs no SET (#2129).
+    /// The <c>CREATE EVENT SESSION</c> for the long-query trace. <paramref name="databaseScoped"/> selects the Azure SQL DB (ON DATABASE)
+    /// form. The server form uses MEMORY_PARTITION_MODE = NONE, for one readable ring buffer and AWS RDS.
+    /// <paramref name="thresholdMicroseconds"/> filters the two completed events only, never <c>attention</c>. object_name needs no SET
+    /// (#2129).
     /// </summary>
     public static string BuildCreateSessionSql(string sessionName, bool databaseScoped, long thresholdMicroseconds, int? ringBufferMaxEvents = RingBufferTarget.DefaultMaxEvents)
     {

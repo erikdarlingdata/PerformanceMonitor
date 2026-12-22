@@ -17,22 +17,15 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The in-memory sightings buffer (#5985) the collectors append to on the per-batch write path, so that path makes no store round
-/// trip. One buffer per service, shared by every collector and server, under one lock.
+/// The in-memory sightings buffer (#5985), shared by every collector and server under one lock, so the per-batch write path makes no store
+/// round trip. Entries fold by stored identity (kind, key, application, login, host, database), summing <c>seen_count</c> and keeping the
+/// first text sample, cut to <see cref="QueryTagSightingWriter.TextSampleChars"/>. <see cref="QueryTagMapBuilder.RunMapPassAsync"/> calls
+/// <see cref="FlushAsync"/> first, and a full buffer (<see cref="SightingBufferCap"/>) flushes at the next append.
 ///
-/// <para>Append is memory only: each sighting is folded into the entry for its stored identity (kind, key, application, login, host,
-/// database), <c>seen_count</c> is summed and the first text sample is kept, cut to <see cref="QueryTagSightingWriter.TextSampleChars"/>.</para>
-///
-/// <para><see cref="QueryTagMapBuilder.RunMapPassAsync"/> calls <see cref="FlushAsync"/> first, in one upsert, so the same pass tags
-/// what the last minute sighted. A buffer at <see cref="SightingBufferCap"/> entries flushes at the next append. The cap is a memory
-/// bound, not a rate.</para>
-///
-/// <para>A failed flush drops its entries and is logged: a sighting lost is tagged when its query is sighted again, and a failed flush
-/// never fails a collection cycle or a map pass. A flush cancelled by a stop puts back what it had not written, and the worker's
-/// shutdown drain makes one last flush (<see cref="FlushOnShutdownAsync"/>).</para>
-///
-/// <para>A flush asks the store only about what it does not already know (#10224): <see cref="Seen"/> holds the identities whose row is
-/// complete and whose stamp is not due, and a flush leaves them out of both statements.</para>
+/// <para>A failed flush drops its entries and is logged (a lost sighting is tagged when its query is seen again), and never fails a
+/// collection cycle or a map pass. A flush cancelled by a stop puts back what it had not written, and
+/// <see cref="FlushOnShutdownAsync"/> makes one last flush. A flush skips the identities in <see cref="Seen"/>, whose row is complete
+/// and whose stamp is not due (#10224).</para>
 /// </summary>
 public sealed class QueryTagSightingBuffer
 {
@@ -119,16 +112,15 @@ public sealed class QueryTagSightingBuffer
     }
 
     /// <summary>
-    /// Writes what is buffered and empties the buffer. Opens no connection when nothing is buffered. Each flush takes its entries out
-    /// under the lock, so two flushes never write the same entry twice, and upserts them in the seven-part identity order, so two
-    /// overlapping flushes lock a key's row in the same order and never wait on each other.
-    ///
-    /// <para>A store failure does not throw: the entries are dropped and the failure logged. A cancellation throws, and the entries not
-    /// yet written go back into the buffer first (counts summed into any entry sighted since, the first sample kept).</para>
+    /// Writes what is buffered and empties the buffer. Opens no connection when empty. Entries are taken out under the lock, so two flushes
+    /// never write one twice, and upserted in the seven-part identity order, so overlapping flushes lock rows in one order and never wait
+    /// on
+    /// each other. A store failure drops the entries and logs, without throwing. A cancellation throws, after the unwritten entries go back
+    /// (counts summed, first sample kept).
     /// </summary>
     /// <param name="cancellationToken">Cancels the flush.</param>
-    /// <param name="stopNotice">The stop's notice, passed only by the shutdown flush (#9794): entries the store was going down
-    /// for are added to it instead of being logged as a failed write.</param>
+    /// <param name="stopNotice">Passed only by the shutdown flush (#9794): entries a stopping store refused are added to it instead of
+    /// being logged as a failed write.</param>
     /// <returns>How many distinct sightings were written.</returns>
     public async Task<int> FlushAsync(CancellationToken cancellationToken, StoreStopNotice? stopNotice = null)
     {
@@ -171,9 +163,8 @@ public sealed class QueryTagSightingBuffer
 
     /// <summary>
     /// The last flush before the service stops (#5985), with its own time limit because the service's token is already cancelled.
-    /// A flush that runs out of time keeps its rows in the buffer, which a stopping process loses. Never throws. With
-    /// <paramref name="stopNotice"/> (#9794), sightings a store that is going down did not take are added to the notice instead of
-    /// being logged as a failed write. Tried once.
+    /// Rows a timed-out flush keeps are lost with the process. Never throws. <paramref name="stopNotice"/> (#9794) takes the sightings a
+    /// stopping store did not accept, instead of a failed-write log. Tried once.
     /// </summary>
     /// <returns>How many distinct sightings were written.</returns>
     public async Task<int> FlushOnShutdownAsync(TimeSpan limit, StoreStopNotice? stopNotice = null)

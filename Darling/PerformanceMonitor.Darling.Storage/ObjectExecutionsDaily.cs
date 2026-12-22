@@ -19,28 +19,23 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The per-day execution count of each procedure, function and trigger Query Store saw (V268, #8784): one row per (server, day, database, module), so
-/// <c>get_object_usage</c> can say whether a module ran at all across a year without a year of Query Store rows. Kept as long as
-/// <c>index_object_stats</c> (<see cref="RetentionDaysSql"/>), unlike the Query Store tables (30 days by default).
+/// Per (server, day, database, module) execution counts from Query Store (V268, #8784), so <c>get_object_usage</c> can say whether a module
+/// ran across a year. Kept as long as <c>index_object_stats</c> (<see cref="RetentionDaysSql"/>), longer than the Query Store tables.
 ///
-/// <para>A day is the sum of <c>query_store_top_daily</c>'s rows for that (server, day), by database and module, leaving out <c>Adhoc</c>,
-/// <c>Unknown</c> and NULL module names. It is approximate the way that summary is (built after the day ends, rebuilt once a day later), and a reader says so.</para>
+/// <para>A day sums <c>query_store_top_daily</c>, leaving out <c>Adhoc</c>, <c>Unknown</c> and NULL module names, and is approximate as
+/// that summary is. <see cref="DatabaseDaysTable"/> marks each day the summary had ANY row for a database, telling "never ran" from
+/// "Query Store held nothing".</para>
 ///
-/// <para>A module that never ran has no row, so <see cref="DatabaseDaysTable"/> holds one row per (server, database, day) on which the summary had ANY row
-/// for the database. That tells "no row" from "Query Store held nothing for this database that day" (Query Store is per database).</para>
+/// <para><see cref="RunTickAsync"/> runs after <c>QueryStoreTopDaily.RunTickAsync</c> and copies, newest first and at most
+/// <see cref="MaxBuildsPerTick"/> a tick, each (server, day) rebuilt since it was copied, each in its own transaction with its built
+/// row. It deletes days past retention. The summary's cleanup never touches this table.</para>
 ///
-/// <para><see cref="RunTickAsync"/> runs after <c>QueryStoreTopDaily.RunTickAsync</c> on the housekeeping tick. It copies, newest first and at most
-/// <see cref="MaxBuildsPerTick"/> a tick, each (server, day) whose summary was built since this table copied it (<c>query_store_top_daily_built.built_at</c>
-/// newer than <c>source_built_at</c>), each in its own transaction with its built row. Days older than the retention edge are deleted on the same tick.
-/// The summary's own cleanup never touches this table.</para>
+/// <para>Days older than the summary keeps cannot be rebuilt, so a shortened retention applies only after standing unchanged for
+/// <see cref="RetentionLoweringGraceDays"/> days (<see cref="NextRetention"/>, <see cref="RetentionTable"/>). A longer one applies at
+/// once.</para>
 ///
-/// <para>A shorter retention waits before it deletes: what this table holds beyond the summary's 30 days cannot be built again, so a setting lowered
-/// for an hour would otherwise take a year of evidence. A longer retention applies at once, a shorter one after it has stood unchanged for
-/// <see cref="RetentionLoweringGraceDays"/> days (<see cref="NextRetention"/>, kept in <see cref="RetentionTable"/>).</para>
-///
-/// <para>A copy only adds: the source can be rebuilt smaller than what was copied (a day near the summary's horizon, a re-enabled server).
-/// A copy inserts new modules and for an existing one keeps the larger count and newer execution time, so a module absent from the rebuilt summary keeps its row.
-/// The only wrong direction is a module looking more used, the safe one here.</para>
+/// <para>A copy only adds, since the source can be rebuilt smaller: it keeps the larger count and newer execution time, and a module
+/// absent from the rebuild keeps its row. A module can only look more used, the safe direction.</para>
 /// </summary>
 public static class ObjectExecutionsDaily
 {
@@ -152,13 +147,14 @@ ORDER BY
 LIMIT $2;";
 
     /// <summary>
-    /// Copies one (server, day) from the daily Query Store summary, one row per database and module. $1 server_id, $2 day. The summary's <c>module_name</c> is
-    /// <c>schema.name</c> for a module, <c>Adhoc</c> outside one and <c>Unknown</c> where the module was dropped before collection: only the first names an object.
-    /// A module already copied keeps the larger count and the newer execution time (GREATEST skips a NULL), and nothing is deleted. Returns the rows written.
+    /// Copies one (server, day) from the daily Query Store summary. $1 server_id, $2 day. Only <c>schema.name</c> module names count
+    /// (not <c>Adhoc</c> or <c>Unknown</c>). Merges keep the larger count and newer time (GREATEST skips a NULL), and nothing is deleted.
+    /// Returns the rows written.
     ///
-    /// <para>The filter is before the insert: a <c>WHERE</c> on the <c>DO UPDATE</c> would still lock and log every conflicting row it skips.
-    /// Each summary module is probed by the primary key (<c>LEFT JOIN LATERAL ... OFFSET 0</c>) and passes when it has no stored row or the merged values
-    /// <c>IS DISTINCT FROM</c> the stored ones. The conflict arm stays for a writer that inserts the same module between the probe and the insert.</para>
+    /// <para>Filtering happens before the insert, because a <c>WHERE</c> on <c>DO UPDATE</c> still locks and logs each skipped conflict. A
+    /// row passes when it has no stored row or the merged values differ (<c>LATERAL ... OFFSET 0</c> probe by primary key). The conflict
+    /// arm
+    /// covers an insert between probe and write.</para>
     /// </summary>
     internal const string CopyDaySql = @"
 INSERT INTO collect.object_executions_daily (server_id, database_name, module_name, day, execution_count, last_execution_time)

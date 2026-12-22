@@ -51,21 +51,15 @@ public partial class DuckDbFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Reports a swallowed fact-collection failure so a collector that CANNOT run is distinguishable from one that found
-    /// nothing (#2826). Darling's <c>PgFactCollector.ReportCollectionFailure</c> is the counterpart.
+    /// Reports a swallowed fact-collection failure, so a collector that cannot run differs from one that found nothing (#2826). Twin:
+    /// Darling's <c>PgFactCollector.ReportCollectionFailure</c>.
     ///
-    /// <para>One arm here where Darling has three. Lite has no timeout arm: its only deadline is the pass token, which
-    /// surfaces as <see cref="OperationCanceledException"/> from <c>AcquireReadLock</c>, never <see cref="TimeoutException"/>
-    /// (that exists only on <c>AcquireWriteLock</c>). That exception is <c>AnalysisAbandon.IsExpected</c>, so the <c>when</c>
-    /// filter excludes it. Lite has no 42P01/42703 arm either: DuckDB exposes a missing relation only by message text,
-    /// which this project never matches on, and the embedded store is migrated in-process before any analysis runs, so a
-    /// missing table or column is a defect.</para>
+    /// <para>No timeout arm (the pass token surfaces as <see cref="OperationCanceledException"/>, excluded by
+    /// <c>AnalysisAbandon.IsExpected</c>) and no 42P01/42703 arm: DuckDB names a missing relation only in message text, which is never
+    /// matched on. Everything here is a fault, so ERROR (<see cref="AppLogger.Debug"/> is compiled out of Release).</para>
     ///
-    /// <para>Everything that reaches here is a fault, so ERROR is the level. <see cref="AppLogger.Debug"/> is compiled out of Release.</para>
-    ///
-    /// <para>#3691: the failure is also RECORDED on the context so the pass and tool payloads do not render an
-    /// <c>empty</c> all-clear. The outcome is <c>cancelled</c> for an <see cref="OperationCanceledException"/> that was
-    /// not the pass's own abandonment, <c>error</c> for everything else.</para>
+    /// <para>#3691: the failure is also recorded on the context so payloads do not show an <c>empty</c> all-clear: <c>cancelled</c> for a
+    /// cancellation that is not the pass's own, else <c>error</c>.</para>
     /// </summary>
     private static void ReportCollectionFailure(
         Exception ex,
@@ -297,16 +291,11 @@ public partial class DuckDbFactCollector : IFactCollector
     internal Action<AnalysisContext, string>? CollectorStartedForTests { get; set; }
 
     /// <summary>
-    /// #11246: runs the collectors after the wait statistics up to <see cref="MaxFamilyParallelism"/> at a time, as the
-    /// PostgreSQL collector does (#9149). Each writes its facts and failures to lists of its own, merged in collector order
-    /// once all have ended, so the result matches the serial pass. A collector reads only state stamped before this runs.
-    /// When one ends in an exception (the pass's own cancellation), the collectors before it keep their results and the
-    /// first exception in collector order is thrown.
-    ///
-    /// <para>When the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/> and the window was observed,
-    /// the anomaly read starts here too and holds one slot of the same gate, so collectors and detectors together never run
-    /// more than <see cref="MaxFamilyParallelism"/> reads at once. The limit is 4 as in Darling (#9879): the store's readers
-    /// share DuckDB's thread pool, so a higher figure queues behind it. This method waits for the read to settle.</para>
+    /// #11246: runs the collectors after the wait statistics up to <see cref="MaxFamilyParallelism"/> at a time (#9149, #9879). Each writes
+    /// its own lists, merged in collector order, so the result matches a serial pass, and a collector reads only state stamped beforehand.
+    /// On an exception the earlier collectors keep their results and the first in collector order is thrown. The
+    /// <see cref="AnalysisContext.AnomalyReadBesideFamilies"/> read, when the window was observed, holds a slot of the same gate and is
+    /// awaited here.
     /// </summary>
     private async Task RunCollectorsBesideEachOtherAsync(
         AnalysisContext context, List<Fact> facts, CollectorPassTimer timer,

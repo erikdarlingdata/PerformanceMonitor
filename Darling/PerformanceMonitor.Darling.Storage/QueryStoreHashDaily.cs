@@ -17,25 +17,18 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #6800 part 2, step 3b: <c>collect.query_store_hash_daily</c>, the whole-UTC-day sum of <c>collect.query_store_hash_hourly</c> for the
-/// fleet Query Store tag roll-up's 7 and 30 day windows. The DDL is part of V221 (<see cref="QueryStoreComposeStamp.HashHourlyCreateSql"/>).
-/// This class builds and removes the days and answers which days a reader may use.
+/// #6800: <c>collect.query_store_hash_daily</c>, the whole-UTC-day sum of <c>collect.query_store_hash_hourly</c> (DDL in
+/// <see cref="QueryStoreComposeStamp.HashHourlyCreateSql"/>). Builds and removes days and answers which days a reader may use.
 ///
-/// <para><b>The validity rule.</b> A (server, day) row set may be read only when, in the reader's own snapshot: (1) all 24 hours are in
-/// <c>query_store_compose_stamp_hours</c>, (2) every pair of that server in the day has <c>hash_built_seq = late_seq</c>, and (3) the
-/// server's pairs still have the count and sum of <c>hash_built_seq</c> the day was built from (<c>query_store_hash_daily_built.pair_count</c>,
-/// <c>seq_sum</c>, no ledger row reads as 0 and 0). Part 3 reads ledger state only, never a time. A pair's <c>hash_built_seq</c> only
-/// grows (builds of one hour are serialized by the hour lock), pairs are not removed while their hour is in the hours table, and the
-/// hourly rows of (server, hour) change only on a rebuild that follows a late write and so writes a larger <c>hash_built_seq</c>. A
-/// late write that creates a pair adds one to the count. With every pair valid (part 2), equal count and sum mean no pair grew and
-/// none was added, so no hourly row of the server in the day was rewritten. A stale pair fails part 2 at once.</para>
+/// <para><b>Validity.</b> A (server, day) may be read only when, in the reader's own snapshot: (1) all 24 hours are in
+/// <c>query_store_compose_stamp_hours</c>, (2) every pair of the server in the day has <c>hash_built_seq = late_seq</c>, and (3) the pairs'
+/// count and sum of <c>hash_built_seq</c> match <c>query_store_hash_daily_built</c> (<c>pair_count</c>, <c>seq_sum</c>, no row = 0 and 0).
+/// (3) reads ledger state only, never a time. It works because <c>hash_built_seq</c> only grows (the hour lock serializes builds), pairs
+/// are not removed while their hour is listed, and hourly rows change only on a rebuild that writes a larger one. The day build reads
+/// fingerprint and hourly rows in one statement, so an hour build that overtakes it leaves the day invalid until rebuilt.</para>
 ///
-/// <para>The day build reads the ledger fingerprint and the hourly rows in ONE statement (one snapshot). An hour build that overtakes
-/// that snapshot leaves the day recorded with the older fingerprint, invalid until the next tick rebuilds it.</para>
-///
-/// <para>A build is one UTC day in one transaction with its ledger rows. It writes only the servers whose ledger fingerprint changed
-/// (<see cref="BuildDaySql"/>): a server whose pairs are all valid and whose ledger row matches keeps its rows. A server whose pairs
-/// are not all valid loses its day rows and ledger row, so it reads as invalid until its hours and the day are rebuilt.</para>
+/// <para>A build is one day in one transaction and writes only servers whose fingerprint changed (<see cref="BuildDaySql"/>). A server
+/// with an invalid pair loses its day rows and ledger row.</para>
 /// </summary>
 public static class QueryStoreHashDaily
 {
@@ -63,15 +56,12 @@ FROM collect.query_store_compose_stamp_hours AS h
 WHERE h.hour >= $1 AND h.hour < $1 + interval '1 day';";
 
     /// <summary>
-    /// Builds one day for the servers whose ledger fingerprint changed: $1 the day start, $2 built_at. ONE statement, so the
-    /// fingerprint (<c>fp</c>: per server, the pair count and sum of <c>hash_built_seq</c> over the day's 24 hours, kept only for a
-    /// server whose pairs ALL have <c>hash_built_seq = late_seq</c>) and the hourly rows come from one snapshot. A server is <c>chg</c>
-    /// when it is in <c>fp</c> with no ledger row or another count or sum, and <c>gone</c> when it has a ledger row and is not in
-    /// <c>fp</c> (a pair of it is stale now). A <c>chg</c> or <c>gone</c> server's day rows are deleted, a <c>gone</c> server's ledger
-    /// row is deleted, and a <c>chg</c> server's rows are inserted and ledger row upserted (the sets are disjoint, so no CTE touches one
-    /// ledger key twice). A server in <c>fp</c> with a matching ledger row keeps both. The rows are the 24 hourly rows grouped by
-    /// <c>server_id, query_hash</c>: sums stay exact (<c>numeric</c>), <c>mem_max</c> is the MAX, <c>wide_rows</c> the sum. Returns the
-    /// day rows written, ledger rows written, day rows removed, ledger rows removed and servers left alone.
+    /// Builds one day ($1 day start, $2 built_at) in ONE statement, so fingerprint and hourly rows share a snapshot. <c>fp</c> holds only
+    /// servers whose pairs ALL have <c>hash_built_seq = late_seq</c>. A <c>chg</c> server (no ledger row or another fingerprint) has its
+    /// day
+    /// rows replaced and ledger row upserted. A <c>gone</c> server (ledger row, not in <c>fp</c>) loses both. The sets are disjoint, so no
+    /// CTE touches a ledger key twice. Other servers are left alone. Sums stay exact (<c>numeric</c>). Returns day and ledger rows written
+    /// and removed, and servers left alone.
     /// </summary>
     public const string BuildDaySql = @"
 WITH fp AS
@@ -133,11 +123,10 @@ SELECT (SELECT count(*) FROM rows_in), (SELECT count(*) FROM led), (SELECT count
        (SELECT count(*) FROM fp) - (SELECT count(*) FROM chg);";
 
     /// <summary>
-    /// The days to build: $1 the cap, $2 the store clock a test passes (NULL in the service), $3 the statement-timeout SQLSTATE. A day
-    /// is due when all 24 hours are in the hours table and some server whose pairs of the day are all valid has no ledger row for it
-    /// or a differing fingerprint. Newest first, at most the cap. A day with a failure record is planned only once its <c>retry_at</c>
-    /// is due, as <see cref="QueryStoreComposeStamp.PlanSql"/> does. Columns: day, consecutive failures, whether the last failure was a
-    /// statement timeout.
+    /// Days to build: $1 cap, $2 test store clock (NULL in the service), $3 the statement-timeout SQLSTATE. A day is due when all 24 hours
+    /// are
+    /// in the hours table and some all-valid server has no ledger row or a differing fingerprint. Newest first. A failed day waits for
+    /// <c>retry_at</c>. Columns: day, consecutive failures, whether the last failure was a statement timeout.
     /// </summary>
     public const string PlanSql = @"
 WITH clock AS
