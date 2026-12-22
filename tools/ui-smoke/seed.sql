@@ -599,6 +599,9 @@ FROM (VALUES (1, 30, 'error', 'ERROR', '23505', 'appdb', 'app_rw', 'orders-api',
     (3, 240, 'error', 'ERROR', NULL, NULL, NULL, NULL, NULL, 'could not extend file: No space left on device'))
     AS e(n, back, family, sev, state, db, usr, app, pid, msg);
 
+-- A running store has planner statistics from autovacuum. Without them a read over rows loaded a moment ago can time out.
+ANALYZE;
+
 -- Keep the three connect-state columns as seeded (#7590). The service retries each unreachable server on a backoff of 1 to 4 minutes and writes the failure
 -- onto the registry row every time: the first three servers would turn Offline in the middle of the run and ui-down-sql's error and retry time would move.
 -- The trigger is part of the throwaway store only, and runs after the inserts above, so those still land.
