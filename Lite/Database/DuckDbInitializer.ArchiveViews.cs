@@ -168,12 +168,17 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
                 _logger?.LogWarning(ex, "Failed to create archive view for {Table}, using table-only view", table);
                 try
                 {
-                    using var fallbackCmd = connection.CreateCommand();
-                    if (table == "config_alert_log")
-                        fallbackCmd.CommandText = $"CREATE OR REPLACE VIEW v_{table} AS SELECT *, 'live' AS source FROM {table}";
-                    else
-                        fallbackCmd.CommandText = $"CREATE OR REPLACE VIEW v_{table} AS SELECT * FROM {table}";
-                    await fallbackCmd.ExecuteNonQueryAsync();
+                    try
+                    {
+                        /* #12596: the same hot relation as the normal view, so the current rows keep the text a vh_ view resolves. */
+                        await CreateTableOnlyViewAsync(connection, table, hot);
+                    }
+                    catch (Exception hotEx) when (hot != table)
+                    {
+                        /* The vh_ view could not be built (logged above): the table's inline text is all there is. */
+                        _logger?.LogDebug(hotEx, "Could not build v_{Table} over {Source}", table, hot);
+                        await CreateTableOnlyViewAsync(connection, table, table);
+                    }
 
                     if (hasParquetFiles)
                     {
@@ -190,6 +195,16 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
         }
 
         _logger?.LogDebug("Archive views created/refreshed for {Count} tables", ArchivableTables.Length);
+    }
+
+    /* The view of a table with no parquet in it. */
+    private static async Task CreateTableOnlyViewAsync(DuckDBConnection connection, string table, string source)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = table == "config_alert_log"
+            ? $"CREATE OR REPLACE VIEW v_{table} AS SELECT *, 'live' AS source FROM {source}"
+            : $"CREATE OR REPLACE VIEW v_{table} AS SELECT * FROM {source}";
+        await command.ExecuteNonQueryAsync();
     }
 
     /// <summary>

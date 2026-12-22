@@ -45,20 +45,73 @@ public partial class DuckDbInitializer
 
         if (!string.Equals(currentIdentity, markerIdentity, StringComparison.Ordinal)) return false;
 
+        /* #12596: a file that stays held does not stop the others. The marker names what is left, so it stays until all
+           are gone. */
+        var removed = 0;
+        Exception? held = null;
         foreach (var name in promotedNames)
         {
             if (name != Path.GetFileName(name) || !name.EndsWith(".parquet", StringComparison.OrdinalIgnoreCase)) continue;
             var file = Path.Combine(_archivePath, name);
-            if (File.Exists(file)) File.Delete(file);
+            try
+            {
+                if (!File.Exists(file)) continue;
+                DeleteFileWithRetry(file);
+                removed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                held = ex;
+            }
         }
 
         await CreateArchiveViewsCoreAsync();
+        if (held is not null)
+        {
+            throw new IOException(
+                "Archive files of a reset that did not replace the database could not all be removed; their rows are counted twice until they are", held);
+        }
+
         File.Delete(restoreMarkerPath);
         if (Directory.Exists(dirPath)) Directory.Delete(dirPath, recursive: true);
         _logger?.LogInformation(
-            "Finished an interrupted reset: the database file was never replaced, so {Count} promoted archive files were removed and nothing was restored",
-            promotedNames.Count);
+            "Finished an interrupted reset: the database file was never replaced, so {Removed} of {Count} promoted archive files were removed and nothing was restored",
+            removed, promotedNames.Count);
         return true;
+    }
+
+    /// <summary>
+    /// #12596: undoes, in this process, a reset that never replaced the database file, by the same steps as the start's C2
+    /// branch: nothing is deleted unless the database file still has the identity the restore marker names, which proves it
+    /// holds the rows. A pending restore after a real reset has another identity and is left to the next start. The caller
+    /// holds the write lock. Never throws. Returns true when the promoted files and the marker are gone.
+    /// </summary>
+    internal async Task<bool> TryUndoUnfinishedResetCoreAsync()
+    {
+        /* A failed delete can leave the sentinel closed when the file was still held. */
+        TryReopenSentinel();
+
+        var restoreMarkerPath = Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerFileName);
+        try
+        {
+            if (!PreservedTableRestore.TryReadMarker(_archivePath, out var dirName, out _, out var markerIdentity, out var promotedNames)
+                || markerIdentity is null
+                || dirName != Path.GetFileName(dirName)
+                || !dirName.StartsWith(PreservedTableRestore.PreserveDirectoryPrefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return await TryFinishUnchangedDatabaseResetAsync(
+                markerIdentity, promotedNames, restoreMarkerPath, Path.Combine(_archivePath, dirName));
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex,
+                "Could not undo a reset that did not replace the database. The restore marker {Marker} stays, and the next archive pass or start tries again",
+                restoreMarkerPath);
+            return false;
+        }
     }
 
     /// <summary>
