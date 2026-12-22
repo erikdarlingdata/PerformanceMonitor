@@ -567,14 +567,18 @@ public sealed class PgBlockingQueueLivePostgresTests
     [Fact]
     public async Task RowsFromTheStoreWriter_AreReadAsOneCapture()
     {
-        /* 1 blocks 2 blocks 3, and 10 and 11 block each other. */
+        /* 1 holds the lock and 2, 3 and 4 queue behind it, each blocked by everyone ahead. 10 and 11 block each other. */
         await ReadAsync([], async (postgres, start, end, ct) =>
         {
             var capturedAt = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-10), DateTimeKind.Unspecified);
-            await WriteAsync(postgres, capturedAt, [(2, 1), (3, 2), (10, 11), (11, 10)], ct);
+            await WriteAsync(postgres, capturedAt, [(2, 1), (3, 1), (3, 2), (4, 1), (4, 2), (4, 3), (10, 11), (11, 10)], ct);
 
             var chain = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsAsync(postgres, ServerId, start, end, 20, ct));
-            Assert.Equal((1, 2, 1, 2), (chain.RootPid, chain.TotalVictims, chain.DirectVictims, chain.MaxDepth));
+            Assert.Equal((1, 3, 3, 1), (chain.RootPid, chain.TotalVictims, chain.DirectVictims, chain.MaxDepth));
+
+            /* The alert read: one root blocker, with every waiter behind it. */
+            var root = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(postgres, ServerId, start, end, 20, ct));
+            Assert.Equal((1, 3), (root.RootPid, root.TotalVictims));
 
             var cycle = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 20, ct));
             Assert.Equal(new[] { 10, 11 }, cycle.Pids);

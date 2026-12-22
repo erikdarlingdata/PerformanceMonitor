@@ -380,7 +380,10 @@ public static class DarlingPgBlockingReader
         CancellationToken cancellationToken)
     {
         var rows = new List<PgBlockingChainRow>();
-        await using var command = postgres.CreateCommand(sql);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        /* Rows newer than the last ANALYZE are estimated at one, which plans the joins between the CTEs as nested loops. */
+        await using var transaction = await NoNestLoopRead.BeginAsync(connection, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified), not the bare value. Npgsql does not reject Kind=Utc — it infers
