@@ -182,7 +182,8 @@ public sealed class DeadlockStoredIdentityTests
                     new object?[] { connection, DeadlocksCollector.Instance, rows.ToList(), server, collectionTime, context, ct })!;
             }
 
-            var collected = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            /* Collected before the deadlock's own time (the target's clock runs ahead), so the read's one-day look back has to find it. */
+            var collected = deadlockTime.AddHours(-2);
             await WriteAsync(collected, Row(deadlockTime, Graph, "GP", plan: "<ShowPlanXML/>"));
             await WriteAsync(collected.AddMinutes(5),
                 Row(deadlockTime.AddTicks(7), Graph, "GP"),

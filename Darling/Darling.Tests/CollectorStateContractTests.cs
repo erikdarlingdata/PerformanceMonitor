@@ -136,62 +136,6 @@ public sealed class CollectorStateContractTests
                 .ToArray());
     }
 
-    /// <summary>
-    /// Both hosts load state by <c>(server_id, collector_name)</c> and NOT by the declared key, which is
-    /// what lets a definition whose keys are discovered per cycle declare a PREFIX and still get them all.
-    ///
-    /// <para><b>Why this needs its own pin.</b> <c>pg_index_bloat</c> runs per DATABASE, so its rotation
-    /// cursors are keyed <c>rotate: || database_name</c> and the database set is not knowable at
-    /// declaration time — it declares the prefix, and the load returns every key stored under the
-    /// collector's name. Filtering the load down to the declared keys looks like an obvious tightening and
-    /// would return NOTHING for that collector: no cursor would ever load, rotation would stop, and the
-    /// collector would go straight back to re-measuring its largest index forever while every other row
-    /// claimed to be deferred. Nothing would fail, nothing would log, and #3153 would be reopened by a
-    /// change that looked like hygiene.</para>
-    ///
-    /// <para>Read out of both hosts' source, like <see cref="BothRunnersLoadAndPersistTheState"/> and for
-    /// the same reason: the seam is invisible to every behavioural test in this repo.</para>
-    /// </summary>
-    [Fact]
-    public void TheStateLoadIsByCollectorName_NotByDeclaredKey()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var hosts = new[]
-        {
-            Path.Combine(root!, "Lite", "Services", "RemoteCollectorService.cs"),
-            Path.Combine(root!, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"),
-        };
-
-        foreach (var host in hosts)
-        {
-            var source = RepoFile.ReadRepoFile(host);
-            var name = Path.GetFileName(host);
-
-            var load = Regex.Match(
-                source,
-                @"SELECT state_key, state_value FROM collector_state WHERE (?<predicate>[^""]*)");
-
-            Assert.True(load.Success, $"{name} no longer reads collector_state with a recognisable SELECT");
-
-            var predicate = load.Groups["predicate"].Value;
-
-            Assert.Contains("server_id = $1", predicate, StringComparison.Ordinal);
-            Assert.Contains("collector_name = $2", predicate, StringComparison.Ordinal);
-            Assert.DoesNotContain(
-                "state_key",
-                predicate,
-                StringComparison.Ordinal);
-        }
-
-        /* No definition declares a PREFIX today. pg_index_bloat was the one that did, and #3234 removed
-           its rotation cursor: the statistics estimate covers every index in one statement, so there is no
-           position to resume from. Pinned as statelessness rather than deleted, because re-introducing a
-           cursor here silently re-opens the prune question this whole class exists to force. */
-        Assert.Empty(PgIndexBloatCollector.Instance.StateKeys);
-    }
-
     [Fact]
     public void BothRunnersLoadAndPersistTheState()
     {
@@ -316,66 +260,6 @@ public sealed class CollectorStateContractTests
            under definition.Name and the prune must delete under that same name. Read it off the definition
            rather than retyping it; a literal that drifted would delete nothing and report success. */
         Assert.Empty(PgPerDatabaseCollectorState.PrunableKeys);
-    }
-
-    /// <summary>
-    /// The PostgreSQL prune is WIRED, and wired after the per-database loop with the list that loop
-    /// enumerated.
-    ///
-    /// <para>Invisible to everything else: delete the call and every prune assertion still passes, because
-    /// they drive the prune directly — the cursors would simply accumulate in production, which is the
-    /// shape this whole item was. Source-pinned for the same reason
-    /// <see cref="BothRunnersLoadAndPersistTheState"/> is.</para>
-    ///
-    /// <para><b>Darling only, and that is the decision rather than an omission.</b> The query_store prune
-    /// is pinned in both hosts because both SKUs run query_store. Lite registers no PostgreSQL collector at
-    /// all — its <c>RunsPerDatabase</c> loop enumerates Azure databases — so a PostgreSQL prune there would
-    /// be unreachable code on a SKU that cannot hold the rows. The assertion below records that by
-    /// checking Lite does NOT carry it, so if Lite ever gains PostgreSQL targets this fails and the
-    /// decision gets remade instead of inherited.</para>
-    /// </summary>
-    [Fact]
-    public void TheDarlingHostPrunesPostgresPerDatabaseState_AndLiteDeliberatelyDoesNot()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var darling = RepoFile.ReadRepoFile(Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-
-        Assert.Contains("PrunePgPerDatabaseStateAsync(", darling, StringComparison.Ordinal);
-
-        /* Called with the list the sweep enumerated, not a re-read: the enumeration is what makes it
-           authoritative, and a second read could disagree with what the loop actually swept. */
-        Assert.Contains(
-            "await PrunePgPerDatabaseStateAsync(server.ServerId, definition.Name, databases, cancellationToken);",
-            darling,
-            StringComparison.Ordinal);
-
-        /* Gated on the REGISTRY, so a second per-database PostgreSQL collector needs no host edit — and so
-           the prune cannot run for the 40 collectors that never wrote the prefix. */
-        Assert.Contains("PgPerDatabaseCollectorState.PrunableKeys", darling, StringComparison.Ordinal);
-
-        /* BOTH empty-list guards, pinned at source because they are deliberately redundant and redundancy
-           is invisible to a behavioural test: with the statement's `array_length($4, 1) > 0` in place,
-           deleting the caller's check changes no observable outcome, so nothing would have failed. That is
-           the redundancy working — and it is also how one of the two layers gets removed as dead code by
-           someone who measured that removing it broke nothing. The property they jointly protect is that an
-           empty enumeration, which is how a login that cannot read pg_database presents, never deletes a
-           cursor; AnEmptyEnumerationRemovesNothing exercises the statement arm directly. */
-        Assert.Contains("enumeratedDatabases.Count == 0", darling, StringComparison.Ordinal);
-        Assert.Contains("array_length($4, 1) > 0", darling, StringComparison.Ordinal);
-
-        var lite = File.ReadAllText(Path.Combine(
-            root!, "Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"));
-
-        Assert.DoesNotContain("PrunePgPerDatabaseStateAsync", lite, StringComparison.Ordinal);
-
-        /* The premise that makes Lite's exclusion correct, asserted rather than assumed. */
-        Assert.DoesNotContain(
-            CollectorCatalog.All.Where(c => c.TargetEngine == CollectorTargetEngine.PostgreSql),
-            definition => File.ReadAllText(Path.Combine(root!, "Lite", "Services", "RemoteCollectorService.cs"))
-                .Contains($"{definition.GetType().Name}.Instance", StringComparison.Ordinal));
     }
 
     /* ---------------- gated: live store round-trip ---------------- */

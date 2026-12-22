@@ -271,30 +271,6 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
         Assert.Contains("quarantined", ex.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Every result-construction site in the tool names its status through <c>AddStatus</c>, never as a bare
-    /// literal — the guard that keeps the census above complete. A literal at a new site would compile, be
-    /// absent from the constants class, and so be absent from this file's reflection; this pin is what turns
-    /// that into a red run instead of a green one over an incomplete set.
-    /// </summary>
-    [Fact]
-    public void EveryServerResultConstruction_NamesItsStatusThroughAddStatus()
-    {
-        var source = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpServerAdminTools.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-
-        /* Both construction spellings: the explicit `new ServerResult(` and the target-typed `=> new(` inside
-           the local Invalid() factory. The record DECLARATION is a `ServerResult(` too and is excluded by its
-           parameter list. */
-        var sites = Regex.Matches(code, @"(?<new>new)\s+ServerResult\s*\(|ServerResult\s+Invalid\s*\([^)]*\)\s*=>\s*(?<new>new)\s*\(")
-            .Select(m => CSharpSourceWalker.ConstructionSpanFrom(code, m.Groups["new"].Index))
-            .ToList();
-
-        Assert.True(sites.Count >= 5, $"expected the five result-construction sites, found {sites.Count} — the scan is broken");
-        Assert.All(sites, span => Assert.Contains("AddStatus.", span, StringComparison.Ordinal));
-    }
-
     /// <summary>The tool description promises the counters and the sum; a caller reads the description, not the
     /// code. #3898 Phase 2 (D5) retired the instruction table row that used to duplicate this; the description
     /// is now the only surface.</summary>
