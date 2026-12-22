@@ -21,6 +21,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -147,6 +148,27 @@ public sealed class PgCronJobLiveTests
         var longRun = Assert.Single(second, r => r.RunId == 10);
         Assert.Equal("failed", longRun.Status);
         Assert.DoesNotContain(second, r => r.RunId == 11);
+    }
+
+    /// <summary>#12780: the first run of a server has no stored mark. Its query goes through the provider that binds the parameters, as the collector sends it.</summary>
+    [Fact]
+    public async Task TheFirstRun_WithNoStoredMark_ReadsTheLastDaysRuns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await MakeCronSchemaAsync(connection, ct);
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details VALUES (1, 1, 1, 'appdb', 'app', 'c', 'succeeded', 'old', now() - interval '30 hours', now() - interval '30 hours')");
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details VALUES (1, 2, 1, 'appdb', 'app', 'c', 'succeeded', 'new', now() - interval '2 hours', now() - interval '2 hours')");
+
+        var context = new CollectorContext { ServerId = ServerId, ServerName = ServerName, CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
+        Assert.Null(context.Watermark);
+        await using var command = PostgresTargetProvider.Instance.CreateCommand(PgCronJobRunsCollector.Instance.BuildQuery(context), connection, 30);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var rows = await PgCronJobRunsCollector.Instance.ReadAsync(reader, context, ct);
+
+        Assert.Equal(2, Assert.Single(rows).RunId);
     }
 
     [Fact]
@@ -338,6 +360,21 @@ public sealed class PgCronJobLiveTests
                 await LogAsync(connection, ct, CollectorRuntimePrecondition.CollectorSuccessStatus);
             });
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(json));
+        }
+
+        /* #12780: a collector whose runs fail is named as the reason, not "registered a moment ago". */
+        await using (var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct))
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            var json = await ReadAsync(connection, scratch.ConnectionString, ct, async () =>
+            {
+                await CensusAsync(connection, ct, "installed");
+                await LogAsync(connection, ct, "ERROR");
+            });
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(json));
+            Assert.Contains("get_collection_log", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("a moment ago", json, StringComparison.Ordinal);
         }
     }
 
