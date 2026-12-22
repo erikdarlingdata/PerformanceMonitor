@@ -48,12 +48,16 @@ public sealed class PlanViewerPropertiesFilterAndStatisticsTests
 
             SetFilter(control, host, "");
             Assert.DoesNotContain(NoMatchMessage, OnScreen(control));
+
+            SetFilter(control, host, "   ");
+            Assert.DoesNotContain(NoMatchMessage, OnScreen(control));
         });
     }
 
     [Theory]
     [InlineData("2019-09-26T15:03:34.27", "2019-09-26 15:03")]
     [InlineData("2019-09-26T15:03:34.27+13:00", "2019-09-26 15:03")]
+    [InlineData("2019-09-26T15:03:34.2700000Z", "2019-09-26 15:03")]
     [InlineData("not a date", "not a date")]
     public void TheStatisticsUpdateTime_IsShownAsADateAndTime_AndTextThatIsNoDateStaysAsItIs(string lastUpdate, string shown)
     {
