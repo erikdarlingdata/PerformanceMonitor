@@ -7,9 +7,14 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
+using System.Reflection;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -33,6 +38,8 @@ namespace Darling.Tests;
 /// length, whose failure mode is SILENTLY missing text. Inline cannot dangle. The cost is cross-server dedup, a
 /// few hundred MB on the measured fleet against a store whose Query Store plan XML alone was 43 GB.</para>
 /// </summary>
+/* #1776 own-store: the one live fact mints its own scratch database through ScratchPostgres and never touches
+   another test's store. */
 public sealed class PgStatementTextTests
 {
     /// <summary>
@@ -196,35 +203,78 @@ public sealed class PgStatementTextTests
     }
 
     /// <summary>
-    /// The text refresh is hung off the statement-stats collector's success, keyed on the collector's OWN declared
-    /// name so renaming it cannot silently unhook the text path — and it is best-effort, because losing text is a
-    /// degraded read while losing a collection is lost data.
+    /// The text refresh rides the statement-stats collector's success (the worker's own run), fetches on its own cadence
+    /// rather than on every run, and a fetch that fails leaves the run alone: losing text is a degraded read, losing a
+    /// collection is lost data.
     /// </summary>
     [Fact]
-    public void TheRefreshRidesTheStatsCollectorAndCannotCostACollection()
+    public async Task TheStatsCollectorsRun_FetchesStatementTextOnItsCadence_AndAFailedFetchCostsNothing()
     {
-        var source = ReadWorkerSource();
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the statement text refresh test.");
+        var ct = TestContext.Current.CancellationToken;
 
-        Assert.Contains("PgStatementStatsCollector.Instance.Name", source, StringComparison.Ordinal);
-        Assert.Contains("TryRefreshPgStatementTextAsync", source, StringComparison.Ordinal);
-        /* Gated on the engine as well, rather than trusting the collector's own gate. */
-        Assert.Contains("runtime.Target.Engine != CollectorTargetEngine.PostgreSql", source, StringComparison.Ordinal);
-        /* A failure warns and leaves the statistics alone. */
-        Assert.Contains("statistics are unaffected", source, StringComparison.Ordinal);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        try
+        {
+            await using var probe = new NpgsqlCommand(
+                "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; SELECT count(*) FROM pg_stat_statements", connection);
+            await probe.ExecuteScalarAsync(ct);
+        }
+        catch (PostgresException ex)
+        {
+            Assert.Skip("pg_stat_statements is not available on this server: " + ex.Message);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var worker = new DarlingWorker(
+            NullLogger<DarlingWorker>.Instance, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(),
+            new MonitoredServerRegistryState(), new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(),
+            new ReadLatencyAccumulator())
+        {
+            StoreForTests = postgres,
+        };
+        worker.DispatchOverrideForTests = (_, _, _) =>
+            Task.FromResult(new CollectorRunResult(0, 0, 0, Array.Empty<CollectorMeasurement>()));
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+        var runOne = typeof(DarlingWorker).GetMethod("RunOneAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        Task<int> RunStats(int serverId, string targetConnectionString)
+        {
+            var runtime = new ServerRuntime
+            {
+                Config = new MonitoredServer { Name = "text-refresh", Host = "text-refresh", Engine = "postgres" },
+                ConnectionString = targetConnectionString,
+                Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = connection.PostgreSqlVersion.Major },
+                StorageName = "text-refresh",
+                ServerId = serverId,
+            };
+            var server = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
+            return (Task<int>)runOne.Invoke(worker, new object?[]
+            {
+                server, runner, PgStatementStatsCollector.Instance.Name, null, ct, false, null, null, null,
+            })!;
+        }
+
+        async Task<long> CountAsync(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            return Convert.ToInt64(await command.ExecuteScalarAsync(ct));
+        }
+
+        await RunStats(-512, scratch.ConnectionString);
+        await RunStats(-512, scratch.ConnectionString);
+
+        Assert.True(await CountAsync("SELECT count(*) FROM collect.pg_statement_text WHERE server_id = -512") > 0, "no statement text was stored");
+        Assert.Equal(1L, await CountAsync(
+            "SELECT count(*) FROM collect.collection_log WHERE server_id = -512 AND collector_name = 'pg_statement_text' AND status = 'SUCCESS'"));
+
+        /* A target that cannot be reached: the run still returns. */
+        await RunStats(-513, "Host=127.0.0.1;Port=1;Username=nobody;Password=nobody;Database=nothing;Timeout=3");
     }
 
     private static string Normalize(string sql) => string.Join(" ", sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
 }
