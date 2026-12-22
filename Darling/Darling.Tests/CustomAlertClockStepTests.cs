@@ -182,6 +182,37 @@ public sealed class CustomAlertClockStepTests
         }
     }
 
+    [Fact]
+    public async Task AClockThatSteppedBack_StillRefreshesTheRuleCache()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (owner/superuser) to run the rule cache live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var rules = new CustomAlertRuleStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+        var evaluator = new CustomAlertEvaluator(
+            rules, new CustomAlertStateStore(dataSource, StorageCommandDeadlines.McpReadSeconds), dataSource, new StagedDeliverer(),
+            isAlertMuted: _ => false, alertsEnabled: static () => true,
+            new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
+            defaultIntervalSeconds: 60, cacheTtl: TimeSpan.FromSeconds(30), new CapturingTestLogger());
+        var monitored = new[] { (1, "PROD01") };
+        Assert.Empty((await evaluator.BuildHealthReportAsync(monitored, ct))!.NeverFiring);
+
+        /* The clock steps back an hour after that refresh, so the refresh time is an hour ahead of now. */
+        typeof(CustomAlertEvaluator).GetField("_cacheRefreshedUtc", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(evaluator, DateTime.UtcNow.AddHours(1));
+        Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync(
+            "added after the step", null,
+            "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":0.25},"
+            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"scope\":{\"mode\":\"servers\",\"servers\":[\"NOT_MONITORED\"]}}",
+            true, "test", ct));
+
+        Assert.Single((await evaluator.BuildHealthReportAsync(monitored, ct))!.NeverFiring);
+    }
+
     /// <summary>One evaluator over a deliverer we control, plus the (rule, server) state carried from pass to pass the way
     /// the store would carry it. The data source is never opened by a fire.</summary>
     private sealed class Rig : IAsyncDisposable

@@ -984,7 +984,9 @@ public sealed class CustomAlertEvaluator
     {
         // Lock-free by design: the refresh is an idempotent read of a tiny table, so a rare duplicate
         // refresh under concurrent server sweeps is harmless (last writer wins; both compute the same list).
-        if (DateTime.UtcNow - _cacheRefreshedUtc < _cacheTtl)
+        /* A negative age means the wall clock stepped back, so the cache reads as stale. */
+        var cacheAge = DateTime.UtcNow - _cacheRefreshedUtc;
+        if (cacheAge >= TimeSpan.Zero && cacheAge < _cacheTtl)
         {
             return DropExpired(_cache);
         }
@@ -1117,14 +1119,23 @@ public sealed class CustomAlertEvaluator
 
         // Produced no data continuously for longer than the window: an always-NULL measure for every in-scope
         // server (e.g. ACU headroom on a provisioned instance) or a collector that is not producing rows.
-        if (noDataSinceUtc is DateTime since && nowUtc - since >= NoDataFlagWindow)
+        var noDataWindow = NoDataWindowFor(definition);
+        if (noDataSinceUtc is DateTime since && nowUtc - since >= noDataWindow)
         {
             return new CustomAlertRuleHealthIssue(
                 row.Id, sanitizedName,
-                $"armed but has produced no data for over {(int)NoDataFlagWindow.TotalMinutes} minutes; the measure may be NULL for every in-scope server, or their collector is not producing rows");
+                $"armed but has produced no data for over {(int)noDataWindow.TotalMinutes} minutes; the measure may be NULL for every in-scope server, or their collector is not producing rows");
         }
 
         return null;
+    }
+
+    /// <summary><see cref="NoDataFlagWindow"/>, or two of the rule's evaluation intervals when that is longer: one empty evaluation is
+    /// never enough, and the next one can still clear the run.</summary>
+    private static TimeSpan NoDataWindowFor(CustomAlertRuleDefinition definition)
+    {
+        var twoIntervals = TimeSpan.FromSeconds(2.0 * (definition.EvaluationIntervalSeconds ?? 0));
+        return twoIntervals > NoDataFlagWindow ? twoIntervals : NoDataFlagWindow;
     }
 
     /// <summary>When this rule's current no-data run began, or null when it has none (#3304). The tests read it to see whether a
