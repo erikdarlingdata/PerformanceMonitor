@@ -146,6 +146,8 @@ The sidebar links are listed in [Look at it](#look-at-it). The per-server page h
 - PostgreSQL, eight sub-tabs: Overview, Activity, Vacuum, Waits, I/O, Replication, Storage, Configuration.
 - A server whose engine the store has not recorded gets the SQL Server set.
 
+The PostgreSQL Activity tab shows connections by state against the usable ceiling, and new sessions per minute. It shows who holds the connections: by state, database, user, application or client. It also lists how sessions ended in each database. The Viewer shows the same on the Connections sub-tab of its Activity tab.
+
 The PostgreSQL set is smaller by design. It is where every `get_pg_*` read lives. The SQL Server tabs that it does not have (tempdb, Query Store, trace flags, plan cache, the `system_health` ring buffer) have no PostgreSQL analogue.
 
 A NULL `engine_kind` means that no connect stamped the server. It is not a claim of either engine. Only a positive PostgreSQL claim moves a server off the default. A server that has never connected therefore shows SQL Server tabs until it does.

@@ -773,6 +773,7 @@ public partial class ViewerServerTab
         await LoadPgLogEventsAsync(startUtc, endUtc, timer);
         await LoadPgInstanceEventsAsync(startUtc, endUtc, timer);
         await LoadPgActivityTrendsAsync(startUtc, endUtc, timer);
+        await LoadPgConnectionsAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>

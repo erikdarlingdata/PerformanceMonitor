@@ -5418,6 +5418,63 @@
                             </StackPanel>
                         </ScrollViewer>
                     </TabItem>
+                    <!-- #12769: connections by state, new sessions, who holds them and how sessions ended. -->
+                    <TabItem Header="Connections">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="0,4,0,0">
+                                <TextBlock x:Name="PgConnectionsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Padding="8,4" FontWeight="Bold"
+                                           Foreground="{DynamicResource ForegroundBrush}"
+                                           Background="#22FFAA00"/>
+                                <TextBlock x:Name="PgConnectionTrendNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <ui:ChartGridPanel x:Name="PgConnectionTrendHost" MaxColumns="2" HeightFill="0.5"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,4">
+                                    <TextBlock Text="Group by" VerticalAlignment="Center" Margin="0,0,6,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <ComboBox x:Name="PgConnectionGroupByCombo" AutomationProperties.Name="Group connections by" Width="140"
+                                              SelectedIndex="2" SelectionChanged="PgConnectionGroupByCombo_SelectionChanged">
+                                        <ComboBoxItem Content="State"/>
+                                        <ComboBoxItem Content="Database"/>
+                                        <ComboBoxItem Content="User"/>
+                                        <ComboBoxItem Content="Application"/>
+                                        <ComboBoxItem Content="Client"/>
+                                    </ComboBox>
+                                </StackPanel>
+                                <TextBlock x:Name="PgConnectionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <DataGrid x:Name="PgConnectionsGrid" Style="{StaticResource DarkGrid}" MinHeight="150" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="User" Binding="{Binding Name}" Width="220"/>
+                                        <DataGridTextColumn Header="Connections" Binding="{Binding Connections}" SortMemberPath="ConnectionsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                        <DataGridTextColumn Header="New" Binding="{Binding NewConnections}" SortMemberPath="NewConnectionsSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Idle 10 min+" Binding="{Binding LongIdle}" SortMemberPath="LongIdleSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                        <DataGridTextColumn Header="Longest in State (s)" Binding="{Binding MaxStateSeconds}" SortMemberPath="MaxStateSecondsSort" ElementStyle="{StaticResource NumericCell}" Width="160"/>
+                                        <DataGridTextColumn Header="Peak" Binding="{Binding Peak}" SortMemberPath="PeakSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Peak Time" Binding="{Binding PeakTime}" SortMemberPath="PeakTimeUtc" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="Session endings by database" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <TextBlock x:Name="PgSessionEndingsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgSessionEndingsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Padding="8,4" FontWeight="Bold"
+                                           Foreground="{DynamicResource ForegroundBrush}"
+                                           Background="#22FFAA00"/>
+                                <DataGrid x:Name="PgSessionEndingsGrid" Style="{StaticResource DarkGrid}" MinHeight="150" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="220"/>
+                                        <DataGridTextColumn Header="Sessions" Binding="{Binding Sessions}" SortMemberPath="SessionsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Abandoned" Binding="{Binding Abandoned}" SortMemberPath="AbandonedSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                        <DataGridTextColumn Header="Fatal" Binding="{Binding Fatal}" SortMemberPath="FatalSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                        <DataGridTextColumn Header="Killed" Binding="{Binding Killed}" SortMemberPath="KilledSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
                 </TabControl>
             </Grid>
         </TabItem>

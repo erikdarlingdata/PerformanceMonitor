@@ -383,6 +383,30 @@ public sealed partial class ViewerDataService
     public Task<string?> GetPgTrackFunctionsAsync(int serverId, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgFunctionStatsReader.GetTrackFunctionsAsync(_dataSource, serverId, endUtc, cancellationToken);
 
+    /// <summary>#12769: the connection trend with the ceiling the window's end can trust, as <c>get_pg_connection_trend</c> reads it.</summary>
+    public async Task<(List<DarlingPgConnectionStatsReader.PgConnectionTrendPoint> Points, DarlingPgConnectionStatsReader.PgConnectionCeiling? Ceiling)> GetPgConnectionTrendAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var points = await DarlingPgConnectionStatsReader.GetTrendAsync(
+            _dataSource, serverId, startUtc, endUtc, PgTrendBucketMinutes(startUtc, endUtc), cancellationToken);
+        var ceiling = await DarlingPgConnectionStatsReader.GetCeilingAsync(_dataSource, serverId, endUtc, cancellationToken);
+        return (points, ceiling);
+    }
+
+    /// <summary>#12769: the newest capture's totals and the window's connections by <paramref name="groupBy"/>.</summary>
+    public async Task<(DarlingPgConnectionStatsReader.PgConnectionTotals? Totals, List<DarlingPgConnectionStatsReader.PgConnectionGroup> Groups)> GetPgConnectionGroupsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, string groupBy, int limit, CancellationToken cancellationToken = default)
+    {
+        var totals = await DarlingPgConnectionStatsReader.GetTotalsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var groups = await DarlingPgConnectionStatsReader.GetBreakdownAsync(_dataSource, serverId, startUtc, endUtc, groupBy, limit, cancellationToken);
+        return (totals, groups);
+    }
+
+    /// <summary>#12769: the per-database session counters of the window.</summary>
+    public Task<List<DarlingPgDatabaseReader.PgDatabaseCounterRow>> GetPgDatabaseCountersAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgDatabaseReader.GetPgDatabaseCountersAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
     /// <summary>Activity tab, panel 5 — per-database counters: temp-file spills, cache hits, deadlocks, commit split.</summary>
     public Task<List<DarlingPgDatabaseReader.PgDatabaseRow>> GetPgDatabaseStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
