@@ -304,14 +304,39 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// newest first across servers (#12565). A pass stays within <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575).
     /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no size target or
     /// day cap held a day back and no writer waits, so the next pass can run at once (#12565).
+    /// <paramref name="moreDueAfterMeasure"/> is called when the day cap alone left days, the pass built one and no writer waits, so the next pass
+    /// can run once <see cref="MeasureMovedAsync"/> is true (#12772).
     /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
         Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null, HotStoreResetLimit? resetPoint = null,
-        Action? moreDueNow = null)
+        Action? moreDueNow = null, Action? moreDueAfterMeasure = null)
     {
-        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, resetPoint, moreDueNow, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, resetPoint, moreDueNow, moreDueAfterMeasure, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>True when the last pass ended with a known measure and the sums' measure now differs from it, as after a CHECKPOINT that wrote
+    /// that pass's days (#12772). Changes nothing. False when it cannot measure.</summary>
+    internal static async Task<bool> MeasureMovedAsync(DuckDbInitializer duckDb, ILogger? logger, CancellationToken cancellationToken)
+    {
+        return await Task.Run(() =>
+        {
+            if (!s_bound.TryGetValue(duckDb, out var state) || !state.PassEnded)
+            {
+                return false;
+            }
+
+            try
+            {
+                return Held(duckDb, UsedBytes, out _) != state.EndUsed;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogDebug(ex, "Could not measure the object usage sums; the next pass runs after its interval");
+                return false;
+            }
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The days a pass tries before its budget can end it, so a store with many servers still builds the days a fixed pass built.</summary>
@@ -530,12 +555,12 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static int Build(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, TimeSpan? budget, TimeProvider time,
-        HotStoreResetLimit? resetPoint, Action? moreDueNow, CancellationToken cancellationToken)
+        HotStoreResetLimit? resetPoint, Action? moreDueNow, Action? moreDueAfterMeasure, CancellationToken cancellationToken)
     {
         var holds = new PassHolds(duckDb, logger, afterStep, cancellationToken);
         try
         {
-            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, moreDueNow, cancellationToken);
+            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, moreDueNow, moreDueAfterMeasure, cancellationToken);
         }
         finally
         {
@@ -545,7 +570,7 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static int BuildPass(
         PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, TimeSpan? budget, TimeProvider time,
-        HotStoreResetLimit? resetPoint, Action? moreDueNow, CancellationToken cancellationToken)
+        HotStoreResetLimit? resetPoint, Action? moreDueNow, Action? moreDueAfterMeasure, CancellationToken cancellationToken)
     {
         var today = nowUtc.Date;
         var floor = FirstKeptDay(nowUtc);
@@ -800,13 +825,19 @@ AND   c.day < CAST($3 AS DATE)";
             }
         }
 
-        /* The size target and the day cap rest on one pass per CHECKPOINT (#12575, #12655), so a pass they held back waits its interval, as
-           does one that built nothing, whose days may always fail. */
+        /* The size target and the day cap rest on one pass per CHECKPOINT (#12575, #12655). A pass the size target held back waits its interval,
+           as does one that built nothing, whose days may always fail. A pass the day cap alone ended needs only the next measure, so its caller
+           runs the next one when the measure moves (#12772). */
         var followOn = budgetSpent && built > 0 && !heldBack && !anyCapped && sized && (!bounded || newTried < newCap) && !duckDb.WriterIsWaiting;
         boundState.ChainNewTried = followOn ? newTried : 0;
         if (followOn)
         {
             moreDueNow?.Invoke();
+        }
+
+        if (anyCapped && !heldBack && built > 0 && measureFailure is null && !duckDb.WriterIsWaiting)
+        {
+            moreDueAfterMeasure?.Invoke();
         }
 
         return built;

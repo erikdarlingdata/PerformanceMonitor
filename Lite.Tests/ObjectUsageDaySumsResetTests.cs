@@ -473,6 +473,74 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         await AssertReadEqualsScanAsync(service, start, plan);
     }
 
+    /// <summary>One pass, the days it built and whether it asked to run again once the measure moves (#12772).</summary>
+    private async Task<(int Built, bool AfterMeasure)> CappedPassAsync(HotStoreResetLimit limit)
+    {
+        var afterMeasure = false;
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            resetPoint: limit, moreDueAfterMeasure: () => afterMeasure = true);
+        return (built, afterMeasure);
+    }
+
+    private Task<bool> MeasureMovedAsync() =>
+        ObjectUsageDaySums.MeasureMovedAsync(_store!, logger: null, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task PassesTheDayCapEnded_RunAgainOnceACheckpointMovesTheMeasure_UntilEveryDayIsBuilt()
+    {
+        await SeedSixDaysAsync(fillerRows: 20000);
+        var lastRun = DateTime.UtcNow;
+
+        var (built, afterMeasure) = await CappedPassAsync(Roomy());
+        var total = built;
+        for (var pass = 0; pass < 6 && afterMeasure; pass++)
+        {
+            _ = CheckpointedSumsBytes();
+            Assert.True(await MeasureMovedAsync());
+            Assert.True(await CollectionBackgroundService.ObjectUsageDaySumsIsDueAsync(
+                _store!, logger: null, lastRun, afterMeasure, lastRun.AddMinutes(1), TestContext.Current.CancellationToken));
+            (built, afterMeasure) = await CappedPassAsync(Roomy());
+            total += built;
+        }
+
+        Assert.Equal(6, total);
+        Assert.False(afterMeasure);
+    }
+
+    [Fact]
+    public async Task ACappedPassWithNoCheckpointSince_IsNotDueUntilItsInterval()
+    {
+        await SeedSixDaysAsync();
+        var lastRun = DateTime.UtcNow;
+        var interval = CollectionBackgroundService.ObjectUsageDaySumsInterval;
+        Task<bool> Due(bool afterMeasure, DateTime now) => CollectionBackgroundService.ObjectUsageDaySumsIsDueAsync(
+            _store!, logger: null, lastRun, afterMeasure, now, TestContext.Current.CancellationToken);
+
+        Assert.Equal((1, true), await CappedPassAsync(Roomy()));
+        Assert.False(await MeasureMovedAsync());
+        Assert.False(await Due(true, lastRun.AddMinutes(1)));
+        Assert.True(await Due(true, lastRun + interval));
+
+        /* A moved measure alone is not enough: the pass must have asked. */
+        _ = CheckpointedSumsBytes();
+        Assert.False(await Due(false, lastRun.AddMinutes(1)));
+        Assert.True(await Due(true, lastRun.AddMinutes(1)));
+    }
+
+    [Fact]
+    public async Task APassTheSizeTargetHeldBack_DoesNotAskToRunAfterAMeasure()
+    {
+        await SeedSixDaysAsync(fillerRows: 20000);
+        Assert.Equal(1, await PassAsync(Roomy()));
+        _ = CheckpointedSumsBytes();
+        Assert.Equal(1, await PassAsync(Roomy()));
+        var twoDays = CheckpointedSumsBytes();
+
+        /* A cap of two days and room for one more: the pass builds one, the size target holds the next and the cap the rest. */
+        Assert.Equal((1, false), await CappedPassAsync(LimitWithTarget(twoDays * 1.75)));
+    }
+
     [Fact]
     public async Task SumsThePassesBuiltAfterAReset_AreKeptByTheNextReset_AndTheReadEqualsTheScan()
     {

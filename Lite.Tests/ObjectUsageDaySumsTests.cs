@@ -1886,6 +1886,48 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     [Fact]
+    public async Task APassTheDayCapEnded_WithAWriterWaiting_DoesNotAskToRunAfterAMeasure()
+    {
+        await SeedServersWithClosedDaysAsync(days: 3);
+        using var release = new ManualResetEventSlim();
+        using var reading = new ManualResetEventSlim();
+        Thread? reader = null;
+        Thread? writer = null;
+        TimeSpan? writerTimeout = TimeSpan.FromSeconds(30);
+        var afterMeasure = false;
+
+        /* From empty sums the cap ends the pass at one day. After its last hold, a writer waits behind another thread's read lock. */
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                if (step != "prune")
+                {
+                    return;
+                }
+
+                reader = new Thread(() =>
+                {
+                    using var held = _store!.AcquireReadLock();
+                    reading.Set();
+                    release.Wait();
+                });
+                reader.Start();
+                reading.Wait();
+                writer = new Thread(() => { using var held = _store!.AcquireWriteLock(writerTimeout); });
+                writer.Start();
+                SpinWait.SpinUntil(() => _store!.WriterIsWaiting, TimeSpan.FromSeconds(10));
+            },
+            resetPoint: new HotStoreResetLimit(1_000_000, "test"), moreDueAfterMeasure: () => afterMeasure = true);
+        release.Set();
+        reader!.Join();
+        writer!.Join();
+
+        Assert.Equal(1, built);
+        Assert.False(afterMeasure);
+    }
+
+    [Fact]
     public async Task APassBuildsTheRecentDaysOfTheBusiestServerFirst_AndKeepsThatOrderAsItsDaysAreBuilt()
     {
         const int Busy = ServerId + 1;
