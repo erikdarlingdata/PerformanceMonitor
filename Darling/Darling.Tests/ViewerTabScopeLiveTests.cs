@@ -263,7 +263,9 @@ public sealed class ViewerTabScopeLiveTests
     });
 
     private static Task Load(object tab, string method, object?[] args) =>
-        (Task)tab.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, args)!;
+        (Task)tab.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(m => m.Name == method && m.GetParameters().Length == args.Length)
+            .Invoke(tab, args)!;
 
     private static T Named<T>(FrameworkElement tab, string name) => (T)tab.FindName(name);
 
