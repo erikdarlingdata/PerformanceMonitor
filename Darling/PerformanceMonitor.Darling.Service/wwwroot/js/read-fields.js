@@ -408,7 +408,7 @@ export const READ_FIELDS = {
       rowsKey: "groups",
       emptyText: "No connections were captured in this window.",
       columns: [
-        { key: "name", label: "State", wrap: true },
+        { key: "name", label: "Group", wrap: true },
         { key: "connections", label: "Connections", format: "int" },
         { key: "new_connections", label: "New", format: "int" },
         { key: "long_idle_connections", label: "Idle 10 min+", format: "int" },
