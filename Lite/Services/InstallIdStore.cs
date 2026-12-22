@@ -18,20 +18,18 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's install id (#4961): eight characters (see <see cref="InstallId"/>) that tell this install's Extended Events
-/// sessions from another install's, kept in <c>install-id.json</c> at the data root with the machine name and Windows
-/// user SID it was made for.
+/// Lite's install id (#4961, <see cref="InstallId"/>): tells this install's Extended Events sessions from another's. Kept in
+/// <c>install-id.json</c> with the machine name and Windows user SID it was made for.
 ///
-/// <para>A new id is written to a temp file and moved into place without replacing anything, so one creator wins
-/// and the final path never holds a partial file. A loser re-reads the winner's file. A locked file is waited for,
-/// not treated as damaged.</para>
+/// <para>A new id is written to a temp file and moved into place without replacing, so one creator wins and the final path
+/// never holds a partial file. A loser re-reads the winner's file. A locked file is waited for, not treated as damaged.</para>
 ///
-/// <para>A value that is not eight lowercase hex digits, a file that is not the id record, or a file made for another
-/// machine or user gets a new id and one Warning naming both ids. The bad file is renamed aside first. Sessions under
-/// the old id are left alone, since that install may still be running.</para>
+/// <para>A bad value, a file that is not the id record, or one made for another machine or user gets a new id and one
+/// Warning naming both. The bad file is renamed aside first. The old id's sessions are left alone, since that install may
+/// still be running.</para>
 ///
-/// <para>A file that exists but cannot be read is never replaced: the store has no id and callers retry no sooner than
-/// a minute later. A new id that cannot be saved is not used, because its sessions could not be found after a restart.
+/// <para>A file that cannot be read is never replaced: the store has no id and callers retry no sooner than a minute later.
+/// A new id that cannot be saved is not used, because its sessions could not be found after a restart.
 /// The first failure is one Warning, repeats are Debug.</para>
 ///
 /// <para>Import Settings never carries this file (<see cref="SettingsImport"/>): two installs sharing an id

@@ -19,25 +19,22 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The per-(server, job, server-local day) summary of <c>collect.job_history</c>'s successful job-outcome rows (<c>step_id = 0 AND
-/// run_status = 1</c>) that the Job History read's <c>job_stats</c> reads whole days from (#9110), so the average duration does not
-/// decompress every compressed chunk of the window.
-/// <para><c>run_day</c> is <c>run_datetime::date</c> on the monitored server's clock. <c>sum::numeric / NULLIF(count, 0)</c> over days
-/// equals <c>AVG(run_duration_seconds)</c> because <c>success_count</c> counts only non-NULL durations. <c>last_success_run_local</c>
-/// includes NULL-duration rows. <c>job_outcome_daily_days</c> holds the newest <c>collection_time</c> per day.
-/// <c>job_outcome_daily_watermark</c> holds <c>collected_through</c> and <c>gc_before</c>, the first day retention keeps (NULL until a
-/// retention pass has run).</para>
-/// <para>Invariant: every qualifying row at or before a server's <c>collected_through</c> is counted exactly once and none above it.
-/// A reader takes the rollup for whole days plus raw rows above the watermark, and reads a day's late rows from <c>job_history</c>
-/// up to <c>max_collection_time</c>. Compare against <c>(w.collected_through AT TIME ZONE 'UTC')</c> so the session time zone cannot
-/// move the comparison.</para>
-/// <para>The rollup is built by <c>collection_time</c>, the chunk partition column. <see cref="StepAsync"/> aggregates
-/// <c>(W_old, W_new]</c> per server, <c>W_new = least(W_old + 1 day, now - 1 hour)</c> (the hour covers a collector transaction that
-/// commits late with an earlier <c>collection_time</c>), and moves the watermark in one transaction. Retention deletes days more
-/// than <see cref="GcMarginDays"/> before the edge and moves <c>gc_before</c> up in the same transaction, never back.</para>
-/// <para>Raw rows go by <c>collection_time</c> and the rollup by run day, so they can disagree near the window start. The reader
-/// takes a server's summary only when <c>gc_before</c> is not past the window's first day and the window starts no earlier than the
-/// oldest <c>collection_time</c> retention is sure to keep, and otherwise reads that server raw.</para>
+/// Per-(server, job, server-local day) summary of successful job outcomes (<c>step_id = 0 AND run_status = 1</c>) that the
+/// Job History <c>job_stats</c> read takes whole days from (#9110), so it does not decompress the window's chunks.
+/// <para><c>run_day</c> is <c>run_datetime::date</c> on the monitored server's clock. <c>success_count</c> counts only
+/// non-NULL durations, so <c>sum / NULLIF(count, 0)</c> equals <c>AVG</c>. <c>last_success_run_local</c> includes
+/// NULL-duration rows. <c>gc_before</c> is the first day retention keeps (NULL until a retention pass has run).</para>
+/// <para>Invariant: every qualifying row at or before <c>collected_through</c> is counted exactly once, none above it.
+/// A reader takes the rollup for whole days plus raw rows above the watermark, and reads a day's late rows from
+/// <c>job_history</c> up to <c>max_collection_time</c>. Compare against <c>(w.collected_through AT TIME ZONE 'UTC')</c> so
+/// the session time zone cannot move it.</para>
+/// <para>Built by <c>collection_time</c>, the partition column. <see cref="StepAsync"/> aggregates <c>(W_old, W_new]</c>,
+/// <c>W_new = least(W_old + 1 day, now - 1 hour)</c> (the hour covers a late commit with an earlier
+/// <c>collection_time</c>), and moves the watermark in the same transaction. Retention deletes days more than
+/// <see cref="GcMarginDays"/> before the edge and moves <c>gc_before</c> up in the same transaction, never back.</para>
+/// <para>Raw goes by <c>collection_time</c>, the rollup by run day. The reader takes the summary only when
+/// <c>gc_before</c> is not past the window's first day and the window starts no earlier than the oldest
+/// <c>collection_time</c> retention is sure to keep, else reads raw.</para>
 /// </summary>
 public static class JobOutcomeDaily
 {

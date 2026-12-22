@@ -30,14 +30,11 @@ internal sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUt
 }
 
 /// <summary>
-/// #4938: reads which collectors on one server have a run time and when each is next due, for the health tool. Resolves the
-/// schedule as the service does (<see cref="StoreConfigProvider.ResolveSchedule"/>) and asks <see cref="CollectorRunTime.NextDue"/>
-/// for the due time, so the answer is the one the worker acts on.
-///
-/// <para>A run counts as the worker's connect-time read counts it: the newest <c>collection_log</c> row of any status
-/// (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>), no further back than <see cref="DarlingWorker.WatermarkFloorLookback"/>.</para>
-///
-/// <para>Nothing is memoized: the health rows are held for a minute, but the schedule is read fresh so a just-set run time shows at once.</para>
+/// #4938: which collectors on one server have a run time and when each is next due, for the health tool, resolved as the
+/// service does (<see cref="StoreConfigProvider.ResolveSchedule"/>, <see cref="CollectorRunTime.NextDue"/>).
+/// <para>A run counts as the worker's connect-time read does: newest <c>collection_log</c> row of any status
+/// (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>) within <see cref="DarlingWorker.WatermarkFloorLookback"/>.</para>
+/// <para>Nothing is memoized, so a just-set run time shows at once.</para>
 /// </summary>
 internal static class DarlingCollectorRunTimeReader
 {
@@ -214,12 +211,10 @@ internal static class DarlingCollectorRunTimeReader
     }
 
     /// <summary>
-    /// The note a row carries when a day was skipped (#4938). A run time skips a day that could not start inside its 60-minute
-    /// grace and never replays it, so the collector can cross its stale line before the next slot. The note says why the band
-    /// reads that way and when the next run is.
-    ///
-    /// <para>Needs a last run (any status) older than the stale line, older than one interval plus the grace and an hour for
-    /// daylight saving, and a next run still ahead. The note is never a band input.</para>
+    /// #4938: a run time skips a day that could not start inside its 60-minute grace and never replays it, so the collector
+    /// can cross its stale line before the next slot. The note says why and when the next run is.
+    /// <para>Needs a last run (any status) older than the stale line and than one interval plus grace plus an hour (DST),
+    /// and a next run ahead. Never a band input.</para>
     /// </summary>
     internal static string? SkippedDayNoteFor(CollectorHealth row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
     {

@@ -29,8 +29,6 @@ namespace PerformanceMonitor.Analysis;
 /// </remarks>
 public static partial class PgTargetAdvice
 {
-    /* filled by lane 38 of #3691. */
-
     private static partial AdviceBlock? ComposeGrowth(string key, IReadOnlyDictionary<string, Fact> factsByKey) => key switch
     {
         PgTargetFactKeys.DatabaseGrowth => ComposeDatabaseGrowth(factsByKey),

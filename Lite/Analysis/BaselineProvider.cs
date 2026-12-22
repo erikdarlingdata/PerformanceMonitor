@@ -779,7 +779,7 @@ SELECT 1 AS metric_idx, * FROM (" + RobustTierAggregate.Replace("FROM keyed", "F
         public LocalClockWindow Clock { get; init; } = LocalClockWindow.Utc(DateTime.MinValue);
 
         /// <summary>The raw offset <see cref="ReadServerClockAsync"/> read for this compute, beside the resolved
-        /// <see cref="Clock"/> (#3653 A8 option B, lane L1b) — see <see cref="GetBucketMapAsync"/>'s remarks.</summary>
+        /// <see cref="Clock"/> (#3653 A8 option B) — see <see cref="GetBucketMapAsync"/>'s remarks.</summary>
         public int? UtcOffsetMinutes { get; init; }
 
         /// <summary>The raw time zone id <see cref="ReadServerClockAsync"/> read for this compute, beside

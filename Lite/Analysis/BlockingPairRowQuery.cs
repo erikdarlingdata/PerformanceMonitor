@@ -95,15 +95,16 @@ AND blocking_spid <> 0";
     }
 
     /// <summary>
-    /// Fetches DMV-snapshot pair-rows (the always-on blocking fallback) for the window and merges them into
-    /// <paramref name="rows"/> (BPR-preferred, see <see cref="BlockingPairRowMerge"/>) from v_dmv_blocking_snapshots.
-    /// The command factory lets the caller run it on the read lock it already holds.
-    /// #2443: the token is required so a caller on the analysis pass cannot skip it. The viewer has no pass to abandon and says so at its call site.
-    /// #9340: <paramref name="excludeMonitorOnlyPairs"/> cuts a pair whose two sessions are both the monitor's own, inside the read, before its cap.
-    /// #9346: <paramref name="separateDatabases"/> are cut inside the read too (<see cref="SeparatelyMonitoredScope.BprFilter"/>, the list at $4 onward),
-    /// only with <paramref name="excludeMonitorOnlyPairs"/>.
-    /// #7256: a <paramref name="plan"/> taken for <c>dmv_blocking_snapshots</c> at the window start reads the hot table alone for a window newer
-    /// than the archive. <c>event_time</c> is the snapshot's collection time, so the plan's <c>collection_time</c> span bounds it. Null reads the view.
+    /// Merges DMV-snapshot pair-rows (the always-on blocking fallback, v_dmv_blocking_snapshots) for the window into
+    /// <paramref name="rows"/>, BPR-preferred (<see cref="BlockingPairRowMerge"/>). The factory lets the caller use the
+    /// read lock it holds.
+    /// #2443: the token is required so a caller on the analysis pass cannot skip it. The viewer has no pass to abandon
+    /// and says so at its call site.
+    /// <paramref name="excludeMonitorOnlyPairs"/> cuts a pair of two monitor sessions before the cap (#9340).
+    /// <paramref name="separateDatabases"/> are cut there too (<see cref="SeparatelyMonitoredScope.BprFilter"/>, list
+    /// from $4), only with that flag (#9346).
+    /// A <paramref name="plan"/> for <c>dmv_blocking_snapshots</c> at the window start reads the hot table alone for a
+    /// window newer than the archive (#7256): <c>event_time</c> is the collection time. Null reads the view.
     /// </summary>
     internal static async Task AppendDmvSnapshotRowsAsync(
         Func<DuckDBCommand> createCommand, List<BlockingPairRow> rows, int serverId, DateTime start, DateTime end,
@@ -151,13 +152,12 @@ LIMIT 5000";
     private const int ChainLevelTextBatch = 200;
 
     /// <summary>
-    /// Reads the whole statement text of the pair-rows behind the chain levels a drill-down shows (#5361), by event key,
-    /// from the blocked process reports (<paramref name="dmvSource"/> false, through <see cref="StoredEventCopies"/>) or the DMV snapshots.
-    /// NULL reads as empty text and a missing spid or ecid as 0, as <see cref="Read"/> maps them. A key whose row is gone is absent.
-    /// Of several stored rows for a key, the one with the longest wait is read, which is the row the reconstruction keeps.
-    /// #7256: DMV-source keys all come from the window's own DMV read, so a <paramref name="plan"/> for <c>dmv_blocking_snapshots</c> at the window
-    /// start covers them and applies to the DMV source only. The blocked-process-report source stays on the view
-    /// (<see cref="StoredEventCopies"/> needs the whole archive for first-copy semantics). The caller passes keys of the plan's window only.
+    /// Reads whole statement text for the pair-rows behind a drill-down's chain levels (#5361), by event key, from
+    /// blocked process reports (<paramref name="dmvSource"/> false, via <see cref="StoredEventCopies"/>) or DMV
+    /// snapshots. NULL reads as empty text and a missing spid or ecid as 0, like <see cref="Read"/>. A vanished key is
+    /// absent. Of several rows for a key the longest wait is read, the one the reconstruction keeps.
+    /// #7256: a <paramref name="plan"/> applies to the DMV source only, with keys from its window. The report source
+    /// stays on the view because first-copy semantics need the whole archive.
     /// </summary>
     internal static async Task<Dictionary<PairRowKey, (string BlockedSql, string BlockingSql)>> ReadChainLevelTextAsync(
         Func<DuckDBCommand> createCommand, bool dmvSource, int serverId, IReadOnlyCollection<PairRowKey> keys,

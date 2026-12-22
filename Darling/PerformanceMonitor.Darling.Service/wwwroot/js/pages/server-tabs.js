@@ -2059,6 +2059,8 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "slots",
           columns: PG_SLOT_COLUMNS,
+          /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
+          noteKey: "decoding_note",
           emptyText:
             "No slots to list.",
         },

@@ -27,8 +27,6 @@ public sealed partial class PgTargetRelationshipGraph
 {
     private const string PlanCategory = "plans";
 
-    /* filled by lane 27 of #3691 — the regression, sensitivity and anomaly edges. Lane 30 added the two Seq-Scan edges
-       below the marker; the marker stays, as v1's did. */
     private partial void BuildPlanEdges()
     {
         /* The regression walks to the statement the queries family graded — when the pass's top bad actor is the

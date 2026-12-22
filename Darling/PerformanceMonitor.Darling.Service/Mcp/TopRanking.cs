@@ -33,13 +33,12 @@ public enum TopRanking
 }
 
 /// <summary>
-/// The whitelist behind <see cref="TopRanking"/>: the wire spelling and the FIXED metric each choice maps to for each of the five top-N
-/// statements. PostgreSQL cannot parameterize a sort expression, so the text is spliced from this file only: a request value is parsed to
-/// the enum by <see cref="TryParse"/> (an unknown spelling is refused) and the enum picks a literal here. Request text never reaches SQL.
-/// <para>Each const carries <see cref="RankAnchor"/> exactly once, in its ranking pass's select list as <c>$RANK$ AS rank_metric</c>, and every
-/// <c>ORDER BY</c> sorts on the <c>rank_metric</c> and <c>rank_cpu</c> aliases with <c>NULLS LAST</c> and the group key at its end. So the
-/// ranking choice is the one thing <see cref="Apply"/> varies. It throws when the anchor is missing or repeated, and it expands the CPU
-/// default too: a const is never run as it stands.</para>
+/// The whitelist behind <see cref="TopRanking"/>: wire spelling and FIXED metric for each of the five top-N statements.
+/// PostgreSQL cannot parameterize a sort expression, so the text is spliced from this file only:
+/// <see cref="TryParse"/> refuses unknown spellings and the enum picks a literal. Request text never reaches SQL.
+/// <para>Each const carries <see cref="RankAnchor"/> exactly once, as <c>$RANK$ AS rank_metric</c>, and sorts on
+/// <c>rank_metric</c> and <c>rank_cpu</c> with <c>NULLS LAST</c> and the group key last. <see cref="Apply"/> throws on a
+/// missing or repeated anchor and expands the CPU default too, so a const is never run as it stands.</para>
 /// </summary>
 public static class TopRankings
 {
@@ -123,10 +122,10 @@ public static class TopRankings
     /// <summary>
     /// Where a read ranked by <paramref name="ranking"/> goes when the tier is Hourly (#5329).
     /// <list type="bullet">
-    /// <item><c>Io</c>: <c>query_stats_io_hourly</c> reaches the window's start (<paramref name="ioFloor"/> at or before
-    /// <paramref name="startUtc"/>), so every ranking reads it. A null floor never covers.</item>
-    /// <item>Otherwise a reads ranking cannot be answered whole from a rollup: raw when it reaches the start, else whichever of io (partial,
-    /// with the hourly window notice) and raw (with its retention notice) reaches further back. A tie goes to raw, which carries the detail columns.</item>
+    /// <item><c>Io</c> when <paramref name="ioFloor"/> (<c>query_stats_io_hourly</c>) is at or before
+    /// <paramref name="startUtc"/>, for every ranking. A null floor never covers.</item>
+    /// <item>Otherwise a reads ranking, which no rollup answers whole: raw when it reaches the start, else whichever of
+    /// io (partial, with window notice) and raw (with retention notice) reaches further back, ties to raw.</item>
     /// <item>Otherwise <c>Stitched</c>.</item>
     /// </list>
     /// </summary>

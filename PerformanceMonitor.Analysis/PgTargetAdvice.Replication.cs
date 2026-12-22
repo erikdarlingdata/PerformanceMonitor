@@ -31,6 +31,7 @@ public static partial class PgTargetAdvice
         PgTargetFactKeys.ReplicationLag => ComposeReplicationLag(factsByKey),
         PgTargetFactKeys.SlotRetention => ComposeSlotRetention(factsByKey),
         PgTargetFactKeys.SlotXmin => ComposeSlotXmin(factsByKey),
+        PgTargetFactKeys.SlotDecodingSpill => ComposeSlotDecodingSpill(factsByKey),
         _ => null,
     };
 
@@ -284,6 +285,55 @@ public static partial class PgTargetAdvice
         rem.Append("Verify with get_pg_replication_slots (every slot, growth across the window) and, for the horizon side, get_pg_xmin_horizon.");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
+    }
+
+    /* ── PG_SLOT_DECODING_SPILL ── */
+
+    private const string SpillStreamingAdvice =
+        "For a built-in subscription, set streaming = on (ALTER SUBSCRIPTION name SET (streaming = on), PostgreSQL 14 and later) so large transactions are " +
+        "sent while still in progress instead of being spilled; another consumer needs its own streaming support. Counter-objective: the subscriber then " +
+        "buffers the in-progress transaction and discards it if it rolls back.";
+
+    private static readonly AdviceBlock s_slotSpillStatic = new(
+        Headline: "A logical replication slot is spilling its decoding to disk",
+        Investigation:
+            "Logical decoding holds each transaction's changes in memory up to logical_decoding_work_mem. Past that it writes them to spill files on the " +
+            "primary's volume, or streams them to a subscriber that accepts streaming. pg_stat_replication_slots (PostgreSQL 14 and later) counts both; " +
+            "this finding reads how much one slot spilled in the window and what share of its decoded bytes that was.",
+        Remediation:
+            "Raise logical_decoding_work_mem (it applies to each walsender, so budget for every slot decoding at once), keep transactions smaller, or both. " +
+            SpillStreamingAdvice);
+
+    private static AdviceBlock ComposeSlotDecodingSpill(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.SlotDecodingSpill, out var f))
+            return s_slotSpillStatic;
+
+        var m = f.Metadata;
+        var slot = string.IsNullOrEmpty(f.ObjectName) ? "an unnamed slot" : $"slot [{f.ObjectName}]";
+        var spilled = m.GetValueOrDefault(PgTargetScorer.SlotSpillBytesKey, f.Value);
+        var decoded = m.GetValueOrDefault(PgTargetScorer.SlotDecodedBytesKey);
+        var streamed = m.GetValueOrDefault(PgTargetScorer.SlotStreamedBytesKey);
+        var share = m.GetValueOrDefault(PgTargetScorer.SlotSpillShareKey);
+        var txns = m.GetValueOrDefault(PgTargetScorer.SlotSpillTxnsKey);
+        var resets = m.GetValueOrDefault(PgTargetScorer.SlotSpillResetsKey);
+        var setting = m.TryGetValue(PgTargetScorer.SlotDecodingWorkMemKbKey, out var kb)
+            ? $"logical_decoding_work_mem is {FmtBytes(kb * 1024)}"
+            : "logical_decoding_work_mem was not in the collected configuration";
+
+        var headline = f.Severity > 0
+            ? $"{slot} spilled {FmtBytes(spilled)} of decoding to disk in the window, {share * 100:0}% of what it decoded"
+            : $"{slot} spilled {FmtBytes(spilled)} of decoding to disk in the window; context, not a finding";
+
+        var inv = $"{slot}: {FmtBytes(spilled)} spilled from {CountText.Plural((long)txns, "transaction")}, {FmtBytes(decoded)} decoded, " +
+                  $"{FmtBytes(streamed)} streamed. {setting}." +
+                  (resets > 0 ? " The slot's counters restarted inside the window, so these are the changes that could be measured." : string.Empty);
+
+        var rem = $"Raise logical_decoding_work_mem ({setting}); it applies to each walsender, so budget for every slot decoding at once. " +
+                  "Keeping the source transactions smaller has the same effect. " + SpillStreamingAdvice +
+                  " Verify with get_pg_replication_slots (decoding per slot).";
+
+        return new AdviceBlock(headline, inv, rem);
     }
 
     /* ── PG_SLOT_XMIN ── */

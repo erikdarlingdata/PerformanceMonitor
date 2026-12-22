@@ -5997,6 +5997,13 @@
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="140"/>
                         <DataGridTextColumn Header="Plugin" Binding="{Binding Plugin}" Width="140"/>
                         <DataGridTextColumn Header="Invalidation" Binding="{Binding InvalidationReason}" Width="220"/>
+                        <DataGridTextColumn Header="Decoded" Binding="{Binding DecodedBytes}" SortMemberPath="DecodedBytesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Spilled" Binding="{Binding SpilledBytes}" SortMemberPath="SpilledBytesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Spilled Share" Binding="{Binding SpilledShare}" SortMemberPath="SpilledShareSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Streamed" Binding="{Binding StreamedBytes}" SortMemberPath="StreamedBytesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Spilled Txns" Binding="{Binding SpillTxns}" SortMemberPath="SpillTxnsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Counter Restarts" Binding="{Binding CounterRestarts}" SortMemberPath="CounterRestartsSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Decoding Note" Binding="{Binding Decoding}" Width="260"/>
                         <DataGridTextColumn Header="Measured" Binding="{Binding MeasuredAt}" Width="*" SortMemberPath="MeasuredAtUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>

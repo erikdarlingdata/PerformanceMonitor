@@ -11,11 +11,9 @@ namespace PerformanceMonitor.Darling.Storage;
 public static partial class PgMigrations
 {
     /// <summary>
-    /// V269 (#8881): tempdb log space and its holder on <c>collect.tempdb_stats</c>, for the TempDB Log Space alert. A
-    /// full tempdb log stops every session that writes to tempdb (error 9002). <c>holder_*</c> fill only at 50 percent
-    /// used or more. The columns are <b>appended LAST</b> for the positional writer, and <c>CREATE OR REPLACE VIEW</c>
-    /// re-expands <c>SELECT *</c>. The alert's switch and bar are store columns because the service replaces its
-    /// settings from the row.
+    /// V269 (#8881): tempdb log space and holder for the TempDB Log Space alert (a full log gives error 9002).
+    /// <c>holder_*</c> fill only at 50 percent used or more. Columns are <b>appended LAST</b> for the positional writer.
+    /// The alert's switch and bar are store columns because the service replaces its settings from the row.
     /// </summary>
     private const string V269Sql = @"
 ALTER TABLE collect.tempdb_stats ADD COLUMN IF NOT EXISTS log_total_mb numeric(18,2);
@@ -73,11 +71,9 @@ ALTER TABLE config.config_alert_settings
 
 
     /// <summary>
-    /// V272 (#8798): column selectivity for the <c>column_stats</c> collector (Darling only). It stores names,
-    /// densities and counts, never column values or histograms. Rows are keyed by the history key (server or
-    /// availability group), so replicas share one set and <c>server_id</c> is provenance only. <c>last_updated</c> is
-    /// the server's local <c>STATS_DATE</c> because the change check compares it (a DST shift must not re-read).
-    /// <c>last_updated_utc</c> is shown.
+    /// V272 (#8798): <c>column_stats</c> collector (Darling only). Stores names, densities and counts, never column values
+    /// or histograms. Rows are keyed by history key (server or AG), so replicas share one set and <c>server_id</c> is
+    /// provenance only. <c>last_updated</c> is local <c>STATS_DATE</c> for the change check. <c>last_updated_utc</c> is shown.
     /// </summary>
     private const string V272Sql = @"
 CREATE TABLE IF NOT EXISTS collect.column_stats_runs (
@@ -158,11 +154,9 @@ ALTER TABLE collect.database_protection ADD COLUMN IF NOT EXISTS errorlog_checkd
 ALTER TABLE collect.database_protection ADD COLUMN IF NOT EXISTS replica_readable boolean;";
 
     /// <summary>
-    /// V268 (#8784): object usage over a long window, for <c>get_object_usage</c>. <c>answering_server_name</c> lets
-    /// the read treat a change of availability group node as a counter reset. <c>is_memory_optimized</c> marks tables
-    /// that <c>sys.dm_db_index_usage_stats</c> says nothing about. Both are <b>appended LAST</b> for the binary COPY,
-    /// and the view is re-created to expand them. The <c>object_executions_daily</c> tables are described on
-    /// <see cref="ObjectExecutionsDaily"/>.
+    /// V268 (#8784): long-window object usage for <c>get_object_usage</c>. <c>answering_server_name</c> treats an AG node
+    /// change as a counter reset. <c>is_memory_optimized</c> marks tables <c>sys.dm_db_index_usage_stats</c> says nothing
+    /// about. Both are <b>appended LAST</b> for the binary COPY. See <see cref="ObjectExecutionsDaily"/>.
     /// </summary>
     private const string V268Sql = @"
 ALTER TABLE collect.index_object_stats ADD COLUMN IF NOT EXISTS answering_server_name text;
@@ -632,12 +626,10 @@ ALTER TABLE config.config_alert_log
     ADD COLUMN IF NOT EXISTS alert_key text;";
 
     /// <summary>
-    /// V237 (#7107, child of #6980): <c>config.person</c>, <c>config.person_identity</c> and
-    /// <c>config.person_grant</c>. A <c>web</c> identity is the hash of issuer and <c>sub</c>, never the display name.
-    /// Server and tag grants cascade on delete because a server id is a hash of its connection, so an orphaned grant
-    /// would apply again to a re-added server. <c>NULLS NOT DISTINCT</c> in the unique indexes needs PostgreSQL 15.
-    /// Owner-only writes: the rung revokes the default privileges too, for a store whose provisioning has not run
-    /// since the upgrade. No Lite twin.
+    /// V237 (#7107, #6980): <c>config.person</c>, identities and grants. A <c>web</c> identity is the hash of issuer and
+    /// <c>sub</c>, never the display name. Grants cascade on delete: a server id hashes its connection, so an orphan would
+    /// reapply to a re-added server. <c>NULLS NOT DISTINCT</c> needs PostgreSQL 15. Owner-only writes: the rung revokes the
+    /// default privileges too, for a store not yet provisioned. No Lite twin.
     /// </summary>
     private const string V237Sql = @"
 CREATE TABLE IF NOT EXISTS config.person
@@ -728,11 +720,11 @@ END
 $do$;";
 
     /// <summary>
-    /// V238 (#7109, child of #6980): <c>action_approval</c> and <c>approval_single_person</c> on routes, and
-    /// <c>config.agent_action_proposals</c>. Approval defaults to <c>required</c>. The backfill sets <c>off</c> only
-    /// on rows at <c>agent_level = 3</c> and only in the statement that adds the column, so a rewind cannot turn
-    /// approval off. The proposal table holds no <c>agent_action</c> or claim id. Owner-only writes, and no <c>mcp</c>
-    /// SELECT because the binding holds statement text. No Lite twin.
+    /// V238 (#7109, #6980): <c>action_approval</c>, <c>approval_single_person</c> on routes, and
+    /// <c>config.agent_action_proposals</c>. Approval defaults to <c>required</c>. The backfill sets <c>off</c> only at
+    /// <c>agent_level = 3</c>, in the statement that adds the column, so a rewind cannot turn approval off. Proposals hold no
+    /// <c>agent_action</c> or claim id. Owner-only writes, no <c>mcp</c> SELECT (the binding holds statement text).
+    /// No Lite twin.
     /// </summary>
     private const string V238Sql = @"
 DO $do$
@@ -813,11 +805,10 @@ $do$;";
     private const string V189Sql = QueryStoreComposeStamp.FailuresCreateSql;
 
     /// <summary>
-    /// V114: the estimate columns on <c>collect.pg_index_bloat</c> (#3234). The <c>pgstatindex</c> columns stay: NULL
-    /// there means the row was estimated, not an empty exact measurement. The estimate's inputs are stored so it can
-    /// be rechecked. <c>est_bloat_pct</c> is NULL exactly when <c>skipped_reason</c> is set, so a suppressed estimate
-    /// never reads as zero. Reads rank on <c>est_reclaimable_bytes</c>, not percent (#2561). The DELETE removes
-    /// <c>rotate:</c> cursor rows that nothing else prunes, filtered on collector name and prefix.
+    /// V114 (#3234): estimate columns on <c>collect.pg_index_bloat</c>. NULL <c>pgstatindex</c> columns mean the row was
+    /// estimated. Inputs are stored for recheck. <c>est_bloat_pct</c> is NULL exactly when <c>skipped_reason</c> is set, so
+    /// it never reads as zero. Reads rank on <c>est_reclaimable_bytes</c>, not percent (#2561). The DELETE removes
+    /// <c>rotate:</c> cursor rows nothing else prunes, filtered on collector name and prefix.
     /// </summary>
     private const string V114Sql = @"
 ALTER TABLE collect.pg_index_bloat
@@ -929,11 +920,10 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS deadlock_critical_per_hour double precision NOT NULL DEFAULT 20.0;";
 
     /// <summary>
-    /// V121: cached-plan XML size columns and the oversized-plan backlog (#3392). The size is recorded even over the
-    /// cap, so "omitted for size" differs from "handle aged out". No backfill: 0 would claim an empty plan.
-    /// <c>v_query_stats</c> resolves payloads (#1767), so it is regenerated, not <c>SELECT *</c>. It is DROPped first
-    /// because <c>CREATE OR REPLACE VIEW</c> cannot insert a column mid-list. <c>V54Sql</c> precedes it for pre-V54
-    /// stores.
+    /// V121 (#3392): cached-plan XML size columns and the oversized-plan backlog. Size is recorded even over the cap, so
+    /// "omitted for size" differs from "handle aged out". No backfill: 0 would claim an empty plan. <c>v_query_stats</c>
+    /// resolves payloads (#1767) and is DROPped first: <c>CREATE OR REPLACE VIEW</c> cannot insert a column mid-list.
+    /// <c>V54Sql</c> precedes it for pre-V54 stores.
     /// </summary>
     private const string V121Sql = @"
 ALTER TABLE query_stats
@@ -986,11 +976,10 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS self_disk_free_warn_gb integer NOT NULL DEFAULT 50;";
 
     /// <summary>
-    /// V127: <c>sample_interval_seconds</c> on <c>wait_stats</c>, <c>file_io_stats</c>, <c>latch_stats</c> and
-    /// <c>spinlock_stats</c> (#3540). Interval 0 marks "no delta knowable", so a restart zero is not read as idle.
-    /// NULL (old rows) falls back to LAG over <c>collection_time</c>. Views are refreshed because <c>SELECT *</c> is
-    /// frozen (V14). <c>wait_stats_baseline</c> is untouched: rebuilding the aggregate loses history raw cannot refill
-    /// (#3527, #2007).
+    /// V127 (#3540): <c>sample_interval_seconds</c> on wait, file I/O, latch and spinlock stats. 0 means "no delta
+    /// knowable", so a restart zero is not idle. NULL (old rows) falls back to LAG over <c>collection_time</c>. Views are refreshed
+    /// because <c>SELECT *</c> is frozen (V14). <c>wait_stats_baseline</c> is untouched: rebuilding the aggregate loses
+    /// history raw cannot refill (#3527, #2007).
     /// </summary>
     private const string V127Sql = @"
 ALTER TABLE collect.wait_stats
@@ -1140,11 +1129,10 @@ CREATE TRIGGER trg_bump_notification_routes
     FOR EACH STATEMENT EXECUTE FUNCTION config.config_bump_version();";
 
     /// <summary>
-    /// V132: <c>cntr_type</c> on <c>perfmon_stats</c> (#3653, #3702), so readers can tell counts from levels
-    /// (differencing a level reads a drop as a reset). Gauges (<c>65792</c>) store NULL delta and interval. Readers
-    /// must not divide the average/fraction family's delta. NULL (old rows) is <c>counter_kind: null</c> or the
-    /// viewer's name guess. No DEFAULT: it would rewrite compressed segments. See
-    /// <c>PerformanceMonitor.Common.PerfmonCounterTypes</c>.
+    /// V132 (#3653, #3702): <c>cntr_type</c> on <c>perfmon_stats</c> tells counts from levels. Gauges (<c>65792</c>) store
+    /// NULL delta and interval. Readers must not divide the average/fraction family's delta. NULL (old rows) is
+    /// <c>counter_kind: null</c> or the viewer's name guess. No DEFAULT: it would rewrite compressed segments.
+    /// See <c>PerformanceMonitor.Common.PerfmonCounterTypes</c>.
     /// </summary>
     private const string V132Sql = @"
 ALTER TABLE collect.perfmon_stats
@@ -1169,11 +1157,10 @@ ALTER TABLE collect.pg_wait_sampling
     ADD COLUMN IF NOT EXISTS sampled_ms integer;";
 
     /// <summary>
-    /// V134: <c>sample_time_utc</c> on CPU stats and <c>time_zone_id</c> on server properties (#3653, #3231). Lite
-    /// twin: v63. <c>sample_time</c> stays the monitored server's local clock: it is the collector's watermark and the
-    /// CPU alert gate's observation identity (#3282). A per-server offset is an hour wrong around DST (#1262), so UTC
-    /// is stored per sample. <c>time_zone_id</c> exists on SQL Server 2022+ and Azure SQL only. NULL means only the
-    /// offset is known. No backfill: the offset in force at old samples was never recorded.
+    /// V134 (#3653, #3231): <c>sample_time_utc</c> and <c>time_zone_id</c>. Lite twin: v63. <c>sample_time</c> stays server
+    /// local: it is the collector watermark and CPU alert observation identity (#3282). A per-server offset is wrong around
+    /// DST (#1262), so UTC is stored per sample. <c>time_zone_id</c> is 2022+ and Azure SQL only, NULL means only the offset
+    /// is known. No backfill: old offsets were never recorded.
     /// </summary>
     private const string V134Sql = @"
 ALTER TABLE collect.cpu_utilization_stats
@@ -1203,11 +1190,10 @@ ALTER TABLE config.config_alert_settings
         DEFAULT ARRAY['NT AUTHORITY\SYSTEM', 'NT AUTHORITY\NETWORK SERVICE']::text[];";
 
     /// <summary>
-    /// V136: <c>collect.pg_database_size_stats</c> and six host memory columns on <c>collect.pg_cpu_utilization</c>
-    /// (#3691). Memory sits on the CPU row because another hypertable would change
-    /// <c>TimescaleSupport.CompressionPhaseBandMinutes</c> (#3035, #3044, #3107). <c>size_bytes</c> is NULL, never 0,
-    /// where the role cannot size a database, and <c>total_bytes</c> is NULL when any size is. No memory row reads as
-    /// <c>unavailable</c>. No Lite twin.
+    /// V136 (#3691): <c>collect.pg_database_size_stats</c> and host memory columns on <c>collect.pg_cpu_utilization</c>.
+    /// Memory sits on the CPU row because another hypertable changes <c>TimescaleSupport.CompressionPhaseBandMinutes</c>
+    /// (#3035, #3044, #3107). <c>size_bytes</c> is NULL, never 0, where the role cannot size a database, and
+    /// <c>total_bytes</c> is NULL when any size is. No memory row reads as <c>unavailable</c>. No Lite twin.
     /// </summary>
     private const string V136Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_database_size_stats (
@@ -1235,14 +1221,13 @@ ALTER TABLE collect.pg_cpu_utilization
 
     /// <summary>
     /// V137: (a) Query Store capture modes (#3796, #3797), (b) <c>analysis_uncorroborated_route</c> (#3712), (c) TOAST
-    /// bytes (#3783), (d) the store's checkpointer deltas (#3783, #3802, #3745). Lite twin: (a) only, schema v64. (a)
-    /// is the DMV's <c>*_desc</c> spelling. <c>wait_stats_capture_mode_desc</c> is 2017+, so NULL means "engine
-    /// predates the option", never <c>OFF</c>. (b) is tri-state: NULL defers to the file setting. It has a CHECK
-    /// because <c>FindingRouting.TryParseRoute</c> reads a misspelled value as "no opinion", turning a page back into
-    /// the digest. (c) <c>toast_live_bytes</c> is NULL on purpose (no cheap accurate measure), so a reader never
-    /// derives it from the total. (d) deltas need the previous run, so other <c>object_kind</c> rows hold NULL.
-    /// <c>store_metrics</c> stays a plain table because it measures the hypertables. (a)'s columns are also in V76's
-    /// CREATE (V101 rule).
+    /// bytes (#3783), (d) checkpointer deltas (#3783, #3802, #3745). Lite twin: (a) only, schema v64.
+    /// (a) NULL <c>wait_stats_capture_mode</c> means the engine predates the option (2017+), never <c>OFF</c>.
+    /// (b) NULL defers to the file setting. It has a CHECK because <c>FindingRouting.TryParseRoute</c> reads a misspelling
+    /// as "no opinion", turning a page back into the digest.
+    /// (c) <c>toast_live_bytes</c> is NULL on purpose, so a reader never derives it from the total.
+    /// (d) Deltas need the previous run, so other <c>object_kind</c> rows hold NULL. <c>store_metrics</c> stays a plain
+    /// table because it measures the hypertables. (a)'s columns are also in V76's CREATE (V101 rule).
     /// </summary>
     private const string V137Sql = @"
 ALTER TABLE collect.query_store_health
@@ -1360,11 +1345,11 @@ CREATE TABLE IF NOT EXISTS collect.analysis_collection_caveats
 CREATE INDEX IF NOT EXISTS idx_index_object_stats_server_time ON collect.index_object_stats (server_id, collection_time DESC);";
 
     /// <summary>
-    /// V143: the latest Query Store snapshot per interval (#3953), so PLAN_REGRESSION does not dedupe raw on every
-    /// pass. The unique index is <c>NULLS NOT DISTINCT</c> (PostgreSQL 15+) because <c>replica_role</c> is NULL off an
-    /// availability group. Types mirror raw's, so it never refuses a row raw accepted. <c>fillfactor = 50</c> keeps
-    /// refreshes HOT. A failed apply rolls back to a savepoint, queues in <c>..._pending</c> and replays. That server
-    /// reads raw meanwhile. Readers use the table only where <c>..._coverage</c> covers what raw would read.
+    /// V143 (#3953): latest Query Store snapshot per interval, so PLAN_REGRESSION does not dedupe raw each pass. The unique
+    /// index is <c>NULLS NOT DISTINCT</c> (PG 15+) as <c>replica_role</c> is NULL off an AG. Types mirror raw's, so no row
+    /// raw accepted is refused. <c>fillfactor = 50</c> keeps refreshes HOT. A failed apply rolls back to a savepoint, queues
+    /// in <c>..._pending</c> and replays, and that server reads raw meanwhile. Readers use it only where
+    /// <c>..._coverage</c> covers what raw would read.
     /// </summary>
     private const string V143Sql = @"
 /* One row per Regular Query Store interval identity: the raw dedup's GROUP BY plus server_id. Types and nullability

@@ -16,23 +16,17 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The host a self-hosted PostgreSQL server runs on: CPU, memory, load and free disk space, through the optional <c>system_stats</c> extension (#12100).
+/// A self-hosted PostgreSQL host's CPU, memory, load and disk through the optional <c>system_stats</c> extension (#12100).
 /// One row per server per snapshot.
-///
-/// <para>Core PostgreSQL reports none of these. <c>system_stats</c> (EnterpriseDB) needs only <c>CREATE EXTENSION system_stats</c>
-/// (<see cref="PgExtensionInstallKind.CreateExtension"/>), but its functions are not granted to <c>pg_monitor</c>, so the login also needs
-/// <c>GRANT monitor_system_stats TO &lt;login&gt;</c>. Without the extension the run is <c>EXTENSION_MISSING</c> (42883), without the grant <c>PERMISSIONS</c> (42501),
-/// and the read answers <c>precondition</c> with the remedy.</para>
-///
-/// <para>CPU: <c>pg_sys_cpu_usage_info()</c> samples about 150 ms apart on Linux, so a row is a short sample, not an average over the interval.
-/// <c>cpu_busy_percent</c> counts I/O wait as idle, like <c>top</c>. The <c>float4</c> output is rounded to two places in the statement.</para>
-///
-/// <para>Disk: the row carries the mount that holds <c>data_directory</c> (longest mount point that is a path prefix, matched on whole segments) as
-/// <c>data_dir_*</c>, and every mount as the <c>disks</c> JSON array, largest first, capped at <see cref="MaxDisks"/> plus one (the extra entry shows the list was cut).
-/// <c>pg_settings</c> returns NULL, not an error, for <c>data_directory</c> when the login may not see it, so the data directory columns are NULL and the rest is stored.</para>
-///
-/// <para>Aurora does not allow the extension, so <see cref="AppliesTo"/> is false there. RDS cannot be told from self-hosted (<c>IsAwsRds</c> is a SQL Server fact),
-/// so an RDS endpoint takes the missing-extension path.</para>
+/// <para>It needs <c>CREATE EXTENSION system_stats</c> (<see cref="PgExtensionInstallKind.CreateExtension"/>) and
+/// <c>GRANT monitor_system_stats TO &lt;login&gt;</c>, as <c>pg_monitor</c> cannot run it. Missing extension is
+/// <c>EXTENSION_MISSING</c> (42883), missing grant <c>PERMISSIONS</c> (42501), and the read answers <c>precondition</c>.</para>
+/// <para>CPU is a short sample (about 150 ms on Linux), not an interval average. <c>cpu_busy_percent</c> counts I/O wait as idle.</para>
+/// <para>Disk: <c>data_dir_*</c> is the mount holding <c>data_directory</c> (longest path-segment prefix). <c>disks</c> is JSON,
+/// largest first, capped at <see cref="MaxDisks"/> plus one (the extra shows the cut). <c>pg_settings</c> gives NULL, not an error,
+/// for a hidden <c>data_directory</c>, so those columns are NULL and the rest is stored.</para>
+/// <para>Aurora disallows the extension, so <see cref="AppliesTo"/> is false there. RDS cannot be told from self-hosted
+/// (<c>IsAwsRds</c> is a SQL Server fact), so it takes the missing-extension path.</para>
 /// </summary>
 public sealed class PgHostStatsCollector : PostgresCollectorDefinitionBase<PgHostStatsCollector.Row>
 {
@@ -53,12 +47,12 @@ public sealed class PgHostStatsCollector : PostgresCollectorDefinitionBase<PgHos
     public static IReadOnlyList<string> NotRealFileSystems { get; } =
         ["squashfs", "iso9660", "udf", "tmpfs", "devtmpfs", "overlay", "proc", "sysfs", "cgroup", "cgroup2", "devpts", "autofs", "nsfs", "ramfs"];
 
-    /// <param name="CpuBusyPercent">Percent of the sample the processors were busy, I/O wait counted as idle. NULL when the extension returned no CPU row.</param>
-    /// <param name="CpuIowaitPercent">Percent of the sample spent waiting on I/O. NULL on Windows.</param>
-    /// <param name="CpuCount">The larger of the two processor counts the extension reports, the denominator for load per processor.</param>
-    /// <param name="MemoryUsedBytes">The extension's own used figure. Whether it counts page cache is the operating system's definition, so the cache is stored beside it.</param>
+    /// <param name="CpuBusyPercent">Percent of the sample busy, I/O wait counted as idle. NULL with no CPU row.</param>
+    /// <param name="CpuIowaitPercent">Percent waiting on I/O. NULL on Windows.</param>
+    /// <param name="CpuCount">The larger of the two reported processor counts, the load-per-processor denominator.</param>
+    /// <param name="MemoryUsedBytes">The extension's own used figure. Page cache treatment is OS-defined, so cache is stored too.</param>
     /// <param name="LoadAvg1M">NULL on Windows, which has no load average.</param>
-    /// <param name="DataDirMount">The mount that holds the data directory, NULL when <c>data_directory</c> is not visible to the login or no mount matches it.</param>
+    /// <param name="DataDirMount">Mount holding the data directory. NULL when hidden from the login or unmatched.</param>
     /// <param name="Disks">A JSON array of mounts with their sizes, largest first.</param>
     public readonly record struct Row(
         double? CpuBusyPercent,

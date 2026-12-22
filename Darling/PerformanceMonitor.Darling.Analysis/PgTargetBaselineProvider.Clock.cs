@@ -14,25 +14,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The PostgreSQL target's clock for the hour-of-week bucket key (#3691, #3749).
-///
-/// <para>#3749 re-keyed every hour-of-week bucket to the target's LOCAL clock from <c>server_properties</c>, which only the SQL Server collectors write.
-/// A PostgreSQL target has no such row, so its buckets stayed UTC and smeared across DST.</para>
-///
-/// <para>A PostgreSQL target publishes its clock in <c>pg_server_config</c>: <c>TimeZone</c> holds the IANA name. A zone id knows when the offset
-/// changes, which is the DST fix. <c>TimeZoneInfo.FindSystemTimeZoneById</c> resolves IANA names natively on Linux and macOS and through ICU on Windows
-/// (#3749). The override hands the resolver <c>(null, setting)</c> and inherits the <c>$4..$6</c> bind, the cached <c>LocalClockWindow</c> and the
-/// census that forbids a bare <c>collection_time</c> key. <c>UTC</c> resolves to offset 0.</para>
-///
-/// <para>The row is the latest snapshot at or before the window end, session-scoped sources excluded, as
-/// <c>PgTargetFactCollector.PgTargetConfigSnapshotSql</c> does. The anchor is <c>MAX(collection_time) &lt;= $2</c> because an analysis window can be
-/// historical (<c>compare_analysis</c>, an anchored <c>analyze_server</c>). The <c>source</c> exclusion
-/// (<c>DarlingPgServerConfigReader.SessionScopedSources</c>) matters more here than for the config facts: a client routinely sets <c>TimeZone</c> for its
-/// own session (libpq's <c>PGTZ</c>), and such a snapshot describes the collector's connection, not the server. It yields no row and the buckets
-/// key on UTC for that compute. An older snapshot is not substituted. No snapshot at all (config collector off, or a store older than V102) is the same.</para>
-///
-/// <para>It does not stamp the zone on anomaly facts: <c>baseline_hour</c> and <c>baseline_dow</c> are the bucket's key and
-/// <c>BaselineContextFormatter</c> prints them as target-local hour. It never consults <c>server_properties</c> for a PostgreSQL target.</para>
+/// The PostgreSQL target's clock for the hour-of-week bucket key (#3691, #3749). A PostgreSQL target has no
+/// <c>server_properties</c> row, so its clock is <c>TimeZone</c> (an IANA name) in <c>pg_server_config</c>. A zone id knows DST,
+/// and <c>TimeZoneInfo.FindSystemTimeZoneById</c> resolves IANA on every OS (ICU on Windows). The override hands the resolver
+/// <c>(null, setting)</c> and inherits the <c>$4..$6</c> bind, the cached <c>LocalClockWindow</c> and the source check that
+/// forbids a bare <c>collection_time</c> key.
+/// <para>The row is the latest snapshot at or before the window end (windows can be historical), session-scoped sources
+/// (<c>DarlingPgServerConfigReader.SessionScopedSources</c>) excluded as <c>PgTargetFactCollector.PgTargetConfigSnapshotSql</c>
+/// does: a client sets <c>TimeZone</c> for its own session (<c>PGTZ</c>), so that describes the collector's connection. Then no
+/// row and buckets key on UTC, with no older snapshot substituted. The same with no snapshot at all.</para>
+/// <para>It does not stamp the zone on anomaly facts, and never reads <c>server_properties</c> for a PostgreSQL target.</para>
 /// </summary>
 public sealed partial class PgTargetBaselineProvider
 {

@@ -17,14 +17,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One point on the Session Stats trend: a server-wide session-summary snapshot from <c>session_summary_stats</c>, the status-count breakdown behind the chart's seven series
-/// plus the attribution columns (top application, top host, distinct databases) the summary panel shows.
+/// One server-wide Session Stats trend point from <c>session_summary_stats</c>: status counts plus the top application,
+/// top host and distinct databases.
 /// </summary>
 /// <remarks>
-/// The source is the server-wide <c>session_summary_stats</c> table (view <c>v_session_summary_stats</c>, <see cref="PerformanceMonitor.Collectors.SessionSummaryStatsCollector"/>,
-/// the port of <c>install/36_collect_session_stats.sql</c>), one aggregate row per collection with all twelve columns of the Dashboard's <c>SessionStatsItem</c>.
-/// It is not the per-application <c>session_stats</c> table (view <c>v_session_stats</c>) that FinOps' Application Connections read uses, which lacks the
-/// background, idle, waiting-for-memory, host and database columns. The names differ so the two never collide.
+/// View <c>v_session_summary_stats</c> (<see cref="PerformanceMonitor.Collectors.SessionSummaryStatsCollector"/>), not
+/// the per-application <c>session_stats</c> / <c>v_session_stats</c> that FinOps' Application Connections reads.
 /// </remarks>
 public sealed record SessionStatsPoint(
     DateTime CollectionTime,
@@ -45,13 +43,11 @@ public sealed record SessionStatsPoint(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The Session Stats trend read: every server-wide session-summary snapshot in the window, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234),
-    /// so the chart plots the status counts and the summary panel reads the latest bucket's attribution columns (the shape of the Dashboard's <c>GetSessionStatsAsync</c>).
-    /// Runs on the <c>v_session_summary_stats</c> passthrough view. Both bounds are inclusive (<c>&gt;= $2 AND &lt;= $3</c>, naive UTC via <see cref="AddWindowParameters"/>).
-    /// <para>#4234: the eight status/count columns are gauges (ruling item 2), so a bucket's value is the average of its collections.
-    /// The four attribution columns (top application/host and their connection counts) cannot be averaged, so <c>latest</c> carries the last physical collection's
-    /// values inside each bucket (<c>DISTINCT ON</c>, newest first). <c>first_collection_time</c>/<c>collection_count</c> let the C# reader stamp a bucket that
-    /// merged nothing at its one collection's raw time (ruling item 3). $4 the bucket width in minutes.</para>
+    /// The Session Stats trend read on <c>v_session_summary_stats</c>, bucketed to <see cref="TrendBudget.Chart"/>'s budget
+    /// (#4234). Both bounds are inclusive (naive UTC via <see cref="AddWindowParameters"/>).
+    /// <para>Status counts are gauges, averaged per bucket. The attribution columns cannot be averaged, so <c>latest</c>
+    /// takes each bucket's last collection. <c>first_collection_time</c>/<c>collection_count</c> let the reader stamp an
+    /// unmerged bucket at its raw time. $4 is the bucket width in minutes.</para>
     /// </summary>
     public static readonly string SessionStatsSql = ServerTrendSql.SessionSummary;
 

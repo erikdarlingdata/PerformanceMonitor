@@ -89,16 +89,16 @@ public sealed class PlanNavigationController
     }
 
     /// <summary>
-    /// Re-executes <paramref name="queryText"/> against the monitored server (after confirmation) with SET STATISTICS XML ON
-    /// and opens the captured actual plan. Does nothing when there is no query text (procedure rows carry only a name). The
-    /// prompt names the server and database, shows the query text, and leads with the data-modification warning when the
-    /// stored plan shows the query writes data or is missing or unreadable (#5639).
+    /// After confirmation, re-executes <paramref name="queryText"/> on the monitored server with SET STATISTICS XML ON
+    /// and opens the actual plan. No-op without query text (procedure rows). The prompt leads with a data-modification
+    /// warning when the stored plan writes data or is missing or unreadable (#5639).
     /// </summary>
-    /// <param name="fetchPlanXml">Reads the stored plan the data-modification check judges, BEFORE the prompt. Null, a null
-    /// result or a failed read all count as "no plan", which shows the warning.</param>
-    /// <param name="databaseCount">How many databases the row's figures cover (FinOps High Impact, #7695). Above 1, the prompt says the query also ran in the others.</param>
-    /// <param name="target">The server this click was made against, when the host can change its server between clicks (the
-    /// shared FinOps tab). The prompt and the run use it, and the run stops if the host's selection moved off it.</param>
+    /// <param name="fetchPlanXml">Reads the stored plan for that check BEFORE the prompt. Null, a null result or a
+    /// failed read count as "no plan" and show the warning.</param>
+    /// <param name="databaseCount">How many databases the row's figures cover (FinOps High Impact, #7695). Above 1, the
+    /// prompt says the query also ran in the others.</param>
+    /// <param name="target">The server clicked, when the host can change server between clicks (shared FinOps tab).
+    /// Prompt and run use it, and the run stops if the selection moved.</param>
     public async Task GetActualPlanAsync(string? queryText, string databaseName, string label,
         Func<Task<string?>>? fetchPlanXml = null, string? isolationLevel = null, ActualPlanRunTarget? target = null, int databaseCount = 1)
     {
@@ -219,13 +219,11 @@ public sealed class PlanNavigationController
     }
 
     /// <summary>
-    /// The server one "Get Actual Plan" click was made against, captured at click time by a host whose selected server can
-    /// change while the plan lookup or prompt is open (#5639). <see cref="ServerName"/> is what the prompt names,
-    /// <see cref="IsCurrent"/> is false once the selection moved on (which stops the request), and the run goes against that
-    /// server's connection.
-    /// <para>The run is reachable only from the controller's gated <c>GetActualPlanAsync</c>: the executor sits in a private
-    /// field behind <see cref="IActualPlanRunner"/>. An <c>internal</c> member would not do, since this assembly grants
-    /// internals to both host apps.</para>
+    /// The server one "Get Actual Plan" click was made against, captured at click time because the selection can change
+    /// while the lookup or prompt is open (#5639). The prompt names <see cref="ServerName"/>, the run uses that server,
+    /// and a false <see cref="IsCurrent"/> stops the request.
+    /// <para>Runnable only from the controller's gated <c>GetActualPlanAsync</c>: the executor sits in a private field
+    /// behind <see cref="IActualPlanRunner"/>, since <c>internal</c> would be visible to both host apps.</para>
     /// </summary>
     public sealed class ActualPlanRunTarget : IActualPlanRunner
     {
