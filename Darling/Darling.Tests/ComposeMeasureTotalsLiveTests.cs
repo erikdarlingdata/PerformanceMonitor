@@ -14,11 +14,11 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Storage.Compose;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>
 /// #12594: a source that holds one row per program, file, pool, clerk or cache type reads as the total of a capture, and a stored -1
