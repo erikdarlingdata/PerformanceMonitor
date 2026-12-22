@@ -19,17 +19,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V347 (#10935): <c>collect.server_properties.database_guid</c> and <c>collect.database_size_stats.database_guid</c>. On Azure SQL
-/// Database both hold <c>sys.dm_user_db_resource_governance.logical_database_guid</c>, which Microsoft documents as constant for
-/// the life of a user database, rename or service objective change included. The PerfCast limits compare the objective read's guid
-/// with the file rows' guid to tell a scale from another database of the same name. NULL means unknown: other engines, rows from
-/// before this rung, or a refused read.
-///
-/// <para>A follow-up UPDATE onto the rows the COPY just stored writes them, not payload columns: <c>PayloadColumns</c> are shared
-/// with Lite's DuckDB schema and its positional appender, which lack the columns (as #10573 and #10597).</para>
-///
-/// <para>Rollback needs no step: two nullable columns with no DEFAULT. An older build's COPY names its own columns and no older
-/// read names these.</para>
+/// V347 (#10935): <c>database_guid</c> on <c>collect.server_properties</c> and <c>collect.database_size_stats</c>.
+/// On Azure SQL Database it is <c>logical_database_guid</c>, documented as constant for a database's life, and the
+/// PerfCast limits use it to tell a scale from another database of the same name. NULL means unknown.
+/// <para>A follow-up UPDATE after the COPY writes it: <c>PayloadColumns</c> are shared with Lite's DuckDB schema and
+/// positional appender, which lack it (as #10573 and #10597). Rollback needs no step (nullable, no DEFAULT).</para>
 /// </summary>
 public static class DatabaseGuidFacts
 {

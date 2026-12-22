@@ -41,10 +41,8 @@ public static class McpResponseBudget
     public const int CollectionLogPerServerDefaultLimit = 58;
 
     /// <summary>
-    /// #6180: how many leading items of a list fit <paramref name="budgetBytes"/>. The reply is serialized through
-    /// <paramref name="serializeFirst"/> with the first <c>n</c> items, so the envelope counts against the budget, and the
-    /// largest <c>n</c> that fits wins (bisection: the size only grows with <c>n</c>). At least <paramref name="minimum"/>
-    /// items are kept, so one item bigger than the budget is answered whole. Items are never trimmed, only left off the end.
+    /// #6180: the largest count of leading items whose full reply (envelope included) fits <paramref name="budgetBytes"/>.
+    /// At least <paramref name="minimum"/> items are kept even over budget, and items are left off the end, never trimmed.
     /// </summary>
     /// <param name="total">How many items there are.</param>
     /// <param name="serializeFirst">The full reply for the first <c>n</c> items.</param>
@@ -87,10 +85,9 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// #12204: <see cref="FitPrefix"/> for rows of unequal worth. The highest <paramref name="rank"/> is left off first, equal
-    /// ranks in reply order. A reply that fits is <paramref name="serialize"/> with nothing left off. Past the budget the longest
-    /// run of best-ranked items that fits is kept, in reply order, and <paramref name="serialize"/> receives the kept and the
-    /// left-off items so the reply can name what it dropped. At least <paramref name="minimum"/> items are kept.
+    /// #12204: <see cref="FitPrefix"/> for rows of unequal worth: the highest <paramref name="rank"/> is left off first,
+    /// kept rows stay in reply order, and <paramref name="serialize"/> receives kept and left-off items.
+    /// At least <paramref name="minimum"/> items are kept.
     /// </summary>
     /// <returns>The count kept and the reply for it.</returns>
     public static (int Count, string Json) FitPrefixByRank<T>(
@@ -145,10 +142,9 @@ public static class McpResponseBudget
 
     /// <summary>
     /// #12204, #12214: the <c>rank</c> of <see cref="FitPrefixByRank"/> for a get_collection_health row, lowest kept longest.
-    /// A row that compacts (<paramref name="compactEligible"/>) goes first. Of the rest: an error or denied run is
-    /// <see cref="CutFailing"/>, a band (<paramref name="healthStatus"/>, ordinal) other than HEALTHY is <see cref="CutNotHealthy"/>,
-    /// a zero the finding explains (<paramref name="explainedZero"/>, #9086) is <see cref="CutExplainedZero"/>, and any other row is
-    /// <see cref="CutNeedsLook"/>. Rows appended after the logged ones rank <see cref="CutAppended"/> and are not ranked here.
+    /// A compacting row is cut first. Of the rest, errors or denials give <see cref="CutFailing"/>, a band other than HEALTHY
+    /// <see cref="CutNotHealthy"/>, an explained zero (#9086) <see cref="CutExplainedZero"/>, else <see cref="CutNeedsLook"/>.
+    /// Appended rows rank <see cref="CutAppended"/> and are not ranked here.
     /// </summary>
     public static int CollectionHealthCutRank(
         bool compactEligible, bool explainedZero, string? healthStatus, long errorCount, long permissionDeniedCount) =>
@@ -308,11 +304,9 @@ public static class McpResponseBudget
         CapArray(payload, arrayKey, order, noun, remedy is null ? null : _ => remedy, budgetBytes, "truncated", "budget_note", null);
 
     /// <summary>
-    /// The general form of <see cref="CapPage(System.Text.Json.Nodes.JsonObject, string, string, string, string?, int)"/> for a read
-    /// whose payload already uses <c>truncated</c> or <c>window_truncated</c>, or carries counts of the cut array (#8812). The cut is
-    /// written under <paramref name="truncatedKey"/> and <paramref name="noteKey"/>, the remedy is built from the kept count, and
-    /// <paramref name="onKept"/> rewrites the payload's counts. With <paramref name="keepNewest"/> the first rows are left off and the
-    /// last that fit are kept, so a trend keeps its newest points.
+    /// #8812: <see cref="CapPage(System.Text.Json.Nodes.JsonObject, string, string, string, string?, int)"/> for a payload
+    /// that already uses <c>truncated</c> or <c>window_truncated</c>, or counts the cut array, so the cut is written under
+    /// its own keys and <paramref name="onKept"/> rewrites the counts. <paramref name="keepNewest"/> cuts the first rows.
     /// </summary>
     public static string CapArray(
         System.Text.Json.Nodes.JsonObject payload, string arrayKey, string order, string noun, Func<int, string?>? remedyForKept, int budgetBytes,
@@ -383,11 +377,10 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// Keeps a time-binned grid inside <paramref name="budgetBytes"/> (#11910): the newest whole bins that fit, because a bin with
-    /// missing cells reads as "nothing ran there". <paramref name="serialize"/> writes the reply for the cells it is given, oldest bin
-    /// first, and that is the reply when everything fits. A cut reply adds <c>budget_truncated</c> true, <c>truncated</c> true (#12398),
-    /// <c>budget_note</c> naming the <c>bucket_minutes</c> that fits the window, and <c>as_of</c> for the bins before the first kept.
-    /// At least one bin is kept. A reply that fits carries neither budget key and its <c>truncated</c> is the cell cap's.
+    /// #11910: keeps a time-binned grid inside <paramref name="budgetBytes"/> by keeping the newest whole bins (at least
+    /// one), because a bin with missing cells reads as "nothing ran there". <paramref name="serialize"/> gets cells oldest
+    /// bin first. Only a cut reply adds <c>budget_truncated</c>, <c>budget_note</c> and <c>as_of</c>, and sets
+    /// <c>truncated</c> (#12398).
     /// </summary>
     public static string CapBinnedGrid<TCell>(
         IReadOnlyList<TCell> cells, Func<TCell, DateTime> binOf, Func<IReadOnlyList<TCell>, string> serialize,

@@ -8,16 +8,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The latch and spinlock contention MCP tools, get_latch_stats and get_spinlock_stats, over Lite's DuckDB store. Each wraps the
-/// latest-snapshot reader: cumulative counters plus the last collection interval's delta. Stored reads, no live hit.
-///
-/// <para>
-/// A restart or first-sample row stores <c>sample_interval_seconds = 0</c> beside deltas of 0 that were never measured (#3540).
-/// Both SKUs publish it the same way (#3653 A16): <c>delta_*</c>, the per-second rates and <c>interval_seconds</c> are null.
-/// <see cref="KnownInterval"/> and <see cref="PerSecond"/> are the rule, and
-/// <c>McpPageContractTests.TheSameToolName_SpellsTheUnknowableRowTheSameWay_OnBothSkus</c> holds the key set equal. A pre-v60 row
-/// publishes its deltas with <c>interval_seconds</c> and the rates null, because one snapshot row has no predecessor to rate against.
-/// </para>
+/// get_latch_stats and get_spinlock_stats over Lite's DuckDB store: cumulative counters plus the last interval's delta.
+/// <para>A restart or first sample stores <c>sample_interval_seconds = 0</c> with unmeasured 0 deltas (#3540), so
+/// both SKUs publish <c>delta_*</c>, the rates and <c>interval_seconds</c> as null (#3653), by
+/// <see cref="KnownInterval"/> and <see cref="PerSecond"/>. A pre-v60 row keeps its deltas but has no rates.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpLatchSpinlockTools

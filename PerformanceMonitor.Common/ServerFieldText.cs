@@ -13,16 +13,13 @@ using System.Text;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one rule every path that takes a server's display name, host, database or login applies to the text (#9787).
-/// None of the four holds a character that would start what reads as a second entry in a log, a drift warning or a
-/// printed command, or change what a reader sees: a C0 or C1 control character (DEL included), U+2028, U+2029, a
-/// bidirectional embedding, override or isolate (U+202A to U+202E, U+2066 to U+2069), or a tag character (U+E0000 to
-/// U+E007F). The rest of the Unicode format category is accepted: the zero-width joiner and non-joiner are part of
-/// ordinary words in Persian and several Indic scripts, and the left-to-right and right-to-left marks are part of
-/// Hebrew and Arabic text. Every add and edit surface calls <see cref="Refusal"/>, so all refuse alike.
-///
-/// <para>A row saved before the rule can still hold one. <see cref="Escape"/> writes a value into a log or printed
-/// line with every control and format character as visible <c>\uXXXX</c> text.</para>
+/// The one rule for text in a server's display name, host, database or login (#9787). Refused: C0/C1 controls (DEL
+/// included), U+2028, U+2029, bidi embeddings, overrides and isolates (U+202A-202E, U+2066-2069) and tag characters
+/// (U+E0000-E007F), which could fake a log or command line or change what a reader sees. Other format characters are
+/// accepted: zero-width joiners and LRM/RLM are ordinary in several scripts. Every add and edit surface calls
+/// <see cref="Refusal"/>.
+/// <para>Older rows can still hold one, so <see cref="Escape"/> writes control and format characters as visible
+/// <c>\uXXXX</c> text in logs and printed lines.</para>
 /// </summary>
 public static class ServerFieldText
 {

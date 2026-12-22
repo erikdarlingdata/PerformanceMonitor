@@ -23,16 +23,10 @@ public enum LiteRecommendationSeverity
 }
 
 /// <summary>
-/// A single Lite Recommendations row, a plain object with no WPF dependency so the reader's mapping is testable without a UI or
-/// database. Built by <see cref="LiteRecommendationsReader"/> from an <see cref="PerformanceMonitor.Analysis.AnalysisFinding"/>.
-///
-/// <para>
-/// Lite offers a COPYABLE remediation command and has NO in-app Apply path (#2138). The cause is Lite's store: its DuckDB file is
-/// per-workstation, so two operators on one server would each hold half of a remediation journal, and the auto-force bot's
-/// own-forces-only invariant needs one shared store. A card offers the diagnosis, the copy-paste T-SQL rendered from the persisted
-/// <see cref="PerformanceMonitor.Analysis.RemediationAction"/> by the shared renderer the Darling viewer uses (byte-identical),
-/// and an "Ask AI" MCP prompt.
-/// </para>
+/// One Lite Recommendations row, built by <see cref="LiteRecommendationsReader"/> with no WPF dependency.
+/// <para>Lite offers copy-paste remediation and has NO Apply path (#2138): its per-workstation DuckDB would split the
+/// remediation journal between operators, and the auto-force bot's own-forces-only rule needs one shared store. The
+/// T-SQL comes from <see cref="PerformanceMonitor.Analysis.RemediationAction"/> via the Darling viewer's renderer.</para>
 /// </summary>
 public sealed class LiteRecommendationItem
 {

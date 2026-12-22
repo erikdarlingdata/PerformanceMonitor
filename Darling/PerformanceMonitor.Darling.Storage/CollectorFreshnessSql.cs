@@ -13,17 +13,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The lower bound on <c>collection_time</c> for a collector's newest reading to still count as current: now minus the larger of a fixed floor
-/// and a multiple of the interval the collector is scheduled at on that server, so a collector scheduled slower than the floor is not read as
-/// stopped between samples (#7196, #9013).
-/// <para>The interval is the scheduler's: the server's row in <c>config_collector_schedules</c>, else the fleet-wide row, else the shipped
-/// default. The two lookups are keyed scalar subqueries, not a join that could multiply rows. A row of 0 means on-load only, which the scheduler
-/// re-runs every <see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/> (<see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/>),
-/// so 0 is bounded by that interval, not read as the floor. A server row of 0 wins over a fleet row, as in the scheduler.</para>
-/// <para>A disabled collector collects nothing more, so its cutoff is the floor alone (#9139). <c>enabled</c> resolves as
-/// <c>StoreConfigProvider.ResolveSchedule</c> does, column by column: the server's row, else the fleet row, else
-/// <see cref="CollectorScheduleDefaults.Entry.DefaultEnabled"/>. A NULL on the server row falls through to the fleet row, so a server row that sets
-/// only the interval does not re-enable a collector the fleet row switched off.</para>
+/// The <c>collection_time</c> floor for a collector's newest reading to count as current: now minus the larger of a
+/// fixed floor and a multiple of its scheduled interval on that server (#7196, #9013).
+/// <para>The interval resolves as in the scheduler: server row in <c>config_collector_schedules</c>, else fleet row,
+/// else default. 0 means on-load only, bounded by <see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/>, and
+/// a server 0 wins over a fleet row.</para>
+/// <para>A disabled collector gets the floor alone (#9139). <c>enabled</c> resolves column by column (server, fleet,
+/// default), so a server row setting only the interval does not re-enable a fleet-disabled collector.</para>
 /// </summary>
 public static class CollectorFreshnessSql
 {

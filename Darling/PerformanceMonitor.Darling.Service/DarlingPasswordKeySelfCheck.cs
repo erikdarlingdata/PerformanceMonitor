@@ -20,15 +20,10 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The hidden <c>--self-check-password-key &lt;vector-path&gt;</c> verb (#5366): runs the real password key code in a
-/// fresh temporary directory and exits non-zero on any failure. The Linux store workflow runs it inside the built image,
-/// because the Windows test project never reaches the Unix owner, link-count and file-identity calls.
-///
-/// <para>Groups: the key file (generate, read mode, owner and link count back, reload to the same key id, refuse a wider
-/// mode and a second name), the external key loader (#8006), the file identity (a hard link gives one identity), and the
-/// vector (a value sealed on another platform opens here and stops opening when a bound field changes). A check that
-/// cannot be made counts as a failure.</para>
-///
-/// <para>The vector is a JSON test vector in the repository. Its key belongs to no installation.</para>
+/// temporary directory and exits non-zero on failure. The Linux store workflow runs it in the built image, since the
+/// Windows tests never reach the Unix owner, link-count and file-identity calls.
+/// <para>Covers the key file, the external key loader (#8006), file identity and a cross-platform test vector whose key
+/// belongs to no installation. A check that cannot be made counts as a failure.</para>
 /// </summary>
 internal static class DarlingPasswordKeySelfCheck
 {

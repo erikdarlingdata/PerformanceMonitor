@@ -13,11 +13,8 @@ using System.Data.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Everything engine-specific about executing a collector: opening a connection, building a command with the
-/// collector's parameters, and naming a driver exception. One implementation per <see cref="CollectorTargetEngine"/>.
-/// <para>It lives in the dependency-free collector library and speaks only <see cref="System.Data.Common"/>, so that
-/// library keeps zero PackageReferences. The implementations live where the drivers are (the Darling service
-/// references both Microsoft.Data.SqlClient and Npgsql).</para>
+/// The engine-specific part of executing a collector, one implementation per <see cref="CollectorTargetEngine"/>.
+/// It speaks only <see cref="System.Data.Common"/> so this library keeps zero PackageReferences.
 /// </summary>
 public interface ITargetProvider
 {
@@ -37,33 +34,26 @@ public interface ITargetProvider
     DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds);
 
     /// <summary>
-    /// Names a driver exception in engine-neutral terms. Returns <see cref="CollectorTargetFault.Unclassified"/> for
-    /// anything not recognized, so an unexpected failure stays loud.
-    /// <para><paramref name="yieldsOnLockTimeout"/> is passed in because whether a lock timeout is a yield or an error is
-    /// a property of the collector, not the engine: only a definition that sets a short lock timeout may treat one as a
-    /// yield.</para>
+    /// Names a driver exception in engine-neutral terms. Anything unrecognized is
+    /// <see cref="CollectorTargetFault.Unclassified"/>, so it stays loud.
+    /// <para><paramref name="yieldsOnLockTimeout"/> is a property of the collector: only a definition that sets a short
+    /// lock timeout may treat one as a yield.</para>
     /// </summary>
     CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout);
 
     /// <summary>
-    /// Rewrites <paramref name="connectionString"/> to point at a different database on the same server, leaving every
-    /// other setting alone.
-    /// <para>PostgreSQL has no cross-database query and a connection is bound to one database, so switching the
-    /// connection's catalog is the one fan-out shape both engines support. SQL Server could also prefix the query
-    /// (<c>EXECUTE [db].sys.sp_executesql</c>).</para>
+    /// Points <paramref name="connectionString"/> at another database on the same server, changing nothing else.
+    /// <para>PostgreSQL has no cross-database query, so switching the catalog is the fan-out shape both engines support.</para>
     /// </summary>
     string WithDatabase(string connectionString, string databaseName);
 
     /// <summary>
-    /// Where to ask for the fan-out database list, and what to ask: the connection string the enumeration runs on plus
-    /// the query, coupled because SQL Server reads <c>sys.databases</c> from <c>master</c> while PostgreSQL reads the shared
-    /// catalog <c>pg_database</c> from whichever database is connected.
-    /// <para>What to do when enumeration fails stays with the runner: on Azure SQL DB an inaccessible master has a
-    /// fallback (the one connected database), but on PostgreSQL a login that cannot read <c>pg_database</c> cannot monitor
-    /// the server at all.</para>
-    /// <para><paramref name="databaseScope"/> is the per-collector allow-list (#3477), applied inside the enumeration
-    /// query beside the exclusion so both match names under the engine's own comparison, never client-side. Null or empty
-    /// is unscoped, and the exclusion still wins (scoped-in AND NOT excluded).</para>
+    /// The connection string and query that list the fan-out databases: SQL Server reads <c>sys.databases</c> from
+    /// <c>master</c>, PostgreSQL reads <c>pg_database</c> from any database.
+    /// <para>Failure handling is the runner's: Azure SQL DB falls back to the connected database when master is
+    /// inaccessible, but a PostgreSQL login that cannot read <c>pg_database</c> cannot monitor the server.</para>
+    /// <para><paramref name="databaseScope"/> is the per-collector allow-list (#3477), applied in the query so names
+    /// match under the engine's own comparison. Null or empty is unscoped, and the exclusion still wins.</para>
     /// </summary>
     (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
         string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope);

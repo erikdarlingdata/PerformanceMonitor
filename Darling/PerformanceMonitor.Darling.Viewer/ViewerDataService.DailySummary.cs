@@ -90,16 +90,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// One <see cref="DailySummaryRow"/> per collected day in the half-open [fromDate, toDate) window, for the Performance
-    /// Calendar month grid.
-    ///
-    /// <para>#1661: the query-count CTE routes to the hourly or daily rollup when the window reaches past the raw retention
-    /// horizon. #1664: only when the rollups exist, since a plain-PostgreSQL store has none and keeps raw complete (42P01).</para>
-    ///
-    /// <para>#3653: each day is judged against the retention horizon (<see cref="DailySummaryRetention.StateFor"/>, as the MCP
-    /// tool does), and a purged or past-horizon day bands <see cref="DailyHealthBand.NoData"/> because the spine can name a
-    /// day (collection log 60 days, alert log 90) after every band signal is purged (30). The horizon
-    /// (<see cref="DailySummaryHorizon"/>) uses the viewer's wall clock, since a purge is a wall-clock event.</para>
+    /// One <see cref="DailySummaryRow"/> per collected day in [fromDate, toDate), for the Performance Calendar.
+    /// <para>A window past raw retention reads the rollups (#1661), only when they exist: a plain-PostgreSQL store has
+    /// none and keeps raw (#1664).</para>
+    /// <para>Each day is judged against the retention horizon (<see cref="DailySummaryRetention.StateFor"/>, as the MCP
+    /// tool does, #3653): a purged day bands <see cref="DailyHealthBand.NoData"/>, since logs outlive the band signals.
+    /// <see cref="DailySummaryHorizon"/> uses the viewer's wall clock.</para>
     /// </summary>
     public async Task<List<DailySummaryRow>> GetDailySummaryRangeAsync(
         int serverId, DateTime fromDate, DateTime toDate, CancellationToken cancellationToken = default)

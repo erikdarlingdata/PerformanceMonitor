@@ -15,15 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// I/O by who did it, to what, and why: <c>pg_stat_io</c> (PostgreSQL 16+).
-/// <para>Unlike <c>sys.dm_io_virtual_file_stats</c>, which attributes I/O to a FILE, this attributes it to a <c>(backend_type, object, context)</c> triple.
-/// The context dimension has no SQL Server counterpart: it separates ordinary buffer-pool traffic from sequential scans that bypass it (<c>bulkread</c>),
-/// vacuum's ring buffer and WAL replay.</para>
-/// <para>NULL is preserved and never coalesced to zero. PostgreSQL uses NULL for "this counter does not apply to this combination" (the checkpointer performs no reads,
-/// <c>bulkread</c> never extends a relation). On Aurora the write-side counters are NULL or zero because backends do not write data files. Storing 0 would
-/// claim a measurement never taken and a write-latency average would divide by it.</para>
-/// <para>Cluster-wide, so no per-database fan-out, and valid on a standby, where a replica's own read traffic and <c>walreplay</c> context are the finding.
-/// The small row count per snapshot is why a per-minute cadence is affordable.</para>
+/// <c>pg_stat_io</c> (PostgreSQL 16+): I/O by <c>(backend_type, object, context)</c>, not by file. Context separates
+/// buffer-pool I/O from <c>bulkread</c>, vacuum's ring buffer and WAL replay.
+/// <para>NULL means the counter does not apply and is never coalesced to 0, which would fake a measurement and skew
+/// latency averages. Aurora write counters are NULL or zero because backends do not write data files.</para>
+/// <para>Cluster-wide, so no per-database fan-out, and valid on a standby.</para>
 /// </summary>
 public sealed class PgIoStatsCollector : PostgresCollectorDefinitionBase<PgIoStatsCollector.Row>
 {

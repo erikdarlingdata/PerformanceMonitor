@@ -15,16 +15,12 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V322 (#9863): drops <c>collect.idx_query_stats_host_hourly_hash</c>, the <c>(server_id, query_hash, bucket)</c>
-/// index of the hourly host rollup. V287 still creates it, so a fresh store makes the empty index and removes it
-/// in the same ladder.
-/// <para>Its only reader, the query-tag filter, is served by <c>ux_query_stats_host_hourly</c>. The index costs
-/// the hourly build random-leaf writes.</para>
-/// <para>A plain <c>DROP INDEX</c> takes <c>ACCESS EXCLUSIVE</c> on the rollup for an instant and cannot be
-/// <c>CONCURRENTLY</c> inside the migration's transaction.</para>
-/// <para>The service re-asserts the drop on each start (<see cref="ReassertAsync"/>), because a store stamped V322
-/// that holds the index again would keep it, and the viewer reads the index's absence as the V322 mark. It reads
-/// the catalog first and takes no lock while the index is absent.</para>
+/// V322 (#9863): drops <c>collect.idx_query_stats_host_hourly_hash</c> from the hourly host rollup, which costs the build
+/// random-leaf writes. Its only reader is served by <c>ux_query_stats_host_hourly</c>. V287 still creates it.
+/// <para>A plain <c>DROP INDEX</c> takes <c>ACCESS EXCLUSIVE</c> briefly, and cannot be <c>CONCURRENTLY</c> in the
+/// migration's transaction.</para>
+/// <para><see cref="ReassertAsync"/> re-drops it on each start, since the viewer reads its absence as the V322 mark. It
+/// reads the catalog first and takes no lock while it is absent.</para>
 /// </summary>
 public static class HostHourlyHashIndexDrop
 {
