@@ -67,7 +67,7 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgActivityInnerTabIndex,
             "activity",
             "Activity",
-            /* pg_function_stats (V399, #12757) is placed and not yet drawn: get_pg_top_functions serves it over MCP. */
+            /* pg_function_stats (V399, #12757) is drawn on the Functions sub-tab, ordered by self time. */
             new[] { "pg_blocking", "pg_lock_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "pg_function_stats" },
             /* pg_instance_events and pg_instance_metrics (V367, #12056) are the control plane's own events and the CloudWatch signals of an
                Aurora or RDS instance, and pg_instance_cluster (#12056) is the cluster shape and pending maintenance the web Activity tab and

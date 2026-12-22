@@ -523,6 +523,23 @@ export const PG_TOP_FINGERPRINT_COLUMNS = [
   { key: "slowest_to_fastest_x", label: "Slowest / Fastest", format: "num1" },
 ];
 
+/* #12757: the Top Functions grid (get_pg_top_functions). One row per function and overload, so the name carries its arguments. */
+const pgFunctionName = (row) => (row.schema ? row.schema + "." : "") + row.function + "(" + (row.identity_arguments || "") + ")";
+
+export const PG_TOP_FUNCTION_COLUMNS = [
+  { key: "function", label: "Function", mono: true, wrap: true, render: pgFunctionName, sortValue: pgFunctionName, copyValue: pgFunctionName },
+  { key: "database", label: "Database" },
+  { key: "language", label: "Language" },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "self_ms", label: "Self Time", format: "ms", hint: "Time in the function's own code. It excludes time spent in the functions that it calls." },
+  { key: "self_share_pct", label: "Self Share %", format: "num1", hint: "Share of the self time of the functions listed, not of the server." },
+  { key: "total_ms", label: "Total Time", format: "ms" },
+  { key: "avg_self_ms", label: "Avg Self", format: "ms" },
+  { key: "avg_total_ms", label: "Avg Total", format: "ms" },
+  { key: "last_seen", label: "Last Seen", format: "time" },
+  { key: "counter_reset", label: "Counters Restarted", format: "bool", hideWhenZero: true, hint: "A counter fell in this range, so some activity around it is not counted." },
+];
+
 /* #12050: the pick, at MODULE scope so the 60 s rebuild of the tab (a new panel every time) keeps it. Off by default, so the grid is the per-query one. */
 let pgTopByStatement = false;
 

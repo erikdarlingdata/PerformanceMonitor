@@ -385,6 +385,15 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgStatementReader.GetPgTopFingerprintsPageAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>#12757: the Functions sub-tab, time per function ordered by self time, the read <c>get_pg_top_functions</c> serves.</summary>
+    public Task<DarlingPgFunctionStatsReader.PgFunctionPage> GetPgTopFunctionsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgFunctionStatsReader.GetTopFunctionsAsync(_dataSource, serverId, startUtc, endUtc, databaseName: null, orderByTotal: false, limit, cancellationToken);
+
+    /// <summary>#12757: the collected <c>track_functions</c> setting, which says why the Functions grid can be empty. Null when not collected.</summary>
+    public Task<string?> GetPgTrackFunctionsAsync(int serverId, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgFunctionStatsReader.GetTrackFunctionsAsync(_dataSource, serverId, endUtc, cancellationToken);
+
     /// <summary>Activity tab, panel 5 — per-database counters: temp-file spills, cache hits, deadlocks, commit split.</summary>
     public Task<List<DarlingPgDatabaseReader.PgDatabaseRow>> GetPgDatabaseStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>

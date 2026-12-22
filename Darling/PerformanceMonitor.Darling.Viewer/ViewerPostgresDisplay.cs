@@ -1037,6 +1037,71 @@ internal static class PgDisplay
                 ? "No statement with a fingerprint ran in this window: every statement's text is withheld by the sensitive filter or not stored yet (text is fetched hourly). Untick By statement to see them by query ID."
                 : null;
 
+    internal sealed class FunctionRow
+    {
+        /// <summary>schema.name(arguments), which keeps overloads apart.</summary>
+        public string Function { get; init; } = "";
+        public string DatabaseName { get; init; } = "";
+        public string Language { get; init; } = "";
+        public string Calls { get; init; } = "";
+        public string SelfTimeMs { get; init; } = "";
+        public string SelfSharePct { get; init; } = "";
+        public string TotalTimeMs { get; init; } = "";
+        public string AvgSelfMs { get; init; } = "";
+        public string AvgTotalMs { get; init; } = "";
+        public string LastSeen { get; init; } = "";
+        public string Caveats { get; init; } = "";
+        public long CallsSort { get; init; }
+        public double SelfTimeMsSort { get; init; }
+        public double? SelfSharePctSort { get; init; }
+        public double TotalTimeMsSort { get; init; }
+        public double? AvgSelfMsSort { get; init; }
+        public double? AvgTotalMsSort { get; init; }
+        public DateTime LastSeenUtc { get; init; }
+    }
+
+    /// <summary>#12757: the Functions grid's rows. Self share is of the self time of the rows listed, as in <c>get_pg_top_functions</c>.</summary>
+    internal static List<FunctionRow> FunctionRows(IReadOnlyList<DarlingPgFunctionStatsReader.PgFunctionRow> rows)
+    {
+        var listedSelf = rows.Sum(r => r.SelfTimeMs);
+        return rows.Select(r =>
+        {
+            var share = listedSelf > 0 ? 100.0 * r.SelfTimeMs / listedSelf : (double?)null;
+            var avgSelf = r.Calls > 0 ? r.SelfTimeMs / r.Calls : (double?)null;
+            var avgTotal = r.Calls > 0 ? r.TotalTimeMs / r.Calls : (double?)null;
+            return new FunctionRow
+            {
+                Function = (string.IsNullOrEmpty(r.SchemaName) ? "" : r.SchemaName + ".") + r.FunctionName + "(" + r.IdentityArguments + ")",
+                DatabaseName = r.DatabaseName,
+                Language = r.LanguageName,
+                Calls = Count(r.Calls),
+                SelfTimeMs = string.Create(CultureInfo.CurrentCulture, $"{r.SelfTimeMs:N1}"),
+                SelfSharePct = share is { } s ? string.Create(CultureInfo.CurrentCulture, $"{s:N1}%") : NotApplicableText,
+                TotalTimeMs = string.Create(CultureInfo.CurrentCulture, $"{r.TotalTimeMs:N1}"),
+                AvgSelfMs = avgSelf is { } a ? string.Create(CultureInfo.CurrentCulture, $"{a:N3}") : NotApplicableText,
+                AvgTotalMs = avgTotal is { } t ? string.Create(CultureInfo.CurrentCulture, $"{t:N3}") : NotApplicableText,
+                LastSeen = Timestamp(r.LastSeen),
+                Caveats = r.CounterReset ? "counters restarted in window" : "",
+                CallsSort = r.Calls,
+                SelfTimeMsSort = r.SelfTimeMs,
+                SelfSharePctSort = share,
+                TotalTimeMsSort = r.TotalTimeMs,
+                AvgSelfMsSort = avgSelf,
+                AvgTotalMsSort = avgTotal,
+                LastSeenUtc = r.LastSeen,
+            };
+        }).ToList();
+    }
+
+    /// <summary>#12757: what the Functions grid says when it has no rows. <c>track_functions = none</c> records nothing, which is not the same as nothing ran.</summary>
+    internal static string FunctionsEmptyNote(string? trackFunctions) => trackFunctions switch
+    {
+        "none" => "track_functions is none on this server, so PostgreSQL records no function statistics. Set it to pl (PL/pgSQL and other "
+            + "procedural languages) or all (also SQL and C functions). It takes a configuration reload, not a restart.",
+        null => "No function activity in this window. The track_functions setting has not been collected for this server.",
+        _ => $"No function was called in this window (track_functions is {trackFunctions}). A function needs two captures before its activity is counted.",
+    };
+
     internal sealed class DatabaseRow
     {
         public string DatabaseName { get; init; } = "";

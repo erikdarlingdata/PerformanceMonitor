@@ -766,6 +766,7 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
 
         await LoadPgLockStatsAsync(startUtc, endUtc, timer);
+        await LoadPgFunctionStatsAsync(startUtc, endUtc, timer);
         await LoadPgKernelStatsAsync(startUtc, endUtc, timer);
         await LoadPgPlanCaptureAsync(startUtc, endUtc, timer);
         await LoadPgDeadlocksAsync(startUtc, endUtc, timer);
@@ -912,6 +913,37 @@ public partial class ViewerServerTab
     /// The Locks sub-tab (#2544): lock mode and relation, which decide the remedy. The note leads with the queued count,
     /// because granted locks are normal.
     /// </summary>
+    /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>
+    private async Task LoadPgFunctionStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_function_stats"))
+        {
+            PgFunctionStatsGrid.ItemsSource = null;
+            ShowNote(PgFunctionStatsNote, PanelNoteParts("pg_function_stats", 0, string.Empty, string.Empty));
+            PgFunctionStatsDataStartBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        using var readFanOut = ViewerReadFanOut.Of(3);
+        var dataStartTask = Timed(timer, "PostgreSQL function stats data start read", StartPgDataStartProbe("pg_function_stats", startUtc, endUtc));
+        var settingTask = Timed(timer, "PostgreSQL track_functions read", _dataService.GetPgTrackFunctionsAsync(_server.ServerId, endUtc));
+        var pageTask = Timed(timer, "PostgreSQL top functions read", _dataService.GetPgTopFunctionsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(pageTask, settingTask), dataStartTask, "PostgreSQL Functions");
+        var page = pageTask.Result;
+        readFanOut.Release();
+
+        ClientStep(timer, "PostgreSQL top functions grid build", () => PgFunctionStatsGrid.ItemsSource = PgDisplay.FunctionRows(page.Rows));
+        UpdateTruncationBanner(PgFunctionStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Functions"), startUtc);
+
+        var note = PanelNote("pg_function_stats", page.Rows.Count, PgDisplay.FunctionsEmptyNote(settingTask.Result));
+        if (page.Rows.Count > 0 && page.Rows.Count < page.ActiveFunctions)
+        {
+            note = $"Showing the top {page.Rows.Count} of {page.ActiveFunctions} functions by self time.";
+        }
+
+        PgFunctionStatsNote.Text = note;
+    }
+
     private async Task LoadPgLockStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         if (PgCollectorIsGatedOff("pg_lock_stats"))
