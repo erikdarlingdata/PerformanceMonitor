@@ -196,7 +196,7 @@ FROM (VALUES ('rollA', 12644001::bigint), ('rollB', 12644002::bigint)) AS r(data
             table.Add(Twin(await ViewerDataService.ReadSlicerBucketsAsync(reader, ct)));
         }
 
-        Assert.Equal([2L, 2L, 2L, 2L, 2L], [perHour, perQuery, raw, table[0], table[1]]);
+        Assert.Equal("2,2,2,2,2", string.Join(",", perHour, perQuery, raw, table[0], table[1]));
     }
 
     [Fact]
