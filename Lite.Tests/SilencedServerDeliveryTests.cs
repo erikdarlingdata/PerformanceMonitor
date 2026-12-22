@@ -61,7 +61,9 @@ public class SilencedServerDeliveryTests
     public void SuspendedAndLagging_DecidedDuringASilence_AreAnnouncedWhenItEnds()
     {
         var e = new AgAlertEvaluator();
-        var databases = new[] { Database("SalesA", lag: 900, suspended: true) };
+        /* A first sighting of a suspension is a silent baseline, so SalesB starts out moving. */
+        e.EvaluateDatabases(7, new[] { Database("SalesB", lag: 0, suspended: false) }, 300, 0, TimeSpan.Zero);
+        var databases = new[] { Database("SalesA", lag: 900, suspended: false), Database("SalesB", lag: 0, suspended: true) };
 
         var silenced = e.EvaluateDatabases(7, databases, 300, 0, TimeSpan.Zero);
         foreach (var alert in silenced)
@@ -97,8 +99,10 @@ public class SilencedServerDeliveryTests
     [Fact]
     public void TheResumeStatement_DoublesAClosingBracketInTheDatabaseName()
     {
-        var alert = Assert.Single(new AgAlertEvaluator().EvaluateDatabases(
-            7, new[] { Database("a]b", lag: 0, suspended: true) }, 300, 0, TimeSpan.Zero));
+        var e = new AgAlertEvaluator();
+        e.EvaluateDatabases(7, new[] { Database("a]b", lag: 0, suspended: false) }, 300, 0, TimeSpan.Zero);
+
+        var alert = Assert.Single(e.EvaluateDatabases(7, new[] { Database("a]b", lag: 0, suspended: true) }, 300, 0, TimeSpan.Zero));
 
         Assert.Contains("ALTER DATABASE [a]]b] SET HADR RESUME", alert.DetailText, StringComparison.Ordinal);
     }
