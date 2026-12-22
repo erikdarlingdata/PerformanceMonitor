@@ -7,8 +7,11 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Common;
@@ -58,31 +61,14 @@ public class DarlingPgBlockingReaderTests
     }
 
     /// <summary>
-    /// BOTH recursions must be depth-capped. A cycle in the edge set would otherwise run an uncapped
-    /// recursive CTE until it exhausted memory — and cycles are reachable, since PostgreSQL only resolves
-    /// them after <c>deadlock_timeout</c> and a capture can land inside that window.
+    /// The chain recursion must be depth-capped. A cycle hanging off a root would otherwise recurse until it exhausted
+    /// memory, and cycles are reachable, since PostgreSQL only resolves them after <c>deadlock_timeout</c> and a capture
+    /// can land inside that window. The cycle read carries no depth, so it ends on its own.
     /// </summary>
     [Fact]
-    public void BothRecursionsAreDepthCapped()
+    public void TheChainRecursionIsDepthCapped()
     {
         Assert.Contains("depth < 32", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("depth < 32", CyclesSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The CHAIN recursion must refuse to revisit a backend already on its walk. Without it, a cycle hanging
-    /// off an otherwise legitimate root is walked to the depth cap: root A blocks B while B/C/D cycle among
-    /// themselves, A still qualifies as a root, and the walk goes B → C → D → B → … until depth 32. The cap
-    /// stops the runaway, but the reader then sees <c>max_depth = 32</c> and a worst victim drawn from
-    /// repeated revisits — indistinguishable from a genuine 32-deep chain.
-    /// <para>Demonstrated against live Aurora on a fixture with exactly that shape: the unguarded recursion
-    /// reported <c>max_depth = 32</c> where the guarded one reports 2.</para>
-    /// </summary>
-    [Fact]
-    public void TheChainRecursionRefusesToRevisitABackend()
-    {
-        Assert.Contains("ARRAY[r.blocking_pid, e.blocked_pid] AS visited", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("e.blocked_pid <> ALL(c.visited)", ChainsSql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -102,41 +88,6 @@ public class DarlingPgBlockingReaderTests
         /* And the projection must NOT coalesce the resulting NULL into a number. */
         Assert.DoesNotContain("coalesce(c.samples_as_root, 1)", ChainsSql, StringComparison.Ordinal);
         Assert.Contains("c.samples_as_root", ChainsSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The cycle query must be scoped to its own participants and grouped per COMPONENT, not per capture.
-    /// A one-minute capture snapshots the whole instance, so one collection routinely holds several
-    /// unrelated situations — the case none of the original probe scenarios covered, since each was isolated.
-    /// <para>Both failure modes were demonstrated live on a fixture holding a cycle in <c>zz_cycle_db</c>
-    /// beside an unrelated chain in <c>aa_other_db</c>, plus two disjoint cycles in one capture: the
-    /// unscoped join reported the deadlock's database as <c>aa_other_db</c> (alphabetically first across the
-    /// whole capture), and grouping on <c>collection_id</c> alone merged the two disjoint cycles into one
-    /// bogus four-participant component.</para>
-    /// </summary>
-    [Fact]
-    public void TheCycleQueryIsScopedToItsOwnParticipantsAndGroupedPerComponent()
-    {
-        /* Scoped join: the edge rows feeding min(database_name) must belong to the cycle. */
-        Assert.Contains("e.blocked_pid = ANY(c.members)", CyclesSql, StringComparison.Ordinal);
-        /* Per-component grouping, canonicalised so each participant's rotation collapses to one row. */
-        Assert.Contains("array_agg(m ORDER BY m)", CyclesSql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY e.collection_id, e.collection_time, c.members", CyclesSql, StringComparison.Ordinal);
-        /* And the walk must not wander into a foreign cycle on the way. */
-        Assert.Contains("e.blocking_pid <> ALL(w.members)", CyclesSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The cycle walk must also stop when it returns to where it started, not lean on the depth cap alone.
-    /// The cap bounds the damage; this is what makes the query correct rather than merely finite.
-    /// </summary>
-    [Fact]
-    public void TheCycleWalkStopsOnClosingTheLoop()
-    {
-        Assert.Contains("w.at_pid <> w.start_pid", CyclesSql, StringComparison.Ordinal);
-        /* And the detection itself: reachable from yourself. Unaliased — it lives in the `closed` CTE,
-           which selects straight from `walk`. */
-        Assert.Contains("WHERE at_pid = start_pid", CyclesSql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -554,5 +505,134 @@ public sealed class PgBlockingChainsDedupedByRootLivePostgresTests
         command.CommandText = "DELETE FROM collect.pg_blocking_edges WHERE server_id = $1";
         command.Parameters.AddWithValue(ServerId);
         await command.ExecuteNonQueryAsync(ct);
+    }
+}
+
+/* #1776 own-store: this class mints its own scratch database through ScratchPostgres and touches nothing on the shared
+   one, so it is not serialized against the live-postgres collection. */
+
+/// <summary>
+/// #12624: the chain and cycle reads over the edge shapes <c>pg_blocking_pids()</c> really produces. It returns the holder AND
+/// every conflicting waiter ahead in the queue, so a queue of N sessions holds about 2^N paths. Each read runs here under a
+/// statement timeout that a read which follows paths cannot meet at 30 waiters.
+/// </summary>
+public sealed class PgBlockingQueueLivePostgresTests
+{
+    private const int ServerId = 12_624;
+    private const int StatementTimeoutMs = 5_000;
+
+    [Fact]
+    public async Task AQueueOfThirtyWaiters_ReadsQuickly_WithEveryWaiterOneStepFromTheHolder()
+    {
+        var edges = new List<(long Capture, int Blocked, int Blocking, string Database)>();
+        for (var waiter = 101; waiter <= 130; waiter++)
+        {
+            for (var ahead = 100; ahead < waiter; ahead++)
+            {
+                edges.Add((1, waiter, ahead, "appdb"));
+            }
+        }
+
+        await ReadAsync(edges, async (postgres, start, end, ct) =>
+        {
+            var timer = Stopwatch.StartNew();
+            var chain = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsAsync(postgres, ServerId, start, end, 20, ct));
+            var deduped = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(postgres, ServerId, start, end, 20, ct));
+            var cycles = await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 20, ct);
+            TestContext.Current.TestOutputHelper?.WriteLine($"KEEP: three queue reads took {timer.ElapsedMilliseconds} ms");
+
+            foreach (var row in new[] { chain, deduped })
+            {
+                Assert.Equal(100, row.RootPid);
+                Assert.Equal(30, row.TotalVictims);
+                Assert.Equal(30, row.DirectVictims);
+                Assert.Equal(1, row.MaxDepth);
+                Assert.Equal(130_000, row.WorstVictimWaitMs);
+                Assert.Equal("waiter 130", row.WorstVictimQuery);
+                Assert.False(row.ChainMayBeTruncated);
+            }
+
+            Assert.Empty(cycles);
+        });
+    }
+
+    [Fact]
+    public async Task ChainsKeepTheirDepth_AndEachSetOfSessionsThatBlockEachOtherIsOneCycleRow()
+    {
+        var edges = new List<(long Capture, int Blocked, int Blocking, string Database)>
+        {
+            /* A plain chain: 1 blocks 2 blocks 3 blocks 4. */
+            (1, 2, 1, "appdb"), (1, 3, 2, "appdb"), (1, 4, 3, "appdb"),
+            /* A cycle hanging off a root: 10 blocks 11, and 11, 12, 13 block each other in a ring. */
+            (2, 11, 10, "appdb"), (2, 12, 11, "appdb"), (2, 13, 12, "appdb"), (2, 11, 13, "appdb"),
+            /* Two separate deadlocks in one capture, two sessions queued behind the first, and a chain in another database. */
+            (3, 20, 21, "zz_cycle_db"), (3, 21, 20, "zz_cycle_db"), (3, 22, 21, "zz_cycle_db"), (3, 23, 22, "zz_cycle_db"),
+            (3, 30, 31, "appdb"), (3, 31, 30, "appdb"), (3, 41, 40, "aa_other_db"),
+            /* A deadlock through a queue: two rings that share sessions are one set. */
+            (4, 51, 50, "appdb"), (4, 52, 50, "appdb"), (4, 52, 51, "appdb"), (4, 50, 52, "appdb"),
+        };
+
+        await ReadAsync(edges, async (postgres, start, end, ct) =>
+        {
+            var chains = await DarlingPgBlockingReader.GetPgBlockingChainsAsync(postgres, ServerId, start, end, 20, ct);
+
+            var plain = Assert.Single(chains, row => row.RootPid == 1);
+            Assert.Equal((3, 1, 3), (plain.TotalVictims, plain.DirectVictims, plain.MaxDepth));
+
+            var ring = Assert.Single(chains, row => row.RootPid == 10);
+            Assert.Equal((3, 1, 3), (ring.TotalVictims, ring.DirectVictims, ring.MaxDepth));
+            Assert.False(ring.ChainMayBeTruncated);
+
+            var cycles = await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, 20, ct);
+            var byMembers = cycles.ToDictionary(row => string.Join(",", row.Pids));
+
+            Assert.Equal(new[] { "11,12,13", "20,21", "30,31", "50,51,52" }, byMembers.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal("zz_cycle_db", byMembers["20,21"].DatabaseName);
+            Assert.Equal(new[] { 22, 23 }, byMembers["20,21"].BlockedBehindPids.Order());
+            Assert.Equal(2, byMembers["20,21"].BlockedBehindCount);
+            Assert.Equal(0, byMembers["30,31"].BlockedBehindCount);
+            Assert.Equal(3, byMembers["50,51,52"].ParticipantCount);
+        });
+    }
+
+    private static async Task ReadAsync(
+        List<(long Capture, int Blocked, int Blocking, string Database)> edges,
+        Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> assert)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #12624 blocking queue tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
+        await using (var connection = new NpgsqlConnection(connectionString.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+
+            var capturedAt = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-10), DateTimeKind.Unspecified);
+            await using var insert = connection.CreateCommand();
+            insert.CommandText = """
+                INSERT INTO collect.pg_blocking_edges
+                    (collection_id, collection_time, server_id, server_name, blocked_pid, blocking_pid,
+                     blocking_backend_id, database_name, blocked_query, blocked_query_duration_ms, blocking_query,
+                     query_text_may_be_truncated, blocking_is_idle_in_transaction)
+                SELECT e.capture, $1 + e.capture * interval '1 second', $2, 'queue', e.blocked, e.blocking,
+                       e.blocking, e.database, 'waiter ' || e.blocked, e.blocked * 1000, 'update queue', false, false
+                FROM unnest($3, $4, $5, $6) AS e (capture, blocked, blocking, database)
+                """;
+            insert.Parameters.AddWithValue(capturedAt);
+            insert.Parameters.AddWithValue(ServerId);
+            insert.Parameters.AddWithValue(edges.Select(e => e.Capture).ToArray());
+            insert.Parameters.AddWithValue(edges.Select(e => e.Blocked).ToArray());
+            insert.Parameters.AddWithValue(edges.Select(e => e.Blocking).ToArray());
+            insert.Parameters.AddWithValue(edges.Select(e => e.Database).ToArray());
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        connectionString.Options = $"-c statement_timeout={StatementTimeoutMs}";
+        await using var postgres = NpgsqlDataSource.Create(connectionString.ConnectionString);
+        await assert(postgres, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, ct);
     }
 }
