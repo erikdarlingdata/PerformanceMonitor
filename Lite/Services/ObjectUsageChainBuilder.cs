@@ -32,8 +32,8 @@ namespace PerformanceMonitorLite.Services;
 /// class is the only writer of the three chain tables and its gate keeps it to one pass at a time, so no writer collides with its
 /// UPDATEs and DELETEs, and the read lock keeps out archival and a size reset. The post-collection CHECKPOINT takes the write lock
 /// (#12041), and the pass yields to a polling writer between its holds (#12738), so the writer waits for one hold at most. A write
-/// lock per step would shut every collector append and read out. The runs a step
-/// ends are closed by one statement over the whole set. A pass that stops or fails leaves a chain ending at the last whole snapshot.</para>
+/// lock per step would shut every collector append and read out. The runs a step ends are closed by one statement over the whole set.
+/// A pass that stops or fails leaves a chain ending at the last whole snapshot.</para>
 /// <para>The housekeeping loop of <see cref="CollectionBackgroundService"/> runs it, never a request path. A database is listed when
 /// its newest snapshot in the hot <c>index_object_stats</c> table is newer than its chain. The newest snapshot is always hot (archival
 /// moves only rows older than a week), so the listing never reads the archive. A database whose snapshots are all archived is not

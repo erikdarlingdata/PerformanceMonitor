@@ -20,10 +20,9 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #12738: a chain pass takes one read-lock hold per call, and a writer that polls for the lock (the post-collection CHECKPOINT, the
-/// database-state pass) asks once every 50 ms and is not a waiting writer as far as the lock knows. It lands in a gap only when the pass
-/// yields to it between two holds. These tests run a pass of several steps with a polling writer held off by another reader: the pass
-/// yields, the writer takes the lock, and the chain the pass builds is the chain of a pass with no writer.
+/// #12738: a writer that polls for the lock (the post-collection CHECKPOINT, the database-state pass) is not a waiting writer to the lock,
+/// so it lands between a chain pass's read-lock holds only when the pass yields to it. A polling writer held off by another reader takes
+/// the lock at a yield, and the chain the pass builds is the chain of a pass with no writer.
 /// </summary>
 /* The lock is process wide and its polling-writer counts are static, so the class runs with no other class beside it. */
 [Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
@@ -276,6 +275,9 @@ public sealed class ObjectUsageChainYieldTests : IDisposable
             },
         };
 
+        /* The writer polls on the virtual clock, so the yield's real-time bound is raised to outlast it (DuckDbInitializer's yield bound). */
+        var shippedBound = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = TimeSpan.FromSeconds(30);
         int built;
         try
         {
@@ -283,6 +285,7 @@ public sealed class ObjectUsageChainYieldTests : IDisposable
         }
         finally
         {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shippedBound;
             rig.Finish();
         }
 
