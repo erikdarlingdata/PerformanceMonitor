@@ -448,8 +448,8 @@ WITH stepped AS (
     AND   collection_time <= $3
     WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
 ),
-/* A segment is the rows after one filled row up to and including the next, so it holds one filled row at most. */
 segments AS (
+    /* A segment is the rows after one filled row up to and including the next, so it holds one filled row at most. */
     SELECT database_name, segment, bool_or(rewound) AS rewound,
            max(sessions) FILTER (WHERE filled) AS sessions,
            max(sessions_abandoned) FILTER (WHERE filled) AS abandoned,
