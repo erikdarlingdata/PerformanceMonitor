@@ -1152,7 +1152,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_blocking_edges (
     blocked_lock_type text,
     blocked_lock_mode text,
     blocked_lock_relation_oid bigint,
-    blocked_lock_relation_name text
+    blocked_lock_relation_name text,
+    blocked_wait_ms bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_blocking_edges_time

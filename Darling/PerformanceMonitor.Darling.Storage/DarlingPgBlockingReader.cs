@@ -80,7 +80,8 @@ public static class DarlingPgBlockingReader
                 blocking_pid,
                 blocking_backend_id,
                 blocked_query,
-                blocked_query_duration_ms,
+                /* #12692: the lock wait, or the query duration when the wait was not measured. */
+                coalesce(blocked_wait_ms, blocked_query_duration_ms, -1) AS wait_ms,
                 blocking_username,
                 blocking_application_name,
                 blocking_state,
@@ -179,9 +180,9 @@ public static class DarlingPgBlockingReader
                 collection_time,
                 blocked_pid,
                 blocked_query,
-                blocked_query_duration_ms
+                wait_ms
             FROM edges
-            ORDER BY collection_time, blocked_pid, coalesce(blocked_query_duration_ms, -1) DESC
+            ORDER BY collection_time, blocked_pid, wait_ms DESC
         ),
         chain_stats AS (
             SELECT
@@ -190,7 +191,7 @@ public static class DarlingPgBlockingReader
                 count(DISTINCT blocked_pid)::int AS total_victims,
                 count(DISTINCT blocked_pid) FILTER (WHERE depth = 1)::int AS direct_victims,
                 max(depth)::int AS max_depth,
-                max(coalesce(blocked_query_duration_ms, -1)) AS worst_victim_wait_ms
+                max(wait_ms) AS worst_victim_wait_ms
             FROM victims
             JOIN waiters USING (collection_time, blocked_pid)
             GROUP BY collection_time, root_pid
@@ -202,7 +203,7 @@ public static class DarlingPgBlockingReader
                 blocked_query
             FROM victims
             JOIN waiters USING (collection_time, blocked_pid)
-            ORDER BY collection_time, root_pid, coalesce(blocked_query_duration_ms, -1) DESC
+            ORDER BY collection_time, root_pid, wait_ms DESC
         ),
         /* Split deliberately in two. DISTINCT ON picks ONE of the root's edges, which is correct only for
            columns that are constant per BACKEND — username, application, state, query, the durations all
@@ -754,7 +755,7 @@ public static class DarlingPgBlockingReader
     /// <summary>The pairs of one capture. $1 server_id, $2 the capture's collection_time.</summary>
     public const string TreeEdgesSql = """
         SELECT blocked_pid, blocked_backend_id, blocked_state, blocked_query, blocked_xact_duration_ms,
-               blocked_wait_event_type, blocked_wait_event, blocked_query_duration_ms,
+               blocked_wait_event_type, blocked_wait_event, coalesce(blocked_wait_ms, blocked_query_duration_ms),
                blocking_pid, blocking_backend_id, blocking_state, blocking_query, blocking_xact_duration_ms,
                blocked_lock_type, blocked_lock_mode, blocked_lock_relation_oid, blocked_lock_relation_name
         FROM pg_blocking_edges

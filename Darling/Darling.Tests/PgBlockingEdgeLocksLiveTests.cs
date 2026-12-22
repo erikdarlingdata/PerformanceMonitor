@@ -34,7 +34,7 @@ public sealed class PgBlockingEdgeLocksLiveTests
         return connectionString!;
     }
 
-    private static async Task<List<PgBlockingCollector.Row>> ReadCollectorAsync(NpgsqlConnection observer, CancellationToken ct)
+    private static async Task<List<PgBlockingCollector.Row>> ReadCollectorAsync(NpgsqlConnection observer, CancellationToken ct, int major = 18)
     {
         var context = new CollectorContext
         {
@@ -42,7 +42,7 @@ public sealed class PgBlockingEdgeLocksLiveTests
             ServerName = "live-store-as-target",
             CollectionTime = DateTime.UtcNow,
             Deltas = new CollectorDeltaCalculator(),
-            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 18 },
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major },
             ExcludedDatabases = Array.Empty<string>(),
             CurrentDatabaseName = observer.Database,
         };
@@ -80,6 +80,56 @@ public sealed class PgBlockingEdgeLocksLiveTests
         }
 
         Assert.Fail($"backend {pid} never showed a lock wait");
+    }
+
+    /// <summary>#12692: the wait is timed from <c>pg_locks.waitstart</c>, so the time the statement ran before it blocked is not part of it.</summary>
+    [Fact]
+    public async Task AStatementThatRanBeforeItBlocked_StoresTheLockWait_NotTheQueryDuration()
+    {
+        var live = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(live, ct, plainPostgres: true);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await using var waiter = new NpgsqlConnection(scratch.ConnectionString);
+        await using var observer = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await waiter.OpenAsync(ct);
+        await observer.OpenAsync(ct);
+
+        await ExecAsync(observer, "CREATE TABLE public.wait_target_12692 (id int)", ct);
+        var waiterPid = await PidAsync(waiter, ct);
+        await ExecAsync(holder, "BEGIN", ct);
+        await ExecAsync(holder, "LOCK TABLE public.wait_target_12692 IN ACCESS EXCLUSIVE MODE", ct);
+
+        Task? waiting = null;
+        try
+        {
+            /* One statement that runs for 3 seconds and only then asks for the lock. */
+            waiting = ExecAsync(waiter, "DO $$ BEGIN PERFORM pg_sleep(3); LOCK TABLE public.wait_target_12692 IN ACCESS SHARE MODE; END $$", CancellationToken.None);
+            var until = DateTime.UtcNow.AddSeconds(30);
+            await using var started = new NpgsqlCommand("SELECT count(*) FROM pg_locks WHERE pid = $1 AND NOT granted AND waitstart IS NOT NULL", observer);
+            started.Parameters.AddWithValue(waiterPid);
+            while ((long)(await started.ExecuteScalarAsync(ct))! == 0)
+            {
+                Assert.True(DateTime.UtcNow < until, $"backend {waiterPid} never showed a wait start");
+                await Task.Delay(50, ct);
+            }
+
+            var row = Assert.Single(await ReadCollectorAsync(observer, ct), r => r.BlockedPid == waiterPid);
+            Assert.NotNull(row.BlockedWaitMs);
+            Assert.InRange(row.BlockedWaitMs!.Value, 0, row.BlockedQueryDurationMs - 2900);
+
+            /* The PostgreSQL 13 statement runs too, and measures no wait. */
+            Assert.Null(Assert.Single(await ReadCollectorAsync(observer, ct, major: 13), r => r.BlockedPid == waiterPid).BlockedWaitMs);
+        }
+        finally
+        {
+            await ExecAsync(holder, "ROLLBACK", CancellationToken.None);
+            if (waiting is not null)
+            {
+                await waiting;
+            }
+        }
     }
 
     [Fact]

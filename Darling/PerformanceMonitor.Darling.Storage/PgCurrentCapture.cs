@@ -82,7 +82,7 @@ public static class PgCurrentCapture
 
     /* The collectors below write a new snapshot on every run, so an object with no row since the cut was not in the newest
        run (#12636). A run that found nothing still counts, and with fewer than two eligible runs nothing is dropped.
-       pg_column_stats keeps only 5000 columns per database, largest tables first, so a column outside that leaves too. */
+       pg_column_stats keeps only the columns under PgColumnStatsCollector's per-database cap, largest tables first, so a column outside it leaves too. */
 
     /// <summary>The CTE for the index bloat collector.</summary>
     public const string IndexBloatCte = Head + "pg_index_bloat" + Tail;

@@ -1638,5 +1638,7 @@ END $$;";
         new Migration(PgSessionCommentTags.Version, "pg-session-comment-tags", PgSessionCommentTags.MigrationSql),
         /* V395 (#12640): collect.pg_index_usage_stats.is_attached, one nullable boolean column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgIndexUsageAttached.Version, "pg-index-usage-attached", PgIndexUsageAttached.MigrationSql),
+        /* V396 (#12692): collect.pg_blocking_edges.blocked_wait_ms, one nullable bigint column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgBlockingEdgeWait.Version, "pg-blocking-edge-wait", PgBlockingEdgeWait.MigrationSql),
     };
 }
