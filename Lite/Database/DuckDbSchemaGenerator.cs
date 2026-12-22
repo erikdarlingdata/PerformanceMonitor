@@ -15,18 +15,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Generates Lite's DuckDB collector-table DDL from the shared collector definitions' engine-neutral column metadata
-/// (<see cref="ICollectorSchemaInfo"/>), the same catalog Darling's <c>PgSchemaGenerator</c> uses, so a column change lands in
-/// the definition's <c>PayloadColumns</c> only. <c>DuckDbSchemaEquivalenceTests</c> pins the output against a frozen snapshot.
-/// Every statement is <c>CREATE ... IF NOT EXISTS</c>, so it shapes fresh stores only.
-///
-/// <para>The catalog does not carry two things Lite's schema enforces, kept as a Lite-local overlay (Darling drops both, because
-/// its hypertables cannot carry the prefix PRIMARY KEY and its bulk COPY does not want per-column NOT NULL): the prefix
-/// <c>collection_id</c>/<c>deadlock_id</c>/... PRIMARY KEY, and NOT NULL on the key/name/count payload columns plus
-/// <c>query_snapshots.is_cdc_capture DEFAULT false</c>. See <see cref="PayloadColumnConstraints"/>.</para>
-///
-/// <para>Index names keep Lite's irregular historical names (<c>idx_cpu_time</c> for <c>cpu_utilization_stats</c>, not
-/// <c>idx_&lt;table&gt;_time</c>), so <c>CREATE INDEX IF NOT EXISTS</c> matches the index already in an existing store.</para>
+/// Generates Lite's DuckDB collector-table DDL from the shared definitions (<see cref="ICollectorSchemaInfo"/>), the catalog
+/// Darling's <c>PgSchemaGenerator</c> also uses. <c>DuckDbSchemaEquivalenceTests</c> pins the output. Every statement is
+/// <c>CREATE ... IF NOT EXISTS</c>, so it shapes fresh stores only.
+/// <para>Lite alone adds the prefix PRIMARY KEY and some NOT NULL and DEFAULT (<see cref="PayloadColumnConstraints"/>):
+/// Darling's hypertables cannot carry that key and its bulk COPY wants no per-column NOT NULL.</para>
+/// <para>Index names stay irregular (<c>idx_cpu_time</c>) so <c>CREATE INDEX IF NOT EXISTS</c> matches existing stores.</para>
 /// </summary>
 public static class DuckDbSchemaGenerator
 {
@@ -155,15 +149,10 @@ public static class DuckDbSchemaGenerator
     }
 
     /// <summary>
-    /// The NOT NULL / DEFAULT overlay for PAYLOAD columns that the engine-neutral <see cref="CollectorColumn"/> does not encode.
-    /// Keyed by <c>"{table}.{column}"</c>, the value is the DDL fragment after the column's type (<c>"NOT NULL"</c>,
-    /// <c>"DEFAULT false"</c>). Absent means a plain nullable column.
-    ///
-    /// <para><c>DuckDbSchemaEquivalenceTests</c> pins it: a missing or spurious entry makes <c>PRAGMA table_info</c> diverge from
-    /// the golden snapshot. The prefix columns are emitted by <see cref="CreateTable"/>, not listed here.</para>
-    ///
-    /// <para>Only <c>NOT NULL</c> and <c>DEFAULT</c> belong here: the equivalence test compares <c>notnull</c> and
-    /// <c>dflt_value</c> only, so a <c>CHECK</c>, <c>UNIQUE</c>, <c>COLLATE</c> or generated column would go unvalidated.</para>
+    /// NOT NULL / DEFAULT overlay for PAYLOAD columns, keyed <c>"{table}.{column}"</c>, the value being the DDL after the type.
+    /// Absent means nullable. Prefix columns come from <see cref="CreateTable"/>.
+    /// <para>Only <c>NOT NULL</c> and <c>DEFAULT</c> belong here: <c>DuckDbSchemaEquivalenceTests</c> compares only
+    /// <c>notnull</c> and <c>dflt_value</c>, so any other constraint would go unvalidated.</para>
     /// </summary>
     public static IReadOnlyDictionary<string, string> PayloadColumnConstraints { get; } =
         new Dictionary<string, string>(StringComparer.Ordinal)

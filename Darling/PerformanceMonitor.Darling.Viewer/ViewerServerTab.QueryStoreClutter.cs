@@ -14,18 +14,11 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Query Store Clutter sub-tab (#3797), the desktop surface of <c>get_query_store_clutter</c>: which DATABASE is making the
-/// Query Store catalog expensive, and why.
-///
-/// <para>The grid, the recommendation pane and the per-server overhead block all come from one
-/// <see cref="ViewerDataService.GetQueryStoreClutterAsync"/> call over the toolbar's window, the same composition the MCP tool and
-/// web panel use. It has no slicer or comparison, because it is a verdict over the whole window and not a series over one metric.</para>
-///
-/// <para>Clutter is per DATABASE and overhead is per SERVER: the grid is databases and the expander below it is the
-/// instance-wide <c>QDS_*</c> waits and Query Store memory clerk, labelled as per-server.</para>
-///
-/// <para>An excluded replica is still a row. The Excluded / Excluded Because columns carry the architectural reason on the
-/// database's own line, so an operator can tell "not cluttered" from "not shown".</para>
+/// The Query Store Clutter sub-tab (#3797), the desktop view of <c>get_query_store_clutter</c>. Grid, recommendation
+/// pane and overhead block come from one <see cref="ViewerDataService.GetQueryStoreClutterAsync"/> call, shared with the
+/// MCP tool and web panel. No slicer or comparison: the verdict is over the whole window.
+/// <para>Clutter is per DATABASE (the grid), overhead (<c>QDS_*</c> waits, memory clerk) is per SERVER. An excluded
+/// replica still gets a row with its reason, so "not cluttered" differs from "not shown".</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -84,14 +77,13 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Raises or hides the "Showing since" banner of the Query Store Clutter panel (#4966) through the shared step. The probe's
-    /// answer (<see cref="ViewerDataService.GetQueryStoreClutterDataStartAsync"/>, the later of the plan churn's and the read cost's
-    /// starts) is compared with the window's start, so a range that reaches before it names where it starts. The probe is awaited
-    /// through <see cref="DataStartOrNullAsync"/>. <c>internal static</c> so the store-backed tests run the same step as the tab.
+    /// Raises or hides the panel's "Showing since" banner (#4966). The probe
+    /// (<see cref="ViewerDataService.GetQueryStoreClutterDataStartAsync"/>, the later of the churn and read cost starts) is
+    /// compared with the window start. <c>internal static</c> so store-backed tests run the tab's step.
     /// </summary>
     /// <param name="banner">The panel's banner.</param>
     /// <param name="probe">The panel's data-start probe, started beside its read.</param>
-    /// <param name="startUtc">The start of the window the panel just drew, the same one its read and its probe took.</param>
+    /// <param name="startUtc">The start of the window the panel just drew, the same one its read and probe took.</param>
     internal static async Task ShowQueryStoreClutterDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc) =>
         UpdateTruncationBanner(banner, await DataStartOrNullAsync(probe, "Query Store Clutter"), startUtc);
 

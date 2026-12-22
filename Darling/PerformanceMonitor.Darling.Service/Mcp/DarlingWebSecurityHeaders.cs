@@ -18,29 +18,19 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Stamps the browser-facing headers on every response the web host sends, including refusals and error pages. It
-/// registers the stamp with <c>OnStarting</c>, so it decides nothing about the request and still lands on a response a
-/// gate or the failure observer writes after this middleware returns.
+/// Stamps browser headers on every response, refusals and error pages included, through <c>OnStarting</c>, so a response a
+/// gate or failure observer writes later still gets them.
 ///
-/// <para>The policy matches the single-page app: one module script and four stylesheets from its own origin, fetches
-/// only to its own <c>/api/*</c>, all other markup built in script. The directives, and where each loosens the
-/// strictest form:</para>
+/// <para>The policy matches the single-page app (own-origin script, styles and <c>/api/*</c> fetches, no inline script or
+/// <c>eval</c>). Where it loosens:</para>
 /// <list type="bullet">
-/// <item><c>default-src 'self'</c>: nothing loads from another origin.</item>
-/// <item><c>script-src 'self'</c>: no inline script, no <c>eval</c>. The pre-sign-in pages that need a small inline
-/// script (login form, signed-in landing page) get <see cref="PolicyForInlinePage"/>: the same policy plus the SHA-256
-/// of exactly their inline blocks.</item>
-/// <item><c>style-src 'self'</c> plus <c>style-src-attr 'unsafe-inline'</c>: the page sets <c>style="..."</c>
-/// attributes on elements it builds (chart sizes, hidden markers, swatches), and an inline style attribute cannot run
-/// script. Only the attribute form is loosened.</item>
-/// <item><c>img-src 'self' data:</c>: the notification-bell icon in <c>css/app.css</c> and the chart image export use
-/// <c>data:</c> URLs.</item>
-/// <item><c>connect-src 'self'</c>, <c>object-src 'none'</c>, <c>base-uri 'none'</c>, <c>form-action 'self'</c>.</item>
-/// <item><c>frame-ancestors 'none'</c> (with <c>X-Frame-Options: DENY</c> for browsers that read only that one).</item>
+/// <item>Pre-sign-in pages with inline blocks get <see cref="PolicyForInlinePage"/>, which adds exactly their hashes.</item>
+/// <item><c>style-src-attr 'unsafe-inline'</c>: built elements set <c>style</c> attributes, which cannot run script.</item>
+/// <item><c>img-src data:</c>: the bell icon in <c>css/app.css</c> and chart image export.</item>
 /// </list>
 ///
-/// <para>A browser download from a <c>blob:</c> link (plan, CSV and chart exports) is a navigation, which none of
-/// these directives govern, so <c>blob:</c> is not listed.</para>
+/// <para><c>X-Frame-Options: DENY</c> repeats <c>frame-ancestors 'none'</c> for browsers that read only that.
+/// <c>blob:</c> downloads are navigations these directives do not govern, so it is not listed.</para>
 /// </summary>
 internal sealed class DarlingWebSecurityHeaders
 {
@@ -137,17 +127,15 @@ internal sealed class DarlingWebSecurityHeaders
     }
 
     /// <summary>
-    /// #8323: <see cref="IsTrustworthyOrigin(HttpRequest)"/> judged together with the configured public origin
-    /// (<c>web.publicBaseUrl</c>), when there is one: the header is sent only when both are trustworthy.
+    /// <see cref="IsTrustworthyOrigin(HttpRequest)"/> plus the configured <c>web.publicBaseUrl</c>, when set: the header is sent
+    /// only when both are trustworthy (#8323).
     ///
-    /// <para>Behind a reverse proxy that rewrites <c>Host</c> to its upstream address (nginx's <c>proxy_pass</c> does by
-    /// default), every LAN browser looks like <c>Host: 127.0.0.1:port</c>, so the request alone reads as trustworthy while
-    /// the browser's own origin, the proxy's plain-http name, decides whether the header is honoured.
-    /// <paramref name="publicOrigin"/> is that name. In the other direction, a browser reaching the network listener
-    /// directly over plain http at a LAN address is untrustworthy whatever the public origin says.</para>
+    /// <para>A proxy that rewrites <c>Host</c> to its upstream (nginx <c>proxy_pass</c> by default) makes every LAN browser look
+    /// like loopback, while the proxy's plain-http name decides what the browser honours. A plain-http LAN request is
+    /// untrustworthy whatever the public origin says.</para>
     ///
-    /// <para>A trusted proxy's forwarded scheme and host (<c>web.network.trustedProxies</c>) have already replaced the
-    /// request's own by now. A forwarded header from any other address is never read.</para>
+    /// <para>A trusted proxy's forwarded scheme and host have already replaced the request's own. Other forwarded headers are
+    /// never read.</para>
     /// </summary>
     internal static bool IsTrustworthyOrigin(HttpRequest request, Uri? publicOrigin) =>
         IsTrustworthyOrigin(request) && (publicOrigin is null || IsTrustworthyPublicOrigin(publicOrigin));
@@ -183,14 +171,9 @@ internal sealed class DarlingWebSecurityHeaders
     }
 
     /// <summary>
-    /// The default policy with the SHA-256 of every inline <c>&lt;script&gt;</c> and <c>&lt;style&gt;</c> block in
-    /// <paramref name="html"/> added to <c>script-src</c> and <c>style-src</c>. A browser compares the hash with the
-    /// block's exact text, so the pre-auth pages that build their own markup keep working while every other inline block
-    /// stays blocked.
-    ///
-    /// <para>A browser hashes a block after its HTML parser turns every line ending into LF, so the hash is over the LF
-    /// form, whatever line endings the file was checked out with. Call once per page on constant text and keep the
-    /// result.</para>
+    /// The default policy plus the SHA-256 of every inline <c>&lt;script&gt;</c> and <c>&lt;style&gt;</c> block in
+    /// <paramref name="html"/>, so only those inline blocks run. The hash is over the LF form, since the browser's parser
+    /// normalizes line endings first. Call once per page on constant text and keep the result.
     /// </summary>
     internal static string PolicyForInlinePage(string html)
     {

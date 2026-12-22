@@ -21,12 +21,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store-log census reads for the MCP/web surface (#3021), over what the hourly <see cref="StoreLogSweep"/> persisted from the store's own server log.
-/// <para>Three reads, and the first is the point: the capture summary is the denominator. This source is not a catalog collector and writes no <c>collection_log</c> row,
-/// so it carries its own in <c>collect.store_log_captures</c>. Without it, "no events" and "the sweep never ran" are the same absence of rows.</para>
-/// <para>The class census reports each class's window total beside its per-hour median and max over the same window, with no band. About 1,100 user-request cancels a day
-/// is the ordinary floor, so the useful question is "is this hour like the others", which a median beside a count answers. A band would colour a healthy store and teach
-/// its owner to ignore the colour (#1852, restated by <c>deadlock_coverage</c>, #3017).</para>
+/// The store-log reads for MCP and web (#3021) over what the hourly <see cref="StoreLogSweep"/> persisted.
+/// <para>The capture summary is the denominator: the sweep writes no <c>collection_log</c> row, so
+/// <c>collect.store_log_captures</c> tells "no events" from "never ran".</para>
+/// <para>The class census reports totals with per-hour median and max and no band, since a band would colour a healthy
+/// store (#1852, #3017).</para>
 /// </summary>
 internal static class DarlingStoreLogReader
 {
@@ -89,12 +88,10 @@ SELECT
 FROM windowed AS w";
 
     /// <summary>
-    /// One row per class: the window total, the severities it appeared at, and the per-hour distribution.
-    /// <para>The distribution covers every captured hour, not only the hours the class appeared in (<c>buckets</c> and the CROSS JOIN). A median over appearances alone
-    /// reads high by the quiet hours it skipped, which for a bursty class (the convoy signature) is the difference between "unusual" and "normal".
-    /// The zero-filled grid is the denominator, as in the capture summary.</para>
-    /// <para><c>occurrences_last_hour</c> is the newest captured hour, not the last sixty minutes: the sweep is hourly, so there is no finer bucket and
-    /// a partial hour beside full ones would mislead. $1/$2 window (naive UTC).</para>
+    /// One row per class: window total, severities and per-hour distribution.
+    /// <para>The distribution covers every captured hour (the CROSS JOIN), since a median over appearances alone reads high
+    /// for bursty classes.</para>
+    /// <para><c>occurrences_last_hour</c> is the newest captured hour, not the last sixty minutes. $1/$2 window (naive UTC).</para>
     /// </summary>
     public const string ClassCensusSql = @"
 WITH buckets AS
@@ -155,17 +152,13 @@ GROUP BY g.event_class, s.severities
 ORDER BY sum(g.occurrences) DESC, g.event_class";
 
     /// <summary>
-    /// The retained entries: one row per distinct message, with the count of times it arrived and one entry as the evidence. <c>message_text</c> is the message's
-    /// grouping key (#3944, <see cref="StoreLogClassifier.GroupingKeyOf"/>), so the same error for two values is one row, and the tool shows the sample's own message.
-    /// $1/$2 window (naive UTC), $3 row cap.
-    /// <para>The order ends on the grouping key, so it is total: rows that tie on capture and count keep one order on every read, which lets an offset page through them (#8568).</para>
-    /// <para>Inside one capture a WARNING or worse comes ahead of a LOG row, so a short page carries the errors and not only the most repeated slow plans (#8813).</para>
-    /// <para><c>total_groups</c> counts every row the window holds over the grouped set before the LIMIT, so the page can say how much of the set it is (#8813).</para>
-    /// <para>$4 is the <c>query_id</c> filter (#9435), or NULL for none. A slow plan's message ends in <c>queryid=&lt;id&gt;</c>, the only place the id is kept, so the
-    /// filter is one exact test of the message's tail on the plan class ($5, passed so this text names no class), in the WHERE ahead of the LIMIT. An id that is a prefix
-    /// or suffix of another statement's does not match it.</para>
-    /// <para><c>message_text IS NOT NULL</c> is the whole predicate. It is a structural test, not a class list: the sweep writes text only for the classes the classifier
-    /// retains, so it cannot drift from the classifier's decision.</para>
+    /// Retained entries: one row per grouping key (#3944, <see cref="StoreLogClassifier.GroupingKeyOf"/>) with its count and
+    /// a sample. $1/$2 window (naive UTC), $3 row cap.
+    /// <para>Order ends on the grouping key so it is total and an offset can page it (#8568). Within a capture, WARNING or
+    /// worse comes first, and <c>total_groups</c> counts all groups before the LIMIT (#8813).</para>
+    /// <para>$4 is the <c>query_id</c> filter (#9435) or NULL: a slow plan's message ends in <c>queryid=&lt;id&gt;</c>, the only
+    /// record of it, so it is an exact tail test on the plan class ($5) ahead of the LIMIT.</para>
+    /// <para><c>message_text IS NOT NULL</c> is the whole predicate, since the sweep writes text only for retained classes.</para>
     /// </summary>
     public const string RetainedEventsSql = @"
 SELECT
@@ -892,12 +885,10 @@ WHERE w.db = current_database()";
     }
 
     /// <summary>
-    /// The way on from a retained page cut for the budget (#8568). The rows keep one order for a window, so an offset past the rows returned reads on from the last
-    /// of them, inside a capture as well as across captures. A smaller limit or a shorter hours_back returns the head of the page again. The window must stay put for the offset
-    /// to count the same rows, so the note holds as_of at the answer's own. Rows are newest capture first, so an earlier window end reaches older captures.
-    /// Every message of one capture carries that capture's time and the window includes its end, so when the rows kept are all from one capture a window ending there returns
-    /// them again: the offset is then the way on, ahead of the previews, which fit more of that capture's messages, and a window that ends before it.
-    /// With no row kept the offset has nothing to move past.
+    /// The way on from a retained page cut for budget (#8568): an offset past the rows kept, with <c>as_of</c> held so the
+    /// window counts the same rows. A smaller limit returns the head again. A window ending earlier reaches older captures,
+    /// but when all kept rows share one capture it returns them again (the end is inclusive), so offset comes first, ahead of
+    /// previews and an earlier end. With no row kept an offset has nothing to move past.
     /// </summary>
     public static string RetainedCutRemedy(IReadOnlyList<RetainedEvent> retained, int kept, bool fullText, int offset)
     {

@@ -20,12 +20,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The prepare step and the write step of the plan tools (#7108, child of #6980): force and unforce, evict, recompile, plan guide create and drop.
-/// <para>Prepare runs every check the tool ran inline before it wrote: the store owner's server row, the excluded database, the server's state read, the block
-/// reason and the executor's dry run. It takes stored facts and a permit, never the <c>agent_action</c> text, and returns the facts that decide the change
-/// (<see cref="PlanPrepared{T}"/>). A refusal is journaled through the <see cref="PlanRefusalSink"/> the caller passes.</para>
-/// <para>Write takes those facts and makes the change. Where the binding table says the write checks the statement, it builds the statement from the permit's
-/// own target and refuses with <see cref="StatementChanged"/> when it is not the prepared one.</para>
+/// The prepare and write steps of the plan tools (#7108, #6980): force, unforce, evict, recompile, plan guide create and drop.
+/// <para>Prepare runs every pre-write check and returns the facts that decide the change (<see cref="PlanPrepared{T}"/>). It
+/// takes stored facts and a permit, never the <c>agent_action</c> text, and journals a refusal via
+/// <see cref="PlanRefusalSink"/>.</para>
+/// <para>Write takes those facts and makes the change. Where the binding table says the write checks the statement, it builds it
+/// from the permit's own target and refuses with <see cref="StatementChanged"/> if it is not the prepared one.</para>
 /// </summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
@@ -157,16 +157,16 @@ ORDER BY database_name, query_hash, query_plan_hash";
     internal const string PlanHashNotExpected = "plan_hash_not_expected";
 
     /// <summary>
-    /// The force's plan-hash check: the plan the server has behind the plan_id (<paramref name="liveHash"/>), against the <c>query_plan_hash</c> values the store
-    /// collected for the triple (<paramref name="collectedHashes"/>) and the plan the call named (<paramref name="expectedHash"/>, null when none). Hashes are the
-    /// <c>0x</c> text, compared ignoring case.
+    /// The force's plan-hash check: the server's hash for the plan_id (<paramref name="liveHash"/>) against the hashes the store
+    /// collected (<paramref name="collectedHashes"/>) and the call's (<paramref name="expectedHash"/>, or null), ignoring case.
     /// <list type="bullet">
     /// <item>A named hash that is not the live one refuses (<see cref="PlanHashNotExpected"/>).</item>
     /// <item>A live hash that is none of the collected ones refuses (<see cref="PlanHashChanged"/>).</item>
-    /// <item>A triple collected under two or more hashes refuses unless the call named the live one (<see cref="PlanHashAmbiguous"/>).</item>
+    /// <item>A triple collected under two or more hashes refuses unless the call named the live one
+    /// (<see cref="PlanHashAmbiguous"/>).</item>
     /// </list>
-    /// With no live hash or no collected hash there is nothing to compare, so a call naming no hash is not refused. A call naming a hash is never run on a plan
-    /// nothing confirms: no live hash refuses as <see cref="PlanHashNotExpected"/>, no collected hash as <see cref="PlanHashChanged"/>.
+    /// With no live or no collected hash, a call naming no hash is not refused. A call naming one never runs on an unconfirmed
+    /// plan: no live hash refuses as <see cref="PlanHashNotExpected"/>, no collected hash as <see cref="PlanHashChanged"/>.
     /// </summary>
     internal static (string Reason, string Message)? PlanHashRefusal(string serverDisplayName, string database, long queryId, long planId,
         IEnumerable<string?> collectedHashes, string? liveHash, string? expectedHash)
@@ -247,13 +247,12 @@ ORDER BY database_name, query_hash, query_plan_hash";
     }
 
     /// <summary>
-    /// <paramref name="postgres"/> is the store's read data source: its collected Query Store rows decide whether <paramref name="database"/>, <paramref name="queryId"/>
-    /// and <paramref name="planId"/> name one plan Darling collected, before the server is read. The server is then read and written in the database as the store
-    /// spells it (<see cref="PlanPrepared{T}.Permit"/> carries it when the caller's differs by case alone). The server's <c>query_hash</c> must be one the collected
-    /// rows carry (<see cref="PlanQueryChanged"/> otherwise), so ids a restore renumbered reach no other query's plan.
-    /// <para>A force also checks the plan: the server's <c>query_plan_hash</c> must be one the rows carry under that plan_id, and when the store collected it under
-    /// two or more hashes the call must name the live one in <paramref name="expectedPlanHash"/> (<see cref="PlanHashRefusal"/>). An unforce runs no plan-hash
-    /// check: removing a force is the way back and stays open.</para>
+    /// The store's collected Query Store rows (<paramref name="postgres"/>) must name <paramref name="database"/>,
+    /// <paramref name="queryId"/> and <paramref name="planId"/> as one plan before the server is read, which then uses the store's
+    /// spelling of the database (<see cref="PlanPrepared{T}.Permit"/>). The server's <c>query_hash</c> must be one the rows carry
+    /// (<see cref="PlanQueryChanged"/>), so ids a restore renumbered reach no other query's plan.
+    /// <para>A force also checks the plan hash against <paramref name="expectedPlanHash"/> (<see cref="PlanHashRefusal"/>). An
+    /// unforce runs no plan-hash check: removing a force is the way back and stays open.</para>
     /// </summary>
     internal static async Task<PlanPrepared<ForcePlanFacts>> PrepareForcePlanAsync(NpgsqlDataSource postgres, NpgsqlDataSource owner, ILogger logger, ServerActionPermit permit, int serverId,
         string serverDisplayName, bool force, string database, long queryId, long planId, bool dryRun, PlanRefusalSink onRefusal, string? expectedPlanHash, CancellationToken ct)

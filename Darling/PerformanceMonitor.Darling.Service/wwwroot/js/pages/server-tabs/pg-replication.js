@@ -50,4 +50,12 @@ export const PG_SLOT_COLUMNS = [
   { key: "inactive_since", label: "Inactive Since", format: "time" },
   { key: "invalidation_reason", label: "Invalidated", wrap: true },
   { key: "conflicting", label: "Conflicting", format: "bool" },
+  /* #12755: what decoding cost each logical slot in the window. A slot with no figures shows a dash, and the note column says why. */
+  { key: "decoding.decoded_bytes", label: "Decoded", format: "bytes" },
+  { key: "decoding.spilled_bytes", label: "Spilled", format: "bytes" },
+  { key: "decoding.spilled_share_pct", label: "Spilled Share", format: "pct" },
+  { key: "decoding.streamed_bytes", label: "Streamed", format: "bytes" },
+  { key: "decoding.spill_txns", label: "Spilled Txns", format: "int" },
+  { key: "decoding.counter_resets", label: "Counter Restarts", align: "right", display: (r) => (r.decoding && r.decoding.counter_resets ? String(r.decoding.counter_resets) : "—"), hideWhenZero: true },
+  { key: "decoding_note", label: "Decoding Note", wrap: true, hideWhenEmpty: true },
 ];

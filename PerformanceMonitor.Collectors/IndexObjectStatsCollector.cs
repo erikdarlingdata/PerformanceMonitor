@@ -16,19 +16,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-table and per-index size, usage, and locking statistics (growth trending, unused-index detection, contention
-/// analysis). All three DMVs are database-scoped, so collection runs one command per database: on-prem enumerates
-/// accessible online databases and sends the staged body through [db].sys.sp_executesql (quote-doubled), and Azure SQL
-/// DB connects per database (RunsPerDatabase). Each database stages the three DMVs into #temps with single scans, then
-/// joins them (the sp_IndexCleanup technique that fixed the #1135 monolithic-join timeouts) under a 300 s
-/// per-database budget (CommandTimeoutSecondsOverride). sqlserver_start_time flags restart-class counter resets, and
-/// answering_server_name (#8784, the answering instance's @@SERVERNAME) flags a change of node behind a listener.
-///
-/// <para>It also captures the per-index definition metadata that unused and duplicate index analysis needs: key and
-/// include columns, filter, uniqueness, constraint, PK and FK flags, disabled state and the CREATE options.
-/// key_columns and included_columns use sp_IndexCleanup's delimited STUFF/FOR XML form so a string-comparison dedupe
-/// ports cleanly, and the FK flags keep its "never drop an FK-supporting or FK-referenced index" protection. The
-/// catalog views exist on every platform including Azure SQL DB.</para>
+/// Per-table and per-index size, usage and locking statistics. The DMVs are database-scoped, so one command runs per database:
+/// on-prem enumerates accessible online databases through [db].sys.sp_executesql (quote-doubled), and Azure SQL DB connects per
+/// database (RunsPerDatabase). Each stages the DMVs into #temps with single scans before joining them (the sp_IndexCleanup
+/// technique that fixed the #1135 monolithic-join timeouts) under a per-database budget (CommandTimeoutSecondsOverride).
+/// sqlserver_start_time flags restart-class counter resets, and answering_server_name (#8784) a node change behind a listener.
+/// <para>It also captures per-index definition metadata for unused and duplicate index analysis. key_columns and included_columns
+/// use sp_IndexCleanup's delimited STUFF/FOR XML form so a string-comparison dedupe ports cleanly, and the FK flags keep its
+/// "never drop an FK-supporting or FK-referenced index" protection. The catalog views exist on every platform.</para>
 /// </summary>
 public sealed class IndexObjectStatsCollector : CollectorDefinitionBase<IndexObjectStatsCollector.Row>
 {
@@ -114,14 +109,11 @@ public sealed class IndexObjectStatsCollector : CollectorDefinitionBase<IndexObj
     }
 
     /// <summary>
-    /// The per-database staged body. The ordinals of its final SELECT are the read contract.
-    /// <paramref name="supportsOptimizeForSequentialKey"/> gates the SQL 2019+/Azure-only optimize_for_sequential_key
-    /// column: older engines get a typed NULL, since referencing a missing column fails the whole batch.
-    ///
-    /// <para><paramref name="supportsMemoryOptimizedColumn"/> gates <c>sys.tables.is_memory_optimized</c> the same way
-    /// (SQL Server 2014+, Azure SQL DB, Managed Instance), with a typed 0 below it (#9526). The body sets a 5 s
-    /// <c>LOCK_TIMEOUT</c> so a DDL holding a schema modification lock on one user object makes the database yield
-    /// (error 1222, a <see cref="YieldsOnLockTimeout"/> yield) instead of waiting.</para>
+    /// The per-database staged body. The ordinals of its final SELECT are the read contract. A missing column fails the whole batch, so
+    /// <paramref name="supportsOptimizeForSequentialKey"/> gates the SQL 2019+/Azure-only optimize_for_sequential_key (else a typed
+    /// NULL) and <paramref name="supportsMemoryOptimizedColumn"/> gates <c>sys.tables.is_memory_optimized</c> (#9526: SQL Server
+    /// 2014+, Azure SQL DB, Managed Instance, else a typed 0). The body sets a <c>LOCK_TIMEOUT</c> so a schema modification lock on a
+    /// user object makes the database yield (error 1222, a <see cref="YieldsOnLockTimeout"/> yield) instead of waiting.
     /// </summary>
     internal static string BuildPerDatabaseStatsBody(bool supportsOptimizeForSequentialKey, bool supportsMemoryOptimizedColumn = true)
     {
@@ -138,6 +130,16 @@ public sealed class IndexObjectStatsCollector : CollectorDefinitionBase<IndexObj
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SET LOCK_TIMEOUT " + LockTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture) + @";
+
+/* A body that runs directly on a connection (an Azure database) can find its #temp tables from an earlier run, so they are dropped first (#12725). */
+IF OBJECT_ID(N'tempdb..#sizes') IS NOT NULL DROP TABLE #sizes;
+IF OBJECT_ID(N'tempdb..#usage') IS NOT NULL DROP TABLE #usage;
+IF OBJECT_ID(N'tempdb..#ops') IS NOT NULL DROP TABLE #ops;
+IF OBJECT_ID(N'tempdb..#index_columns') IS NOT NULL DROP TABLE #index_columns;
+IF OBJECT_ID(N'tempdb..#index_definitions') IS NOT NULL DROP TABLE #index_definitions;
+IF OBJECT_ID(N'tempdb..#foreign_key_supporting') IS NOT NULL DROP TABLE #foreign_key_supporting;
+IF OBJECT_ID(N'tempdb..#foreign_key_referenced') IS NOT NULL DROP TABLE #foreign_key_referenced;
+IF OBJECT_ID(N'tempdb..#index_compression') IS NOT NULL DROP TABLE #index_compression;
 
 /* #9526: the two DMV stagings below wait behind a schema modification lock (a DDL open on any user object). A lock timeout there is
    rethrown as it is, so the host sees error 1222 and records a yield. Without the TRY the failed SELECT INTO is only a statement error:
@@ -480,7 +482,16 @@ LEFT JOIN #index_compression AS comp
 WHERE o.is_ms_shipped = 0
 AND   o.type IN (N'U', N'V')
 AND   o.name NOT LIKE N'#%' /* #5633 item 15: tempdb temp tables (this collector's own #usage, #ops, #index_columns and the rest) are not user tables */
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+IF OBJECT_ID(N'tempdb..#index_compression') IS NOT NULL DROP TABLE #index_compression;
+IF OBJECT_ID(N'tempdb..#foreign_key_referenced') IS NOT NULL DROP TABLE #foreign_key_referenced;
+IF OBJECT_ID(N'tempdb..#foreign_key_supporting') IS NOT NULL DROP TABLE #foreign_key_supporting;
+IF OBJECT_ID(N'tempdb..#index_definitions') IS NOT NULL DROP TABLE #index_definitions;
+IF OBJECT_ID(N'tempdb..#index_columns') IS NOT NULL DROP TABLE #index_columns;
+IF OBJECT_ID(N'tempdb..#ops') IS NOT NULL DROP TABLE #ops;
+IF OBJECT_ID(N'tempdb..#usage') IS NOT NULL DROP TABLE #usage;
+IF OBJECT_ID(N'tempdb..#sizes') IS NOT NULL DROP TABLE #sizes;";
     }
 
     /// <summary>

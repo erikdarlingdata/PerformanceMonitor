@@ -97,5 +97,8 @@ BEGIN
         @name_database_id,
         @name_object_id;
 END;
+
+CLOSE locked_objects;
+DEALLOCATE locked_objects;
 ";
 }

@@ -16,30 +16,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored plan-capture readiness facets (<c>pg_plan_capture_readiness</c>, #2564) — the LATEST
-/// state of each facet, not the history.
-///
-/// <para><b>Latest per facet, deliberately.</b> Every facet is a parameter-group setting that on Aurora/RDS
-/// needs a reboot to change, so the window holds the same rows repeated hourly. A raw read would return
-/// the same answer dozens of times and say nothing more than one row would. What the reader wants to know is
-/// "can this server capture plans right now, and if not, what do I do" — a current state, and the history
-/// exists so somebody can see WHEN it changed, which is a different question and a different read.</para>
-///
-/// <para><b>Ordered by facet, not by satisfaction.</b> The facets have a causal order —
-/// <c>library_loaded</c> gates <c>capture_threshold</c>, and <c>extension_available</c> explains whether
-/// either is even possible — so sorting the unsatisfied ones to the top would break the sequence a reader
-/// has to follow. <c>extension_available</c> first, then <c>library_loaded</c>, then
-/// <c>capture_threshold</c>, then <c>plan_text_setting</c>, then <c>plan_attribution</c>, then
-/// <c>message_locale</c>: could it, does it, is it capturing, in what form, can what it captures be joined
-/// to the statement it came from, and is it written in a language anything here can read.</para>
-///
-/// <para><b><c>message_locale</c> is last on purpose (#3061), not least.</b> It is the only facet that can
-/// be unmet while every other one is met — a fully configured, perfectly attributed capture whose anchor
-/// line is translated is still unreadable — so it reads as the final gate rather than a prerequisite. That
-/// placement is a presentation choice and nothing more: for the DEADLOCK read it is the only facet that
-/// applies at all, since deadlock reports need nothing enabled on the target.</para>
-///
-/// <para>Shared by the WPF tab and the MCP surface so there is one copy of this SQL, per #2530.</para>
+/// Reads the LATEST state of each stored plan-capture readiness facet (<c>pg_plan_capture_readiness</c>, #2564). The settings need
+/// a reboot on Aurora/RDS to change, so the history repeats and answers a different question (when it changed).
+/// <para>Ordered by causal chain, not by satisfaction: <c>extension_available</c>, <c>library_loaded</c>, <c>capture_threshold</c>,
+/// <c>plan_text_setting</c>, <c>plan_attribution</c>, <c>message_locale</c>.</para>
+/// <para><c>message_locale</c> is last as presentation only (#3061): it can be unmet while every other facet is met (a translated
+/// line is unreadable), yet for the DEADLOCK read it is the only facet that applies, since deadlock reports need nothing enabled.</para>
+/// <para>The WPF tab and the MCP surface share this one copy of the SQL (#2530).</para>
 /// </summary>
 public static class DarlingPgPlanCaptureReadinessReader
 {

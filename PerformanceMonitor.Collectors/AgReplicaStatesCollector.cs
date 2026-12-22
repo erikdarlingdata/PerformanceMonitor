@@ -14,39 +14,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Availability Group REPLICA health: one row per replica per AG, from sys.availability_replicas joined to
-/// sys.availability_groups and sys.dm_hadr_availability_replica_states (#991). <see cref="AgDatabaseReplicaStatesCollector"/>
-/// carries the database grain.
-///
-/// <para>Metric surface follows Hannah Vernon's SqlServerAgMonitor (MIT),
-/// https://github.com/HannahVernon/SqlServerAgMonitor.</para>
-///
-/// <para>Point-in-time snapshot of current state strings, so no counters or delta framework. Zero rows is normal with no
-/// Availability Groups: the DMV and catalog views exist on every non-Azure-SQL-DB instance, so the query returns an
-/// empty set and the host records SUCCESS/0 rows.</para>
-///
-/// <para><c>is_local</c> (#1696) marks the replica this collector is connected to. Every node sees every replica, so
-/// the alert path uses it to pick ONE node's view and report a failover once. It comes from the DMV because matching
-/// the monitored server name against <c>replica_server_name</c> fails on instance names, aliases and listeners.</para>
-///
-/// <para><c>WHERE COALESCE(ag.is_distributed, 0) = 0</c> keeps distributed-AG container rows out. Drilling into a
-/// DAG's remote members (<c>sys.fn_hadr_distributed_ag_replica</c>) needs a connection per member and is out of scope.</para>
-///
-/// <para>Every column can read NULL under WSFC quorum loss: sys.availability_replicas then returns only locally cached
-/// metadata, and <c>endpoint_url</c> is documented NULL. So the reads are null-tolerant throughout.</para>
-///
-/// <para>Each AG source (both catalog views and both dm_hadr_* DMVs) is read once into a #temp table, and the final
-/// select joins the temps (#8889). Joined directly, the plan re-evaluates the DMV functions and catalog views per outer
-/// row in nested loops, so cost grows with replicas times groups (98 groups ran for minutes and failed for memory).
-/// The key and flag columns go through CONVERT because SELECT ... INTO copies a declared NOT NULL, and a NULL under
-/// quorum loss would fail the insert.</para>
-///
-/// <para>PERMISSIONS: the two catalog views require VIEW ANY DEFINITION, while only the dm_hadr_* DMV is covered by the
-/// VIEW SERVER STATE the product asks for
-/// (learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/monitor-availability-groups-transact-sql).
-/// Catalog views HIDE ROWS rather than raise an error, so a login without the grant gets zero rows on a configured AG
-/// cluster, the same as an AG-less server. Both READMEs call out the grant. Fingerprint: the DMV returns rows while
-/// sys.availability_replicas returns none. SERVERPROPERTY('IsHadrEnabled') is readable by every login.</para>
+/// AG REPLICA health, one row per replica per AG (#991), after Hannah Vernon's SqlServerAgMonitor (MIT),
+/// https://github.com/HannahVernon/SqlServerAgMonitor. Zero rows is normal without AGs.
+/// <para><c>is_local</c> (#1696) marks the connected replica, so alerting reports a failover from one node's view. Matching server
+/// names to <c>replica_server_name</c> fails on instance names, aliases and listeners.</para>
+/// <para><c>is_distributed = 0</c> drops distributed-AG rows. Under WSFC quorum loss any column can read NULL.</para>
+/// <para>Each source is read once into a #temp table, because a direct join re-evaluates the DMV functions per outer row (#8889).
+/// Key and flag columns are CONVERTed since SELECT INTO copies NOT NULL, which a quorum-loss NULL would fail.</para>
+/// <para>PERMISSIONS: the catalog views need VIEW ANY DEFINITION, beyond VIEW SERVER STATE. Without it they return no rows and
+/// no error, like an AG-less server. See
+/// learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/monitor-availability-groups-transact-sql</para>
 /// </summary>
 public sealed class AgReplicaStatesCollector : CollectorDefinitionBase<AgReplicaStatesCollector.Row>
 {
@@ -80,6 +57,12 @@ public sealed class AgReplicaStatesCollector : CollectorDefinitionBase<AgReplica
     private const string QueryText = @"
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
+DROP TABLE IF EXISTS #pm_ag_replica_states;
+DROP TABLE IF EXISTS #pm_ag_group_states;
+DROP TABLE IF EXISTS #pm_ag_replicas;
+DROP TABLE IF EXISTS #pm_ag_groups;
 
 SELECT /* PerformanceMonitorLite */
     replica_id = CONVERT(uniqueidentifier, ars.replica_id),
@@ -140,7 +123,12 @@ WHERE COALESCE(ag.is_distributed, 0) = 0
 ORDER BY
     ag.name,
     ar.replica_server_name
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+DROP TABLE IF EXISTS #pm_ag_groups;
+DROP TABLE IF EXISTS #pm_ag_replicas;
+DROP TABLE IF EXISTS #pm_ag_group_states;
+DROP TABLE IF EXISTS #pm_ag_replica_states;";
 
     public override string Name => "ag_replica_states";
 

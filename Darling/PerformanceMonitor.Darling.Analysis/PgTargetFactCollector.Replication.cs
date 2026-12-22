@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
@@ -18,19 +19,19 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// Standby read: ONE row, the standby furthest behind by peak <c>replay_bytes_behind</c>, with its latest stage gaps and the two half-window
-    /// means the drift arm grades. Pattern: <c>DarlingPgReplicationStatsReader.PgReplicationStatsSql</c>. Identity is <c>(application_name, client_addr)</c>
-    /// because replicas commonly share the default <c>application_name</c>, joined <c>IS NOT DISTINCT FROM</c> because <c>client_addr</c> is NULL on a Unix socket.
-    /// Ranked by bytes, never <c>replay_lag_ms</c>: time lag understates a stall and is NULL on every row of the measured managed flavour.
+    /// Standby read: ONE row, the standby furthest behind by peak <c>replay_bytes_behind</c>, with its latest stage gaps
+    /// and the two half-window means for drift. Identity is <c>(application_name, client_addr)</c> (replicas share the
+    /// default name), joined <c>IS NOT DISTINCT FROM</c> (NULL on a Unix socket). Ranked by bytes: time lag
+    /// understates a stall and can be NULL.
     /// <list type="bullet">
-    /// <item><description><b>Halves</b>: the midpoint is the series' own <c>MIN</c>/<c>MAX</c> <c>collection_time</c> halved, and each mean is a <c>FILTER</c>ed
-    /// aggregate, so a one-collection window or a standby in one half only yields NULL and the drift is reported as not computable.</description></item>
-    /// <item><description><b>Stages</b>: the latest sent/write/flush/replay bytes ride out so the caller can name which stage is furthest behind.</description></item>
-    /// <item><description><b>Own coverage</b>: <c>collections_in_window</c> and the standby's <c>samples</c>, because the collector runs every five minutes
-    /// and the fact states its own sample count rather than borrowing the one-minute coverage fraction.</description></item>
-    /// <item><description><b>Last seen (#4759)</b>: <c>standby_gone</c> says the standby's last row is older than twice the table's effective cadence in the window,
-    /// (last capture - first capture) / (collections - 1) floored at two minutes, measured back from the window end (<c>$3</c>), never from the table's last
-    /// capture or a clock. A one-collection window has no cadence, so nobody is gone. Live standbys rank ahead of gone ones.</description></item>
+    /// <item><description><b>Halves</b>: the midpoint of the series' own <c>MIN</c>/<c>MAX</c> <c>collection_time</c>.
+    /// One collection, or one half only, gives NULL drift.</description></item>
+    /// <item><description><b>Stages</b>: latest sent/write/flush/replay bytes, to name the furthest behind.</description></item>
+    /// <item><description><b>Own coverage</b>: <c>collections_in_window</c> and <c>samples</c>, because this collector
+    /// runs on its own cadence.</description></item>
+    /// <item><description><b>Last seen (#4759)</b>: <c>standby_gone</c> means the last row is older than twice the window's
+    /// effective cadence (floored at two minutes), measured from the window end (<c>$3</c>), never a clock. One
+    /// collection has no cadence, so nobody is gone. Live standbys rank ahead.</description></item>
     /// </list>
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
     /// </summary>
@@ -105,11 +106,11 @@ ORDER BY standby_gone, p.peak_replay_bytes DESC NULLS LAST, l.application_name
 LIMIT 1";
 
     /// <summary>
-    /// Slot read: EVERY slot in the window (slots are few, and the two facts pick different worsts from the same rows), each as its latest state beside its
-    /// earliest retained bytes and its own sample counts. Pattern: <c>DarlingPgSlotReader.PgSlotsSql</c>. The earliest reading is joined back because "45 GB all
-    /// window" and "2 GB an hour ago, 45 GB now" are different emergencies. <c>observations_above_xmin_bar</c> counts samples whose older horizon sat at or above
-    /// the shared bar (<c>$4</c> = <see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>, bound so the count and the grade agree).
-    /// <c>slot_gone</c> (#4761) is the standby rule (#4759) per slot: a dropped slot keeps its last row, and this stops the caller grading it.
+    /// Slot read: EVERY slot in the window (the two facts pick different worsts), latest state beside earliest retained
+    /// bytes (growth is a different emergency from a constant level) and sample counts.
+    /// <c>observations_above_xmin_bar</c> counts samples at or above <c>$4</c>
+    /// (<see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>, bound so count and grade agree).
+    /// <c>slot_gone</c> (#4761) is the standby rule per slot: a dropped slot keeps its last row and must not be graded.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> age bar.
     /// </summary>
     public const string PgTargetReplicationSlotsSql = @"
@@ -183,22 +184,21 @@ CROSS JOIN span AS sp
 ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
 
     /// <summary>
-    /// <c>PG_REPLICATION_LAG</c> (the standby furthest behind), <c>PG_SLOT_RETENTION</c> (the slot retaining the most WAL) and <c>PG_SLOT_XMIN</c> (the slot with the
-    /// oldest horizon). Two reads, each behind its own degrade so a missing table (pre-V67 or pre-V92 store, or a flavour without the collector) costs only its facts.
-    /// The pattern is <c>PgTargetFactCollector.Vacuum.cs</c>. Nothing divides by observed time: the facts are levels, halves and slopes with their own sample counts.
-    /// Evidence-gated: a primary with no standby and no slot has no rows and emits nothing, since "no replication" is a configuration and not a missing measurement.
-    /// Standby rows without slot rows (no slot, or the slot collector not running) emit the lag fact stamped <c>slots_observed_in_window = 0</c> and no slot facts.
-    /// Facts are emitted at base 0 when rows exist but nothing graded.
-    /// NULL <c>replay_lag_ms</c> is the norm on the managed flavour, so bytes are graded and the ms columns are metadata when reported. A NULL
-    /// <c>replay_bytes_behind</c> (a standby in <c>startup</c>) counts as a sample and adds nothing to the peak.
-    /// The slot read runs after the lag read so it can stamp the lag fact, and both run after the vacuum family so the slot-xmin fact can read the wraparound
-    /// fact's <c>autovacuum_freeze_max_age</c> for its ramp.
+    /// <c>PG_REPLICATION_LAG</c> (furthest-behind standby), <c>PG_SLOT_RETENTION</c> (most WAL retained) and
+    /// <c>PG_SLOT_XMIN</c> (oldest horizon). Two reads, each degrading alone, so a missing table (pre-V67 or pre-V92
+    /// store, or a flavour without the collector) costs only its facts. No standby and no slot emits nothing: that is a
+    /// configuration, not a missing measurement. Standby rows without slot rows emit the lag fact with
+    /// <c>slots_observed_in_window = 0</c>. Rows that grade nothing emit at base 0.
+    /// Bytes are graded since <c>replay_lag_ms</c> can be NULL. A NULL <c>replay_bytes_behind</c> (<c>startup</c>) counts
+    /// as a sample and adds nothing to the peak. The slot read follows the lag read to stamp its fact, and both follow
+    /// the vacuum family so slot-xmin can read the wraparound fact's <c>autovacuum_freeze_max_age</c>.
     /// </summary>
     private async partial Task CollectReplicationFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         var lag = await ReadReplicationLagAsync(context);
         if (lag is not null) facts.Add(lag);
-        await ReadReplicationSlotsAsync(context, facts, lag);
+        var slots = await ReadReplicationSlotsAsync(context, facts, lag);
+        await ReadSlotDecodingAsync(context, facts, slots);
     }
 
     private async Task<Fact?> ReadReplicationLagAsync(AnalysisContext context)
@@ -312,8 +312,9 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
     /// 20 GB one) and <c>PG_SLOT_XMIN</c> for the oldest horizon, and stamps the lag fact with the slot count. Two facts because disk-fill and vacuum-horizon are
     /// independent harms that may come from different slots.
     /// </summary>
-    private async Task ReadReplicationSlotsAsync(AnalysisContext context, List<Fact> facts, Fact? lag)
+    private async Task<Dictionary<string, (string? Database, bool Gone)>> ReadReplicationSlotsAsync(AnalysisContext context, List<Fact> facts, Fact? lag)
     {
+        var seen = new Dictionary<string, (string? Database, bool Gone)>(StringComparer.Ordinal);
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
@@ -362,6 +363,8 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
                 /* #4761: a slot whose latest row is well before the window's end was dropped (or is no longer reported). */
                 var slotGone = !reader.IsDBNull(18) && reader.GetBoolean(18);
                 var minutesSinceLastSeen = (windowEnd - latestAt).TotalMinutes;
+                if (slotName is not null)
+                    seen[slotName] = (databaseName, slotGone);
 
                 var growth = retained - firstRetained;
                 var (severity, _) = PgTargetScorer.GradeSlotRetention(retained, walStatus, isActive, growth);
@@ -452,7 +455,7 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
             if (lag is not null)
                 lag.Metadata[PgTargetScorer.LagSlotsObservedKey] = slotsInWindow;
 
-            if (worstRetention is null || worstXmin is null) return;
+            if (worstRetention is null || worstXmin is null) return seen;
 
             worstRetention.Metadata[PgTargetScorer.SlotsInWindowKey] = slotsInWindow;
             worstRetention.Metadata[PgTargetScorer.SlotsGradedKey] = slotsGraded;
@@ -466,7 +469,109 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
                abandonment is NOT swallowed (#2443). */
             ReportCollectionFailure(ex, context);
         }
+
+        return seen;
     }
+
+    /// <summary>
+    /// #12755: <c>PG_SLOT_DECODING_SPILL</c> for the logical slot that spilled the most in the window, a graded one first. A dropped slot is
+    /// not graded. The setting is read from the newest config snapshot, and a slot that spilled nothing emits no fact.
+    /// </summary>
+    private async Task ReadSlotDecodingAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, (string? Database, bool Gone)> slots)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            Fact? worst = null;
+            var worstRank = (Graded: false, Bytes: 0L);
+            using (var cmd = new NpgsqlCommand(DarlingPgSlotReader.PgSlotDecodingSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            {
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+
+                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+                while (await reader.ReadAsync(context.CancellationToken))
+                {
+                    if (reader.IsDBNull(0)) continue;
+                    var slotName = reader.GetString(0);
+                    var d = DarlingPgSlotReader.ReadDecoding(reader, 1);
+                    var spilled = d.SpillBytes ?? 0;
+                    if (spilled <= 0 || !slots.TryGetValue(slotName, out var slot) || slot.Gone) continue;
+
+                    var share = DarlingPgSlotReader.SpilledShare(spilled, d.TotalBytes) ?? 0;
+                    var rank = (Graded: PgTargetScorer.IsSlotSpill(spilled, share), Bytes: spilled);
+                    if (worst is not null && rank.CompareTo(worstRank) <= 0) continue;
+
+                    worstRank = rank;
+                    worst = new Fact
+                    {
+                        Source = PgTargetSources.ReplicationSource,
+                        Key = PgTargetFactKeys.SlotDecodingSpill,
+                        Value = spilled,
+                        ServerId = context.ServerId,
+                        DatabaseName = slot.Database,
+                        ObjectName = slotName,
+                        Metadata =
+                        {
+                            [PgTargetScorer.SlotSpillBytesKey] = spilled,
+                            [PgTargetScorer.SlotDecodedBytesKey] = d.TotalBytes ?? 0,
+                            [PgTargetScorer.SlotStreamedBytesKey] = d.StreamBytes ?? 0,
+                            [PgTargetScorer.SlotSpillShareKey] = share,
+                            [PgTargetScorer.SlotSpillTxnsKey] = d.SpillTxns ?? 0,
+                            [PgTargetScorer.SlotTotalTxnsKey] = d.TotalTxns ?? 0,
+                            [PgTargetScorer.SlotSpillResetsKey] = d.CounterResets,
+                        },
+                    };
+                }
+            }
+
+            if (worst is null) return;
+
+            foreach (var lowerBound in ConfigSnapshotLowerBounds(context.TimeRangeEnd))
+            {
+                using var cmd = new NpgsqlCommand(PgTargetDecodingWorkMemSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                cmd.Parameters.AddWithValue(lowerBound);
+                if (await cmd.ExecuteScalarAsync(context.CancellationToken) is string setting
+                    && double.TryParse(setting, NumberStyles.Float, CultureInfo.InvariantCulture, out var kb))
+                {
+                    worst.Metadata[PgTargetScorer.SlotDecodingWorkMemKbKey] = kb;
+                    break;
+                }
+            }
+
+            facts.Add(worst);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* A store before V397 has no counters (42703), classified quiet. */
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    /// <summary><c>logical_decoding_work_mem</c> (kB) from the newest server-wide config snapshot at or before <c>$2</c>, bounded below by <c>$3</c>.</summary>
+    public const string PgTargetDecodingWorkMemSql = @"
+WITH snap AS (
+    SELECT MAX(collection_time) AS collection_time
+    FROM pg_server_config
+    WHERE server_id = $1
+    AND   collection_time >= $3
+    AND   collection_time <= $2
+)
+SELECT c.setting
+FROM snap
+JOIN pg_server_config AS c
+  ON  c.server_id = $1
+  AND c.collection_time = snap.collection_time
+  AND c.collection_time >= $3
+  AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+  AND c.database_name IS NULL
+  AND c.role_name IS NULL
+  AND c.name = 'logical_decoding_work_mem'
+LIMIT 1";
 
     /// <summary>
     /// <c>inactive_since</c> is PostgreSQL 17+ (NULL on older majors, and on an active slot), so "how long

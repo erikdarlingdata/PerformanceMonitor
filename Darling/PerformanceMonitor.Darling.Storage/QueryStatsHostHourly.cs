@@ -19,32 +19,21 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly host-object rollup of <c>collect.query_stats</c> (#9164): one row per (server, UTC hour, database, query hash, host
-/// object) carrying every aggregate the top-queries statement (<c>DarlingDataReader.TopQueriesSql</c>) builds in its two passes, so a
-/// Past day read ranks whole hours from this table and reads raw only for the edge hours. The MCP and Viewer top-queries reads use it.
-/// <para>Both of the statement's passes read the interval-honest rows (<c>sample_interval_seconds IS DISTINCT FROM 0</c>), so the sums,
-/// minimums, maximums, handles and <c>raw_rows</c> are over those rows only. The observations, <c>last_execution_time</c>, the
-/// per-second CPU peak and <c>latest_text_key</c> (the byte key of the newest text-bearing row), are over every row of the hour. An hour
-/// whose rows for a key are all zero-interval keeps its row with NULL sums, because those rows can hold the newest text.
-/// <c>digests</c> is the hour's distinct text digests, so a read counts a range's distinct texts by taking the distinct union.</para>
-/// <para>An hour is closed once it has ended and <see cref="Grace"/> has passed. It is built in one repeatable-read transaction: its
-/// <c>query_stats_host_hourly_built</c> row records <c>raw_rows</c> (interval-honest rows counted) and <c>ledger_rows</c> (what
-/// <c>query_stats_hour_ledger</c> held), and the hour is cleared and filled. It is built again only when the ledger differs from
-/// its <c>ledger_rows</c>, which a late row does because the collector adds its batch to the ledger in the same transaction. A build
-/// whose <c>raw_rows</c> equals its <c>ledger_rows</c> is final until the ledger moves (#9457). A build that counted a different number
-/// of raw rows than the ledger held (rows an older writer stored without counting) is built once more (<see cref="SettleAfter"/>). One
-/// transaction builds one hour for every server due in it, so the hour's read is shared, taking heap pages in physical order and
-/// grouping with a hash aggregate (<see cref="BuildHourSql"/>). A tick builds the newest hours first, at most
-/// <see cref="MaxHoursPerTick"/> and not past <see cref="MaxTickDuration"/>.</para>
-/// <para><see cref="IncompleteHoursAsync"/> says which hours of a range the table does not hold whole for a server: hours before the
-/// ledger's <c>counted_since</c>, with no build, or built from a different number of raw rows than the ledger holds now. Other hours
-/// come from raw.</para>
-/// <para>The horizon is the span raw <c>query_stats</c> is held to (<see cref="HorizonDays"/>). On a TimescaleDB raw hypertable the gated
-/// raw purge drops at <see cref="TimescaleSupport.RawRetentionSpan"/> whatever the collector's retention, and older windows are served by
-/// the tier rollups. On a plain table it is the collector's retention. A tick removes the hours before the first whole hour inside the
-/// horizon from both tables, oldest first, one hour (<see cref="PruneSliceHours"/>) per transaction (<see cref="PruneAsync"/>). A failed
-/// slice is logged and ends the prune for that tick, and the tick still plans and builds (#9711). A window that reaches an hour the
-/// rollup does not hold reads it from raw (#9684).</para>
+/// The hourly host-object rollup of <c>collect.query_stats</c> (#9164): one row per (server, UTC hour, database, query hash,
+/// host object) with the aggregates <c>DarlingDataReader.TopQueriesSql</c> builds. Past day reads take whole hours from here and
+/// raw only for the edges.
+/// <para>Sums, minimums, maximums, handles and <c>raw_rows</c> cover only rows where <c>sample_interval_seconds IS DISTINCT
+/// FROM 0</c>. Observations, <c>last_execution_time</c>, the CPU peak and <c>latest_text_key</c> cover every row, so a key with
+/// only zero-interval rows keeps a NULL-sum row for its text. <c>digests</c> is unioned to count distinct texts.</para>
+/// <para>An hour closes after it ends plus <see cref="Grace"/> and is built in one repeatable-read transaction, recording
+/// <c>raw_rows</c> and <c>ledger_rows</c>. It is rebuilt only when the ledger moves (late rows count into it in the same
+/// transaction), or once after <see cref="SettleAfter"/> when the two counts differ (#9457). A tick builds newest hours first,
+/// bounded by <see cref="MaxHoursPerTick"/> and <see cref="MaxTickDuration"/>.</para>
+/// <para><see cref="IncompleteHoursAsync"/> names hours not held whole. Those come from raw.</para>
+/// <para>The horizon is raw <c>query_stats</c>'s retention (<see cref="HorizonDays"/>; on a TimescaleDB hypertable
+/// <see cref="TimescaleSupport.RawRetentionSpan"/>). Older hours are pruned oldest first, <see cref="PruneSliceHours"/> per
+/// transaction (<see cref="PruneAsync"/>). A failed slice ends that tick's prune but not planning or building (#9711). A window
+/// reaching an unheld hour reads it from raw (#9684).</para>
 /// </summary>
 public static class QueryStatsHostHourly
 {
@@ -198,12 +187,9 @@ WHERE server_id = ANY($1::integer[])
   AND bucket = $2::timestamp;";
 
     /// <summary>
-    /// How the build folds a value column of its per-text partial rows (<c>p</c>, one per key and <c>query_text_digest</c>) into the
-    /// key's row. A count or sum is the sum of the partials, a minimum or maximum is the minimum or maximum of the partials, and
-    /// <c>digests</c> is the partials' own digest list. The maximum of a <c>bytea</c> column (<c>latest_text_key</c>) uses the array form
-    /// of <see cref="ByteaMaxSql"/> (#9802), because PostgreSQL 16 and 17 have no <c>max(bytea)</c>, and skips a NULL partial as
-    /// <c>MAX</c> does. An aggregate of any other shape has no fold and stops the type from loading, so a new column cannot be built
-    /// wrong in silence.
+    /// Folds a value column of the per-text partial rows (<c>p</c>) into the key's row. <c>bytea</c> maximum uses
+    /// <see cref="ByteaMaxSql"/>'s array form (#9802): PostgreSQL 16 and 17 have no <c>max(bytea)</c>. Any other aggregate shape
+    /// stops the type from loading, so a new column cannot be built wrong in silence.
     /// </summary>
     private static string Fold((string Name, string Type, string Aggregate) column) => FoldOver(column, "p.");
 
@@ -243,14 +229,10 @@ WHERE server_id = ANY($1::integer[])
     }
 
     /// <summary>
-    /// Fills one hour of the rollup for a set of servers from raw, in one read of the hour. $1 server ids, $2 hour. The hour's rows are
-    /// those whose <c>collection_time</c> is in it, the hour the ledger counts them under.
-    /// <para>Three levels, so no level needs the hour's rows in order. The innermost reads the hour behind <c>OFFSET 0</c>, so its scan
-    /// is planned for the cheapest read and not for a sort order the grouping could use: a bitmap heap scan reads heap pages in physical
-    /// order and in combined requests, where an index scan in (server, time) order reads them one at a time. The middle level groups by
-    /// the key and <c>query_text_digest</c> with plain aggregates, so it can be a hash aggregate. The outer level folds those partial
-    /// rows into one per key (<see cref="Fold"/>). A single level cannot: <c>array_agg(DISTINCT query_text_digest)</c> rules out a hash
-    /// aggregate, so every raw row is sorted by key and the planner prefers the index scan because it arrives sorted by server.</para>
+    /// Fills one hour of the rollup for a set of servers from raw. $1 server ids, $2 hour (by <c>collection_time</c>).
+    /// <para><c>OFFSET 0</c> keeps the raw scan planned for cost, not sort order, so it can be a bitmap heap scan. The middle level
+    /// groups by key and <c>query_text_digest</c> so it can hash, and the outer level folds those (<see cref="Fold"/>). One level
+    /// cannot: <c>array_agg(DISTINCT)</c> rules out a hash aggregate.</para>
     /// </summary>
     public static readonly string BuildHourSql = $@"
 INSERT INTO collect.query_stats_host_hourly (server_id, bucket, database_name, query_hash, host_object_name, {string.Join(", ", ValueColumns.Select(c => c.Name))})
@@ -292,11 +274,9 @@ SET built_at = EXCLUDED.built_at,
     ledger_rows = EXCLUDED.ledger_rows;";
 
     /// <summary>
-    /// The hours due now, newest first, each with the servers due in it. $1 now, $2 raw retention in days, $3 <see cref="Grace"/>,
-    /// $4 <see cref="SettleAfter"/>, $5 the cap on hours. The span runs from the first whole hour inside raw's retention (or the ledger's
-    /// <c>counted_since</c> when later) to the newest closed hour. A (server, hour) is due when it has no built row, when the ledger is
-    /// different from what its last build held, or when it was built before <see cref="SettleAfter"/> had passed and counted a different number
-    /// of raw rows than the ledger held (#9457).
+    /// The hours due now, newest first, each with its servers. $1 now, $2 raw retention in days, $3 <see cref="Grace"/>,
+    /// $4 <see cref="SettleAfter"/>, $5 the hour cap. A (server, hour) is due when it has no built row, the ledger differs from its
+    /// last build, or it was built before <see cref="SettleAfter"/> with a raw count unlike the ledger's (#9457).
     /// </summary>
     public const string PlanSql = @"
 WITH span AS
@@ -321,11 +301,8 @@ ORDER BY d.bucket DESC
 LIMIT $5;";
 
     /// <summary>
-    /// The next slice of hours to prune, or no row when no hour is older than the cutoff. $1 now, $2 the horizon in days, $3 the hours per
-    /// slice. <c>hi</c> is the lower of the cutoff (the first whole hour inside the horizon) and <c>lo</c> plus the slice.
-    /// <c>servers</c> is every server the ledger holds an hour for: the rollup's index leads with <c>server_id</c>, so a delete that
-    /// names them reads an index range and does not scan the table. The build writes a rollup row and its ledger row in one
-    /// transaction, so the ledger's oldest hour is the rollup's.
+    /// The next slice of hours to prune, or no row. $1 now, $2 horizon days, $3 hours per slice. <c>servers</c> is named in the
+    /// delete because the rollup's index leads with <c>server_id</c>. The ledger's oldest hour is the rollup's (same transaction).
     /// </summary>
     public const string NextPruneSliceSql = @"
 SELECT o.lo,
@@ -367,11 +344,9 @@ ORDER BY h.bucket;";
     public static readonly TimeSpan MinMid = TimeSpan.FromHours(2);
 
     /// <summary>
-    /// The whole hours <c>[MidStart, MidEnd)</c> of a raw top-queries window <c>(startUtc, endUtc]</c> that the rollup may serve, or
-    /// null to read raw alone. An hour <c>[h, h + 1h)</c> is whole only when <c>h &gt; start</c> and <c>h + 1h &lt;= end</c>. The mid
-    /// ends at the last hour boundary at or before <paramref name="endUtc"/> and before the newest hour the tick may have closed
-    /// (<paramref name="nowUtc"/> less <see cref="Grace"/>). The tick builds a closed hour only on its first hourly run after that, so a
-    /// reader shrinks the mid to the last built hour (<see cref="UsableMidEndAsync"/>). A mid under <see cref="MinMid"/> saves little.
+    /// The whole hours <c>[MidStart, MidEnd)</c> of a raw window <c>(startUtc, endUtc]</c> the rollup may serve, or null. An hour is
+    /// whole only when <c>h &gt; start</c> and <c>h + 1h &lt;= end</c>. The mid ends before the hour the tick may not have built yet
+    /// (<paramref name="nowUtc"/> less <see cref="Grace"/>, then <see cref="UsableMidEndAsync"/>). Under <see cref="MinMid"/> is null.
     /// </summary>
     public static (DateTime MidStart, DateTime MidEnd)? PlanMid(DateTime startUtc, DateTime endUtc, DateTime nowUtc)
     {
@@ -414,12 +389,9 @@ ORDER BY h.bucket;";
     }
 
     /// <summary>
-    /// #11356: <see cref="UsableMidEndAsync"/> for a read that takes both ends of the span from raw. The rollup's horizon can be shorter
-    /// than a long window, so the window's oldest hours are never built. A run of incomplete hours at the start of the span moves the
-    /// start forward to the first complete hour, as unbuilt hours at the end move the end back, and the statement's raw edge reads the
-    /// start run (<c>collection_time &lt; start</c>). An incomplete hour after the first complete hour, a stale hour at the end, or a
-    /// span under <see cref="MinMid"/> once trimmed returns null so the whole read comes from raw. The Top Queries readers and the
-    /// viewer keep <see cref="UsableMidEndAsync"/>, which trims the end only.
+    /// #11356: <see cref="UsableMidEndAsync"/> that also moves the start past unbuilt leading hours, since the rollup's horizon can
+    /// be shorter than a long window. The raw edge reads <c>collection_time &lt; start</c>. Any later gap or stale hour, or a span
+    /// under <see cref="MinMid"/>, returns null. Top Queries readers and the viewer trim the end only.
     /// </summary>
     public static async Task<(DateTime MidStart, DateTime MidEnd)?> UsableMidAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime midStart, DateTime midEnd, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
@@ -514,11 +486,9 @@ ORDER BY h.bucket;";
         (await ReadIncompleteHoursAsync(connection, transaction, serverId, from, to, commandTimeoutSeconds, cancellationToken)).Select(h => h.Bucket).ToList();
 
     /// <summary>
-    /// #9164: where the whole hours of <c>[from, to)</c> the rollup holds stop, for a read whose window ends now. The newest closed hours
-    /// have no build yet, because the tick builds an hour on its first hourly run after <see cref="Grace"/>. Those hours at the END of the
-    /// range with no build row are not a defect: the read takes them from raw. Returns the end of the usable range (<paramref name="to"/>
-    /// when every hour is whole), or null when any other hour is not whole: a hole, a stale hour or an hour before the ledger's start
-    /// anywhere but in that unbuilt tail.
+    /// #9164: for a window ending now, where the rollup's whole hours of <c>[from, to)</c> stop. Unbuilt hours at the END are
+    /// expected (built on the first hourly run after <see cref="Grace"/>) and read from raw. Returns null when any other hour is
+    /// not whole.
     /// </summary>
     public static async Task<DateTime?> BuiltThroughAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime from, DateTime to, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -589,11 +559,10 @@ ORDER BY h.bucket;";
     public readonly record struct PruneSlice(DateTime From, DateTime To, int[] ServerIds);
 
     /// <summary>
-    /// The days the rollup is kept for, given the collector's retention for <c>query_stats</c> (<paramref name="retentionDays"/>). Where
-    /// raw is a raw hypertable (<paramref name="rawIsTiered"/>) only the gated raw purge drops it, at
-    /// <see cref="TimescaleSupport.RawRetentionSpan"/> in whole days whatever the custom retention, so that span is the horizon. On a plain
-    /// raw table the time-sliced DELETE clears it at the collector's retention. <see cref="QueryStoreClutterHourly.RawHeldDaysAsync"/>
-    /// answers the same for raw <c>query_store_stats</c>.
+    /// The days the rollup is kept for. Where raw is a hypertable (<paramref name="rawIsTiered"/>) only the gated purge drops it,
+    /// at <see cref="TimescaleSupport.RawRetentionSpan"/> whatever the custom retention. Otherwise it is
+    /// <paramref name="retentionDays"/>. <see cref="QueryStoreClutterHourly.RawHeldDaysAsync"/> mirrors this for
+    /// <c>query_store_stats</c>.
     /// </summary>
     public static int HorizonDays(bool rawIsTiered, int retentionDays) =>
         rawIsTiered ? (int)TimescaleSupport.RawRetentionSpan.TotalDays : retentionDays;
@@ -628,13 +597,10 @@ ORDER BY h.bucket;";
     }
 
     /// <summary>
-    /// Removes the hours before the first whole hour inside <paramref name="retentionDays"/> from both tables, oldest first,
-    /// <paramref name="sliceHours"/> hours per transaction, and returns the rollup rows removed. A slice's rollup and built rows go in
-    /// one transaction. No slice starts once <paramref name="elapsed"/> reaches <see cref="MaxPruneDuration"/>. After each commit the WAL
-    /// the slice wrote goes to the pacer <paramref name="pacerFactory"/> builds (null runs unpaced), the retention purge's, so the prune
-    /// holds the same share of the checkpoint budget. A slice that throws (not a cancellation) rolls back and goes to
-    /// <paramref name="onSliceFailed"/>, and the prune stops there and returns what earlier slices removed (#9711). With no handler the
-    /// exception propagates.
+    /// Removes hours before the first whole hour inside <paramref name="retentionDays"/> from both tables, oldest first, one
+    /// transaction per <paramref name="sliceHours"/> hours, returning the rollup rows removed. No slice starts after
+    /// <see cref="MaxPruneDuration"/>. <paramref name="pacerFactory"/> paces each slice's WAL (null runs unpaced). A failed slice
+    /// rolls back, goes to <paramref name="onSliceFailed"/> and ends the prune (#9711); with no handler it throws.
     /// </summary>
     public static async Task<long> PruneAsync(
         NpgsqlConnection connection, DateTime nowUtc, int retentionDays, int sliceHours, Func<TimeSpan> elapsed,
@@ -749,14 +715,11 @@ ORDER BY h.bucket;";
     }
 
     /// <summary>
-    /// One tick: resolve the horizon raw is held to (<see cref="HorizonDaysAsync"/>), remove the hours before it in slices
-    /// (<see cref="PruneAsync"/>), plan against the same horizon, then build each planned hour in its own transaction, newest first. A
-    /// failed hour is logged and planned again next tick. A failed prune slice ends the prune for the tick and the plan and builds go on.
-    /// Once <see cref="MaxPruneDuration"/> has passed no further slice starts, and once <see cref="MaxTickDuration"/> has passed no
-    /// further hour starts and the rest are reported as deferred. <paramref name="retentionDays"/> is the collector's retention for
-    /// <c>query_stats</c>. <paramref name="pacerFactory"/> paces the prune's slices. With <paramref name="buildPacerFactory"/> the WAL
-    /// of each built hour goes to the pacer it builds, so ticks that run one after another hold the retention purge's share of the
-    /// checkpoint budget. Null builds unpaced.
+    /// One tick: resolve the horizon (<see cref="HorizonDaysAsync"/>), prune in slices (<see cref="PruneAsync"/>), plan against the
+    /// same horizon, then build each planned hour in its own transaction, newest first. A failed hour is planned again next tick,
+    /// and a failed prune does not stop the builds. Slices stop at <see cref="MaxPruneDuration"/>, hours at
+    /// <see cref="MaxTickDuration"/> (the rest reported deferred). <paramref name="pacerFactory"/> paces pruning and
+    /// <paramref name="buildPacerFactory"/> paces builds (null is unpaced).
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken,

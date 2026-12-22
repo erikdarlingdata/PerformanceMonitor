@@ -18,23 +18,18 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The builder of <see cref="PgIoStatsHourly"/> (#5495), a tenant of the hourly store-maintenance tick. Like V168's
-/// <see cref="PlanRegressionDaily"/> builder: one transaction per (server, hour) under a per-server advisory lock, a
-/// <c>statement_timeout</c>, and a per-tick wall-clock bound (<see cref="TickBudget"/>). A failed build is logged and retried by the
-/// next tick while readers stay on raw.
+/// The builder of <see cref="PgIoStatsHourly"/> (#5495), on the hourly store-maintenance tick: one transaction per
+/// (server, hour) under a per-server advisory lock. A failed build is retried by the next tick while readers stay on raw.
 ///
-/// <para>Hours are built oldest first from <c>first_hour</c>, each seeded from the newest earlier rollup row, and <c>built_through</c>
-/// (exclusive) moves in the same transaction as the rows. An hour closes <see cref="CloseMarginMinutes"/> after its end. The first
-/// fill starts at the first whole hour after the oldest raw row, no earlier than <see cref="FillDays"/> back.</para>
+/// <para>Hours are built oldest first, each seeded from the newest earlier rollup row, and <c>built_through</c> (exclusive)
+/// moves in the same transaction as the rows.</para>
 ///
-/// <para>Every tick rebuilds the last <see cref="RebuildHours"/> built hours in ONE transaction: a late row changes its hour's last
-/// row, which seeds the next hour's boundary difference, so rebuilding one hour alone could leave a stale boundary beside an equal
-/// count and double count the change. A later late row leaves that hour's counts different and the guard sends reads back to raw.</para>
+/// <para>Every tick rebuilds the last <see cref="RebuildHours"/> built hours in ONE transaction: a late row changes its
+/// hour's last row, which seeds the next hour's difference, so rebuilding one hour alone could double count. A later late
+/// row leaves that hour's counts different and the guard sends reads back to raw.</para>
 ///
-/// <para>Two time bounds apply to a tick, never a count of builds: <see cref="TickBudget"/> (no new build starts after it, the next
-/// tick continues from the watermark) and <see cref="MaxTickDuration"/> (the hard cap: a running build is cancelled and rolls back, so
-/// reads of its hours stay on raw). A started build finishes or times out (<see cref="BuildStatementTimeoutSeconds"/>).
-/// V170 only creates empty tables.</para>
+/// <para>Two time bounds, never a count of builds: no new build starts after <see cref="TickBudget"/>, and at
+/// <see cref="MaxTickDuration"/> a running build is cancelled and rolls back.</para>
 /// </summary>
 public static class PgIoStatsHourlyBuilder
 {

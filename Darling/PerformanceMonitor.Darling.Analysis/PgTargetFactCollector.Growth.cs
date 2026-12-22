@@ -129,7 +129,6 @@ ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
     /// </summary>
     private async partial Task CollectGrowthFactsAsync(AnalysisContext context, List<Fact> facts)
     {
-        /* filled by lane 38 of #3691 — the marker the collect-surface census pins by exact text. */
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);

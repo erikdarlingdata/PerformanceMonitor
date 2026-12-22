@@ -24,22 +24,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The system_health parse-on-read MCP tools (get_health_parser_cpu_tasks, _io_issues, _memory_broker, _memory_conditions, _memory_node_oom,
-/// _scheduler_issues, _severe_errors, _significant_waits, _system_health), the same nine the Dashboard's <c>McpHealthParserTools</c> exposes.
-/// The raw <c>system_health_events</c> are shredded on read by the shared <see cref="SystemHealthParser"/> and gated by
-/// <see cref="SystemHealthSignificance"/>, as the viewer's System Events tab does. System Health is the one UNGATED category.
-///
-/// <para>
-/// A STORED read through <see cref="DarlingSystemHealthReader"/>, windowed on the XE <c>event_time</c>. Rows carry every column sp_HealthParser logs
-/// for the category, and omit the Dashboard's synthetic row id and collection_time. Severe-error <c>database_name</c> is resolved from the
-/// collected size-stats mapping.
-/// </para>
-///
-/// <para>
-/// Every one publishes its SOURCE WITNESS (#3541 A12): <c>source_observed</c> (whether any system_health event was ever stored for this server)
-/// and <c>last_captured_at</c>. A zero-row window is one of four nothings (<see cref="EmptyAsync"/>) and says which. A server whose session was
-/// never read answers <c>unavailable</c>, never <c>empty</c>.
-/// </para>
+/// The system_health parse-on-read MCP tools, matching the Dashboard's <c>McpHealthParserTools</c>: stored events read
+/// through <see cref="DarlingSystemHealthReader"/> on XE <c>event_time</c>, shredded by <see cref="SystemHealthParser"/>
+/// and gated by <see cref="SystemHealthSignificance"/>. System Health is the one UNGATED category.
+/// <para>Each publishes <c>source_observed</c> and <c>last_captured_at</c> (#3541). A zero-row window says which
+/// nothing it is (<see cref="EmptyAsync"/>): a never-read session is <c>unavailable</c>, never <c>empty</c>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpHealthParserTools
@@ -860,12 +849,9 @@ public sealed class DarlingMcpHealthParserTools
         string? EarlyReturn, int ServerId, string ServerName, string DisplayName, List<T> Rows, int RawEventCount, DateTime? LastCapturedAt, DateTime WindowEnd, IReadOnlyDictionary<string, int>? NotificationCounts = null, string? HostOs = null, bool AsOfNamed = false);
 
     /// <summary>
-    /// Resolves the server, validates hours_back, as_of and limit, reads the raw event_xml for <paramref name="eventType"/> over the window,
-    /// shreds each blob with <paramref name="shred"/> (0..n records per event), and keeps the rows <paramref name="significant"/> accepts.
-    /// The seven gated categories pass their <see cref="SystemHealthSignificance"/> predicate, System Health an EventTime-present one.
-    /// <para>Also carries the two facts the payload owes under contract rule 5 (#3541 A12): the raw events of the type the window held BEFORE the
-    /// gate, so zero survivors out of a hundred reads as healthy and zero out of zero does not, and the collector's newest capture of any type
-    /// (one index walk per call, <see cref="DarlingSystemHealthReader.LastCaptureSql"/>).</para>
+    /// Validates the request, reads raw event_xml of <paramref name="eventType"/>, shreds each with <paramref name="shred"/>
+    /// and keeps what <paramref name="significant"/> accepts. Also returns the pre-gate event count and the newest capture of
+    /// any type (#3541), so zero survivors of many reads healthy and zero of zero does not.
     /// </summary>
     private static Task<Collected<T>> CollectAsync<T>(
         NpgsqlDataSource postgres, string? serverName, int hoursBack, int limit, string? asOf, string eventType,
@@ -911,20 +897,11 @@ public sealed class DarlingMcpHealthParserTools
     /* ─────────────────────────── the four nothings (#3541 A12) ─────────────────────────── */
 
     /// <summary>
-    /// What zero rows means for one system_health category: four different things, and only the first two are good news (#2484, contract rule 5:
-    /// zero is a measurement, and an absence must say what it is an absence OF).
-    ///
-    /// <para>Rung 1, captured and gated out: events of the type were stored in the window and the gate kept none. Healthy.
-    /// Rung 2, captured before, not in this window: quiet, and the message says when the last one was stored.
-    /// Rung 3, this type never, but the session IS being read: other categories were stored, so the engine has simply never recorded one
-    /// (for a memory-node OOM or a severe error that is the healthy measurement, not unavailable).
-    /// Rung 4, nothing of any type, ever: when the collector's newest run is SUCCESS and read the live session through its event_file target
-    /// (<c>SystemHealthSourceNote.ReadThroughEventFile</c>, #6453) the session was read to the end and held nothing, so <c>empty</c>.
-    /// Otherwise a dead session or a collector that never ran: <c>unavailable</c> (#3524). The #2511 capability probe goes first on this
-    /// rung because it is the stronger claim (an Azure SQL Database has no session to start).</para>
-    ///
-    /// <para>Every rung carries the data envelope's two witness keys (<c>source_observed</c>, <c>last_captured_at</c>) plus the rung's own
-    /// evidence, at the top level beside <c>status</c> (#3541 A2). The type-scoped probe runs only on the empty path.</para>
+    /// What zero rows means for a category (#2484). 1: events stored in the window, gate kept none, healthy. 2: captured
+    /// before, not in this window: quiet. 3: this type never, but other categories stored: the engine never recorded one.
+    /// 4: nothing ever: <c>empty</c> if the newest run is SUCCESS through the event_file target (#6453), else
+    /// <c>unavailable</c> (#3524), after the #2511 capability probe, the stronger claim.
+    /// <para>Every rung carries <c>source_observed</c> and <c>last_captured_at</c> beside <c>status</c> (#3541).</para>
     /// </summary>
     private static Task<string> EmptyAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
@@ -1072,12 +1049,10 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     /// <summary>
-    /// #4966: where the store's coverage of this window starts, for the three keys every window-floor tool writes. The reads window on
-    /// <c>event_time</c>, while the coverage probe reads <c>collection_time</c> of <c>system_health_events</c> for events of EVERY type and the
-    /// collector's logged runs, so a server with a rare event type is covered from when its session was first read. A first collection stores the
-    /// ring buffer's history, so an event can be older than the coverage: the notice names the earlier of the coverage and the earliest event shown
-    /// (<paramref name="earliestShown"/>), as the viewer's System Events tab does (<c>ViewerEventDataStart.Of</c>). An empty answer is always
-    /// probed, and a data answer over a window of 90 minutes or less starts no probe.
+    /// #4966: where the store's coverage of this window starts. Coverage probes <c>collection_time</c> across every event type
+    /// and logged runs, so rare types count from the session's first read. A first collection stores ring buffer history, so
+    /// the notice names the earlier of coverage and <paramref name="earliestShown"/> (<c>ViewerEventDataStart.Of</c>). Empty
+    /// answers are always probed, short-window data answers are not.
     /// </summary>
     private static async Task<McpWindowNotice> NoticeAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, DateTime? earliestShown, bool emptyAnswer,

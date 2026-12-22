@@ -60,14 +60,12 @@ public enum RouteScopeTier
     Fleet = 2,
 }
 
-/// <summary>One channel's resolved destination for one firing: the URL, routing key or recipient list the send uses
-/// (null = not delivered), and the provenance the ledger records.</summary>
-/// <param name="Channel">The channel's name as the fan-out spells it in <c>send_error</c> and the health
-/// getters: Teams, Slack, Generic, PagerDuty, Email.</param>
-/// <param name="Destination">The resolved destination, or null when nothing supplies one.</param>
-/// <param name="RouteId">The route that supplied it, or null for the parent default / none.</param>
+/// <summary>One channel's resolved destination for one firing, and the provenance the ledger records.</summary>
+/// <param name="Channel">The channel name as the fan-out spells it in <c>send_error</c>.</param>
+/// <param name="Destination">The destination, or null when nothing supplies one (not delivered).</param>
+/// <param name="RouteId">The supplying route, null for the parent default or none.</param>
 /// <param name="Source">Which metric level answered.</param>
-/// <param name="Tier">The scope tier of the route that supplied it (#5750), or null for the parent default / none.</param>
+/// <param name="Tier">The supplying route's scope tier (#5750), null for the parent default or none.</param>
 public readonly record struct RoutedDestination(
     string Channel, string? Destination, int? RouteId, RouteSource Source, RouteScopeTier? Tier = null)
 {
@@ -117,17 +115,11 @@ public sealed record NotificationRouteDecision(
     /// firing, and the fan-out is exactly what it was before routes existed.</summary>
     public bool IsAllDefaults => All.All(d => d.Source is RouteSource.Default or RouteSource.None);
 
-    /// <summary>The persisted projection for the alert-history row's context: the family, the winning route, and each
-    /// channel that resolved to a destination with the route that supplied it. Channels that resolved to nothing are omitted.
-    /// <para>#4750: <paramref name="outcomes"/> is what each channel's send did, keyed by channel name. Each listed
-    /// channel says <see cref="AlertRouteOutcomes.Delivered"/> or <see cref="AlertRouteOutcomes.Failed"/>, and any
-    /// other result (a cooldown, a fold, or no entry) says <see cref="AlertRouteOutcomes.NotAttempted"/>. Without it the
-    /// outcome stays null. Only that word is stored, never the error text: a webhook failure message can carry the
-    /// endpoint's URL, a secret, so <c>send_error</c> is the one place a reason is written.</para>
-    /// <para>#6718: <paramref name="genericSentKey"/> is the <c>{{dedup_key}}</c> the generic post rendered, stored as
-    /// <see cref="AlertRouteDestinationDto.SentKey"/>.</para>
-    /// <para><paramref name="pagerDutySentKey"/> is the <c>dedup_key</c> the PagerDuty trigger carried, stored the same
-    /// way.</para></summary>
+    /// <summary>The alert-history context projection: family, winning route, and each channel that has a destination.
+    /// <para>#4750: each channel's result in <paramref name="outcomes"/> is stored as one word, never the error text, which can carry
+    /// a webhook URL, a secret. <c>send_error</c> is the only place a reason is written. Without it the outcome stays null.</para>
+    /// <para>#6718: <paramref name="genericSentKey"/> and <paramref name="pagerDutySentKey"/> are the dedup keys the posts carried,
+    /// stored as <see cref="AlertRouteDestinationDto.SentKey"/>.</para></summary>
     public AlertRouteDto ToDto(
         IReadOnlyDictionary<string, AlertChannelOutcome>? outcomes = null, string? genericSentKey = null,
         string? pagerDutySentKey = null) => new(
@@ -160,19 +152,13 @@ public sealed record NotificationRouteDecision(
 }
 
 /// <summary>
-/// The pure resolution behind alert routing (#3598): metric name + routes + parent defaults, to one destination per
-/// channel. No I/O, clock or state, so the email path and the webhook fan-out each resolve after their own cooldown
-/// and still agree on where the firing lands.
-/// <para><b>Order, per channel (#5750):</b> by scope tier first (server, tag, fleet-wide), then inside a tier by metric
-/// level: an exact match (the delivered name first, then the firing a recovery pairs with), the analysis category
-/// (<c>Analysis: {category}</c>, #5632), every analysis finding (<c>Analysis: *</c>, #7999), the family, then <c>*</c>.
-/// Inside the tag tier at one level the deeper tag wins, then the lowest <c>route_id</c>. After every route comes the
-/// parent row's default. A scoped route matches only when the firing's server id is in its expanded set, so a firing
-/// with no server id is answered only by a fleet-wide route. An orphaned route matches nothing, and a fleet-wide
-/// <c>*</c> is never matched (storage refuses to save one). A route with nothing for a channel is transparent for it,
-/// so one firing on one channel never goes to two destinations.</para>
-/// <para><b>Zero routes</b> answer <see cref="RouteSource.Default"/> from the same <see cref="IAlertSettings"/> members,
-/// with the same "enabled and non-empty" tests, as the fan-out used before routes existed.</para>
+/// Pure alert-route resolution (#3598): metric, routes and parent defaults to one destination per channel, with no I/O or state,
+/// so the email and webhook paths agree on where a firing lands.
+/// <para>Per channel (#5750): scope tier (server, tag, fleet), then metric level (exact name, then a recovery's paired firing,
+/// <c>Analysis: {category}</c> #5632, <c>Analysis: *</c> #7999, family, <c>*</c>), then deeper tag, lowest <c>route_id</c>, and last
+/// the parent default. A scoped route needs the firing's server id. Orphaned routes and a fleet-wide <c>*</c> never match.
+/// A route with nothing for a channel is transparent for it, so one channel never gets two destinations.</para>
+/// <para>With no routes every answer is <see cref="RouteSource.Default"/>.</para>
 /// </summary>
 public static class NotificationRouter
 {
@@ -184,11 +170,9 @@ public static class NotificationRouter
     public const string EmailChannel = "Email";
 
     /// <summary>
-    /// Resolves the destinations for one firing. <paramref name="routes"/> may be null or empty, in which case the
-    /// answer is the parent defaults. <paramref name="serverId"/> (#5750) is the product's server id for the firing, or
-    /// null for a firing with no server (a fleet-level preview), which only fleet-wide routes can match.
-    /// <paramref name="severity"/> (#6928) is the alert's tier: a route whose severity filter excludes it is dropped
-    /// before matching. Null is taken by every route.
+    /// Resolves one firing's destinations, the parent defaults when <paramref name="routes"/> is null or empty. A null
+    /// <paramref name="serverId"/> (#5750, a fleet-level preview) matches only fleet-wide routes. A route whose severity filter excludes
+    /// <paramref name="severity"/> is dropped (#6928), and a null severity is taken by every route.
     /// </summary>
     public static NotificationRouteDecision Resolve(
         string metricName,
@@ -241,13 +225,10 @@ public static class NotificationRouter
     }
 
     /// <summary>
-    /// The route whose agent channel answers for one firing (#5632), or null when no investigation is due. Uses
-    /// <see cref="Resolve"/>'s order: the first matching route whose <see cref="NotificationRoute.AgentLevel"/> is set
-    /// answers. Levels <see cref="NotificationRoute.AgentLevelInvestigate"/>, <see cref="NotificationRoute.AgentLevelAct"/>
-    /// (#5912) and <see cref="NotificationRoute.AgentLevelServerAct"/> return that route (its limits, lease and expiry
-    /// apply). <see cref="NotificationRoute.AgentLevelOff"/> stops the lookup and returns null, so a specific route can
-    /// turn investigations off for metrics a broader route sends to agents. A route with no level is transparent.
-    /// There is no parent default.
+    /// The route whose agent channel answers for one firing (#5632), or null when no investigation is due: the first match in
+    /// <see cref="Resolve"/>'s order with a <see cref="NotificationRoute.AgentLevel"/> (Act: #5912).
+    /// <see cref="NotificationRoute.AgentLevelOff"/> stops the lookup, so a specific route can turn off what a broader one turns on.
+    /// A route with no level is transparent. There is no parent default.
     /// </summary>
     public static NotificationRoute? ResolveAgent(
         string metricName,
@@ -272,13 +253,10 @@ public static class NotificationRouter
     }
 
     /// <summary>
-    /// The matching routes for one firing, most specific first: the one order <see cref="Resolve"/> and
-    /// <see cref="ResolveAgent"/> both read, (scope tier, metric level, deeper tag first, route id). Disabled, orphaned,
-    /// wrong-server and fleet-wide-<c>*</c> routes are dropped here.
-    /// <para>Metric levels, each also the <see cref="RouteSource"/> a destination reports: 0 the delivered name and
-    /// 1 the firing a recovery pairs with (both <see cref="RouteSource.Exact"/>, so "Server Restored" lands where
-    /// "Server Unreachable" did unless the operator named the recovery); 2 the analysis category (#5632, after the
-    /// finding's own name, before the family); 3 every analysis finding (#7999); 4 the family; 5 <c>*</c>.</para>
+    /// The matching routes, most specific first (scope tier, metric level, deeper tag, route id), shared by <see cref="Resolve"/> and
+    /// <see cref="ResolveAgent"/>. Disabled, orphaned, wrong-server and fleet-wide <c>*</c> routes are dropped.
+    /// <para>Levels: 0 delivered name, 1 a recovery's paired firing (so a recovery lands where the firing did unless named),
+    /// 2 analysis category (#5632), 3 every finding (#7999), 4 family, 5 <c>*</c>.</para>
     /// </summary>
     private static List<(NotificationRoute Route, RouteScopeTier Tier, int Level, RouteSource Source)> OrderedCandidates(
         string metricName,

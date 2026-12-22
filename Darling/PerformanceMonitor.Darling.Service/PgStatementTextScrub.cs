@@ -19,32 +19,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time scrub of statement text collected under an older build that predates the shared sensitive-statement filter
-/// (#4348): <c>collect.pg_statement_text</c> and <c>collect.pg_blocking_edges</c> (the blocked/blocking backend text,
-/// collected by <c>PgBlockingCollector</c>). Both are filtered going forward at fetch time
-/// (<see cref="PerformanceMonitor.Darling.Storage.PgStatementText"/>, <see cref="PgBlockingCollector"/>). This is the
-/// mirror of <see cref="PgSettingScrub"/>, applied to rows a pre-#4348 build already stored.
-///
-/// <para>A background job, not a migration: it reads candidate rows with the frozen <see cref="Version1Pattern"/>,
-/// replaces matching text with <see cref="PgSensitiveStatementFilter.PlaceholderText"/>, and updates only rows the
-/// pattern names. It runs after startup and never holds up collection.</para>
-///
-/// <para><c>collect.pg_statement_text</c> is a plain table keyed <c>(server_id, queryid)</c>, so its scrub needs no
-/// chunk-exclusion predicate. A per-server, LIMIT-chunked loop over <c>queryid</c> keeps each UPDATE small.</para>
-///
-/// <para><c>collect.pg_blocking_edges</c> is a hypertable compressed with <c>compress_segmentby = server_id</c>
-/// (<c>TimescaleSupport.ConvertToHypertablesAsync</c>), so its scrub reuses <see cref="PgSettingScrub"/>'s (server, day)
-/// literal-bounds batching and decompress-limit <c>set_config</c> line. The candidate read is also scoped to one (server,
-/// day), from <c>timescaledb_information.chunks</c> range metadata crossed with the known server ids, never a scan of the
-/// hypertable, so one slow server's group cannot hold up another's.</para>
-///
-/// <para>The marker is its own row in <c>collect.collector_state</c> under the fleet sentinel
-/// <see cref="DarlingObservability.FleetServerId"/>, with an owner name (<see cref="StateCollectorName"/>) distinct from
-/// <see cref="PgSettingScrub.StateCollectorName"/>. It stores <see cref="ScrubVersion"/> as text, so a pattern change
-/// bumps the version and the scrub runs again.</para>
-///
-/// <para>A per-server catch logs the server id and SQLSTATE only, then continues. The marker is written only when every
-/// server's rows in both tables are confirmed scrubbed, so a partial run retries from the top on the next start.</para>
+/// One-time scrub of <c>collect.pg_statement_text</c> and <c>collect.pg_blocking_edges</c> rows stored before the shared
+/// sensitive-statement filter (#4348), which both apply at fetch. The mirror of <see cref="PgSettingScrub"/>.
+/// <para>A background job, not a migration, so it never holds up collection. It updates only rows the frozen
+/// <see cref="Version1Pattern"/> names.</para>
+/// <para><c>pg_blocking_edges</c> is a hypertable compressed by <c>server_id</c>, so it reuses <see cref="PgSettingScrub"/>'s
+/// (server, day) literal-bounds batching and decompress-limit <c>set_config</c>, and never scans the whole hypertable.
+/// <c>pg_statement_text</c> is a plain table, chunked by <c>queryid</c> per server.</para>
+/// <para>The marker is a <c>collect.collector_state</c> row under <see cref="DarlingObservability.FleetServerId"/> holding
+/// <see cref="ScrubVersion"/>, so a pattern change scrubs again. A per-server catch logs only the server id and SQLSTATE.
+/// The marker is written only when every server's rows in both tables are confirmed, so a partial run retries.</para>
 /// </summary>
 public static class PgStatementTextScrub
 {
@@ -348,11 +332,9 @@ AND   t.server_id = $6";
     }
 
     /// <summary>
-    /// The (server, day) pairs to visit: the days <see cref="ChunkDaysSql"/> finds crossed with <paramref name="serverIds"/>
-    /// (an empty pair costs one bounded probe). A catalog read failure propagates, so the caller skips
-    /// <c>pg_blocking_edges</c> for the whole run (see <see cref="RunAsync"/>). When the catalog finds no chunks (a store
-    /// without TimescaleDB, or a hypertable conversion that never ran), each server falls back to its own bounded,
-    /// index-served <see cref="PlainTableServerRangeSql"/> range.
+    /// The (server, day) pairs to visit: <see cref="ChunkDaysSql"/>'s days crossed with <paramref name="serverIds"/>. A catalog
+    /// read failure propagates, so the caller skips <c>pg_blocking_edges</c> for the run (<see cref="RunAsync"/>). With no chunks
+    /// (no TimescaleDB, or an unconverted table) each server uses its own <see cref="PlainTableServerRangeSql"/> range.
     /// </summary>
     private static async Task<List<(int ServerId, DateTime Day)>> ReadServerDaysAsync(
         NpgsqlConnection connection, List<int> serverIds, CancellationToken cancellationToken)

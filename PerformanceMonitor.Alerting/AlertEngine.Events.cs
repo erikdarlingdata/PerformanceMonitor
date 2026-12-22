@@ -376,12 +376,10 @@ public sealed partial class AlertEngine
     /* ---------------- database state (offline / unhealthy) ---------------- */
 
     /// <summary>
-    /// Fires when a monitored database's state deviates from its expected state: the auto-seeded first-observation baseline or
-    /// the operator's per-database override (a log-shipping secondary baselines at STANDBY, an "ignore" override opts a database
-    /// out). The store computes the deviating set (<see cref="IAlertReadAdapter.GetDatabaseStatesAsync"/>) and this method owns
-    /// fire, cooldown, resolution and mute gating. Critical for integrity-failure states, Warning otherwise
-    /// (<see cref="DatabaseStateTokens.SeverityFor"/>). <see cref="IAlertEngineSettings.ExcludedDatabases"/> is honoured. A null
-    /// read is no verdict, and the read has no freshness limit.
+    /// Fires when a monitored database's state deviates from its expected one: the auto-seeded first observation or the operator's
+    /// per-database override (a log-shipping secondary baselines at STANDBY, "ignore" opts out). The store computes the set, this
+    /// method owns fire, cooldown, resolution and mutes. <see cref="IAlertEngineSettings.ExcludedDatabases"/> is honoured.
+    /// A null read is no verdict, and the read has no freshness limit.
     /// </summary>
     private async Task CheckDatabaseStateAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -634,15 +632,11 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// The Instance Restarted and Memory Dumps alerts (#8884), events the collectors recorded in <c>collector_state</c>: a start
-    /// time that moved later with the name unchanged (kept by <c>wait_stats</c> and <c>cpu_utilization</c>) is a restart, and
-    /// <c>cpu_utilization</c> keeps the dump stamp. For both hosts alike the check:
-    /// <list type="bullet">
-    /// <item>fires only for a record no older than <see cref="InstanceEventFreshMinutes"/>, so a late switch-on never fires an old event;</item>
-    /// <item>fires once per new start time and once per new newest dump time, the mark saved through <see cref="IAlertStateStore"/>;</item>
-    /// <item>never fires on a failover, a rename or the first observation.</item>
-    /// </list>
-    /// No standing condition, so no resolution or cooldown. Azure SQL Database is skipped. A failed read logs and skips the pass.
+    /// The Instance Restarted and Memory Dumps alerts (#8884), from events in <c>collector_state</c>: a start time that moved later
+    /// with the name unchanged is a restart, and <c>cpu_utilization</c> keeps the dump stamp. Fires only for a record no older than
+    /// <see cref="InstanceEventFreshMinutes"/> (a late switch-on fires no old event), once per new start or dump time (mark saved
+    /// through <see cref="IAlertStateStore"/>), never on a failover, rename or first observation.
+    /// Azure SQL Database is skipped. A failed read logs and skips the pass.
     /// </summary>
     private async Task CheckInstanceEventsAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, bool suppressed, CancellationToken ct)
@@ -861,19 +855,17 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// The Severe Error alert (#8890), off by default. It pages through the normal channels on the severity 20 or higher errors
-    /// (including 823 and 824) that the system_health collector stores:
+    /// The Severe Error alert (#8890), off by default: the severity 20 or higher errors (including 823 and 824) system_health stored.
     /// <list type="bullet">
-    /// <item>each pass keeps errors from the last <see cref="SevereErrorLookbackMinutes"/> stored after the newest collection
-    /// already judged, the mark saved through <see cref="IAlertStateStore"/> so a restart does not repeat an error;</item>
-    /// <item>new errors group by error number into one message per number. A number inside its cooldown is held in memory and
-    /// goes out with the next message for the number or when the cooldown ends;</item>
-    /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning;</item>
-    /// <item>a send that reaches no channel is retried like every other family (#10179, <see cref="AfterFire"/>), and the saved
-    /// mark stays below held errors until a send for the number reaches a channel. A switched-off alert or a suppressed server
-    /// drops the held errors and saves the mark, so they never go out late.</item>
+    /// <item>Each pass keeps errors from the last <see cref="SevereErrorLookbackMinutes"/> stored after the newest collection
+    /// already judged, the mark saved through <see cref="IAlertStateStore"/> so a restart does not repeat one.</item>
+    /// <item>New errors group into one message per error number. A number in cooldown is held in memory and goes out with the
+    /// next one or when the cooldown ends.</item>
+    /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning.</item>
+    /// <item>A send reaching no channel is retried (#10179, <see cref="AfterFire"/>), and the saved mark stays below held errors
+    /// until one lands. A switched-off alert or suppressed server drops held errors and saves the mark, so they never go out late.</item>
     /// </list>
-    /// An error is an event, so there is no resolution. Azure SQL Database is skipped. A failed read logs and skips the pass.
+    /// No resolution. Azure SQL Database is skipped. A failed read logs and skips the pass.
     /// </summary>
     private async Task CheckSevereErrorsAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -1057,16 +1049,11 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// Forced Query Store plans the engine is failing to reproduce (#2157). The adapter returns only plans whose
-    /// <c>force_failure_count</c> rose since the previous collection (<see cref="IAlertReadAdapter.GetForcePlanFailuresAsync"/>).
-    /// When a force fails the query runs on whatever plan the optimizer picks, and nothing else in the product witnesses it.
-    ///
-    /// <para>A plan fires once per new observation that shows a rise (#3579). The input is a delta between the two newest
-    /// collections (5 minutes by default) while the engine re-asks every ~30 s, so the cooldown expires several times against
-    /// the same two rows and "still failing" looks like "no new data yet". The engine declines a repeat of the
-    /// <see cref="ForcePlanFailureInfo.ObservedAtUtc"/> it last fired on per plan, whatever the cooldown. A newer stamp with a
-    /// rise fires, rate-limited by the cooldown, a plan that stops appearing announces a recovery, and a row without a stamp
-    /// repeats on the cooldown. Poison Wait has the same guard (#2704).</para>
+    /// Forced Query Store plans the engine is failing to reproduce (#2157): only plans whose <c>force_failure_count</c> rose since
+    /// the previous collection. The query runs on another plan, and nothing else in the product witnesses it.
+    /// <para>A plan fires once per observation (#3579): the same two rows outlive the cooldown, so a repeat of the last fired
+    /// <see cref="ForcePlanFailureInfo.ObservedAtUtc"/> is declined. A newer stamp with a rise fires under cooldown, a plan that
+    /// stops appearing announces a recovery, and a row without a stamp repeats on cooldown. Poison Wait has the same guard (#2704).</para>
     /// </summary>
     private async Task CheckForcePlanFailuresAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)

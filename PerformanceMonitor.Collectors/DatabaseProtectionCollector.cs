@@ -17,30 +17,19 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #6873 (part of #6872): per database, the last good CHECKDB, last full backup and last log backup as raw facts plus
-/// a platform label. One pass over <c>sys.databases</c> with <c>DATABASEPROPERTYEX(name, 'LastGoodCheckDbTime')</c>,
-/// and one grouped read of <c>msdb.dbo.backupset</c> over the last <see cref="BackupWindowDays"/> days (copy_only
-/// backups included, #8771). The store keeps what the server said and the reader judges overdue against thresholds.
-///
-/// <para>States: <c>checkdb_state</c> is <c>checked</c>, <c>never</c> (DATABASEPROPERTYEX returned 1900-01-01) or
-/// <c>unknown</c> (NULL: the build cannot answer, or the database is not online). <c>full_backup_state</c> and
-/// <c>log_backup_state</c> are <c>recorded</c>, <c>none_in_window</c> (not "never": msdb may be pruned),
-/// <c>not_expected</c> (log backup of a SIMPLE database) or <c>unavailable</c> (Azure SQL Database where the read of
-/// <c>sys.dm_database_backups</c> was refused). A successful read with no rows, as on Hyperscale, is
-/// <c>none_in_window</c>, which is never overdue on the platform-managed label.</para>
-///
-/// <para>Platform label: <c>native</c> (SQL Server), <c>platform_managed</c> (Azure SQL Database and Managed Instance),
-/// <c>native_only</c> (Amazon RDS: backupset holds native backups only and snapshots are not per database, so the
-/// backup facts are not judged. CHECKDB is, #6902).</para>
-///
-/// <para>Azure SQL Database: a target is one database, so the pass reads the current database with no msdb. CHECKDB
-/// comes from <c>DATABASEPROPERTYEX(DB_NAME(), ...)</c> and backups from <c>sys.dm_database_backups</c> (needs VIEW
-/// DATABASE PERFORMANCE STATE). A refused grant is caught in the batch and reads as <c>unavailable</c>. Times are
-/// stored in UTC: a backup converts with its own recorded <c>backupset.time_zone</c>, while CHECKDB and create times
-/// convert with the offset in force now (the <c>ProcedureStatsCollector</c> pattern), so they can read an hour off
-/// just after a clock change.</para>
-///
-/// <para>tempdb and database snapshots are not listed. Darling-only: Lite has no twin.</para>
+/// #6873: per database, the last good CHECKDB, full backup and log backup as raw facts plus a platform label. The
+/// reader judges overdue. Backups cover <see cref="BackupWindowDays"/> days, copy_only included (#8771).
+/// <para><c>checkdb_state</c> is <c>checked</c>, <c>never</c> (1900-01-01) or <c>unknown</c> (NULL). Backup states are
+/// <c>recorded</c>, <c>none_in_window</c> (not "never": msdb may be pruned), <c>not_expected</c> (log backup under
+/// SIMPLE) or <c>unavailable</c> (Azure SQL Database read refused). A read with no rows, as on Hyperscale, is
+/// <c>none_in_window</c>, never overdue on the platform-managed label.</para>
+/// <para>Platform: <c>native</c>, <c>platform_managed</c> (Azure SQL Database and Managed Instance) or
+/// <c>native_only</c> (Amazon RDS: backupset holds only native backups, so backups are not judged, CHECKDB is, #6902).</para>
+/// <para>Azure SQL Database reads the current database without msdb; backups come from
+/// <c>sys.dm_database_backups</c> (needs VIEW DATABASE PERFORMANCE STATE).</para>
+/// <para>Times are UTC: a backup converts with its <c>backupset.time_zone</c>, CHECKDB and create times with today's
+/// offset, so they can be an hour off after a clock change.</para>
+/// <para>tempdb and snapshots are not listed. Lite has no twin.</para>
 /// </summary>
 public sealed class DatabaseProtectionCollector : CollectorDefinitionBase<DatabaseProtectionCollector.Row>
 {
@@ -476,13 +465,10 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// #8865: reads the error log list (second result set), decides which logs the supplemental reads, and gives each
-    /// row the remembered check. Rows say <c>failed</c> until the supplemental succeeds and overwrites them, so a read
-    /// that never completes is visible.
-    ///
-    /// <para>The staged state assumes the supplemental never applies: every planned archive gets an attempt and the markers
-    /// move past archives given up on. That bounds the backfill when the current log times out every cycle, as archives are
-    /// skipped after <see cref="DatabaseProtectionErrorLogState.MaxArchiveAttempts"/> tries.</para>
+    /// #8865: reads the error log list, plans which logs the supplemental reads and gives each row the remembered check.
+    /// Rows say <c>failed</c> until the supplemental succeeds, so an incomplete read is visible.
+    /// <para>Staged state assumes the supplemental never applies: every planned archive gets an attempt and markers move
+    /// past abandoned ones (<see cref="DatabaseProtectionErrorLogState.MaxArchiveAttempts"/>).</para>
     /// </summary>
     private static async Task PlanErrorLogReadAsync(
         DbDataReader reader, CollectorContext context, List<Row> rows, List<string?> allowConnections, string instance, CancellationToken cancellationToken)

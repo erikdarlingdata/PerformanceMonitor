@@ -157,19 +157,14 @@ public sealed class AlwaysOnXeReadOnlyIntentDatabase : IAlwaysOnXeDatabase, IDis
 }
 
 /// <summary>
-/// The deadlock and blocked-process sessions on Azure SQL Database (#4961): the names, statements and decisions that keep two
-/// installs from fighting over one session.
-///
-/// <para><b>Two names per capture.</b> Installs share one name per capture. An install that cannot use the shared session
-/// in a database makes its own, <c>PerformanceMonitor_{product}_{id}_{Deadlock|BlockedProcess}</c>, and reads that one. The
-/// own name uses the product and install id of <see cref="LongQueryCompletionsCollector.XeSessionNameFor"/>.</para>
-///
-/// <para><b>The client-timeout capture has only an own session (#9895).</b> Two installs at different builds replaced each
-/// other's shared <c>PerformanceMonitor_Attention</c> session, so every install makes and reads only
-/// <c>PerformanceMonitor_{product}_{id}_Attention</c>. The shared name (<see cref="AttentionXeSessionName"/>) is the one older
-/// builds make: no builder here touches it.</para>
-///
-/// <para><b>Nothing here drops a session it did not make.</b> The drop builder refuses any name but an own one.</para>
+/// Azure SQL Database deadlock and blocked-process sessions (#4961): names, statements and decisions that stop two installs
+/// fighting over one session.
+/// <para>Installs share one name per capture. An install that cannot use the shared session in a database makes and reads its
+/// own <c>PerformanceMonitor_{product}_{id}_{Deadlock|BlockedProcess}</c>, with the id of
+/// <see cref="LongQueryCompletionsCollector.XeSessionNameFor"/>.</para>
+/// <para>The client-timeout capture has only an own session (#9895): installs at different builds replaced each other's
+/// shared one. No builder here touches that shared name (<see cref="AttentionXeSessionName"/>).</para>
+/// <para>Nothing here drops a session it did not make: the drop builder refuses any name but an own one.</para>
 /// </summary>
 public static class AlwaysOnXeSessions
 {
@@ -871,12 +866,12 @@ SELECT /* " + appTag + @" */
     }
 
     /// <summary>
-    /// Marks a failed create or start on Azure SQL Database so <see cref="DescribeFailure"/> adds the caps sentence. A read-only
-    /// database's refusal (error <see cref="LongQueryTraceDatabases.ReadOnlyDatabaseErrorNumber"/>) is never marked, because that
-    /// database refuses every create whatever its caps.
+    /// Marks a failed create or start on Azure SQL Database so <see cref="DescribeFailure"/> adds the caps sentence. A
+    /// read-only database's refusal (<see cref="LongQueryTraceDatabases.ReadOnlyDatabaseErrorNumber"/>) is never marked:
+    /// it refuses every create whatever its caps.
     /// </summary>
     /// <param name="exception">The failure of the create or start.</param>
-    /// <param name="errorNumbers">The numbers of the errors the failure carries, or null when the host reads none.</param>
+    /// <param name="errorNumbers">The failure's error numbers, or null when the host reads none.</param>
     public static void MarkAzureCapsFailure(Exception exception, IEnumerable<int>? errorNumbers = null)
     {
         ArgumentNullException.ThrowIfNull(exception);
@@ -982,19 +977,13 @@ public sealed class AlwaysOnXeChoices
 }
 
 /// <summary>
-/// One database's pass of the Azure ensure for the deadlock or blocked-process session (#4961), as one set of decisions for
-/// both hosts.
-///
-/// <para>With the shared session as the choice: the catalog is read. A deadlock session without the deadlock event is unusable
-/// and is not dropped. A row that is not running gets a start by name, then the DMV is read again, because the DMV lists
-/// started sessions only. No row gets the create, and a create that collides (the catalog is scoped to the login) is read back
-/// the same way. A session still not running after that is unusable, and the install creates and starts its own.</para>
-///
-/// <para>With its own session as the choice: the shared session is probed first, the same way. Usable, the install drops its
-/// own and reads the shared one again. Gone, the install creates it, then switches back. Unusable, the fallback stays.</para>
-///
-/// <para>A failed create or start is marked (<see cref="AlwaysOnXeSessions.MarkAzureCapsFailure"/>) and thrown as it came, so
-/// its message carries <see cref="AlwaysOnXeSessions.AzureCapsSentence"/>.</para>
+/// One database's pass of the Azure ensure for the deadlock or blocked-process session (#4961), shared by both hosts.
+/// <para>Shared session chosen: a deadlock session without the deadlock event is unusable and is not dropped. A stopped one
+/// is started by name and the DMV (started sessions only) read again. A missing one is created, and a colliding create (the
+/// catalog is scoped to the login) is read back. Still not running: the install creates and starts its own.</para>
+/// <para>Own session chosen: the shared one is probed first. Usable, drop the own one and read the shared one again. Gone,
+/// create it, then switch back. Unusable, stay on the fallback.</para>
+/// <para>A failed create or start is marked (<see cref="AlwaysOnXeSessions.MarkAzureCapsFailure"/>) and rethrown as it came.</para>
 /// </summary>
 public static class AlwaysOnXeAzureEnsure
 {

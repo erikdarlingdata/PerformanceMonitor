@@ -92,14 +92,13 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Puts the store's own rescued runtime back at <c>pgsql</c> when an INTERRUPTED runtime update left no
-    /// <c>bin\pg_ctl.exe</c> there and the copy under <see cref="PreviousRuntimeRootFor"/> last opened the store. Returns
-    /// true when it moved the runtime back (a failed move is logged and the first-run branch then runs).
-    /// An interrupted update leaves the OLD stamp, since the advance writes it only after a good extract. A finished host
-    /// that loses <c>pgsql</c> must re-extract, not restore an older runtime.
-    /// Under the rescue marker (<see cref="RescueMarkerFileName"/>) the restore also fires when <c>pgsql</c> holds a
-    /// <c>pg_ctl.exe</c> or no stamp exists. The same-major, live-postmaster, TimescaleDB, package and stamp gates still apply.
-    /// Checks run cheapest first and the package is hashed last, because the same-major probe can take the tool timeout.
+    /// Puts the rescued runtime back at <c>pgsql</c> when an INTERRUPTED update left no <c>bin\pg_ctl.exe</c> there and the
+    /// copy under <see cref="PreviousRuntimeRootFor"/> last opened the store. True when moved back (a failed move is logged and
+    /// the first-run branch runs). An interrupted update leaves the OLD stamp, since the advance writes it after a good
+    /// extract. A finished host that loses <c>pgsql</c> must re-extract, not restore an older runtime.
+    /// Under the rescue marker (<see cref="RescueMarkerFileName"/>) it also fires when <c>pgsql</c> holds a <c>pg_ctl.exe</c> or
+    /// no stamp exists. The same-major, live-postmaster, TimescaleDB, package and stamp gates still apply. Cheapest checks
+    /// first, the package hashed last, as the same-major probe can take the tool timeout.
     /// </summary>
     internal async Task<bool> TryRestoreRescuedRuntimeAsync(
         string runtimeRoot, string runtimeZipPath, string dataDirectory, CancellationToken cancellationToken)
@@ -330,13 +329,12 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Restores the rescued runtime over the newly extracted one, the revert half of <see cref="TryAdvanceRuntimeAsync"/>.
+    /// Restores the rescued runtime over the new one, the revert half of <see cref="TryAdvanceRuntimeAsync"/>.
     /// Refuses once the data directory has moved forward (#1737, #1738): old binaries cannot start on it.
-    /// <paramref name="expectedDataMajor"/> is the pre-upgrade major, compared against <c>PG_VERSION</c> because the
-    /// binaries may not run.
-    /// Refuses while a server still runs on the data directory (#3927): Windows lets a directory holding a RUNNING
-    /// executable be moved, which put an old backend under a newer postmaster.
-    /// Returns whether the previous runtime is in place. Every false has logged a CRITICAL naming the manual step.
+    /// <paramref name="expectedDataMajor"/> (pre-upgrade) is compared against <c>PG_VERSION</c> as the binaries may not run.
+    /// Refuses while a server runs on the data directory (#3927): Windows lets a directory holding a RUNNING executable move,
+    /// which put an old backend under a newer postmaster. Returns whether the previous runtime is in place, and every false has
+    /// logged a CRITICAL naming the manual step.
     /// </summary>
     internal bool RevertRuntime(string runtimeRoot, string zipHash, string dataDirectory, int expectedDataMajor)
     {

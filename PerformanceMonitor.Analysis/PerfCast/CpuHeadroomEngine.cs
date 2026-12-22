@@ -15,22 +15,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// The PerfCast CPU headroom projection (#10524, part of #10523). Pure: hourly CPU, CPU counts and hourly load in, the projection out.
-/// Only Darling feeds it.
+/// PerfCast CPU headroom projection (#10524, part of #10523). Pure, and only Darling feeds it.
 /// <list type="bullet">
-/// <item>CPU is cores used: each hour's CPU percent times that hour's CPU count, shown as a percent of the last count sampled before
-/// the as-of time. A CPU count change is applied and stated, never read as a workload change.</item>
-/// <item>Each hour of the week is projected as the median of that hour over the lookback weeks, for the hourly 95th percentile and
-/// the hourly mean. Hours and days are on the server's local clock when its UTC offset was captured (#10588), so a daylight saving
-/// change does not split a local peak, and on UTC when it was not. Hours are whole UTC hours, so an offset change by part of an hour
-/// (Lord Howe Island's 30 minutes) can split one, which an assumption states (#10629).</item>
-/// <item>The band comes from predicting each lookback week from the others with the same model: the residuals' 10th and 90th
-/// percentiles (80%) and 2.5th and 97.5th (95%), widened for week k ahead of n lookback weeks by sqrt(1 + k/n).</item>
-/// <item>A level step is a window of days whose weekday-adjusted level differs from the rest by at least
-/// <see cref="StepMinimumPoints"/> points and <see cref="StepMinimumFraction"/> of the rest's level.</item>
-/// <item>The queries multiplier is offered only where CPU fitted against load on the quieter 80% of hours predicts the busiest 20%
-/// within <see cref="BusyErrorRatioLimit"/> times its in-sample error, and only up to the highest load shown.</item>
-/// <item>History whose last counted hour ends more than <see cref="StaleHistoryDays"/> before the as-of time is low confidence.</item>
+/// <item>CPU is cores used (percent times that hour's CPU count), shown as a percent of the last count before the as-of
+/// time. A count change is applied and stated, never read as a workload change.</item>
+/// <item>Each hour of the week is the median over the lookback weeks, on the server's local clock when its UTC offset was
+/// captured (#10588), else UTC. Hours are whole UTC hours, so a part-hour offset change can split one (#10629).</item>
+/// <item>The band is the residual percentiles from predicting each week from the others, widened by sqrt(1 + k/n).</item>
+/// <item>A level step is a run of days whose weekday-adjusted level differs from the rest by at least
+/// <see cref="StepMinimumPoints"/> points and <see cref="StepMinimumFraction"/>.</item>
+/// <item>The queries multiplier is offered only where the fit on the quieter hours predicts the busiest within
+/// <see cref="BusyErrorRatioLimit"/>, and only up to the highest load shown.</item>
+/// <item>History older than <see cref="StaleHistoryDays"/> at the as-of time is low confidence.</item>
 /// </list>
 /// </summary>
 public static class CpuHeadroomEngine
@@ -897,14 +893,11 @@ public static class CpuHeadroomEngine
     private readonly record struct StepWindow(DateTime Start, DateTime? End, double Inside, double Outside);
 
     /// <summary>
-    /// The level step rule: the daily level is the mean of a day's counted hours (days with at least
-    /// <see cref="StepMinimumHoursPerDay"/>), adjusted for its weekday by subtracting that weekday's median level and adding back the
-    /// overall median, so a weekly pattern is not a step. The candidate is the window of at least <see cref="StepMinimumDays"/> days,
-    /// after at least as many baseline days, whose two-level fit leaves the least squared error. It is a step when the inside and
-    /// outside means differ by at least <see cref="StepMinimumPoints"/> points and <see cref="StepMinimumFraction"/> of the outside
-    /// mean. A window edge within a day of a CPU count change is skipped. The adjusted levels only choose and judge the window: the
-    /// step reports the measured mean daily levels. Days are the server's on <paramref name="clock"/> (#10588), and each day's
-    /// <c>Day</c> is the UTC time of its midnight.
+    /// Level step: daily means (days with <see cref="StepMinimumHoursPerDay"/> hours) are weekday-adjusted so a weekly pattern
+    /// is not a step. The candidate window (<see cref="StepMinimumDays"/> days, as many baseline days before) with the least
+    /// squared error is a step if it clears <see cref="StepMinimumPoints"/> and <see cref="StepMinimumFraction"/>.
+    /// An edge within a day of a CPU count change is skipped. The step reports measured, not adjusted, levels. Days are the
+    /// server's on <paramref name="clock"/> (#10588), and <c>Day</c> is the UTC time of its midnight.
     /// </summary>
     private static StepWindow? FindLevelStep(List<ScaledHour> hours, List<CpuCountChange> changes, HeadroomClock clock)
     {
@@ -1170,11 +1163,9 @@ public static class CpuHeadroomEngine
     }
 
     /// <summary>
-    /// The server's clock (#10588), from its <see cref="ServerClockCapture"/>s. With no captured UTC offset it is UTC. Otherwise each UTC
-    /// time takes the offset of the capture in effect at it (the newest at or before it, else the oldest). When that capture's time zone
-    /// id resolves on this host and gives the captured offset at the capture's own time, the zone's offset at the time is used, so a
-    /// daylight saving change between captures or after the newest one is applied where it falls. A zone that gives a different offset
-    /// is not the server's zone, and the captured offset stands.
+    /// The server's clock (#10588). UTC with no captured offset, else the offset of the newest capture at or before the time
+    /// (else the oldest). The capture's time zone is used, so DST is applied where it falls, only if it resolves here and
+    /// gives the captured offset at capture time. Otherwise the captured offset stands.
     /// </summary>
     private sealed class HeadroomClock
     {

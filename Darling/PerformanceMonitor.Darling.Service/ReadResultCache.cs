@@ -18,23 +18,20 @@ using Microsoft.Extensions.Caching.Memory;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5506 part 3: the text of recent successful answers to long reads, one object for the process (the MCP and web hosts share
-/// it through <see cref="ReadAdmission.Cache"/>). A heavy (surface, route, band) pair as <see cref="ReadAdmission"/> classifies
-/// it is cached, and so is a whole-fleet read of a route in <see cref="ReadAdmission.FleetCachedRoutes"/> over a long window
-/// (#6800). A hit skips admission and the store.
+/// #5506: the text of recent successful long-read answers, one per process, shared by the MCP and web hosts via
+/// <see cref="ReadAdmission.Cache"/>. It caches heavy (surface, route, band) pairs as <see cref="ReadAdmission"/>
+/// classifies them, and long-window whole-fleet reads of <see cref="ReadAdmission.FleetCachedRoutes"/> (#6800).
+/// A hit skips admission and the store.
 ///
-/// <para><b>Lifetime.</b> An entry lives for its band's TTL (<see cref="TtlOf"/>), or the route's own TTL for a fleet read
-/// (<see cref="TtlFor"/>). Its key carries the TTL bucket and the write generation (<see cref="ReadCacheKey"/>), so a successful
-/// write makes every earlier entry unreachable. The <see cref="MemoryCache"/> holds 64 MB and never stores an answer over 1 MB.</para>
+/// <para>TTL is the band's (<see cref="TtlOf"/>), or the route's for a fleet read (<see cref="TtlFor"/>). The key holds
+/// the TTL bucket and write generation (<see cref="ReadCacheKey"/>), so a successful write hides earlier entries.</para>
 ///
-/// <para><b>Single flight (D6).</b> Identical concurrent misses run one read, detached from any one caller under its own token,
-/// cancelled only when every waiting caller has left. The caller that started it stays until it ends even if it leaves, because
-/// the read records through that caller's <see cref="ReadScope"/> and resolves services from its <c>RequestServices</c>. A flight
-/// whose last caller has left is closing, so a later caller starts its own read.</para>
+/// <para>Single flight: identical concurrent misses run one read under its own token, cancelled only when every waiter
+/// left. The starting caller stays until it ends, since the read uses its <see cref="ReadScope"/> and
+/// <c>RequestServices</c>. A flight whose last caller left is closing, so a later caller starts its own.</para>
 ///
-/// <para><b>Joined callers.</b> Only the starter records the read's outcome. A joined caller records
-/// <see cref="JoinedOutcome"/>: <c>busy</c>, <c>cancelled</c>, or <c>cache_hit</c> for the shared answer, so one store read counts
-/// once in <c>count</c>, <c>timeouts</c> and the percentiles.</para>
+/// <para>Only the starter records the outcome. A joined caller records <see cref="JoinedOutcome"/> (<c>busy</c>,
+/// <c>cancelled</c> or <c>cache_hit</c>), so one store read counts once in counts, timeouts and percentiles.</para>
 /// </summary>
 internal sealed class ReadResultCache : IDisposable
 {

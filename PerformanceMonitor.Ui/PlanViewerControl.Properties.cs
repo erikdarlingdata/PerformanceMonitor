@@ -733,7 +733,7 @@ public partial class PlanViewerControl
                         : stat.StatisticsName;
                     var statDetail = $"Modified: {stat.ModificationCount:N0}, Sampled: {stat.SamplingPercent:F1}%";
                     if (!string.IsNullOrEmpty(stat.LastUpdate))
-                        statDetail += $", Updated: {stat.LastUpdate}";
+                        statDetail += $", Updated: {FormatStatisticsUpdate(stat.LastUpdate)}";
                     AddPropertyRow(statLabel, statDetail);
                 }
             }
@@ -952,6 +952,7 @@ public partial class PlanViewerControl
     private void ApplyPropertiesFilter()
     {
         var filter = PropertiesFilterBox.Text?.Trim() ?? "";
+        var anySection = false;
 
         foreach (var section in _propertySections)
         {
@@ -966,10 +967,22 @@ public partial class PlanViewerControl
                 if (visible) visibleCount++;
             }
 
-            section.Expander.Visibility = PerformanceMonitor.PlanAnalysis.PropertyRows.SectionVisible(visibleCount)
-                ? Visibility.Visible : Visibility.Collapsed;
+            var sectionVisible = PerformanceMonitor.PlanAnalysis.PropertyRows.SectionVisible(visibleCount);
+            section.Expander.Visibility = sectionVisible ? Visibility.Visible : Visibility.Collapsed;
+            anySection |= sectionVisible;
         }
+
+        // #12746: a filter that hides every section says so instead of leaving the panel blank.
+        PropertiesNoMatchText.Visibility = filter.Length > 0 && !anySection ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    /// <summary>
+    /// A statistics update time as "yyyy-MM-dd HH:mm" on the value's own clock, nothing converted. Text that is no date stays as it is (#12746).
+    /// </summary>
+    private static string FormatStatisticsUpdate(string value) =>
+        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var updated)
+            ? updated.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : value;
 
     /// <summary>
     /// Moves a section's per-thread numbers out of the flat row list into one collapsed sub-expander, grouped under a header

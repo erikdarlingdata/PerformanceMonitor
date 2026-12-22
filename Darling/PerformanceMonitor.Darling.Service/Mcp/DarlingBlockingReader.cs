@@ -21,40 +21,22 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side stored reads for the blocking and deadlock MCP tools (<see cref="DarlingMcpBlockingTools"/>), keyed by
-/// <c>server_id</c> and windowed on the naive-UTC <c>collection_time</c> prefix. They reproduce the viewer's
-/// <c>ViewerDataService.Blocking.cs</c> / <c>.Deadlock.cs</c> reads because the MCP host cannot reference the WPF viewer.
-/// <para>The blocked-process read uses the shared <see cref="BlockedProcessReportMerge"/> (XE preferred, DMV fallback), and
-/// the row types derive from <see cref="BlockedProcessAlertRow"/> / <see cref="DeadlockAlertRow"/> so they cannot drift from
-/// Lite. It reads the base tables, since the V7 best-effort plan columns are not reliably projected through the frozen
-/// <c>SELECT *</c> views on an upgraded store, and <c>v_dmv_blocking_snapshots</c> for the DMV fallback (no report XML).
-/// The SQL is in public consts so Darling.Tests can pin it without a live Postgres.</para>
-/// <para>Two clock frames in one row, reconciled at the read boundary. A blocked-process row's <c>event_time</c> is naive UTC
-/// on both arms, while the six transaction and batch stamps beside it are the monitored server's local clock (parsed from
-/// the report XML's <c>lasttranstarted</c> / <c>lastbatchstarted</c> / <c>lastbatchcompleted</c> on the report arm, verbatim
-/// <c>transaction_begin_time</c> on the DMV arm). The SQL returns them as stored, and the reader converts each to naive UTC
-/// through the server's <see cref="ServerClock"/> (<see cref="DarlingServerClockReader"/>), leaving the stored frame local so
-/// collectors compare local with local. The clock follows the server's time zone where SQL Server reports one, so a stamp
-/// from before a daylight saving change is not an hour off (#4793). Otherwise it is the newest
-/// <c>server_properties.utc_offset_minutes</c> (V16), and a server with none reads as UTC.</para>
-/// <para>The conversion matters because these stamps show whether a blocker's transaction predates the blocking event. Read
-/// as UTC while local, they are early by the server's offset, which inverts that ordering. The window stays on
-/// <c>collection_time</c>, so no row selection changes.</para>
-/// <para>Tool shapes mirror Lite's <c>McpBlockingTools</c> field for field. The Dashboard's <c>get_blocking</c> carries
-/// <c>blocking_tree</c> / <c>wait_time_sec</c> / <c>activity</c> from its SQL Server wide store, which the Postgres store
-/// lacks, so get_blocking here returns the store-native blocked/blocking pair rows under the Dashboard name and params.</para>
+/// Stored reads for the blocking and deadlock MCP tools (<see cref="DarlingMcpBlockingTools"/>), keyed by <c>server_id</c>
+/// and windowed on naive-UTC <c>collection_time</c>. They reproduce the viewer's reads (the MCP host cannot reference WPF).
+/// <para>The row types derive from <see cref="BlockedProcessAlertRow"/> / <see cref="DeadlockAlertRow"/> so they cannot
+/// drift from Lite. Reads base tables, since the frozen <c>SELECT *</c> views do not reliably project the V7 plan columns.
+/// The SQL sits in public consts so tests can pin it.</para>
+/// <para>Two clock frames in one row: <c>event_time</c> is naive UTC, the six transaction and batch stamps are the monitored
+/// server's local clock. The reader converts them through <see cref="ServerClock"/> (#4793), else they come out early or
+/// late by the offset and invert whether a blocker's transaction predates the block. No offset known reads as UTC.</para>
+/// <para>Tool shapes mirror Lite's <c>McpBlockingTools</c>.</para>
 /// </summary>
 internal static class DarlingBlockingReader
 {
     /// <summary>
-    /// How many rows the incident readers scan when a <c>dedup_key</c> is supplied (#3541).
-    /// <para>The fingerprint filter must run over the whole window before <c>limit</c> applies (#2159), so a cap never discards
-    /// the incident the key names. The scan is bounded by this constant, over-fetched by one so the tool can see the ceiling
-    /// bite and say so in the no-match message.</para>
-    /// <para>2,000 and not unbounded because a scan row carries heavy columns (the deadlock key comes from the graph XML, the
-    /// blocking key from both SQL texts, 3-6 KB of report XML), keeping a worst-case scan in the low tens of megabytes. Not
-    /// 5,000, which the analysis pair-row readers use, because those skip the XML. A window past it is reported as
-    /// <c>scan_truncated</c> with the remedy named: anchor <c>as_of</c> at the alert time with a narrow <c>hours_back</c>.</para>
+    /// Rows scanned when a <c>dedup_key</c> is supplied (#3541). The fingerprint filter runs over the whole window before
+    /// <c>limit</c> (#2159), over-fetched by one so a ceiling hit is reported as <c>scan_truncated</c>. Bounded because scan
+    /// rows carry the report XML and SQL texts.
     /// </summary>
     public const int FingerprintScanCeiling = 2000;
 
@@ -163,18 +145,13 @@ internal static class DarlingBlockingReader
     /* ─────────────────────────── blocked-process reports (XE + DMV fallback) ─────────────────────────── */
 
     /// <summary>
-    /// The XE blocked-process-report read: the viewer's <c>BlockedProcessReportsSql</c> projection trimmed to the columns Lite's
-    /// get_blocked_process_reports surfaces, from the base table (V7 plan-column safety). The six transaction and batch stamps
-    /// come back in the server's local clock and <see cref="MapXeRow"/> converts them to naive UTC (#4793). <c>event_time</c> is
-    /// the XE <c>@timestamp</c>, already UTC, so it is left alone. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the
+    /// The XE blocked-process-report read from the base table (V7 plan-column safety). <see cref="MapXeRow"/> converts the six
+    /// server-local stamps to UTC (#4793). <c>event_time</c> is already UTC. $1 server_id, $2/$3 window, $4 row cap, $5
     /// <see cref="EventWindowFloor"/>, $6 database filter (<c>text[]</c>, NULL = all; #5244).
-    /// <para><see cref="DatabaseFilter.Clause"/> on <c>database_name</c> at $6 sits in the WHERE before ORDER BY / LIMIT, so the
-    /// cap is the top N of the chosen databases.</para>
-    /// <para>The cap is a parameter (#3541) and the tool passes <c>limit + 1</c>, reading the extra row as the truncation signal.
-    /// A literal <c>LIMIT 200</c> answered a 24-hour question from its newest 200 rows with nothing saying so.</para>
-    /// <para>Two consts share one body: this one, and <see cref="BlockedProcessReportsWithXmlSql"/>, which adds the report-XML
-    /// predicate in SQL so <c>get_blocked_process_xml</c> pages over exactly the rows it can return. Filtering for XML in C# after
-    /// a capped fetch read a page of graph-less rows as "no XML in the window" while older rows sat behind the cap.</para>
+    /// <para>The database filter sits before ORDER BY / LIMIT, so the cap is the top N of the chosen databases. The tool passes
+    /// <c>limit + 1</c> as the truncation signal (#3541).</para>
+    /// <para><see cref="BlockedProcessReportsWithXmlSql"/> filters for XML in SQL: filtering after a capped fetch would report
+    /// "no XML" while older rows sat behind the cap.</para>
     /// </summary>
     public static readonly string BlockedProcessReportsSql = $$"""
         {{BlockedProcessReportsBody}}
@@ -196,17 +173,10 @@ internal static class DarlingBlockingReader
         LIMIT $4
         """;
 
-    /// <summary>The shared projection and window predicate behind the two XE consts above. It windows on the report's own
-    /// <c>event_time</c> as the viewer grid and Lite do. $5 is the <see cref="EventWindowFloor"/> for $2, a partition-column bound
-    /// with no upper limit so an event collected late (after an outage) still lists. Private so the executable statements stay the
-    /// two public consts the tests pin.
-    /// <para>Columns 35 and 36 (#5236) are the row's store key, <c>collection_time</c> and <c>blocked_report_id</c>.
-    /// <c>blocking_open_transaction_count</c> (#7497) is last. The plan columns are deliberately not in this projection: in a
-    /// compressed chunk every named column is decompressed for each batch scanned, the list scans every row from the floor to now
-    /// (no <c>event_time</c> index) and sorts, and a flag computed here ran after the per-chunk sorts, so each row's whole plan text
-    /// (about 29 KB) went through them. A 7-day list read went from 0.5 s to 0.6 s and the deadlock list from 0.3 s to 1.9 s with
-    /// 217 MB of sort spill. The flags come from <see cref="BlockedPlanFlagsSql"/>, one statement for the page's rows only.
-    /// (<c>&lt;&gt; ''</c> compares lengths and does not detoast a heap tuple, so an uncompressed chunk never showed the cost.)</para></summary>
+    /// <summary>Shared projection and window predicate of the two XE consts. Windows on <c>event_time</c>. $5, the floor, has no
+    /// upper limit so a late-collected event still lists. Columns 35 and 36 (#5236) are the store key.
+    /// <para>Do not project the plan columns here: in a compressed chunk every named column is decompressed and then sorted,
+    /// which spills. The flags come from <see cref="BlockedPlanFlagsSql"/> for the page's rows only.</para></summary>
     private const string BlockedProcessReportsBody = """
         SELECT
             event_time,
@@ -256,13 +226,10 @@ internal static class DarlingBlockingReader
         """;
 
     /// <summary>
-    /// The plan-presence flags for one page of <see cref="BlockedProcessReportsSql"/> rows (#5236), found by the rows' store key:
-    /// $1 server_id, $2 the page's <c>collection_time</c> values (<c>timestamp[]</c>), $3 its <c>blocked_report_id</c> values
-    /// (<c>bigint[]</c>). Both arrays name the same rows, so <see cref="ApplyBlockedPlanFlags"/> maps back by the (time, id) pair.
-    /// The segment and time columns let TimescaleDB skip chunks and batches holding none of the page's rows, so only those
-    /// decompress the plan columns.
-    /// <para>The predicate is <c>IS NOT NULL AND &lt;&gt; ''</c>, the same as <see cref="DarlingStoredPlanReader.BlockedPlanSql"/>
-    /// and <see cref="DarlingStoredPlanReader.BlockingPlanSql"/>, so a flagged row is one those reads can answer.</para>
+    /// Plan-presence flags for one page of <see cref="BlockedProcessReportsSql"/> rows (#5236): $1 server_id, $2/$3 parallel
+    /// <c>collection_time</c> and <c>blocked_report_id</c> arrays, so only those rows' chunks decompress the plan columns.
+    /// <para>Same predicate as <see cref="DarlingStoredPlanReader.BlockedPlanSql"/> and
+    /// <see cref="DarlingStoredPlanReader.BlockingPlanSql"/>, so a flagged row is one those reads can answer.</para>
     /// </summary>
     public const string BlockedPlanFlagsSql = """
         SELECT
@@ -277,12 +244,9 @@ internal static class DarlingBlockingReader
         """;
 
     /// <summary>
-    /// The always-on DMV blocking-snapshot fallback read: the viewer's <c>DmvBlockingSnapshotsSql</c> projection (no report XML,
-    /// isolation levels, transaction and batch times, or priorities). Its <c>event_time</c> is the collector's naive-UTC
-    /// <c>collection_time</c> (<c>DmvBlockingSnapshotCollector</c>), while its two transaction stamps come off
-    /// <c>sys.dm_tran_active_transactions</c> in server-local time, so <see cref="MapDmvRow"/> converts those two columns.
-    /// $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 database filter (<c>text[]</c>, NULL = all; #5244). The DMV arm
-    /// has no floor, so its filter takes $5 where the XE read's takes $6.
+    /// The DMV blocking-snapshot fallback read (no report XML). <c>event_time</c> is the naive-UTC <c>collection_time</c>, but
+    /// the two transaction stamps are server-local, so <see cref="MapDmvRow"/> converts them. $1 server_id, $2/$3 window,
+    /// $4 row cap, $5 database filter (NULL = all; #5244). No floor, so the filter takes $5, not $6.
     /// </summary>
     public static readonly string DmvBlockingSnapshotsSql = $$"""
         SELECT
@@ -321,11 +285,9 @@ internal static class DarlingBlockingReader
         """;
 
     /// <summary>
-    /// #9518: what the run log says about the two blocking collectors over one read's window ($2, $3]: the note of the report
-    /// collector's newest successful run, and whether the DMV snapshot collector had a successful run. The newest run decides, as
-    /// for every collector count (<see cref="BlockedProcessThresholdOffNote"/>), so a threshold set during the window is on by its
-    /// end. Two index walks on the run log, made only for an answer that found no event.
-    /// <para>$1 server_id, $2 window start, $3 window end, $4 the report collector's name, $5 the snapshot collector's name.</para>
+    /// #9518: for one window ($2, $3], the report collector's newest successful run's note and whether the DMV snapshot
+    /// collector had one. The newest run decides (<see cref="BlockedProcessThresholdOffNote"/>). Run only when no event is found.
+    /// <para>$1 server_id, $2/$3 window, $4 report collector name, $5 snapshot collector name.</para>
     /// </summary>
     public const string ReportsOffInWindowSql = """
         SELECT
@@ -376,15 +338,10 @@ internal static class DarlingBlockingReader
     }
 
     /// <summary>
-    /// The recent blocked-process reports over the window: the XE rows plus the DMV-fallback rows for any (blocked, blocker)
-    /// SPID pair the XE session did not capture in the same minute, merged and re-capped to the newest
-    /// <paramref name="cap"/> by <see cref="BlockedProcessReportMerge"/> (Lite's semantics).
-    /// <para>The cap is the caller's. A caller detecting truncation passes <c>limit + 1</c> and checks whether the extra row came
-    /// back. The XE arm fetches exactly <paramref name="cap"/>. The DMV arm fetches <paramref name="cap"/> plus the XE row count,
-    /// because the merge drops a DMV row for every (pair, minute) an XE row covers and the DMV collector samples once per
-    /// cycle, so at most one DMV row hides behind each XE row. At the bare cap, a surplus made only of XE-covered rows would
-    /// vanish in the merge and a full page would read as complete. A result of exactly <paramref name="cap"/> rows means "at
-    /// least this many", a shorter one "all of them".</para>
+    /// Recent blocked-process reports: XE rows plus DMV-fallback rows the XE session did not capture, merged and capped to the
+    /// newest <paramref name="cap"/> by <see cref="BlockedProcessReportMerge"/>.
+    /// <para>A caller passes <c>limit + 1</c> to detect truncation. The DMV arm fetches <paramref name="cap"/> plus the XE row
+    /// count, because the merge drops DMV rows that XE rows cover and a bare cap could make a full page read as complete.</para>
     /// </summary>
     public static Task<List<BlockedProcessReadRow>> GetRecentBlockedProcessReportsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, CancellationToken cancellationToken = default) =>

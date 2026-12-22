@@ -40,10 +40,8 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// #4130: the launch-loop decision for the daily retention purge. Fires and tracks <paramref name="startPurge"/> in
-    /// <see cref="_purgeTask"/>, never awaited, because an inline purge stopped all server sweeps.
-    /// <para>Owns <c>_nextPurgeUtc</c>: a launch advances it by the full 24h cadence, and a still-running purge leaves it so the next
-    /// tick retries. Returns whether it launched.</para>
+    /// #4130: the launch decision for the daily retention purge, tracked in <see cref="_purgeTask"/> and never awaited (an inline
+    /// purge stops all server sweeps). A launch advances <c>_nextPurgeUtc</c>, and a running purge leaves it so the next tick retries.
     /// <para>#4825: the slot is shared with <c>purge_now</c> (<see cref="TryStartPurgeNow"/>), so check and set run under
     /// <c>_purgeTaskLock</c>.</para>
     /// </summary>
@@ -117,13 +115,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4825: the <c>purge_now</c> launch decision. It starts in the daily purge's slot (<see cref="_purgeTask"/>) and returns at
-    /// once. A running slot means no start and a success reply with <c>started: false, alreadyRunning: true</c>. It does not touch
-    /// <c>_nextPurgeUtc</c> (see <see cref="NotePurgePassEnded"/>).
-    /// <para><c>startedAtUtc</c> is this service's <c>DateTime.UtcNow</c> in "o" form, the clock of the run's <c>collection_time</c>
-    /// (<see cref="DarlingObservability.LogRetentionRunAsync"/>). The viewer uses it as the lower bound reading the totals back.</para>
-    /// <para><paramref name="stoppingToken"/> must be the SERVICE's token: the per-command token would cancel the purge as soon
-    /// as the command reported.</para>
+    /// #4825: the <c>purge_now</c> launch decision. Uses the daily purge's slot (<see cref="_purgeTask"/>), replying
+    /// <c>started: false, alreadyRunning: true</c> when busy, and leaves <c>_nextPurgeUtc</c> alone (<see cref="NotePurgePassEnded"/>).
+    /// <para><c>startedAtUtc</c> is on the clock of the run's <c>collection_time</c>, and the viewer reads totals back from it.
+    /// <paramref name="stoppingToken"/> must be the SERVICE's token: the per-command token cancels the purge once the command
+    /// reports.</para>
     /// </summary>
     internal CommandOutcome TryStartPurgeNow(
         Func<CancellationToken, Task> startPurge, int? customRetentionDays, CancellationToken stoppingToken)
@@ -787,14 +783,15 @@ public sealed partial class DarlingWorker
     internal Task? AlertEnginePassForTests => _alertEnginePass;
 
     /// <summary>
-    /// The per-server self-alert pass's launcher (#5479): Collection Stopped, the other store-polled self-alerts and the custom-alert
-    /// rules for every server in this tick's snapshot. Called every tick whether or not any body launches (a held body once silenced
-    /// them for 25 hours), tracked, never awaited. A running pass skips the tick (a Warning once it outruns the 30 s cadence, at most
-    /// one an hour, #10164), so <see cref="ServerLoopState"/> stamps have one writer.
+    /// Launches the per-server self-alert pass (#5479): store-polled self-alerts and custom-alert rules for every server in this
+    /// tick's snapshot. Called every tick whether or not any body launches, tracked, never awaited. A running pass skips the tick
+    /// (#10164), so <see cref="ServerLoopState"/> stamps have one writer.
     /// </summary>
     /// <param name="sweepWidth">The fleet gate's width (<c>max_concurrent_sweeps</c>). The self-alert and engine passes split
-    /// <see cref="SelfAlertPassWidthFor"/> between them (<see cref="SelfAlertStepWidthFor"/>, <see cref="AlertEnginePassWidthFor"/>).</param>
-    /// <returns>True when a new self-alert pass started. The engine pass (#5642) has its own slot, see <see cref="TryStartAlertEnginePass"/>.</returns>
+    /// <see cref="SelfAlertPassWidthFor"/> between them (<see cref="SelfAlertStepWidthFor"/>,
+    /// <see cref="AlertEnginePassWidthFor"/>).</param>
+    /// <returns>True when a new self-alert pass started. The engine pass (#5642) has its own slot, see
+    /// <see cref="TryStartAlertEnginePass"/>.</returns>
     internal bool TryStartSelfAlertPass(
         ServerLoopState[] targets, CancellationToken stoppingToken, int sweepWidth = MaxConcurrentServerSweeps,
         AlertEngine? engine = null, DarlingConfig? config = null, AnalysisNotificationService? notifications = null)
@@ -2102,12 +2099,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Budget B for <see cref="RawChunkIntervalReconciler.ReconcileAsync"/> (#4211). A managed store reads the raw RAM figure
-    /// <see cref="DarlingManagedPostgres.DeriveMemorySettings"/> sizes Postgres from (<c>Memory.TotalBytes</c> of
-    /// <see cref="DarlingStoreHostProfile.GatherHostFacts"/>), not <see cref="DarlingManagedPostgres.MemorySettings.SharedBuffersMb"/>,
-    /// which is capped at 1 GB for the co-located / Windows 487 mitigation (#1559). A bring-your-own store reads
-    /// <c>shared_buffers</c> and <c>effective_cache_size</c> from <c>pg_settings</c>. Null when that read fails, and the caller skips
-    /// the pass. Internal so a live test can drive the <c>pg_settings</c> path.
+    /// Budget B for <see cref="RawChunkIntervalReconciler.ReconcileAsync"/> (#4211). A managed store uses host RAM
+    /// (<c>Memory.TotalBytes</c>), not <see cref="DarlingManagedPostgres.MemorySettings.SharedBuffersMb"/>, which is capped at 1 GB
+    /// (#1559). A bring-your-own store reads <c>pg_settings</c>. Null when that fails, and the caller skips the pass.
     /// </summary>
     internal static async Task<double?> ResolveRawChunkIntervalBudgetBytesAsync(
         NpgsqlDataSource postgres, DarlingConfig config, CancellationToken cancellationToken)
@@ -2146,13 +2140,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The work behind <c>purge_now</c> (#4825), in <see cref="_purgeTask"/>: the paced <see cref="DarlingRetention.PurgeAsync"/>, then
-    /// the #4427 raw-table step. A set <paramref name="customRetentionDays"/> purges every collector to that horizon (PurgeAsync clamps
-    /// a sub-1-day horizon at its destructive sink), else the daily purge's fleet resolver
-    /// (<see cref="StoreConfigProvider.ResolveFleetRetentionDays"/>) applies.
-    /// <para>The totals go to PurgeAsync's run-record (labelled manual) and a second run-record after the raw step.
-    /// <paramref name="writeRawRunRecord"/> is a TEST SEAM (status, duration ms, message, token): null writes with
-    /// <see cref="DarlingObservability.LogRetentionRunAsync"/>.</para>
+    /// The work behind <c>purge_now</c> (#4825): the paced <see cref="DarlingRetention.PurgeAsync"/>, then the #4427 raw-table step.
+    /// <paramref name="customRetentionDays"/> purges every collector to that horizon (PurgeAsync clamps a sub-1-day one at its
+    /// destructive sink), else <see cref="StoreConfigProvider.ResolveFleetRetentionDays"/> applies.
+    /// <paramref name="writeRawRunRecord"/> is a test seam.
     /// </summary>
     internal async Task RunPurgeNowBackgroundAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, DarlingConfig config, int? customRetentionDays,
@@ -2268,17 +2259,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4427: <c>purge_now</c>'s raw-table reporting step, internal so <c>Darling.Tests</c> can drive it against a live store. Reads
-    /// back, per <see cref="TimescaleSupport.RawRelations"/> entry, the outcome the trigger pass just recorded
-    /// (<see cref="TimescaleSupport.ReadRawLastPurgeStateAsync"/>) with a plain-language note. A record never written or unreadable
-    /// reports <c>gate_unknown</c>, as <see cref="TriggerRawPurgeCoreAsync"/> does for an unresolvable successor. The entries are typed
-    /// (<see cref="RawPurgeNowEntry"/>) because they feed <see cref="BuildRawPurgeNowRunRecord"/>.
-    /// <para><paramref name="passStartUtc"/> is read on <paramref name="connection"/> BEFORE the trigger ran, because
-    /// <c>RecordRawLastPurgeOutcomeAsync</c> never throws and a failed write would hand back the PREVIOUS pass's record. A record
-    /// with <c>At</c> earlier than it reports <c>gate_unknown</c> with a "no outcome was recorded" note.</para>
-    /// <para>When <paramref name="customRetentionDays"/> differs from the gated horizon (<see cref="TimescaleSupport.RawRetentionSpan"/>),
-    /// every note gets a trailing sentence: the gate decides when raw purges, so a shorter value is not applied and a longer one is
-    /// not honored.</para>
+    /// #4427: <c>purge_now</c>'s raw-table report: per <see cref="TimescaleSupport.RawRelations"/> entry, the outcome the trigger
+    /// pass recorded. A record missing, unreadable or with <c>At</c> earlier than <paramref name="passStartUtc"/> is <c>gate_unknown</c>.
+    /// <paramref name="passStartUtc"/> is read on <paramref name="connection"/> BEFORE the trigger ran, because a failed outcome
+    /// write never throws and would hand back the previous pass's record. If <paramref name="customRetentionDays"/> differs from
+    /// <see cref="TimescaleSupport.RawRetentionSpan"/>, each note says the gate decides when raw purges.
     /// </summary>
     internal static async Task<List<RawPurgeNowEntry>> BuildRawTablePurgeNowReportAsync(
         NpgsqlConnection connection, int? customRetentionDays, DateTime passStartUtc, ILogger? logger, CancellationToken cancellationToken)

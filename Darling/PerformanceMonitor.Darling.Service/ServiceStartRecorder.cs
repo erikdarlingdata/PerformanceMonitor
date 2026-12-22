@@ -19,19 +19,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Writes this service start's row, and a row for each migration rung it tried, to the store's start history (#9415).
-///
-/// <para><b>Held in memory until the table exists.</b> The migration that creates the history tables is itself a rung, so rungs
-/// reported before it cannot be written when they finish. This hears them as an <see cref="IMigrationRungObserver"/> and
-/// <see cref="FlushAsync"/> writes what it holds once the tables exist. A flush that finds no tables (a store below V307) keeps
-/// everything and tries again quietly.</para>
-///
-/// <para><b>The counts</b> come from <see cref="ServiceLogTally"/>. <see cref="RunAsync"/> flushes them every minute and writes
-/// the two fixed snapshots (<see cref="FirstSnapshotAfter"/> and <see cref="SecondSnapshotAfter"/> after the process start) the
-/// first time a flush finds each due. A final flush runs when the service stops, which a later start reads as the time this one
-/// stopped.</para>
-///
-/// <para>Nothing here throws except for a cancellation, and nothing here fails or delays the start.</para>
+/// Writes this service start's row, and one per migration rung it tried, to the store's start history (#9415).
+/// <para>Rungs are held in memory (<see cref="IMigrationRungObserver"/>) because a rung creates the history tables.
+/// <see cref="FlushAsync"/> writes them once the tables exist, and on a store without them keeps everything and retries quietly.</para>
+/// <para><see cref="RunAsync"/> flushes the <see cref="ServiceLogTally"/> counts periodically and writes the two fixed
+/// snapshots when first due. A final flush at stop is what a later start reads as the stop time.</para>
+/// <para>Only cancellation throws, and nothing here fails or delays the start.</para>
 /// </summary>
 internal sealed class ServiceStartRecorder : IMigrationRungObserver, IDisposable
 {
@@ -189,14 +182,11 @@ internal sealed class ServiceStartRecorder : IMigrationRungObserver, IDisposable
     }
 
     /// <summary>
-    /// Writes the start row and the rungs held so far. Returns true when the row was written. A store without the tables is not a
-    /// failure: false, and everything is kept for the next flush. Any other failure logs one warning for the run and debug lines
-    /// after, and keeps everything.
-    ///
-    /// <para>Two callers know why a store is not there (<see cref="StoreStopNotice.IsStoreUnavailable"/>), and for them that
-    /// failure logs no Warning (#9794). The last flush at stop passes <paramref name="stopNotice"/>, so the unwritten update is
-    /// added to the notice the worker reports as one Information line. The start's store-retry arms pass
-    /// <paramref name="startIsRetrying"/>: they have just logged that the store cannot be reached and flush after every attempt.</para>
+    /// Writes the start row and the held rungs. Returns true when the row was written. A store without the tables is not a
+    /// failure: false, and everything is kept. Any other failure keeps everything and logs one warning per run, then debug.
+    /// <para>When the store is known to be unavailable (<see cref="StoreStopNotice.IsStoreUnavailable"/>) two callers get no
+    /// warning (#9794): the last flush at stop passes <paramref name="stopNotice"/>, which takes the unwritten update, and the
+    /// start's store-retry arms pass <paramref name="startIsRetrying"/>, having just logged the outage.</para>
     /// </summary>
     internal async Task<bool> FlushAsync(
         NpgsqlDataSource postgres, ILogger logger, CancellationToken cancellationToken, StoreStopNotice? stopNotice = null, bool startIsRetrying = false)

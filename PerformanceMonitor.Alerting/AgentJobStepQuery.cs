@@ -17,11 +17,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The identity half of a Long-Running Query card's Agent-job annotation (#3497): the msdb job and step a session's
-/// <c>program_name</c> says it runs under, parsed once so the resolver call and the card render agree.
+/// The msdb job and step a session's <c>program_name</c> names (#3497), parsed once so resolver and card agree.
 /// </summary>
-/// <param name="JobId">msdb's <c>sysjobs.job_id</c>, recovered from the program name's hex form. See
-/// <see cref="AgentJobStepQuery.TryParseProgramName"/> for the byte order.</param>
+/// <param name="JobId">msdb's <c>sysjobs.job_id</c>. See <see cref="AgentJobStepQuery.TryParseProgramName"/> for the
+/// byte order.</param>
 /// <param name="StepId">The 1-based step number from the program name's <c>Step n</c> suffix.</param>
 public readonly record struct AgentJobStepKey(Guid JobId, int StepId);
 
@@ -32,14 +31,12 @@ public readonly record struct AgentJobStepKey(Guid JobId, int StepId);
 public sealed record AgentJobStepNames(string JobName, string? StepName);
 
 /// <summary>
-/// The Long-Running Query card's Agent-job annotation feed (#3497): the <c>program_name</c> parse and the live-msdb name
-/// lookup behind <c>Running under Agent job: &lt;job name&gt;, step &lt;n&gt; (&lt;step name&gt;)</c>.
-/// It annotates and never gates, re-tiers or filters an alert.
+/// The Long-Running Query card's Agent-job annotation (#3497): the <c>program_name</c> parse and the live msdb name
+/// lookup. It annotates and never gates, re-tiers or filters an alert.
 ///
-/// <para>Not a collected read, like <see cref="FailedJobsQuery"/>: job names live in the monitored server's msdb, so hosts
-/// run <see cref="BuildSql"/> on their own connections at fire time. Every failure (no SELECT on the msdb job tables, a
-/// transient fault, a job deleted since capture) degrades to an empty map, which the card renders in the unresolved form
-/// with the raw job-id marker.</para>
+/// <para>Not a collected read, like <see cref="FailedJobsQuery"/>: hosts run <see cref="BuildSql"/> at fire time.
+/// Every failure (no SELECT on msdb job tables, transient fault, deleted job) gives an empty map, and the card shows
+/// the raw job-id marker.</para>
 /// </summary>
 public static class AgentJobStepQuery
 {
@@ -56,13 +53,10 @@ public static class AgentJobStepQuery
     private const string StepSeparator = " : Step ";
 
     /// <summary>
-    /// Parses the standard <c>SQLAgent - TSQL JobStep (Job 0x&lt;hex&gt; : Step &lt;n&gt;)</c> form. False for anything else
-    /// (non-job-step sessions, wrong hex length, non-hex characters, a missing step suffix), so a failure means no annotation.
+    /// Parses <c>SQLAgent - TSQL JobStep (Job 0x&lt;hex&gt; : Step &lt;n&gt;)</c>. False for anything else.
     ///
-    /// <para>Byte order: the hex is msdb's <c>job_id</c> CONVERTed to <c>binary(16)</c>, SQL Server's GUID layout
-    /// (Data1/Data2/Data3 little-endian), so job_id <c>AB6D9F63-3B01-4E15-9F34-B0A0F0B355A2</c> renders as
-    /// <c>0x639F6DAB013B154E9F34B0A0F0B355A2</c>. <see cref="Guid(byte[])"/> reads exactly that layout, so no swapping happens.
-    /// <c>new Guid(hex)</c> would build a wrong guid that matches no job without erroring, so
+    /// <para>The hex is <c>job_id</c> CONVERTed to <c>binary(16)</c>, the layout <see cref="Guid(byte[])"/> reads, so no
+    /// byte swapping. <c>new Guid(hex)</c> builds a wrong guid that silently matches no job.
     /// <c>AgentJobStepQueryTests</c> pins the round trip.</para>
     /// </summary>
     public static bool TryParseProgramName(string? programName, out AgentJobStepKey key)

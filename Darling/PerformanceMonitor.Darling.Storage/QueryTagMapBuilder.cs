@@ -19,48 +19,23 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The query-tag map step (#5985, part of #5971): resolves sighted query keys to tags and keeps <c>config.query_tag_map</c>,
-/// the one table the tag reads join. Nothing evaluates a rule at read time.
-///
-/// <para>A pass flushes <see cref="QueryTagSightingBuffer"/>, then rebuilds when <c>rules_version</c> is ahead of
-/// <c>built_version</c>, else extends. A rebuild writes each server's map in one transaction
-/// (<see cref="QueryTagMapStore.ReplaceMapAsync"/>) and stamps <c>built_version</c> with the <c>rules_version</c> read at the
-/// start, so a rule written mid-rebuild leaves the map stale and the next pass rebuilds again. An extend resolves only keys
-/// whose sightings changed since the server's cursor, at most <see cref="MapKeysPerServerPerPass"/> a pass. It reads no slim
-/// row and never deletes: a key whose sightings resolve to no tag keeps its map row until the next rebuild.</para>
-///
-/// <para>A rebuild also reads <c>collect.query_tag_sightings_slim</c> (#9705), where the retention purge keeps a key and short
-/// match fields until its usage rows age out. A key with a sighting resolves from its sightings alone, a key without one from
-/// its slim rows. A slim row has no text sample, so a text rule tags a key only while it has a sighting.</para>
-///
-/// <para>A rebuild reads both tables front to back in pages of <see cref="QueryTagMapStore.RebuildPageBlocks"/> heap blocks
-/// (<see cref="QueryTagMapStore.ReadRebuildRowsAsync"/>) in one REPEATABLE READ, read only transaction (#9705), so a purge
-/// moving a sighting to the slim table between two pages cannot hide it from both. Rows arrive in no key order, so each goes
-/// to its server's <see cref="QueryTagRebuildMerge"/>, which names the few keys whose tag depends on sighting order. Those are
-/// read in order (<see cref="QueryTagMapStore.ReadSightingsOfKeysAsync"/>).</para>
-///
-/// <para>A pass that rebuilds several servers reads each table once per group, not once per server (#9705). Groups
-/// (<see cref="QueryTagRebuildGroups"/>) stay within <see cref="QueryTagMapStore.RebuildGroupRows"/> estimated rows. A server
-/// over budget, and every server when estimates cannot be read, is a group of one. A group whose read fails is read again a
-/// server at a time. Each map is written in its own transaction after the read commits, so a failed write leaves that
-/// server's old map and cursor. The server the staggered rebuild picks for age is always read alone.</para>
-///
-/// <para>The cursor is in memory with a stored copy (#9308). A server with no in-memory cursor extends from the stored one
-/// when its <c>rules_version</c> and <c>built_version</c> are current and it is under <see cref="MaxStoredCursorAge"/> old.
-/// Otherwise it rebuilds and takes a cursor two minutes behind the clock, never one from the start of time, which would
-/// re-read the whole history a page a minute. The cursor is stored in the transaction of the map write it describes, so it
-/// is never ahead of the map.</para>
-///
-/// <para>Only a rebuild removes a key whose sightings retention deleted, so a pass rebuilds at most ONE server whose
-/// <c>rebuilt_at</c> is <see cref="MaxRebuildAge"/> old (the oldest), never within <see cref="RebuildStartupGrace"/> of
-/// construction (#9302, #9303). A cursor with no <c>rebuilt_at</c> decodes as due. A rebuild-all ignores all of this (#9308).</para>
-///
-/// <para>A failed age rebuild leaves the cursor untouched, so without a back-off the server would take the rebuild path every
-/// pass and never extend. The server is not picked for age for <see cref="AgeRebuildBackoff"/> and extends from its intact
-/// cursor. A success clears the back-off. A failed stored-cursor adopt and a rebuild-all do not back off (#9308).</para>
-///
-/// <para>A hash key resolves against every sighting row it has, each with its application, login and host, so a rule on
-/// application X tags a hash seen under X. A hand assignment wins over a rule (decision 3 of #5971).</para>
+/// Resolves sighted query keys to tags and keeps <c>config.query_tag_map</c>, which tag reads join (#5985, #5971). No
+/// rule is evaluated at read time.
+/// <para>A pass rebuilds when <c>rules_version</c> is ahead of <c>built_version</c>, else extends. A rebuild stamps the
+/// <c>rules_version</c> read at its start, so a mid-rebuild rule change rebuilds again. An extend never deletes.</para>
+/// <para>A rebuild also reads the slim table (#9705), for keys with no sighting. Slim rows have no text sample, so
+/// text rules need a sighting. It
+/// reads both tables in one REPEATABLE READ transaction, so a purge moving a row between pages cannot hide it. Each map
+/// is written in its own transaction, so a failed write keeps that server's old map and cursor.</para>
+/// <para>The cursor is stored in the map write's transaction, so it is never ahead of the map (#9308). A stored cursor is
+/// adopted only while current and young. A new one starts just behind the clock, never at the start of time, which
+/// would re-read the whole history.</para>
+/// <para>Only a rebuild drops keys retention deleted, so a pass rebuilds at most one server older than
+/// <see cref="MaxRebuildAge"/>, not within <see cref="RebuildStartupGrace"/> of construction (#9302, #9303). A failed
+/// age rebuild backs off for <see cref="AgeRebuildBackoff"/>, so the server keeps extending. A rebuild-all ignores
+/// these limits.</para>
+/// <para>A hash key matches all its sighting rows, so a rule on any one application, login or host tags it. A hand
+/// assignment wins over a rule (#5971).</para>
 /// </summary>
 public sealed class QueryTagMapBuilder
 {

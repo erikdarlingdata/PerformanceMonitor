@@ -198,35 +198,25 @@ public sealed record StorageHeadroomResult(
 }
 
 /// <summary>
-/// PerfCast's storage headroom engine (#10525, part of #10523). Pure: it reads no store and no clock.
-///
-/// <para>Per data file it fits a least-squares line of used MB against days over the last 14 and the last 60 days. The 14-day
-/// slope is the projection, started from the latest measured used size. The band is that line's prediction interval around its
-/// fitted value (<see cref="StorageFileProjection.FittedUsedMbAtLookahead"/>), using the Student t quantile
-/// (<see cref="StudentT"/>) at n - 2 degrees of freedom. A slope under <see cref="FlatSlopeMbPerDay"/> is flat.</para>
-///
-/// <para>A file's limits are its allocated size when it cannot grow, its max size, the engine's cap on one data file, and its
-/// allocated size plus the volume's free space, all read from its newest row at or before the as-of instant, even one whose
-/// used-space probe failed. Headroom is judged in MB against the first limit, never as a percent of the database.</para>
-///
-/// <para>"Full by" needs at least <see cref="MinShortSamplesForDate"/> samples in the 14-day line, and the 60-day fitted line
-/// inside the 14-day line's 95% band (or within 1% of the room left to the first limit, whichever is wider) at the day the
-/// projection reaches the first limit or the lookahead ends. Otherwise the answer is "growth uneven, no date".</para>
-///
-/// <para>Only ROWS files are projected. Log files follow log backups, FILESTREAM and full-text files report no used size, and
-/// tempdb resets at restart, so they are left out and named. A file with no sample in the <see cref="RecentSampleDays"/> days
-/// before the as-of instant is left out too. When the caller passes each file's own database's latest size collection, a file
-/// missing from it is left out. The stamp is per database because an Azure SQL Database's size collector commits each database
-/// on its own under one shared stamp. A dropped database has no newer stamp, so the recent-sample rule leaves its files out.
-/// Left-out files come back one entry per reason, with a count and the first few names.</para>
-///
-/// <para>The shared headroom (<see cref="PerfCastHeadroom"/>) is judged at today's data. The data multiplier scales today's used
-/// size and its growth together, so <see cref="PerfCastHeadroom.ReachedAtMultiplier"/> is the first limit over the larger of today's
-/// used size and the projected size at 1x, rounded up to the hundredth. At or below 1 is ReachedAtToday, up to
-/// <see cref="MaxDataMultiplier"/> is ReachedWithGrowth (at least 1.01), and above it NotReached. A file that is flat or shrinking
-/// uses today's used size as its highest point. A file with no date is NoDate. A file already at its limit is ReachedAtToday.
-/// On ReachedWithGrowth the date is given when the applied multiplier is at least the reach. The shared sentence states the
-/// shared state and date, and the file's own summary stays the applied multiplier's.</para>
+/// PerfCast's storage headroom engine (#10525, #10523). Pure: it reads no store and no clock.
+/// <para>Each data file gets least-squares lines over a short and a long window. The short slope projects from the latest
+/// measured used size, with a Student t prediction interval (<see cref="StudentT"/>, n - 2) around the fitted value.</para>
+/// <para>Limits are the allocated size when the file cannot grow, max size, the engine's per-file cap, and allocated plus
+/// volume free space, from the newest row at or before as-of, even one whose used-space probe failed. Headroom is MB to the
+/// first limit, never a percent of the database.</para>
+/// <para>"Full by" needs <see cref="MinShortSamplesForDate"/> short-line samples, and the long line inside the short line's
+/// 95% band (or 1% of the room to the first limit, if wider) where the projection reaches that limit or the lookahead ends.
+/// Otherwise "growth uneven, no date".</para>
+/// <para>Only ROWS files are projected: logs follow log backups, FILESTREAM and full-text report no used size, tempdb resets
+/// at restart. Those, stale files (<see cref="RecentSampleDays"/>) and, when the caller passes each database's latest
+/// size collection, files missing from it come back named by reason. That stamp is per database because the Azure SQL Database size collector commits
+/// each database separately. A dropped database has no newer stamp, so only the staleness rule drops its files.</para>
+/// <para>Shared headroom (<see cref="PerfCastHeadroom"/>) is judged at today's data: the multiplier scales size and growth
+/// together, so <see cref="PerfCastHeadroom.ReachedAtMultiplier"/> is the first limit over the larger of today's and the
+/// projected 1x size, rounded up to the hundredth. At or below 1 is ReachedAtToday, up to <see cref="MaxDataMultiplier"/>
+/// ReachedWithGrowth (at least 1.01), above it NotReached. A flat or shrinking file peaks at today's size. A file with no
+/// date is NoDate. A file already at its limit is ReachedAtToday. On ReachedWithGrowth the date is given when the applied
+/// multiplier reaches it. The shared sentence states the shared state, the file's summary the applied multiplier's.</para>
 /// </summary>
 public static class StorageHeadroomProjection
 {
@@ -281,13 +271,10 @@ public static class StorageHeadroomProjection
     public const string PlanChangesAssumption =
         "Data growth projections exclude plan changes (scans, larger grants, spills).";
 
-    /// <summary>Projects every file in <paramref name="files"/> from <paramref name="asOfUtc"/> over
-    /// <paramref name="lookaheadDays"/> days (1 to <see cref="MaxLookaheadDays"/>), with used size scaled by
-    /// <paramref name="dataMultiplier"/> (above 0 and at most <see cref="MaxDataMultiplier"/>). Non-data files, and a file whose
-    /// <see cref="StorageFileSeries.LastSeenUtc"/> is older than its <see cref="StorageFileSeries.DatabaseLatestUtc"/>, are left out and
-    /// named. <paramref name="addedOnVolume"/> lowers every volume free space limit by the room the added databases hold by the
-    /// lookahead's end (#10528). <paramref name="addedToDatabase"/> spreads added schemas on their database's projected data files
-    /// by used size (#10539).</summary>
+    /// <summary>Projects every file from <paramref name="asOfUtc"/> over <paramref name="lookaheadDays"/> days, used size
+    /// scaled by <paramref name="dataMultiplier"/>. Non-data and stale files are left out and named.
+    /// <paramref name="addedOnVolume"/> lowers volume free space limits by the added databases' room (#10528).
+    /// <paramref name="addedToDatabase"/> spreads added schemas over their database's data files by used size (#10539).</summary>
     public static StorageHeadroomResult Project(
         IReadOnlyList<StorageFileSeries> files, DateTime asOfUtc, int lookaheadDays, decimal dataMultiplier, bool boxedSqlServer = true,
         StorageVolumeAddition? addedOnVolume = null, StorageDatabaseAddition? addedToDatabase = null)
@@ -511,11 +498,9 @@ public static class StorageHeadroomProjection
     }
 
     /// <summary>
-    /// The row a file's limits are read from (#10630): the latest measured reading's used size, with the size and growth settings of
-    /// the file's newest row at or before <paramref name="asOfUtc"/>, since a failed probe still carries the current allocated size,
-    /// max size, growth step and volume free space. A setting the newest row lacks comes from the measured reading, and the growth
-    /// step and percent are taken as a pair. <see cref="StorageFileSeries.NewestRow"/> is the store's pick, ties broken by collection,
-    /// so it wins over a sample with the same stamp.
+    /// The row a file's limits come from (#10630): the measured used size with the size and growth settings of the newest row
+    /// at or before <paramref name="asOfUtc"/>, since a failed probe still carries current settings. A setting that row lacks
+    /// comes from the measured one (growth step and percent as a pair). <see cref="StorageFileSeries.NewestRow"/> wins a stamp tie.
     /// </summary>
     private static StorageFileSample Settings(StorageFileSample measured, StorageFileSeries file, DateTime asOfUtc)
     {

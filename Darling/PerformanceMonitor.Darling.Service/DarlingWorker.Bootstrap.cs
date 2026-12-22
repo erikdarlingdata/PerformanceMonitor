@@ -500,16 +500,13 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #1647: locks <c>darling.json</c> down to the posture the DPAPI credential files get, then verifies it. The file holds every monitored
-    /// server's <c>encryptedPassword</c>, the MCP bearer token, the web dashboard token and, in BYO mode, the store connection string. The
-    /// blobs are DPAPI <b>LocalMachine</b> scope with an entropy constant shipped in an open-source repo, so anything that can read the file
-    /// can unprotect all of it and the ACL is the boundary (<see cref="DarlingFileSecurity"/>). The documented install under
-    /// <c>C:\Program Files\PerformanceMonitorDarling</c> inherits <c>BUILTIN\Users: Read &amp; Execute</c> from the root DACL, so any local
-    /// user could read it.
-    /// <para><c>allowInteractiveRead: true</c> because the Viewer (<c>ViewerSettings.ResolveConfigPath</c>) and the CLI verbs run as the
-    /// interactive operator and must still read it.</para>
-    /// <para>Best-effort, a failure is logged and never fatal because a monitoring service must not refuse to monitor over a permissions
-    /// problem. A file still readable by Users or Authenticated Users afterwards is <see cref="LogLevel.Critical"/>.</para>
+    /// #1647: locks <c>darling.json</c> down like the DPAPI credential files, then verifies. It holds server passwords, tokens
+    /// and, in BYO mode, the store connection string, as DPAPI <b>LocalMachine</b> blobs with an entropy constant in an
+    /// open-source repo, so the ACL is the boundary (<see cref="DarlingFileSecurity"/>). Under <c>C:\Program Files</c> it would
+    /// inherit <c>BUILTIN\Users</c> read.
+    /// <para><c>allowInteractiveRead: true</c> because the Viewer and the CLI verbs run as the operator and must read it.</para>
+    /// <para>Best-effort and never fatal. A file still readable by Users or Authenticated Users afterwards is
+    /// <see cref="LogLevel.Critical"/>.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     private void TryHardenConfigFile(string path)
@@ -826,12 +823,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The once-per-start store host and settings profile log (#4214): the host facts, a verdict for every sizing-relevant setting, then one
-    /// <c>LogWarning</c> per <see cref="HostSettingVerdict.StaleAfterHardwareChange"/> setting. Best-effort and never throws except on the
-    /// caller's <paramref name="stoppingToken"/>, because it must never fail or delay startup. A bad conf file, a permission problem or a
-    /// slow store degrades to no log line. <see cref="ServiceCommandDeadlines.StartupHostProfileSeconds"/> bounds "slow", and
-    /// <see cref="DarlingStoreHostProfile.GatherStoreFactsAsync"/>'s store-size read is never reached from here
-    /// (<see cref="DarlingStoreHostProfile.GatherStartupProfileAsync"/>).
+    /// The once-per-start store host and settings profile log (#4214): host facts, a verdict per sizing setting and a warning
+    /// per <see cref="HostSettingVerdict.StaleAfterHardwareChange"/> one. It must never fail or delay startup, so it is bounded
+    /// by <see cref="ServiceCommandDeadlines.StartupHostProfileSeconds"/> and throws only on <paramref name="stoppingToken"/>.
+    /// It never reaches <see cref="DarlingStoreHostProfile.GatherStoreFactsAsync"/>'s store-size read.
     /// </summary>
     private async Task LogStoreHostProfileAsync(
         DarlingConfig config, NpgsqlDataSource postgres, string? managedDataDirectory,

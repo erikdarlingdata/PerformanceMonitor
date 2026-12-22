@@ -19,22 +19,21 @@ using Microsoft.Win32.SafeHandles;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>What the <c>passwordKey</c> file checks look at (#8006). A field that cannot be told on this platform is
-/// null, empty or false and decides nothing.</summary>
-/// <param name="RegularFile">Whether the target, every link followed, is a regular file. Null when it cannot be told
-/// before opening (Windows tells it from the handle).</param>
+/// <summary>What the <c>passwordKey</c> file checks look at (#8006). A field that cannot be told on this platform is null, empty
+/// or false and decides nothing.</summary>
+/// <param name="RegularFile">Whether the target, links followed, is a regular file. Null when only the open handle can tell
+/// (Windows).</param>
 /// <param name="Length">Its size in bytes, when it is a file.</param>
 /// <param name="Mode">Its Unix permission bits.</param>
 /// <param name="Owner">Its Unix owner and link count.</param>
-/// <param name="EffectiveUserId">The user id the service runs as, compared with <see cref="UnixFileOwner.UserId"/>.</param>
-/// <param name="DirectoryModes">The Unix modes of the directory the path is written in and of the one the file really
-/// is in.</param>
+/// <param name="EffectiveUserId">The service's user id, compared with <see cref="UnixFileOwner.UserId"/>.</param>
+/// <param name="DirectoryModes">Unix modes of the directory the path is written in and of the one the file really is in.</param>
 /// <param name="WritableByOrdinaryUsers">Windows: Users, Authenticated Users, Everyone or INTERACTIVE can write it.</param>
 /// <param name="ReadableByOrdinaryUsers">Windows: one of those groups can read it.</param>
-/// <param name="UntrustedWindowsOwner">Windows: its owner is not SYSTEM, Administrators or the service account.</param>
-/// <param name="UntrustedWindowsFolder">Windows: the folder the path is written in, or the one the file really is in,
-/// that fails the default key file's folder check. Null when neither does.</param>
-/// <param name="UnresolvedWindowsPath">Windows: the links cannot all be followed, so the real folder is unknown.</param>
+/// <param name="UntrustedWindowsOwner">Windows: owner is not SYSTEM, Administrators or the service account.</param>
+/// <param name="UntrustedWindowsFolder">Windows: the written or real folder that fails the default key file's folder check.
+/// Null when neither does.</param>
+/// <param name="UnresolvedWindowsPath">Windows: links cannot all be followed, so the real folder is unknown.</param>
 internal readonly record struct PasswordKeyFileFacts(
     bool? RegularFile, long? Length, UnixFileMode? Mode, UnixFileOwner? Owner, uint EffectiveUserId,
     IReadOnlyList<UnixFileMode> DirectoryModes, bool WritableByOrdinaryUsers, bool ReadableByOrdinaryUsers,
@@ -63,16 +62,13 @@ internal readonly record struct PasswordKeyFileVerdict(string? Refusal, IReadOnl
 internal readonly record struct PasswordKeyFileRead(string? Text, string? Refusal, IReadOnlyList<PasswordKeyFileWarning> Warnings);
 
 /// <summary>
-/// Reads a <c>passwordKey</c> <c>file:</c> key (#8006) with the checks the default key file gets
-/// (<see cref="DarlingServiceKeyFile"/>), fitted to a secret the service did not write. Refused: a target that is not a
-/// regular file (checked before opening, so a FIFO behind <c>/dev/stdin</c> is never waited on), one over the key file's
-/// size limit, on Unix one its group or others can write, on Windows one ordinary users can write or one in a folder that
-/// accounts beyond SYSTEM, Administrators and the service account can change (checked on both the written and the real
-/// folder), and a file whose real path cannot be followed.
-/// A mounted Kubernetes secret (0644 by default, reached through <c>..data</c>) only warns: on Unix a foreign owner, a
-/// second name, read access for others, or a group or other writable directory without a sticky bit, on Windows read
-/// access for ordinary users or a foreign owner. A root-owned file gives no owner warning, since root can replace any
-/// file and every Kubernetes or Swarm secret is root-owned.
+/// Reads a <c>passwordKey</c> <c>file:</c> key (#8006) with the default key file's checks (<see cref="DarlingServiceKeyFile"/>),
+/// fitted to a secret the service did not write.
+/// Refused: not a regular file (checked before opening, so a FIFO is never waited on), over the size limit, a real path that
+/// cannot be followed, on Unix group- or other-writable, on Windows writable by ordinary users or in a folder (written or real)
+/// that others than SYSTEM, Administrators and the service account can change.
+/// Warned only, because a mounted Kubernetes secret looks like this: on Unix a foreign non-root owner, a second name, read access
+/// for others or a group- or other-writable directory without a sticky bit, on Windows ordinary-user read or a foreign owner.
 /// </summary>
 internal static class DarlingPasswordKeyFileReader
 {

@@ -30,25 +30,12 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The alerts MCP tools: get_alert_history, get_alert_settings, get_mute_rules, and the alert-tuning writes update_alert_settings,
-/// create_mute_rule, update_mute_rule, delete_mute_rule and set_mute_rule_enabled, served over Darling's Postgres store. The reads
-/// share Lite's names, and the writes are Darling-only (the central alert store the fleet shares). The reads are stored reads of
-/// <c>config_alert_log</c> and <c>config_alert_settings</c> through <see cref="DarlingAlertReader"/>, and get_mute_rules reads through
-/// the <see cref="PgMuteRuleStore"/> the delivery paths honor.
-/// <para>get_alert_history takes an optional <c>server_name</c>: omit it for the whole fleet, each row carrying its server.
-/// get_alert_settings reports the single global settings row the service hot-swaps in. SMTP and webhook credentials are not exposed
-/// (the mcp role cannot read the secret columns), and are configured in the Viewer's Settings window.</para>
-/// <para>update_alert_settings is a partial update of the <c>config_alert_settings</c> row (id=1). The caller reads via
-/// get_alert_settings and sends changed fields back in the same nested shape. Each is validated against the ranges the Viewer's
-/// Settings window enforces (SettingsWindow.BuildAlertRowFromControls) before any write, and only the provided columns are written.
-/// The existing config-table trigger bumps <c>config_service.config_version</c>, so the service hot-reloads within one sweep.
-/// The mute rule tools reuse the <see cref="PgMuteRuleStore"/> that get_mute_rules reads through.
-/// set_mute_rule_enabled writes <c>enabled</c> alone, so a rule keeps the id, reason and creation date the Stale Mute Rules
-/// self-alert (#3306) ages it from. update_mute_rule is a partial edit merged onto the stored rule and written through
-/// <see cref="IMuteRuleStore.UpdateAsync"/>, whose SET list does not name <c>created_at_utc</c>, so no edit resets that clock.</para>
-/// <para>These tools connect as the least-privilege <c>mcp</c> role (<see cref="DarlingManagedRoles"/>): INSERT, UPDATE and DELETE on
-/// <c>config.config_mute_rules</c>, UPDATE on <c>config.config_alert_settings</c>, and the beacon columns of <c>config.config_service</c>
-/// so the self-bump trigger can fire. A token-holder cannot reach the <c>config_command</c> credential pivot or the secret columns.</para>
+/// The alerts MCP tools over Darling's Postgres store: the reads (names shared with Lite) and the Darling-only alert-setting and
+/// mute-rule writes. Reads go through <see cref="DarlingAlertReader"/> and the <see cref="PgMuteRuleStore"/> delivery honors.
+/// <para>update_alert_settings is a partial update of row id=1, validated against the Viewer Settings window's ranges.</para>
+/// <para>set_mute_rule_enabled and update_mute_rule never reset <c>created_at_utc</c>, the Stale Mute Rules clock (#3306).</para>
+/// <para>The tools connect under the least-privilege <c>mcp</c> role (<see cref="DarlingManagedRoles"/>), which cannot reach the
+/// <c>config_command</c> credential pivot or the secret columns (SMTP and webhook credentials).</para>
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpAlertTools
@@ -317,11 +304,9 @@ public sealed partial class DarlingMcpAlertTools
     };
 
     /// <summary>
-    /// One alert's advice, for the web Alert History page's first expand of an Analysis row (#5241). Keyed by the page's row identity
-    /// (<paramref name="server_id"/>, <paramref name="metric_name"/>, <paramref name="alert_time"/> as an ISO-8601 instant, as
-    /// <c>get_alert_history</c> spells it), because the log has no surrogate key. Answers <c>{"details": [...]}</c> from
-    /// <see cref="ProjectDetails"/>, or an empty array for no row, no advice or an unparseable key (the page falls back to <c>detail_text</c>).
-    /// <para>Not a <c>[McpServerTool]</c>: it is in the web <c>/api/read</c> catalog only, so tools/list and the tool budget are unchanged.</para>
+    /// One alert's advice for the web Alert History page's expand of an Analysis row (#5241). The log has no surrogate key, so it is
+    /// keyed by <paramref name="server_id"/>, <paramref name="metric_name"/> and <paramref name="alert_time"/> (ISO-8601). No row,
+    /// no advice or a bad key answers an empty <c>details</c> array. Web <c>/api/read</c> only, not an MCP tool.
     /// </summary>
     internal static async Task<string> GetAlertDetails(
         NpgsqlDataSource postgres,
@@ -364,11 +349,9 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The advice items of a stored alert context (#5241), or null when it holds none. Read through
-    /// <see cref="AlertContextSerializer.TryDeserialize"/> as the desktop's Alert Detail window does, so the two cannot disagree.
-    /// <para>A context with no <see cref="AlertDetailItem.Body"/> (every engine alert) adds nothing the row's <c>detail_text</c>
-    /// does not say, so it yields none.</para>
-    /// <para>Never <see cref="AlertDetailItem.Remediation"/>: it drives the desktop's Apply button, and the web is advise-only.</para>
+    /// The advice items of a stored alert context (#5241), or null. Read the way the desktop's Alert Detail window does. A context with
+    /// no <see cref="AlertDetailItem.Body"/> adds nothing to <c>detail_text</c>. Never returns
+    /// <see cref="AlertDetailItem.Remediation"/>: it drives the desktop's Apply button, and the web is advise-only.
     /// </summary>
     internal static JsonArray? ProjectDetails(string? contextJson)
     {
@@ -662,14 +645,9 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// Parses a partial mute-rule update (the per-rule JSON shape get_mute_rules returns, carrying only the fields to change) into appliers
-    /// over a <see cref="MuteRule"/> clone. Returns a non-null error and writes nothing on the first bad field, as
-    /// <see cref="BuildAlertSettingsUpdate"/> does.
-    /// <para>An explicit JSON null is the one spelling of "clear". A blank string is refused: on a partial update "" more likely means
-    /// nothing, and two spellings of clear would make one accidental.</para>
-    /// <para>The four read-payload keys that are not editable get a pointed refusal, because feeding a get_mute_rules row back with edits is
-    /// the natural mistake: <c>id</c> is the identity, <c>created_at_utc</c> is the #3306 clock, <c>enabled</c> belongs to
-    /// set_mute_rule_enabled, and <c>summary</c> is derived.</para>
+    /// Parses a partial mute-rule update into appliers over a <see cref="MuteRule"/> clone. The first bad field returns an error and
+    /// writes nothing. Only an explicit JSON null clears, and a blank string is refused. <c>id</c>, <c>created_at_utc</c> (#3306),
+    /// <c>enabled</c> (set_mute_rule_enabled owns it) and <c>summary</c> (derived) are refused with a pointed message.
     /// </summary>
     private static (List<MuteRuleFieldChange> Changes, string? Error) BuildMuteRuleUpdate(JsonObject body)
     {

@@ -19,12 +19,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Postgres-backed <see cref="IAlertStateStore"/> over the V3 <c>config_edge_trigger_watermarks</c> table, the twin of Lite's
-/// <c>DuckDbAlertHistoryStore</c> watermark methods with the same (server_id, metric_name) key and the same row shapes. Count metrics
-/// (blocking/deadlock) use the <c>watermark</c> column with <c>watermark_time</c> NULL. The failed-job metric reserves the 'Failed Agent Job' row,
-/// keeps <c>watermark</c> at 0 (NOT NULL) and stores the server-local run time in <c>watermark_time</c>. All methods are failure-isolated like Lite's:
-/// loads return null and saves drop the write, and the in-memory watermark still gates the process. <c>serverKey</c> is the storage-name hash string,
-/// parsed to the <c>server_id</c> int (the DarlingAlertReadAdapter convention).
+/// PostgreSQL <see cref="IAlertStateStore"/> over <c>config_edge_trigger_watermarks</c>, twin of Lite's
+/// <c>DuckDbAlertHistoryStore</c> watermarks (same (server_id, metric_name) key and row shapes). Blocking and deadlock counts use
+/// <c>watermark</c> with <c>watermark_time</c> NULL. The 'Failed Agent Job' row keeps <c>watermark</c> 0 (NOT NULL) and the
+/// server-local run time in <c>watermark_time</c>. Failure-isolated: loads return null, saves drop the write, and the in-memory
+/// watermark still gates the process. <c>serverKey</c> is the storage-name hash, parsed to <c>server_id</c>.
 /// </summary>
 public sealed class PgAlertStateStore : IAlertStateStore
 {
@@ -155,13 +154,12 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
     }
 
     /// <summary>
-    /// #7295: the metric_name prefix of the rows that hold the PostgreSQL deadlock statement pairs that were new when counted and not yet announced.
-    /// One row per pair in <c>config_edge_trigger_watermarks</c> (key <c>pg:</c> and 16 hex digits), <c>watermark</c> 1, <c>watermark_time</c> NULL.
-    /// A prefixed name never equals an exact metric name, so <see cref="LoadEdgeTriggerWatermarkAsync"/> cannot read one. The set is deleted whole
-    /// when a page carries it, and a pair leaves it when its reports leave the hour (<see cref="ReplaceUnannouncedPairsAsync"/>).
-    /// <para>This departs from the V60 remark in <c>PgMigrations</c> that rejected a compound key in <c>metric_name</c> because it "feeds alert history
-    /// and mute matching": nothing reads these rows as a metric, this class is the table's only C# reader, and the stored value is a hash, so no query
-    /// text is exposed.</para>
+    /// #7295: metric_name prefix of the rows holding PostgreSQL deadlock statement pairs that were new when counted and are not yet
+    /// announced, one per pair (key <c>pg:</c> and 16 hex digits, <c>watermark</c> 1, <c>watermark_time</c> NULL). A prefixed name never
+    /// equals a metric name, so <see cref="LoadEdgeTriggerWatermarkAsync"/> cannot read one. The set is deleted whole when a page
+    /// carries it, and a pair leaves it when its reports leave the hour (<see cref="ReplaceUnannouncedPairsAsync"/>).
+    /// <para>The V60 remark in <c>PgMigrations</c> rejects compound <c>metric_name</c> keys because <c>metric_name</c> feeds history and mute matching.
+    /// Nothing reads these rows as a metric, this class is the table's only C# reader, and the value is a hash, so no query text is exposed.</para>
     /// </summary>
     internal const string UnannouncedPairMetricPrefix = "Deadlocks Detected new pair: ";
 
@@ -327,13 +325,12 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
     }
 
     /// <summary>
-    /// #2166: stamps the alerted state onto the database's row in <c>config.database_state_expected</c>, which already holds this alert's per-database config.
-    /// <para>UPDATE, never upsert. An INSERT would have to supply <c>expected_state</c> (NOT NULL), and the only value available is the state being alerted ON,
-    /// so a database first observed SUSPECT would get SUSPECT as its accepted baseline, stop deviating, be read as RECOVERED (a false "resolved" on a
-    /// still-corrupt database) and never alert again. The seed logic refuses to baseline any of <see cref="DatabaseStateTokens.NeverBaselinedSqlList"/>
-    /// for the same reason.</para>
-    /// <para>Skipping the no-row case loses nothing: a database with no baseline row was first observed in an integrity state, and those are never
-    /// edge-suppressed (RepeatsAreNoise is false), so this memory is never consulted for them. A parked database that needs the memory was baselined healthy.</para>
+    /// #2166: stamps the alerted state onto the database's row in <c>config.database_state_expected</c>.
+    /// <para>UPDATE, never upsert: an INSERT needs <c>expected_state</c>, and the only value is the state being alerted ON, so a SUSPECT
+    /// database would be baselined SUSPECT, read as RECOVERED (a false "resolved" on a corrupt database) and never alert again. The seed
+    /// logic refuses to baseline any of <see cref="DatabaseStateTokens.NeverBaselinedSqlList"/> for the same reason.</para>
+    /// <para>Skipping the no-row case loses nothing: such a database was first seen in an integrity state, which is never edge-suppressed
+    /// (RepeatsAreNoise is false). A parked database that needs this memory was baselined healthy.</para>
     /// </summary>
     public async Task SaveDatabaseStateAlertedAsync(string serverKey, string databaseName, string effectiveState)
     {

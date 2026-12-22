@@ -202,20 +202,12 @@ public static class AnomalyThresholds
     /// (PgTargetScorer.DeadlockWarnPerHour, #3368), so a young store's anomaly fires exactly when the regular fact does and folds into it.</summary>
     public const double PgDeadlockRateFallbackPerHour = PgTargetScorer.DeadlockWarnPerHour;
 
-    /// <summary>The PostgreSQL ratio families' firing multiple (deadlock rate, the wait profile's classical trigger): the window's rate over the same
-    /// hour-of-week's baseline mean. Deliberately NOT an alias of the SQL Server event-ratio multiple: the two instruments must calibrate apart.
-    /// Measured on the Aurora PostgreSQL population (2026-09-20 and 2026-09-21), and the verdict differs by family:
-    /// <list type="bullet">
-    /// <item><description><b>TPS and per-statement share</b>: 3.0 sits near p99.3 or above, well placed. Both anomalies are z-detectors and never grade
-    /// on this multiple, so the placement flips no flag.</description></item>
-    /// <item><description><b>Wait profile</b>: 3.0 is routine (about p93) because a quiet bucket's mean is tiny, so the multiple alone is inadequate.
-    /// The magnitude floor and, since #3780, the peak-AND-mean gate keep the anomaly quiet. The fact stays at threshold_lineage = 0.</description></item>
-    /// <item><description><b>Deadlocks per hour</b>: a measured empty interval on a near-empty population, so the first-occurrence (is_new) arm does the work
-    /// and the fact keeps threshold_lineage = 0.</description></item>
-    /// <item><description><b>Per-statement per-call mean</b> (<c>ANOMALY_PG_PLAN_REGRESSION</c>): 3.0 sits near p99.3 on the keyed series. The server-wide mean
-    /// never reached 3.0, so it is only the cold fallback for a statement with no history.</description></item>
-    /// </list>
-    /// Engine-neutral ratios of a server to itself. The stock-PostgreSQL population is not yet measured.</summary>
+    /// <summary>The PostgreSQL ratio families' firing multiple over the same hour-of-week baseline mean. Deliberately not an alias of the
+    /// SQL Server multiple. measured: Aurora PostgreSQL clusters, 2026-09-20 and 2026-09-21. TPS and per-statement share sit near p99.3
+    /// or above. The wait profile is routine at 3.0 (about p93), so the magnitude floor and peak-and-mean gate (#3780) hold it quiet.
+    /// Deadlocks have a near-empty population, so the first-occurrence arm does the work. Per-call mean sits near p99.3, and the
+    /// server-wide mean is only a cold fallback. Wait and deadlock facts keep threshold_lineage = 0. Stock PostgreSQL is not yet
+    /// measured.</summary>
     public const double PgRatioAnomalyThreshold = 3.0;
 
     /* ── lane 11 (#3691): the I/O read-latency z-detector (PgTargetAnomalyDetector.Io.cs). ──
@@ -242,14 +234,10 @@ public static class AnomalyThresholds
 
     // lane 15 (#3691 step 15): the WAL-volume z-detector's floor and fallback (PgTargetAnomalyDetector.Wal.cs).
 
-    /// <summary>Magnitude floor for the WAL-volume z-detector, in WAL bytes per second per collection: below one
-    /// mebibyte a second a deviation is a quiet server's write ripple however many sigmas it reads — a 30 KB/s
-    /// server tripling to 90 KB/s is not a workload event. unmeasured: chosen, not measured — and NOT calibratable
-    /// on the current fleet: every PostgreSQL target the product monitors today is Aurora, and Aurora does not
-    /// populate <c>pg_stat_wal</c> (fifty clusters, fourteen days, <c>wal_bytes</c> = 0 throughout — #3691
-    /// calibration §A7), so the detector never reaches this bar there. Calibrate against the per-collection
-    /// <c>pg_write_stats</c> WAL rate of a stock population before the next release that monitors one; the
-    /// detector stamps <c>threshold_lineage = 0</c> until then.</summary>
+    /// <summary>Magnitude floor for the WAL-volume z-detector, in WAL bytes per second per collection: below this a deviation is a quiet
+    /// server's write ripple. unmeasured: chosen, not measured, and not calibratable on Aurora, which does not populate
+    /// <c>pg_stat_wal</c> (#3691). Calibrate against <c>pg_write_stats</c> on a stock population before the next release that monitors
+    /// one. The detector stamps <c>threshold_lineage = 0</c> until then.</summary>
     public const double PgWalBytesFloorPerSec = 1024.0 * 1024.0;          // 1 MiB of WAL per second
 
     /// <summary>Absolute-fallback bar for WAL volume on an untrustworthy baseline: sixteen times the floor, so a
@@ -262,14 +250,10 @@ public static class AnomalyThresholds
 
     // lane 17 (#3691, wave 3): the blocked-sessions z-detector's floor and fallback (PgTargetAnomalyDetector.Blocking.cs).
 
-    /// <summary>Magnitude floor for the blocked-sessions z-detector, a COUNT of distinct blocked sessions in one
-    /// <c>pg_blocking</c> capture. The baseline is zero-heavy by construction (every capture the collection log says
-    /// ran and found no edge is a zero sample), so its dispersion collapses toward the bucket's absolute floor and
-    /// ONE blocked session on a server that never blocks would read as many sigmas; under three sessions queued at
-    /// once a deviation is one lock handoff caught mid-flight, whatever the arithmetic says. unmeasured: chosen, not
-    /// measured — the 2026-09-19 calibration took no distribution over pg_blocking_edges (its approximate row count
-    /// read 0, the unanalysed-table trap); calibrate against COUNT(DISTINCT blocked_pid) per capture in
-    /// pg_blocking_edges before the next release. The detector stamps <c>threshold_lineage = 0</c>.</summary>
+    /// <summary>Magnitude floor for the blocked-sessions z-detector, distinct blocked sessions in one <c>pg_blocking</c> capture. The
+    /// baseline is zero-heavy, so one blocked session on a quiet server would read as many sigmas. unmeasured: chosen, not measured.
+    /// Calibrate against <c>COUNT(DISTINCT blocked_pid)</c> per capture in <c>pg_blocking_edges</c> before the next release.
+    /// The detector stamps <c>threshold_lineage = 0</c>.</summary>
     public const double PgBlockedSessionsFloor = 3.0;                     // distinct blocked sessions in one capture
 
     /// <summary>Absolute-fallback bar for blocked sessions on an untrustworthy baseline — a server whose 30 days
@@ -353,15 +337,14 @@ public static class AnomalyThresholds
     public static readonly TimeSpan NAwareReferenceWindow = TimeSpan.FromHours(4);
 
     /// <summary>
-    /// #3653 A8 slice 1: the Šidák-corrected peak cutoff for a window of length <paramref name="window"/>, given the cutoff
-    /// <paramref name="k"/> the family uses at the 4-hour reference window (classical 2.0, robust 3.5, heavy-tail 5.0). It holds the window-level
-    /// exceedance rate fixed across window lengths: k_W = Φ⁻¹(1 − (1 − Φ(k)) · r), r = min(1, W_ref ⁄ W).
+    /// #3653: the Šidák-corrected peak cutoff for a <paramref name="window"/>, from the cutoff <paramref name="k"/> used at the
+    /// reference window, holding the window-level exceedance rate fixed: k_W = Φ⁻¹(1 − (1 − Φ(k)) · r), r = min(1, W_ref ⁄ W).
     /// </summary>
     /// <remarks>
-    /// At <paramref name="window"/> ≤ <see cref="NAwareReferenceWindow"/> this returns <paramref name="k"/> ITSELF (no Φ⁻¹(Φ(k)) round trip), so the
-    /// 4-hour pass is byte-identical to the pre-#3653 verdict. Applies to the PEAK clause only (<c>AnomalyGate.Decide</c>).
+    /// At or below <see cref="NAwareReferenceWindow"/> it returns <paramref name="k"/> itself (no Φ⁻¹(Φ(k)) round trip), so that pass
+    /// is exact. Applies to the PEAK clause only (<c>AnomalyGate.Decide</c>).
     /// </remarks>
-    /// <param name="k">The family's cutoff at the 4-hour reference window.</param>
+    /// <param name="k">The family's cutoff at the reference window.</param>
     /// <param name="window">The analysis window's length.</param>
     internal static double NAwarePeakCutoff(double k, TimeSpan window)
     {

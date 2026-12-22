@@ -16,30 +16,17 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Who is blocked, by whom, on what.
 ///
-/// <para>This is a SAMPLE. SQL Server's blocked-process report records blocking above a threshold in a ring buffer whether or
-/// not anyone was looking. PostgreSQL has no equivalent, so this captures the state when it runs, and
-/// <b>blocking shorter than the cadence is invisible</b>. "No blocking was sampled" is not "no blocking happened".</para>
+/// <para>This is a SAMPLE, unlike SQL Server's blocked-process report: <b>blocking shorter than the cadence is invisible</b>, so "none
+/// sampled" is not "none happened".</para>
 ///
-/// <para><c>pg_blocking_pids()</c> takes ShareLock on the lock manager partitions per call, so calling it for every row on a
-/// 5,000-connection instance would be the incident. It is evaluated only where <c>wait_event_type = 'Lock'</c>, as a CASE in
-/// the select list rather than a WHERE filter, so one query returns the whole picture and the call is bounded to the blocked
-/// set.</para>
+/// <para><c>pg_blocking_pids()</c> takes ShareLock on the lock manager partitions, so it is called only where
+/// <c>wait_event_type = 'Lock'</c>, as a CASE in the select list so one query returns everything.</para>
 ///
-/// <para>The output is an edge list: the <c>pg_blocking_pids()</c> array is unnested to one row per (blocked, blocker) pair.
-/// Root blocker, chain depth and fan-out are cheap over edges and expensive to recover from a rendered string, so the reader
-/// assembles the tree.</para>
+/// <para>Output is one row per (blocked, blocker) edge, with both sides' state (idle in transaction differs from a long query).</para>
 ///
-/// <para>Both sides of every edge carry their own state, because a chain rooted in <c>idle in transaction</c> (fix the
-/// application) is a different problem from one rooted in a long-running query (tune the query), and the pid alone does not
-/// say which.</para>
+/// <para>Runs on standbys too, unlike <see cref="PgAutovacuumStatsCollector"/>: recovery conflicts are real blocking there.</para>
 ///
-/// <para>Runs on ANY PostgreSQL target INCLUDING standbys, unlike <see cref="PgAutovacuumStatsCollector"/>:
-/// <c>pg_stat_activity</c> reports the standby's own backends, and recovery conflicts are real blocking that only happens on a
-/// standby.</para>
-///
-/// <para>Without <c>pg_monitor</c>, PostgreSQL substitutes <c>&lt;insufficient privilege&gt;</c> for the <c>query</c> text of
-/// backends the login does not own. That is not an error, so it produces a capture with pids and no queries. The text is
-/// stored as returned so the condition is visible in the data.</para>
+/// <para>Without <c>pg_monitor</c>, other logins' <c>query</c> text reads <c>&lt;insufficient privilege&gt;</c>, stored as returned.</para>
 /// </summary>
 public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBlockingCollector.Row>
 {

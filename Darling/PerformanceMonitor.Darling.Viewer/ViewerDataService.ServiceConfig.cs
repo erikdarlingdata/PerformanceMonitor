@@ -14,16 +14,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane reads and writes of <c>config.config_service</c>, the single-row (id=1) service-wide flags <c>StoreConfigProvider</c> honors:
-/// <c>capture_plans</c>, <c>mcp_enabled</c>/<c>mcp_port</c>, <c>web_enabled</c>/<c>web_port</c> (#1562), and the observed <c>paused</c> state.
+/// Reads and writes of <c>config.config_service</c>, the single-row (id=1) service-wide flags <c>StoreConfigProvider</c> honors (#1562).
 ///
-/// <para>Writes are UPDATE-only, never INSERT. The service seeds this row last in its startup (its presence marks the seed complete, and the reload gate keys on
-/// <c>config_version</c>), so an early viewer INSERT would make the service skip seeding the other desired-state sections from darling.json.
-/// <c>UPDATE ... WHERE id = 1</c> is a no-op on an unseeded store. The BEFORE-UPDATE self-bump trigger increments <c>config_version</c> so the service reloads on its next sweep.
-/// <c>paused</c> is not written here: it is a <c>pause</c>/<c>resume</c> command (<c>ViewerDataService.ControlCommands.cs</c>), and the viewer only reads it.</para>
+/// <para>Writes are UPDATE-only, never INSERT: the service seeds this row last at startup and its presence marks the seed
+/// complete, so an early viewer INSERT would make it skip seeding the other sections from darling.json. The update is a no-op
+/// on an unseeded store, and a trigger bumps <c>config_version</c> so the service reloads.
+/// <c>paused</c> is read only here: it changes by a <c>pause</c>/<c>resume</c> command.</para>
 ///
-/// <para>As the sibling write partials: public-const SQL (Darling.Tests pin the shape and parity with <c>StoreConfigProvider.ReadServiceRowAsync</c>),
-/// bound <c>$N</c> parameters, routed through <see cref="ExecuteWriteAsync"/> so a read-only seat gets <see cref="ViewerReadOnlyException"/>.</para>
+/// <para>Writes go through <see cref="ExecuteWriteAsync"/> so a read-only seat gets <see cref="ViewerReadOnlyException"/>.
+/// Darling.Tests pin the SQL's shape and parity with <c>StoreConfigProvider.ReadServiceRowAsync</c>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -112,12 +111,11 @@ WHERE id = 1";
     }
 
     /// <summary>
-    /// Touches <c>config_service</c> to bump the <c>config_version</c> reload beacon without changing any flag (mirrors the service's <c>reload</c> command SQL).
-    /// The self-bump trigger increments the beacon, so the worker re-reads the store and reloads its caches on the next sweep. It is the only thing that makes
-    /// a write to a <c>config.*</c> table without its own statement-level bump trigger take effect live. A no-op on an unseeded store (zero rows).
+    /// Bumps the <c>config_version</c> reload beacon without changing a flag, as the service's <c>reload</c> command does. It is
+    /// what makes a write to a <c>config.*</c> table with no bump trigger of its own take effect live. A no-op on an unseeded store.
     ///
-    /// <para>The mute-rule writers call this even though <c>config_mute_rules</c> carries <c>trg_bump_mute_rules</c> (V117). The two bumps collapse into one reload,
-    /// because the worker reloads once per <c>config_version</c> change it observes, so the redundancy costs nothing, and the viewer does not check the store's version before writing.</para>
+    /// <para>The mute-rule writers call it although <c>config_mute_rules</c> has <c>trg_bump_mute_rules</c> (V117): the two bumps
+    /// collapse into one reload, and the viewer does not check the store's version before writing.</para>
     /// </summary>
     public const string ConfigReloadSignalSql =
         "UPDATE config_service SET updated_at = (now() AT TIME ZONE 'UTC') WHERE id = 1";

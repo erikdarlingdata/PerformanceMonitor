@@ -18,13 +18,12 @@ namespace PerformanceMonitor.Darling.Service;
 internal readonly record struct CheckpointSyncMax(DateTime SampledUtc, long SyncMs);
 
 /// <summary>
-/// One checkpoint sync a <see cref="CheckpointSyncSampler"/> saw finish (#9549): the sync time that finished between two
-/// consecutive samples of the cumulative counter. The Store Checkpointer Pressure self-alert asks whether a store read or a
-/// collector store write suffered while it ran.
+/// One checkpoint sync a <see cref="CheckpointSyncSampler"/> saw finish between two samples (#9549), for the Store
+/// Checkpointer Pressure self-alert.
 /// </summary>
-/// <param name="PreviousSampleUtc">When the sample before it was taken, UTC. The checkpoint ended after this.</param>
-/// <param name="SampledUtc">When the sample that saw it was taken, UTC. The checkpoint had ended by this.</param>
-/// <param name="SyncMs">Milliseconds of sync time that finished between the two samples.</param>
+/// <param name="PreviousSampleUtc">The earlier sample, UTC. The checkpoint ended after this.</param>
+/// <param name="SampledUtc">The sample that saw it, UTC. The checkpoint had ended by this.</param>
+/// <param name="SyncMs">Milliseconds of sync time finished between the two.</param>
 internal readonly record struct CheckpointSync(DateTime PreviousSampleUtc, DateTime SampledUtc, long SyncMs)
 {
     /// <summary>
@@ -40,28 +39,15 @@ internal readonly record struct CheckpointSync(DateTime PreviousSampleUtc, DateT
 }
 
 /// <summary>
-/// Finds each checkpoint sync inside a window, and the longest, from once-a-minute reads of the checkpointer's CUMULATIVE sync
-/// time (#4823). The hourly rows give an hour's total and an average per checkpoint, which hides which minute one long sync ran
-/// in. The Store Checkpointer Pressure self-alert fires when a store read or write suffered inside a sync that ran for at least
-/// the read deadline (#9549).
-///
-/// <para>Only the sync delta is used, with no checkpoint count: PostgreSQL adds a checkpoint's whole sync time to
-/// <c>sync_time</c> when it ENDS, while <c>num_timed</c> counts it when it STARTS (and skipped ones on 17), so pairing the two
-/// misattributes. A minute's delta is one checkpoint's sync, or the sum of two that ended in the same minute, so it can only
-/// over-report.</para>
-///
-/// <para><see cref="Observe"/> keeps the previous cumulative value. A value at or above it yields the difference, and the
-/// largest is the window maximum. A value BELOW it is a restart or a statistics reset: it becomes the new baseline and states
-/// no difference, never a negative or a clamped zero. The first sample only sets the baseline. <see cref="TakeWindowMax"/>
-/// returns the maximum and clears it but keeps the baseline. A minute with no sync finished is a measured zero, so null means
-/// only that no difference was taken.</para>
-///
-/// <para>Each difference above zero is also one <see cref="CheckpointSync"/>, moved by <see cref="TakeWindowMax"/> to
-/// <see cref="TakenSyncs"/>. A window that is not taken keeps its syncs. The list holds at most
-/// <see cref="MaxWindowSyncs"/>, the newest.</para>
-///
-/// <para>The worker's minute loop (<see cref="Observe"/>) and hourly evaluation (<see cref="TakeWindowMax"/>) share one
-/// instance under one lock. In memory only: a restart starts a new baseline.</para>
+/// Finds each checkpoint sync, and the longest, from once-a-minute reads of the checkpointer's cumulative sync time (#4823),
+/// for the self-alert on a store read or write suffering inside a long sync (#9549).
+/// <para>Only the sync delta is used: PostgreSQL adds <c>sync_time</c> when a checkpoint ENDS but counts <c>num_timed</c> when
+/// it STARTS, so pairing them misattributes. A delta can be two syncs summed, so it only over-reports.</para>
+/// <para>A value below the previous one is a restart or statistics reset: it becomes the baseline and states no difference,
+/// never negative or zero. A minute with no sync is a measured zero, so null means no difference was taken.
+/// <see cref="TakeWindowMax"/> clears the maximum but keeps the baseline, and moves the syncs to <see cref="TakenSyncs"/>.
+/// A window not taken keeps its syncs, the newest <see cref="MaxWindowSyncs"/>.</para>
+/// <para>The minute loop and hourly evaluation share one instance under one lock. In memory only.</para>
 /// </summary>
 internal sealed class CheckpointSyncSampler
 {

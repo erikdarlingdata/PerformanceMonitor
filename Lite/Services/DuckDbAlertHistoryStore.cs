@@ -18,15 +18,10 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// DuckDB-backed <see cref="IAlertHistoryStore"/> over the <c>config_alert_log</c> table. The shared
-/// <c>string serverId</c> is parsed back to the DuckDB <c>INT</c> column before binding $1 (§4.1).
-/// <para>The mutating methods take the write lock while <c>FindingStore</c> next door writes under the read lock
-/// (#2463). The read lock excludes maintenance. The write lock also excludes other writers of the same rows, and DuckDB
-/// fails the loser of a write-write collision instead of queueing it. The watermark upserts, the incident-occurrence
-/// delete-then-reinsert and the <c>config_database_state_expected</c> UPDATEs can collide (the UPDATEs with
-/// <c>LocalDataService.GetDatabaseStateDeviationsAsync</c>'s #2208 maintenance block). <see cref="RecordAlertAsync"/>
-/// only APPENDS to <c>config_alert_log</c> and cannot collide, so its write lock is spare, kept so one method is not
-/// spelled differently. Full rule on <c>DuckDbInitializer.s_dbLock</c>.</para>
+/// DuckDB <see cref="IAlertHistoryStore"/> over <c>config_alert_log</c>. <c>serverId</c> is parsed to the <c>INT</c> column.
+/// <para>Mutating methods take the write lock, not the read lock (#2463): it excludes other writers of the same rows,
+/// because DuckDB fails the loser of a write-write collision instead of queueing it. <see cref="RecordAlertAsync"/> only
+/// appends and cannot collide. Full rule on <c>DuckDbInitializer.s_dbLock</c>.</para>
 /// </summary>
 public sealed class DuckDbAlertHistoryStore : IAlertHistoryStore
 {
@@ -265,14 +260,10 @@ AND   notification_type IN ('webhook', 'email+webhook')"
     }
 
     /// <summary>
-    /// The UTC time of the most recent alert_log row for this (serverId, metricName), regardless of channel or delivery
-    /// result: the #2716 Tier-0 seed shape, since that cooldown is stamped unconditionally, muted or not. Not the analysis
-    /// seed (#3916): that hold must be earned by a delivery and seeds from <see cref="GetLastDeliveredPageUtcAsync"/>, so
-    /// do not add <c>alert_sent</c> here. A row the corroboration gate routed to the digest
-    /// (<c>notification_type = 'digest'</c>) is excluded (#3712), or the page a story earns on gaining corroboration
-    /// would be held as a repeat. See <see cref="IAlertHistoryStore.GetLastAlertTimeAsync"/>.
-    /// <para>A non-null <paramref name="dedupKey"/> applies the #1154 anchored-LIKE filter its email/webhook siblings
-    /// use, giving a per-fingerprint time (#2716).</para>
+    /// UTC time of the newest alert_log row for (serverId, metricName), any channel or delivery result, muted or not (#2716).
+    /// Not the analysis seed (#3916, <see cref="GetLastDeliveredPageUtcAsync"/>), so do not add <c>alert_sent</c> here.
+    /// <c>digest</c> rows are excluded (#3712), or a story's first page would be held as a repeat.
+    /// <para>A non-null <paramref name="dedupKey"/> gives a per-fingerprint time (#1154, #2716).</para>
     /// </summary>
     public async Task<DateTime?> GetLastAlertTimeAsync(string serverId, string metricName, string? dedupKey = null)
     {
@@ -510,12 +501,9 @@ AND   alert_sent"
     }
 
     /// <summary>
-    /// #7084 part 4: the newest engine alert still open on a server, for an analysis finding that would page: a DELIVERED
-    /// fire (<c>alert_sent</c>, not muted, not a digest) of one of the <see cref="OpenEngineAlerts.Families"/> within
-    /// <see cref="OpenEngineAlerts.Window"/> before <paramref name="nowUtc"/>, with no resolution row after it. Null for
-    /// none and for a key that is not a server id. A failed read THROWS and the caller pages, because "could not read"
-    /// must not look like "an alert is open". Reads <c>v_config_alert_log</c> (live plus archive, #4887) so a reset
-    /// cannot hide the fire.
+    /// #7084: the newest delivered, not muted, non-digest <see cref="OpenEngineAlerts.Families"/> fire on a server within
+    /// <see cref="OpenEngineAlerts.Window"/> before <paramref name="nowUtc"/> with no resolution row after it, else null.
+    /// A failed read THROWS and the caller pages. Reads <c>v_config_alert_log</c> (live plus archive, #4887).
     /// </summary>
     public async Task<AlertAttachedToDto?> FindOpenEngineAlertAsync(string serverId, DateTime nowUtc)
     {
@@ -656,11 +644,8 @@ VALUES ($1, $2, $3, $4)";
     }
 
     /// <summary>
-    /// Loads the per-fingerprint occurrence accounting for one server/metric (#2216): (dedup_key, total, observed window
-    /// count, incident start, last observed) per row.
-    /// <para>Returns an EMPTY list on failure rather than a partial read. A partial read leaves some fingerprints
-    /// continuing and others restarting mid-incident, while empty is uniform: every fingerprint reads as new and its
-    /// total equals the window count.</para>
+    /// Loads the per-fingerprint occurrence accounting for one server/metric (#2216).
+    /// <para>Returns EMPTY on failure, never a partial read, which would restart some fingerprints mid-incident and not others.</para>
     /// </summary>
     public async Task<List<(string DedupKey, long TotalOccurrences, int ObservedWindowCount, DateTime IncidentStartedUtc, DateTime LastObservedUtc)>>
         LoadIncidentOccurrencesAsync(int serverId, string metricName)
@@ -710,15 +695,10 @@ AND   metric_name = $2";
     }
 
     /// <summary>
-    /// REPLACES the persisted occurrence set for one server/metric (#2216): the rows passed in become the complete state
-    /// and anything else the store held for it is removed. An empty list clears the metric, which is how the falling edge
-    /// is recorded.
-    /// <para>Absence carries meaning: a fingerprint with no events left has a FINISHED incident, and leaving its row
-    /// would make its next incident read as a continuation under a stale start time. So every live fingerprint is
-    /// upserted, then the metric's other rows are deleted, in ONE transaction so a crash leaves the old set whole.</para>
-    /// <para>Upsert-then-prune, not delete-then-insert: the upsert updates a surviving row in place (it writes no key
-    /// column, so the primary-key index is untouched), so no key is deleted and inserted again in one transaction.
-    /// Called once per delivered alert, so a low-frequency write.</para>
+    /// REPLACES the occurrence set for one server/metric (#2216). An empty list clears it (the falling edge).
+    /// <para>A finished incident's row must go, or its next one continues under a stale start time. One transaction, so a
+    /// crash leaves the old set whole.</para>
+    /// <para>Upsert-then-prune, not delete-then-insert, so no key is deleted and re-inserted in one transaction.</para>
     /// </summary>
     public async Task SaveIncidentOccurrencesAsync(
         int serverId,
@@ -798,11 +778,9 @@ AND   metric_name = $2"
     }
 
     /// <summary>
-    /// #3282: loads one subject's built-in persistence-gate record from <c>config_alert_persistence_state</c>, the Lite
-    /// twin of Darling's V118 table. Null when there is no row, which the engine reads as "no memory" and arms the gate
-    /// from zero.
-    /// <para>#7295: a failed read is logged and thrown, so a caller can tell it from a table with no row (a seed that
-    /// could not read would lose an open incident's <c>firing</c> bit and its streak).</para>
+    /// #3282: loads one subject's persistence-gate record. Null when there is no row: the gate arms from zero.
+    /// <para>#7295: a failed read is logged and thrown, since a seed read as "no row" would lose an open incident's
+    /// <c>firing</c> bit and streak.</para>
     /// </summary>
     public async Task<(int Breaches, int Clears, bool Firing, DateTime? LastObservedSampleUtc)?>
         LoadAlertPersistenceAsync(int serverId, string metricName)
@@ -852,11 +830,8 @@ AND   metric_name = $2";
     }
 
     /// <summary>
-    /// #3282: upserts one subject's persistence-gate record. One <c>INSERT ... ON CONFLICT DO UPDATE</c> naming every
-    /// column, so each write carries the whole record and the primary-key index is untouched. A column added to the table
-    /// has to join both the column list and the SET list.
-    /// <para>Failures are absorbed like the watermark writes: the gate already decided from the engine's in-memory
-    /// record, so a dropped write costs the streak across a restart and never an alert.</para>
+    /// #3282: upserts one subject's persistence-gate record, naming every column (add new ones to both the column and SET lists).
+    /// <para>Failures are absorbed: a dropped write costs the streak across a restart, never an alert.</para>
     /// </summary>
     public async Task SaveAlertPersistenceAsync(
         int serverId, string metricName, int breaches, int clears, bool firing, DateTime? lastObservedSampleUtc)
@@ -911,11 +886,9 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
     private const string FailedJobWatermarkMetric = "Failed Agent Job";
 
     /// <summary>
-    /// Loads the persisted failed-job watermarks (#1145 parity). Seeds <c>_lastAlertedFailedJobTime</c> at startup so a
-    /// restart does not re-fire tray toasts for failures the user already saw. The value is the server-local end of the
-    /// newest already-alerted failure, in its native basis (NOT coerced to UTC) so it compares directly against
-    /// <c>FailedJobInfo.FailureInstant</c>.
-    /// <para>#7295: a failed read is logged and thrown. An empty list means the table was read and holds no row.</para>
+    /// Loads the failed-job watermarks (#1145) so a restart does not re-toast failures. Values are the server-local failure
+    /// end, not UTC, to compare directly against <c>FailedJobInfo.FailureInstant</c>.
+    /// <para>#7295: a failed read is logged and thrown. An empty list means the table holds no row.</para>
     /// </summary>
     public async Task<List<(int ServerId, DateTime Watermark)>> LoadFailedJobWatermarksAsync()
     {
@@ -998,12 +971,9 @@ VALUES ($1, $2, 0, $3, $4)";
     }
 
     /// <summary>
-    /// #2203: stamps the alerted state onto the database's row in <c>config_database_state_expected</c>, the Lite half of
-    /// #2166's edge trigger.
-    /// <para>UPDATE, never upsert (the constraint #2166 set on the Darling side): an INSERT must supply
-    /// <c>expected_state</c> (NOT NULL), and the only value on hand is the state being alerted ON. A database first
-    /// observed SUSPECT would get SUSPECT as its baseline, stop deviating, read as recovered while still corrupt, and
-    /// never alert again. The seed refuses to baseline the integrity states for that reason.</para>
+    /// #2203: stamps the alerted state onto the database's <c>config_database_state_expected</c> row (#2166).
+    /// <para>UPDATE, never upsert: an INSERT would need <c>expected_state</c>, and only the alerted state is on hand, so a
+    /// SUSPECT database would become its own baseline and never alert again.</para>
     /// </summary>
     public async Task SaveDatabaseStateAlertedAsync(int serverId, string databaseName, string effectiveState)
     {
@@ -1043,11 +1013,9 @@ AND   database_name = $2";
     }
 
     /// <summary>
-    /// #2203: forgets the alerted state when a database returns to its expected one, the falling edge of an edge trigger.
-    /// Without it a second parking of the same database in the same state is silently swallowed.
-    /// <para>A failed clear costs a MISSED alert on the next episode rather than a duplicate, so it is logged with the
-    /// database named, and <c>LocalDataService.GetDatabaseStateDeviationsAsync</c>'s store-derived sweep heals the memory
-    /// whether or not this call ran.</para>
+    /// #2203: forgets the alerted state when a database returns to its expected one, or a repeat episode is swallowed.
+    /// <para>A failed clear costs a MISSED alert, so it is logged. <c>LocalDataService.GetDatabaseStateDeviationsAsync</c>'s
+    /// sweep heals it either way.</para>
     /// </summary>
     public async Task ClearDatabaseStateAlertedAsync(int serverId, string databaseName)
     {

@@ -13,26 +13,20 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The ship guard for look-back reads (#6254, #6279): per database, the key to (<c>last_execution_time</c>,
-/// <c>count_executions</c>) of rows already shipped. A look-back read re-reads rows it already wrote, and after a
-/// primary read a replica read can write an older state of the same row with a newer <c>collection_time</c>, which the
-/// readers prefer (newest row per key by (collection_time, execution_count)). A row ships only if its key is new or its
-/// state is newer.
-///
-/// <para><b>The key</b> is the readers' newest-row key: Lite's <c>LocalDataService.QueryStore.cs</c> partitions on
-/// (database, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role)
-/// and Darling's <c>QueryStoreIntervalLatest</c> on the same minus execution_type_desc. The finer Lite key means a row
-/// the Darling reader would show is never dropped on a coarser match.</para>
-///
-/// <para><b>Lifecycle.</b> <see cref="Filter"/> stages the batch, <see cref="Commit"/> promotes it only after the write
-/// succeeded (<see cref="Discard"/> on a failed write, so the rows ship next run), then evicts entries with
-/// <c>last_execution_time &lt;= W - L</c>, which no later cutoff (at least W - L under a strict <c>&gt;</c>) can
-/// re-read. L is the largest look-back used for the database in this process, because it can grow. A database's map is
-/// dropped by <see cref="RetainDatabases"/> or <see cref="Clear"/>. Backfill rows feed it (<see cref="RecordShipped"/>).</para>
-///
-/// <para>It also holds the per-database "last read was cut" marker (<see cref="MarkCut"/>). Memory only: after a
-/// restart one read writes its window again, and an open interval can show a lower count for one flush at most. One
-/// instance serves one server, and the lock covers a stray overlapping call.</para>
+/// The ship guard for look-back reads (#6254, #6279): per database, key to (<c>last_execution_time</c>, <c>count_executions</c>)
+/// of rows already shipped. A look-back re-reads written rows, and after a primary read a replica read can write an older state
+/// of a row with a newer <c>collection_time</c>, which readers prefer (newest row per key by (collection_time, execution_count)).
+/// A row ships only if its key is new or its state is newer.
+/// <para><b>Key.</b> Lite's reader partition (<c>LocalDataService.QueryStore.cs</c>), finer than Darling's
+/// <c>QueryStoreIntervalLatest</c> by execution_type_desc, so a row Darling would show is never dropped on a coarser match.</para>
+/// <para><b>Lifecycle.</b> <see cref="Filter"/> stages, <see cref="Commit"/> promotes only after the write succeeded
+/// (<see cref="Discard"/> on failure, so the rows ship next run), then evicts entries with <c>last_execution_time &lt;= W - L</c>,
+/// which no later cutoff (at least W - L under a strict <c>&gt;</c>) can re-read. L is the largest look-back used for the
+/// database in this process, as it can grow. <see cref="RetainDatabases"/> or <see cref="Clear"/> drops a database's map.
+/// Backfill rows feed it (<see cref="RecordShipped"/>).</para>
+/// <para>Also holds the per-database "last read was cut" marker (<see cref="MarkCut"/>). Memory only: after a restart one read
+/// rewrites its window, and an open interval can show a lower count for one flush at most. One instance serves one server, and
+/// the lock covers a stray overlapping call.</para>
 /// </summary>
 public sealed class QueryStoreShipGuard
 {

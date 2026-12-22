@@ -34,12 +34,12 @@ public sealed class IncidentCooldown
     private readonly Func<string, string, string?, Task<DateTime?>>? _seedLastSentUtc;
 
     /// <param name="keyPrefix">
-    /// Per-channel prefix so the two channels' keys never collide: <c>""</c> for email, <c>"webhook:"</c> for the webhook path.
+    /// Per-channel prefix so keys never collide: <c>""</c> for email, <c>"webhook:"</c> for webhook.
     /// </param>
     /// <param name="seedLastSentUtc">
-    /// Lazy restart seed: <c>(serverId, metricName, dedupKey) =&gt;</c> the last successful send time for that key, or <c>null</c>
-    /// if none. <c>dedupKey</c> is <c>null</c> for the metric-level fallback. A <c>null</c> delegate disables seeding (the webhook
-    /// no-store path, pinned by <c>WebhookCooldownSeedTests.NullHistoryStore_NoSeed_AttemptsPost</c>).
+    /// Lazy restart seed returning the last successful send time, or <c>null</c>. <c>dedupKey</c> is <c>null</c> for the
+    /// metric-level fallback. A <c>null</c> delegate disables seeding
+    /// (<c>WebhookCooldownSeedTests.NullHistoryStore_NoSeed_AttemptsPost</c>).
     /// </param>
     public IncidentCooldown(string keyPrefix, Func<string, string, string?, Task<DateTime?>>? seedLastSentUtc)
     {
@@ -48,33 +48,23 @@ public sealed class IncidentCooldown
     }
 
     /// <summary>
-    /// Decides whether to send, seeding unseen keys from history and evicting stale keys first. Does not stamp: the caller stamps via
-    /// <see cref="Stamp"/> only after a successful send, so a failed send never starts the cooldown. Sends when at least one
-    /// candidate key is fresh, and a successful send stamps every candidate key, so an in-cooldown incident that rode along on a
-    /// fresh sibling does not re-alert standalone next cycle.
-    /// <para>#3313: the per-fingerprint verdicts behind the "at least one" reduction are reported as
-    /// <see cref="Decision.DeliverableDedupKeys"/>, so the render does not re-deliver an incident that rode along.</para>
+    /// Decides whether to send, seeding unseen keys and evicting stale ones. Does not stamp: call <see cref="Stamp"/> only
+    /// after a successful send, which stamps every candidate key. Sends when any key is fresh. The per-key verdicts are
+    /// <see cref="Decision.DeliverableDedupKeys"/> (#3313).
     /// </summary>
     /// <param name="scope">
-    /// #5469: an identity folded into the metric-level fallback key only ("{server}:{metric}:{scope}"), so two incidents of one
-    /// metric on one server hold separate windows. Each server that sees the incident keeps its own window, because its alerts can
-    /// go to other routes (#12577). A scoped key is never seeded from the alert history, which carries no scope, so a
-    /// seed would hand one replica's send time to its siblings. After a restart a scoped key starts as a first notice, which can
-    /// re-post once inside a window and never swallows a notice.
+    /// #5469: folded into the metric-level fallback key only ("{server}:{metric}:{scope}") for separate windows, one per
+    /// server that sees it (#12577). A scoped key is never seeded (history has no scope), so after a restart it may
+    /// re-post once but never swallows a notice.
     /// </param>
     /// <param name="pairedEdge">
-    /// #5469: the other edge of the recovery pair <paramref name="metricName"/> belongs to ("Server Restored" for "Server
-    /// Unreachable" and the reverse), passed only under PagerDuty auto-resolve when PagerDuty is routed for the alert. The
-    /// metric-level seed also reads that edge's last send and skips its own seed if the other edge sent more recently: the other
-    /// edge opened or closed a newer incident, so this edge's older row must not throttle the new one's first notice. This is what
-    /// <see cref="ClearMetric"/> does in memory, made to survive a restart. The seed is looser than the clear: it counts any
-    /// delivered webhook row of the other edge, while the clear needs a delivered PagerDuty post. After a restart that follows a
-    /// failed PagerDuty close the seed skips and the next outage posts, one extra notice and never a swallowed one.
+    /// #5469: the other edge of a recovery pair, passed only under PagerDuty auto-resolve when PagerDuty is routed. The
+    /// seed skips if that edge sent more recently, mirroring <see cref="ClearMetric"/> across restarts. It counts any
+    /// delivered webhook row, so after a failed close the worst case is one extra notice.
     /// </param>
     /// <param name="bypassCooldown">
-    /// #5641: the firing is a tier escalation (a Warning incident just graded Critical), delivered whatever the window says.
-    /// <see cref="Decision.ShouldSend"/> is then true even when every key is inside its window, and the stamp after a send restarts
-    /// the window. The keys are still read, seeded and reported, so <see cref="Decision.AnyFirstNotice"/> stays truthful.
+    /// #5641: a tier escalation, sent whatever the window says, and the stamp restarts it. Keys are still read and seeded,
+    /// so <see cref="Decision.AnyFirstNotice"/> stays truthful.
     /// </param>
     public async Task<Decision> EvaluateAsync(
         string serverId, string metricName, IReadOnlyList<AlertIncident>? incidents, TimeSpan window,
@@ -185,24 +175,12 @@ public sealed class IncidentCooldown
     }
 
     /// <summary>
-    /// Forgets the metric-level fallback entry for (<paramref name="serverId"/>, <paramref name="metricName"/>) on this cooldown's
-    /// key space. The PagerDuty auto-resolve recovery calls it for its pair's firing metric after a delivered close: the stamp on
-    /// that key belongs to an incident that has ended, and without the clear the next firing meets the old window and never
-    /// announces. The same call (#5469) names the pair's recovery metric after a delivered firing, so its recovery is a first
-    /// notice again. Call only on a delivered send: evaluating must not re-arm anything.
-    /// <para>
-    /// The clear is sticky across history re-seeds for pre-clear rows only: the clear instant is recorded beside the removal, and
-    /// EvaluateAsync's seed branch ignores any history row older than it, otherwise the next firing would read the pre-clear send
-    /// back out of the alert history and be throttled. A seeded time newer than the clear still applies. A restart discards the
-    /// record along with the in-memory cooldown. For the recovery pairs under auto-resolve the seed rebuilds the answer from
-    /// history, skipping an edge's row when the other edge sent after it (<c>pairedEdge</c> of <see cref="EvaluateAsync"/>). A
-    /// replica-scoped key is not seeded and starts as a first notice.
-    /// </para>
-    /// <para>
-    /// The clear is metric-level unless <paramref name="scope"/> names the identity <see cref="EvaluateAsync"/> keyed the entry with
-    /// (#5469: the AG pair's replica, under PagerDuty auto-resolve). Then it forgets that replica's entry for every
-    /// server, because any of them can see the close (#12577), so one replica's reconnect does not re-arm a sibling that is still down.
-    /// </para>
+    /// Forgets the metric-level fallback entry, after a delivered PagerDuty auto-resolve close (firing metric) or a
+    /// delivered firing (recovery metric, #5469). Call only on a delivered send.
+    /// <para>Sticky across history re-seeds: the clear time is kept and older rows are ignored by the seed. A restart
+    /// discards it (see <c>pairedEdge</c> of <see cref="EvaluateAsync"/>).</para>
+    /// <para>With <paramref name="scope"/> (#5469: the AG replica) it forgets that replica for every server (#12577), so
+    /// a sibling still down is not re-armed.</para>
     /// </summary>
     public void ClearMetric(string serverId, string metricName, string? scope = null)
     {
@@ -292,26 +270,17 @@ public sealed class IncidentCooldown
 
     /// <summary>The send decision plus the candidate keys to stamp on a successful send.</summary>
     /// <param name="DeliverableDedupKeys">
-    /// #3313: the #1140 dedup fingerprints that were outside their own window, the incidents a channel should render. <c>null</c> when
-    /// the alert carried no fingerprint and was evaluated on the metric-level fallback key, which means nothing to filter. Fed to
-    /// <see cref="IncidentDeliveryFilter.ForDelivery"/>.
-    /// <para>A member of this value rather than a second call, because both answers come from one pass over one key set.</para>
+    /// #3313: the #1140 fingerprints outside their own window, the incidents to render
+    /// (<see cref="IncidentDeliveryFilter.ForDelivery"/>). <c>null</c> on the metric-level fallback: nothing to filter.
     /// </param>
     /// <param name="AnyFirstNotice">
-    /// #3430: whether at least one candidate key had no prior successful send on this channel, neither stamped by this process nor
-    /// found by the history-store seed. It says what the seed could find, not that the incident is new: a delivery aged out of
-    /// <c>config_alert_log</c>'s retention reads as a first notice, and a channel with no history store (null seed delegate) reads
-    /// every cold key as one.
-    /// <para>Both err toward "first notice", which costs a post rather than an announcement:
-    /// <see cref="RepeatDeliveryBudget"/> exempts a first notice from its per-metric ceiling so a never-announced incident is never
-    /// folded into another server's card (#1154).</para>
-    /// <para>Required, not defaulted: a default would be one of the two answers, and the wrong one classifies a never-announced
-    /// incident as a repeat, the only input that lets the aggregate ceiling drop something.</para>
+    /// #3430: whether any candidate key had no prior successful send on this channel. It reads true when history aged out
+    /// or there is no store, erring toward a post, not a dropped incident: <see cref="RepeatDeliveryBudget"/> exempts
+    /// first notices from its ceiling (#1154). Required, not defaulted, since a wrong default drops incidents.
     /// </param>
     /// <param name="Bypassed">
-    /// #5641: the caller asked for the window to be ignored (<c>bypassCooldown</c>) because this firing is a tier escalation, so
-    /// <see cref="ShouldSend"/> is true whether or not a key was fresh. The stamp after a send restarts the window.
-    /// <see cref="RepeatDeliveryBudget"/> reads this to let the escalation past its repeat ceiling too.
+    /// #5641: the window was ignored for a tier escalation. <see cref="RepeatDeliveryBudget"/> lets it past the repeat
+    /// ceiling too.
     /// </param>
     public sealed record Decision(
         bool ShouldSend,

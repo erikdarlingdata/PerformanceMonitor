@@ -15,66 +15,40 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Whether a failure of one of <c>DarlingWorker</c>'s three collection-blocking startup steps (config load, managed
-/// Postgres bootstrap, store open with <c>PgMigrations.MigrateAsync</c>) is worth retrying, and for how long (#2936).
-/// <para>After a failure the worker task completes successfully, so the host stays up and SCM recovery never fires.
-/// One classifier serves all three sites so the boundary cannot drift.</para>
-/// <para>Default-deny: <see cref="IsRetryable"/> is an allowlist and anything unrecognised stays terminal with the
-/// critical line. A needless restart is cheaper than retrying a permanent fault and never logging what is wrong.</para>
-/// <para><c>DarlingManagedPostgres.IsTransientConnectionFault</c> cannot be reused. It treats any
-/// <see cref="PostgresException"/> as a verdict, but on PostgreSQL 17.11 two transient cases arrive as one
-/// (<c>57P01</c> after an unclean restart, <c>57P03</c> during crash recovery). It is also Windows-only and this path
-/// runs on Linux containers.</para>
+/// Whether a failure of <c>DarlingWorker</c>'s collection-blocking startup steps (config load, Postgres bootstrap, store open
+/// and migrate) is worth retrying (#2936). The host stays up after a failure, so SCM recovery never fires.
+/// <para>Default-deny: <see cref="IsRetryable"/> is an allowlist.
+/// <c>DarlingManagedPostgres.IsTransientConnectionFault</c> cannot be reused: it treats every <see cref="PostgresException"/> as
+/// a verdict (17.11 sends transient <c>57P01</c> / <c>57P03</c> as one) and is Windows-only.</para>
 /// <para>Retryable:</para>
 /// <list type="bullet">
-/// <item><description>Transport: no <see cref="PostgresException"/> in the chain and a <see cref="SocketException"/>,
-/// <see cref="IOException"/> or <see cref="TimeoutException"/> in it, or an <see cref="NpgsqlException"/>
-/// itself.</description></item>
-/// <item><description>A plain <see cref="IOException"/>, such as a sharing violation on a <c>darling.json</c> being
-/// written or a locked file while unpacking <c>pg-runtime.zip</c>. Not the not-found subtypes (carve-out
-/// below).</description></item>
-/// <item><description>A bare <see cref="TimeoutException"/> from the polling migration lock waiter (#2935), thrown
-/// only against a store below this build's version. The blocking <c>pg_advisory_lock</c> timeout arrives as
-/// <c>NpgsqlException -> TimeoutException</c>, which the transport rule covers.</description></item>
-/// <item><description><c>57P01</c>, <c>57P02</c>, <c>57P03</c>: the server going down or coming up.</description></item>
-/// <item><description><c>08000</c>, <c>08001</c>, <c>08003</c>, <c>08004</c>, <c>08006</c>: the connection failed.
-/// Not <c>08P01</c> (a protocol defect that recurs) or <c>08007</c> (unknown transaction outcome).</description></item>
-/// <item><description><c>40001</c>, <c>40P01</c>: safe because each rung's DDL and its <c>darling_schema_version</c>
-/// stamp commit in one transaction, so a loser rolls back whole.</description></item>
-/// <item><description><c>55P03</c>, <c>55006</c>: a rung's <c>ALTER TABLE</c> losing a race with live traffic under a
+/// <item><description>Transport: no <see cref="PostgresException"/> and a <see cref="SocketException"/>,
+/// <see cref="IOException"/> or <see cref="TimeoutException"/> in the chain, or an <see cref="NpgsqlException"/>.</description></item>
+/// <item><description>A plain <see cref="IOException"/> (sharing violation, locked file), not the not-found subtypes.</description></item>
+/// <item><description>The migration lock waiter's <see cref="TimeoutException"/> (#2935).</description></item>
+/// <item><description><c>57P01</c>, <c>57P02</c>, <c>57P03</c>: server going down or coming up.</description></item>
+/// <item><description><c>08000</c>, <c>08001</c>, <c>08003</c>, <c>08004</c>, <c>08006</c>: connection failed. Not <c>08P01</c>
+/// (recurs) or <c>08007</c> (unknown outcome).</description></item>
+/// <item><description><c>40001</c>, <c>40P01</c>: each rung's DDL and version stamp commit together, so a loser rolls
+/// back.</description></item>
+/// <item><description><c>55P03</c>, <c>55006</c>: a rung's <c>ALTER TABLE</c> losing to live traffic under
 /// <c>lock_timeout</c>.</description></item>
-/// <item><description><c>53300</c>, too many connections (#4733): the count falls as connections close. A store that
-/// stays full logs a critical line once when the fast budget runs out, then a warning per attempt.</description></item>
+/// <item><description><c>53300</c> too many connections (#4733): the count falls as connections close.</description></item>
 /// </list>
-/// <para>Terminal: class <c>42</c> (a rung that cannot apply), class <c>23</c> (data violating a constraint),
-/// <c>28P01</c> and <c>28000</c> (credential), <c>3D000</c>, <c>55000</c>, <c>53100</c>, <c>53200</c> and
-/// <c>53400</c> (capacity findings an operator must see now), class <c>58</c>, <c>57014</c> (another
-/// <c>statement_timeout</c> cancels the rung every time) and <c>57P04</c> (database dropped). Class <c>57</c> and
-/// class <c>53</c> are therefore classified by state, not by class. Anything that is neither an
-/// <see cref="NpgsqlException"/> nor a transport fault is terminal, such as the <c>ArgumentException</c> from a
-/// malformed connection string.</para>
-/// <para>Carve-out: <see cref="FileNotFoundException"/> and <see cref="DirectoryNotFoundException"/> derive from
-/// <see cref="IOException"/> but are terminal, because <c>DarlingConfig.Load</c> throws the former for a missing
-/// config on first install. The bootstrap reaches this only through the framework, via its <c>File</c> and
-/// <c>Directory</c> calls under <c>%ProgramData%</c>, where <see cref="UnauthorizedAccessException"/> is the member
-/// that bites.</para>
-/// <para><see cref="UnauthorizedAccessException"/> does not derive from <see cref="IOException"/> but is named too: on
-/// Unix .NET raises it wrapping <c>IOException("Permission denied")</c>, so the chain walk would call an ACL problem
-/// transient. A test must construct it with its real inner exception.</para>
-/// <para><see cref="OperationCanceledException"/> is not classified: the call site's filter excludes it because the
-/// service is stopping.</para>
+/// <para>Terminal: classes <c>42</c>, <c>23</c>, <c>58</c>; <c>28P01</c>, <c>28000</c>, <c>3D000</c>, <c>55000</c>;
+/// <c>53100</c>, <c>53200</c>, <c>53400</c> (capacity an operator must see); <c>57014</c> (a <c>statement_timeout</c> recurs);
+/// <c>57P04</c>. Classes 57 and 53 are judged by state. Anything neither <see cref="NpgsqlException"/> nor transport is terminal.</para>
+/// <para><see cref="FileNotFoundException"/> and <see cref="DirectoryNotFoundException"/> are terminal (a missing config at
+/// first install). <see cref="UnauthorizedAccessException"/> is terminal too and named explicitly: on Unix it wraps an
+/// <see cref="IOException"/>, so the chain walk would call an ACL problem transient.</para>
+/// <para><see cref="OperationCanceledException"/> is filtered at the call site.</para>
 /// </summary>
 internal static class StartupFailureTriage
 {
     /// <summary>
-    /// How many times any one of the three triaged startup steps may be tried before a retryable failure becomes
-    /// terminal. Each site keeps its own stopwatch, so the count is per site. <see cref="RetryBudget"/> is the real
-    /// bound, since a failure that returns immediately expires both caps together.
-    /// <para>Bounded rather than a supervisor loop: the callers are straight-line startup code around a store
-    /// interaction that must succeed, like <c>DarlingManagedPostgres.OpenProbedMaintenanceConnectionAsync</c>. The MCP
-    /// and web hosts retry config load forever (#2038) because they already are supervisor loops.</para>
-    /// <para>Separate from the budgets in <c>ServiceCommandDeadlines</c>, per that file's rule that a constant is not
-    /// reused across regimes.</para>
+    /// Maximum tries of each triaged startup step before a retryable failure moves past the fast budget. Counted per site.
+    /// <see cref="RetryBudget"/> is the real bound. Bounded because the callers are straight-line startup code, unlike the MCP and
+    /// web hosts (#2038). Not shared with <c>ServiceCommandDeadlines</c>.
     /// </summary>
     internal const int Attempts = 25;
 
@@ -85,16 +59,10 @@ internal static class StartupFailureTriage
     internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Wall clock from the first attempt after which no further attempt is made, whatever <see cref="Attempts"/> has
-    /// left.
-    /// <para>An attempt cap alone is not a bound: a peer holding the migration advisory lock makes
-    /// <c>PgMigrations.MigrateAsync</c> block inside <c>pg_advisory_lock</c> for up to
-    /// <c>MigrationLockWaitTimeoutSeconds</c>, so 25 such attempts would delay the terminal line by hours. A store that
-    /// is not listening fails each attempt fast, so the attempt count ends the retrying there.</para>
-    /// <para>Two minutes is twice the 60 s allowed for a PostgreSQL start (<c>DarlingManagedPostgres.PgCtlWaitSeconds</c>).
-    /// It stays finite because the process does not exit when the terminal line lands, and a wrong host or port in
-    /// <c>darling.json</c> presents as a retryable <see cref="SocketException"/> forever. It sits inside the
-    /// <c>DarlingWorker.ColdStartSpreadSeconds</c> stagger of the fleet's first sweep.</para>
+    /// Wall clock from the first attempt after which the fast attempts stop.
+    /// <para>An attempt cap alone is no bound: a peer holding the migration advisory lock blocks each attempt for up to
+    /// <c>MigrationLockWaitTimeoutSeconds</c>. Two minutes is twice the PostgreSQL start wait
+    /// (<c>DarlingManagedPostgres.PgCtlWaitSeconds</c>), and it sits inside <c>DarlingWorker.ColdStartSpreadSeconds</c>.</para>
     /// </summary>
     internal static readonly TimeSpan RetryBudget = TimeSpan.FromSeconds(120);
 
@@ -193,18 +161,13 @@ internal static class StartupFailureTriage
     }
 
     /// <summary>
-    /// What a startup step's loop does about a caught <paramref name="exception"/> on <paramref name="attempt"/>, with
-    /// <paramref name="elapsed"/> since its first attempt (#4508). The decision lives here so it can be pinned without
-    /// a store, a config file or a migration to fail.
-    /// <para>A retryable failure never ends in <see cref="Stop"/>: once the fast budget is spent,
-    /// <see cref="RetrySustained"/> keeps the loop going on <see cref="SustainedRetryDelay"/>, so an outage past two
-    /// minutes is not treated like a rung that can never apply. A non-retryable failure is always
-    /// <see cref="Stop"/>, at any attempt or elapsed time.</para>
+    /// What a startup step's loop does with <paramref name="exception"/> on <paramref name="attempt"/> after
+    /// <paramref name="elapsed"/> (#4508). A retryable failure never ends in <see cref="Stop"/>: past the fast budget it is
+    /// <see cref="RetrySustained"/> on <see cref="SustainedRetryDelay"/>. A non-retryable one is always <see cref="Stop"/>.
     /// </summary>
     /// <param name="attempt">The 1-based attempt that just failed.</param>
     /// <param name="elapsed">Wall clock since the loop's first attempt.</param>
-    /// <param name="exception">The failure the attempt caught. <see cref="OperationCanceledException"/> is the
-    /// caller's to filter out first and never reaches this method.</param>
+    /// <param name="exception">The failure caught. Callers filter <see cref="OperationCanceledException"/> first.</param>
     internal static NextStartupAction NextAction(int attempt, TimeSpan elapsed, Exception? exception)
     {
         if (!IsRetryable(exception))

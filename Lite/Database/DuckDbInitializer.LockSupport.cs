@@ -77,6 +77,10 @@ public partial class DuckDbInitializer
        WaitingReadCountForTests, for the same reason as the writer counts above. */
     internal int WaitingReaderCountForTests => Volatile.Read(ref _waitingReaders);
 
+    /// <summary>True while a writer of this initializer polls or parks for the write lock (#12565).</summary>
+    internal bool WriterIsWaiting =>
+        Volatile.Read(ref _pollingWriters) > 0 || Volatile.Read(ref _parkedWriters) > 0 || Volatile.Read(ref _blockedWriters) > 0;
+
     private static long ToTimestampTicks(TimeSpan duration) => (long)(duration.TotalSeconds * Stopwatch.Frequency);
 
     /* Two counter reads: all a read with no writer waiting pays. The parking count is raised before the polling count drops, so a writer

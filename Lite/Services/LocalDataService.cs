@@ -149,14 +149,10 @@ public partial class LocalDataService
     internal static readonly TimeSpan MaxWriteLockBudget = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// How long <see cref="OpenWriteConnectionAsync"/> waits for the write lock in THIS host.
-    /// <para><c>DuckDbInitializer.s_dbLock</c> is process-wide, so an acquisition queues behind every other holder however few rows it
-    /// touches, and a dispatcher cannot afford an unbounded queue. That is why this one caller passes a timeout while the app's other
-    /// write-lock callers pass none. A host with no dispatcher should wait.</para>
-    /// <para>The host states it in its own project file, where the value is fixed before <c>Main</c>. A settable static would let one
-    /// component or test put every concurrent neighbour on its own fuse.</para>
-    /// <para><c>Lite.Tests</c> declares two minutes: its classes share this lock, several tests hold the exclusive lock for seconds
-    /// while asserting on timing, and a wedged holder still fails loudly with this method's own message.</para>
+    /// How long <see cref="OpenWriteConnectionAsync"/> waits for the process-wide write lock in THIS host. A dispatcher cannot
+    /// afford an unbounded queue, so this caller passes a timeout while other write-lock callers pass none.
+    /// <para>A host sets it in its project file, fixed before <c>Main</c>, so one test cannot change its concurrent neighbours.
+    /// <c>Lite.Tests</c> declares a longer one because its tests hold the exclusive lock while asserting on timing.</para>
     /// </summary>
     internal static readonly TimeSpan WriteLockBudget =
         ResolveWriteLockBudget(AppContext.GetData(WriteLockBudgetConfigKey));
@@ -165,25 +161,19 @@ public partial class LocalDataService
     internal static readonly TimeSpan DefaultUserWriteLockBudget = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How long a write the USER started (Dismiss, Dismiss All, a tag edit, a database-state override) waits for the write lock
-    /// before <see cref="StoreLockTimeoutException"/> (#5650). The shipped app declares no <see cref="WriteLockBudget"/>, so this is
-    /// 30 s there. It is never below the host's own <see cref="WriteLockBudget"/>.
-    /// <para>The collector writers wait with no limit and each already holds back new reads, so a 30 s user write adds no new kind of
-    /// stall. A background writer (the database-state sweep, the post-collection CHECKPOINT) skips and retries, so 5 s suits it and a
-    /// longer wait would only park a worker. Only <see cref="OpenUserWriteConnectionAsync"/> reads this, and a census in
-    /// <c>WriteLockBudgetTests</c> names every caller.</para>
+    /// How long a USER-started write (Dismiss, tag edit, database-state override) waits for the write lock before
+    /// <see cref="StoreLockTimeoutException"/> (#5650). Never below <see cref="WriteLockBudget"/>. Background writers skip and
+    /// retry, so they keep the shorter budget. Only <see cref="OpenUserWriteConnectionAsync"/> reads this
+    /// (<c>WriteLockBudgetTests</c> names every caller).
     /// </summary>
     internal static readonly TimeSpan UserWriteLockBudget =
         WriteLockBudget > DefaultUserWriteLockBudget ? WriteLockBudget : DefaultUserWriteLockBudget;
 
     /// <summary>
-    /// The seconds a host declared, as a budget. Absent, unparseable, non-positive, above <see cref="MaxWriteLockBudget"/>, and small
-    /// enough to round away all resolve <see cref="DefaultWriteLockBudget"/>, so a host never quietly loses its dispatcher protection.
-    /// Total: every input returns a budget in <c>(TimeSpan.Zero, MaxWriteLockBudget]</c> and none throws, because this runs in a
-    /// static initializer, where an exception takes the whole type down.
-    /// <para>Takes the raw value so the parse can be tested without a second host. MSBuild types it as a JSON number in
-    /// <c>runtimeconfig.json</c> and the host hands it back as a string, parsed against the invariant culture. The upper bound is
-    /// not <see cref="TimeSpan"/>'s range (about 29,000 years), since a wedged lock would then hang the process silently.</para>
+    /// The host's declared seconds as a budget. Absent, unparseable, non-positive, above <see cref="MaxWriteLockBudget"/> or
+    /// rounding to zero all give <see cref="DefaultWriteLockBudget"/>. Never throws: it runs in a static initializer.
+    /// <para>Raw value so it is testable: MSBuild types it as a JSON number and the host returns a string (invariant culture).
+    /// The upper bound keeps a wedged lock from hanging the process silently.</para>
     /// </summary>
     internal static TimeSpan ResolveWriteLockBudget(object? configured)
     {
@@ -206,14 +196,10 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// Creates and opens a DuckDB connection wrapped in an exclusive write lock, bounded by <see cref="WriteLockBudget"/> so a
-    /// background caller gives up and retries rather than park behind an in-flight archival. A write the user started calls
-    /// <see cref="OpenUserWriteConnectionAsync"/> (#5650).
-    /// <para>Excluding archival is what the READ lock already does, since a held read lock blocks <c>EnterWriteLock</c>. This method
-    /// adds exclusion of OTHER WRITERS, which an UPDATE or DELETE needs because DuckDB's optimistic concurrency fails the loser of a
-    /// write-write collision, and an append of new rows does not (#2463). The rule is on <c>DuckDbInitializer.s_dbLock</c>.</para>
-    /// <para>The timeout is not part of the lock rule: every other write-lock caller waits indefinitely, which the UI thread cannot.
-    /// See <see cref="LocalDataService.GetDatabaseStateDeviationsAsync"/> for what a caller does when it expires.</para>
+    /// Opens a DuckDB connection under the exclusive write lock, bounded by <see cref="WriteLockBudget"/> so a background caller
+    /// retries rather than parking behind archival. A user write uses <see cref="OpenUserWriteConnectionAsync"/> (#5650).
+    /// <para>The read lock already excludes archival. This also excludes OTHER WRITERS, which UPDATE and DELETE need: DuckDB
+    /// fails the loser of a write-write collision, appends excepted (#2463). The rule is on <c>DuckDbInitializer.s_dbLock</c>.</para>
     /// </summary>
     internal async Task<LockedConnection> OpenWriteConnectionAsync(
         [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
@@ -270,14 +256,11 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The time range for queries based on hoursBack or an explicit date range, in UTC (the form collection_time stores).
-    /// <para>A custom range is a naive-UTC pair (#4766) that reaches this read and its SQL in the same frame, so it is returned as it
-    /// came. Converting a wall-clock bound back to UTC cannot pick between the two occurrences of an hour that repeats after a
-    /// fall-back. <c>internal</c> so the tests can call it.</para>
+    /// The query time range in UTC, the frame collection_time stores. A custom range is already naive UTC (#4766) and is returned
+    /// as is: converting a wall-clock bound cannot pick between the two occurrences of a repeated fall-back hour.
     /// </summary>
     /// <param name="fromDate">The custom range's start, naive UTC, or <c>null</c> for an hours-back window.</param>
-    /// <param name="toDate">The custom range's end, naive UTC, or <c>null</c> for an hours-back window. The custom
-    /// range applies only when both are supplied.</param>
+    /// <param name="toDate">The custom range's end, naive UTC, or <c>null</c>. The range applies only when both are supplied.</param>
     internal static (DateTime startTime, DateTime endTime) GetTimeRange(int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime? asOfUtc)
     {
         if (fromDate.HasValue && toDate.HasValue)
@@ -306,14 +289,11 @@ public partial class LocalDataService
         => GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
 
     /// <summary>
-    /// The time range in server local time (for tables like cpu_utilization_stats.sample_time).
-    /// <para>The window is the server-local rendering of its two UTC ends (#4766), each bound with the offset in force at its own
-    /// instant, so a window spanning a daylight saving change is as long in real time as asked and its wall-clock span is an hour
-    /// more or less than <c>hoursBack</c>. <c>internal</c> so the tests can call it.</para>
+    /// The time range in server local time (for cpu_utilization_stats.sample_time). Each UTC end takes the offset in force at its
+    /// own instant (#4766), so a window across a DST change spans an hour more or less of wall clock.
     /// </summary>
     /// <param name="serverClock">
-    /// The clock of the server whose rows this window selects, the same server as the <c>server_id</c> in the predicate beside it.
-    /// REQUIRED so a clock and a server_id cannot name two different servers. It renders both a custom range and an hours-back window.
+    /// The clock of the server whose <c>server_id</c> the predicate beside it selects. REQUIRED so the two cannot differ.
     /// </param>
     internal static (DateTime startTime, DateTime endTime) GetTimeRangeServerLocal(int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime? asOfUtc, ServerClock serverClock)
     {

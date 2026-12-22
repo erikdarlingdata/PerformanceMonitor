@@ -75,88 +75,66 @@ public interface ICollectorSchemaInfo
     bool AppliesTo(CollectorTargetInfo target);
 
     /// <summary>
-    /// True when the collector's own query carries a short <c>SET LOCK_TIMEOUT</c> guard, so SQL error 1222 is a
-    /// deliberate yield and not a failure (#1805). Hosts record it as a <c>YIELDED</c> collection_log row, counted
-    /// apart and excluded from the error counts behind collector health. Declared here, like <see cref="AppliesTo"/>,
-    /// so catch sites evaluate it by name (<see cref="CollectorCatalog.YieldsOnLockTimeout(string)"/>). Only
-    /// query_snapshots sets the guard, so a 1222 from any other collector stays an ERROR.
+    /// True when the collector's query sets a short <c>SET LOCK_TIMEOUT</c>, so SQL error 1222 is a deliberate yield (#1805).
+    /// Hosts log it as <c>YIELDED</c>, outside the error counts, and ask by name
+    /// (<see cref="CollectorCatalog.YieldsOnLockTimeout(string)"/>). A 1222 from any other collector stays an ERROR.
     /// </summary>
     bool YieldsOnLockTimeout { get; }
 
     /// <summary>
-    /// Wall-clock ceiling for one unit of work: the watermark refresh, the command, and the whole drain (#2150).
-    /// Null = unbounded.
+    /// Wall-clock ceiling for one unit of work: watermark refresh, command and drain (#2150). Null = unbounded.
     ///
-    /// <para><c>CommandTimeout</c> does not bound this. SqlClient resets it on every read that arrives, so a result set
-    /// that trickles rows never trips it (#2150 shows per-database passes of up to 99.8 minutes under a 30-second
-    /// timeout).</para>
+    /// <para><c>CommandTimeout</c> does not bound this: SqlClient resets it on every read, so a trickling result set
+    /// never trips it (#2150).</para>
     ///
-    /// <para>Exceeding it abandons the item as a per-item failure and the cycle continues to the next database. A
-    /// collector with a watermark did not advance it, so the range is re-read next cycle. For <c>query_store</c> the
-    /// failure feeds the #2111 consecutive-failure count, so the window narrows on the next pass.</para>
+    /// <para>Exceeding it fails that item only and does not advance its watermark, so the range is re-read. For
+    /// <c>query_store</c> it counts toward the #2111 consecutive failures that narrow the window.</para>
     ///
-    /// <para>The host enforces it, because only the host owns the cancellation token and the loop. It is on the base
-    /// interface (#2864) because the catalog is keyed by name, so a host knowing only which collector ran can ask
-    /// whether it is budgeted without a hardcoded name list.</para>
+    /// <para>The host enforces it, since it owns the cancellation token. On the base interface so a host can ask by
+    /// collector name (#2864).</para>
     /// </summary>
     TimeSpan? PerItemWallClockBudget { get; }
 
     /// <summary>
-    /// Wall-clock ceiling for one whole per-database pass (#6875), on top of <see cref="PerItemWallClockBudget"/> for
-    /// one database. A pass that has spent it starts no further database, and the next pass resumes after the last one
-    /// started and wraps, so a server with hundreds of databases is covered over several passes. See
-    /// <see cref="PassBudget"/>. Null means no pass ceiling and no rotation (every collector but <c>identity_capacity</c>).
-    /// Declared on <see cref="CollectorDefinitionBase{TRow}"/> too, the <see cref="IsDarlingOnly"/> pair.
+    /// Wall-clock ceiling for one whole per-database pass (#6875), on top of <see cref="PerItemWallClockBudget"/>. A spent
+    /// pass starts no further database and the next resumes after the last one started (<see cref="PassBudget"/>). Null means
+    /// no ceiling and no rotation. Declared on <see cref="CollectorDefinitionBase{TRow}"/> too.
     /// </summary>
     TimeSpan? PassWallClockBudget => null;
 
     /// <summary>
-    /// Named pieces of per-server collector state the host loads before the query is built
-    /// (<see cref="CollectorContext.State"/>) and persists after the cycle (<see cref="CollectorContext.PendingState"/>).
-    /// Unlike <see cref="ICollectorDefinition{TRow}.WatermarkColumn"/> it is not derivable from the collected rows.
+    /// Per-server collector state the host loads before the query is built (<see cref="CollectorContext.State"/>) and persists
+    /// after the cycle (<see cref="CollectorContext.PendingState"/>). Not derivable from the collected rows.
     ///
-    /// <para>default_trace_events is the one declaring collector: its last-seen trace file path decides whether the cycle
-    /// reads only the current rollover file, and a cycle that collects zero rows must still record it (#1962).</para>
+    /// <para>default_trace_events keeps its last-seen trace file path here, which a zero-row cycle must still record
+    /// (#1962).</para>
     ///
-    /// <para>Empty means the host runs no state query. Keys are declared so the load is a fixed set, and on this
-    /// non-generic surface so <see cref="CollectorCatalog.All"/> can enumerate them.</para>
+    /// <para>Empty means no state query. On the non-generic surface so <see cref="CollectorCatalog.All"/> can enumerate
+    /// them.</para>
     /// </summary>
     IReadOnlyList<string> StateKeys { get; }
 
     /// <summary>
-    /// PostgreSQL extensions this collector's query cannot run without, each with what installing it costs (#3187).
-    /// Empty for every SQL Server definition and for PostgreSQL ones that read core catalogs and Aurora's built-in
-    /// functions.
+    /// PostgreSQL extensions this collector's query cannot run without, with each one's install cost (#3187).
     ///
-    /// <para>A collector missing an extension degrades to a non-fatal <c>PERMISSIONS</c> skip and stores nothing, so the
-    /// dependency is declared. <c>Darling/README.md</c>'s permissions paragraph is pinned to it, and a new collector
-    /// with a dependency fails the build until the paragraph names it.</para>
+    /// <para>A missing one degrades to a non-fatal <c>PERMISSIONS</c> skip that stores nothing, so it is declared.
+    /// <c>Darling/README.md</c>'s permissions paragraph is pinned to this: the build fails until it names a new one.</para>
     ///
-    /// <para>This is not the roster of <c>PgExtensionAvailabilityCollector</c>, which lists extensions no collector reads
-    /// and omits some that one does (see <see cref="PgExtensionDependency"/>).</para>
-    ///
-    /// <para>A default interface implementation, declared beside <see cref="AppliesTo"/> and <see cref="StateKeys"/> so
-    /// the set is enumerable off <see cref="CollectorCatalog.All"/> without the row type.</para>
+    /// <para>Not the roster of <c>PgExtensionAvailabilityCollector</c> (see <see cref="PgExtensionDependency"/>).</para>
     /// </summary>
     IReadOnlyList<PgExtensionDependency> RequiredPgExtensions => Array.Empty<PgExtensionDependency>();
 
     /// <summary>
-    /// True when this collector's table stays a plain table on every store: no hypertable, no compression and no
-    /// TimescaleDB retention policy, and its rows are purged by the time-sliced DELETE path (#5640).
-    ///
-    /// <para>Every catalog entry becomes a hypertable (<c>TimescaleSupport.HypertableTables</c>) and the hypertable count
-    /// drives the compression band, the worker sizing and the refresh watch lines (#3035, #3044, #3107), so an exception
-    /// is named in one place and counted by a test. The holders are low-volume collectors such as the forced-plans and
-    /// hints tables.</para>
+    /// True when this collector's table stays a plain table: no hypertable, compression or TimescaleDB retention, and it is
+    /// purged by the time-sliced DELETE path (#5640). For low-volume collectors. The hypertable count drives compression
+    /// and worker sizing (#3035, #3044, #3107), so a test counts the exceptions.
     /// </summary>
     bool StaysPlainTable => false;
 
     /// <summary>
-    /// True when this collector's table becomes a TimescaleDB hypertable (<c>TimescaleSupport.ConvertToHypertablesAsync</c>)
-    /// but joins no part of the compression grid: no phase slot and no count in the worker sizing (#8967). Such a table is
-    /// not in <c>TimescaleSupport.HypertableTables</c>. Its compression comes from a step of its own (the attention
-    /// table's is <c>TimescaleSupport.EnsureAttentionEventsCompressionAsync</c>, #9216). A table takes a grid slot only by
-    /// a grid decision (#3035, #3044, #3107). Only meaningful with <see cref="StaysPlainTable"/> false.
+    /// True when this collector's table is a hypertable outside the compression grid: no phase slot, not counted in worker
+    /// sizing, not in <c>TimescaleSupport.HypertableTables</c>, and compressed by its own step (#8967, #9216). Taking a
+    /// grid slot is a grid decision (#3035, #3044, #3107). Only meaningful with <see cref="StaysPlainTable"/> false.
     /// </summary>
     bool CompressionOffGrid => false;
 
@@ -181,11 +159,9 @@ public interface ICollectorSchemaInfo
     int? ReadWorkMemBytesPerEntry => null;
 
     /// <summary>
-    /// Whether the query <see cref="ICollectorDefinition{TRow}.BuildQuery"/> builds for <paramref name="context"/> reads an
-    /// object of <paramref name="extension"/> (#6888). True except where the collector runs without it on this target:
-    /// the Aurora-native source in place of pg_stat_statements, the service-side sampler in place of pg_wait_sampling.
-    /// The host answers a declared extension that is not created in the connected database with the missing-extension
-    /// outcome without sending the query, but only for an extension the query reads.
+    /// Whether the query built for <paramref name="context"/> reads an object of <paramref name="extension"/> (#6888). False
+    /// where this target uses another source. The host reports an extension that is not created as missing, without sending
+    /// the query, only for one the query reads.
     /// </summary>
     bool ReadsPgExtension(PgExtensionDependency extension, CollectorContext context) => true;
 

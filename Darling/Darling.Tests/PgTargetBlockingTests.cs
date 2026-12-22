@@ -491,7 +491,7 @@ public sealed class PgTargetBlockingTests
     [Fact]
     public void TheLongRunnerAdvice_NamesTheRunner_ExcludesLockWaiters_AndNamesTheChainOnlyOnItsOwnPid()
     {
-        var runner = Runner(2_400_000, pid: 9500, recurringCaptures: 48, queryId: 12345, waiting: false);
+        var runner = Runner(2_400_000, pid: 9500, recurringCaptures: 48, queryId: 8_123_456_789_012_345_679L, waiting: false);
         runner.Metadata["runners"] = 1;
         runner.Metadata["captures_with_runners"] = 48;
         runner.Metadata["runner_captures_seen"] = 48;
@@ -499,7 +499,10 @@ public sealed class PgTargetBlockingTests
         new FactScorer().ScoreAll([runner, chain]);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.LongRunningQuery, Lookup(runner, chain))!;
         Assert.Equal("reporting-batch as reports ran one statement for 40 min, and headed a blocking chain while it ran", block.Headline);
-        Assert.Contains("pid 9500, query_id 12345, had been running for 40 min at its longest sighting", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("pid 9500, query_id 8123456789012345679, had been running for 40 min at its longest sighting", block.Investigation, StringComparison.Ordinal);
+        /* A negative id near the bottom of the range prints exactly too. */
+        var negative = Runner(2_400_000, pid: 9600, queryId: -9_223_372_036_854_775_797L);
+        Assert.Contains("query_id -9223372036854775797,", PgTargetAdvice.Compose(PgTargetFactKeys.LongRunningQuery, Lookup(negative))!.Investigation, StringComparison.Ordinal);
         Assert.Contains("over the 10 min floor in 48 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("it was on CPU each time it was sampled", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("Sessions waiting on a Lock are not counted here", block.Investigation, StringComparison.Ordinal);
@@ -626,7 +629,7 @@ public sealed class PgTargetBlockingTests
                 var at = windowStart.AddMinutes(capture * 5);
                 var collectionId = CollectionIdGenerator.Next();
                 await PlantSessionRowAsync(connection, collectionId, at, pid: 9000, state: "idle in transaction", isIdle: true, xactMs: 900_000, queryMs: 900_000, waitEventType: "Client", queryId: null, applicationName: "billing-worker", username: "billing", ct);
-                await PlantSessionRowAsync(connection, collectionId, at, pid: 9500, state: "active", isIdle: false, xactMs: 2_400_000, queryMs: 2_400_000, waitEventType: null, queryId: 12345L, applicationName: "reporting-batch", username: "reports", ct);
+                await PlantSessionRowAsync(connection, collectionId, at, pid: 9500, state: "active", isIdle: false, xactMs: 2_400_000, queryMs: 2_400_000, waitEventType: null, queryId: -9_223_372_036_854_775_797L, applicationName: "reporting-batch", username: "reports", ct);
                 /* A Lock waiter over the runner floor: the chain's, and excluded from the runner fact by the read. */
                 await PlantSessionRowAsync(connection, collectionId, at, pid: 9001, state: "active", isIdle: false, xactMs: 410_000, queryMs: 400_000 + 600_000, waitEventType: "Lock", queryId: 777L, applicationName: "web", username: "app", ct);
                 await PlantLogRunAsync(connection, "pg_log_events", at, rows: capture <= 12 ? 1 : 0, ct);
@@ -700,7 +703,8 @@ public sealed class PgTargetBlockingTests
             Assert.Equal("reporting-batch as reports", runner.ObjectName);
             Assert.Equal(2_400, runner.Value, precision: 9);
             Assert.Equal(9500, runner.Metadata[PgTargetScorer.LongRunningQueryPidKey]);
-            Assert.Equal(12345, runner.Metadata[PgTargetScorer.LongRunningQueryIdKey]);
+            Assert.Contains("query_id -9223372036854775797,", PgTargetAdvice.Compose(PgTargetFactKeys.LongRunningQuery, Lookup(runner))!.Investigation, StringComparison.Ordinal);
+            Assert.Equal(-9_223_372_036_854_775_797L, runner.QueryId);
             Assert.Equal(48, runner.Metadata[PgTargetScorer.LongRunningQueryCapturesKey]);
             Assert.Equal(0, runner.Metadata[PgTargetScorer.LongRunningQueryWaitingKey]);
             /* The Lock waiter on pid 9001 (1,000 s active) is excluded: one runner, not two. */
@@ -1037,7 +1041,7 @@ FROM generate_series(1, $5) AS s(g)", connection);
         },
     };
 
-    private static Fact Runner(double queryMs, double pid, double recurringCaptures = 1, double queryId = 0, bool waiting = false) => new()
+    private static Fact Runner(double queryMs, double pid, double recurringCaptures = 1, long? queryId = null, bool waiting = false) => new()
     {
         Source = PgTargetSources.BlockingSource,
         Key = PgTargetFactKeys.LongRunningQuery,
@@ -1045,11 +1049,11 @@ FROM generate_series(1, $5) AS s(g)", connection);
         ServerId = 1,
         ObjectName = "reporting-batch as reports",
         DatabaseName = "appdb",
+        QueryId = queryId,
         Metadata =
         {
             [PgTargetScorer.LongRunningQueryMaxMsKey] = queryMs,
             [PgTargetScorer.LongRunningQueryPidKey] = pid,
-            [PgTargetScorer.LongRunningQueryIdKey] = queryId,
             [PgTargetScorer.LongRunningQueryCapturesKey] = recurringCaptures,
             [PgTargetScorer.LongRunningQueryWaitingKey] = waiting ? 1 : 0,
         },

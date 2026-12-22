@@ -41,12 +41,12 @@ internal static class DarlingRemovedServerSessions
     private static readonly AlwaysOnXeSessionKind[] FallbackKinds = { AlwaysOnXeSessionKind.Deadlock, AlwaysOnXeSessionKind.BlockedProcess, AlwaysOnXeSessionKind.Attention };
 
     /// <summary>
-    /// What the removal needs from each server the reconcile is about to forget: definition, runtime and long-query latch.
-    /// Taken first, inside the servers' lock, because the reconcile clears the runtime and drops the state in one synchronous
-    /// step. A server that stays, has no runtime, or is not SQL Server is not taken. One whose trace was confirmed dropped is
-    /// taken only when a database reads this install's own deadlock or blocked-process session, or when the store records a
-    /// schema-changes session there (<paramref name="schemaSessionRecorded"/>, by store id, from
-    /// <see cref="RecordedSchemaSessionsAsync"/>, null reads as none), since neither depends on the trace (#7643).
+    /// What removal needs from each server the reconcile is about to forget. Taken first, inside the servers' lock, because the
+    /// reconcile clears the runtime and drops the state in one step. A server that stays, has no runtime or is not SQL Server is
+    /// not taken. One whose trace was confirmed dropped is taken only when a database reads this install's own deadlock or
+    /// blocked-process session, or <paramref name="schemaSessionRecorded"/> (by store id, from
+    /// <see cref="RecordedSchemaSessionsAsync"/>, null is none) finds a schema-changes session, since neither depends on the
+    /// trace (#7643).
     /// </summary>
     internal static List<RemovedLongQueryServer> Capture(
         IReadOnlyList<DarlingWorker.ServerLoopState> servers,
@@ -129,12 +129,11 @@ internal static class DarlingRemovedServerSessions
     }
 
     /// <summary>
-    /// Drops this install's sessions on one removed server: the long-query session, the fallbacks, then the schema-changes
-    /// session (#7643). <paramref name="remaining"/> is the registry as the reload left it, without the removed server.
-    /// <paramref name="traceOn"/> says whether another registration's long-query trace is on, and
-    /// <paramref name="instanceGuard"/> is asked for an on-premises server only. One attempt for the whole step: the caller's
-    /// token is the timeout. <paramref name="schemaOn"/> and <paramref name="schemaInstanceGuard"/> are the same two for
-    /// <c>schema_objects</c>. Unset, the schema-changes session is not touched.
+    /// Drops this install's sessions on one removed server, in order: long-query, fallbacks, schema-changes (#7643).
+    /// <paramref name="remaining"/> is the reloaded registry without it, <paramref name="traceOn"/> says whether another
+    /// registration's long-query trace is on, and <paramref name="instanceGuard"/> is asked for an on-premises server only.
+    /// One attempt, and the caller's token is the timeout. <paramref name="schemaOn"/> and
+    /// <paramref name="schemaInstanceGuard"/> are the same for <c>schema_objects</c>. Unset, its session is not touched.
     /// </summary>
     internal static async Task DropAsync(
         RemovedLongQueryServer removed,
@@ -158,11 +157,10 @@ internal static class DarlingRemovedServerSessions
     }
 
     /// <summary>
-    /// The long-query trace's session: on Azure SQL Database in each listed database but master and not in one another
-    /// registration of the logical server keeps. Elsewhere the server's own session, unless the instance guard says another
-    /// registration of this install may keep it. A removed server cannot be checked later, so the guard leaves the session
-    /// whenever another registration could keep it. Nothing is opened for a server whose last reconcile dropped the session or
-    /// for an install with no id. The one-time legacy drop is not the removal's.
+    /// The long-query trace's session. On Azure SQL Database: each listed database but master, except one another registration
+    /// of the logical server keeps. Elsewhere: the server's session, unless the instance guard says another registration of this
+    /// install could keep it (a removed server cannot be checked later). Nothing is opened for a server whose last reconcile
+    /// dropped the session, or an install with no id. The one-time legacy drop is not the removal's.
     /// </summary>
     private static async Task DropLongQuerySessionAsync(
         RemovedLongQueryServer removed,
@@ -226,11 +224,10 @@ internal static class DarlingRemovedServerSessions
     }
 
     /// <summary>
-    /// This install's own client-timeout session (#9895) on a server-scoped server (on premises, Managed Instance, RDS). Dropped
-    /// by its per-install name only, never the shared <c>PerformanceMonitor_Attention</c> an older install may read. It stays
-    /// where another registration of this install with the collector on may keep it on the same instance
-    /// (<paramref name="instanceGuard"/>). Azure SQL Database sessions are dropped with the fallbacks. Nothing is opened for an
-    /// install with no id. Never throws: a failure is logged.
+    /// This install's client-timeout session (#9895) on a server-scoped server. Dropped by its per-install name only, never the
+    /// shared <c>PerformanceMonitor_Attention</c> an older install may read. Kept where another registration of this install
+    /// with the collector on may use it on the same instance (<paramref name="instanceGuard"/>). Azure SQL Database sessions
+    /// drop with the fallbacks. Nothing is opened with no install id. Never throws: a failure is logged.
     /// </summary>
     private static async Task DropAttentionSessionAsync(
         RemovedLongQueryServer removed,
@@ -287,11 +284,11 @@ internal static class DarlingRemovedServerSessions
 
     /// <summary>
     /// This install's schema-changes session (#7643), dropped with the server when the store records one there
-    /// (<see cref="RemovedLongQueryServer.SchemaSessionRecorded"/>). A collector turned off earlier had its session dropped by
-    /// the disable path, which clears the record. The session is per install, so it stays where another registration of this
-    /// install keeps it with that collector on, by the long-query drop's rules (<paramref name="instanceGuard"/>, built on
-    /// <paramref name="schemaOn"/>, on premises, and the kept databases on Azure SQL Database). Elsewhere it is dropped from the
-    /// server or each listed database but master. Nothing is opened for an install with no id. Never throws: a failure is logged.
+    /// (<see cref="RemovedLongQueryServer.SchemaSessionRecorded"/>, cleared by the disable path). The session is per install, so
+    /// it stays where another registration keeps it with that collector on, by the long-query drop's rules
+    /// (<paramref name="instanceGuard"/> built on <paramref name="schemaOn"/> on premises, the kept databases on Azure SQL
+    /// Database). Else dropped from the server or each listed database but master. Nothing is opened with no install id.
+    /// Never throws: a failure is logged.
     /// </summary>
     internal static async Task<bool> DropSchemaSessionAsync(
         RemovedLongQueryServer removed,

@@ -44,6 +44,13 @@ public sealed partial class PgTargetRelationshipGraph
             "PG_SLOT_XMIN fired, a slot is pinning the vacuum horizon as well as the disk: the second independent harm of an abandoned slot",
             facts => FiredBase(facts, PgTargetFactKeys.SlotXmin));
 
+        /* a slot holding WAL while its decoding spills is one consumer falling behind (#12755); only when it is the same slot. */
+        AddEdge(PgTargetFactKeys.SlotRetention, PgTargetFactKeys.SlotDecodingSpill, ReplicationCategory,
+            "PG_SLOT_DECODING_SPILL fired on the same slot: its decoding spills to disk, so the consumer is slower than the changes arrive",
+            facts => FiredBase(facts, PgTargetFactKeys.SlotDecodingSpill)
+                && facts.TryGetValue(PgTargetFactKeys.SlotRetention, out var held)
+                && held.ObjectName == facts[PgTargetFactKeys.SlotDecodingSpill].ObjectName);
+
         /* anomaly → the fact it folds into: the baseline-relative judgment leads to the standby and stage. */
         AddEdge(PgTargetFactKeys.AnomalyReplicationLag, PgTargetFactKeys.ReplicationLag, ReplicationCategory,
             "PG_REPLICATION_LAG fired: the anomalous lag is a named standby's drift or a peak past the slot alert's bar, not only a statistical shift",

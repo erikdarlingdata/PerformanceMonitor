@@ -19,23 +19,15 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's writes to <c>config_mute_rules</c>, the alert mute-rule CRUD behind "Manage Mute Rules". It goes straight
-/// to Postgres, and the service's <see cref="MuteRuleService"/> and <c>PgMuteRuleStore</c> re-read it on their next load.
+/// The viewer's writes to <c>config_mute_rules</c>. The service re-reads them on its next load.
 ///
-/// <para>
-/// The SQL mirrors <c>PerformanceMonitor.Darling.Service.PgMuteRuleStore</c> statement for statement (columns, $N
-/// parameters, naive-UTC timestamps because Npgsql 6+ rejects Kind=Utc against <c>timestamp</c>). The viewer cannot
-/// reference the Service project, so the shape is duplicated and the ungated <c>ViewerMuteRuleSqlTests</c> pin the two.
-/// </para>
+/// <para>The SQL mirrors the service's <c>PgMuteRuleStore</c> statement for statement (the viewer cannot reference it),
+/// pinned by <c>ViewerMuteRuleSqlTests</c>. Timestamps are naive UTC: Npgsql 6+ rejects Kind=Utc against
+/// <c>timestamp</c>.</para>
 ///
-/// <para>
-/// <c>config_mute_rules.server_id</c> (V157): a rule with it matches only that store id and its
-/// <see cref="MuteRule.ServerName"/> is a label (a blank name falls back to the host, so two registrations on one logical
-/// server shared a key). A rule without it is a legacy name-keyed rule scoped by <c>server_name</c> text (nullable = all
-/// servers) as Lite's <c>DuckDbMuteRuleStore</c> and <c>MuteRule.Matches</c> do. The analysis-finding mute path
-/// (<c>analysis_muted</c>) has its own <c>server_id</c> where NULL = all servers and legacy <c>server_id = 0</c> rows are
-/// global (see <see cref="PerformanceMonitor.Darling.Analysis.PgFindingStore.GetMutedStoriesAsync"/>).
-/// </para>
+/// <para>A rule with <c>server_id</c> (V157) matches only that id and <see cref="MuteRule.ServerName"/> is a label. Without
+/// it, the legacy rule is scoped by <c>server_name</c> (null = all). In <c>analysis_muted</c>, NULL <c>server_id</c> means
+/// all servers and legacy 0 rows are global.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -133,12 +125,8 @@ WHERE id = $1";
     public const string ServerSilenceReason = "Silenced from server list";
 
     /// <summary>
-    /// Builds the whole-server silence rule "Silence This Server" writes: keyed on the store id with every pattern field null,
-    /// so it matches every alert for that server. No expiry: it stays until "Unsilence" removes it.
-    ///
-    /// <para>It carries <paramref name="serverId"/> because the display name is not unique (a blank name falls back to the
-    /// host, so two Azure SQL Database registrations on one logical server share one). <paramref name="displayName"/> is only
-    /// the label in the Manage Mute Rules list.</para>
+    /// The "Silence This Server" rule: every pattern null, no expiry. Keyed on <paramref name="serverId"/> because the display
+    /// name is not unique (two Azure SQL Database registrations on one logical server share one).
     /// </summary>
     public static MuteRule BuildServerSilenceRule(int serverId, string displayName) => new()
     {
@@ -155,15 +143,10 @@ WHERE id = $1";
     public const string TraySnoozeReasonPrefix = "Snoozed from tray";
 
     /// <summary>
-    /// Builds the temporary rule a tray toast's Snooze writes (#3570): scoped to the alert's server and metric, keyed on
-    /// <paramref name="serverId"/> when the row has one, expiring <paramref name="duration"/> after <paramref name="nowUtc"/>,
-    /// every pattern field null. Pure, so the shape pins without WPF.
+    /// A tray toast's Snooze rule (#3570): the alert's server and metric, expiring after <paramref name="duration"/>.
     ///
-    /// <para><paramref name="serverName"/> is the row's stored <c>server_name</c> (<see cref="ViewerAlertRow.StoredServerName"/>,
-    /// else <see cref="ViewerAlertRow.ServerName"/>), not the display name. Alert rows spell a server two ways (the self-alert
-    /// family and the shared engine each write the name they evaluate with), and the producer's mute context and history row
-    /// carry the same string, so the rule matches. It is also what <see cref="ViewerAlertRow.ToMuteContext"/> feeds the toast
-    /// filter. An empty name becomes null (every server).</para>
+    /// <para><paramref name="serverName"/> is the row's stored <c>server_name</c>, not the display name: alert rows spell a
+    /// server two ways, and the producer's mute context carries the same string. Empty becomes null (every server).</para>
     /// </summary>
     public static MuteRule BuildTraySnoozeRule(string? serverName, string metricName, TimeSpan duration, DateTime nowUtc, int? serverId = null) => new()
     {

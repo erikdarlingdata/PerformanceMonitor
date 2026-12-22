@@ -15,20 +15,18 @@ using Microsoft.Extensions.Logging;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>One key file the service keeps beside its other credentials: its name on this platform, the most its bytes
-/// may run to on the Windows read, and how its text becomes the key.</summary>
+/// <summary>One key file the service keeps beside its other credentials.</summary>
 /// <typeparam name="TKey">The key as the caller holds it.</typeparam>
 /// <param name="FileName">The file's name in the credentials directory.</param>
-/// <param name="MaxBytes">The most the file may hold: a larger file is refused before it is read, and the read is bounded to it
-/// plus one byte.</param>
-/// <param name="Parse">Turns the file's text (base64, after the DPAPI layer is removed on Windows) into the key.</param>
-/// <param name="TakesDiscardRecord">Whether this key is the one the directory check discards when it finds the directory
-/// open (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>), so its load takes that record.</param>
-/// <param name="CheckOwner">Whether, on Unix, the file must be owned by the service user and have one name only (#5366), for a
-/// key that cannot be generated again.</param>
-/// <param name="CheckDirectoryAccess">Whether, on Windows, an existing directory is refused for a first write when accounts
-/// beyond SYSTEM, Administrators and the service account can write to it or change its contents (#5366).</param>
-/// <param name="UniqueTemporary">Whether the file is written through a uniquely named temporary file
+/// <param name="MaxBytes">A larger file is refused before it is read, and the read is bounded to this plus one byte.</param>
+/// <param name="Parse">Turns the file's text (base64, DPAPI layer removed on Windows) into the key.</param>
+/// <param name="TakesDiscardRecord">Whether the directory check discards this key when it finds the directory open
+/// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>), so its load takes that record.</param>
+/// <param name="CheckOwner">Unix: the file must be owned by the service user and have one name only (#5366), for a key that
+/// cannot be generated again.</param>
+/// <param name="CheckDirectoryAccess">Windows: refuse a first write into an existing directory that accounts beyond SYSTEM,
+/// Administrators and the service account can write to or change (#5366).</param>
+/// <param name="UniqueTemporary">Write through a uniquely named temporary file
 /// (<see cref="DarlingServiceKeyFile.UniqueTemporaryInfix"/>), so two writers never share one (#5366).</param>
 internal sealed record ServiceKeyFileSpec<TKey>(
     string FileName, int MaxBytes, ServiceKeyParser<TKey> Parse, bool TakesDiscardRecord = false,
@@ -66,34 +64,27 @@ internal enum ServiceKeyFileState
     DirectoryRefused,
 }
 
-/// <summary>What <see cref="DarlingServiceKeyFile"/> found or did. Its <see cref="Key"/> is the caller's type, which prints as
-/// its own <c>ToString</c> says.</summary>
+/// <summary>What <see cref="DarlingServiceKeyFile"/> found or did. <see cref="Key"/> prints as its type's <c>ToString</c> says.</summary>
 /// <param name="State">What happened.</param>
-/// <param name="Key">The key; null unless <see cref="ServiceKeyFileState.Loaded"/> or
-/// <see cref="ServiceKeyFileState.Generated"/>.</param>
+/// <param name="Key">Null unless <see cref="ServiceKeyFileState.Loaded"/> or <see cref="ServiceKeyFileState.Generated"/>.</param>
 /// <param name="Path">The key file's path.</param>
-/// <param name="Reason">Why the file or directory cannot be used, written for the operator; null otherwise.</param>
+/// <param name="Reason">Why the file or directory cannot be used, written for the operator, or null.</param>
 /// <param name="Exists">Whether any entry was at <see cref="Path"/> when this call looked.</param>
-/// <param name="Untrusted">True when the file or its directory failed the trust check (as opposed to unreadable or
-/// unparseable).</param>
-/// <param name="Discarded">The reason the directory check discarded the key at this path this start; see
-/// <see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>.</param>
+/// <param name="Untrusted">True when the file or its directory failed the trust check, as opposed to unreadable or unparseable.</param>
+/// <param name="Discarded">Why the directory check discarded the key at this path this start
+/// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>).</param>
 internal sealed record ServiceKeyFileResult<TKey>(
     ServiceKeyFileState State, TKey? Key, string Path, string? Reason, bool Exists, bool Untrusted, string? Discarded)
     where TKey : class;
 
 /// <summary>
-/// The loader every key file the service keeps beside its other credentials goes through (#4004, #5366): the log-hash key
-/// (<see cref="DarlingLogHashKeyFile"/>) and the password key (<see cref="DarlingPasswordKeyFile"/>).
-///
-/// <para>The directory is first set owner-only (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>). The file must
-/// be a regular file no one else can reach (<see cref="DarlingManagedRoles.UntrustedComposeCredentialReason"/>), and on Windows
-/// pass an allowlist (SYSTEM, Administrators and the service account only), judged and read through one handle nobody can
-/// rename, replace or write while open (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>). A file that fails is refused,
-/// never replaced.</para>
-///
-/// <para>A key is generated, when the caller supplies a generator, only for a path that holds nothing at all. It is written
-/// owner-only from creation, flushed, then moved into place without overwrite. A reason names the path, never the key.</para>
+/// The loader for every key file the service keeps beside its credentials (#4004, #5366): <see cref="DarlingLogHashKeyFile"/>
+/// and <see cref="DarlingPasswordKeyFile"/>.
+/// <para>The directory is first set owner-only. The file must be a regular file no one else can reach, and on Windows pass an allowlist
+/// (SYSTEM, Administrators, service account), judged and read through one handle nobody can rename, replace or write while open
+/// (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>). A failing file is refused, never replaced.</para>
+/// <para>A key is generated, when the caller supplies a generator, only for a path that holds nothing at all: owner-only from creation,
+/// flushed, then moved into place without overwrite. A reason names the path, never the key.</para>
 /// </summary>
 internal static class DarlingServiceKeyFile
 {

@@ -1133,11 +1133,11 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>
-    /// Pins the order of the bound's two reads: the in-flight read comes after the newest-stamp read, so a run stamped above the newest stamp
-    /// that enters and lands its first batch between the two is in neither read, and the reply is the one before the run (#12715).
+    /// A run stamped above the newest stamp that enters and lands its first batch between the bound's two reads is not in the reply: the
+    /// entering run moves the write count, the read runs again, and the second bound sits below the run's stamp (#12715).
     /// </summary>
     [Fact]
-    public async Task ARunEnteringAndLandingABatchBetweenTheBoundReads_OfAReadWithNoSums_IsInNeitherRead()
+    public async Task ARunEnteringAndLandingABatchBetweenTheBoundReads_OfAReadWithNoSums_LeavesTheBatchOutOfTheReply()
     {
         var service = await OpenAsync();
         DropTheSumsCatalog();
@@ -1160,6 +1160,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
                 return Task.CompletedTask;
             });
 
+            Assert.Equal(2, fired);
             Assert.Equal(before.Executions, Canon(executions));
             Assert.Equal(before.References, Canon(references));
             var after = await ScannedReplyAsync(service, "Sales", start);
@@ -1787,6 +1788,157 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         }
     }
 
+    /// <summary>One pass with a clock past its budget at every reading, and whether it asked to run again at once.</summary>
+    private async Task<(int Built, bool MoreDue)> SlowPassAsync(int maxDays = 100, Action<string>? afterStep = null, HotStoreResetLimit? resetPoint = null)
+    {
+        var moreDue = false;
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: afterStep, budget: TimeSpan.FromSeconds(20), time: new SteppedTime(TimeSpan.FromSeconds(30)), resetPoint: resetPoint,
+            moreDueNow: () => moreDue = true);
+        return (built, moreDue);
+    }
+
+    [Fact]
+    public async Task APassTheBudgetEnded_AsksToRunAgainAtOnce_UntilNoDayIsDue()
+    {
+        await SeedServersWithClosedDaysAsync(days: 3);
+
+        Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, true), await SlowPassAsync());
+        Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, true), await SlowPassAsync());
+        Assert.Equal((1, false), await SlowPassAsync());
+    }
+
+    [Fact]
+    public async Task APassTheDayCountTheDayCapOrTheSizeTargetEnded_DoesNotAskToRunAgain()
+    {
+        await InitStoreAsync();
+        void Seed(int from, int to)
+        {
+            using var held = _store!.AcquireReadLock();
+            using var c = _store.CreateConnection();
+            c.Open();
+            for (var d = from; d <= to; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+        }
+
+        /* Five days with sums on disk: a measure of five usable days, so a pass tries five new days. */
+        Seed(10, 14);
+        await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(30)))
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "CHECKPOINT");
+        }
+
+        Seed(2, 9);
+        var roomy = new HotStoreResetLimit(1_000_000, "test");
+
+        Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, true), await SlowPassAsync(resetPoint: roomy));
+        /* The pass that runs at once has the rest of the cap, not a cap of its own. */
+        Assert.Equal((1, false), await SlowPassAsync(resetPoint: roomy));
+        /* Three days are still due: the day count ends one pass, and the size target the next. */
+        Assert.Equal((2, false), await SlowPassAsync(maxDays: 2));
+        Assert.Equal((0, false), await SlowPassAsync(resetPoint: new HotStoreResetLimit(0.000001, "test")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APassAWriterWaitsBehind_DoesNotAskToRunAgain(bool writerHasATimeout)
+    {
+        await SeedServersWithClosedDaysAsync(days: 3);
+        using var release = new ManualResetEventSlim();
+        using var reading = new ManualResetEventSlim();
+        Thread? reader = null;
+        Thread? writer = null;
+        TimeSpan? writerTimeout = writerHasATimeout ? TimeSpan.FromSeconds(30) : null;
+
+        /* After the pass's last hold, a writer waits behind another thread's read lock. */
+        var result = await SlowPassAsync(afterStep: step =>
+        {
+            if (step != "prune")
+            {
+                return;
+            }
+
+            reader = new Thread(() =>
+            {
+                using var held = _store!.AcquireReadLock();
+                reading.Set();
+                release.Wait();
+            });
+            reader.Start();
+            reading.Wait();
+            writer = new Thread(() => { using var held = _store!.AcquireWriteLock(writerTimeout); });
+            writer.Start();
+            SpinWait.SpinUntil(() => _store!.WriterIsWaiting, TimeSpan.FromSeconds(10));
+        });
+        release.Set();
+        reader!.Join();
+        writer!.Join();
+
+        Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, false), result);
+    }
+
+    [Fact]
+    public async Task APassBuildsTheRecentDaysOfTheBusiestServerFirst_AndKeepsThatOrderAsItsDaysAreBuilt()
+    {
+        const int Busy = ServerId + 1;
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            foreach (var (server, snapshots) in new[] { (ServerId, 2), (Busy, 3) })
+            {
+                foreach (var d in new[] { 2, 3, 4, 40, 41 })
+                {
+                    var at = _today.AddDays(-d).AddHours(3);
+                    for (var i = 0; i < snapshots; i++)
+                    {
+                        Snapshot(c, at.AddMinutes(i), at, "Sales", i, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false, serverId: server);
+                    }
+                }
+            }
+        }
+
+        List<(int Server, int DaysAgo)> Built()
+        {
+            using var held = _store!.AcquireReadLock();
+            using var c = _store.CreateConnection();
+            c.Open();
+            using var command = c.CreateCommand();
+            command.CommandText = "SELECT server_id, CAST(day AS TIMESTAMP) FROM object_usage_day_catalog ORDER BY server_id DESC, day DESC";
+            using var reader = command.ExecuteReader();
+            var days = new List<(int, int)>();
+            while (reader.Read())
+            {
+                days.Add((reader.GetInt32(0), (_today - reader.GetDateTime(1)).Days));
+            }
+
+            return days;
+        }
+
+        Task<int> Pass(int maxDays) => ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+        await Pass(2);
+        Assert.Equal(new[] { (Busy, 2), (Busy, 3) }, Built());
+        /* The busiest server's one due recent day now holds fewer rows than the other server's three, and it is still first. */
+        await Pass(1);
+        Assert.Equal(new[] { (Busy, 2), (Busy, 3), (Busy, 4) }, Built());
+        await Pass(3);
+        Assert.Equal(new[] { (Busy, 2), (Busy, 3), (Busy, 4), (ServerId, 2), (ServerId, 3), (ServerId, 4) }, Built());
+        /* Older days go newest first across the servers. */
+        await Pass(2);
+        Assert.Equal(new[] { (Busy, 2), (Busy, 3), (Busy, 4), (Busy, 40), (ServerId, 2), (ServerId, 3), (ServerId, 4), (ServerId, 40) }, Built());
+    }
+
     [Fact]
     public async Task APassWithATimeBudget_StopsAtTheBudgetAfterItsFloorWhenEachDayIsSlow_BuildsMoreWhenEachIsQuick_AndKeepsItsCap()
     {
@@ -1816,14 +1968,13 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     [Fact]
-    public async Task ABudgetSpentByTheScansBeforeTheFirstDay_StillLetsThePassTryItsFloorOfDays()
+    public async Task TheDueScansDoNotSpendTheBudget_SoAFirstPassBuildsAsManyDaysAsTheNext()
     {
-        await SeedServersWithClosedDaysAsync(days: 3);
+        await SeedServersWithClosedDaysAsync(days: 6);
         var clock = new ManualTime();
-        var tries = 0;
 
-        /* The clock passes the budget at the first due scan, before any day starts. */
-        var built = await ObjectUsageDaySums.BuildAsync(
+        /* Each due scan takes longer than the whole budget, and each day takes 3 seconds of it. */
+        Task<int> Pass() => ObjectUsageDaySums.BuildAsync(
             _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
             afterStep: step =>
             {
@@ -1833,13 +1984,13 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
                 }
                 else if (step == "day prepare")
                 {
-                    tries++;
+                    clock.Advance(TimeSpan.FromSeconds(3));
                 }
             },
             budget: TimeSpan.FromSeconds(20), time: clock);
 
-        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, tries);
-        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, built);
+        Assert.Equal(7, await Pass());
+        Assert.Equal(7, await Pass());
     }
 
     [Fact]

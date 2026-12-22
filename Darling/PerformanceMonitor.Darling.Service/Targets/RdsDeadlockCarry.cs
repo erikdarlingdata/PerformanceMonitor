@@ -13,15 +13,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The RDS/Aurora stderr deadlock carry (#4735 item 4): a deadlock report that a chunk ends inside is held until the next chunk, so it is
-/// stored once, whole.
-/// <para>Needed here and not on the self-hosted route: <c>DownloadDBLogFilePortion</c> is consume-once, so the rest of a report cut at a
-/// chunk's end is never offered again and a held fragment would be stored as a smaller deadlock. The self-hosted <c>pg_read_file</c> route
-/// re-reads the end of the previous read, so it skips the unfinished report and reads it whole next time.</para>
-/// <para>Unfinished is <see cref="PgDeadlockLogParser.UnfinishedTailStart"/>: the text ends inside the last report, before the line after its
-/// DETAIL block (PostgreSQL writes a HINT there). A report that other log lines follow is complete, since no HINT will come.</para>
-/// <para>A report still unfinished after one full extra chunk is stored as it is, so is one that cannot be finished (the last chunk of a
-/// rotated file), and one larger than <see cref="MaxCarryLength"/>.</para>
+/// RDS/Aurora stderr deadlock carry (#4735): a report a chunk ends inside is held for the next, so it is stored once,
+/// whole.
+/// <para><c>DownloadDBLogFilePortion</c> is consume-once, so a cut report is never offered again. The self-hosted
+/// <c>pg_read_file</c> route re-reads the previous end, so it needs no carry.</para>
+/// <para>Unfinished is <see cref="PgDeadlockLogParser.UnfinishedTailStart"/>: the text ends inside the last report,
+/// before the line after its DETAIL block. Other log lines following mean it is complete.</para>
+/// <para>Stored as is: still unfinished after one extra chunk, the last chunk of a rotated file, or larger than
+/// <see cref="MaxCarryLength"/>.</para>
 /// </summary>
 internal static class RdsDeadlockCarry
 {
@@ -35,13 +34,10 @@ internal static class RdsDeadlockCarry
     /// <param name="StoredUnfinished">True when <paramref name="Text"/> ends in a report stored as it is because it could not be held any longer.</param>
     internal readonly record struct Portion(string Text, string Next, bool StoredUnfinished);
 
-    /// <summary>
-    /// One chunk through the carry. A pure step, so the rules are testable without a store or an RDS client.
-    /// </summary>
+    /// <summary>One chunk through the carry. A pure step, testable without a store or RDS client.</summary>
     /// <param name="held">The report the previous chunk ended inside, or empty.</param>
     /// <param name="chunkText">The new chunk's text.</param>
-    /// <param name="moreCanArrive">False when this chunk is the last of its file, so a report it ends inside can
-    /// never be finished.</param>
+    /// <param name="moreCanArrive">False for the last chunk of its file, so an unfinished report cannot finish.</param>
     internal static Portion Step(string held, string? chunkText, bool moreCanArrive)
         => Step(held, chunkText, moreCanArrive, PgDeadlockLogParser.UnfinishedTailStart);
 
@@ -85,12 +81,11 @@ internal static class RdsDeadlockCarry
 }
 
 /// <summary>
-/// The per-instance bookkeeping for <see cref="RdsDeadlockCarry"/> (and the stderr plan and log-event carries, #7186), modelled on
-/// <see cref="RdsCsvlogCarryBook"/>: keyed by the instance half of <see cref="RdsLogSource.ResumeMarker.Key"/> with the file name inside, so a
-/// rotation starts fresh instead of gluing the new file's first bytes onto the old tail. The held head stays in memory. On the deadlock route
-/// the saved resume marker (#4708) is not moved past a chunk while a report is held, so a restart reads that chunk again. The plan and
-/// log-event routes save the position every pass, so a restart loses the one plan or entry held. The carry moves only alongside the marker's
-/// own commit. One book per ingestor, never shared.
+/// Per-instance bookkeeping for <see cref="RdsDeadlockCarry"/> and the stderr plan and log-event carries (#7186),
+/// keyed by the instance half of <see cref="RdsLogSource.ResumeMarker.Key"/> with the file name inside, so a rotation
+/// starts fresh. The held head is in memory. On the deadlock route the saved marker (#4708) does not move past a chunk
+/// while a report is held, so a restart rereads it. The plan and log-event routes save every pass, so a restart loses
+/// the one held. The carry moves only with the marker's commit. One book per ingestor, never shared.
 /// </summary>
 internal sealed class RdsDeadlockCarryBook
 {

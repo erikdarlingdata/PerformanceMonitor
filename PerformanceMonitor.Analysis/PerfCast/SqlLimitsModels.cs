@@ -46,46 +46,29 @@ public enum SqlLimitKind
 /// <param name="Edition">The edition text, or the Azure service tier.</param>
 /// <param name="EngineEdition">SERVERPROPERTY('EngineEdition'), or null.</param>
 /// <param name="ServiceObjective">The Azure SQL Database service objective, for example "HS_Gen5_8", or null.</param>
-/// <param name="DatabaseName">On Azure SQL Database, the database the service objective and tier describe, or null when not known.
-/// Only that database's size is checked against the tier, because every other database on the logical server has its own objective.</param>
-/// <param name="ObjectiveOlderThanFiles">On Azure SQL Database, true when the service objective was read before the database's newest
-/// file rows and those rows do not confirm it (#10895): they name another objective (a scale after the read, or different databases under
-/// that name, see <paramref name="SameDatabaseGuidOnBothReads"/>, #10935), or they settle nothing (no objective on some row, a build
-/// before V343 or a stamp that failed, or different objectives on different rows). Rows that all name the same objective, trimmed and
-/// case-insensitive, confirm it. With the flag set the database size is judged against the cap of the objective the files name
-/// (<paramref name="FilesObjective"/>) when the reference table has a row for it, a verdict at every size (#10906). Otherwise the size
-/// gives no verdict at any size, an assumption instead (<see cref="SqlLimitFinding.Unverified"/>). The cores needed are counted from the
-/// properties row's vCores, so they give neither a need nor a verdict (<see cref="SqlLimitFinding.UseUnknown"/> and
-/// <see cref="SqlLimitFinding.Unverified"/>).</param>
-/// <param name="FilesPredateDatabase">On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created
-/// after its newest file rows were collected (#10651), so those files may be a dropped database's of the same name. The database size and
-/// those files then claim no size and no crossing. Never set when both reads carry the same database guid
-/// (<paramref name="SameDatabaseGuidOnBothReads"/>): a cross-tier scale moves create_date (#10935).</param>
-/// <param name="ObjectivePredatesDatabase">On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was
-/// created after the service objective was read (#10878), so the objective may be a dropped database's. Never set when both reads carry
-/// the same database guid, as for <paramref name="FilesPredateDatabase"/> (#10935). The sentences then say so and do not call it the
-/// database's, and neither the database size nor the cores needed is checked against its cap (<see cref="SqlLimitFinding.Unverified"/>,
-/// #10888). The cores needed are counted from that objective's vCores, so the need is not given either
-/// (<see cref="SqlLimitFinding.UseUnknown"/>, #10895).</param>
-/// <param name="FilesObjective">On Azure SQL Database, the one service objective every newest file row of
-/// <paramref name="DatabaseName"/> names, trimmed, or null when they settle none, by <see cref="SingleFileObjective"/> (#10906).</param>
-/// <param name="SameDatabaseGuidOnBothReads">On Azure SQL Database, true when the service objective's read and the newest file rows of
-/// <paramref name="DatabaseName"/> carry the same <paramref name="ObjectiveDatabaseGuid"/> and <paramref name="FilesDatabaseGuid"/>
-/// (#10935), so both describe one database. Files that name another objective then say the two reads saw different objectives for one
-/// database, which was scaled between them, in no order because each collection_time is its run's start (#10991). Files that do not
-/// confirm the objective say the two reads may have seen different objectives. logical_database_guid stays the same across every scale,
-/// while a copy, a point-in-time restore and a rename each read as another guid. The create date plays no part: a database renamed into
-/// the name keeps its own, and a cross-tier scale moves create_date. False when either guid is missing (a row collected before V347, a
-/// refused read) or the two differ: the sentences then say it was scaled since, or the reads may describe different databases.</param>
-/// <param name="ObjectiveDatabaseGuid">On Azure SQL Database, the service objective read's <c>logical_database_guid</c> (#10935). Null on
-/// a row collected before V347, on every other engine, and where the read was refused.</param>
-/// <param name="FilesDatabaseGuid">On Azure SQL Database, the <c>logical_database_guid</c> on the newest file rows of
-/// <paramref name="DatabaseName"/> (#10935), when every row of that run carries the same one. Null when any row carries none.</param>
-/// <param name="FilesOfAnotherDatabase">On Azure SQL Database, true when the service objective's row is newer than the newest file rows
-/// of <paramref name="DatabaseName"/> by their stamps and the two carry different database guids, both present (#10991): the reads
-/// describe different databases under that name, so the files may be another database's. Like <paramref name="FilesPredateDatabase"/>,
-/// the database size and those files then claim no size and no crossing, and the sentences name the other guid and say "may", since the
-/// files run may have read last. A missing guid on either read never sets it.</param>
+/// <param name="DatabaseName">On Azure SQL Database, the database the objective and tier describe, or null. Only its size is
+/// checked against the tier, since other databases have their own objective.</param>
+/// <param name="ObjectiveOlderThanFiles">Azure: the objective was read before the newest file rows and they do not confirm
+/// it (#10895, #10935): another objective, or nothing settled. The size is then judged against
+/// <paramref name="FilesObjective"/> if the reference table has it (#10906), else it is only
+/// <see cref="SqlLimitFinding.Unverified"/>. Cores needed are neither a need nor a verdict.</param>
+/// <param name="FilesPredateDatabase">Azure: the database under <paramref name="DatabaseName"/> was created after its newest
+/// file rows (#10651), so they may be a dropped namesake's and claim no size or crossing. Never set when
+/// <paramref name="SameDatabaseGuidOnBothReads"/>, since a cross-tier scale moves create_date (#10935).</param>
+/// <param name="ObjectivePredatesDatabase">Azure: that database was created after the objective was read (#10878), so
+/// neither the size nor cores needed is checked against its cap (#10888, #10895). Never set when the guids match.</param>
+/// <param name="FilesObjective">Azure: the one objective every newest file row names, or null, by
+/// <see cref="SingleFileObjective"/> (#10906).</param>
+/// <param name="SameDatabaseGuidOnBothReads">Azure: the objective read and the newest file rows carry the same
+/// <c>logical_database_guid</c>, so a differing objective means a scale between them (#10935, #10991). The guid survives
+/// scales but not a copy, restore or rename. create_date plays no part. False when either guid is missing or they differ.</param>
+/// <param name="ObjectiveDatabaseGuid">Azure: the objective read's <c>logical_database_guid</c> (#10935), or null (before
+/// V347, other engines, refused read).</param>
+/// <param name="FilesDatabaseGuid">Azure: the guid on the newest file rows (#10935) when all rows of the run agree, else
+/// null.</param>
+/// <param name="FilesOfAnotherDatabase">Azure: the objective row is newer than the newest file rows and the two guids, both
+/// present, differ (#10991), so the files may be another database's and claim no size or crossing. A missing guid never
+/// sets it.</param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
     string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false,
@@ -112,23 +95,20 @@ public sealed record SqlServerEditionInfo(
 public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorkers, int MaxWorkers, int? WorkQueueCount = null);
 
 /// <summary>
-/// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or below zero
-/// when the file has no max size (unlimited growth), and zero when growth is disabled.
+/// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or below zero for
+/// unlimited growth and zero when growth is disabled.
 /// </summary>
 /// <param name="DatabaseName">The database the file belongs to.</param>
 /// <param name="FileName">The file's logical name.</param>
 /// <param name="IsLog">True for a log file.</param>
 /// <param name="SizeMb">The file's current size.</param>
 /// <param name="MaxSizeMb">The file's max size, null or below zero for unlimited, zero when growth is disabled.</param>
-/// <param name="UsedSizeMb">The space used inside the file, or null when it was not collected.</param>
-/// <param name="GrowthDisabled">True when the file's growth increment is zero (FILEGROWTH = 0), whatever its max size. False when the
-/// increment is above zero or was not collected.</param>
-/// <param name="IsFilestream">True for a FILESTREAM container, which no edition's database size cap counts.</param>
-/// <param name="ServiceObjective">On Azure SQL Database, the database's own service objective as <c>DATABASEPROPERTYEX</c> read it in
-/// the collection run that read this file (#10597), or null. Never taken from another run's rows, since an objective and file sizes
-/// captured either side of a resize would be paired wrongly.</param>
-/// <param name="MaxSizeBytes">On Azure SQL Database, the database's own <c>MaxSizeInBytes</c> from the same run as
-/// <paramref name="ServiceObjective"/>, or null.</param>
+/// <param name="UsedSizeMb">The space used inside the file, or null when not collected.</param>
+/// <param name="GrowthDisabled">True when FILEGROWTH = 0. False when above zero or not collected.</param>
+/// <param name="IsFilestream">True for a FILESTREAM container, which no edition's size cap counts.</param>
+/// <param name="ServiceObjective">Azure: the database's own objective from the same collection run as this file (#10597), or
+/// null. Never taken from another run, which a resize could mispair.</param>
+/// <param name="MaxSizeBytes">Azure: the database's <c>MaxSizeInBytes</c> from the same run, or null.</param>
 public sealed record DatabaseFileSize(
     string DatabaseName, string FileName, bool IsLog, double SizeMb, double? MaxSizeMb, double? UsedSizeMb = null,
     bool GrowthDisabled = false, bool IsFilestream = false, string? ServiceObjective = null, long? MaxSizeBytes = null);
@@ -148,13 +128,11 @@ public sealed record IdentityCapacityLink(
     DateTime? ProjectedExhaustionUtc);
 
 /// <summary>
-/// The inputs of the SQL Server and edition limits (#10526). <paramref name="CoresNeeded"/> is the CPU slice's projected peak in CPUs as
-/// <paramref name="CpuCount"/> counts them (logical CPUs, or vCores on Azure) at <paramref name="QueriesMultiplier"/>, and
-/// <paramref name="QueriesCheckPassed"/> is the CPU slice's per-server queries check: the multiplier scales worker threads only where it
-/// passes. <paramref name="BufferPoolMb"/> is the newest buffer pool size, or null. <paramref name="SocketCount"/> and
-/// <paramref name="CoresPerSocket"/> are the sockets the server presents and the cores in each, or null.
-/// <paramref name="VirtualMachineType"/> is <c>sys.dm_os_sys_info.virtual_machine_type_desc</c>: NONE on a physical host, HYPERVISOR or
-/// OTHER in a virtual machine, or null when the row does not carry it (#10573).
+/// The inputs of the SQL Server and edition limits (#10526). <paramref name="CoresNeeded"/> is the CPU slice's projected
+/// peak, in the CPUs <paramref name="CpuCount"/> counts, at <paramref name="QueriesMultiplier"/>. The multiplier scales
+/// worker threads only where <paramref name="QueriesCheckPassed"/>. <paramref name="BufferPoolMb"/>,
+/// <paramref name="SocketCount"/> and <paramref name="CoresPerSocket"/> are null when unknown.
+/// <paramref name="VirtualMachineType"/> is <c>virtual_machine_type_desc</c>: NONE, HYPERVISOR, OTHER or null (#10573).
 /// </summary>
 public sealed record SqlLimitsRequest(
     SqlServerEditionInfo Edition,
@@ -245,12 +223,9 @@ public sealed record SqlLimitFinding(
     DateTime? ReachedAtUtc)
 {
     /// <summary>
-    /// True when the use was not measured in the limit's unit or the limit it is read against is not known (a file that cannot grow whose
-    /// used space was not collected, cores needed in logical CPUs above a limit in cores they do not convert to, cores needed above the
-    /// logical CPUs of a server showing fewer logical CPUs than sockets, or an Azure SQL Database's files, database size or cores needed
-    /// collected ahead of the database now under that name being created, or from an objective read before its newest files and not confirmed by
-    /// them, #10895): <see cref="Used"/> is 0 and is not a reading, <see cref="Crossed"/> is false and is not a verdict, and the summary's
-    /// state is <see cref="PerfCastHeadroomState.NoData"/> with no today's use, also when <see cref="Unverified"/> is set beside it.
+    /// True when use was not measured in the limit's unit or the limit is unknown (also #10895's ahead-of-create-date and
+    /// unconfirmed reads): <see cref="Used"/> is 0 and not a reading, <see cref="Crossed"/> is not a verdict, and the summary
+    /// state is <see cref="PerfCastHeadroomState.NoData"/>, even with <see cref="Unverified"/> set.
     /// </summary>
     public bool UseUnknown { get; init; }
 
@@ -269,14 +244,10 @@ public sealed record SqlLimitFinding(
     public bool LimitUnknown { get; init; }
 
     /// <summary>
-    /// True when the finding gives no verdict, because the limit it would be judged against is not known to be this database's or server's
-    /// (#10888): an Azure SQL Database size against an objective read before the database now under that name was created, or read before
-    /// the files were sized and not confirmed by them when the files name no objective of their own with a reference row (#10906), the
-    /// cores needed against an objective read before that create date or not confirmed by the files (#10895), and a General Purpose
-    /// Managed Instance's cores needed, user databases or storage between the classic and Next-gen caps, or a Business Critical
-    /// instance's storage between its regional caps (#10905). <see cref="Crossed"/> is false and is not a verdict. Alone, it keeps
-    /// <see cref="Used"/> as the measured use, and the summary's state is <see cref="PerfCastHeadroomState.NoDate"/>. With
-    /// <see cref="UseUnknown"/> beside it nothing was measured, and <see cref="UseUnknown"/> decides the use and the state.
+    /// True when the finding gives no verdict because the limit is not known to be this database's or server's (#10888, #10895,
+    /// #10906, #10905): an Azure SQL Database objective that predates the database or is unconfirmed by its files, or a Managed
+    /// Instance between two caps. <see cref="Crossed"/> is not a verdict. Alone, <see cref="Used"/> stays measured and the
+    /// summary state is <see cref="PerfCastHeadroomState.NoDate"/>. <see cref="UseUnknown"/> beside it wins.
     /// </summary>
     public bool Unverified { get; init; }
 }

@@ -5,33 +5,19 @@ using System.Linq;
 
 namespace PerformanceMonitor.Analysis;
 
-/// <summary>
-/// One hop of a story's path whose fact names something (the application that parked a transaction, the lead-blocker
-/// session, the Agent job, the table, the statement), carried on the story so the root's card can say it (#3691).
-/// </summary>
+/// <summary>A hop of a story's path whose fact names something, carried on the story for the root's card (#3691).</summary>
 /// <param name="Key">The hop fact's key, as it appears in <see cref="AnalysisStory.Path"/>.</param>
-/// <param name="Identity">The operator-facing name <see cref="FactIdentity.Describe"/> rendered for the fact.</param>
-/// <param name="Severity">The hop fact's final severity (after amplifiers), so the root's sentence ranks it as the
-/// engine did.</param>
+/// <param name="Identity">The operator-facing name <see cref="FactIdentity.Describe"/> rendered.</param>
+/// <param name="Severity">The hop fact's final severity, after amplifiers.</param>
 public sealed record NamedHop(string Key, string Identity, double Severity);
 
 /// <summary>
-/// The identity contract for facts: which fact keys name a thing, and how that name is read off the fact.
-///
-/// <para>#3691: a fact consumed as a hop under a root (<c>PG_IDLE_IN_TRANSACTION</c> under
-/// <c>PG_CONNECTION_SATURATION</c>, <c>LCK → BLOCKING_CHAIN</c>, <c>SCH_M → RUNNING_JOBS</c>) hides its holder, session
-/// or job from the root's card. <see cref="InferenceEngine.BuildStories"/> records the identity-bearing hops on
-/// <see cref="AnalysisStory.NamedHops"/> and <see cref="FactAdvice.PopulateStoryText"/> composes one sentence per hop
-/// onto the root's frozen advice, so every surface that renders the root card carries the name.</para>
-///
-/// <para>Membership is an explicit list per engine over the string seams the facts already fill:
-/// <see cref="Fact.ObjectName"/>, <see cref="Fact.DatabaseName"/>, the key suffix for the per-statement families
-/// (<c>BAD_ACTOR_&lt;query_hash&gt;</c>, <c>PG_BAD_ACTOR_&lt;queryid&gt;</c>), and <c>BLOCKING_CHAIN</c>'s numeric
-/// <c>worst_apex_spid</c>. Having an ObjectName is not enough: wait facts carry their event's display name there and
-/// the config-change fact carries setting names. A rostered key with an empty seam has no identity and is not named.</para>
-///
-/// <para>It changes no severity, confidence, path, story hash or consumed facts, and persists nothing new: the sentence
-/// rides in <c>StoryText</c> and <see cref="AnalysisStory.NamedHops"/> is ephemeral.</para>
+/// Which fact keys name a thing, and how the name is read off the fact (#3691): a hop under a root would otherwise hide its
+/// holder from the root card. <see cref="InferenceEngine.BuildStories"/> records these hops on
+/// <see cref="AnalysisStory.NamedHops"/> (not persisted) and <see cref="FactAdvice.PopulateStoryText"/> adds one sentence each.
+/// <para>Membership is an explicit list per engine: having an ObjectName is not enough, since wait facts carry the event name
+/// there and the config-change fact carries setting names. A rostered key with an empty seam is not named.
+/// Severity, path and story hash are unchanged.</para>
 /// </summary>
 public static class FactIdentity
 {
@@ -46,12 +32,9 @@ public static class FactIdentity
     public const string SentenceMarker = "Behind it:";
 
     /// <summary>
-    /// The SQL Server keys that name a thing (exact keys, plus the dynamic <see cref="SqlServerBadActorPrefix"/>
-    /// family). <c>BLOCKING_CHAIN</c> names its lead-blocker session (<c>worst_apex_spid</c>), <c>RUNNING_JOBS</c> the
-    /// Agent job furthest past its history (<see cref="Fact.ObjectName"/>, #3693), the two object anomalies their table,
-    /// and the two query facts the query or plan they rank first, as <c>database/query_hash</c> or
-    /// <c>database/query_hash/query_plan_hash</c> (#6640). The graph reaches BLOCKING_CHAIN, RUNNING_JOBS,
-    /// QUERY_SPILLS and PARAMETER_SENSITIVITY as hops. No edge reaches the two anomaly keys.
+    /// The SQL Server keys that name a thing, plus the dynamic <see cref="SqlServerBadActorPrefix"/> family: the lead-blocker
+    /// session, the Agent job furthest past its history (#3693), the two object anomalies' table and the two query facts' top
+    /// query or plan (#6640). No edge reaches the two anomaly keys.
     /// </summary>
     public static readonly IReadOnlyList<string> SqlServerKeys = new[]
     {
@@ -67,12 +50,9 @@ public static class FactIdentity
     public const string SqlServerBadActorPrefix = "BAD_ACTOR_";
 
     /// <summary>
-    /// The PostgreSQL-target keys that name a thing, each through the seam its collector already fills: the session-holder
-    /// facts carry "application as role" in <see cref="Fact.ObjectName"/> and the database in
-    /// <see cref="Fact.DatabaseName"/>, the lock-wait rollup its top relation, the vacuum and bloat facts their table or
-    /// index, the xmin hold its <c>source:holder</c> subject, the replication facts the standby's
-    /// <c>application_name</c> or the slot. <see cref="PgTargetFactKeys.BadActorKeyPrefix"/> is the dynamic family
-    /// (<c>queryid</c> is the name).
+    /// The PostgreSQL-target keys that name a thing, each through a field its collector already fills
+    /// (<see cref="Fact.ObjectName"/>, <see cref="Fact.DatabaseName"/>).
+    /// <see cref="PgTargetFactKeys.BadActorKeyPrefix"/> is the dynamic family (<c>queryid</c> is the name).
     /// </summary>
     public static readonly IReadOnlyList<string> PostgresKeys = new[]
     {
@@ -87,6 +67,7 @@ public static class FactIdentity
         PgTargetFactKeys.ReplicationLag,
         PgTargetFactKeys.SlotRetention,
         PgTargetFactKeys.SlotXmin,
+        PgTargetFactKeys.SlotDecodingSpill,
     };
 
     /// <summary>
@@ -154,7 +135,7 @@ public static class FactIdentity
             return subject is null ? null : $"horizon holder `{subject}`";
         if (key == PgTargetFactKeys.ReplicationLag)
             return subject is null ? null : $"standby `{subject}`";
-        if (key == PgTargetFactKeys.SlotRetention || key == PgTargetFactKeys.SlotXmin)
+        if (key == PgTargetFactKeys.SlotRetention || key == PgTargetFactKeys.SlotXmin || key == PgTargetFactKeys.SlotDecodingSpill)
             return subject is null ? null : InDatabase($"slot `{subject}`", fact.DatabaseName);
 
         return null;
@@ -202,12 +183,9 @@ public static class FactIdentity
     }
 
     /// <summary>
-    /// The sentence a root's investigation gains per named hop, with a leading space:
-    /// <c> Behind it: `PG_IDLE_IN_TRANSACTION` (severity 1.20) — `billing-worker as billing` on `appdb`: billing-worker
-    /// as billing idle in transaction for 15 min — …</c>. The identity is the label, and the hop's composed
-    /// <paramref name="headline"/> follows. A composer that names its subject in its headline says the name twice,
-    /// which is accepted over a dedupe that would drop the database or the identity. A hop with no composable advice
-    /// gets the identity alone.
+    /// The sentence a root's investigation gains per named hop, with a leading space: the identity as label, then
+    /// <paramref name="headline"/> (identity alone when there is none). A repeated name is not deduped, because that would drop
+    /// the database or the identity.
     /// </summary>
     public static string Sentence(NamedHop hop, string? headline)
     {

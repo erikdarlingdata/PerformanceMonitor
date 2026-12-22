@@ -12,30 +12,22 @@ using System.Globalization;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Extracts the numeric half of an alert's display text for the history stores' fallback path (#1830). A plain
-/// <c>double.TryParse(text.TrimEnd('%'))</c> fails on a decorated value such as <c>"87% (Total CPU)"</c> and its
-/// <c>: 0</c> arm stored 0 for every High CPU alert. Producers should pass real numerics on the
-/// <c>AlertOutcome</c>. This parser keeps a text-only alert from coining a silent 0.
+/// Extracts the number from an alert's display text for the history stores' fallback (#1830), since a plain
+/// <c>double.TryParse</c> fails on <c>"87% (Total CPU)"</c> and would store 0. Producers should pass real numerics
+/// on <c>AlertOutcome</c>.
 ///
-/// <para>Parses with <see cref="CultureInfo.CurrentCulture"/> on purpose: producers format display text with
-/// CurrentCulture, so a de-DE <c>"92,5%"</c> must parse as 92.5. InvariantCulture would break those locales.</para>
-///
-/// <para>Grouped numbers are understood. <c>AlertContextBuilders</c> formats detail fields with <c>"N0"</c>, and
-/// an en-US <c>"1,234"</c> would otherwise store 1. In de-DE the group separator is <c>.</c>, so
-/// <c>"1.234"</c> would too.</para>
+/// <para>Uses <see cref="CultureInfo.CurrentCulture"/> because producers format with it (de-DE <c>"92,5%"</c>).
+/// Grouped numbers are understood: <c>"N0"</c> output like <c>"1,234"</c> would otherwise store 1.</para>
 /// </summary>
 public static class AlertValueParser
 {
     /// <summary>
-    /// The first number appearing ANYWHERE in <paramref name="text"/> (sign, digits, culture group separators,
-    /// culture decimal separator; anything before or after it is ignored), or <paramref name="fallback"/> when
-    /// the text carries no digit at all (state strings like <c>"PRIMARY"</c>, since the history column is NOT NULL).
+    /// The first number ANYWHERE in <paramref name="text"/> (sign, digits, culture group and decimal separators), or
+    /// <paramref name="fallback"/> with no digit (state strings like <c>"PRIMARY"</c>; the column is NOT NULL).
     ///
-    /// <para>Anywhere, not "leading" (#1881): the scan skips non-digits, so <c>"PostgreSQL 18"</c> yields 18 and
-    /// <c>"Sales2024"</c> yields 2024. It is not tightened because <c>Store Disk Pressure</c>'s text is
-    /// <c>"The monitor store's disk volume has only 7% free (…)"</c>, where the percent-free does not lead and a
-    /// stored 0 would mean a FULL volume. Instead a measurement metric passes
-    /// <c>AlertOutcome.NumericCurrentValue</c>, and a STATE metric passes an explicit 0 and joins
+    /// <para>Anywhere, not leading (#1881): <c>"PostgreSQL 18"</c> yields 18. It stays loose because Store Disk
+    /// Pressure's text has its percent-free mid-sentence, and a stored 0 would mean a FULL volume. Measurement metrics
+    /// pass <c>AlertOutcome.NumericCurrentValue</c>, and STATE metrics pass 0 and join
     /// <c>AlertMetricClassifier.IsStateOnly</c>, so neither reaches this scan.</para>
     /// </summary>
     public static double ParseOrDefault(string? text, double fallback = 0)
@@ -123,13 +115,10 @@ public static class AlertValueParser
     private const int GroupSize = 3;
 
     /// <summary>
-    /// Whether a WELL-FORMED group boundary starts at <paramref name="at"/>: the culture's group separator
-    /// followed by exactly <see cref="GroupSize"/> digits and then a non-digit.
-    ///
-    /// <para>.NET's <c>AllowThousands</c> does not validate group placement (<c>double.Parse("1,2,3", en-US)</c>
-    /// returns 123), so trusting it would fuse any comma-joined list into one number. Requiring a full group
-    /// reads <c>"1,234"</c> as 1234 while <c>"1,5"</c>, <c>"55,66"</c> and <c>"1,2,3"</c> stop at the first run.
-    /// Cultures that group by other than three (hi-IN) keep the leading run.</para>
+    /// Whether a well-formed group starts at <paramref name="at"/>: the group separator, exactly
+    /// <see cref="GroupSize"/> digits, then a non-digit. <c>AllowThousands</c> does not validate placement
+    /// (<c>"1,2,3"</c> parses as 123), so <c>"1,5"</c>, <c>"55,66"</c> and <c>"1,2,3"</c> stop at the first run.
+    /// Cultures that group by other than three (hi-IN) keep the leading run.
     /// </summary>
     private static bool IsGroup(ReadOnlySpan<char> span, int at, string groupSeparator)
     {

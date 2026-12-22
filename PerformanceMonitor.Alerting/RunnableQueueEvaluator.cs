@@ -15,16 +15,15 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One COLLECTION of the Runnable Queue alert's read (#5641): everything <c>cpu_scheduler_stats</c> holds for one
-/// <c>collection_time</c>, folded to one number. The collector can write several rows for one collection_time, each
-/// covering a subset of schedulers while still saying the full <c>scheduler_count</c> (#5710), so averaging rows is
-/// wrong. One row uses its own <c>avg_runnable_tasks_count</c>, several use <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c>.
+/// One COLLECTION of the Runnable Queue read (#5641). One <c>collection_time</c> can have several rows, each covering
+/// some schedulers yet stating the full <c>scheduler_count</c> (#5710), so averaging rows is wrong: several rows use
+/// <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c>.
 /// </summary>
 /// <param name="CollectionTime">The collection's <c>collection_time</c> (naive UTC, microseconds kept).</param>
-/// <param name="PerScheduler">Runnable tasks per visible online scheduler for the whole collection. Never the
-/// node or offline-CPU columns (#5656).</param>
-/// <param name="TotalRunnableTasks">The collection's <c>SUM(total_runnable_tasks_count)</c>. Null when the column was NULL.</param>
-/// <param name="SchedulerCount">The collection's <c>MAX(scheduler_count)</c>. Null when the column was NULL.</param>
+/// <param name="PerScheduler">Runnable tasks per visible online scheduler. Never the node or offline-CPU columns
+/// (#5656).</param>
+/// <param name="TotalRunnableTasks">The collection's <c>SUM(total_runnable_tasks_count)</c>, or null.</param>
+/// <param name="SchedulerCount">The collection's <c>MAX(scheduler_count)</c>, or null.</param>
 public sealed record RunnableQueueSample(
     DateTime CollectionTime,
     double PerScheduler,
@@ -32,12 +31,11 @@ public sealed record RunnableQueueSample(
     int? SchedulerCount);
 
 /// <summary>
-/// The collections <see cref="RunnableQueueEvaluator.Read"/> judged at one evaluation time: the average, how many
-/// collections it covers and how long they span, plus the newest collection's details.
+/// The collections <see cref="RunnableQueueEvaluator.Read"/> judged at one evaluation time.
 /// </summary>
-/// <param name="AveragePerScheduler">The average of the covered collections' <see cref="RunnableQueueSample.PerScheduler"/>.</param>
+/// <param name="AveragePerScheduler">The average of <see cref="RunnableQueueSample.PerScheduler"/>.</param>
 /// <param name="SampleCount">How many collections the average covers.</param>
-/// <param name="SpanMinutes">Whole minutes from the oldest covered collection to the evaluation time (at least 1).</param>
+/// <param name="SpanMinutes">Whole minutes from the oldest covered collection to the evaluation (at least 1).</param>
 /// <param name="SchedulerCount">The newest collection's scheduler count.</param>
 /// <param name="LatestTotalRunnableTasks">The newest collection's total runnable tasks.</param>
 /// <param name="NewestCollectionTime">The newest collection's time (naive UTC).</param>
@@ -50,19 +48,14 @@ public sealed record RunnableQueueReading(
     DateTime NewestCollectionTime);
 
 /// <summary>
-/// Grades the Runnable Queue alert (#5641): runnable tasks per visible online scheduler, averaged over the stored
+/// Grades the Runnable Queue alert (#5641): runnable tasks per visible online scheduler, averaged over stored
 /// <c>cpu_scheduler_stats</c> collections.
-/// <para>At evaluation time t: if <see cref="MinimumSamples"/> or more collections fall within
-/// <see cref="WindowMinutes"/> of t, the value is their average. Otherwise, if the newest 3 all fall within
-/// <see cref="FallbackWindowMinutes"/>, it is the average of those 3. Otherwise there is no evaluation: the alert
-/// neither fires nor clears. A standing alert with no evaluation for <see cref="StaleIncidentMinutes"/> is resolved
-/// by the engine.</para>
-/// <para>The fallback exists because a late collector left the 5-minute rule blind exactly when the alert mattered.
-/// The window scales with the cadence (#5709) because the Low-Impact preset collects every 5 minutes, so a fixed
-/// 10-minute window almost never held three collections. The cadence is the median gap over the
-/// <see cref="ReadLookbackMinutes"/>-minute read, so it is what the collector actually delivered.</para>
-/// <para>The bars (see the tests and #5641) were set from a production measurement: no healthy server reached 16
-/// and few reached 8.</para>
+/// <para>The average covers <see cref="WindowMinutes"/> if it holds <see cref="MinimumSamples"/> collections, else
+/// the newest <see cref="MinimumSamples"/> if all fall within <see cref="FallbackWindowMinutes"/>, else there is no
+/// evaluation: the alert neither fires nor clears. A standing alert with none for <see cref="StaleIncidentMinutes"/> is
+/// resolved by the engine.</para>
+/// <para>The fallback covers a late collector, and its window scales with the delivered cadence (median gap, #5709),
+/// because some presets collect slowly.</para>
 /// </summary>
 public static class RunnableQueueEvaluator
 {
@@ -261,7 +254,7 @@ public static class RunnableQueueEvaluator
     /// <summary>One reading over a bar.</summary>
     /// <param name="Severity">Warning, or Critical when the average reached the Critical bar.</param>
     /// <param name="AveragePerScheduler">The collections' average (two decimals).</param>
-    /// <param name="BarCrossed">The bar of <paramref name="Severity"/>: the threshold the alert row stores.</param>
+    /// <param name="BarCrossed">The bar of <paramref name="Severity"/>, the threshold the alert row stores.</param>
     /// <param name="SampleCount">How many collections the average covers.</param>
     /// <param name="SpanMinutes">Whole minutes from the oldest covered collection to the evaluation.</param>
     /// <param name="SchedulerCount">The newest collection's scheduler count.</param>

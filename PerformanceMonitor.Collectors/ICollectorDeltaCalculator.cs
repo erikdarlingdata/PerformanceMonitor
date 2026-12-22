@@ -14,11 +14,10 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// #4428: the outcome of <see cref="ICollectorDeltaCalculator.DecideRow"/>.
 /// </summary>
-/// <param name="AnyReset">True when at least one family's current value read smaller than the calculator's cached
-/// value for it. False reports no row-level restart.</param>
-/// <param name="CreditedInGap">When <see cref="AnyReset"/> is true, whether the #2235 series-age test places the
-/// restart inside the gap since the previous pass.</param>
-/// <param name="IntervalSeconds">The interval to report when <see cref="CreditedInGap"/> is true, otherwise 0.</param>
+/// <param name="AnyReset">Some family read lower than its cached value.</param>
+/// <param name="CreditedInGap">With <see cref="AnyReset"/>, the #2235 series-age test places the restart inside the
+/// gap since the previous pass.</param>
+/// <param name="IntervalSeconds">The interval to report when <see cref="CreditedInGap"/>, else 0.</param>
 public readonly record struct RowResetDecision(bool AnyReset = false, bool CreditedInGap = false, int IntervalSeconds = 0);
 
 /// <summary>
@@ -64,17 +63,11 @@ public interface ICollectorDeltaCalculator
         out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0);
 
     /// <summary>
-    /// As <see cref="CalculateDeltaWithInterval"/>, for a counter whose series can restart under a brand-new key (#2235).
-    /// <c>query_stats</c> keys on <c>plan_handle</c>, which changes on every recompile, so a churning plan presents a
-    /// fresh key on nearly every sighting and the first sighting reports 0. That discards most of the server's CPU and
-    /// is invisible, because the reset branch reports <c>interval = 0</c> only when the same key reappears lower.
-    ///
-    /// <para><paramref name="seriesAgeSeconds"/> is how long ago the counter series began on the source's clock, an age
-    /// and not a timestamp. A DMV <c>creation_time</c> is local server time while collection times are UTC, so
-    /// <c>DATEDIFF(SECOND, qs.creation_time, GETDATE())</c> is evaluated where both clocks agree. Null behaves exactly
-    /// as <see cref="CalculateDeltaWithInterval"/>.</para>
-    ///
-    /// <para>Default-implemented as a pass-through so existing implementers keep compiling.</para>
+    /// As <see cref="CalculateDeltaWithInterval"/>, for a series that restarts under a new key (#2235): <c>query_stats</c>
+    /// keys on <c>plan_handle</c>, which changes on recompile, so first sightings would report 0 and lose most CPU.
+    /// <para><paramref name="seriesAgeSeconds"/> is an age, not a timestamp, taken with <c>DATEDIFF</c> against
+    /// <c>GETDATE()</c> because DMV <c>creation_time</c> is local and collection times are UTC. Null behaves as
+    /// <see cref="CalculateDeltaWithInterval"/>.</para>
     /// </summary>
     long CalculateDeltaWithSeriesAge(int serverId, string collectorName, string key, long currentValue,
         int? seriesAgeSeconds, out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
@@ -82,48 +75,30 @@ public interface ICollectorDeltaCalculator
             collectionTime, maxGapSeconds);
 
     /// <summary>
-    /// #4428: peeks whether any family in <paramref name="counters"/> would restart under <paramref name="key"/>,
-    /// without updating any cached baseline, so a caller with several counters on one row identity decides the reset
-    /// row-coherently.
-    ///
-    /// <para>Per family, a counter that shrank is reported unknowable, but a sibling counter of the same row that
-    /// already re-grew past its pre-restart value looks like an ordinary increase. So if any family would reset (its
-    /// current value is smaller than the cached one under <paramref name="key"/>) the whole row is a reset. Then the
-    /// #2235 series-age test decides: if <paramref name="seriesAgeSeconds"/> places the restart inside the gap since
-    /// the previous pass, every delta is "current value since the restart", otherwise every counter is unknowable
-    /// (0, 0).</para>
-    ///
-    /// <para>A peek: it does not advance the pass window, and the per-family <see cref="CalculateDeltaWithSeriesAge"/>
-    /// calls do the real update. The default reports no reset, which the shared
-    /// <see cref="CollectorDeltaCalculator"/> both SKUs run overrides.</para>
+    /// #4428: peeks whether any family in <paramref name="counters"/> would reset under <paramref name="key"/>, updating
+    /// nothing. A sibling that already re-grew past its pre-restart value looks like an increase, so if any family resets
+    /// the whole row does. <paramref name="seriesAgeSeconds"/> (#2235) then decides: restart inside the gap credits
+    /// current values, else (0, 0). The default reports no reset.
     /// </summary>
-    /// <param name="counters">Every family of the row, name paired with current value, from the same pass and key.</param>
+    /// <param name="counters">Every family of the row, name and current value, from one pass and key.</param>
     RowResetDecision DecideRow(int serverId, IReadOnlyList<(string Family, long Current)> counters, string key,
         int? seriesAgeSeconds, DateTime? collectionTime, int maxGapSeconds)
         => default;
 
     /// <summary>
-    /// #4428: rolls a caller-named pass window forward when <paramref name="observedTime"/> is new for
-    /// (<paramref name="serverId"/>, <paramref name="group"/>) and returns the previous value. It is the bookkeeping
-    /// <see cref="DecideRow"/> keeps on the collector's clock, for a definition that places a restart on a different
-    /// clock (a source's own <c>now()</c>). <paramref name="group"/> must not collide with any <c>collectorName</c>
-    /// an ordinary delta call passes. The default returns null.
+    /// #4428: rolls a caller-named pass window forward when <paramref name="observedTime"/> is new and returns the
+    /// previous value, for a restart placed on a source's own clock. <paramref name="group"/> must not collide with any
+    /// <c>collectorName</c>. The default returns null.
     /// </summary>
     DateTime? PreviousPass(int serverId, string group, DateTime observedTime)
         => null;
 
     /// <summary>
-    /// Forgets every baseline and pass window cached for <paramref name="serverId"/>, because the counters behind
-    /// that id are not the ones the baselines were read from (#3653 A5, #3540). Only a definition sees a discontinuity
-    /// that happens while the server stays monitored (instance restart, a listener landing on another replica,
-    /// <c>pg_stat_statements_reset()</c>), and it must act before its own subtraction, so it forgets through the same
-    /// handle it subtracts through (see <see cref="ServerEpoch"/>).
-    ///
-    /// <para><paramref name="discontinuity"/> is a one-line account of what changed for the host to log, since the
-    /// definition has no logger. Null when the caller has nothing to say.</para>
-    ///
-    /// <para>The default is a no-op. The shared <see cref="CollectorDeltaCalculator"/> overrides it, and an
-    /// implementation that caches baselines and inherits the no-op has the continuity bug.</para>
+    /// Forgets every baseline and pass window for <paramref name="serverId"/> when its counters are not the ones the
+    /// baselines came from (#3653, #3540): restart, listener moving replica, <c>pg_stat_statements_reset()</c>. The
+    /// definition must call it before subtracting, through the same handle (see <see cref="ServerEpoch"/>).
+    /// <para><paramref name="discontinuity"/> is a one-line account for the host to log.</para>
+    /// <para>The default is a no-op, so an implementation that caches baselines must override it.</para>
     /// </summary>
     void ClearServer(int serverId, string? discontinuity = null)
     {
@@ -151,15 +126,9 @@ public interface ICollectorDeltaCalculator
     static readonly IReadOnlyDictionary<string, long> EmptyBaselines = new Dictionary<string, long>(0);
 
     /// <summary>
-    /// #4428: rebases every cached value for the named delta groups on <paramref name="serverId"/> to zero, keeping each
-    /// key's timestamp. It follows a server-wide counter clear (<c>DBCC SQLPERF(@wait_stat_name, CLEAR)</c>), where every
-    /// counter dropped to near zero at once, so the next delta reports the current value as the delta since the clear
-    /// instead of the reset branch's (0, 0) for hundreds of keys.
-    ///
-    /// <para>The slice between the previous pass and the clear is lost, and the pass's per-second rate is slightly
-    /// understated, because the interval still spans back to the old timestamp.</para>
-    ///
-    /// <para>The default is a no-op.</para>
+    /// #4428: rebases cached values for the named groups on <paramref name="serverId"/> to zero, keeping timestamps,
+    /// after <c>DBCC SQLPERF(@wait_stat_name, CLEAR)</c>, so the next delta is the value since the clear, not (0, 0).
+    /// The default is a no-op.
     /// </summary>
     void RebaseFamiliesToZero(int serverId, IEnumerable<string> collectorNames)
     {
@@ -184,12 +153,11 @@ public interface ICollectorDeltaCalculator
         => Array.Empty<string>();
 
     /// <summary>
-    /// #7419: captures the cached baseline of every (group, key) pair on <paramref name="serverId"/> and the pass window
-    /// of every group before a collector's read advances them for <paramref name="collectionTime"/>. The default returns null.
+    /// #7419: captures the cached baselines and pass windows on <paramref name="serverId"/> before a read advances them.
+    /// The default returns null.
     /// </summary>
-    /// <param name="keepNewKeys">True leaves a key first seen by the run in place on restore, so its next delta is one
-    /// interval. False removes it, so the next run credits its whole count on its own evidence that the counters began
-    /// since the previous run: query_stats (#7419) through its series age, pg_statement_stats through stats_since (#7189).</param>
+    /// <param name="keepNewKeys">True keeps a key first seen by the run on restore. False removes it, so the next run
+    /// credits its whole count: query_stats by series age (#7419), pg_statement_stats by stats_since (#7189).</param>
     IDeltaBaselineSnapshot? CaptureBaselines(int serverId, IReadOnlyList<string> groups, IReadOnlyCollection<string> keys, DateTime collectionTime, bool keepNewKeys = false)
         => null;
 
@@ -226,13 +194,12 @@ public interface ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// #9533: after a read that returned only the keys changed since its watermark, keeps the baselines of the keys it
-    /// did not return as fresh as an idle read would. Every key in <paramref name="returned"/> (key to its
-    /// <c>last_execution_time</c>) is remembered under <paramref name="scope"/>. When <paramref name="advance"/> is true,
-    /// a remembered key the read did not return and not before <paramref name="windowStart"/> has its baseline timestamp
-    /// in each of <paramref name="groups"/> moved to <paramref name="time"/> (value untouched) and each group's pass
-    /// window rolls to <paramref name="time"/>. A remembered key before <paramref name="windowStart"/> is forgotten, and a
-    /// null <paramref name="windowStart"/> forgets and advances nothing.
+    /// #9533: after a read of only the keys changed since the watermark, keeps unreturned keys' baselines as fresh as an
+    /// idle read would. <paramref name="returned"/> keys (with <c>last_execution_time</c>) are remembered under
+    /// <paramref name="scope"/>. With <paramref name="advance"/>, a remembered unreturned key not before
+    /// <paramref name="windowStart"/> has its baseline time (not value) moved to <paramref name="time"/> in each of
+    /// <paramref name="groups"/>, and each pass window rolls. Older keys are forgotten. A null
+    /// <paramref name="windowStart"/> does nothing.
     /// </summary>
     void AdvanceUnreturnedBaselines(int serverId, string scope, IReadOnlyList<string> groups,
         IReadOnlyDictionary<string, DateTime> returned, DateTime? windowStart, bool advance, DateTime time)

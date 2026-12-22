@@ -87,35 +87,26 @@ public sealed class StaleWaitWindow
 }
 
 /// <summary>
-/// #8924: the last answer of each <see cref="DarlingStoreTableHealthReader"/> read, held in process for <see cref="Lifetime"/>.
-/// The table and index statements call a size function for every relation and index, chunks included, so each is slow on a store
-/// with thousands of indexes however few rows the caller asks for. The catalogs move slowly, so a repeat inside the lifetime answers
-/// from the held rows and a caller cuts them (top, offset, candidates only, section) afterwards.
+/// #8924: holds each <see cref="DarlingStoreTableHealthReader"/> read in process for <see cref="Lifetime"/>, because the statements call a
+/// size function per relation and are slow on a store with many chunks. Callers cut the held rows (top, offset, section) afterwards.
 ///
-/// <para>Key: one cache per <see cref="NpgsqlDataSource"/> (<see cref="For"/>), because what a role may see in the catalogs is part of
-/// the answer. The MCP tool and the web route use their host's data source, and the Viewer holds a cache on its data service.</para>
+/// <para>One cache per <see cref="NpgsqlDataSource"/> (<see cref="For"/>), since what a role sees in the catalogs is part of the
+/// answer. The MCP tool and web route use their host's data source, and the Viewer holds its own cache on its data service.</para>
 ///
-/// <para>Single flight (#9224): a call that arrives while a read of a part is running waits for it instead of starting another. The
-/// read runs under no caller's token (each statement is bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/>), and a caller's
-/// token ends only its wait. A part never read, or whose first read failed or ran past its limit, holds nothing, so the call reads
-/// inline and the next call after a failure reads again.</para>
+/// <para>Single flight (#9224): a call during a running read waits for it. The read runs under no caller's token (each statement is
+/// bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/>), and a caller's token ends only its wait. A part never read, or whose
+/// first read failed, holds nothing and is read inline.</para>
 ///
-/// <para>Lifetime: five minutes, as the other held reads whose figures move slowly (<c>ReadAdmission.FleetCachedRoutes</c>,
-/// <c>ReadAdmission.ServerHeldRoutes</c>, the Viewer's store size), counted from when the read finished.</para>
+/// <para>Past <see cref="Lifetime"/> (#9224) a held part is returned at once with its <see cref="StoreHealthRead{T}.ReadAtUtc"/> and ONE
+/// refresh starts behind it, at most one per part per lifetime counted from the last attempt. A failed refresh keeps the held part and
+/// <see cref="OnReadFailed"/> says so once. <see cref="WarmAsync"/> reads every part at service start. <c>fresh</c> drops the held part
+/// and waits.</para>
 ///
-/// <para>Held first, refreshed behind (#9224): a cold pass takes seconds on a store with thousands of chunks, more than a caller should
-/// wait. So a held part is never waited for: past <see cref="Lifetime"/> the call gets it at once, with its own
-/// <see cref="StoreHealthRead{T}.ReadAtUtc"/>, and starts ONE read behind it. At most one refresh starts per part per
-/// <see cref="Lifetime"/>, counted from the last attempt, so a failed refresh (the held part is kept and <see cref="OnReadFailed"/> says so
-/// once) is retried by the first call a <see cref="Lifetime"/> after it. <see cref="WarmAsync"/> takes the first pass of every part at
-/// service start. <c>fresh</c> drops the held part and waits for a new read.</para>
-///
-/// <para>Cap on a held part (#11714): after a long quiet spell the held part is as old as the spell. A caller that passes
-/// <c>waitWhenOverCap</c> (the MCP tool and the web route) is held to <see cref="StaleCap"/>: an older part is not answered at once. The
-/// call starts the one refresh (or joins the one running) and waits for it, for ONE <see cref="DefaultStaleWaitBudget"/> for the whole
-/// call (a <see cref="StaleWaitWindow"/>), because the tool starts every part's refresh (<see cref="StartStaleRefresh"/>) before it waits
-/// on any. A refresh that runs past the window, fails, or is not started because one failed less than a <see cref="Lifetime"/> ago
-/// leaves the part held, with <see cref="StoreHealthRead{T}.StaleWait"/> saying which.</para>
+/// <para>Cap (#11714): a caller passing <c>waitWhenOverCap</c> (the MCP tool and web route) is not handed a part older than
+/// <see cref="StaleCap"/> at once. It waits for the refresh, for one <see cref="DefaultStaleWaitBudget"/> across the whole call
+/// (<see cref="StaleWaitWindow"/>), so the tool starts every part's refresh (<see cref="StartStaleRefresh"/>) before waiting. If the
+/// refresh runs past it, fails, or is not started after a recent failure, the part stays held and
+/// <see cref="StoreHealthRead{T}.StaleWait"/> says which.</para>
 /// </summary>
 public sealed class DarlingStoreTableHealthCache
 {

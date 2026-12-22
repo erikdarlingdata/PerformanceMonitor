@@ -45,12 +45,11 @@ public static partial class DarlingWebEndpoints
     internal const int MaxDismissMetricNameLength = 512;
 
     /// <summary>
-    /// <c>POST /api/alert-history/dismiss</c>: marks the listed Alert History rows dismissed, the web twin of the Viewer's Dismiss
-    /// Selected. The body is <c>{"alerts":[{"alert_time":"…","server_id":1,"metric_name":"…"}]}</c>, the identity from the row
-    /// <c>get_alert_history</c> returned. <c>application/json</c> is required (415), and a read-only seat is refused by the host's write
-    /// gate. The write runs on the <c>viewer</c> pool, whose only privilege is the column-level <c>UPDATE (dismissed)</c> on
-    /// <c>config_alert_log</c>. Keys are deduped, and a key naming no row is counted in <c>unknown</c>. 200 answers
-    /// <c>{requested, dismissed, already_dismissed, unknown}</c>.
+    /// <c>POST /api/alert-history/dismiss</c>: the web twin of the Viewer's Dismiss Selected. Rows are identified by the
+    /// <c>alert_time</c>, <c>server_id</c> and <c>metric_name</c> that <c>get_alert_history</c> returned. Requires
+    /// <c>application/json</c> (415), and the host's write gate refuses a read-only seat. It writes on the <c>viewer</c>
+    /// pool, whose only privilege there is the column-level <c>UPDATE (dismissed)</c> on <c>config_alert_log</c>. Keys are
+    /// deduped, and one naming no row counts in <c>unknown</c>.
     /// </summary>
     private static void MapAlertHistoryDismiss(WebApplication app, NpgsqlDataSource postgres, ILogger logger)
     {
@@ -163,16 +162,13 @@ public static partial class DarlingWebEndpoints
     internal const int MaxInvestigationWriteBodyBytes = 64 * 1024;
 
     /// <summary>
-    /// The three investigation writes a person makes (#6265, #5632), the web's twins of the Viewer's: <c>PUT /api/investigation-requests/{id}/close</c>
-    /// (body <c>{reason}</c>), <c>PUT /api/investigation-notes</c> (body <c>{note_text, server_id?, metric_name?, days?}</c>, approved as
-    /// written) and <c>PUT /api/investigation-practice-requests/{id}</c>. They call the Viewer's storage code
-    /// (<see cref="InvestigationRequestStore.CloseRequestAsync"/>, <see cref="InvestigationRequestStore.WriteNoteAsync"/>,
-    /// <see cref="InvestigationPracticeStore.OpenAsync"/>), so the journal rows <c>closed</c>, <c>note_written</c> and <c>opened</c> are
-    /// the same, by <c>person:&lt;signed-in name&gt;</c>. <c>application/json</c> is required and a read-only seat is refused by the write
-    /// gate. A store login without the admin role gets 403 with <see cref="InvestigationWriteRefusedMessage"/>. Each route needs a signed-in
-    /// admin (<see cref="DarlingWebSeat.IsSignedInAdmin"/>), else 403 with <see cref="InvestigationWriteSignInMessage"/> and nothing is
-    /// written. An agent's MCP token is not a web sign-in. 400 for a refused value, 404 for an unknown request or case, 409 for a request
-    /// that cannot be closed or a case that cannot be replayed, a fixed-sentence 500 or 503 otherwise.
+    /// The three investigation writes a person makes (#6265, #5632), web twins of the Viewer's: close a request, write a note
+    /// and open a practice request. They call the Viewer's storage code, so the journal rows match, by
+    /// <c>person:&lt;signed-in name&gt;</c>. Each needs <c>application/json</c>, a seat the write gate admits and a signed-in
+    /// admin (<see cref="DarlingWebSeat.IsSignedInAdmin"/>), else 403 with <see cref="InvestigationWriteSignInMessage"/> and
+    /// nothing written. An agent's MCP token is not a web sign-in. A store login without the admin role gets 403 with
+    /// <see cref="InvestigationWriteRefusedMessage"/>. A refused value is 400, an unknown request or case 404, a request that
+    /// cannot be closed or case that cannot be replayed 409, and other failures a fixed-sentence 500 or 503.
     /// </summary>
     internal static void MapInvestigationPersonWrites(WebApplication app, NpgsqlDataSource postgres, ILogger logger, bool managedStore = false,
         WebAdminArm? adminArm = null)
@@ -449,14 +445,13 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The feedback routes (#5913): <c>GET /api/investigation-feedback</c> lists the reported requests of the last <c>hours_back</c> hours
-    /// (default 168, at most 2160) with their feedback and the false-positive counts per alert family, and
-    /// <c>PUT /api/investigation-feedback/{requestId}</c> records the signed-in person's feedback on one report. The write needs
-    /// <c>application/json</c> and is gated by the host's write gate. 400 for a value <see cref="InvestigationFeedbackRules"/> refuses,
-    /// 404 for an unknown request, 409 for a request with no report, 403 with <see cref="FeedbackRefusedMessage"/> on a privilege refusal
-    /// (only an admin store login decides), a fixed-sentence 500 or 503 otherwise. The author is the seat's
-    /// <see cref="DarlingWebSeat.EditorPrincipal"/> through <see cref="InvestigationFeedbackRules.AuthorFromIdentity"/>, and a second
-    /// record by the same author replaces the first. Bodies go through the statement sweep (#4348).
+    /// The feedback routes (#5913): <c>GET /api/investigation-feedback</c> lists reported requests with their feedback and
+    /// false-positive counts per alert family, and <c>PUT /api/investigation-feedback/{requestId}</c> records the signed-in
+    /// person's feedback on one report, through the host's write gate with <c>application/json</c>. It answers 400 for a value
+    /// <see cref="InvestigationFeedbackRules"/> refuses, 404 for an unknown request, 409 for a request with no report, 403
+    /// (<see cref="FeedbackRefusedMessage"/>) on a privilege refusal (only an admin store login decides), else a
+    /// fixed-sentence 500 or 503. A second record by the same author replaces the first. Bodies go through the statement
+    /// sweep (#4348).
     /// </summary>
     internal static void MapInvestigationFeedback(WebApplication app, NpgsqlDataSource postgres, ILogger logger, bool managedStore = false,
         WebAdminArm? adminArm = null)
@@ -578,15 +573,14 @@ public static partial class DarlingWebEndpoints
     internal const int InvestigationExportRetryAfterSeconds = 30;
 
     /// <summary>
-    /// The download of the investigation cases that have feedback (#6236): <c>GET /api/investigation-export?since=&amp;until=&amp;server=&amp;verdict=</c>
-    /// answers one case per line (<c>application/x-ndjson</c>, the bytes <c>--export-investigations</c> writes) as an attachment.
-    /// Both gates are required: a signed-in session with the admin role (<see cref="DarlingWebSeat.IsSignedInAdmin"/>) and a web login with
-    /// INSERT and UPDATE on the feedback table (<see cref="InvestigationFeedbackStore.CanRecordAsync"/>). The route is heavy from its first
-    /// call (<see cref="ReadAdmission.AlwaysHeavyRoutes"/>), one export runs at a time (a second answers 429 with Retry-After), and the
-    /// admission slot is released before the file is sent. <see cref="InvestigationFeedbackExport"/> masks text at the service's
-    /// <c>mcp.dataDetail</c> with the store's pseudonym key. Cases are written one at a time to a work file in the service's data folder
-    /// and sent through the same handle (deleted on close), so a refused case refuses the download and nothing is held in memory.
-    /// 400 for a date, verdict or server it cannot use.
+    /// The download of investigation cases that have feedback (#6236), one case per line (the bytes
+    /// <c>--export-investigations</c> writes). Both gates are required: a signed-in admin
+    /// (<see cref="DarlingWebSeat.IsSignedInAdmin"/>) and a web login with INSERT and UPDATE on the feedback table
+    /// (<see cref="InvestigationFeedbackStore.CanRecordAsync"/>). The route is heavy from its first call
+    /// (<see cref="ReadAdmission.AlwaysHeavyRoutes"/>), one export runs at a time (a second gets 429), and the admission slot
+    /// is released before the file is sent. <see cref="InvestigationFeedbackExport"/> masks text at the service's
+    /// <c>mcp.dataDetail</c> with the store's pseudonym key. Cases go one at a time to a work file that is sent through the
+    /// same handle (deleted on close), so a refused case refuses the download and nothing is held in memory.
     /// </summary>
     internal static void MapInvestigationExport(
         WebApplication app, NpgsqlDataSource postgres, ILogger logger, McpDataDetail dataDetail, IPseudonymKeySource? pseudonymKeys,

@@ -16,11 +16,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored session-state samples (<c>pg_session_states</c>), rolled up per BACKEND and not per sample: one row per session that held a
-/// transaction open in the window, however many captures saw it.
-/// <para>A session parked idle in transaction for two hours appears in 120 captures, and a raw read would report one problem 120 times and push every
-/// other session under the row limit. Grouping on the collector's synthetic backend id, which packs <c>backend_start</c> with the pid, makes a pid
-/// reused by a second backend inside the window two findings and not one merged average.</para>
+/// Reads <c>pg_session_states</c> rolled up per BACKEND, one row per session that held a transaction open in the
+/// window. Grouping is on the synthetic backend id (<c>backend_start</c> + pid), so a reused pid stays separate.
 /// </summary>
 public static class DarlingPgSessionStatesReader
 {
@@ -37,11 +34,9 @@ public static class DarlingPgSessionStatesReader
     public const int MinSustainedHolderSamples = 2;
 
     /// <summary>
-    /// The smallest peak horizon age that makes a sustained holder (#8092): ten thousand transactions assigned behind the session's snapshot or xid
-    /// at a sample.
-    /// <para>The age and not the duration supports the causal claim. A maintenance login running a 30 ms write every few minutes is the oldest holder in
-    /// every sample that sees it, at an age of 1 or 2, and nothing waited behind it. A transaction VACUUM is stuck behind is open while the instance
-    /// assigns xids, so its age climbs. This band is about dead rows. Hundreds of thousands is wraparound, judged against autovacuum_freeze_max_age elsewhere.</para>
+    /// The smallest peak horizon age that makes a sustained holder (#8092): transactions assigned behind the session's
+    /// snapshot or xid at a sample. Age, not duration, supports the causal claim: a repeated short write is always the
+    /// oldest holder at age 1 or 2. This band is about dead rows, not wraparound.
     /// </summary>
     public const long MinSustainedHolderHorizonAge = 10_000;
 
@@ -104,28 +99,17 @@ public static class DarlingPgSessionStatesReader
         string? LastQueryText = null);
 
     /// <summary>
-    /// One row per backend seen in the window, with its peaks and its identity from the most recent sample.
-    /// <para><c>horizon_holder_samples</c> is a COUNT and not a flag: the oldest xmin holder in one capture of a hundred is momentarily at the front of a
-    /// queue everything passes through, and in ninety-eight of them it is why vacuum reclaims nothing. A boolean cannot separate them.</para>
-    /// <para><c>peak_state_duration_ms</c> is the longest time in any state, so a long query counts. <c>peak_idle_in_transaction_duration_ms</c> covers only the
-    /// idle-in-transaction samples (-1 when there is none), and is the figure every "long idle in transaction" test reads (#12707).</para>
-    /// <para><c>peak_horizon_age</c> of <c>-1</c> means the session pinned NOTHING. It is the collector's sentinel, carried through <c>max()</c> because
-    /// -1 loses to every real age. An idle-in-transaction session under READ COMMITTED that only read, or whose write matched no rows, holds neither a snapshot
-    /// nor an xid and starves vacuum of nothing (measured on a live instance). A long idle-in-transaction duration without this column would talk somebody
-    /// into killing a harmless session.</para>
-    /// <para>Peaks and not averages: an average over a hundred samples of a monotonically growing transaction reports about half of what happened. The first and
-    /// last sample times and the sample count travel alongside.</para>
-    /// <para>Horizon holders sort first, then the longest transaction, worst-first as <c>DarlingPgBlockingReader</c> argues. Newest-first under a row limit could
-    /// omit the incident, and holders lead because theirs is the only row with a proven causal claim about the horizon.</para>
-    /// <para><c>capture_was_truncated</c> compares the collector's pre-limit count with the rows stored, per capture. The collector caps rows per capture, so
-    /// on an instance parking thousands of sessions the stored set is a worst-first sample.</para>
-    /// <para>#11776: one pass over the window, no join. The per-capture row count and reportable maximum are window functions over <c>PARTITION BY
-    /// collection_time</c> (one per capture, where <c>collection_id</c> is one per row), and the per-backend rollup is window aggregates over <c>PARTITION BY backend_id</c> read through
-    /// <c>DISTINCT ON (backend_id)</c>. <c>backend_id</c> is nullable and a partition and a <c>DISTINCT ON</c> group treat NULLs as equal, so those rows form
-    /// one group as under <c>GROUP BY</c>. A join on <c>IS NOT DISTINCT FROM</c> is neither hashable nor mergeable and plans as a nested loop quadratic in group count.</para>
-    /// <para>#7428: <c>last_query_text</c> is a scalar lookup in the select list and not a join, so it stays out of the rollup and the ORDER BY. PostgreSQL
-    /// evaluates an expensive select-list expression after the sort when a LIMIT bounds the result, so only the page's rows look anything up (EXPLAIN ANALYZE).
-    /// The text store's PRIMARY KEY is (server_id, queryid) (#2219), so the lookup cannot multiply. Query id 0 and NULL read as null.</para>
+    /// One row per backend seen in the window: peaks, plus identity from the latest sample.
+    /// <para><c>horizon_holder_samples</c> is a count, since one capture at the front of the queue proves nothing.
+    /// <c>peak_idle_in_transaction_duration_ms</c> covers only idle-in-transaction samples (-1 when none) and is what
+    /// every "long idle in transaction" test reads (#12707).</para>
+    /// <para><c>peak_horizon_age</c> -1 means the session pinned nothing: an idle READ COMMITTED transaction that only
+    /// read holds no snapshot or xid and does not starve vacuum.</para>
+    /// <para>Holders sort first, then longest transaction, so a row limit cannot omit the incident.</para>
+    /// <para>#11776: window functions, no join. NULL <c>backend_id</c> rows form one partition. A join on
+    /// <c>IS NOT DISTINCT FROM</c> plans as a quadratic nested loop.</para>
+    /// <para>#7428: <c>last_query_text</c> is a select-list scalar lookup, so PostgreSQL evaluates it after the sort and
+    /// only for the LIMIT page. The text key (server_id, queryid) is unique (#2219). Query id 0 and NULL read as null.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
     public const string PgSessionStatesSql = """
@@ -327,10 +311,8 @@ public static class DarlingPgSessionStatesReader
     }
 
     /// <summary>
-    /// How many captures in the window recorded any reportable session, and how many recorded none.
-    /// <para>The honest-empty denominator. <c>pg_session_states</c> is an EXCEPTION table like <c>pg_blocking_edges</c> and unlike
-    /// <c>pg_index_usage_stats</c>: the collector writes nothing when no session held a transaction open past the floor, so an absent capture and a healthy
-    /// one are identical in the stored rows. <c>collection_log</c> records a SUCCESS with zero rows, which is what this reads.</para>
+    /// How many captures in the window recorded a reportable session and how many recorded none. Read from
+    /// <c>collection_log</c>: <c>pg_session_states</c> is an exception table, so a healthy capture writes no rows.
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgSessionStatesCaptureCountsSql = """
@@ -366,62 +348,34 @@ public static class DarlingPgSessionStatesReader
         long? QueryId = null);
 
     /// <summary>
-    /// The single most recent <c>pg_session_states</c> capture for this server, filtered to sessions whose CURRENT query has run at least
-    /// <paramref name="thresholdMs"/>: the Postgres read behind the #2711 Long-Running Query alert.
-    /// <para>The single latest capture and not a window rollup, because "is a long query running RIGHT NOW" must not read a session whose peak crossed
-    /// the threshold ten minutes ago and has finished. A still-running session reappears in EVERY cycle with a growing duration, so it is in the latest capture.</para>
-    /// <para><paramref name="recencyMinutes"/> exists because the table is an EXCEPTION table: a healthy instance produces ZERO rows for a cycle, which must not
-    /// be confused with a stopped collector. Bounding "most recent" to a real window keeps an honest empty from going stale. The caller passes the fleet's
-    /// <c>OfflineThreshold</c> convention (30 minutes via <c>CollectionStoppedMinutesDefault</c>, #2794, <see cref="PerformanceMonitor.Common.ServerHealthBands"/>)
-    /// and not a tight multiple of the 1-minute cadence, because the delivered sweep cadence has been measured well behind the configured one under load, and a
-    /// tighter bound would keep the alert from firing on exactly the busy servers.</para>
-    /// <para>No query text: the collector stores none, to avoid accumulating literal parameter values, so the alert identifies a session by
-    /// pid, database and command tag.</para>
-    /// <para>Excludes idle-in-transaction sessions. PostgreSQL defines <c>pg_stat_activity.query_start</c> as the active query's start "OR IF STATE IS NOT
-    /// ACTIVE, when the last query was started", so <c>query_duration_ms</c> for an <c>idle in transaction</c> session measures how long ago its LAST query started.
-    /// A 5 ms UPDATE followed by 40 idle minutes would read like a 40 minute UPDATE, and the two need different fixes. This matches
-    /// <c>AlertEngine.CheckLongRunningQueriesAsync</c>, whose <c>sys.dm_exec_requests</c> has no row for an idle session.</para>
-    /// <para>The noise opt-outs, each mirroring a SQL Server sibling (#3539). <c>CheckLongRunningQueriesAsync</c> applies five switchable noise filters plus an
-    /// unconditional <c>session_id &gt; 50</c>. Without them <c>autovacuum</c> at minute 31, a nightly <c>pg_dump</c> or a manual <c>VACUUM</c> pages, and a
-    /// mute cannot match because there is no query text. The row carries <c>backend_type</c>, <c>application_name</c> and the whitelisted <c>command_tag</c>:</para>
+    /// The latest <c>pg_session_states</c> capture, filtered to sessions whose current query has run at least
+    /// <paramref name="thresholdMs"/>: the #2711 Long-Running Query alert. The latest capture, not a window rollup,
+    /// because the question is what is running now.
+    /// <para><paramref name="recencyMinutes"/> bounds "latest": a healthy instance stores no rows, so a stopped
+    /// collector must not look like a running query. The caller passes the 30 minute offline convention (#2794), not a
+    /// multiple of the cadence, which lags under load.</para>
+    /// <para>No query text is stored (literal parameter values), so a session is named by pid, database and tag.</para>
+    /// <para>Idle-in-transaction sessions are excluded: their <c>query_start</c> is when the LAST query started.</para>
+    /// <para>Noise opt-outs mirror the SQL Server filters (#3539), since there is no text to mute on:</para>
     /// <list type="bullet">
-    /// <item><b>Non-client backends</b> (unconditional): <c>backend_type &lt;&gt; 'client backend'</c> (autovacuum workers, walsenders, logical replication
-    /// workers, background workers), as SQL Server's <c>session_id &gt; 50</c>. NULL-safe in the INCLUDING direction: <c>backend_type</c> is a privileged
-    /// column that is NULL without <c>pg_monitor</c>, and dropping those rows would keep the alert from firing where the collector stamped <c>state_is_redacted</c>.</item>
-    /// <item><b>Maintenance statements</b> (unconditional): <c>command_tag</c> in <c>VACUUM</c>, <c>ANALYZE</c>, <c>REINDEX</c>, <c>CLUSTER</c>. A manual vacuum
-    /// runs an hour by design. The tag is the only handle here, so the exclusion lives in the read. <c>CREATE</c> is NOT in the list: the tag cannot tell
-    /// <c>CREATE INDEX CONCURRENTLY</c> from <c>CREATE TABLE AS SELECT</c>, so the read reports and the incident line shows the tag.</item>
-    /// <item><b>Dump and restore utilities</b> (the <c>{0}</c> placeholder, on the SHARED <c>longRunningQueryExcludeBackups</c> switch): <c>application_name</c>
-    /// in <c>pg_dump</c>, <c>pg_dumpall</c>, <c>pg_restore</c>, <c>pg_basebackup</c>, the names libpq's <c>fallback_application_name</c> gives them. Mirrors
-    /// <c>BackupsFilter</c> on the SAME knob. <c>psql</c> is NOT excluded, an ad-hoc long statement is a long-running query.</item>
-    /// <item><b>Idle in transaction</b> (unconditional): see above.</item>
+    /// <item>Non-client backends (always), as <c>session_id &gt; 50</c>. A NULL <c>backend_type</c> (no
+    /// <c>pg_monitor</c>) stays IN, or the alert never fires on redacted targets.</item>
+    /// <item><c>VACUUM</c>, <c>ANALYZE</c>, <c>REINDEX</c>, <c>CLUSTER</c> (always). Not <c>CREATE</c>: the tag cannot
+    /// tell <c>CREATE INDEX CONCURRENTLY</c> from <c>CREATE TABLE AS SELECT</c>.</item>
+    /// <item>Dump and restore <c>application_name</c>s (<c>{0}</c>, the shared <c>longRunningQueryExcludeBackups</c>
+    /// switch). <c>psql</c> stays in.</item>
     /// </list>
-    /// <para>The other three SQL Server switches have no PostgreSQL reading: <c>sp_server_diagnostics</c> and <c>XE_LIVE_TARGET_TVF</c> name SQL Server
-    /// internals, <c>WAITFOR</c>'s twin <c>pg_sleep</c> is invisible with no query text, and CDC's relative, logical replication workers, is out through
-    /// <c>backend_type</c>. <c>excludedDatabases</c> is the <c>candidates</c> CTE's third flag (<c>{3}</c>), applied ahead of the cap like the knob.</para>
-    /// <para>The opt-out knob (#3653 A5, Q5, #3743). <c>{1}</c> and <c>{2}</c> are the two arm expressions of the SHARED
-    /// <c>LongRunningQueryExclusions.BuildSqlPredicates</c> text (literal <c>FALSE</c> for an empty arm), built over <see cref="ExclusionProgramNameColumn"/>
-    /// and <see cref="ExclusionLoginNameColumn"/> with operands bound from <see cref="ExclusionFirstParameterOrdinal"/>, program prefixes first.
-    /// <c>application_name</c> is the <c>program_name</c> twin and <c>usename</c> the <c>login_name</c> twin: prefix for programs, whole name for logins,
-    /// case-insensitive, <c>%</c> and <c>_</c> escaped, a NULL column matching nothing. The builder lives in the alerting assembly, which this assembly does not
-    /// reference, so the host hands down the rendered text and its operands.</para>
-    /// <para>A <c>candidates</c> CTE with flags and not one more <c>AND NOT</c>, mirroring <c>DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate</c>. The knob
-    /// applies AHEAD of <c>LIMIT $4</c>: the sessions it names (a permanent ETL or replication worker) are the longest by construction, so a post-read filter would
-    /// let them fill the cap and blind the alert. The fire payload also needs how many were removed and WHICH ARM did it, so every over-threshold row is flagged once
-    /// per arm, the outer query keeps the unflagged rows under the cap, and the counts are scalars over the same CTE: one statement, one instant. The login count
-    /// is taken <c>AND NOT</c> the program flag so a session matching both counts once and the counts sum to the sessions removed. The counts are <c>count(*)</c>
-    /// and not <c>COUNT(DISTINCT session_id)</c>: <c>pg_stat_activity</c> has one row per backend, and <c>backend_id</c> and <c>pid</c> are nullable on a redacted
-    /// target, where a DISTINCT would drop the rows the receipt is for. The outer alias stays <c>s</c> like the inner so the pins on this text keep reading.</para>
-    /// <para>#3742: <c>excludedDatabases</c> is the third flag, for the same reason. Applying the list in C# after <c>LIMIT $4</c> let an excluded reporting
-    /// database's ETL fill the page with rows the filter discarded, so the alert came back short for every other database. The list rides the CTE as
-    /// <c>{3} AS excluded_by_database</c>, built by the shared builder's five-argument overload over <see cref="ExclusionDatabaseNameColumn"/> (exact,
-    /// case-insensitive, one <c>COALESCE(col, '') ILIKE $n ESCAPE '\'</c> term per entry, so a row with no database name is kept). Its operands bind AFTER the login
-    /// operands. Its count is taken <c>AND NOT</c> both knob flags, so a session the knob removes is the knob's whichever database it ran in. The database arm is LAST
-    /// because the knob is the specific instrument and the database list is the blunt shared one the blocking and deadlock arms also honour.</para>
-    /// <para>$1 server_id, $2 threshold (ms), $3 recency floor (naive UTC), $4 row limit, $5 onward the knob's operands then the database operands. <c>{0}</c> is the
-    /// switchable filter block. A PROPERTY and not a string field, because <c>DarlingPgReadSqlParsesLiveTests</c> parse-checks every static string field and a template
-    /// with a placeholder cannot parse. The two RENDERINGS below are the fields, with the knob and database list EMPTY, so the texts that reach the store on an
-    /// untouched knob are parse-checked. The alert tests' live class covers the set shapes.</para>
+    /// <para>The other SQL Server switches have no PostgreSQL equivalent.</para>
+    /// <para>Opt-out knob (#3653, #3743): <c>{1}</c> and <c>{2}</c> are the program and login arms of
+    /// <c>LongRunningQueryExclusions.BuildSqlPredicates</c>, <c>{3}</c> the <c>excludedDatabases</c> arm (#3742). The
+    /// host passes the rendered text because this assembly does not reference alerting.</para>
+    /// <para>All three are flags in the <c>candidates</c> CTE, applied AHEAD of <c>LIMIT $4</c>, so excluded long
+    /// sessions cannot fill the cap and blind the alert. Removed counts are attributed program, then login, then
+    /// database, so they sum to the sessions removed. They are <c>count(*)</c> because <c>backend_id</c> and <c>pid</c>
+    /// are NULL on a redacted target. The outer alias stays <c>s</c>: tests pin the text.</para>
+    /// <para>$1 server_id, $2 threshold (ms), $3 recency floor (naive UTC), $4 row limit, $5 on the knob operands then
+    /// database operands. A PROPERTY, not a string field: <c>DarlingPgReadSqlParsesLiveTests</c> parse-checks every
+    /// static string field, and a placeholder cannot parse.</para>
     /// </summary>
     public static string CurrentLongRunningSessionsSqlTemplate => """
         WITH recent AS (
@@ -547,32 +501,25 @@ public static class DarlingPgSessionStatesReader
     }
 
     /// <summary>
-    /// What <see cref="GetCurrentLongRunningSessionsAsync"/> returns (#3743): the sessions the alert evaluates (longest first, capped) and how many
-    /// over-threshold sessions the read removed from the same capture ahead of the cap, split by arm. The storage-side twin of the alerting assembly's
-    /// <c>LongRunningQueryReadResult</c>. The three counts sum to the sessions removed: a session matching both knob arms counts under the program prefix only,
-    /// and one the knob removed is the knob's whichever database it ran in.
+    /// What <see cref="GetCurrentLongRunningSessionsAsync"/> returns (#3743): the evaluated sessions (longest first,
+    /// capped) and the over-threshold sessions removed ahead of the cap, split by arm. The counts sum to the removed.
     /// </summary>
     /// <param name="Sessions">The evaluated sessions.</param>
-    /// <param name="ExcludedByProgramPrefix">Over-threshold sessions in the capture whose <c>application_name</c>
-    /// matched a configured prefix, including any that ALSO matched a login.</param>
-    /// <param name="ExcludedByLogin">Over-threshold sessions whose <c>username</c> matched a configured login and
-    /// whose <c>application_name</c> did NOT match a prefix.</param>
-    /// <param name="ExcludedByDatabase">Over-threshold sessions whose <c>database_name</c> is on the shared
-    /// <c>excludedDatabases</c> list and that NEITHER knob arm matched (#3742).</param>
+    /// <param name="ExcludedByProgramPrefix">Removed by an <c>application_name</c> prefix, including login matches.</param>
+    /// <param name="ExcludedByLogin">Removed by a <c>username</c> login match only.</param>
+    /// <param name="ExcludedByDatabase">Removed by <c>excludedDatabases</c> and neither knob arm (#3742).</param>
     public sealed record LongRunningSessionsReadResult(
         List<LongRunningSessionRow> Sessions, int ExcludedByProgramPrefix, int ExcludedByLogin, int ExcludedByDatabase);
 
-    /// <param name="excludeBackups">The shared <c>longRunningQueryExcludeBackups</c> switch, which drops the
-    /// dump/restore utilities' sessions.</param>
-    /// <param name="programPrefixPredicate">The knob's program arm as SQL (<c>ProgramPrefixPredicate</c> over
-    /// <see cref="ExclusionProgramNameColumn"/>), or <see cref="NoExclusionPredicate"/> for an empty arm.</param>
-    /// <param name="loginPredicate">The knob's login arm as SQL (<c>LoginPredicate</c> over
-    /// <see cref="ExclusionLoginNameColumn"/>), or <see cref="NoExclusionPredicate"/>.</param>
-    /// <param name="databasePredicate">The shared <c>excludedDatabases</c> list's arm as SQL (#3742), over
-    /// <see cref="ExclusionDatabaseNameColumn"/> (exact, case-insensitive, a row with no database name is kept), or
-    /// <see cref="NoExclusionPredicate"/> for an empty list. Applied IN the read, ahead of <c>LIMIT $4</c>.</param>
-    /// <param name="exclusionOperands">The builder's operands in binding order (program prefixes, logins, databases), bound from
-    /// <see cref="ExclusionFirstParameterOrdinal"/> onward. Empty when every arm is empty.</param>
+    /// <param name="excludeBackups">The <c>longRunningQueryExcludeBackups</c> switch (dump/restore sessions).</param>
+    /// <param name="programPrefixPredicate">Program arm SQL over <see cref="ExclusionProgramNameColumn"/>, or
+    /// <see cref="NoExclusionPredicate"/>.</param>
+    /// <param name="loginPredicate">Login arm SQL over <see cref="ExclusionLoginNameColumn"/>, or
+    /// <see cref="NoExclusionPredicate"/>.</param>
+    /// <param name="databasePredicate"><c>excludedDatabases</c> arm SQL over <see cref="ExclusionDatabaseNameColumn"/>
+    /// (#3742, NULL database kept), or <see cref="NoExclusionPredicate"/>. Applied ahead of <c>LIMIT $4</c>.</param>
+    /// <param name="exclusionOperands">Operands in binding order (programs, logins, databases), from
+    /// <see cref="ExclusionFirstParameterOrdinal"/>.</param>
     public static async Task<LongRunningSessionsReadResult> GetCurrentLongRunningSessionsAsync(
         NpgsqlDataSource postgres, int serverId, long thresholdMs, DateTime nowUtc, int recencyMinutes, int limit,
         bool excludeBackups,

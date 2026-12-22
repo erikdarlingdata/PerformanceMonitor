@@ -17,13 +17,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #4825: "Purge Now" starts the purge in the background and the service answers at once, so the reply carries no totals. The
-/// service writes them to collection_log when the run finishes: one <c>data_retention</c> record with the sweep's totals, then
-/// (on a TimescaleDB store) a second one, after the gated raw step, whose text contains <c>, raw tables:</c>. This polls
-/// <see cref="ViewerDataService.GetManualPurgeRunRecordsAsync"/> from the <c>startedAtUtc</c> the service answered with (the
-/// service's own clock, which stamps those records) and shows what turns up.
-/// <para>WPF-free: <see cref="WatchAsync"/> takes the read, delay, clock and outputs as parameters so a test drives the loop
-/// with a scripted read and a fake clock.</para>
+/// #4825: "Purge Now" returns at once, and the service writes totals to collection_log when the run ends: one
+/// <c>data_retention</c> record for the sweep, then (TimescaleDB) a second after the gated raw step, containing
+/// <c>, raw tables:</c>. This polls <see cref="ViewerDataService.GetManualPurgeRunRecordsAsync"/> from the <c>startedAtUtc</c>
+/// the service answered with (its clock stamps those records).
+/// <para>WPF-free: <see cref="WatchAsync"/> takes read, delay, clock and outputs so a test can drive the loop.</para>
 /// </summary>
 internal static class PurgeNowWatch
 {
@@ -96,18 +94,18 @@ internal static class PurgeNowWatch
         => $"Purge running in the background ({((int)elapsed.TotalMinutes).ToString(CultureInfo.InvariantCulture)} min so far)";
 
     /// <summary>
-    /// Watches for the purge that started at <paramref name="startedAtUtc"/> to finish and reports through <paramref name="show"/>.
-    /// Every <see cref="PollInterval"/> it reads the run records from <paramref name="startedAtUtc"/> on. Until the totals record
-    /// (text without <c>, raw tables:</c>) appears it shows <see cref="RunningText"/>. Then it shows that record's status and
-    /// summary, calls <paramref name="reload"/> once, and keeps looking up to <see cref="RawRecordWait"/> for the raw-table record,
-    /// adding its status to the same line. It stops after <see cref="GiveUpAfter"/> without totals. A failed read shows once and the
-    /// loop carries on, and the tail never overwrites the totals. Cancelling <paramref name="cancellationToken"/> ends it quietly.
+    /// Watches for the purge started at <paramref name="startedAtUtc"/>, reporting through <paramref name="show"/>. It reads every
+    /// <see cref="PollInterval"/> and shows <see cref="RunningText"/> until the totals record (text without <c>, raw tables:</c>)
+    /// appears. Then it shows that record's status and summary, calls <paramref name="reload"/> once, and looks up to
+    /// <see cref="RawRecordWait"/> for the raw-table record, adding its status to the same line. It stops after
+    /// <see cref="GiveUpAfter"/> without totals. A failed read shows once and the loop carries on, and the tail never overwrites the
+    /// totals. Cancelling <paramref name="cancellationToken"/> ends it quietly.
     /// <para><paramref name="reload"/> must handle its own failures: an exception from it ends the watch.</para>
     /// </summary>
     /// <param name="startedAtUtc">The service's start time for this purge (see <see cref="TryReadStartedAtUtc"/>).</param>
     /// <param name="readRecords">The run-record read (<see cref="ViewerDataService.GetManualPurgeRunRecordsAsync"/>).</param>
-    /// <param name="delay">Waits for the given time; must honour the token.</param>
-    /// <param name="utcNow">The viewer's clock, used only for how long the watch has been going.</param>
+    /// <param name="delay">Waits the given time and must honour the token.</param>
+    /// <param name="utcNow">The viewer's clock, used only for how long the watch has run.</param>
     /// <param name="show">Sets the indicator text.</param>
     /// <param name="reload">Reloads the tab once the totals are in.</param>
     /// <param name="cancellationToken">Ends the watch.</param>

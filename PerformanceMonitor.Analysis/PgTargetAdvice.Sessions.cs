@@ -13,38 +13,20 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for connection saturation: <c>peak / (max_connections − superuser_reserved_connections)</c> stated with all
-/// three numbers and the state breakdown of the peak capture, so the operator sees WHICH population fills the pool.
-/// <c>PG_MONITORING_PERMISSIONS</c> says what the monitoring login could not see and why no ratio was built on it.
+/// Advice for connection saturation: <c>peak / (max_connections - superuser_reserved_connections)</c> with all three
+/// numbers and the peak capture's state breakdown. <c>PG_MONITORING_PERMISSIONS</c> says what the login could not see.
 /// </summary>
 /// <remarks>
-/// The numerator names its instrument (#3691). When <see cref="PgTargetScorer.SaturationNumeratorSourceKey"/> says
-/// <c>numbackends</c>, the division is in client backends from <c>pg_stat_database.numbackends</c> (summed over
-/// databases at one instant), and the peak session CAPTURE is introduced as the exception-driven series the state
-/// breakdown comes from. Otherwise the block adds one sentence saying the numerator is the capture peak and why the
-/// level was not used: not collected on this store, or too few samples carried it
-/// (<see cref="PgTargetScorer.NumbackendsPartialKey"/>). The idle-in-transaction share is always the capture's own,
-/// since <c>numbackends</c> has no state.
-/// The level-only card (witnessed by the ABSENCE of <c>peak_total_sessions</c>) replaces the breakdown with a sentence
-/// saying state, application and idle-in-transaction shares are unobserved, and says <c>get_pg_session_states</c> has no
-/// rows for the window.
-/// Where <c>CONFIG_PG_WORK_MEM</c> is in the set, the memory cost of raising <c>max_connections</c> is stated in this
-/// server's own <c>work_mem</c>.
-/// The cliff is stated as an outage, and both levers carry their counter-objective. A pooler trades session-level
-/// state (transaction pooling does not preserve prepared statements, <c>SET</c>, advisory locks or <c>LISTEN</c>) and
-/// adds a hop. Raising <c>max_connections</c> costs memory headroom (<c>work_mem</c> is per node PER backend) and takes
-/// a restart (<c>pg_settings.context = postmaster</c>). The breakdown says which the evidence points at: parked
-/// idle-in-transaction sessions are an application scoping fault a bigger pool only defers. No DDL.
-/// When the scorer stamped <see cref="PgTargetScorer.OfferedVsDeliveredKey"/> (session anomaly fired, transaction-rate
-/// anomaly did not), one sentence states the multiple (<see cref="PgTargetScorer.SessionSpikeRatioKey"/>): arrivals are
-/// queueing, not working. It never reads a raw in-window TPS trend (<c>PgTargetScorer.OfferedVsDeliveredBoost</c>).
-/// <c>PG_IDLE_IN_TRANSACTION</c> names the longest holder (<see cref="Fact.ObjectName"/> /
-/// <see cref="Fact.DatabaseName"/>), how long, in how many captures, and what the parked transaction costs: its
-/// snapshot (the xmin horizon when <c>horizon_age &gt; 0</c>, explicitly NOTHING when the collector's <c>-1</c> says
-/// it pins no xid), its locks, its slot. The chains it leafs (<c>PG_XMIN_HOLD</c>, a fired <c>Lock</c> wait, a fired
-/// <c>PG_CONNECTION_SATURATION</c>) are named ONLY when the sibling fact is in the set and fired. The lever is the
-/// APPLICATION. <c>idle_in_transaction_session_timeout</c> terminates the session and rolls its work back, and
-/// <c>pg_terminate_backend</c> does the same now.
+/// The text names the numerator's source (#3691, <see cref="PgTargetScorer.SaturationNumeratorSourceKey"/>):
+/// <c>numbackends</c>, or the capture peak with the reason. Idle-in-transaction share is always the capture's.
+/// A level-only card (no <c>peak_total_sessions</c>) says states and applications are unobserved.
+/// With <c>CONFIG_PG_WORK_MEM</c>, the memory cost of raising <c>max_connections</c> uses this server's
+/// <c>work_mem</c>. Both levers carry their counter-objective: a transaction pooler drops session state, and more
+/// connections cost memory and a restart. No DDL.
+/// <see cref="PgTargetScorer.OfferedVsDeliveredKey"/> adds that arrivals are queueing, never read from a raw TPS trend.
+/// <c>PG_IDLE_IN_TRANSACTION</c> names the longest holder and what it costs, and names sibling facts only when they
+/// fired. A collector <c>-1</c> means it pins no xid. The lever is the application: the idle timeout and
+/// <c>pg_terminate_backend</c> both roll the session's work back.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

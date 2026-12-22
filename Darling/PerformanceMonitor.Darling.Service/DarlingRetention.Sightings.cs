@@ -27,20 +27,17 @@ namespace PerformanceMonitor.Darling.Service;
 public static partial class DarlingRetention
 {
     /// <summary>
-    /// One slice of the sightings purge (#9705): the probe finds the oldest expired <c>last_seen</c> and the slice's end, and
-    /// <see cref="QueryTagSlimSightings.MoveSliceSql"/> moves the expired sightings of that range into the slim table.
-    /// Returns the rows moved and a cursor the drain passes back as <paramref name="lowerBound"/>. No expired row ends the drain.
-    /// <para>The move runs through <see cref="WithSliceDeleteScanSettingAsync"/> (#9796): the DELETE inside it plans as a Bitmap
-    /// Heap Scan, and the setting ends with the transaction.</para>
-    /// <para>A probe with a lower bound starts there (<see cref="QueryTagSlimSightings.NextSliceProbeSql"/>), because nothing
-    /// vacuums between slices and a probe from the index bottom would visit every deleted row's dead entry.</para>
-    /// <para>A drain whose oldest expired sighting is over <see cref="QueryTagSlimSightings.BacklogHours"/> below the cutoff caps
-    /// each slice at <see cref="QueryTagSlimSightings.MoveSliceRowCap"/> rows (#9956). The probe and the move read two snapshots,
-    /// so a slice the writer moves past the cutoff between them moves 0 rows and ends the drain early, and the next sweep goes on.
-    /// A slice that moved rows stores its point (<see cref="QueryTagSlimSightings.RecordMovedThroughSql"/>), where the next pass
-    /// starts (<see cref="ReadSightingsDrainStartAsync"/>).</para>
+    /// One slice of the sightings purge (#9705): <see cref="QueryTagSlimSightings.MoveSliceSql"/> moves the expired range found by
+    /// the probe into the slim table. Returns rows moved and a cursor for <paramref name="lowerBound"/>. No expired row ends it.
+    /// <para>Runs through <see cref="WithSliceDeleteScanSettingAsync"/> (#9796), whose setting ends with the transaction.</para>
+    /// <para>A bounded probe starts at the cursor (<see cref="QueryTagSlimSightings.NextSliceProbeSql"/>): nothing vacuums between
+    /// slices, so probing from the index bottom would visit every dead entry.</para>
+    /// <para>A backlog over <see cref="QueryTagSlimSightings.BacklogHours"/> caps slices at
+    /// <see cref="QueryTagSlimSightings.MoveSliceRowCap"/> rows (#9956). Probe and move read two snapshots, so a slice the writer
+    /// moves past the cutoff moves 0 rows and ends the drain early, to resume next sweep. A slice that moved rows stores its point
+    /// (<see cref="QueryTagSlimSightings.RecordMovedThroughSql"/>) for <see cref="ReadSightingsDrainStartAsync"/>.</para>
     /// </summary>
-    /// <param name="lowerBound">Null for a probe from the bottom of the index, else the cursor of the slice before.</param>
+    /// <param name="lowerBound">Null probes from the index bottom, else the previous slice's cursor.</param>
     internal static async Task<(int Rows, SightingsSliceCursor? SliceEnd)> ExecuteSightingsMoveSliceAsync(
         NpgsqlConnection connection,
         DateTime cutoff,
@@ -115,12 +112,10 @@ public static partial class DarlingRetention
         ExecuteSightingsMoveSliceAsync(connection, cutoff, lowerBound, null, cancellationToken);
 
     /// <summary>
-    /// #10099: moves one slice, <c>[start, end)</c>, in a transaction of its own (<see cref="QueryTagSlimSightings.MoveSliceSql"/>).
-    /// The transaction first takes <see cref="QueryTagSightingStamps.MoveLockSql"/>, which waits for in-flight stamp transactions
-    /// and blocks new stamps until commit, then restamps stamps at or past <paramref name="stampBound"/>, the barrier's clock
-    /// (<see cref="TakeRestampBarrierAsync"/>), so a key stamped after its row's chunk is lifted out of the slice and not deleted.
-    /// A null bound is a barrier that timed out, and the move restamps the whole slice (<see cref="QueryTagSightingStamps.RestampLiveSql"/>).
-    /// Returns the rows moved.
+    /// #10099: moves one slice <c>[start, end)</c> in its own transaction, which first takes
+    /// <see cref="QueryTagSightingStamps.MoveLockSql"/> (waits for in-flight stamps, blocks new ones until commit), then restamps
+    /// stamps at or past <paramref name="stampBound"/> so a key stamped after its chunk is lifted out of the slice, not deleted.
+    /// A null bound (barrier timed out) restamps the whole slice. Returns rows moved.
     /// </summary>
     internal static async Task<int> MoveSightingsSliceAsync(
         NpgsqlConnection connection,
@@ -189,12 +184,10 @@ public static partial class DarlingRetention
     internal const int RestampBarrierLockTimeoutSeconds = DeleteTimeoutSeconds / 10;
 
     /// <summary>
-    /// #10099: the pass's barrier, run before the chunked restamp of a slice. It takes the move lock exclusively
-    /// (<see cref="QueryTagSightingStamps.MoveLockSql"/>, waiting at most <paramref name="lockTimeoutSeconds"/>), reads the store's
-    /// clock less the writer's backdate (<see cref="QueryTagSightingStamps.RestampBarrierClockSql"/>) and commits.
-    /// The returned bound is the lower edge of the stamps the restamp reads: a stamp transaction granted the gate before the barrier
-    /// is waited for, and one granted after stamps at or past the bound. Returns null when the lock was not granted in time
-    /// (SQLSTATE 55P03), which leaves the move to restamp its whole slice.
+    /// #10099: the barrier before a slice's chunked restamp. Takes the move lock exclusively (at most
+    /// <paramref name="lockTimeoutSeconds"/>), reads the store clock less the writer's backdate
+    /// (<see cref="QueryTagSightingStamps.RestampBarrierClockSql"/>) and commits. Stamp transactions granted before are waited
+    /// for, later ones are at or past the bound. Null when the lock timed out (55P03): the move then restamps its whole slice.
     /// </summary>
     internal static async Task<DateTime?> TakeRestampBarrierAsync(NpgsqlConnection connection, int lockTimeoutSeconds, CancellationToken cancellationToken)
     {

@@ -33,13 +33,9 @@ public static class FactAdvice
     public const string MissingIndexCaveat = "Missing-index requests are weak evidence: uses are plan-cache-bounded and \"impact\" is one operator's estimated cost. A request corroborates a measured-slow plan; it never drives a finding. Any new index can regress other statements and adds write cost: test it.";
 
     /// <summary>
-    /// The clause a card gains when its fact ranked more objects than its subject (#3691):
-    /// <c>"; and two more: public.orders (3.1× for 5 hours), public.events (1.4× for 2 hours)"</c>.
-    /// <see cref="Fact.Ranked"/>[0] is the subject, so "two more" means besides the one just described.
-    ///
-    /// <para>Returns an empty string below two ranked objects, so a card that ranks nothing renders unchanged.
-    /// <paramref name="figures"/> formats one object's figures in the family's own units. Return an empty string from
-    /// it and the parentheses are omitted.</para>
+    /// The "and two more: ..." clause when a card's fact ranked more than its subject (#3691,
+    /// <see cref="Fact.Ranked"/>[0]). Empty below two ranked objects. An empty <paramref name="figures"/> result omits the
+    /// parentheses.
     /// </summary>
     public static string NameTheRest(Fact fact, Func<RankedObject, string> figures)
     {
@@ -62,11 +58,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// The named list alone, <c>"public.orders (300 MB, 40%), sales.ledger (10 MB)"</c>, for a card that states the rest
-    /// in a sentence of its own (#3691). Empty string under two ranked objects.
-    ///
-    /// <para><paramref name="separator"/> is the caller's because it depends on the figures: the bloat families state
-    /// three comma-separated figures per object, so a comma between objects would not parse.</para>
+    /// The named list alone, for a card that states the rest in its own sentence (#3691). Empty under two ranked objects.
+    /// <paramref name="separator"/> is the caller's because bloat figures are comma-separated themselves.
     /// </summary>
     public static string NameTheRestList(Fact fact, Func<RankedObject, string> figures, string separator)
     {
@@ -346,11 +339,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// #3691, #4730: appends the config lever(s) of this story (<see cref="AnalysisStory.SideLeafKeys"/>) to the root's
-    /// advice, after the named-hop sentences. Each lever gets an INVESTIGATION sentence with its composed headline, and
-    /// its remediation joins the root's REMEDIATION under its key. Surfaces other than <c>analyze_server</c> render only
-    /// the frozen StoryText, so the lever's advice has to be in it. A story with no side leaves returns the block
-    /// untouched.
+    /// Appends the config levers of this story (<see cref="AnalysisStory.SideLeafKeys"/>) to the root's advice and
+    /// remediation (#3691, #4730). Surfaces other than <c>analyze_server</c> render only the frozen StoryText, so the
+    /// advice has to be in it.
     /// </summary>
     private static AdviceBlock WithSideLeaves(AdviceBlock advice, AnalysisStory story, IReadOnlyDictionary<string, Fact> byKey)
     {
@@ -731,22 +722,14 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// CONFIG_CHANGED composed (#3653): the setting(s) old to new, when the change was first observed, how much of the
-    /// four-hour compare exists, and the metrics that moved beyond their band, or the sentence that none did. Setting
-    /// names ride in ObjectName and values in the metadata keys <see cref="ConfigChangeAttribution"/> spells.
-    ///
-    /// <para>The wording avoids three false claims. (1) "Changed at" on a clock that only saw the value: on the
-    /// observation anchor the fact's time is when the new value was first seen, so the prose says "first observed" and
-    /// states the span since the previous snapshot. When the fact is anchored on the default trace
-    /// (<see cref="ConfigChangeAttribution.MetaAnchorClock"/> = <see cref="ConfigChangeAttribution.AnchorSourceDefaultTrace"/>,
-    /// #3740) "changed at" is true and the span sentences are dropped. (2) A full four hours after: a younger change
-    /// says how much of the after half exists. (3) Cause: a before/after is not a causal test, and the remediation says
-    /// so. A non-dynamic setting whose configured value moved while in-use did not gets its own sentence.</para>
-    ///
-    /// <para>Each change is decoded from its ObjectName segment (<see cref="ConfigChangeAttribution.Changes"/>) and
-    /// described in its family's words: server setting, database option (#7726), trace flag. A folded event across
-    /// families is headlined as N changes observed together, because the data cannot say which one moved a metric.
-    /// The remediation points at the history tool of each family present. Static block when the fact is absent.</para>
+    /// CONFIG_CHANGED composed (#3653): old to new, when first observed, how much of the four-hour compare exists, and the
+    /// metrics that moved beyond their band. Setting names ride in ObjectName, values in
+    /// <see cref="ConfigChangeAttribution"/> metadata keys.
+    /// <para>It avoids three false claims. "Changed at" is said only for the default trace anchor
+    /// (<see cref="ConfigChangeAttribution.AnchorSourceDefaultTrace"/>, #3740), else "first observed". A young change says
+    /// how much of the after half exists. A before/after is not a causal test.</para>
+    /// <para>Each family (server setting, database option, trace flag) gets its own words (#7726), and a mixed event is
+    /// headlined as N changes observed together.</para>
     /// </summary>
     private static AdviceBlock ComposeConfigChanged(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2111,18 +2094,11 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Z-score anomaly composed: the observed value, the sigma deviation above the hour-of-week baseline, and the
-    /// baseline. <paramref name="observedKey"/> is the metadata key of the observed value, <paramref name="fmt"/> renders
-    /// it and the baseline in the metric's unit. Static block when the deviation or baseline metadata is absent.
-    /// <para>
-    /// #3653: when the fact carries the window mean (<paramref name="windowMeanKey"/>) and <c>mean_deviation_sigma</c>,
-    /// the sentence states both deviations, so a peak-sized sigma is not read as the whole window's.
-    /// </para>
-    /// <para>
-    /// A <c>baseline_zero_history</c> fact gets a third shape (#3691, twin of <c>PgTargetAdvice.ComposeDeviation</c>).
-    /// The bucket held only zeros, so the stored <c>deviation_sigma</c> is the display cap, not a measurement, and no
-    /// sigma is printed.
-    /// </para>
+    /// Z-score anomaly composed: observed value, sigma above the hour-of-week baseline, and the baseline. Static block when
+    /// metadata is absent. <paramref name="observedKey"/> and <paramref name="fmt"/> name and render the value.
+    /// <para>With a window mean (<paramref name="windowMeanKey"/>) both deviations are stated (#3653). A
+    /// <c>baseline_zero_history</c> fact prints no sigma, since <c>deviation_sigma</c> is the display cap (#3691, twin of
+    /// <c>PgTargetAdvice.ComposeDeviation</c>).</para>
     /// </summary>
     private static AdviceBlock ComposeAnomaly(IReadOnlyDictionary<string, Fact> facts, string key, string observedKey, string noun, Func<double, string> fmt, string meaning, string? windowMeanKey = null)
     {
@@ -2260,13 +2236,9 @@ public static class FactAdvice
         "The baseline it is compared with is built from snapshot rows too.";
 
     /// <summary>
-    /// Ratio-anomaly composed (BLOCKING / DEADLOCK spike): the event count this window and its multiple of the
-    /// hour-of-week baseline rate. Static block when the count or ratio metadata is absent.
-    /// <para>
-    /// #4731: a <c>baseline_zero_history</c> fact gets the zero-history shape (see <see cref="ComposeAnomaly"/>), checked
-    /// before <c>is_new</c>, which the detector also stamps on a zero-history bucket. The shape prints no multiple,
-    /// because <c>ratio</c> is the first-occurrence sentinel and a multiple of a zero rate is infinite.
-    /// </para>
+    /// Ratio-anomaly composed (blocking or deadlock spike): the event count and its multiple of the baseline rate.
+    /// <para>A <c>baseline_zero_history</c> fact prints no multiple (a multiple of a zero rate is infinite), and is checked
+    /// before <c>is_new</c>, which the detector also stamps on it (#4731).</para>
     /// </summary>
     private static AdviceBlock ComposeAnomalyRatio(IReadOnlyDictionary<string, Fact> facts, string key, string noun, string? countNoun = null, string unitNote = "", string? dmvCountNoun = null, string dmvUnitNote = "")
     {
@@ -2347,14 +2319,10 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// ANOMALY_WAIT_PROFILE composed: the whole-server wait rate above its baseline, naming the top contributing wait
-    /// types. The type name lives in the <c>contrib_&lt;TYPE&gt;</c> key because metadata values are doubles. A thin
-    /// baseline (is_new) reads as a first occurrence.
-    /// <para>
-    /// #3741: when the fact carries the window mean rate (<c>avg_ms_per_sec</c>), the sentence names it beside the peak,
-    /// with its robust deviation (<c>mean_modified_z</c>) or, on the ratio arm, its multiple of the baseline. On is_new
-    /// the bar is on the peak alone, so the mean is plain context and the sentence claims no gate on it.
-    /// </para>
+    /// ANOMALY_WAIT_PROFILE composed, naming the top wait types from <c>contrib_&lt;TYPE&gt;</c> keys (metadata values are
+    /// doubles). is_new reads as a first occurrence.
+    /// <para>A window mean rate is named beside the peak (#3741). On is_new the bar is on the peak alone, so the sentence
+    /// claims no gate on the mean.</para>
     /// </summary>
     private static AdviceBlock ComposeAnomalyWaitProfile(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2728,11 +2696,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// #3538: ties a symptom card to the long-running job when RUNNING_JOBS fired (running-long count above zero, the
-    /// predicate <see cref="RelationshipGraph"/> uses for the maintenance edges). States the collected job facts. Empty
-    /// when the fact is absent or no job runs long. Includes a leading space. The symptom cards (SCH_M,
-    /// IO_WRITE_LATENCY_MS, WRITELOG) still point at the Running Jobs view for the name, which
-    /// <see cref="ComposeRunningJobs"/> states (#3653).
+    /// Ties a symptom card to a long-running job when RUNNING_JOBS fired with a running-long count, as
+    /// <see cref="RelationshipGraph"/> does (#3538). Includes a leading space. Empty otherwise.
     /// </summary>
     private static string LinkedJobClause(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2783,12 +2748,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// RUNNING_JOBS composed: how many jobs overran and by how much, and which one (#3653).
-    /// <para>The collectors put the name of the job furthest past its own history on the fact's ObjectName, long rows
-    /// only. The name is guarded on the count as well as the slot, because a name with a zero count would name a job
-    /// that did not run long. The overrun figures stay attributed to "the worst", because
-    /// <c>max_percent_of_average</c> and <c>max_duration_seconds</c> are window maxima over every running row, while the
-    /// name is chosen among the long rows only.</para>
+    /// RUNNING_JOBS composed: how many jobs overran, by how much, and which one (#3653). The name is printed only when the
+    /// count is above zero. Overrun figures stay attributed to "the worst", since the max metadata covers every running
+    /// row while the name is chosen among long rows only.
     /// </summary>
     private static AdviceBlock ComposeRunningJobs(IReadOnlyDictionary<string, Fact> facts)
     {

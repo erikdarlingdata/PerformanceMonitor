@@ -75,27 +75,17 @@ public class DeadlockAlertRow
 }
 
 /// <summary>
-/// Everything the alert body says about a deadlock's processes: the one-line roster the "Processes" field carries, and the
-/// per-process facts that name what each party was running and under which isolation level.
-///
-/// <para><b>One walk.</b> Both come off <see cref="DeadlockGraphProcessParser.TryParseGraph{T}"/>, the walk behind both apps'
-/// deadlock grids. The body needs fields a roster of session ids does not carry (<c>isolationlevel</c>, <c>lockMode</c>,
-/// the execution stack's <c>procname</c>, <c>inputbuf</c>). A second parse of the same XML would let the two readings drift,
-/// so the roster is a projection of the shared walk.</para>
-///
-/// <para><b>The roster contract.</b> <see cref="Summarize"/> is the alert body's "Processes" field AND the
-/// <c>process_summary</c> field of both apps' deadlock MCP tools. A process with no parseable <c>spid</c> renders
-/// <c>SPID ?</c> rather than the walk's numeric default, and the victim marker matches the STORED victim process id rather
-/// than the walk's victim-list, so a graph without a victim-list cannot acquire a marker the stored column does not support.</para>
+/// The alert body's deadlock processes: the one-line roster and the per-process facts.
+/// <para>Both come off <see cref="DeadlockGraphProcessParser.TryParseGraph{T}"/>, the walk behind both apps' deadlock grids,
+/// so the two readings cannot drift.</para>
+/// <para><see cref="Summarize"/> is also the MCP tools' <c>process_summary</c>. A process without a <c>spid</c> renders
+/// <c>SPID ?</c>, and the victim marker matches the STORED victim process id, not the graph's victim-list.</para>
 /// </summary>
 public static class DeadlockGraphSummary
 {
     /// <summary>
-    /// How many distinct parties the per-process facts render. A parallel deadlock carries a <c>&lt;process&gt;</c> per TASK
-    /// and can run to double figures, so the budget is a stated cap with a visible remainder. The complete graph is attached
-    /// to the same alert (#3330), so the cap never costs evidence.
-    /// <para>Bounded at a letter per party by <see cref="PartyLabel"/>, which keeps the labels inside the grammar the web
-    /// alert-history parser accepts.</para>
+    /// How many distinct parties the per-process facts render, with a visible remainder. The complete graph is attached to the
+    /// same alert (#3330). <see cref="PartyLabel"/> keeps labels inside the web alert-history parser's grammar.
     /// </summary>
     public const int MaxParties = 4;
 
@@ -109,13 +99,9 @@ public static class DeadlockGraphSummary
     public const string OmittedFactName = "Processes Omitted";
 
     /// <summary>
-    /// The fact name for the nth party: "Process A", "Process B", and so on, in the graph's own process order.
-    ///
-    /// <para><b>Lettered, not numbered.</b> The Darling web alert-history detail cell parses the flattened body with a label
-    /// pattern of letters and spaces only, so <c>Process 1:</c> would fold into the PRECEDING field's value.</para>
-    ///
-    /// <para>Labels must stay distinct per item: the PagerDuty channel keys <c>custom_details</c> by heading plus label, so
-    /// two parties sharing a label would overwrite each other. One letter per party, capped by <see cref="MaxParties"/>.</para>
+    /// The nth party's fact name: "Process A", "Process B". Lettered because the Darling web alert-history parser reads labels
+    /// of letters and spaces only, so <c>Process 1:</c> would fold into the preceding value. Labels must be distinct: PagerDuty
+    /// keys <c>custom_details</c> by heading plus label.
     /// </summary>
     public static string PartyLabel(int index) => "Process " + (char)('A' + index);
 
@@ -147,28 +133,14 @@ public static class DeadlockGraphSummary
     }
 
     /// <summary>
-    /// One labelled fact per party, <see cref="PartyLabel"/> in the graph's own process order so it lines up with
-    /// <see cref="Summarize"/>'s roster, naming that party's session, isolation level, requested lock mode and statement.
-    /// Empty for empty or unparseable XML.
-    ///
-    /// <para><b>The statement has two sources.</b> A party that entered through an RPC has <c>Proc [Database Id = N Object Id = M]</c>
-    /// in <c>inputbuf</c> while its execution stack names the procedure. An ad-hoc batch has the batch in <c>inputbuf</c> and
-    /// <c>adhoc</c> or <c>unknown</c> on the stack. The stack's procedure name wins when the walk resolved one (#3307: the field
-    /// an on-call engineer reads first must name code), and <c>inputbuf</c> is the fallback. The rendered value says which
-    /// source it took.</para>
-    ///
-    /// <para><b>Identical parties collapse.</b> A party is a SESSION, and a parallel deadlock carries one <c>&lt;process&gt;</c>
-    /// per task sharing that session's id, isolation level, lock mode and statement. Those render as one fact with a task
-    /// count, so one party does not spend the whole <see cref="MaxParties"/> budget. The victim marker is inherited from ANY
-    /// member, because the victim-list names a task and the party that task belongs to lost. Every other rendered fact is part
-    /// of the identity, and the roster still lists every process.</para>
-    ///
-    /// <para><b>No timestamps.</b> Graph instants are on the MONITORED server's clock, and #3421 requires every instant in an
-    /// alert body to declare its frame through <see cref="PerformanceMonitor.Notifications.AlertTimestamp"/>, which needs a
-    /// UTC offset this builder is not given.</para>
-    ///
-    /// <para><b>No client identity.</b> <c>clientapp</c>, <c>hostname</c> and <c>loginname</c> name who ran the statement, not
-    /// why the statements conflict.</para>
+    /// One labelled fact per party (session, isolation level, lock mode, statement), lettered in graph order to match
+    /// <see cref="Summarize"/>. Empty for empty or unparseable XML.
+    /// <para>The stack's procedure name wins over <c>inputbuf</c>, which holds <c>Proc [Database Id = N Object Id = M]</c> for an
+    /// RPC (#3307). The value says which source it took.</para>
+    /// <para>Identical parties (a parallel deadlock's tasks of one session) collapse with a task count, and any member's victim
+    /// marker carries over. The roster still lists every process.</para>
+    /// <para>No timestamps: graph instants are on the monitored server's clock, and #3421 needs a UTC offset this builder lacks.
+    /// No <c>clientapp</c>, <c>hostname</c> or <c>loginname</c>: they say who ran it, not why the statements conflict.</para>
     /// </summary>
     public static List<(string Label, string Value)> PartyFacts(
         string? deadlockGraphXml, string? victimProcessId)

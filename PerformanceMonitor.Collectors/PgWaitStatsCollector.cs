@@ -15,29 +15,22 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Cumulative wait statistics for an Amazon Aurora PostgreSQL target, the counterpart of <see cref="WaitStatsCollector"/>:
-/// cumulative counters in, deltas computed on read, noise filtered out.
-/// <para>Core PostgreSQL has no cumulative wait accounting (only the instantaneous <c>pg_stat_activity.wait_event</c>), and
-/// Aurora cannot preload the sampling extensions, so this built-in function is the only source there. It gates on
-/// <see cref="CollectorTargetInfo.IsAurora"/> and not a version: stock PostgreSQL has nothing to read.</para>
-/// <para>A wait event with zero NEW waits since the last cycle is not shipped. <c>wait_time</c> is cumulative since
-/// instance start with no reset function in the Aurora API, so <c>WHERE w.wait_time &gt; 0</c> matches an event forever and
-/// would re-ship the same row every cycle (#2691).</para>
-/// <para>The delta on WAITS decides it, computed once in <see cref="ReadAsync"/> and not <c>WritePayload</c>, because the
-/// write loop starts the binary-import row before <c>WritePayload</c> runs (<c>DarlingCollectorRunner</c>). A real interval
-/// with zero new waits means the event did not fire, and <c>wait_time</c> advances only when a wait completes, so it is
-/// unchanged too. interval == 0 covers first sight, reset and gap re-baseline, which all still ship.</para>
-/// <para>The wait-time delta series is computed for every row, skipped ones included, because
-/// <see cref="CollectorDeltaCalculator"/> refreshes a series' cached timestamp only when called. Skipping it would let the
-/// next active cycle exceed <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> and report a false reset.</para>
-/// <para>Also its own identity-epoch carrier (#3653 A5). These counters live in instance memory: a restart or failover
-/// zeroes or replaces them. The statements carrier's epoch (<c>pg_stat_statements_info.stats_reset</c>) does not move on a
-/// clean restart, so it cannot guard them. The reset branch catches readings that FELL but not ones that ROSE (a failover
-/// onto a busier instance). So the query carries <c>pg_postmaster_start_time()</c> as a trailing column, and
-/// <see cref="ReadAsync"/> hands it to <see cref="ServerEpoch.ObservePostmaster"/> off the FIRST row and BEFORE that row's
-/// subtraction. On an epoch only this family's groups are forgotten (<c>pg_wait_stats_waits</c>, <c>pg_wait_stats_time</c>).
-/// <c>pg_statement_stats</c> keeps its own epoch, and the other PostgreSQL collectors store raw counters that their readers
-/// difference against the view's own <c>stats_reset</c>, so none of them needs a carrier.</para>
+/// Cumulative wait statistics for an Aurora PostgreSQL target, the counterpart of <see cref="WaitStatsCollector"/>. Core PostgreSQL
+/// has no cumulative wait accounting and Aurora cannot preload sampling extensions, so it gates on
+/// <see cref="CollectorTargetInfo.IsAurora"/>, not a version.
+/// <para>A wait event with zero NEW waits since the last cycle is not shipped (#2691): <c>wait_time</c> is cumulative with no reset in
+/// the Aurora API, so <c>wait_time &gt; 0</c> matches an event forever, and with no new waits it is unchanged (it advances only when a
+/// wait completes). The WAITS delta decides, in <see cref="ReadAsync"/> and not <c>WritePayload</c>, because the write loop starts
+/// the binary-import row first (<c>DarlingCollectorRunner</c>). interval == 0 (first sight, reset, gap re-baseline) still ships.</para>
+/// <para>The wait-time delta is computed for every row, skipped ones included: <see cref="CollectorDeltaCalculator"/> refreshes a
+/// series timestamp only when called, so a skipped one could exceed <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> and
+/// report a false reset.</para>
+/// <para>It carries its own identity epoch (#3653): a restart or failover zeroes or replaces these in-memory counters,
+/// <c>pg_stat_statements_info.stats_reset</c> does not move on a clean restart, and the reset branch misses readings that ROSE. So
+/// <see cref="ReadAsync"/> passes <c>pg_postmaster_start_time()</c> to <see cref="ServerEpoch.ObservePostmaster"/> off the FIRST row,
+/// BEFORE that row's subtraction, forgetting only this family's groups (<c>pg_wait_stats_waits</c>, <c>pg_wait_stats_time</c>).
+/// <c>pg_statement_stats</c> keeps its own epoch. The other PostgreSQL collectors need none: their readers difference raw counters
+/// against the view's own <c>stats_reset</c>.</para>
 /// </summary>
 public sealed class PgWaitStatsCollector : PostgresCollectorDefinitionBase<PgWaitStatsCollector.Row>
 {

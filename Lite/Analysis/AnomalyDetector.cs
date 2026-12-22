@@ -13,21 +13,14 @@ using static PerformanceMonitor.Analysis.Baselines.AnomalyThresholds;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Detects anomalies by comparing the analysis window's metrics against time-bucketed baselines
-/// (hour-of-day x day-of-week, 30-day rolling window). Baseline computation and caching are in BaselineProvider.
+/// Detects anomalies by comparing the window's metrics against hour-of-day x day-of-week baselines (30-day rolling, in
+/// BaselineProvider): z-score for continuous metrics, currentRate / baselineRate for wait, blocking and deadlock events.
 ///
-/// Two patterns: z-score, (observed - mean) / stddev, for continuous metrics (CPU, batch requests, I/O latency, session counts,
-/// query duration, memory), and ratio, currentRate / baselineRate, for rate and event metrics (wait stats, blocking, deadlocks).
-///
-/// #3653 A8: every z-score family hands the shared <see cref="AnomalyGate"/> the window PEAK and MEAN as a pair, and the gate fires
-/// only when both clear the cutoffs. A peak alone tests a window MAX against a per-sample distribution, so a 24-hour anchored pass
-/// would report more anomalies than a 4-hour pass on identical behaviour. The reported deviation (Value, deviation_sigma) is the peak's
-/// and the mean's rides beside it as mean_deviation_sigma. Darling's PgAnomalyDetector mirrors every one of these reads.
-///
-/// #3741: the wait-profile detector uses the same pair. A peak-only gate let one hot collection in a quiet window fire the one
-/// metric measured as heavy-tailed. The robust arm is one <see cref="AnomalyGate"/> pair call at the 5.0 cutoff with the floor on the
-/// peak, the ratio arm asks the same of both ratios, and the no-baseline arm stays on the peak's absolute bar. current_ms_per_sec is
-/// the peak, avg_ms_per_sec and mean_modified_z ride beside it. Darling's WaitRateWindowSql is this read, verbatim.
+/// <para>Every z-score family gates on the window PEAK and MEAN as a pair (<see cref="AnomalyGate"/>, #3653): a peak alone
+/// tests a MAX against a per-sample distribution, so longer windows report more anomalies. The reported deviation is the
+/// peak's, <c>mean_deviation_sigma</c> the mean's.</para>
+/// <para>The wait-profile detector uses the same pair (#3741), except its no-baseline arm, which stays on the peak's absolute
+/// bar. Darling's PgAnomalyDetector mirrors these reads.</para>
 /// </summary>
 public class AnomalyDetector
 {
@@ -181,17 +174,13 @@ public class AnomalyDetector
     internal Action<string>? DetectorFinishedForTests { get; set; }
 
     /// <summary>
-    /// #11246: runs the detectors up to <see cref="MaxDetectorParallelism"/> at a time, each into its own list, and puts the lists
-    /// in the detectors' order once every worker has settled. A worker takes the next detector until none is left.
-    ///
-    /// <para>With a <paramref name="familyGate"/> the caller is the anomaly read a collector runs beside its fact collectors
-    /// (<see cref="AnomalyReadBesideFamilies"/>) and holds one slot of that gate, which the first worker runs on. Every other worker waits
-    /// for a slot of the same gate behind the collectors already waiting and keeps it until no detector is left, so collectors and
-    /// detectors never hold more slots than the gate has. A worker still waiting when the last detector is taken stops waiting.
-    /// Without a gate no worker waits for a slot.</para>
-    ///
-    /// <para>When a detector throws (only the pass's own cancellation gets out of one) no worker starts another, running detectors finish,
-    /// earlier detectors keep their facts, and the first failed detector's failure is thrown, as the serial pass would.</para>
+    /// #11246: runs the detectors up to <see cref="MaxDetectorParallelism"/> at a time, each into its own list, then joins the
+    /// lists in detector order.
+    /// <para>With a <paramref name="familyGate"/> the first worker runs on the caller's slot
+    /// (<see cref="AnomalyReadBesideFamilies"/>) and every other waits for a slot behind the waiting collectors, so together they
+    /// never hold more slots than the gate has. A worker still waiting when the last detector is taken stops.</para>
+    /// <para>When a detector throws (only cancellation gets out) no worker starts another, running ones finish, earlier facts are
+    /// kept and the first failure is thrown, as a serial pass would.</para>
     /// </summary>
     private async Task RunDetectorsBesideEachOtherAsync(
         AnalysisContext context, CollectorPassTimer timer,
@@ -294,14 +283,11 @@ public class AnomalyDetector
         DuckDbInitializer.HotWithArchiveFilesSql(ObjectStatsTable, files);
 
     /// <summary>
-    /// The newest two distinct snapshot times of the server before the window's end, however old (#9195): a server that stopped
-    /// reporting still compares its last two. Null when there are fewer than two. The hot table answers alone when it holds two and
-    /// the archive's newest time is no newer than the second, so the pair is the one the <c>v_</c> view would give. Otherwise (the pair
-    /// straddles the stores, sits wholly in the archive after a reset, or the archive generation moved) it is read through the archive.
-    ///
-    /// <para>#11246: a statement over the view binds the footer of every archive file and no filter on time prunes that. With the span and
-    /// file listing current, each statement reads the hot table and only the files whose names allow rows at the time it filters on.
-    /// A file's name bounds its newest row but not its oldest, so the list for a time is every file named after it. Call with the read lock held.</para>
+    /// The newest two distinct snapshot times before the window's end, however old (#9195), or null when fewer than two.
+    /// The hot table answers alone when it holds two and the archive's newest time is no newer than the second.
+    /// <para>#11246: a statement over the view binds every archive file's footer and a time filter does not prune that, so each
+    /// statement reads only the files whose names allow the time it filters on (a name bounds the newest row, not the oldest).
+    /// Call with the read lock held.</para>
     /// </summary>
     private async Task<ObjectSnapshotPair?> FindObjectSnapshotsAsync(
         DuckDBConnection connection, AnalysisContext context, long archiveGeneration, ArchiveSpan? archiveSpan,
@@ -348,12 +334,10 @@ public class AnomalyDetector
             : DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, ObjectStatsTable, time);
 
     /// <summary>
-    /// The newest two snapshot times through the hot table and a subset of the archive files (#11246). The subset starts as the files
-    /// whose names allow the newest rows. A file left out can add a time only when its name allows a row after the second time found,
-    /// so those files are added and the read repeated once.
-    ///
-    /// <para>#11623: the second read is the last. With fewer than two times found the widening adds every file. With two, the second read
-    /// is over a superset, so its second time is the same or newer and the files that could still add a time are a subset of those added.</para>
+    /// The newest two snapshot times through the hot table and the archive files whose names allow the newest rows (#11246).
+    /// Files that allow a row after the second time found are then added and the read repeated.
+    /// <para>#11623: one repeat is enough. Under two times found adds every file, and with two the second read's second time is
+    /// the same or newer.</para>
     /// </summary>
     private static async Task<List<DateTime>> ReadSnapshotTimesFromFilesAsync(
         DuckDBConnection connection, AnalysisContext context, List<ArchiveFileStamp> files)
@@ -391,11 +375,9 @@ public class AnomalyDetector
     }
 
     /// <summary>
-    /// Day-over-day object and index detection (delta-based, not stddev-baseline), because the index_object_stats collector runs
-    /// daily and its counters are cumulative. It compares the newest two snapshots before the window's end, so an as-of pass compares
-    /// the snapshots that existed then, and a snapshot stamped exactly on the end belongs to the next window.
-    /// Emits ANOMALY_OBJECT_GROWTH for the biggest table grower over threshold and ANOMALY_OBJECT_CONTENTION for the index with the
-    /// largest new lock-wait time.
+    /// Day-over-day object and index detection on the newest two snapshots before the window's end (delta-based: index_object_stats
+    /// runs daily and its counters are cumulative). A snapshot stamped exactly on the end belongs to the next window.
+    /// Emits ANOMALY_OBJECT_GROWTH and ANOMALY_OBJECT_CONTENTION (largest new lock-wait time).
     /// </summary>
     private async Task DetectObjectStatsAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -614,8 +596,8 @@ SELECT (SELECT COUNT(*) FROM v_wait_stats
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4a): one row per target-local hour tile — arg_max replaces the
-               ORDER BY … LIMIT 1 peak-time subquery, DuckDB's per-tile twin of Darling's array_agg. $4..$6
+            /* #3653 A8 option B: one row per target-local hour tile — arg_max is DuckDB's per-tile twin of
+               Darling's array_agg for the peak time. $4..$6
                bind BaselineLocalClock's window clock (map.WindowClock), never the cached baseline clock.
 
                #4731: the peak time orders by value, then collection_time DESC - Darling's
@@ -1234,12 +1216,9 @@ FROM (SELECT (SELECT COUNT(*) FROM " + StoredEventCopies.BlockedProcessReports("
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4a-2): one row per target-local hour tile, read latency and write
-               latency both carried per tile — arg_max replaces the old PEAK's implicit "whichever row" tie
-               (there was no peak-time column here before; none is added now, since no existing metadata key
-               reads one). $4..$6 bind map.WindowClock, never the cached baseline clock. Until #3653's earlier
-               slice this read AVG ALONE for read/write; MAX was added THEN so a single file's stall burst
-               fires the way CPU or batch requests would — this slice keeps that PEAK/MEAN pair, per tile. */
+            /* #3653 A8 option B: one row per target-local hour tile, with read and write latency per tile. $4..$6
+               bind map.WindowClock, never the cached baseline clock. MAX beside AVG (#3653) lets a single file's
+               stall burst fire. */
             cmd.CommandText = @"
 WITH active AS (
     /* The read-or-write-bearing file rows: the statistic's row set. */
@@ -1469,9 +1448,8 @@ ORDER BY local_hour";
                unknowable delta (first sighting/reset/gap) and the row is skipped, never read as 0.
                Keeps the window statistic in the same requests/sec unit as the baseline and the
                BatchRequestFloor/Fallback thresholds.
-               #3653 A8 option B (lane L4b): one row per target-local hour tile — arg_max replaces the
-               implicit peak-time tie (there was none before; none is added now, since no existing
-               metadata key reads one). $4..$6 bind map.WindowClock, never the cached baseline clock. */
+               #3653 A8 option B: one row per target-local hour tile. $4..$6 bind map.WindowClock, never the
+               cached baseline clock. */
             cmd.CommandText = @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(delta_cntr_value * 1.0 / NULLIF(sample_interval_seconds, 0)) FILTER (WHERE delta_cntr_value >= 0 AND sample_interval_seconds > 0) AS peak_batch,
@@ -1597,11 +1575,9 @@ ORDER BY local_hour";
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4b): the per_collection CTE keeps grouping by collection_time (design's
-               rule for a CTE-shaped family), and the OUTER select groups a second time into one row per
-               target-local hour tile — arg_max replaces the implicit peak-time tie (there was none before;
-               none is added now, since no existing metadata key reads one). $4..$6 bind map.WindowClock,
-               never the cached baseline clock. */
+            /* #3653 A8 option B: the per_collection CTE groups by collection_time, and the OUTER select groups
+               again into one row per target-local hour tile. $4..$6 bind map.WindowClock, never the cached
+               baseline clock. */
             cmd.CommandText = @"
 WITH per_collection AS (
     SELECT collection_time,
@@ -1749,11 +1725,9 @@ ORDER BY local_hour";
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4b): the per_collection CTE keeps grouping by collection_time (design's
-               rule for a CTE-shaped family), and the OUTER select groups a second time into one row per
-               target-local hour tile — arg_max replaces the implicit peak-time tie (there was none before;
-               none is added now, since no existing metadata key reads one). $4..$6 bind map.WindowClock,
-               never the cached baseline clock. */
+            /* #3653 A8 option B: the per_collection CTE groups by collection_time, and the OUTER select groups
+               again into one row per target-local hour tile. $4..$6 bind map.WindowClock, never the cached
+               baseline clock. */
             cmd.CommandText = @"
 WITH per_collection AS (
     SELECT collection_time,
@@ -1903,9 +1877,8 @@ ORDER BY local_hour";
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4b): one row per target-local hour tile — arg_max replaces the
-               implicit peak-time tie (there was none before; none is added now, since no existing
-               metadata key reads one). $4..$6 bind map.WindowClock, never the cached baseline clock. */
+            /* #3653 A8 option B: one row per target-local hour tile. $4..$6 bind map.WindowClock, never the
+               cached baseline clock. */
             cmd.CommandText = @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(total_server_memory_mb::DOUBLE PRECISION / NULLIF(target_server_memory_mb::DOUBLE PRECISION, 0) * 100) FILTER (WHERE target_server_memory_mb > 0) AS peak_pressure,

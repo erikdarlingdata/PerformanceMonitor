@@ -50,13 +50,11 @@ public sealed record MemoryClerkTrendPoint(
     DateTime CollectionTime,
     double MemoryMb);
 
-/// <summary>One aggregated Memory Grants chart point (per bucket and resource pool). <see cref="TargetMemoryMb"/> is
-/// the semaphore's current grant target and <see cref="MaxTargetMemoryMb"/> its hard maximum. MB SUMs CAST to double
-/// precision and count SUMs to bigint (Postgres widens <c>SUM(integer)</c> to bigint and <c>SUM(bigint)</c> to
-/// numeric, and the typed GetInt64 reader needs one type).
-/// <para>#4349: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, except when every bucket holds exactly one
-/// collection, in which case each point is stamped at its raw collection time (see
-/// <see cref="ViewerDataService.GetMemoryGrantChartDataAsync"/>).</para>
+/// <summary>One Memory Grants chart point per bucket and resource pool. <see cref="TargetMemoryMb"/> is the current grant target,
+/// <see cref="MaxTargetMemoryMb"/> the hard maximum. SUMs are CAST (MB to double, counts to bigint) because PostgreSQL widens
+/// <c>SUM(bigint)</c> to numeric and the typed GetInt64 reader needs one type.
+/// <para><c>CollectionTime</c> is a <c>date_bin</c> bucket start, or the raw collection time when every bucket holds exactly one
+/// collection (#4349, <see cref="ViewerDataService.GetMemoryGrantChartDataAsync"/>).</para>
 /// </summary>
 public sealed record MemoryGrantChartPoint(
     DateTime CollectionTime,
@@ -117,12 +115,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Overview's memory-grant overlay: total granted MB across all pools per collection (SUM CAST to double
-    /// precision), AVERAGED per bucket since it is a gauge (#4349). $1 server_id, $2 window start, $3 window end
-    /// (naive UTC), $4 bucket width minutes.
-    /// <para>#3548/#4349: the <c>per_collection</c> CTE is <see cref="TrendBucketSql.MemoryGrantPerCollectionSql"/>,
-    /// the same text the MCP tool's <c>DarlingTrendReader.MemoryGrantTrendSql</c> reads. Each SKU wraps it in its own
-    /// <c>date_bin</c>, so neither buckets twice.</para>
+    /// The Overview's memory-grant overlay: total granted MB across pools per collection, AVERAGED per bucket as a gauge (#4349).
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
+    /// <para><c>per_collection</c> is <see cref="TrendBucketSql.MemoryGrantPerCollectionSql"/>, shared with the MCP tool's
+    /// <c>DarlingTrendReader.MemoryGrantTrendSql</c> (#3548). Each SKU adds its own <c>date_bin</c>, so neither buckets twice.</para>
     /// </summary>
     public const string MemoryGrantTrendSql = $$"""
         WITH per_collection AS (
@@ -156,12 +152,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The trend for all selected clerk types in one query (#4234), grouped by clerk type and <c>date_bin</c> bucket.
-    /// The <c>clerk_type IN (...)</c> list is built from <c>$4</c> onward and the bucket width is the trailing
-    /// parameter, like <c>WaitTrendsSql</c>. memory_mb is <c>numeric(18,2)</c> in the store, CAST to double precision.
-    /// <paramref name="typeCount"/> = 0 is prevented by the guard in <see cref="GetMemoryClerkTrendsByTypesAsync"/>.
-    /// <para>A gauge: <c>memory_mb</c> is the AVERAGE across the bucket. <c>first_collection_time</c> and
-    /// <c>collection_count</c> ride along so the caller can tell a true singleton bucket from a merged one.</para>
+    /// The trend for all selected clerk types in one query (#4234), by clerk type and <c>date_bin</c> bucket. The <c>clerk_type IN</c>
+    /// list starts at <c>$4</c> and the bucket width is last. <c>memory_mb</c> is a gauge, so each bucket AVERAGEs it.
+    /// <c>first_collection_time</c> and <c>collection_count</c> tell a true singleton bucket from a merged one.
+    /// <see cref="GetMemoryClerkTrendsByTypesAsync"/> guards against <paramref name="typeCount"/> = 0.
     /// </summary>
     public static string MemoryClerkTrendsSql(int typeCount) => ServerTrendSql.MemoryClerks(typeCount);
 
@@ -171,11 +165,9 @@ public sealed partial class ViewerDataService
     public const string MemoryGrantChartDataSql = TrendBucketSql.MemoryGrantChartDataSql;
 
     /// <summary>
-    /// The RING_BUFFER_RESOURCE_MONITOR samples over the window, windowed on <c>sample_time</c> (the payload's own
-    /// clock, which the memory_pressure_events index keys on). $1 server_id, $2 window start, $3 window end (naive UTC).
-    /// $4 is the <see cref="EventWindowFloor"/> for $2: <c>v_memory_pressure_events</c> is a hypertable partitioned on
-    /// <c>collection_time</c>, so the floor lets the planner skip older chunks (#4229) without dropping a row (a sample
-    /// is collected at or after its own <c>sample_time</c>).
+    /// RING_BUFFER_RESOURCE_MONITOR samples windowed on <c>sample_time</c>, the payload clock the memory_pressure_events index keys on.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 the <see cref="EventWindowFloor"/> for $2: the view is a hypertable
+    /// on <c>collection_time</c>, so the floor skips older chunks (#4229) without dropping a row (collected at or after its sample).
     /// </summary>
     public const string MemoryPressureEventsSql = """
         SELECT

@@ -68,7 +68,6 @@ public static partial class PgTargetAdvice
             "maintenance running with many autovacuum workers at once. A larger instance class or a higher minimum " +
             "Serverless capacity buys memory at cost and leaves the allocation that needs it in place.");
 
-    /* filled by lane 32 */
     private static partial AdviceBlock? ComposeMemory(string key, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         switch (key)

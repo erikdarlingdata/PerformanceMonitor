@@ -18,16 +18,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side read for the running-jobs MCP tool (<see cref="DarlingMcpJobTools"/>), the same <c>running_jobs</c> data
-/// as Lite's <c>get_running_jobs</c>, adapted so the MCP host never references the WPF viewer project. A stored read of the
-/// latest snapshot on <c>v_running_jobs</c>. Derived columns are collector-side. Every SQL string is a public const so
-/// Darling.Tests can pin it without a live Postgres.
-/// <para><c>running_jobs.start_time</c> is the msdb Agent's local wall clock, stored as is because the collector computes
-/// <c>current_duration_seconds</c> against <c>GETDATE()</c>. <see cref="MapRunningJobRow"/> converts it to naive UTC with the
-/// server's <see cref="ServerClock"/> (<see cref="DarlingServerClockReader"/>, as <c>DarlingDefaultTraceReader</c> does):
-/// its time zone, else the newest <c>server_properties.utc_offset_minutes</c> (V16), else UTC.</para>
-/// <para>The value is converted, not labelled, because <c>collection_time</c> in the same payload is naive UTC and a local
-/// <c>start_time</c> beside it makes a job that just started look like it began the server's whole offset earlier.</para>
+/// The running-jobs MCP read (<see cref="DarlingMcpJobTools"/>), Lite's <c>get_running_jobs</c> data from <c>v_running_jobs</c>, kept
+/// out of the viewer project. SQL strings are public consts so Darling.Tests can pin them.
+/// <para><c>running_jobs.start_time</c> is the msdb Agent's local wall clock (duration is computed against <c>GETDATE()</c>).
+/// <see cref="MapRunningJobRow"/> converts it to naive UTC with the server's <see cref="ServerClock"/> (time zone, else newest
+/// <c>utc_offset_minutes</c>, else UTC, #4793), because <c>collection_time</c> in the same payload is UTC.</para>
 /// </summary>
 internal static class DarlingJobReader
 {
@@ -40,17 +35,13 @@ internal static class DarlingJobReader
         bool IsRunningLong, decimal? PercentOfAverage);
 
     /// <summary>
-    /// The latest running-jobs snapshot for one server, longest-running first (Lite's <c>ReadRunningJobsAsync</c>, the viewer's
-    /// <c>RunningJobsSql</c>). Columns match the alert engine's <c>DarlingAlertReadAdapter.AnomalousJobsSql</c> plus display fields.
-    /// <c>start_time</c> stays local, and the snapshot choice stays on naive-UTC <c>collection_time</c>. $1 server_id.
-    /// <para>The collector writes no row when no job runs, so the newest row can be weeks old. The latest SUCCESSFUL
-    /// <c>running_jobs</c> run in <c>collection_log</c> decides: rows stored means the newest snapshot is that run's, none stored
-    /// means nothing is running unless a snapshot is newer than that log row (stamped when the run ends). No such log row keeps
-    /// the newest snapshot.</para>
-    /// <para><c>collection_time &gt;= $2</c> is the #1812 bound (<see cref="PerformanceMonitor.Alerting.RunningJobsCurrency.Cutoff"/>,
-    /// three missed cycles), so an offline server or lost msdb login cannot leave a job reading as running for days.
-    /// $2 is the oldest current collection time (naive UTC).</para>
-    /// <para>The conversion follows the server's time zone, so a job that started before a daylight saving change lands at its real UTC time (#4793).</para>
+    /// The latest running-jobs snapshot for one server, longest-running first (twins: Lite's <c>ReadRunningJobsAsync</c>, the viewer's
+    /// <c>RunningJobsSql</c>). Columns match <c>DarlingAlertReadAdapter.AnomalousJobsSql</c> plus display fields. $1 server_id.
+    /// <para>No row is written when no job runs, so the newest row can be weeks old. The latest SUCCESSFUL <c>running_jobs</c> run in
+    /// <c>collection_log</c> decides: rows stored means the newest snapshot is that run's, none stored means nothing is running unless a
+    /// snapshot is newer than that log row (stamped when the run ends). No such log row keeps the newest snapshot.</para>
+    /// <para><c>collection_time &gt;= $2</c> (<see cref="PerformanceMonitor.Alerting.RunningJobsCurrency.Cutoff"/>, #1812) keeps an
+    /// offline server or lost msdb login from leaving a job running for days. $2 is naive UTC.</para>
     /// </summary>
     public const string RunningJobsSql = """
         SELECT
@@ -262,11 +253,10 @@ internal static class DarlingJobReader
         string Server, bool? AgentRunning, string? AgentStatusDesc, DateTime? NextRunUtc, DateTime CapturedAtUtc, int ServerId = 0);
 
     /// <summary>
-    /// Turns a stored snapshot into the state served. A snapshot is judged only while fresh, against the alert's live window
-    /// (<paramref name="staleWindow"/>, from <see cref="ReadStaleWindowAsync"/>) at the anchor (<paramref name="anchorUtc"/>, the
-    /// window's end or the <c>as_of</c> asked for). An older one reads as unknown with no next run. A fresh <c>agent_running = false</c>
-    /// with no description is the collector's "no Agent service row" answer, read as <see cref="NoAgentServiceDescription"/>
-    /// with no running flag, because that server has no Agent to stop and the alert stays silent for it.
+    /// A stored snapshot is judged only while fresher than the alert's live window (<paramref name="staleWindow"/>, from
+    /// <see cref="ReadStaleWindowAsync"/>) at <paramref name="anchorUtc"/> (window end or <c>as_of</c>). An older one reads as unknown
+    /// with no next run. A fresh <c>agent_running = false</c> with no description is the collector's "no Agent service row" answer
+    /// (<see cref="NoAgentServiceDescription"/>, no running flag): that server has no Agent to stop and the alert stays silent for it.
     /// </summary>
     internal static AgentState ResolveAgentState(
         string server, bool? running, string? statusDesc, DateTime? nextRunUtc, DateTime capturedAtUtc, DateTime anchorUtc, TimeSpan staleWindow)

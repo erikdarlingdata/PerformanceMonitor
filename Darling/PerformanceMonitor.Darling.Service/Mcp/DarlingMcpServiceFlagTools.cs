@@ -25,23 +25,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service-flags write (#6393): <c>update_service_flags</c> sets the flags on the single <c>config.config_service</c> row
-/// that the Viewer's Settings window saves through <c>ViewerDataService.UpdateServiceFlagsAsync</c>. Served under
-/// <c>mcp.allowWrites</c> and never offered to an investigation agent (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
-///
-/// <para>The two trigram index options (#8978) are tri-state: NULL means darling.json governs, a written value wins, and
-/// <c>reset_to_file</c> clears it back to NULL.</para>
-///
-/// <para>Plan-content retention days, plan XML compression mode and the compose statement timeout (#9638): plans already stored keep
-/// their format, and every plan reader takes text first and gzip second per row. The statement timeout lives on the database
-/// roles, so the service re-applies it on the next sweep.</para>
-///
-/// <para>The MCP and web on/off flags and ports, and <c>paused</c>, are not settable: turning MCP off from MCP would lock the admin
-/// out, a port change would drop the call's own connection, and pausing is already a queued command (<c>pause_collection</c>).</para>
-///
-/// <para>The numeric ranges are <see cref="ServiceFlagLimits"/>, shared with the Settings window. The write is one <c>UPDATE</c>
-/// with <c>COALESCE(argument, stored value)</c> per column, and the <c>config_service</c> self-bump trigger moves
-/// <c>config_version</c> so the running service reloads.</para>
+/// #6393: <c>update_service_flags</c> writes the single <c>config.config_service</c> row the Viewer's Settings window
+/// saves. Served under <c>mcp.allowWrites</c>, never to an investigation agent
+/// (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
+/// <para>The trigram index options (#8978) are tri-state: NULL means darling.json governs, <c>reset_to_file</c> clears to
+/// NULL.</para>
+/// <para>Plan-content retention, plan XML compression mode and compose statement timeout (#9638): stored plans keep their
+/// format (readers take text first, gzip second). The timeout lives on the database roles, re-applied next sweep.</para>
+/// <para>MCP and web on/off and ports, and <c>paused</c>, are not settable: it would lock the admin out, drop the call's
+/// own connection, or duplicate <c>pause_collection</c>.</para>
+/// <para>Ranges are <see cref="ServiceFlagLimits"/>, shared with Settings. One <c>UPDATE</c> with <c>COALESCE</c> per
+/// column, and the <c>config_service</c> trigger moves <c>config_version</c> so the service reloads.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServiceFlagTools

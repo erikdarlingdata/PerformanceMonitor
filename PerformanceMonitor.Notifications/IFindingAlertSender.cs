@@ -15,14 +15,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The seam through which the shared <see cref="AnalysisNotificationService"/> dispatches a composed finding alert and seeds its
-/// per-finding cooldown. Implemented by each app's <c>EmailAlertService</c>. The shared service composes the message and manages
-/// the cooldown, and the implementation decides which alert-history rows to write:
-/// <list type="bullet">
-///   <item>Lite writes one combined <c>config_alert_log</c> row.</item>
-///   <item>Dashboard writes per-channel rows and, when no channel is configured, a "tray" fallback row. The fallback belongs to
-///   the analysis path only, because the threshold-alert path records its own "tray" row.</item>
-/// </list>
+/// The seam through which <see cref="AnalysisNotificationService"/> sends a finding alert and seeds its cooldown,
+/// implemented by each app's <c>EmailAlertService</c>, which decides the history rows: Lite one combined row, Dashboard
+/// per-channel rows plus a "tray" fallback on the analysis path only (the threshold path records its own).
 /// </summary>
 public interface IFindingAlertSender
 {
@@ -34,14 +29,11 @@ public interface IFindingAlertSender
     Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName);
 
     /// <summary>
-    /// Sends a composed analysis-finding alert through this app's channels and records it per this app's alert-history cadence.
-    /// Never throws.
-    /// <para>#3712: when <see cref="FindingAlert.Route"/> is <see cref="FindingRoute.Digest"/> the implementation consults no
-    /// channel and records the row with <see cref="AlertDelivery.RoutedToDigest"/>. The routing record
-    /// (<see cref="AlertContext.Routing"/>) is already on the context.</para>
-    /// <para>#3916: returns the <see cref="AlertDelivery"/> the row recorded, so the service can tell a page that reached someone
-    /// from one that reached no one: only the former may arm the #2054 hold. Null only when the sender caught an exception, which
-    /// reads as not delivered.</para>
+    /// Sends a composed analysis-finding alert through this app's channels and records it. Never throws.
+    /// <para>A <see cref="FindingRoute.Digest"/> route consults no channel and records
+    /// <see cref="AlertDelivery.RoutedToDigest"/> (#3712).</para>
+    /// <para>Returns the recorded <see cref="AlertDelivery"/>: only a page that reached someone may arm the #2054 hold (#3916).
+    /// Null means the sender caught an exception, which reads as not delivered.</para>
     /// </summary>
     Task<AlertDelivery?> SendFindingAlertAsync(FindingAlert alert);
 
@@ -115,33 +107,25 @@ public static class FindingSummary
 }
 
 /// <summary>
-/// A composed analysis-finding alert, ready to dispatch. Carries both the display strings and the numeric severity/threshold so
-/// each app's <see cref="IFindingAlertSender"/> can persist its native row shape.
-/// <para>
-/// The prose has two destinations. <c>DetailText</c> is what the alert-history row persists (<c>config_alert_log.detail_text</c>,
-/// read by the MCP alert reader, the triage endpoint, the Viewer's detail pane and the Dashboard's no-channel tray row, and parsed
-/// by <c>AlertMuteContext.PopulateFromDetailText</c>). <see cref="DeliveredProse"/> is what a delivery channel renders, so a
-/// producer whose prose restates its context stops delivering the facts twice without changing that column.
-/// </para>
+/// A composed analysis-finding alert, with display strings and numeric severity and threshold.
+/// <para><c>DetailText</c> is what the history row persists (<c>config_alert_log.detail_text</c>, which
+/// <c>AlertMuteContext.PopulateFromDetailText</c> parses). <see cref="DeliveredProse"/> is what a channel renders.</para>
 /// </summary>
 /// <param name="DeliverDetailText">
-/// Whether a delivery channel renders <c>DetailText</c> as its own prose section. False when the prose restates <c>Context</c>
-/// under different labels, which would print every fact twice. The producer answers this:
-/// <c>AlertDetailText.ProseForDelivery</c> compares the texts and cannot see a restatement when labels and separators differ.
+/// False when <c>DetailText</c> restates <c>Context</c> under other labels, which would print every fact twice. The producer
+/// decides: <c>AlertDetailText.ProseForDelivery</c> cannot see that.
 /// </param>
 /// <param name="Route">
-/// #3712: where the corroboration gate sent this finding. <see cref="FindingRoute.Page"/> runs the channels and the row records
-/// what they did. <see cref="FindingRoute.Digest"/> consults no channel and the row records
-/// <see cref="AlertDelivery.RoutedToDigest"/>. Defaults to Page for callers that bypass the gate (the deprecated Dashboard, the
-/// test-send paths).
+/// Where the corroboration gate sent the finding (#3712). <see cref="FindingRoute.Page"/> runs the channels and
+/// <see cref="FindingRoute.Digest"/> none. Defaults to Page for callers that bypass the gate.
 /// </param>
 /// <param name="StoryPathHash">
-/// #5632: the lead finding's full story path hash. <c>MetricName</c> carries only its first eight characters, so the
-/// investigation request a page opens takes the whole hash from here. Null when the producer has none (Lite opens no request).
+/// The lead finding's full story path hash (#5632), since <c>MetricName</c> carries only a prefix. Null when the producer
+/// has none.
 /// </param>
 /// <param name="RecurringAtThisHour">
-/// #6596: the lead finding's story carries the analysis pass's "recurring at this hour" label (<c>RecurrenceLabeler</c>).
-/// Such a page opens no investigation request. Its severity, row and send are unchanged (#3653).
+/// The story carries the "recurring at this hour" label (<c>RecurrenceLabeler</c>, #6596). Such a page opens no
+/// investigation request. Its severity, row and send are unaffected (#3653).
 /// </param>
 public sealed record FindingAlert(
     string MetricName,

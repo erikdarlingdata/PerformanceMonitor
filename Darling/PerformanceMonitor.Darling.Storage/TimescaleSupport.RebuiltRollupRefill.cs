@@ -445,9 +445,7 @@ SELECT EXISTS (
     /// Works the refill markers (#10320), at most <paramref name="maxSlices"/> slices. <paramref name="freeSpace"/> answers
     /// the disk preflight and <paramref name="budget"/> sets the width rule and bounds the 55P03 wait.
     /// <paramref name="warnings"/> limits each WARNING to once a UTC day per rollup (null warns every time and drops the
-    /// lock deferral warning). <paramref name="beforeSlice"/> and <paramref name="afterSlice"/> bracket each slice.
-    /// <paramref name="clock"/> and <paramref name="utcNow"/> are seams. A failure moves on to the next rollup,
-    /// cancellation keeps the markers.
+    /// lock deferral warning). A failure moves on to the next rollup, cancellation keeps the markers.
     /// </summary>
     public static async Task<RebuiltRollupRefillSummary> RefillRebuiltRollupsAsync(
         NpgsqlConnection connection, ILogger? logger, int maxSlices,

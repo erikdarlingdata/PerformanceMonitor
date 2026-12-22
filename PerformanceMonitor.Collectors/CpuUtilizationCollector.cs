@@ -16,36 +16,24 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// CPU utilization from the ring buffer (on-prem, MI, RDS) or sys.dm_db_resource_stats (Azure SQL DB).
-/// Parity contract with Lite's RemoteCollectorService.Cpu.cs: Linux stores NULL other-process CPU when SystemIdle
-/// reports 0 (#1048), incomplete SystemHealth ring-buffer records are skipped (#989), and Azure filters on the
-/// watermark in SQL while the ring buffer dedups client-side (its sample_time is computed, so SQL cannot filter it).
+/// Parity with Lite's RemoteCollectorService.Cpu.cs: Linux stores NULL other-process CPU when SystemIdle is 0 (#1048),
+/// incomplete SystemHealth records are skipped (#989), Azure filters on the watermark in SQL, the ring buffer client-side.
 ///
-/// <para>Identity-epoch carrier for SQL Server targets (#3653 A5). The ring-buffer batch already reads
-/// <c>sys.dm_os_sys_info</c>, so a second result set returns <c>sqlserver_start_time</c> with <c>@@SERVERNAME</c>
-/// and <see cref="ReadAsync"/> hands the pair to <see cref="ServerEpoch.ObserveInstance"/>. The Azure SQL DB batch
-/// never touches the DMV (#1535), so Azure targets never observe an epoch here. <see cref="StateKeys"/> makes both
-/// hosts load and persist the pair (#1962, CollectorStateContractTests).
-/// <see cref="WaitStatsCollector"/> carries the same pair first in the order and normally does the forgetting
-/// (#3694), this carrier then only catches its persisted pair up. It stays because <c>wait_stats</c> can be
-/// disabled on either host.</para>
+/// <para>Carries the identity epoch for SQL Server targets (#3653): a second result set feeds
+/// <see cref="ServerEpoch.ObserveInstance"/>. Azure SQL DB never touches that DMV (#1535). <see cref="StateKeys"/> makes
+/// both hosts persist the pair (#1962). <see cref="WaitStatsCollector"/> runs first and normally does the forgetting
+/// (#3694), but <c>wait_stats</c> can be disabled.</para>
 ///
-/// <para>Two clocks per row (#3653 item 13). <c>sample_time</c> is the monitored server's LOCAL clock, which the
-/// server-time readers want. <c>sample_time_utc</c> is the same instant from <c>SYSUTCDATETIME()</c>, and the
-/// readers that window in UTC prefer it with <c>COALESCE(sample_time_utc, ...)</c>, because derived offsets place
-/// samples across a DST change an hour wrong. Older rows carry NULL and are not backfilled, since the offset a row's
-/// server had at the time was never recorded (<c>PgMigrations</c> V134).</para>
+/// <para>Two clocks per row (#3653). <c>sample_time</c> is server LOCAL time, <c>sample_time_utc</c> the same instant in
+/// UTC, and UTC readers use <c>COALESCE(sample_time_utc, ...)</c> because offsets are wrong across a DST change.
+/// Rows with a NULL are not backfilled: their server offset was never recorded (V134).</para>
 ///
-/// <para>Watermark and dedup key (#3778, #3744). Comparing the local stamp dropped every sample for the repeated hour
-/// after an autumn fall-back. <see cref="UtcWatermarkColumn"/> names <c>sample_time_utc</c>, and both hosts read
-/// <c>MAX(sample_time_utc)</c> and <c>MAX(sample_time)</c> together. The first is used when non-null, else the
-/// second, and <see cref="CollectorContext.WatermarkFromUtcColumn"/> states which. The dedup compares
-/// <see cref="Row.SampleTimeUtc"/> against a UTC watermark and <see cref="Row.SampleTime"/> against a local one.
-/// A store with no UTC rows yet gets a local watermark, because a NULL watermark would re-collect the whole
-/// <c>TOP (60)</c> as duplicates. A COALESCE across the columns, or converting the local watermark by the batch
-/// offset, would compare across frames.</para>
+/// <para>Dedup (#3778, #3744): a local stamp drops the repeated autumn hour, so the watermark is
+/// <c>MAX(sample_time_utc)</c> (<see cref="UtcWatermarkColumn"/>), else <c>MAX(sample_time)</c>, and
+/// <see cref="CollectorContext.WatermarkFromUtcColumn"/> says which. Each is compared only in its own frame. A NULL
+/// watermark would re-collect the whole ring buffer window as duplicates.</para>
 ///
-/// <para>On the Azure SQL DB arm both columns hold the same value: <c>end_time</c> is documented UTC and the
-/// server clock is UTC.</para>
+/// <para>On Azure SQL DB both columns hold the same value: <c>end_time</c> is UTC.</para>
 /// </summary>
 public sealed class CpuUtilizationCollector : CollectorDefinitionBase<CpuUtilizationCollector.Row>
 {
@@ -291,11 +279,9 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// #5644: how far past the watermark a ring-buffer stamp may sit and still be the record the watermark holds.
-    /// The record is stable across reads, but <c>sample_time</c> is recomputed each poll from <c>SYSDATETIME()</c> minus
-    /// <c>ms_ticks - timestamp</c>, two clocks that drift apart. The re-read lands a few milliseconds ABOVE its stored stamp,
-    /// clears a strict <c>&lt;= watermark</c> test and is stored again. Records are 60 s apart and the store has no
-    /// record id, so 20 s separates drift from a genuinely new record.
+    /// #5644: how far past the watermark a ring-buffer stamp may be and still be the same record. <c>sample_time</c> is
+    /// recomputed each poll from <c>SYSDATETIME()</c> and <c>ms_ticks</c>, which drift, so a re-read can land just above
+    /// its stored stamp. Records are 60 s apart and have no id, so this separates drift from a new record.
     /// </summary>
     internal static readonly TimeSpan RingBufferResampleTolerance = TimeSpan.FromSeconds(20);
 

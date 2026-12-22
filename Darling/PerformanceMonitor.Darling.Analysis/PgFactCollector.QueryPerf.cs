@@ -169,11 +169,9 @@ AND   collection_time >= $2
 AND   collection_time <= $3";
 
     /// <summary>
-    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its connection and
-    /// the transaction that carries the route, after the route is chosen. Families of one table choose routes apart, so the stamp is per family.
-    /// It is the first instant the family's read covers: with a rollup middle, the earlier of the first raw row in the leading edge
-    /// <c>[window start, middle start)</c> and the middle's start. Reading raw alone, the first raw row of the window. A window with no raw row
-    /// and no middle claims nothing. The read runs under a savepoint, so a failed stamp withholds a claim and nothing else (record: false).
+    /// Stamps <see cref="AnalysisContext.RawFirstRows"/> at the start of a family's read, on its transaction after the
+    /// route is chosen, per family: the first instant the read covers (#11406). Runs under a savepoint, so a failed stamp
+    /// only withholds the claim.
     /// </summary>
     private async Task StampRawFirstRowAsync(
         NpgsqlConnection connection, NpgsqlTransaction snapshot, AnalysisContext context, string family, string firstRowSql, DateTime? midStart)
@@ -863,22 +861,16 @@ WITH ";
         + PlanRegressionDailyTail + PlanRegressionSuffix;
 
     /// <summary>
-    /// PLAN_REGRESSION over per-day totals for the closed days and the interval table for the rest (#5448):
-    /// <see cref="PlanRegressionTableSql"/> with its <c>plan_agg</c> replaced by the sum of two reads, so everything from
-    /// <c>plan_dedup</c> down is the shared <see cref="PlanRegressionSuffix"/>. $1 server_id, $2 M, $3 the built days
-    /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>, date[]), $4 the live floor and $5 M - 1 day, both timestamps
-    /// (see <see cref="PlanRegressionLiveFloor"/>), $6 each built day's watermark (timestamp[], aligned with $3, the next midnight for a whole day, #5812).
-    ///
-    /// <para><b>The window edge moves in whole days.</b> The edge is M, the start of the day the exact edge falls in, for both halves.
-    /// It equals the exact-bound read whenever the edge is day-aligned (the parity tests pin that) and differs by less than a day otherwise,
-    /// which is why the drill-down reads the same M (<c>AnalysisContext.PlanRegressionWindowStart</c>). A built day was built from
-    /// <c>last_execution_time</c> in the day, <c>first_execution_time</c> and <c>collection_time</c> a day below it, so the two routes differ
+    /// PLAN_REGRESSION over per-day totals for closed days plus the interval table for the rest (#5448): everything from
+    /// <c>plan_dedup</c> down is <see cref="PlanRegressionSuffix"/>. $1 server_id, $2 M, $3 built days
+    /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>), $4 live floor (<see cref="PlanRegressionLiveFloor"/>), $5 M - 1
+    /// day, $6 each built day's watermark (#5812).
+    /// <para>The edge moves in whole days to M (<c>AnalysisContext.PlanRegressionWindowStart</c>, which the drill-down reads
+    /// too), so an edge that is not day-aligned differs from the exact-bound read by less than a day. The two routes differ
     /// only for a snapshot collected more than a day before its interval's last execution.</para>
-    ///
-    /// <para><b>One snapshot for both.</b> The trigger can mark a day late, and the builder can rebuild one, between the built-days
-    /// statement and this one. The fact runs both in one REPEATABLE READ READ ONLY transaction, so a day is read from the totals only if
-    /// the totals the read sees made it valid. The live floor stays a bound parameter ($4, from the built days the first statement returned),
-    /// so a hypertable drops old chunks while it plans (#5448). A late row that lands after the snapshot is rebuilt by the next builder pass.</para>
+    /// <para>The built-days statement and this one run in one REPEATABLE READ READ ONLY transaction, so a day is read from
+    /// totals only if the totals the read sees made it valid. $4 stays a bound parameter so a hypertable drops chunks while
+    /// planning.</para>
     /// </summary>
     internal const string PlanRegressionDailySql = PlanRegressionDailyPrefix + PlanRegressionSuffix;
 
@@ -1029,37 +1021,24 @@ WITH statement_split AS
 ";
 
     /// <summary>
-    /// The work memory for every PLAN_REGRESSION read (#5812, bound 2): the daily read's snapshot transaction and the short transaction
-    /// each exact-bound read (table or raw) runs in. <c>SET LOCAL</c> ends it with that transaction. The daily read groups every built
-    /// day's totals plus the live rows by plan, with sums in double precision (#8570). Measured on plants of 123,600 plans over 15 built
-    /// days (about 408,000 rows, and about 1,980,000 rows with every plan every day): the hash aggregates peaked at about 41MB, and at the
-    /// default 4MB the planner sorts and spills external merges. At 32MB the every-day plant still spills a sort, so 64MB is the bound
-    /// (<c>PlanRegressionDailyNoSpillRig</c> measures every bound). Numeric sums would need about 133MB. The figure is per node, and the
-    /// daily read has six sort or hash nodes, so one read may take up to 6 x 64MB, doubled for a hash through <c>hash_mem_multiplier</c>.
-    /// The fleet ceiling is that times <c>MaxConcurrentSweeps</c>, plus on-demand <c>analyze_server</c> and <c>get_analysis_facts</c> reads
-    /// that miss the candidate cache and run outside the sweep gate. Size <c>MaxConcurrentSweeps</c> against the store's memory before
-    /// raising this bound.
+    /// Work memory for every PLAN_REGRESSION read, via <c>SET LOCAL</c> in its transaction (#5812, #8570). The hash
+    /// aggregates spill at the default 4MB (<c>PlanRegressionDailyNoSpillRig</c>). It is per node, so one read may take
+    /// several multiples of it. Size <c>MaxConcurrentSweeps</c> (plus on-demand analysis reads outside the sweep gate)
+    /// against store memory before raising it.
     /// </summary>
     internal const string PlanRegressionWorkMemSql = "SET LOCAL work_mem = '64MB'";
 
     /// <summary>
-    /// The planner settings of the interval table read (<see cref="PlanRegressionTableSql"/> and its anchored twin), set with
-    /// <c>SET LOCAL</c> in the short exact-bound transaction right after <see cref="PlanRegressionWorkMemSql"/>. The planner estimates the
-    /// (plan key, hash) groups at the product of the per-column distinct counts over the whole table, and the server filter does not narrow
-    /// that, so on a large table it costs both hash levels of <c>plan_agg</c> as spilling and takes a sorted path: a Merge Append, an
-    /// Incremental Sort of every interval row and two GroupAggregates, with the two candidate lookups as merge joins in a 100-loop nested
-    /// loop. With <c>enable_incremental_sort</c> off alone it takes a full Sort, which is slower, so both are off: <c>plan_agg</c> hashes at
-    /// both levels over bitmap scans and the lookups are hash joins.
+    /// Planner settings for the interval table read, set after <see cref="PlanRegressionWorkMemSql"/>. The planner
+    /// overestimates the (plan key, hash) groups, costs <c>plan_agg</c> as spilling and takes a sorted merge path. Both
+    /// sort settings go off: <c>enable_incremental_sort</c> alone leaves a slower full Sort.
     /// </summary>
     internal const string PlanRegressionTableReadSettingsSql = "SET LOCAL enable_sort = off; SET LOCAL enable_incremental_sort = off";
 
     /// <summary>
-    /// The planner setting of the daily read (<see cref="PlanRegressionDailySql"/> and its block and as-of forms), a transaction-local
-    /// <c>set_config</c> in its snapshot transaction. Lower-only: a store already tuned at or under 0.02 keeps its value. <c>plan_agg</c>
-    /// groups about two million rows into more than a hundred thousand groups. At the default 0.1 the planner prices the Gather of partial
-    /// groups above the serial hash aggregate and plans one serial scan. At 0.02 it plans a parallel scan with a partial aggregate in each
-    /// worker. On a plant of 123,600 plans over 15 built days the read took about 1,450 ms at the default and about 980 ms at 0.02. With
-    /// <c>max_parallel_workers_per_gather</c> 0 the setting changes nothing.
+    /// Planner setting for the daily read, lower-only so a store already at or under 0.02 keeps its value. At the default
+    /// 0.1 the planner runs <c>plan_agg</c> serially instead of as a parallel partial aggregate. No effect with
+    /// <c>max_parallel_workers_per_gather</c> 0.
     /// </summary>
     internal const string PlanRegressionDailyReadSettingsSql =
         "SELECT set_config('parallel_tuple_cost', '0.02', true) WHERE current_setting('parallel_tuple_cost')::float8 > 0.02";
@@ -1071,13 +1050,9 @@ WITH statement_split AS
         DateTime.SpecifyKind(rawWindowStart.Date, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The live read's <c>first_execution_time</c> floor (#5448): one day below the first day, from <paramref name="windowFloor"/> on,
-    /// that is NOT built. A live row's day is that day or later, and one Query Store interval spans at most a day, so its first execution
-    /// is at or above the floor. The floor sits one day below the day after the last built day, so a read still sees what comes after
-    /// the built days (a skewed server's future-dated rows).
-    ///
-    /// <para>The whole-day case of <see cref="PlanRegressionLiveFloorWithWatermarks"/> (#5812): every day in <paramref name="builtDays"/>
-    /// is built whole, with no watermark. Only tests call this one.</para>
+    /// The live read's <c>first_execution_time</c> floor: one day below the first day from <paramref name="windowFloor"/>
+    /// on that is NOT built, since a Query Store interval spans at most a day (#5448). Future-dated rows are still read.
+    /// Whole-day case of <see cref="PlanRegressionLiveFloorWithWatermarks"/>, called only by tests (#5812).
     /// </summary>
     internal static DateTime PlanRegressionLiveFloor(DateTime windowFloor, IReadOnlyCollection<DateOnly> builtDays) =>
         PlanRegressionLiveFloorWithWatermarks(windowFloor, builtDays.Select(d => new PlanRegressionDaily.BuiltDay(d, null)).ToList());
@@ -1115,16 +1090,12 @@ WITH statement_split AS
     }
 
     /// <summary>
-    /// The live floor the daily read binds (#9225): one interval length below the first unbuilt day. A live row's last execution is at or
-    /// after that day's midnight and its first execution at most one interval earlier
-    /// (<see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>). A whole day below read the floor day's entire partition and
-    /// threw away all but the few rows that cross midnight (no index finds those). The interval length is looked up only when the unbuilt
-    /// day sets the floor: a lower partial-day watermark sets it exactly, and a server whose length cannot be trusted keeps the whole day.
-    ///
-    /// <para>#11408: the walk over the built days starts at the later of the window floor's day and the day of the server's oldest row in
-    /// the latest table. That table keeps 15 days, so on a long window the days from the window floor to the oldest row are unbuilt and
-    /// empty, and a walk from the window floor would stop on the first and bind a floor below every row. A row's first execution is at or
-    /// after its server's oldest, so no row sits below the start. With no row for the server the walk starts at the window floor.</para>
+    /// The live floor the daily read binds: one interval length below the first unbuilt day
+    /// (<see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>). A whole day below reads an entire
+    /// partition for the few rows that cross midnight. A partial day's watermark sets the floor exactly, and an untrusted
+    /// interval length keeps the whole day (#9225). The walk over built days starts at the later of the window floor and
+    /// the server's oldest row in the latest table, which keeps 15 days: earlier days are unbuilt and empty and would bind
+    /// a floor below every row (#11408).
     /// </summary>
     internal static async Task<DateTime> ResolvePlanRegressionLiveFloorAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime windowFloor,
@@ -1442,13 +1413,9 @@ LEFT JOIN query_store_text AS x
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role NULLS LAST";
 
     /// <summary>
-    /// #11347: the caveat of an anchored read of an interval table. <paramref name="reachSql"/> ($1 server, $2 end) says whether raw holds a
-    /// snapshot in the margin before the end, and <paramref name="lateSql"/> ($1 server, $2 window start, $3 end, and $4 when
-    /// <paramref name="firstBound"/> is set) whether the table holds a row stored after the end that the read counts. Raw that does not
-    /// reach the end leaves every such row standing, so the caveat is recorded when both hold, and the second read runs only then.
-    ///
-    /// <para>Best effort: the candidates are already read, so a timeout or transient error logs and records no caveat. A shutdown's
-    /// abandonment is not swallowed.</para>
+    /// The caveat of an anchored interval-table read (#11347): recorded when raw holds no snapshot in the margin before the
+    /// end (<paramref name="reachSql"/>) and the table holds a counted row stored after the end (<paramref name="lateSql"/>,
+    /// run only then). Best effort: a timeout or transient error logs it, a shutdown's abandonment is not swallowed.
     /// </summary>
     private async Task RecordLateSnapshotCaveatAsync(
         NpgsqlConnection connection, AnalysisContext context, string reachSql, string lateSql, DateTime windowStart, DateTime? firstBound, string read)
@@ -2063,13 +2030,10 @@ AND   m.database_name = $2
 AND   m.plan_id = ANY($3)";
 
     /// <summary>
-    /// Decides whether one PLAN_REGRESSION candidate is a real plan regression or only a change of input (#5630, #5631). The shared rule
-    /// (<see cref="PlanInputComparison"/>) judges in order: a statement with OPTION (RECOMPILE) is out, and so is a newer plan that returns
-    /// 10x the rows per call or more with the regression gone per row. Neither reads a plan. Otherwise the two stored plans are read, and a
-    /// pair compiled for different parameter values over unchanged statistics is out, while the same values, or different values after a
-    /// statistics update, are kept. Anything that cannot be checked (a plan or the statement text is missing, unreadable or withheld, or
-    /// the read failed) keeps the candidate and counts as unverified. A pair already judged in this pass (<paramref name="planOutcomes"/>)
-    /// is not read again. Only the outcome leaves <see cref="PlanInputComparison"/>: no value is logged or stored.
+    /// Whether a PLAN_REGRESSION candidate is a real regression or only a change of input (#5630, #5631), by
+    /// <see cref="PlanInputComparison"/>. Anything unverifiable (missing, unreadable or withheld plan or text, or a failed
+    /// read) keeps the candidate. Pairs judged this pass are cached in <paramref name="planOutcomes"/>. Only the outcome
+    /// leaves <see cref="PlanInputComparison"/>: no parameter value is logged or stored.
     /// </summary>
     private async Task<PlanInputJudgement> JudgePlanRegressionInputsAsync(
         NpgsqlConnection connection, AnalysisContext context, PlanRegressionCandidate candidate, PlanReadFailures planReads,
@@ -2437,10 +2401,8 @@ ORDER BY r.delta_worker_time DESC";
     public const string PlanAdvisoryParallelCostsSql = ParameterSensitivityParallelCostsSql;
 
     /// <summary>
-    /// #11356: sorts off for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>. On a store whose plans are all digests the
-    /// planner estimates far more groups than the window holds and sorts every compressed chunk to feed a GroupAggregate. With sorts off it
-    /// hashes each chunk and finishes with one hash aggregate inside the stock hash memory limit. The window, DISTINCT ON and LIMIT sorts
-    /// have no other path and still run. A larger work_mem gives the same plan with more memory per backend. Never set for
+    /// Sorts off for the transaction that runs <see cref="PlanAdvisorySql"/>: on a digest-only store the planner sorts every
+    /// compressed chunk to feed a GroupAggregate, and with sorts off it hashes each chunk (#11356). Never set for
     /// <see cref="ParameterSensitivityParallelCostsSql"/>.
     /// </summary>
     public const string PlanAdvisorySortOffSql = "SET LOCAL enable_sort TO off;";

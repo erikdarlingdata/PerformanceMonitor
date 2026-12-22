@@ -33,29 +33,20 @@ public enum PerfmonCounterKind
 }
 
 /// <summary>
-/// The <c>sys.dm_os_performance_counters.cntr_type</c> vocabulary (the Windows performance-counter type ids SQL Server
-/// reports) and the one classification every reader of <c>perfmon_stats</c> applies to a stored type (#3653 A7).
-/// <para>The type is stored so a reader can tell counts from levels: differencing a gauge turns a FALLING level into a fake
-/// counter reset (#3540 A7). The collector writes a gauge as the level with NULL delta and NULL interval
-/// (<c>PerfmonStatsCollector</c>), and the read path plots it as its value.</para>
-/// <para>The DMV column is the raw Windows <c>PERF_*</c> type word. SQL Server's own counters use the 64-bit ("LARGE")
-/// variants. The 32-bit siblings are listed so a documented id does not fall to <see cref="PerfmonCounterKind.Other"/>,
-/// because a user-supplied counter list (<c>perfmon_counters.json</c>) can name anything the DMV reports.
+/// The <c>sys.dm_os_performance_counters.cntr_type</c> ids (Windows <c>PERF_*</c> type words) and the one classification every reader
+/// of <c>perfmon_stats</c> applies to them (#3653 A7).
+/// <para>Differencing a gauge turns a FALLING level into a fake counter reset (#3540 A7), so the collector writes a gauge as the level
+/// with NULL delta and NULL interval, and reads plot the value. SQL Server uses the 64-bit variants. The 32-bit siblings are listed
+/// because <c>perfmon_counters.json</c> can name any DMV counter.
 /// <list type="bullet">
-/// <item><description><c>272696576</c> <c>PERF_COUNTER_BULK_COUNT</c> and <c>272696320</c> <c>PERF_COUNTER_COUNTER</c>:
-/// rates. The number an operator wants is Δvalue / Δseconds.</description></item>
-/// <item><description><c>65792</c> <c>PERF_COUNTER_LARGE_RAWCOUNT</c> and <c>65536</c> <c>PERF_COUNTER_RAWCOUNT</c>:
-/// gauges. The value is the reading.</description></item>
-/// <item><description><c>1073874176</c> <c>PERF_AVERAGE_BULK</c> is the numerator of an average whose denominator is a
-/// sibling row of type <c>1073939712</c> <c>PERF_LARGE_RAW_BASE</c>, and <c>537003264</c> <c>PERF_LARGE_RAW_FRACTION</c>
-/// (and <c>537003008</c> <c>PERF_RAW_FRACTION</c>) is a value over a base. Both need a join this store does not make, so
-/// they are <see cref="PerfmonCounterKind.Other"/>: the stored delta is a per-interval change of the raw value, plotted as
-/// that under a label that says so. The <c>Average wait time (ms)</c> instance of each <c>SQLServer:Wait Statistics</c>
-/// counter is one: its name promises an average the store cannot compute without the base.</description></item>
+/// <item><description>BULK_COUNT and COUNTER are rates (Δvalue / Δseconds). RAWCOUNT and LARGE_RAWCOUNT are gauges.</description></item>
+/// <item><description>Averages and fractions need a base row this store does not join, so they are <see cref="PerfmonCounterKind.Other"/>:
+/// the stored delta is the per-interval change of the raw value, plotted under a label that says so (for example
+/// <c>Average wait time (ms)</c> under <c>SQLServer:Wait Statistics</c>).</description></item>
 /// </list></para>
-/// <para>The COLLECTOR decides the write shape from the same gauge set: <c>PerfmonStatsCollector.GaugeCounterTypes</c> and
-/// <c>IsGauge</c> read <see cref="GaugeTypes"/>. <c>PerformanceMonitor.Collectors</c> references this assembly and not the
-/// reverse, and <c>Lite.Tests/PerfmonCounterTypeTests</c> holds both facts.</para>
+/// <para><c>PerfmonStatsCollector.GaugeCounterTypes</c> and <c>IsGauge</c> read <see cref="GaugeTypes"/>:
+/// <c>PerformanceMonitor.Collectors</c> references this assembly, not the reverse. <c>Lite.Tests/PerfmonCounterTypeTests</c> holds
+/// both.</para>
 /// </summary>
 public static class PerfmonCounterTypes
 {

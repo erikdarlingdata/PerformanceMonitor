@@ -15,14 +15,12 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8528: what the service's own ensure of the capture sessions (deadlock, blocked process, client timeouts) last found on one
-/// server, read by the Capture Down self-alert beside the store's newest collector rows. Keyed by collector name.
+/// #8528: what the service's ensure of the capture sessions (deadlock, blocked process, client timeouts) last found on one
+/// server, keyed by collector name. The Capture Down self-alert reads it.
 /// </summary>
-/// <param name="RestartedAwaitingRead">The collectors whose session the ensure found stopped or absent and started, and that
-/// have not written a run row since. Their newest SESSION_MISSING row predates the start, so the self-alert holds its verdict
-/// until the collector reads again.</param>
-/// <param name="Failures">The last ensure failure per collector (a permission denial, or a session that could not be started
-/// or created), so the self-alert quotes the server's text instead of guessing at a cause.</param>
+/// <param name="RestartedAwaitingRead">Collectors whose session the ensure started and that have written no run row since.
+/// Their newest SESSION_MISSING row predates the start, so the self-alert holds its verdict.</param>
+/// <param name="Failures">The last ensure failure per collector, so the self-alert quotes the server's text.</param>
 public sealed record CaptureSessionEnsureReport(
     IReadOnlyCollection<string> RestartedAwaitingRead,
     IReadOnlyDictionary<string, DarlingXeSessions.XeEnsureFailure> Failures)
@@ -99,13 +97,10 @@ public sealed record CaptureSessionEnsureReport(
 }
 
 /// <summary>
-/// #8528: what the Capture Down self-alert must not judge yet, per capture collector of one server
-/// (<c>ServerLoopState.CaptureSessionRestarts</c>). A session the ensure started awaits its collector's read until the
-/// collector writes a row, and a collector held for a transient ensure retry waits until the retry has run. Both holds also
-/// lapse by age, so no retry that never comes can hold a verdict for the life of the process. The ensure writes it on the
-/// sweep's pool thread and the fleet self-alert pass reads it from another, so each set is a
-/// <see cref="ConcurrentDictionary{TKey, TValue}"/>. In memory only: after a restart a standing SESSION_MISSING row is
-/// judged as it stands.
+/// #8528: what the Capture Down self-alert must not judge yet, per capture collector of one server. A started session
+/// awaits its collector's next row, and a collector with a transient ensure failure waits for the retry. Both holds also
+/// lapse by age. The sweep's pool thread writes and the fleet self-alert pass reads, so each set is a
+/// <see cref="ConcurrentDictionary{TKey, TValue}"/>. In memory only: after a restart a SESSION_MISSING row is judged as it is.
 /// </summary>
 internal sealed class CaptureSessionRestarts
 {
@@ -179,11 +174,10 @@ internal sealed class CaptureSessionRestarts
     }
 
     /// <summary>
-    /// Whether this collector's run may ensure the sessions at its read. Not when an ensure has run since the collector's
-    /// previous row (one sweep ensures once, whichever collector asks first). Not when the session was started at a read
-    /// <see cref="MaxReadStartsPerWindow"/> times within <see cref="ReadStartWindow"/>. And once per streak of SESSION_MISSING
-    /// rows, which the SUCCESS of a read-time start does not end, so a session stopped again by the next run stays stopped
-    /// and Capture Down fires. A session that stays unreadable is ensured by the hourly pass.
+    /// Whether this collector's run may ensure the sessions at its read. Not when an ensure has run since its previous row
+    /// (one sweep ensures once). Not after <see cref="MaxReadStartsPerWindow"/> read-time starts within
+    /// <see cref="ReadStartWindow"/>. Once per streak of SESSION_MISSING rows, which a read-time start's SUCCESS does not end,
+    /// so a session stopped again stays stopped and Capture Down fires. The hourly pass ensures an unreadable session.
     /// </summary>
     public bool TryBeginReadEnsure(string collectorName, DateTime utcNow)
     {

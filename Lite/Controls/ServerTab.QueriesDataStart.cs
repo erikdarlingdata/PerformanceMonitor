@@ -13,11 +13,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// #4966: the "Showing since" notice on the surfaces that hide where their data starts: Plan Corrections and the Query Heatmap
-/// on the Queries tab, and Memory Pressure Events on the Memory tab. Each call hands the shared step
-/// (<c>RefreshWindowTruncatedBannerAsync</c> in ServerTab.Refresh.cs, which probes <see cref="LocalDataService.GetQueryWindowFloorAsync"/>
-/// and words the banner through <see cref="ApplyWindowFloorToBanner"/>) the SAME UTC window the surface's own read takes.
-/// A window of 90 minutes or less skips the probe.
+/// #4966: the "Showing since" notice for Plan Corrections, the Query Heatmap and Memory Pressure Events. Each hands the
+/// shared step (<c>RefreshWindowTruncatedBannerAsync</c>) the SAME UTC window its own read takes.
+/// A short window skips the probe.
 /// </summary>
 public partial class ServerTab
 {
@@ -40,13 +38,10 @@ public partial class ServerTab
         drawn.TimeBuckets.Length == 0 ? null : drawn.TimeBuckets[0];
 
     /// <summary>
-    /// Plan Corrections (<c>v_plan_correction</c>, coverage from the <c>plan_correction</c> collector's runs: the table holds a row
-    /// only while the engine has a recommendation, so a quiet first stretch is not a gap in what was collected). Called after the
-    /// grid is bound, at the sub-tab switch and at the full refresh. The banner takes the pair
-    /// <see cref="LocalDataService.GetQueriesTabWindowUtc"/> hands the Queries grids, since
-    /// <see cref="LocalDataService.GetPlanCorrectionsAsync"/> goes through <c>GetTimeRange</c> like them. The grid reads only the newest
-    /// <see cref="LocalDataService.PlanCorrectionGridCap"/> rows, so the banner uses the cap-aware step: a read that hit the cap is
-    /// worded from its oldest row, with no slack.
+    /// Plan Corrections (<c>v_plan_correction</c>). Coverage comes from the collector's runs, because the table holds a row only
+    /// while the engine has a recommendation. The window is <see cref="LocalDataService.GetQueriesTabWindowUtc"/>, as
+    /// <see cref="LocalDataService.GetPlanCorrectionsAsync"/> reads. The grid is capped at
+    /// <see cref="LocalDataService.PlanCorrectionGridCap"/> rows, so a read that hit the cap is worded from its oldest row.
     /// </summary>
     private System.Threading.Tasks.Task RefreshPlanCorrectionsBannerAsync(IReadOnlyCollection<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -55,15 +50,12 @@ public partial class ServerTab
     }
 
     /// <summary>
-    /// The Query Heatmap draws one column per 5-minute bucket (<see cref="LocalDataService.HeatmapColumns"/>), so a data gap is empty
-    /// columns. When this notice shows, the columns start at the bucket holding the data start (#4991), decided by the same probe,
-    /// verdict and window as this step. The notice stays because an empty column cannot tell a server that did not exist yet from one
-    /// that ran nothing. It asks the same <see cref="QueryWindowRelation.QueryStats"/> question as the Top Queries grid. Called after
-    /// the chart is drawn, at the sub-tab switch, at the full refresh and when the metric changes.
+    /// The Query Heatmap: a data gap is empty columns, and when this notice shows the columns start at the data start (#4991).
+    /// The notice stays because an empty column cannot tell a server that did not exist from one that ran nothing.
+    /// It probes <see cref="QueryWindowRelation.QueryStats"/> like the Top Queries grid.
     ///
-    /// <para>#4966: the notice names the START of the first column drawn (<paramref name="drawn"/>, via <see cref="FirstColumnDrawn"/>),
-    /// the earlier of it and the coverage start (<see cref="EarlierOfFloorAndRowShown"/>), as the viewer's heatmap does. A coverage
-    /// start of 10:07 inside the 10:05 column names 10:05, the column on screen.</para>
+    /// <para>#4966: it names the START of the first column drawn (<see cref="FirstColumnDrawn"/>) or the coverage start,
+    /// whichever is earlier (<see cref="EarlierOfFloorAndRowShown"/>), as the viewer's heatmap does.</para>
     /// </summary>
     private System.Threading.Tasks.Task RefreshQueryHeatmapBannerAsync(HeatmapResult drawn, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {

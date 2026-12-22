@@ -18,33 +18,22 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// The evidence capture of Level 1 investigations (#6001, #5632 Phase C): right after a High CPU request opens, in the worker, it freezes the
-/// sections an agent would read first from the monitoring store's already collected rows. It opens no connection to a monitored server, so it runs
-/// the same against a store with no monitored-server connection string. Sections are rows in <c>config.investigation_evidence</c>:
-/// <c>top_statements</c> (heaviest statements by CPU in the breach window, plans by hash and never XML), <c>active_requests</c> (by host, program
-/// and login, each request counted once), <c>query_store</c> (latest Query Store health), <c>jobs</c> and <c>waits</c>.
+/// Evidence capture for Level 1 investigations (#6001): after a High CPU request opens it freezes sections of already collected rows into
+/// <c>config.investigation_evidence</c>. It opens no connection to a monitored server.
 ///
-/// <para>States: a section is <c>ready</c> when the collectors that feed it (<see cref="SectionCollectors"/>) have each completed a run on the
-/// server at or after the window end, read from the run record. A run that found nothing is still a run, so a ready section with no rows carries an
-/// empty list. A ready section is frozen: the store never rewrites it. Until that run it is <c>pending</c> and looked at every pass, and a collector
-/// with no run since the window end leaves it <c>pending</c> until <see cref="PendingGrace"/> after the request opened, then <c>not_collected</c>.
-/// A PostgreSQL target has none of these collectors, so its sections are <c>not_collected</c> at once. The store journals <c>evidence_ready</c>
-/// once per request when no section is pending (<see cref="InvestigationRequestStore.RecordEvidenceAsync"/>), and #6003 delivers it.</para>
+/// <para>A section is <c>ready</c> once every collector feeding it (<see cref="SectionCollectors"/>) has completed a run at or after the
+/// window end, even with no rows. A ready section is never rewritten. Until then it is <c>pending</c>. Once its grace
+/// (<see cref="GraceFor"/>) is over, it freezes
+/// on its first collector alone and names the others (<c>collectors_not_run</c>, #10519), or is <c>not_collected</c> if that one never ran
+/// (#3553).
+/// A PostgreSQL target has none of these collectors, so its sections are <c>not_collected</c> at once.</para>
 ///
-/// <para>Slow collectors (#6001): a section's grace is <see cref="GraceFor"/>, the larger of <see cref="PendingGrace"/> and
-/// <see cref="SlowCollectorGraceMultiplier"/> of its collector's configured interval. A section whose grace is above <see cref="PendingGrace"/>
-/// (<c>query_store</c> on the hourly default) does not hold <c>evidence_ready</c> back: the event is journaled once the base-grace sections are
-/// final and the base grace has passed, and a slow section still <c>pending</c> is named under <c>pending</c> in its detail. It stays pending until
-/// its collector's run flips it to <c>ready</c> or its own grace flips it to <c>not_collected</c>. The request leaves the candidate set only when
-/// every section is final.</para>
+/// <para>A slow section (grace above <see cref="PendingGrace"/>) does not hold back <c>evidence_ready</c>, which is journaled once per
+/// request.
+/// The request stays a candidate until every section is final. Each section is held to <see cref="MaxSectionBytes"/>.</para>
 ///
-/// <para>Size: each section's content is held to <see cref="MaxSectionBytes"/>, the report evidence's own cap (aliased, not copied). Rows are
-/// dropped from the tail until it fits, and the content says how many.</para>
-///
-/// <para>Families (#6002): the sections a request gets follow every metric linked to it (<see cref="SectionsByKey"/>). <c>Deadlocks Detected</c>
-/// brings <c>deadlocks</c>, <c>Blocking Detected</c> and <c>Blocking Wait Time</c> bring <c>blocking_chains</c> and <c>head_blocker</c>, and the
-/// <c>query_performance</c> family brings <c>regression_targets</c>. A metric's sections read the window around its first linked alert, and their
-/// grace counts from that alert when it came after the open. The family reads live in <c>InvestigationEvidenceCapture.Families.cs</c>.</para>
+/// <para>Every metric linked to a request adds its sections (<see cref="SectionsByKey"/>, #6002). They read the window around the metric's
+/// first linked alert, and their grace counts from that alert when it came after the open.</para>
 /// </summary>
 public sealed partial class InvestigationEvidenceCapture
 {
@@ -92,11 +81,9 @@ public sealed partial class InvestigationEvidenceCapture
     public const int QueryStoreDatabasesPerCapture = 10;
 
     /// <summary>
-    /// The most requests one pass looks at, oldest first, in pages of <see cref="BatchRequests"/>. Each costs one evidence read, one collection-log
-    /// read and up to five short section reads (each under <see cref="CommandTimeoutSeconds"/>), which bounds a pass in an alert storm. A request
-    /// left over waits for the next pass, and the leftovers are the newest (farthest from <see cref="PendingGrace"/>), so the cap never costs a
-    /// request its grace. A request waiting only on a slow collector stays a candidate for that grace (two hours on the hourly default, never past
-    /// <see cref="CaptureHorizon"/>), so the requests that can hold a place are bounded by the route open limits over those two hours.
+    /// The most requests one pass looks at, oldest first. Leftovers are the newest, farthest from <see cref="PendingGrace"/>, so the cap
+    /// costs no request its grace. A request waiting only on a slow collector stays a candidate for that grace (never
+    /// past <see cref="CaptureHorizon"/>).
     /// </summary>
     public const int CandidatesPerTick = 100;
 
@@ -299,10 +286,10 @@ LIMIT 10";
     /// <param name="store">The monitoring store's data source: the only connection the capture holds.</param>
     /// <param name="requests">The request store, over the same store (it should share <paramref name="utcNow"/>).</param>
     /// <param name="logger">Where a failure is logged.</param>
-    /// <param name="utcNow">The one clock the grace is judged by (a test supplies its own).</param>
-    /// <param name="collectorIntervalMinutes">A collector's configured interval in minutes on one server, as (collector name, server id), overrides included.
-    /// Without it the code defaults are used.</param>
-    /// <param name="sectionDeadline">How long one section's reads may take (default <see cref="RequestDeadline"/>; a test supplies a short one).</param>
+    /// <param name="utcNow">The one clock the grace is judged by.</param>
+    /// <param name="collectorIntervalMinutes">A collector's configured interval in minutes, by (collector name, server id). Null uses the
+    /// code defaults.</param>
+    /// <param name="sectionDeadline">How long one section's reads may take (default <see cref="RequestDeadline"/>).</param>
     public InvestigationEvidenceCapture(
         NpgsqlDataSource store, InvestigationRequestStore requests, ILogger logger, Func<DateTime>? utcNow = null,
         Func<string, int, int>? collectorIntervalMinutes = null, TimeSpan? sectionDeadline = null)
@@ -747,11 +734,10 @@ GROUP BY database_name";
     }
 
     /// <summary>
-    /// The section's content as JSON held to <see cref="MaxSectionBytes"/>: <c>window_start</c>, <c>window_end</c>, the rows and, when rows had to
-    /// go, <c>rows_dropped</c>. Rows come off the tail (the lowest-ranked) until it fits. No rows is a true "nothing found": an empty list.
-    /// <paramref name="databasesDropped"/> (the <c>query_store</c> section's count of databases the cap left out) is written as
-    /// <c>databases_dropped</c>, 0 included. <paramref name="collectorsNotRun"/> (a section frozen past its grace with a collector never run) is
-    /// written as <c>collectors_not_run</c> when not empty (#10519).
+    /// The section's JSON held to <see cref="MaxSectionBytes"/>. Rows come off the tail (lowest-ranked) and are counted in
+    /// <c>rows_dropped</c>.
+    /// No rows is a true "nothing found". <paramref name="databasesDropped"/> is written even when 0, and
+    /// <paramref name="collectorsNotRun"/> only when not empty (#10519).
     /// </summary>
     internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
     {

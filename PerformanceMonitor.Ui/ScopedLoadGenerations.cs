@@ -13,35 +13,23 @@ using System.Threading;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// <para>Orders the loads that paint one surface, so the paint that lands is the one from the load that started LAST. A
-/// loader claims a generation for its surface on entry and asks after each await whether a newer load for that surface has
-/// begun, returning without painting if so.</para>
-///
-/// <para><b>Why a generation and not a scope re-verify.</b> A scope re-verify (#2924) only drops a paint, so it is safe only
-/// where something is certain to repaint (the Viewer's coalescing replay in <c>RefreshVisibleAsync</c> and its siblings). Lite
-/// had no replay (#2933), so a re-verify there suppresses a paint nothing redoes. A generation drops only when a newer load
-/// for the same surface has started, so the surface always has a live writer and the highest generation paints.</para>
-///
-/// <para><b>It orders reads that carry the SAME scope.</b> After A to B and back to A, the third read's scope equals the
-/// first's, so a scope compare cannot tell a stale answer. A generation compares identity, not value.</para>
-///
-/// <para><b>Keyed per surface, not per control.</b> One shared counter would let a single-grid refresh discard a whole-tab
-/// load's other paints. Callers key by <c>nameof</c> the loader, so the claim and the check cannot be spelled two ways.</para>
-///
-/// <para><b>Not thread-safe, deliberately.</b> Every caller is a WPF event handler or dispatcher continuation, so claims and
-/// checks are serialised on the UI thread.</para>
+/// <para>Orders the loads that paint one surface so the load that started LAST paints: a loader claims a generation on entry and,
+/// after each await, returns without painting if a newer one has begun.</para>
+/// <para>A scope re-verify (#2924) only drops a paint, so it is unsafe where nothing is certain to repaint (#2933, Lite). A
+/// generation drops only for a newer load, so a live writer remains. It also orders reads with the SAME scope (A, B, A), which a
+/// scope compare cannot.</para>
+/// <para>Keyed per surface (<c>nameof</c> the loader), so a single-grid refresh cannot discard a whole-tab load's other paints.
+/// Not thread-safe: every caller runs on the UI thread.</para>
 /// </summary>
 internal sealed class ScopedLoadGenerations
 {
     private readonly Dictionary<string, int> _generations = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Claims the next generation for <paramref name="surface"/> and returns it. Call this at the top of a loader, BELOW any
-    /// early return that means no load happens: a claim that does not go on to load discards its predecessor's paint without
-    /// replacing it.
+    /// Claims the next generation for <paramref name="surface"/>. Call it at the top of a loader, BELOW any early return that means no
+    /// load happens: a claim that does not load discards its predecessor's paint without replacing it.
     /// </summary>
-    /// <param name="surface">The painted surface, spelled the same at the claim and at every check
-    /// (<c>nameof</c> the loader).</param>
+    /// <param name="surface">The painted surface, spelled the same at claim and check (<c>nameof</c> the loader).</param>
     internal int Claim(string surface)
     {
         ArgumentException.ThrowIfNullOrEmpty(surface);
@@ -72,14 +60,8 @@ internal sealed class ScopedLoadGenerations
         return (generation, source.Token);
     }
 
-    /// <summary>
-    /// True when a load newer than <paramref name="generation"/> has claimed <paramref name="surface"/>, so the caller must
-    /// return without painting because that newer load will.
-    /// </summary>
-    /// <remarks>
-    /// An unknown surface reads as superseded: a check against a never-claimed surface is a caller whose claim and check are
-    /// spelled differently, and "still newest" would guard nothing.
-    /// </remarks>
+    /// <summary>True when a newer load has claimed <paramref name="surface"/>, so the caller must return without painting.</summary>
+    /// <remarks>An unknown surface reads as superseded, so a misspelled check cannot pass as "still newest".</remarks>
     internal bool Superseded(string surface, int generation)
     {
         ArgumentException.ThrowIfNullOrEmpty(surface);

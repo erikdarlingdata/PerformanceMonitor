@@ -15,46 +15,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-table bloat, the damage next to the cause chain collected elsewhere (#2542). Deliberately an ESTIMATE:
+/// Per-table heap bloat (#2542). Deliberately an ESTIMATE from <c>pg_class</c> and <c>pg_stats</c>, whose cost scales
+/// with table count: <c>pgstattuple</c> reads the whole relation and may be absent, and <c>pgstattuple_approx</c>
+/// degrades on churning tables.
 /// <list type="bullet">
-/// <item><c>pgstattuple</c> is exact but reads the WHOLE relation, so a large table costs minutes per cycle even when
-/// cached, and it is an extension that may be absent. The collector records whether it is installed so the read can name it
-/// as the escalation for one table.</item>
-/// <item><c>pgstattuple_approx</c> skips all-visible pages, but the pages it must still read are the recently written
-/// ones, so on a churning table it degrades toward the full scan. It shares the availability problem.</item>
-/// <item>The statistics-based estimate reads <c>pg_class</c> and <c>pg_stats</c> only, so its cost scales with table
-/// COUNT, not size.</item>
+/// <item>Stale <c>avg_width</c> statistics (a widening UPDATE) can badly overestimate, so
+/// <c>mods_since_analyze</c> is carried (width stats go stale only through modifications).</item>
+/// <item>A never-analyzed table has no <c>pg_stats</c> rows: <c>estimate_unavailable</c>.</item>
+/// <item><c>pgstattuple</c> counts fillfactor reserve as free space and the estimate does not, so <c>fillfactor</c>
+/// is carried.</item>
 /// </list>
-///
-/// <para>With current statistics the estimate tracked <c>pgstattuple</c> within about 2 percentage points. The failure
-/// modes:</para>
-/// <list type="number">
-/// <item>Stale column-width statistics are the dangerous one. A table whose <c>pg_stats.avg_width</c> predates a widening
-/// UPDATE can estimate near 93% for a true 11%. <c>mods_since_analyze</c> is carried for this, because width statistics go
-/// stale only THROUGH modifications.</item>
-/// <item>A never-analyzed table has no <c>pg_stats</c> rows and estimates wildly. <c>estimate_unavailable</c> catches it.</item>
-/// <item>A non-default <c>fillfactor</c> is a definitional disagreement: <c>pgstattuple</c>'s <c>free_space</c> counts the
-/// space fillfactor reserves for HOT updates. The estimate is the more useful reading, and <c>fillfactor</c> is carried so
-/// a read can say which question it answered.</item>
-/// </list>
-///
-/// <para>Permissions trap: <c>pg_stats</c> is filtered by <c>has_column_privilege(...'select')</c>, and <c>pg_monitor</c>
-/// does NOT confer SELECT on user tables. A <c>pg_monitor</c>-only role sees zero <c>pg_stats</c> rows, and the estimator
-/// does not fail: it returns confident, wildly wrong percentages. <c>pg_read_all_data</c> (PostgreSQL 14+, absent on 13
-/// where explicit <c>GRANT SELECT</c> is the route) restores agreement. So <c>estimate_unavailable</c> is not advisory.
-/// It is TRUE in exactly that state and the read must suppress the number, not caption it.</para>
-///
-/// <para>Whatever the grants, <c>live_tuples</c> and <c>dead_tuples</c> come from the server's own counters and need no
-/// width model, so a dead-tuple fraction stays computable. It is narrower, since it excludes free space a completed vacuum
-/// left behind, but it is what autovacuum acts on, and the read can fall back to it.</para>
-///
-/// <para>Heap only. The classic estimator folds in the TOAST relation with a <c>toasttuples / 4</c> guess, and
-/// <c>pg_class.relpages</c> on a TOAST relation is 0 until it is itself vacuumed. <c>toast_bytes</c> is a measured
-/// <c>pg_relation_size</c> beside the heap estimate, and <c>pgstattuple</c> also measures only the heap, so comparisons are
-/// like for like.</para>
-///
-/// <para>It runs once per database and hourly, matching <see cref="PgAutovacuumStatsCollector"/> so a cause and its damage
-/// share a grain and one connection budget decision.</para>
+/// <para><b>Permissions trap:</b> <c>pg_stats</c> is filtered by column privilege and <c>pg_monitor</c> gives no SELECT
+/// on user tables, so the estimator returns confident, wrong numbers (<c>pg_read_all_data</c>, or <c>GRANT SELECT</c> on
+/// PostgreSQL 13, fixes it). <c>estimate_unavailable</c> is TRUE then and the read must suppress the number, not
+/// caption it. Dead-tuple fraction stays computable from server counters.</para>
+/// <para>TOAST is measured apart as <c>toast_bytes</c>, as <c>pgstattuple</c> also measures only the heap.</para>
 /// </summary>
 public sealed class PgTableBloatStatsCollector : PostgresCollectorDefinitionBase<PgTableBloatStatsCollector.Row>
 {
@@ -313,13 +288,9 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
     public override string TargetTable => "pg_table_bloat_stats";
 
     /// <summary>
-    /// Writers only, for two independent reasons.
-    /// <para><c>pg_stat_user_tables</c> reports the STANDBY's counters, not the writer's (see
-    /// <see cref="PgAutovacuumStatsCollector"/>). The bloat arithmetic reads replicated catalog rows and stays right on a
-    /// replica, but <c>mods_since_analyze</c> and <c>last_analyzed</c> would read as perfectly fresh on a replica that never
-    /// analyzed, silencing the signal that detects the stale-statistics error.</para>
-    /// <para>Bloat is a property of the shared heap, so collecting both writer and replica stores the same measurement twice
-    /// under two server ids and invites a reader to average them.</para>
+    /// Writers only. A standby's <c>pg_stat_user_tables</c> counters are its own, so <c>mods_since_analyze</c> would read
+    /// fresh and silence the stale-statistics signal. Bloat belongs to the shared heap, so collecting a replica too
+    /// would store it twice.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 

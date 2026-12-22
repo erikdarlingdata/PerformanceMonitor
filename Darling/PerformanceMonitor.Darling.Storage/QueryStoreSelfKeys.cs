@@ -15,24 +15,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The keys of the monitor's own Query Store statements (#6750 part 3): one row per <c>(server_id, database_name, query_id)</c>
-/// whose text in <c>collect.query_store_text</c> carries <see cref="QueryStoreSelfStatement.Marker"/>.
-///
-/// <para>The regressions read hides the monitor's own statement before its rank and cap. Testing the marker against the stored
-/// text there is one primary-key probe of the TOAST-heavy text table per row (about 1.95 s cold at 168 hours on a large store).
-/// The text writer records the marker test once, here, and the read probes this table's primary key instead.</para>
-///
-/// <para><b>Writers.</b> Two row triggers on <c>collect.query_store_text</c> (<see cref="TriggerSql"/>) keep it current for every
-/// writer, including an older build after a rollback (<c>docs/darling/admin.md</c>, "Rolling back to an older build"). The update
-/// trigger fires only when an update names <c>query_sql_text</c> and the text changed, so the liveness touch never fires it.
-/// <see cref="BackfillSql"/> records the keys of text stored before the rung. Retention deletes keys whose text row is gone
-/// (<see cref="PruneSql"/>) because the triggers have no DELETE arm.</para>
-///
-/// <para><b>The gate.</b> A read before the backfill finishes would list the monitor's statement (#6654). The read uses this table
-/// only when <see cref="StateTableName"/> holds its row (<see cref="ReadyAsync"/>, inside the read's own snapshot) and keeps the
-/// text probe until then. The gate read answers closed on a store without the state table.</para>
-///
-/// <para>A plain table, never a hypertable: about 2% of the text rows.</para>
+/// The keys of the monitor's own Query Store statements (#6750 part 3): <c>(server_id, database_name, query_id)</c> whose text
+/// carries <see cref="QueryStoreSelfStatement.Marker"/>. The regressions read hides them before its rank and cap by probing
+/// this primary key instead of the TOAST-heavy text.
+/// <para><b>Writers.</b> Two row triggers on <c>collect.query_store_text</c> (<see cref="TriggerSql"/>), so an older build after
+/// a rollback (<c>docs/darling/admin.md</c>) keeps it current. <see cref="BackfillSql"/> covers text stored before the rung.
+/// The triggers have no DELETE arm, so <see cref="PruneSql"/> deletes keys whose text is gone.</para>
+/// <para><b>The gate.</b> A read before the backfill finishes would list the monitor's statement (#6654), so the read uses this
+/// table only when <see cref="StateTableName"/> holds its row (<see cref="ReadyAsync"/>, inside the read's snapshot) and probes
+/// the text until then.</para>
+/// <para>A plain table, never a hypertable.</para>
 /// </summary>
 public static class QueryStoreSelfKeys
 {
@@ -65,14 +57,9 @@ CREATE TABLE IF NOT EXISTS collect.query_store_self_keys_state (
     public const string UpdateTriggerName = "trg_query_store_self_keys_upd";
 
     /// <summary>
-    /// The triggers of the rung (V219) that keep the key table current for every writer of text (see the class summary). The marker
-    /// test is <see cref="IsSelf"/>, so the keys and the text probe they replace are one definition.
-    ///
-    /// <para><c>AFTER INSERT ... WHEN</c> the new text carries the marker. <c>AFTER UPDATE OF query_sql_text ... WHEN</c> the text
-    /// changed: <c>UPDATE OF</c> keeps it off the liveness touch, which is the text table's busiest write. An
-    /// <c>ON CONFLICT DO UPDATE</c> fires the update trigger for updated rows and the insert trigger for inserted rows, so each
-    /// landed row is tested once.</para>
-    ///
+    /// The triggers (V219, function replaced by V248) that keep the key table current for every writer of text. The marker test is
+    /// <see cref="IsSelf"/>, the same definition as the text probe. <c>UPDATE OF query_sql_text</c> with a text-changed <c>WHEN</c>
+    /// keeps the update trigger off the liveness touch, the text table's busiest write.
     /// <para>Idempotent. <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock on the text table, so the rung sets V173's lock
     /// timeout.</para>
     /// </summary>
@@ -127,17 +114,11 @@ CREATE TRIGGER " + UpdateTriggerName + @"
     internal static string IsSelf(string textExpression) => QueryStoreSelfStatement.SelfOrOldOfText(textExpression);
 
     /// <summary>
-    /// Records the keys of every stored text that carries the marker. One sequential scan of the text table (it reads the
-    /// TOAST), so it runs in the background after start, never in the startup transaction. Idempotent. <see cref="StampSql"/>
-    /// follows it in the same transaction, so a read never sees the gate open over a half-filled table.
-    ///
-    /// <para>The marker test is the <c>MATERIALIZED</c> CTE <c>m</c> so the filter runs before the sort (#6750 part 3). With the
-    /// <c>ORDER BY</c> on the same <c>SELECT</c> the planner walked the primary key and read the heap and TOAST at random (452.9 s
-    /// cold on a large store against 157.8 s). The sort stays so the insert goes in key order. <c>INSERT ... SELECT</c> gets no
-    /// parallel plan.</para>
-    ///
-    /// <para>That timing is for the marker-only test. #7730 added the old-statement test (<see cref="IsSelf"/>), and its timing has
-    /// not been taken.</para>
+    /// Records the keys of every stored text that carries the marker. It scans the whole text table and reads TOAST, so it runs in
+    /// the background after start, never in the startup transaction. Idempotent. <see cref="StampSql"/> follows it in the same
+    /// transaction, so a read never sees the gate open over a half-filled table.
+    /// <para>The <c>MATERIALIZED</c> CTE <c>m</c> filters before the sort (#6750): with <c>ORDER BY</c> on the same <c>SELECT</c>
+    /// the planner walks the primary key and reads heap and TOAST at random.</para>
     /// </summary>
     public static readonly string BackfillSql = @"
 WITH m AS MATERIALIZED (
@@ -177,12 +158,9 @@ AND   NOT EXISTS (
     public const int BackfillTimeoutSeconds = 3600;
 
     /// <summary>
-    /// The gate, read on the read's own connection and transaction so it and the read are one snapshot.
-    ///
-    /// <para>It first asks whether the state table exists, as its own statement, and answers closed when it does not, with the
-    /// transaction still usable. The MCP host answers while the migration ladder is still running
-    /// (<c>DarlingMcpHostService</c> does not wait for it), and the Viewer's connect gate fails open, so a read can meet a store
-    /// without the table.</para>
+    /// The gate, read on the read's own connection and transaction so both see one snapshot. It first checks in its own statement
+    /// that the state table exists, and answers closed if not: the MCP host and the Viewer can read a store while the migrations
+    /// are still running.
     /// </summary>
     public static async Task<bool> ReadyAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {

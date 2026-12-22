@@ -19,26 +19,14 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly store of the Query Heatmap's cells (#9993): for each closed UTC hour, the cells the heatmap statement answers over that
-/// hour's raw <c>collect.query_stats</c> rows, for all five metrics, once for all databases and once for each database. A long range
-/// takes whole built hours from this table and reads raw only for the edges.
-/// <para>It is not an existing rollup because the heatmap puts each raw row in a magnitude bucket by its own per-execution figure, which
-/// an hourly sum blurs, and a cell's query count is a distinct count of hashes, which no sum gives. A row here is a finished cell built
-/// by the same rules as <c>ViewerDataService.BuildQueryHeatmapSql</c>, which the oracle test holds this build to.</para>
-/// <para>An hour holds the rows with <c>collection_time</c> in <c>[bucket, bucket + 1 hour)</c> in twelve 5-minute bins from the Unix
-/// epoch. <c>query_count</c> is distinct hashes (a NULL hash is one). <c>database_name</c> is NULL for the all-databases set, and a row
-/// with no database is in that set only. A filter of two or more databases has no row here, because distinct counts do not add, so it
-/// reads raw.</para>
-/// <para>The hour is read once and fanned out to the five metrics: a hash's most-executed row per (database, cell) is the first level,
-/// and both sets come from it.</para>
-/// <para>The job and ledger are <see cref="QueryStatsHostHourly"/>'s: an hour is closed once it has ended and <see cref="Grace"/> has
-/// passed, built in one repeatable-read transaction that records <c>raw_rows</c> (rows the hour ledger counts, those with
-/// <c>sample_interval_seconds</c> other than 0) and the ledger's count, and built again when the ledger differs from that count.
-/// The newest hours go first, bounded by <see cref="QueryStatsHostHourly.MaxHoursPerTick"/> and
-/// <see cref="QueryStatsHostHourly.MaxTickDuration"/>. The table is pruned to the horizon raw is held to
-/// (<see cref="QueryStatsHostHourly.HorizonDaysAsync"/>).</para>
-/// <para>An hour is whole when <see cref="IncompleteHoursAsync"/> does not list it. The heatmap's raw window is <c>(start, end]</c>, so
-/// a reader reads table hours as <c>[midStart, midEnd)</c> and its raw edges as <c>(start, midStart)</c> and <c>[midEnd, end]</c>.</para>
+/// The hourly store of the Query Heatmap's cells (#9993), built by the same rules as <c>ViewerDataService.BuildQueryHeatmapSql</c>.
+/// An hourly rollup cannot serve it: each raw row is bucketed by its own per-execution figure, and distinct hash counts do not sum.
+/// <para><c>database_name</c> NULL is the all-databases set, and a row with no database is in that set only. A filter of two or more
+/// databases reads raw.</para>
+/// <para>The job and ledger are <see cref="QueryStatsHostHourly"/>'s: a closed hour is rebuilt when the ledger differs from its
+/// recorded <c>raw_rows</c> (rows with <c>sample_interval_seconds</c> other than 0), newest first, pruned to raw's horizon.</para>
+/// <para>The raw window is <c>(start, end]</c>, so a reader takes table hours as <c>[midStart, midEnd)</c> and raw edges as
+/// <c>(start, midStart)</c> and <c>[midEnd, end]</c>. An hour listed by <see cref="IncompleteHoursAsync"/> is not whole.</para>
 /// </summary>
 public static class QueryHeatmapHourly
 {
@@ -558,11 +546,10 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
     }
 
     /// <summary>
-    /// Removes the hours before <paramref name="cutoff"/> from both tables, oldest first, <see cref="PruneSliceHours"/> hours per
-    /// transaction, and returns the cell rows removed. A slice's cells and built rows go in one transaction. No slice starts once
-    /// <paramref name="elapsed"/> reaches <see cref="QueryStatsHostHourly.MaxPruneDuration"/> (#9684), and a field store holds about 50
-    /// thousand cell rows an hour, so one delete of a first backlog would not fit the statement timeout. With
-    /// <paramref name="pacerFactory"/> each slice's WAL goes to one pacer built when the first slice is found. Null removes unpaced.
+    /// Removes hours before <paramref name="cutoff"/> from both tables, oldest first, in short transactions (one delete of a backlog
+    /// would not fit the statement timeout). A slice's cells and built rows go together. No slice starts once
+    /// <paramref name="elapsed"/> reaches <see cref="QueryStatsHostHourly.MaxPruneDuration"/> (#9684). Returns cell rows removed.
+    /// A null <paramref name="pacerFactory"/> removes unpaced.
     /// </summary>
     public static async Task<long> PruneBeforeAsync(
         NpgsqlConnection connection, DateTime cutoff, Func<TimeSpan> elapsed, CancellationToken cancellationToken,
@@ -714,12 +701,10 @@ WHERE bucket < $1 AND raw_rows <> -1;";
     public readonly record struct TickResult(int HoursBuilt, int ServerHoursBuilt, int Failed, int Deferred, long RowsRemoved);
 
     /// <summary>
-    /// One tick: resolve the horizon raw is held to, remove the hours before it, plan against the same horizon, then build each planned
-    /// hour in its own transaction, newest first. A failed hour is logged and planned again next tick. Once
-    /// <see cref="QueryStatsHostHourly.MaxTickDuration"/> has passed no further hour starts and the rest are reported as deferred.
-    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>. With <paramref name="buildPacerFactory"/>
-    /// the WAL of each prune slice and built hour goes to the pacer it builds, and a factory that returns one shared pacer paces both
-    /// under it. Null runs unpaced.
+    /// One tick: prune past raw's horizon, then build each planned hour in its own transaction, newest first. A failed hour is planned
+    /// again next tick, and after <see cref="QueryStatsHostHourly.MaxTickDuration"/> the rest are reported as deferred.
+    /// <paramref name="retentionDays"/> is the retention of <c>query_stats</c>. <paramref name="buildPacerFactory"/> paces the WAL of
+    /// prune slices and builds (a shared pacer covers both). Null runs unpaced.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken,

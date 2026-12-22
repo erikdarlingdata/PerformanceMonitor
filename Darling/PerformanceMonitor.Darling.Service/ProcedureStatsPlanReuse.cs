@@ -20,15 +20,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The host's decisions about <c>procedure_stats</c> plans after the main read (#5158): which module plans the store
-/// already holds, which need rendering, and, in shadow mode, whether the plan identity
-/// (<see cref="ProcedureStatsPlanKey"/>) was right about the plans just rendered inline.
-///
-/// <para>Separate from the runner so the decisions run without a monitored server (the plan fetch is a delegate). The
-/// runner owns the connection, budget and counters, and this owns the rows and cache.</para>
-///
-/// <para>Nothing is trusted before a commit: every plan rendered is added as pending, and the runner confirms the
-/// returned keys after the batch commits, or discards them.</para>
+/// The host's decisions about <c>procedure_stats</c> plans after the main read (#5158): which the store holds, which need
+/// rendering, and in shadow mode whether <see cref="ProcedureStatsPlanKey"/> was right about plans just rendered inline.
+/// <para>The runner owns the connection, budget and counters, this the rows and cache.</para>
+/// <para>Nothing is trusted before a commit: rendered plans are pending until the runner confirms the returned keys
+/// after the batch commits, or discards them.</para>
 /// </summary>
 internal static class ProcedureStatsPlanReuse
 {
@@ -115,13 +111,10 @@ internal static class ProcedureStatsPlanReuse
         Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(planXml)));
 
     /// <summary>
-    /// The shape of a plan (#5158): every <c>Stmt*</c> element in document order, each as its element name and its
-    /// <c>QueryPlanHash</c> (a dash when it has none: <c>SET</c>, <c>RETURN</c>, <c>ASSIGN</c> and <c>COND</c> wrappers carry
-    /// no plan), hashed to one key. Two renders of the same cached plan share a shape even when memory-grant feedback
-    /// rewrote <c>MemoryGrantInfo</c> and the operators' <c>MemoryFractions</c> in place. A statement with no hash has no
-    /// shape to compare. The fallback, a hash of the whole XML without those two elements' attributes, runs only when a
-    /// <c>QueryPlan</c> opens under a statement with no hash or the plan has no statement. Returns null for XML that does not
-    /// parse. Forward-only, no DOM.
+    /// The shape of a plan (#5158): each <c>Stmt*</c> element's name and <c>QueryPlanHash</c> (dash if none) in document order,
+    /// hashed. Memory-grant feedback rewrites grant attributes in place without changing it. The fallback, a whole-XML hash
+    /// without those attributes, runs only when a <c>QueryPlan</c> opens under a statement with no hash or there is no
+    /// statement. Returns null for XML that does not parse.
     /// </summary>
     internal static string? ShapeOf(string planXml)
     {
@@ -347,9 +340,9 @@ internal static class ProcedureStatsPlanReuse
     }
 
     /// <summary>
-    /// On: the rows carry no plan. A recognized identity gets its cached digest and size. The rest are rendered by
-    /// <paramref name="fetch"/> on a capture cycle, at most <see cref="MaxMissesPerRun"/> in row order, and ship no plan on a
-    /// cycle the cadence gate skips. A row that cannot be keyed is rendered like a miss but never cached.
+    /// On: the rows carry no plan. A recognized identity gets its cached digest and size. On a capture cycle the rest are
+    /// rendered by <paramref name="fetch"/>, at most <see cref="MaxMissesPerRun"/> in row order, else they ship no plan.
+    /// A row that cannot be keyed is rendered but never cached.
     /// </summary>
     /// <param name="unjudgedOrdinals">Filled by <paramref name="fetch"/> with the position of each plan the statement
     /// filter's budget could not cover: those are not cached.</param>

@@ -20,34 +20,20 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time scrub of secrets <see cref="PgSettingRedactor"/> would now mask but an older collector build stored in plain
-/// text, most notably a standby's replication password inside <c>primary_conninfo</c> (#4348 S1b).
-///
-/// <para>A background job, not a migration (ruling issuecomment-5838869407): it reads candidate rows with a coarse SQL
-/// filter, redacts them in C# with <see cref="PgSettingRedactor.Redact"/>, and updates only rows whose text changes, by
-/// full key, in small batches. It runs after startup beside <c>DarlingWorker.RunMaterializationHoleRepairAsync</c> and
-/// <c>RunBaselineBackfillAsync</c> and never holds up collection.</para>
-///
-/// <para>The marker reuses <c>collect.collector_state</c> (V44) under the fleet-sentinel <c>server_id</c>
-/// (<see cref="DarlingObservability.FleetServerId"/>) and an owner name of its own, like
-/// <c>PgSelfAlertDeliveryStampStore</c> and <c>QueryStoreBackfill</c>. It stores
-/// <see cref="PgSettingRedactor.RulesVersion"/> as text, so a rules change bumps the version and the scrub runs again.</para>
-///
-/// <para>Batches are grouped by (server, day) and every UPDATE carries both as literal predicates (#4348).
-/// <c>collect.pg_server_config</c> compresses with <c>compress_segmentby = server_id</c> on 1-day chunks. An UPDATE that
-/// reaches a compressed chunk only through a JOIN against an unnested key array, with no constant
-/// <c>collection_time</c>/<c>server_id</c> predicate, excludes no chunk or segment: a 2-row batch decompressed 8,846,250
-/// of about 9.2M tuples and hit <c>timescaledb.max_tuples_decompressed_per_dml_transaction</c> (default 100,000, error
-/// 53400). Day-only grouping failed the same way past about 11 targets. The day's literal <c>&gt;= / &lt;</c> range and
-/// a constant <c>server_id</c> beside the join are redundant with it but load-bearing. A (server, day) group is
-/// sub-batched past <see cref="MaxKeysPerUpdate"/>.</para>
-///
-/// <para>No explicit recompress step: after an UPDATE the touched chunk reads "compressed + partial" (TimescaleDB 2.30.1)
-/// and stays partly uncompressed until the standing compression policy next runs. The scrub leaves that to the policy
-/// (see the CHANGELOG entry for #4351 for the space and retention consequence).</para>
-///
-/// <para>Any exception (connection, candidate read, a batch) is caught, logged once at WARNING, and the marker is left
-/// unwritten, so the next start tries again from the top.</para>
+/// One-time scrub of secrets <see cref="PgSettingRedactor"/> masks but the store holds in plain text, such as a
+/// replication password in <c>primary_conninfo</c> (#4348).
+/// <para>A background job, not a migration, beside <c>DarlingWorker.RunMaterializationHoleRepairAsync</c> and
+/// <c>RunBaselineBackfillAsync</c>, so it never holds up collection. It redacts candidate rows in C# and updates only
+/// changed ones, by full key, in small batches.</para>
+/// <para>The marker is in <c>collect.collector_state</c> under the fleet-sentinel <c>server_id</c>
+/// (<see cref="DarlingObservability.FleetServerId"/>) and holds <see cref="PgSettingRedactor.RulesVersion"/>, so a rules
+/// change runs the scrub again.</para>
+/// <para>Every UPDATE carries a literal day range and <c>server_id</c> (#4348). The table compresses by <c>server_id</c>
+/// on 1-day chunks, and a JOIN to a key array alone excludes no chunk or segment, decompressing past
+/// <c>timescaledb.max_tuples_decompressed_per_dml_transaction</c> (error 53400). Grouping by day only fails the same way
+/// with many targets. A group is sub-batched past <see cref="MaxKeysPerUpdate"/>.</para>
+/// <para>No recompress step: an updated chunk stays partly uncompressed until the compression policy runs (#4351).</para>
+/// <para>Any exception is logged once at WARNING and the marker is left unwritten, so the next start tries again.</para>
 /// </summary>
 public static class PgSettingScrub
 {
@@ -152,13 +138,12 @@ ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
 
     /// <summary>
-    /// The single source of ILIKE terms <see cref="CandidateSql"/> builds its <c>setting</c>/<c>boot_val</c>/<c>reset_val</c>
-    /// OR-chain from, and the list <c>PgSettingScrubCandidateCensusTests</c> checks every masked corpus value against (#4348).
-    /// Each entry is a plain ILIKE pattern with no literal <c>%</c> or <c>_</c>, so no escaping is needed (the
-    /// percent-encoding catch-all is in <see cref="CandidateSql"/> with the backslash as default LIKE escape and no ESCAPE
-    /// clause, because the log reader withholds a statement that has one, #9236). <c>CandidateSql</c> also selects on the
-    /// setting's name (<c>ssl_passphrase_command</c> by exact name, or a dotted extension name containing one of
-    /// <see cref="CandidateNameTerms"/>), which the census test checks separately.
+    /// The ILIKE terms <see cref="CandidateSql"/> builds its value filter from, checked against every masked corpus value by
+    /// <c>PgSettingScrubCandidateCensusTests</c> (#4348). No entry holds a literal <c>%</c> or <c>_</c>, so none needs
+    /// escaping. The percent-encoding catch-all in <see cref="CandidateSql"/> uses the default backslash escape and no ESCAPE
+    /// clause, because the log reader withholds a statement that has one (#9236). <c>CandidateSql</c> also selects on the
+    /// setting's name (<c>ssl_passphrase_command</c>, or a dotted name containing one of <see cref="CandidateNameTerms"/>),
+    /// which that test checks separately.
     /// </summary>
     internal static readonly string[] CandidateLikeTerms =
     [

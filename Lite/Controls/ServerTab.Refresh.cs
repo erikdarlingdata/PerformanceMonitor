@@ -908,23 +908,16 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4231: probes <see cref="LocalDataService.GetQueryWindowFloorAsync"/> for a <see cref="QueryWindowRelation"/> and updates
-    /// that surface's "Showing since" banner, with the same probe and truncation verdict (<see cref="McpQueryTools.IsWindowTruncated"/>)
-    /// the matching MCP tool uses. A probe that throws costs only the banner (<see cref="ProbeWindowFloorOrNullAsync"/> hides it
-    /// and logs), so the caller's own try/catch does not skip what follows.
-    ///
-    /// <para>#4279: <paramref name="startUtc"/>/<paramref name="endUtc"/> must be the UTC window the matching grid read
-    /// (<see cref="LocalDataService.GetQueriesTabWindowUtc"/> or a slicer's <c>StartUtc</c>/<c>EndUtc</c>). The floor probe
-    /// compares them straight against UTC <c>collection_time</c>, so a server-local pair shifts the window by the UTC offset.</para>
-    ///
-    /// <para>#4966: a window within the 90-minute slack (<see cref="McpQueryTools.CanWindowBeTruncated"/>) never gets a
-    /// coverage note, so the probe is skipped and the banner is hidden.</para>
-    ///
-    /// <para>#4989: a capped grid under its cap hands <paramref name="earliestRowShownUtc"/>, its oldest row by shown time. The
-    /// notice names the earlier of the probe's floor and that row (<see cref="EarlierOfFloorAndRowShown"/>), because Long Queries
-    /// shows each completion at its event time, which can precede the run that stored it by up to
-    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/>. The Query Heatmap hands the start of its
-    /// first column (<see cref="FirstColumnDrawn"/>, #4966).</para>
+    /// #4231: probes <see cref="LocalDataService.GetQueryWindowFloorAsync"/> and updates the "Showing since" banner, with
+    /// the same probe and verdict (<see cref="McpQueryTools.IsWindowTruncated"/>) as the matching MCP tool. A throwing probe
+    /// costs only the banner (<see cref="ProbeWindowFloorOrNullAsync"/>), not the caller's try.
+    /// <para>#4279: <paramref name="startUtc"/>/<paramref name="endUtc"/> must be the grid's UTC window: the probe compares
+    /// them with UTC <c>collection_time</c>.</para>
+    /// <para>#4966: inside the slack (<see cref="McpQueryTools.CanWindowBeTruncated"/>) the probe is skipped.</para>
+    /// <para>#4989: a capped grid under its cap passes <paramref name="earliestRowShownUtc"/>, and the earlier of that and
+    /// the floor is named (<see cref="EarlierOfFloorAndRowShown"/>): Long Queries shows event time, up to
+    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before the storing run. The Query
+    /// Heatmap passes its first column's start (<see cref="FirstColumnDrawn"/>, #4966).</para>
     /// </summary>
     private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, CancellationToken ct = default)
     {
@@ -978,11 +971,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4966: the floor a capped grid's "Showing since" banner is worded from. A read with as many rows as its cap
-    /// (<paramref name="rowCap"/>, newest first) is cut short, so its reach is its oldest row by time, whatever the store holds.
-    /// Below the cap the probed floor (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>, null included) stands. A cap of
-    /// zero or less means no cap. A capped floor gets no slack (<see cref="ApplyCappedWindowFloorToBanner"/>), because rows were
-    /// dropped for certain. A probed floor keeps the 90-minute slack of <see cref="ApplyWindowFloorToBanner"/>.
+    /// #4966: the floor for a capped grid's "Showing since" banner. A read filling <paramref name="rowCap"/> (newest first)
+    /// reaches only its oldest row, and gets no slack (<see cref="ApplyCappedWindowFloorToBanner"/>). Below the cap the
+    /// probed floor stands, null included, with the slack of <see cref="ApplyWindowFloorToBanner"/>. Cap 0 or less: none.
     /// </summary>
     internal static DateTime? CapAwareWindowFloor<T>(DateTime? probedFloor, IReadOnlyCollection<T> rows, int rowCap, Func<T, DateTime> rowTimeUtc, DateTime? cappedSourceOldestUtc = null)
     {

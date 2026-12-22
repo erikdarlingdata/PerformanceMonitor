@@ -18,40 +18,23 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Always-on server events read from the built-in Default Trace via <c>sys.traces</c> and <c>sys.fn_trace_gettable</c>, the events
-/// no DMV captures: data/log file auto-grow/shrink stalls (plus sub-second <c>tempdb</c> auto-grows, capped per cycle), severe
-/// ErrorLog writes, schema DDL, security audits, and Server Memory Change. One definition serves both SKUs.
-///
-/// <para>Agentless: <c>fn_trace_gettable</c> runs server-side against the trace's own rollover files.</para>
-///
-/// <para>Steady state reads the CURRENT file (#1962). <c>fn_trace_gettable</c> materializes every file it is handed and the
-/// StartTime watermark filters afterwards, so the base path with <c>max_files</c> re-reads every file each cycle. Steady-state
-/// cycles pass the current file with <c>1</c>, and fall back to base path + <c>max_files</c> when the trace file moved since
-/// the last cycle, judged against <see cref="LastTraceFilePathStateKey"/>. No stored path (first run, restart, failed cycle)
-/// reads the whole set. The comparison and the read use one captured <c>t.path</c>.</para>
-///
-/// <para>Read-only: the collector never runs sp_configure/RECONFIGURE or restarts the trace. When the trace is off, the
-/// <c>status = 1</c> guard yields zero rows.</para>
-///
-/// <para>Stateful dedup: an <c>event_time</c> watermark bounds the read at <c>ft.StartTime &gt;= @cutoff_time</c> (at-or-after,
-/// #5644 W6: an event in the watermark's own 3.33 ms tick can be flushed after a poll), and rows already stored for that tick
-/// are dropped by <c>EventSequence</c> (<see cref="WatermarkTickSequencesStateKey"/>). A StartTime watermark alone loses
-/// late-written events (#5644 W6): auto grow/shrink stalls carry the time they BEGAN but reach the file when they END. So the
-/// read also takes every event of the running trace whose <c>EventSequence</c> exceeds the last recorded
-/// (<see cref="TraceSequenceStateKey"/>), keyed to the trace's identity because the sequence restarts with the trace. That rule
-/// only adds rows. The FIRST run collects everything still in the trace files (far-past cutoff), because the trace keeps hours to
-/// days of history on disk.</para>
-///
-/// <para>Config changes (#3740): the <c>server_config</c> / <c>database_config</c> / <c>trace_flags</c> snapshot diff owns WHAT
-/// changed, so the trace's config event classes are not collected. The diff only knows when a value was first OBSERVED. The
-/// error-log line <c>sp_configure</c> writes (msg 15457) is the one record of WHEN, and the default trace records it as an
-/// <c>ErrorLog</c> event (class 22). The ErrorLog arm collects it and <c>ConfigChangeAttribution</c> anchors its +/-4 h compare on
-/// it. That row sits OUTSIDE every database predicate in the WHERE: the trace stamps it with the session's database context,
-/// often <c>master</c>, so the system-database exclusion and the excluded-database splice would drop it. <c>Audit DBCC Event</c>
-/// stays because it audits "someone ran DBCC", which the snapshot diff does not track.</para>
-///
-/// <para>Not applied on Azure SQL Database, which has no default trace (<see cref="AppliesTo"/>). Managed Instance, on-prem and
-/// RDS collect normally.</para>
+/// Always-on server events from the built-in Default Trace (<c>sys.traces</c>, <c>sys.fn_trace_gettable</c>) that no DMV
+/// captures: auto-grow/shrink stalls (sub-second <c>tempdb</c> ones capped), severe ErrorLog writes, DDL, security
+/// audits, Server Memory Change. Shared by both SKUs.
+/// <para>Read-only: never runs sp_configure/RECONFIGURE or restarts the trace. When the trace is off, the
+/// <c>status = 1</c> guard yields no rows.</para>
+/// <para>Steady state reads only the current file (#1962), because <c>fn_trace_gettable</c> materializes every file it is
+/// handed. It falls back to base path + <c>max_files</c> when the file moved (<see cref="LastTraceFilePathStateKey"/>) or
+/// no path is stored.</para>
+/// <para>Dedup: an <c>event_time</c> watermark reads at-or-after (#5644 W6), and rows stored for that tick drop by
+/// <c>EventSequence</c> (<see cref="WatermarkTickSequencesStateKey"/>). Auto-grow stalls carry their BEGIN time but are
+/// written at END, so the read also takes every running-trace event past the last sequence
+/// (<see cref="TraceSequenceStateKey"/>). The first run collects everything in the files.</para>
+/// <para>Config changes (#3740): the snapshot diff owns WHAT changed, so the trace's config event classes are not
+/// collected. Only msg 15457 (the <c>sp_configure</c> ErrorLog line, class 22) records WHEN, for
+/// <c>ConfigChangeAttribution</c>. Its arm sits OUTSIDE every database predicate, since it is stamped with the session's
+/// database (often <c>master</c>). <c>Audit DBCC Event</c> stays: the diff does not track DBCC.</para>
+/// <para>Not applied on Azure SQL Database, which has no default trace (<see cref="AppliesTo"/>).</para>
 /// </summary>
 public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<DefaultTraceEventsCollector.Row>
 {
@@ -69,15 +52,11 @@ public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<Defaul
     private static readonly DateTime FirstRunCutoff = new(1900, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>
-    /// The bounded fallback window (hours) used when the watermark is null but the collector HAS succeeded before
-    /// (<see cref="CollectorContext.HasCollectedBefore"/>), meaning retention or archival emptied the hot store. Re-reading all
-    /// on-disk .trc history would re-insert events already aged into Lite's parquet archive, and <c>v_default_trace_events</c>
-    /// UNIONs hot and parquet with no dedup, so those rows would double-count every archival cycle.
-    ///
-    /// <para>Computed server-side against <c>SYSDATETIME()</c>: <c>ft.StartTime</c> is the monitored server's LOCAL wall clock, so a
-    /// host-supplied UTC bound is skewed by the server's offset (at UTC-7 a 24-hour request reads 17 hours, leaving a hole nothing
-    /// refills, and at UTC+10 it reads 34, re-ingesting archived events). The watermark branch is already in the server's clock.
-    /// Same fix as <see cref="JobHistoryCollector"/>'s <c>GETDATE()</c>-relative fallback.</para>
+    /// The fallback window (hours) when the watermark is null but the collector has succeeded before
+    /// (<see cref="CollectorContext.HasCollectedBefore"/>), so retention or archival emptied the hot store. Re-reading all
+    /// .trc history would double-count, since <c>v_default_trace_events</c> unions hot and parquet with no dedup.
+    /// <para>Computed server-side against <c>SYSDATETIME()</c>: <c>ft.StartTime</c> is the server's LOCAL clock, so a UTC
+    /// bound would be skewed by its offset (as in <see cref="JobHistoryCollector"/>).</para>
     /// </summary>
     private const int ArchivalEmptyFallbackHours = 24;
 
@@ -99,30 +78,22 @@ public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<Defaul
     public const string LastTraceFilePathStateKey = "last_trace_file_path";
 
     /// <summary>
-    /// The <see cref="CollectorContext.State"/> key holding the EventSequence of every event read at the newest StartTime tick, as
-    /// <c>"&lt;DateTime ticks&gt;:&lt;seq&gt;,&lt;seq&gt;..."</c> (#5644 W6). The at-or-after read returns the rows already stored for
-    /// the watermark's tick and any event flushed into that tick after the last poll. <see cref="ReadAsync"/> drops the first and
-    /// keeps the second. Absent, stale or malformed state drops nothing: a repeat that the readers' DISTINCT collapses is cheaper than a
-    /// lost event.
+    /// The <see cref="CollectorContext.State"/> key for the EventSequences read at the newest StartTime tick, as
+    /// <c>"&lt;DateTime ticks&gt;:&lt;seq&gt;,&lt;seq&gt;..."</c> (#5644 W6). <see cref="ReadAsync"/> drops already stored rows
+    /// of that tick and keeps late flushes. Absent or malformed state drops nothing: a repeat the readers' DISTINCT
+    /// collapses is cheaper than a lost event.
     /// </summary>
     public const string WatermarkTickSequencesStateKey = "watermark_tick_event_sequences";
 
     /// <summary>
-    /// The <see cref="CollectorContext.State"/> key holding the running trace's identity and the newest <c>EventSequence</c> read from
-    /// it, as <c>"&lt;start ticks&gt;:&lt;sequence&gt;"</c> (#5644 W6). A sequence and not a time, because the trace stamps an event
-    /// with when it BEGAN but writes it when it ENDS, so stalls over one second reach the file after later-starting events were read,
-    /// past a <c>StartTime</c> watermark. <c>EventSequence</c> is assigned when the trace takes the event, so "greater than the last one
-    /// stored" reads each event once. The query ORs it onto the <c>StartTime</c> floor, so it only adds rows.
-    ///
-    /// <para>Identity: the sequence restarts at 1 whenever the trace restarts, and the rollover set can hold the previous trace's
-    /// files. The identity is <c>sys.traces.start_time</c> (the trace's first event carries that <c>StartTime</c>). A changed identity
-    /// makes the query read the running trace from its first event, since the poll that first sees a new trace is the first that can
-    /// read it. The older trace's files fall under the <c>StartTime</c> floor and the tick dedup.</para>
-    ///
-    /// <para>Absent, malformed or half-known state (first poll after an upgrade, a failed state save): no identity turns the sequence
-    /// rule off and reads the whole rollover set once. An identity with no sequence (<c>"&lt;start ticks&gt;:"</c>, written when a poll
-    /// read no row of the running trace) keeps the rule off until a row records one. A state behind the store costs a repeat of rows
-    /// that both readers collapse, never an event.</para>
+    /// The <see cref="CollectorContext.State"/> key for the running trace's identity and newest <c>EventSequence</c>, as
+    /// <c>"&lt;start ticks&gt;:&lt;sequence&gt;"</c> (#5644 W6). A sequence because the trace stamps an event when it BEGINS but
+    /// writes it when it ENDS, so long stalls land past a <c>StartTime</c> watermark. The query ORs it onto that floor, so
+    /// it only adds rows.
+    /// <para>The sequence restarts with the trace and the rollover set can hold the old files, so identity is
+    /// <c>sys.traces.start_time</c>. A change reads the running trace from its first event.</para>
+    /// <para>Absent or malformed state reads the whole set once. An identity with no sequence keeps the rule off. State behind
+    /// the store costs a repeat, never an event.</para>
     /// </summary>
     public const string TraceSequenceStateKey = "trace_event_sequence";
 
@@ -565,11 +536,9 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// The NULL-safe per-server excluded-database predicate for the trace's nullable <c>DatabaseName</c>. Server-level events carry a
-    /// NULL DatabaseName, and a bare <c>NOT IN (...)</c> evaluates NULL to UNKNOWN and would drop the whole category whenever any
-    /// database is excluded, so NULL rows are kept (<c>ft.DatabaseName IS NULL OR ...</c>). The shared
-    /// <see cref="DatabaseExclusionFilter"/> clause is not used as is, because its other callers filter a non-nullable column. Only its
-    /// terms are reused, so a name and a #9050 pattern mean the same here as in every other collector.
+    /// The NULL-safe excluded-database predicate for the trace's nullable <c>DatabaseName</c>: server-level events carry
+    /// NULL, which a bare <c>NOT IN</c> would drop. Reuses only the <see cref="DatabaseExclusionFilter"/> terms (#9050),
+    /// since its other callers filter a non-nullable column.
     /// </summary>
     internal static (string Clause, List<CollectorParameter> Parameters) BuildNullSafeDatabaseExclusion(
         IReadOnlyList<string> excludedDatabaseNames)
@@ -714,12 +683,9 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// #10351: caps sub-1-second <c>tempdb</c> auto-grow rows per cycle (keeping the newest
-    /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/> and dropping the oldest excess). It runs AFTER
-    /// <see cref="RecordTraceSequence"/> and <see cref="DropStoredWatermarkTickRows"/> on the newest-first list, so the
-    /// <see cref="TraceSequenceStateKey"/> and <see cref="WatermarkTickSequencesStateKey"/> state already cover the dropped rows, the
-    /// stored <c>MAX(event_time)</c> watermark equals the newest read <c>EventTime</c>, and dropped rows are never re-read. Other
-    /// events and &gt; 1 s <c>tempdb</c> stalls are never dropped.
+    /// #10351: caps sub-1-second <c>tempdb</c> auto-grow rows per cycle to the newest
+    /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/>. Runs AFTER <see cref="RecordTraceSequence"/> and
+    /// <see cref="DropStoredWatermarkTickRows"/>, so state covers dropped rows and they are never re-read.
     /// </summary>
     private static List<Row> CapSubSecondTempDbAutoGrows(List<Row> rows, CollectorContext context)
     {

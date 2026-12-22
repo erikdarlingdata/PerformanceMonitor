@@ -141,18 +141,14 @@ public sealed record ComposeUnitFamily(string Name, IReadOnlyList<ComposeUnit> U
 }
 
 /// <summary>
-/// One dimension a source can be filtered or grouped by. <see cref="Column"/> is the physical column (usually == <see cref="Name"/>),
-/// <see cref="Likeable"/> gates <c>LIKE</c>, and <see cref="ViaModuleJoin"/> marks the query_stats dimensions stitched at read time from
-/// <c>procedure_stats</c> via the #1568 sql_handle join (window-bounded by the compiler).
-/// <para>A module-join miss is NULL (every ad-hoc statement), so the compiler never emits the bare joined column (#2737). It folds NULL
-/// into <see cref="FallbackColumn"/> when declared (<c>COALESCE(m.col, f.fallback)</c>, the <c>statement</c> dimension keeping ad-hoc
-/// statements distinct by query_hash), else into <see cref="MeasureCatalog.AdHocLabel"/>, so the value is never NULL and every filter
-/// operator has text semantics. <see cref="FallbackColumn"/> must be a real payload column of <see cref="SourceTable"/> (pinned by test)
-/// and only applies with <see cref="ViaModuleJoin"/>.</para>
-/// <para><see cref="TrailingSpaceHistory"/> marks the SQL Server wait-name dimensions. A few wait names carry a trailing space, which the
-/// collector stores trimmed from #4884 on, so older history holds the same wait under a second spelling. The compiler groups on
-/// <c>rtrim(column)</c> and widens each <c>eq</c>, <c>neq</c>, <c>like</c> and <c>not_like</c> value to also match the value plus one
-/// space, keeping the column bare in every filter.</para>
+/// One dimension a source can be filtered or grouped by. <see cref="Column"/> is the physical column, <see cref="Likeable"/>
+/// gates <c>LIKE</c>, and <see cref="ViaModuleJoin"/> marks query_stats dimensions joined from <c>procedure_stats</c> by
+/// sql_handle (#1568). A join miss (ad-hoc statement) is never emitted as NULL (#2737): it folds to
+/// <see cref="FallbackColumn"/> (a payload column of <see cref="SourceTable"/>, only with <see cref="ViaModuleJoin"/>), else
+/// <see cref="MeasureCatalog.AdHocLabel"/>.
+/// <para><see cref="TrailingSpaceHistory"/>: wait names, which history before #4884 holds with a trailing space. The compiler
+/// groups on <c>rtrim(column)</c> and widens <c>eq</c>, <c>neq</c>, <c>like</c> and <c>not_like</c> values to also match one
+/// trailing space, keeping the filtered column bare.</para>
 /// </summary>
 public sealed record ComposeDimension(string SourceTable, string Name, string Column, bool Likeable, bool ViaModuleJoin = false, string? FallbackColumn = null, bool TrailingSpaceHistory = false);
 
@@ -171,14 +167,10 @@ public enum AnnotationClockFrame
 }
 
 /// <summary>
-/// One event-annotation SOURCE: a collector event table whose rows overlay as point markers on a time-series panel.
-/// <see cref="TimeColumn"/> is the event's OWN time (e.g. <c>deadlock_time</c>, not <c>collection_time</c>) and
-/// <see cref="LabelColumn"/> a short tooltip text column. Both are pinned to the collector's <c>PayloadColumns</c> by
-/// <c>DarlingComposeTests</c>, so the compiler emits them schema-qualified (<c>collect.&lt;table&gt;</c>) and never touches a caller string.
-/// <para><see cref="Frame"/> makes the overlay comparable to the measure. A panel's x-axis is naive UTC (the measure buckets on
-/// <c>collection_time</c>), so a server-local <see cref="TimeColumn"/> would be windowed against the wrong slice and plotted at the
-/// wrong x-position by the server's offset, and mixed frames within one chart have no single correction.
-/// <c>ComposeCompiler.CompileAnnotation</c> de-skews exactly the sources that need it.</para>
+/// One event-annotation source: a collector event table whose rows overlay as markers on a time-series panel.
+/// <see cref="TimeColumn"/> is the event's own time, <see cref="LabelColumn"/> the tooltip text, and the compiler emits them
+/// schema-qualified, never from a caller string. <see cref="Frame"/> matters because the x-axis is naive UTC: a server-local
+/// time would plot off by the server's offset, so <c>ComposeCompiler.CompileAnnotation</c> de-skews those sources.
 /// </summary>
 public sealed record ComposeAnnotationSource(
     string Key,
@@ -2168,12 +2160,10 @@ public static class MeasureCatalog
         source is not null && Measures.Any(m => string.Equals(m.SourceTable, source, StringComparison.Ordinal));
 
     /// <summary>
-    /// #10193: the sources whose collector stores a row only while the thing it describes is in flight or held, so an empty window says
-    /// nothing is happening, not that collection stopped. A custom alert rule on one counts an empty window as a clear sample (and never
-    /// flags it as no data), where on every other source an empty window freezes the streak. Left out on purpose: the event captures
-    /// (deadlocks, blocked_process_reports, long_query_completions, system_health_events, default_trace_events, job_history,
-    /// plan_correction), whose past events stay in the window, so a count over one is 0, not no data. <c>pg_replication_stats</c> and
-    /// <c>pg_replication_slot_stats</c>: a replica or slot that vanished is the fault, not a recovery.
+    /// #10193: sources whose collector stores a row only while the thing is in flight or held, so an empty window means nothing is
+    /// happening: a custom alert rule counts it as a clear sample, not no data (other sources freeze the streak). Left out on
+    /// purpose: event captures (past events stay in the window, so their count is 0), and <c>pg_replication_stats</c> and
+    /// <c>pg_replication_slot_stats</c>, where a vanished replica or slot is the fault.
     /// </summary>
     private static readonly HashSet<string> s_rowsOnlyWhileActive = new(StringComparer.Ordinal)
     {

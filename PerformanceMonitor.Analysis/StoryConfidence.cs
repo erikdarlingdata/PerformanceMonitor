@@ -12,24 +12,15 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Story confidence as an evidence statistic (#3538 A6), and the read-time description of what a given confidence value rests on.
-/// <para>Confidence is corroboration, not path shape: a path-shape statistic gives a lone uncorroborated symptom the highest
-/// confidence the engine can express. Two terms, each in [0, 1], over a floor for the symptom itself: the amplifier share
-/// (matched / defined amplifiers for the root fact, the engine's own "if this is real, X should also be true" checks) and the
-/// path depth ((n - 1) / n for an n-node path, each traversed edge being a fired predicate onto a fact that itself scored).</para>
-/// <para><c>confidence = 0.20 + 0.48 x amplifier share + 0.32 x path depth</c> when the root has an amplifier catalogue, else
-/// <c>0.20 + 0.80 x path depth</c>. The 0.20 floor is the fired symptom itself. The amplifier term weighs more because those
-/// checks are hand-written against what distinguishes a real instance, while a graph edge fires on presence more often. No
-/// catalogue is the absence of evidence and scores neutrally, while a catalogue whose checks all came back false is evidence
-/// against and scores down. The weights are design constants, not measurements, and the tests pin the ordering. The formula is
-/// monotonic and never exactly 1.0, because path depth never reaches 1.</para>
-/// <para><b>Legacy rows without a schema change.</b> The persisted <c>confidence</c> column keeps its name, and rows written by
-/// the path-shape formula keep their values. The basis is re-derived at read time from the value and path length, which is sound
-/// because the two formulas' ranges are disjoint at every path length (legacy: 1.0 for n = 1, else (n - 1)/n), pinned
-/// exhaustively over every path length up to <see cref="MaxPathNodes"/>. <see cref="DescribeBasis"/> labels a value equal to
-/// its path-shape number as <c>path-shape (pre-#3538)</c> and everything else as corroboration-derived. The two
-/// by-construction 1.0s (absolution, the same-statement pileup detector) are named by root key so they are never mislabelled as
-/// legacy.</para>
+/// Story confidence as an evidence statistic (#3538 A6), and the read-time description of what a value rests on.
+/// <para>Path shape alone would give a lone symptom the highest confidence, so it is corroboration over a floor:
+/// <c>0.20 + 0.48 x amplifier share + 0.32 x path depth</c> when the root has an amplifier catalogue, else
+/// <c>0.20 + 0.80 x path depth</c> (share = matched / defined, depth = (n - 1) / n). No catalogue scores neutrally, a catalogue
+/// all false scores down. The weights are design constants, the tests pin the ordering, and it never reaches 1.0.</para>
+/// <para><b>Legacy rows.</b> Path-shape rows keep their values in <c>confidence</c>. The basis is re-derived from value and path
+/// length, sound because the two formulas' ranges are disjoint at every length (legacy 1.0 for n = 1, else (n - 1)/n), pinned
+/// up to <see cref="MaxPathNodes"/>. <see cref="DescribeBasis"/> labels a path-shape value <c>path-shape (pre-#3538)</c>. The
+/// two by-construction 1.0s (absolution, same-statement pileup) are named by root key so they are not labelled legacy.</para>
 /// </summary>
 public static class StoryConfidence
 {

@@ -18,17 +18,13 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Blocked-process reports from the app-managed PerformanceMonitor_BlockedProcess XE ring-buffer session: the server- or
-/// database-scoped ring-buffer read, the server-side wait_resource to contentious-object resolution (KEY via sys.partitions,
-/// PAGE/RID via sys.dm_db_page_info on 2019+/Azure, as sp_HumanEventsBlockViewer does so the #1140 dedup fingerprint agrees
-/// across apps), the event_time watermark that keeps ring-buffer lingerers from re-inserting
-/// (CollectorContext.EventFallbackWindow), and the C# report XML parse. A row the resolution could not name says why in its
-/// label (#1865). Session lifecycle, including the blocked-process-threshold sp_configure bootstrap, stays host-side. The
-/// session name lives here so the reader and the lifecycle agree on it.
+/// Blocked-process reports from the app-managed PerformanceMonitor_BlockedProcess XE ring-buffer session. wait_resource is
+/// resolved server-side the way sp_HumanEventsBlockViewer does it, so the #1140 dedup fingerprint agrees across apps. An
+/// event_time watermark stops ring-buffer lingerers re-inserting (<see cref="CollectorContext.EventFallbackWindow"/>), and an
+/// unnamed row says why in its label (#1865). Session lifecycle stays host-side.
 ///
-/// <para>#3307: either side's statement can arrive as <c>Proc [Database Id = N Object Id = M]</c>, because SQL Server has no
-/// batch text for an RPC. The read notes the ids so <see cref="BuildSupplementalQuery"/> resolves them in one lookup per cycle
-/// through the <see cref="ProcPlaceholder"/> helper <c>deadlocks</c> uses.</para>
+/// <para>#3307: an RPC has no batch text, so a statement can arrive as <c>Proc [Database Id = N Object Id = M]</c>.
+/// <see cref="BuildSupplementalQuery"/> resolves the ids through <see cref="ProcPlaceholder"/>.</para>
 /// </summary>
 public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<BlockedProcessReportCollector.Row>
 {
@@ -133,18 +129,13 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
     public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, RingBufferLossAccounting.StateKey, LastReadState.StateKey };
 
     /// <summary>
-    /// The object-resolution cursors return, after the payload, the per-database lookups they attempted and lost (#1865). Not every
-    /// failure: two causes behind an <c>Unresolved:</c> row want opposite responses.
+    /// The resolution cursors return, after the payload, the per-database lookups they attempted and lost (#1865), such as a page
+    /// reallocated before this read (transient, and labelled on its row too).
     ///
-    /// <para>A login with no metadata access to the contended database is a permission posture that holds every cycle, so
-    /// routing it here would be a permanent note and a warning burst every five minutes (the burst #1854 stopped with
-    /// <c>HAS_DBACCESS</c> in <c>query_store</c>'s enumeration). It is screened before it is attempted and answers on the ROW
-    /// in the <c>Unresolved: ... (no metadata access)</c> label. A page reallocated between the event and this read is
-    /// transient, so it rides this channel with its cause named and labels its row too.</para>
+    /// <para>A login with no metadata access holds every cycle, so it is screened before the attempt and only labels its row
+    /// <c>(no metadata access)</c>: reporting it here would warn every cycle (#1854).</para>
     ///
-    /// <para>Not consulted on the Azure SQL DB path, which reads through its own contract (see
-    /// <see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>). The trailing set is emitted there and goes unread, and the
-    /// labels are unaffected.</para>
+    /// <para>The Azure SQL DB path emits the set but does not read it (<see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>).</para>
     /// </summary>
     public override bool EmitsProbeFailures => true;
 
@@ -201,6 +192,10 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
 
         string query = $@"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+/* A #temp table of the same name left on this connection is dropped first (#12725). */
+IF OBJECT_ID(N'tempdb..#bpr') IS NOT NULL DROP TABLE #bpr;
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
 
 DECLARE
     @product_version integer =
@@ -866,7 +861,10 @@ SELECT
     error_text
 FROM @probe_failures
 ORDER BY
-    name;";
+    name;
+
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
+IF OBJECT_ID(N'tempdb..#bpr') IS NOT NULL DROP TABLE #bpr;";
 
         /* The newest stored event, or with none the last successful read less the window. */
         var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
@@ -892,12 +890,10 @@ ORDER BY
     }
 
     /// <summary>
-    /// A best-effort execution-plan lookup for one side of a blocked-process report, spliced into the final projection only when
-    /// CapturePlanXml is set. It shreds that side's executionStack frames and returns the first frame, top of stack first, whose
-    /// (sql_handle, statement offsets) still resolves to a cached plan via sys.dm_exec_query_stats and
-    /// sys.dm_exec_text_query_plan, the pair the #880 live "View Plan" uses. OUTER APPLY returns one nullable value, so it never
-    /// multiplies or drops #bpr rows. <paramref name="processNode"/> is "blocked-process" or "blocking-process" and
-    /// <paramref name="alias"/> is the APPLY alias the SELECT reads (bqp / kqp).
+    /// Best-effort plan lookup for one side of a report, spliced in only when CapturePlanXml is set. Takes the first executionStack
+    /// frame, top first, that still resolves to a cached plan (the pair the #880 "View Plan" uses). OUTER APPLY returns one nullable
+    /// value, so it never multiplies or drops #bpr rows. <paramref name="processNode"/> is "blocked-process" or "blocking-process",
+    /// and <paramref name="alias"/> is the APPLY alias the SELECT reads.
     /// </summary>
     private static string BuildPlanResolutionApply(string processNode, string alias) => $@"
 OUTER APPLY

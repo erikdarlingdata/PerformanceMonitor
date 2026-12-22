@@ -25,16 +25,15 @@ public sealed partial class AlertEngine
     /* ---------------- runnable queue (#5641) ---------------- */
 
     /// <summary>
-    /// The Runnable Queue alert (#5641): runnable tasks per visible online scheduler, the average of the stored
-    /// <c>cpu_scheduler_stats</c> collections, graded like Poison Wait. The bars are on <see cref="RunnableQueueEvaluator"/>.
+    /// The Runnable Queue alert (#5641): runnable tasks per visible online scheduler, graded like Poison Wait. The bars are on
+    /// <see cref="RunnableQueueEvaluator"/>.
     ///
-    /// <para>A window that is not an observation (<see cref="RunnableQueueEvaluator.Read"/>) neither fires nor clears, so a
-    /// collection gap cannot announce "Cleared" on silence (#3282). A standing alert clears on an evaluated reading under the
-    /// Warning bar, or resolves with the reason stated after 30 minutes with no evaluation, timed from the last evaluated
-    /// reading.</para>
+    /// <para>A window that is not an observation neither fires nor clears, so a collection gap cannot announce "Cleared" (#3282).
+    /// A standing alert clears on a reading under the Warning bar, or resolves with the reason once unevaluated for
+    /// <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/>.</para>
     ///
-    /// <para>Cooldown, mute, fresh-sample guard and resolution notice are Poison Wait's, plus an opt-in
-    /// <see cref="TierEscalation"/>: a Warning that worsens to Critical is delivered past the cooldown.</para>
+    /// <para>Cooldown, mute, fresh-sample guard and resolution notice are Poison Wait's, plus <see cref="TierEscalation"/>: a
+    /// Warning that worsens to Critical is delivered past the cooldown.</para>
     /// </summary>
     private async Task CheckRunnableQueueAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -245,16 +244,15 @@ public sealed partial class AlertEngine
     /* ---------------- wait pile-up (#10153) ---------------- */
 
     /// <summary>
-    /// The Wait Pile-up alert (#10153): many active requests waiting on the same wait type in every <c>query_snapshots</c>
-    /// collection over the window. Off by default. The rule is on <see cref="WaitPileupEvaluator"/>.
+    /// The Wait Pile-up alert (#10153): many active requests on the same wait type in every <c>query_snapshots</c> collection in
+    /// the window. Off by default. The rule is on <see cref="WaitPileupEvaluator"/>.
     ///
-    /// <para>One alert per server like Poison Wait, severity the worst wait type's. The window rules are Runnable Queue's, a
-    /// standing alert unevaluated for <see cref="WaitPileupEvaluator.StaleIncidentMinutes"/> resolves with the reason stated,
-    /// and a fire waits for a collector run newer than the last fired. Warnings are not held (#7086) and there is no
-    /// <see cref="TierEscalation"/> opt-in (#5641, #5715), so a Warning that worsens waits for the cooldown.</para>
+    /// <para>One alert per server, severity the worst wait type's. A standing alert unevaluated for
+    /// <see cref="WaitPileupEvaluator.StaleIncidentMinutes"/> resolves with the reason, and a fire waits for a newer collector
+    /// run. There is no <see cref="TierEscalation"/> (#5641, #5715), so a worsened Warning waits for the cooldown.</para>
     ///
-    /// <para>Turning the alert off forgets whether an alert stands, the last evaluation and the run last fired on, so turning it
-    /// on cannot announce a resolution for an incident it stopped watching. The cooldown stamp is kept.</para>
+    /// <para>Turning the alert off forgets its state, so turning it on cannot announce a resolution for an incident it stopped
+    /// watching. The cooldown stamp is kept.</para>
     /// </summary>
     private async Task CheckWaitPileupAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -421,18 +419,16 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// The Client Timeouts alert (#5640): client attentions per minute from <c>attention_events</c>, each bar the higher of its
-    /// floor and a multiple of the server's own baseline (#5736). The count model and the proportional mute are on
-    /// <see cref="AttentionEvaluator"/>.
+    /// floor and a multiple of the server's baseline (#5736). See <see cref="AttentionEvaluator"/>.
     ///
-    /// <para>The window rules are Runnable Queue's, with <see cref="AttentionEvaluator.StaleIncidentMinutes"/> for the
-    /// unevaluated resolve and <see cref="TierEscalation"/> for Warning to Critical.</para>
+    /// <para>The window rules are Runnable Queue's, with <see cref="AttentionEvaluator.StaleIncidentMinutes"/> and
+    /// <see cref="TierEscalation"/>.</para>
     ///
-    /// <para>The mute check runs per sampled (database, client application) group inside <see cref="AttentionEvaluator.Evaluate"/>,
-    /// because the judged count depends on which groups are muted. A Muted finding neither starts the delivery cooldown nor
-    /// records an escalation tier, and has a cooldown of its own (#5714).</para>
+    /// <para>Mutes apply per (database, client application) group inside <see cref="AttentionEvaluator.Evaluate"/>, since the
+    /// judged count depends on them. A Muted finding starts no delivery cooldown or escalation tier and has its own (#5714).</para>
     ///
-    /// <para>A crossing that only the built-in filters (SSMS IntelliSense, VS Code mssql metadata, events under 1 s, Azure Data
-    /// Studio and dbatools metadata) take under the Warning bar is a Filtered finding (#8971), handled as a reading under the bar.</para>
+    /// <para>A crossing that only the built-in filters take under the Warning bar is a Filtered finding (#8971), handled as a
+    /// reading under the bar.</para>
     /// </summary>
     private async Task CheckAttentionAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -631,11 +627,9 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// The server's Client Timeouts baseline (#5736), cached for <see cref="AttentionBaselineMath.RefreshHours"/>, else read
-    /// through <see cref="IAlertReadAdapter.GetAttentionBaselineAsync"/>. An answer with no baseline (the floors alone grade it) is kept
-    /// <see cref="AttentionBaselineMath.NoBaselineRefreshMinutes"/> minutes. A failed read throws, so the sweep fires nothing
-    /// for the server, and for <see cref="AttentionBaselineMath.RetryAfterFailureMinutes"/> the answer is the skip sentinel
-    /// with no new failure recorded.
+    /// The server's Client Timeouts baseline (#5736), cached. No baseline (floors alone grade) is kept
+    /// <see cref="AttentionBaselineMath.NoBaselineRefreshMinutes"/> minutes. A failed read throws, so nothing fires, and for
+    /// <see cref="AttentionBaselineMath.RetryAfterFailureMinutes"/> the answer is the skip sentinel with no new failure.
     /// </summary>
     private async Task<(bool SkipEvaluation, AttentionBaseline? Baseline)> GetAttentionBaselineAsync(string key, DateTime now, CancellationToken ct)
     {

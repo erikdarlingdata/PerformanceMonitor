@@ -22,19 +22,14 @@ namespace PerformanceMonitorLite.Services;
 /// <summary>
 /// Lite's <see cref="IAlertDeliverer"/>:
 /// <list type="number">
-/// <item>the tray toast first (skipped when muted): title is the metric name, message is
-/// <c>"{server}: {ShortMessage}"</c>, icon is Error for "Deadlocks Detected" and "Poison Wait" and Warning otherwise,
-/// marshaled to the WPF dispatcher because the tray icon is a UI element;</item>
-/// <item>then the email/webhook/history send, using the per-server delivery-mode override (#1236, from
-/// <c>servers.json</c> via <see cref="ServerManager"/>) over the global <c>App.AlertDeliveryMode</c>. An
-/// incident-carrying alert in Per-event mode splits into one send per distinct incident
-/// (<see cref="PerEventNotification.Splits"/>, capped at <c>App.AlertPerEventMaxPerCycle</c> with a "+N more"
-/// trailer). Every other alert is one <see cref="EmailAlertService.TrySendAlertEmailAsync"/> call.</item>
+/// <item>the tray toast first (skipped when muted), marshaled to the WPF dispatcher,</item>
+/// <item>then the email/webhook/history send, the per-server delivery mode (#1236) over <c>App.AlertDeliveryMode</c>. In
+/// Per-event mode an incident alert splits into one send per incident (<see cref="PerEventNotification.Splits"/>,
+/// capped at <c>App.AlertPerEventMaxPerCycle</c>).</item>
 /// </list>
-/// <see cref="EmailAlertService.TrySendAlertEmailAsync"/> writes one <c>config_alert_log</c> row per send, even when
-/// muted (flagged muted, channels skipped). Throws only the caller's own cancellation (#4752): a broken toast or send
-/// must not abort the engine's sweep, but a stopping engine must not be told its delivery failed. Resolution toasts do
-/// not flow through here, they ride the engine's resolution callback because Lite records no history row for them.
+/// <see cref="EmailAlertService.TrySendAlertEmailAsync"/> writes one <c>config_alert_log</c> row per send, even when muted.
+/// Throws only the caller's cancellation (#4752): a broken send must not abort the sweep, and a stopping engine must not be
+/// told delivery failed. Resolution toasts use the engine's resolution callback, as Lite records no history row for them.
 /// </summary>
 public sealed class LiteAlertDeliverer : IAlertDeliverer
 {
@@ -175,19 +170,16 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         DeliverAndReportAsync(outcome, cancellationToken);
 
     /// <summary>
-    /// The delivery, reporting what the channels did (#4752). Written by hand rather than inherited, because the
-    /// interface declares the member REQUIRED (CONTRIBUTING, Two-Store Parity).
+    /// The delivery, with what the channels did (#4752). Hand-written: the interface declares it REQUIRED (CONTRIBUTING,
+    /// Two-Store Parity).
     ///
-    /// <para>On a combined send, the <see cref="AlertDelivery"/> that <c>EmailAlertService.TrySendAlertEmailAsync</c>
-    /// wrote the history row with, so the engine can tell "every channel failed"
-    /// (<see cref="FailedSendBackoff.EveryChannelFailed"/>) and retry sooner than the cooldown. With no email or webhook
-    /// configured the delivery is the toast's, and a muted alert attempts nothing: neither is a failure. On a Per-event
-    /// split the answer is the one <see cref="FailedSendBackoff.ReportForSplit"/> picks (#4822), as in Darling. <c>null</c>
-    /// is "unreported", never "failed": the engine reads it as delivered. A send that threw anything but the caller's
-    /// cancel answers <see cref="AlertDelivery.DelivererFailed"/> (#8246) so the engine retries.</para>
+    /// <para>A combined send returns the delivery its history row was written with, so the engine sees "every channel failed"
+    /// (<see cref="FailedSendBackoff.EveryChannelFailed"/>). With no email or webhook it is the toast's, a muted alert
+    /// attempts nothing, and neither is a failure. A Per-event split uses <see cref="FailedSendBackoff.ReportForSplit"/>
+    /// (#4822). <c>null</c> is "unreported", read as delivered. A throw other than the caller's cancel returns
+    /// <see cref="AlertDelivery.DelivererFailed"/> (#8246) so the engine retries.</para>
     ///
-    /// <para>The caller's own cancel leaves as the <see cref="OperationCanceledException"/> before any history row is
-    /// written.</para>
+    /// <para>The caller's cancel throws before any history row is written.</para>
     /// </summary>
     public async Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
     {

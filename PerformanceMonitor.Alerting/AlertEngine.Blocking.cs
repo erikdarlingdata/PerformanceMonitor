@@ -23,15 +23,13 @@ namespace PerformanceMonitor.Alerting;
 public sealed partial class AlertEngine
 {
     /// <summary>
-    /// Consecutive breaching blocking snapshots required before a total blocked wait at or above
-    /// <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/> is an incident, unless one snapshot alone clears
-    /// <see cref="BlockingWaitSingleSnapshotMultiplier"/> times the bar and fires at once (#3653 A5). Counted per collection,
-    /// not per sweep. A disjunction because most measured episodes were a single snapshot, including the severe ones.
+    /// Consecutive breaching blocking snapshots needed before a total blocked wait at or above
+    /// <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/> is an incident, unless one snapshot clears
+    /// <see cref="BlockingWaitSingleSnapshotMultiplier"/> times the bar (#3653 A5). Counted per collection, not per sweep.
     ///
-    /// <para>Consecutive means adjacent collections. <c>dmv_blocking_snapshot</c> writes rows only while something is blocked,
-    /// so two breaching snapshots around a quiet cycle are two episodes: a snapshot more than
-    /// <see cref="BlockingWaitEpisodeGapFactor"/> cadences (<see cref="CurrentBlockingWaitResult.CadenceMinutes"/>) after the last
-    /// counted one restarts a partial streak. An open incident holds until a fresh snapshot under the bar or a stale one resolves it.</para>
+    /// <para><c>dmv_blocking_snapshot</c> writes rows only while something is blocked, so a snapshot more than
+    /// <see cref="BlockingWaitEpisodeGapFactor"/> cadences after the last counted one restarts a partial streak. An open
+    /// incident holds until a fresh snapshot under the bar or a stale one resolves it.</para>
     /// </summary>
     public const int BlockingWaitBreachSamples = 3;
 
@@ -293,18 +291,10 @@ public sealed partial class AlertEngine
     /* ---------------- blocking wait time (#1839) ---------------- */
 
     /// <summary>
-    /// The total-blocked-wait gate: level-triggered on the sum of <c>wait_time_ms</c> in the latest blocking snapshot, like the
-    /// High CPU mechanism and unlike the count gate's rolling-window edge trigger. A count cannot tell one session blocked for an
-    /// hour from one blocked for a second, so this has its own metric name, mute rules, history rows and cooldown state.
-    /// <para>
-    /// Both gates sit under <see cref="IAlertEngineSettings.BlockingEnabled"/>. With the threshold at its shipped 0 the adapter
-    /// read never happens.
-    /// </para>
-    /// <para>
-    /// The fire decision is the shared <see cref="AlertPersistenceGate"/> as a disjunction (#3653 A5): one snapshot at or above
-    /// <see cref="BlockingWaitSingleSnapshotMultiplier"/> x the bar fires at once, anything lower must hold for
-    /// <see cref="BlockingWaitBreachSamples"/> collections. The fire names the arm (<c>Fired By</c>).
-    /// </para>
+    /// The total-blocked-wait gate: level-triggered on the sum of <c>wait_time_ms</c> in the latest blocking snapshot, with its
+    /// own metric name, mute rules, history and cooldown, since a count cannot tell an hour's block from a second's. It sits
+    /// under <see cref="IAlertEngineSettings.BlockingEnabled"/>, and at threshold 0 the adapter read never happens. #3653 A5:
+    /// one snapshot at the multiplier fires at once, lower must hold (<see cref="BlockingWaitBreachSamples"/>).
     /// </summary>
     private async Task CheckBlockingWaitAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed,
@@ -694,15 +684,11 @@ public sealed partial class AlertEngine
     /* ---------------- poison waits (Lite AlertEngine.cs:273-339; reshaped by #3539 A4) ---------------- */
 
     /// <summary>
-    /// The SQL Server Poison Wait alert (#3539 A4), the accumulation shape of its PostgreSQL twin
-    /// (<c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>): the read sums collector deltas inside
-    /// <see cref="PoisonWaitEvaluator.WindowMinutes"/> per poison wait type and
-    /// <see cref="PoisonWaitEvaluator.EvaluateSqlServer(IReadOnlyList{PoisonWaitAccumulation})"/> grades the sum. One alert per
-    /// server, severity the worst wait type's, mute keyed on it.
+    /// The SQL Server Poison Wait alert (#3539 A4): collector deltas summed over <see cref="PoisonWaitEvaluator.WindowMinutes"/>
+    /// per poison wait type. One alert per server, severity and mute key the worst type's.
     ///
-    /// <para>A standing alert clears when the window holds at least one poison-type collector row and no type is over the bar,
-    /// so it can clear up to a full window late. An empty read is the collector not delivering (THREADPOOL has lifetime wait on
-    /// any old server), so it holds the flag (the #3282 rule).</para>
+    /// <para>A standing alert clears when the window holds a poison-type row and none is over the bar, so up to a window late.
+    /// An empty read means the collector is not delivering, so the alert holds (#3282).</para>
     /// </summary>
     private async Task CheckPoisonWaitsAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)

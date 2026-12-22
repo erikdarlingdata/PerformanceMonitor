@@ -13,13 +13,13 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The <see cref="Fact.Source"/> values a PostgreSQL-TARGET analysis pass emits (#3542 D2). Each is <c>pg_</c>-prefixed so no SQL Server
-/// amplifier, tuning-class cap or <see cref="FactAdvice"/> arm matches a PostgreSQL fact by accident.
+/// The <see cref="Fact.Source"/> values a PostgreSQL-target pass emits (#3542), <c>pg_</c>-prefixed so no SQL Server amplifier,
+/// tuning-class cap or <see cref="FactAdvice"/> arm matches them.
 /// </summary>
 /// <remarks>
-/// Every constant's name ends in <c>Source</c>: <c>FactSourceRegistryTests</c> sweeps <c>Source = "…"</c> and asserts the set equals
-/// <see cref="FactScorer.KnownSources"/>. <c>coverage</c> is not here: the coverage witness is engine-neutral (<see cref="WindowCoverage.FactSource"/>).
-/// Anomaly facts keep <c>"anomaly"</c>, since their keys carry the <c>ANOMALY_PG_</c> prefix.
+/// Names end in <c>Source</c> because <c>FactSourceRegistryTests</c> sweeps <c>Source = "…"</c> against
+/// <see cref="FactScorer.KnownSources"/>.
+/// <c>coverage</c> is engine-neutral (<see cref="WindowCoverage.FactSource"/>). Anomaly facts keep <c>"anomaly"</c>.
 /// </remarks>
 public static class PgTargetSources
 {
@@ -121,14 +121,11 @@ public static class PgTargetSources
 }
 
 /// <summary>
-/// The PostgreSQL-target fact vocabulary (#3542 D2, #3691), declared once so a renamed key fails to compile instead of orphaning
+/// The PostgreSQL-target fact vocabulary (#3542, #3691), declared once so a renamed key fails to compile instead of orphaning
 /// persisted <c>root_fact_key</c> values.
 /// </summary>
-/// <remarks>
-/// Prefixes: <c>PG_</c> measured facts, <c>CONFIG_PG_</c> setting checks, <c>ANOMALY_PG_</c> baseline deviations. None collides with a
-/// SQL Server key by prefix (<c>ANOMALY_PG_CPU_SPIKE</c> does not start with <c>ANOMALY_CPU</c>). Keys a graph edge or advice block
-/// already names are declared so the edge can use a constant and stay inert until the fact exists.
-/// </remarks>
+/// <remarks>No key may collide with a SQL Server key by prefix. A declared key lets a graph edge or advice block stay inert until its fact
+/// exists.</remarks>
 public static class PgTargetFactKeys
 {
     /* ── Plumbing (this lane): the one point-in-time registry fact the skeleton emits. ── */
@@ -282,13 +279,14 @@ public static class PgTargetFactKeys
     /// <c>max_worker_processes</c> and <c>max_parallel_workers_per_gather</c>. A reset or falling counter drops that interval. Not emitted below PostgreSQL 18 or when every planned worker launched.
     /// Scores <see cref="PgTargetScorer.ParallelWorkerStarvationShare"/> and <see cref="PgTargetScorer.ParallelWorkerStarvationMinimumUnlaunched"/>, both unmeasured.</summary>
     public const string ParallelWorkerStarvation = "PG_PARALLEL_WORKER_STARVATION";
-    /// <summary>#12187: the exhaustion errors the server logged, one fact per class from the <c>error</c> family of <c>pg_log_events</c>.
-    /// Value = the events, <c>Metadata["first_seen_age_s"]</c> and <c>["last_seen_age_s"]</c> = how long before the window's end the first and newest were written.
-    /// Matched on the stored SQLSTATE, or on the English message for an event with none (<c>text_matched</c> counts those).
-    /// <see cref="PgLogDiskFull"/> is 53100, <see cref="PgLogOutOfMemory"/> 53200, <see cref="PgLogTooManyConnections"/> 53300,
-    /// <see cref="PgLogForkFailed"/> the LOG line <c>could not fork</c> (English only), <see cref="PgLogAuthBurst"/> 28P01 and fires only when
-    /// <c>Metadata["max_per_minute"]</c> reaches <see cref="PgTargetScorer.LogAuthBurstPerMinute"/>. <c>unavailable</c> = 1 marks a class the log could not measure
-    /// (English-only match, <c>lc_messages</c> not English). Score <see cref="PgTargetScorer.LogExhaustionBand"/>.</summary>
+    /// <summary>#12187: exhaustion errors the server logged, one fact per class from the <c>error</c> family of <c>pg_log_events</c>.
+    /// Value = events. <c>Metadata["first_seen_age_s"]</c> and <c>["last_seen_age_s"]</c> are ages at the window's end.
+    /// Matched on SQLSTATE, or on the English message for an event with none (<c>text_matched</c> counts those).
+    /// <see cref="PgLogDiskFull"/> is 53100, <see cref="PgLogForkFailed"/> the English-only LOG line <c>could not fork</c>.
+    /// <see cref="PgLogAuthBurst"/> is 28P01 and fires only when <c>Metadata["max_per_minute"]</c> reaches
+    /// <see cref="PgTargetScorer.LogAuthBurstPerMinute"/>.
+    /// <c>unavailable</c> = 1 marks an English-only match with <c>lc_messages</c> not English. Score
+    /// <see cref="PgTargetScorer.LogExhaustionBand"/>.</summary>
     public const string PgLogDiskFull = "PG_LOG_DISK_FULL";
     /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53200 out_of_memory.</summary>
     public const string PgLogOutOfMemory = "PG_LOG_OUT_OF_MEMORY";
@@ -446,6 +444,8 @@ public static class PgTargetFactKeys
     /// <summary>A slot's <c>xmin</c> / <c>catalog_xmin</c> holding back vacuum — the replication-side twin of
     /// <see cref="XminHold"/>, kept a separate key so the two causes are never conflated. Lane 12.</summary>
     public const string SlotXmin = "PG_SLOT_XMIN";
+    /// <summary>#12755: a logical slot whose decoding spilled to disk in the window (<c>pg_stat_replication_slots</c>).</summary>
+    public const string SlotDecodingSpill = "PG_SLOT_DECODING_SPILL";
     /// <summary>Replay lag against its own baseline (<c>pg_replay_lag_bytes</c>) — z-score shape. Lane 12.</summary>
     public const string AnomalyReplicationLag = "ANOMALY_PG_REPLICATION_LAG";
 
@@ -597,15 +597,10 @@ public static class PgTargetFactKeys
         key is not null && key.StartsWith(AnomalyPrefix, StringComparison.Ordinal);
 
     /// <summary>
-    /// The <c>pg_settings</c> name behind a <c>CONFIG_PG_*</c> fact key, what an operator types into <c>ALTER SYSTEM</c>, or <c>null</c> for an unknown key
-    /// (the caller then renders the KEY, since a guessed setting name is a wrong instruction).
+    /// The <c>pg_settings</c> name behind a <c>CONFIG_PG_*</c> fact key, or <c>null</c> for an unknown key (the caller renders the KEY,
+    /// since a guessed setting name is a wrong instruction).
     /// </summary>
-    /// <remarks>
-    /// <c>audit_config</c>'s PostgreSQL arm (#3691) projects these facts into the recommendations shape, so the map lives beside the constants.
-    /// Three keys are not one setting: <c>CONFIG_PG_STAT_STATEMENTS_MISSING</c> is an extension's absence from <c>shared_preload_libraries</c>,
-    /// <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is arithmetic OVER settings, and <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> is a per-table reloption (the TABLE rides <see cref="Fact.ObjectName"/>).
-    /// Each is spelled so it cannot be mistaken for a <c>pg_settings</c> row.
-    /// </remarks>
+    /// <remarks>Keys that are not one setting are spelled so they cannot be mistaken for a <c>pg_settings</c> row (#3691).</remarks>
     public static string? ConfigPgSettingName(string? key) => key switch
     {
         ConfigSharedBuffers => "shared_buffers",
@@ -691,16 +686,13 @@ public static class PgTargetFactKeys
         key is not null && s_configAdvisoryRoots.Contains(key);
 
     /// <summary>
-    /// The PostgreSQL arm of <c>AnomalyIncidentReconciler.AnomalyToFamilies</c>: which REGULAR fact family an <c>ANOMALY_PG_*</c> story folds into when a same-run parent
-    /// exists, in priority order. An anomaly absent from this map stays a solo card: <see cref="AnomalyTps"/> has no regular twin (throughput is context, not a symptom),
-    /// and neither wait profile is a STATIC entry (each resolves per story from its dominant contributor through <see cref="WaitProfileFamilies"/>, routed by <see cref="IsWaitProfileAnomaly"/>).
-    /// <para><see cref="AnomalyWalVolume"/> folds onto <see cref="CheckpointPressure"/>, not <see cref="WalVolumeShift"/>, because WAL volume is the leading edge of checkpoint pressure.
-    /// <see cref="AnomalyBlocking"/> folds onto <see cref="BlockingChain"/> and <see cref="AnomalyPlanRegression"/> onto <see cref="PlanRegression"/>.
-    /// <see cref="AnomalyCpuBurn"/> folds onto <see cref="CpuBurnCores"/> AND <see cref="CpuDecomposition"/> (#3691): the cores fact is a base-0 context fact, so a fold onto it alone could never land.</para>
-    /// <para><see cref="AnomalyBadActorShare"/> names the <see cref="BadActorFamily"/> ALIAS, not a fact's key, because that family has dynamic keys and the map is static.
-    /// The reconciler looks a family up by the exact keys on a regular story's path and no path carries the alias, so this entry only documents the relationship and satisfies the census.
-    /// The graph joins the anomaly and its statement's card: <c>PgTargetRelationshipGraph.Query.cs</c> declares the alias edge, <c>GetActiveEdges</c> resolves it to the statement the anomaly names,
-    /// and <c>InferenceEngine.ClusterIntoIncidents</c> unions across that edge.</para>
+    /// The PostgreSQL arm of <c>AnomalyIncidentReconciler.AnomalyToFamilies</c>: the regular family an <c>ANOMALY_PG_*</c> story folds
+    /// into, in priority order. An absent anomaly stays a solo card (<see cref="AnomalyTps"/> has no regular twin),
+    /// except wait profiles, which resolve per story (<see cref="WaitProfileFamilies"/>).
+    /// <para><see cref="AnomalyWalVolume"/> folds onto <see cref="CheckpointPressure"/> because WAL volume leads checkpoint pressure.
+    /// <see cref="AnomalyCpuBurn"/> also folds onto <see cref="CpuDecomposition"/>, as the cores fact is base-0 context (#3691).</para>
+    /// <para><see cref="AnomalyBadActorShare"/> names the <see cref="BadActorFamily"/> alias, which no story path carries. The alias edge
+    /// in <c>PgTargetRelationshipGraph.Query.cs</c> joins the anomaly to its statement's card.</para>
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string[]> AnomalyToFamilies =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -727,11 +719,9 @@ public static class PgTargetFactKeys
     internal const string WaitContributorMetadataPrefix = "contrib_";
 
     /// <summary>
-    /// The regular wait fact(s) a wait-profile anomaly story (<see cref="AnomalyWaitProfile"/> or <see cref="AnomalySampledWaitProfile"/>, both stamp <c>contrib_Type:event</c>)
-    /// folds into, in priority order, resolved per story from the anomaly's own metadata (the PostgreSQL arm of <c>AnomalyIncidentReconciler.ResolveFamilies</c>).
-    /// The dominant (largest-ms) <c>contrib_Type:event</c> entry names BOTH keys the wait family may have emitted: the named standout first (<c>PG_WAIT_LOCK_RELATION</c>),
-    /// the type rollup second (<c>PG_WAIT_LOCK</c>), because the wait scorer grades one wait once (a rollup scores 0 whenever its standout fired), so only one can be the fired parent.
-    /// A contributor without an event yields the rollup alone. Ties break on the ordinal contributor name. Empty when the story carries no contributor metadata (the anomaly stays a solo card).
+    /// The regular wait fact(s) a wait-profile anomaly story folds into, from its dominant (largest-ms) <c>contrib_Type:event</c> entry:
+    /// the named standout first, then the type rollup, as the scorer grades one wait once. No event yields the rollup alone, ties break
+    /// ordinally, and no contributor metadata gives an empty array.
     /// </summary>
     public static string[] WaitProfileFamilies(IReadOnlyDictionary<string, double>? metadata)
     {
