@@ -107,7 +107,7 @@ public partial class LocalDataService
         }
 
         var fingerprints = days.Select((d, i) => new ObjectUsageDayFingerprint(d.Day, counts[i], d.MinCt, d.MaxCt, d.Summed)).ToList();
-        return new ObjectUsagePlanRead(ObjectUsageDaySums.BuildPlan(days), fingerprints);
+        return new ObjectUsagePlanRead(ObjectUsageDaySums.BuildPlan(days).LookedAt(days.Count), fingerprints);
     }
 
     /// <summary>How many times the split read runs before the single-transaction read takes over (#12566).</summary>

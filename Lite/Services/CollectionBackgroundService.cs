@@ -1092,9 +1092,12 @@ public class CollectionBackgroundService : BackgroundService
 
         try
         {
+            var moreDue = false;
             var built = await ObjectUsageDaySums.BuildAsync(
-                _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, budget: ObjectUsageDaySumsPassBudget, resetPoint: HotStoreReset);
-            _lastObjectUsageDaySumsTime = DateTime.UtcNow;
+                _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, budget: ObjectUsageDaySumsPassBudget, resetPoint: HotStoreReset,
+                moreDueNow: () => moreDue = true);
+            /* #12565: with days left for the budget alone, the pass is due again at the loop's next tick. */
+            _lastObjectUsageDaySumsTime = moreDue ? DateTime.MinValue : DateTime.UtcNow;
             if (built > 0)
             {
                 _logger?.LogInformation("Object usage day sums: built {Days} days", built);

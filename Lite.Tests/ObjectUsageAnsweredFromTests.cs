@@ -172,6 +172,10 @@ public sealed class ObjectUsageAnsweredFromTests : IClassFixture<SharedDuckDbFix
         var (afterBuild, _) = await CallWithRowAsync(10);
 
         Assert.Equal(6, DaySums(afterBuild));
+        /* #12565: the reply says how many days the window holds beside how many came from the sums. */
+        var tables = afterBuild.GetProperty("coverage")[0].GetProperty("tables");
+        Assert.True(tables.GetProperty("day_sums_of").GetInt32() >= 6);
+        Assert.False(beforeBuild.GetProperty("coverage")[0].GetProperty("tables").TryGetProperty("day_sums_of", out _));
     }
 
     [Fact]
