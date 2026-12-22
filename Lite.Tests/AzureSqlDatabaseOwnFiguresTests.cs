@@ -444,8 +444,6 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         Assert.Equal(ServerHardwareScope.MemoryTabTotalLabel(5) + ": ", ServerHardwareScope.PhysicalMemoryCaption(5));
         Assert.Equal("Physical: ", ServerHardwareScope.PhysicalMemoryCaption(3));
     }
-
-    // ── the wiring, pinned at the source ──
 }
 
 /// <summary>The Utilization summary on a FinOps tab that is never shown: each card names the database's own figures.</summary>
