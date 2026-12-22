@@ -32,6 +32,7 @@ namespace Darling.Tests;
 /// state by state, and <see cref="Class57IsSplitStateByState_NotSweptInByClass"/> pins the case where a
 /// plausible shortcut (classify on the two-character class) gets it wrong.</para>
 /// </summary>
+/* #1776 own-store: the one live test runs on its own scratch database. */
 public class StartupFailureTriageTests
 {
     /* Observed against PostgreSQL 17.11 / TimescaleDB 2.29.2 rather than reasoned about: each of these is
@@ -281,7 +282,6 @@ public class StartupFailureTriageTests
     [Fact]
     public async Task TheApplierCommitsEachRungsDdlAndItsStampInOneTransaction()
     {
-        /* #1776 own-store: the rung runs on its own scratch database. */
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "DARLING_TEST_PG is not set");
         var ct = TestContext.Current.CancellationToken;
