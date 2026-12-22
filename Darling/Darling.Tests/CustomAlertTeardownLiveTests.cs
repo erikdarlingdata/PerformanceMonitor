@@ -150,6 +150,18 @@ public sealed class CustomAlertTeardownLiveTests
 
             // A recovery row was written for the firing subject BEFORE the cascade removed its state.
             Assert.Equal(1, await CountAlertLogAsync(dataSource, ruleName + " Resolved", serverId, ct));
+            /* This writer does not scrub, so the message is exactly the server name, the rule name and a fixed reason:
+               anything collected from a server that joins it would reach stored alert text unfiltered (#5360). */
+            await using (var stored = dataSource.CreateCommand(
+                "SELECT server_name, detail_text FROM config_alert_log WHERE server_id = $1 AND metric_name = $2"))
+            {
+                stored.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                stored.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ruleName + " Resolved" });
+                await using var reader = await stored.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct));
+                Assert.Equal($"{reader.GetString(0)}: {ruleName} resolved because {CustomAlertTeardown.ReasonDeleted}", reader.GetString(1));
+            }
+
             // State is gone (FK cascade) and so is the rule.
             Assert.Empty(await state.ListForRuleAsync(ruleId, ct));
             Assert.IsType<CustomAlertRuleResult.NotFound>(await rules.GetAsync(ruleId, ct));

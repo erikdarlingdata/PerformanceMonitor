@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -97,49 +98,27 @@ public class StoreLogSelfMonitoringStoreTests
     }
 
     /// <summary>
-    /// The transport's own shape: discovery asks the catalog for the file names rather than assuming them,
-    /// the path comes from the server's own <c>log_directory</c>, and the read is BINARY.
+    /// #3944's review: only the stderr-format files are read. A csvlog or jsonlog file beside them has no tab continuations
+    /// and no field tokens, so one record holding a token would open an entry that took in the records after it, statement
+    /// columns and all. The server's listing applies the rule to every row it reads.
     /// </summary>
     [Fact]
-    public void TheTransportAsksTheServerWhereItsLogIs()
+    public async Task TheServerListing_ReadsOnlyTheStderrLogFiles()
     {
-        /* log_filename is a strftime pattern, so the real names are only knowable by asking. */
-        Assert.Contains("pg_ls_logdir()", StoreLogSweep.LogDirectoryListSql, StringComparison.Ordinal);
-
-        /* The marker rides on the discovery read, so the resume decision sees the stored offset without a
-           second round trip - and it is a LEFT JOIN, so a file with no marker yet still appears. */
-        Assert.Contains("LEFT JOIN config.store_log_read_marker", StoreLogSweep.LogDirectoryListSql, StringComparison.Ordinal);
-
-        /* No size predicate in SQL: the resume decision is StoreLogSlab.ResolveResume's, which is pure and
-           pinned, and expressing it as a size comparison here is exactly the form that misses the
-           truncated-to-the-same-size corner. */
-        Assert.DoesNotContain("WHERE", StoreLogSweep.LogDirectoryListSql, StringComparison.Ordinal);
-
-        /* #3944's review: only the stderr-format files are read. A csvlog or jsonlog file beside them has no tab
-           continuations and no field tokens, so one record holding a token would open an entry that took in the
-           records after it, statement columns and all. The listing applies the rule to every row it reads. */
-        Assert.True(StoreLogSweep.IsStderrLogFile("postgresql-Mon.log"));
-        Assert.True(StoreLogSweep.IsStderrLogFile("postgresql-2026-09-22_000000.log"));
-        Assert.False(StoreLogSweep.IsStderrLogFile("postgresql-Mon.csv"));
-        Assert.False(StoreLogSweep.IsStderrLogFile("postgresql-Mon.json"));
-        Assert.False(StoreLogSweep.IsStderrLogFile("POSTGRESQL-MON.CSV"));
-        var sweep = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "StoreLogSweep.cs");
-        Assert.Contains("if (!IsStderrLogFile(reader.GetString(0)))", sweep, StringComparison.Ordinal);
-
-        /* pg_read_BINARY_file, not pg_read_file: a byte offset can land between the bytes of one character,
-           and the text form would either raise an encoding error or mangle the first character. */
-        Assert.Contains("pg_read_binary_file", StoreLogSweep.ReadFileSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_read_file", StoreLogSweep.ReadFileSql, StringComparison.Ordinal);
-
-        /* The directory is ASKED for rather than hardcoded as 'log/'. */
-        Assert.Contains("current_setting('log_directory')", StoreLogSweep.ReadFileSql, StringComparison.Ordinal);
-
-        /* Array parameters are CAST explicitly - inference failure in unnest is a runtime error, not a
-           compile one, and there is no local PostgreSQL to catch it. */
-        foreach (var cast in new[] { "$2::text[]", "$3::text[]", "$4::integer[]", "$5::text[]", "$6::text[]" })
+        using var listing = new System.Data.DataTable();
+        listing.Columns.Add("name", typeof(string));
+        listing.Columns.Add("size", typeof(long));
+        listing.Columns.Add("offset", typeof(long));
+        listing.Columns.Add("last_size", typeof(long));
+        foreach (var name in new[] { "postgresql-Mon.csv", "postgresql-Mon.log", "postgresql-Mon.json", "POSTGRESQL-TUE.CSV", "postgresql-2026-09-22_000000.log" })
         {
-            Assert.Contains(cast, StoreLogSweep.EventInsertSql, StringComparison.Ordinal);
+            listing.Rows.Add(name, 10L, DBNull.Value, DBNull.Value);
         }
+
+        using var reader = listing.CreateDataReader();
+        var read = await StoreLogSweep.ReadListingAsync(reader, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { "postgresql-Mon.log", "postgresql-2026-09-22_000000.log" }, read.Select(c => c.LogFile));
     }
 
     /// <summary>

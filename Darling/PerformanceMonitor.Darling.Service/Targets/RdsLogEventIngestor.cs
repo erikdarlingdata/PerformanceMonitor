@@ -213,7 +213,7 @@ public sealed class RdsLogEventIngestor
                 storageName, entryFileName);
         }
 
-        var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
+        var (written, foreignZoneLines, portionDiscards, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
             carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, MonitoringLoginOf(loginConnectionString), store, slowAllowance, cancellationToken);
 
@@ -228,9 +228,13 @@ public sealed class RdsLogEventIngestor
            itself in that case would apply the same bytes' tail twice. A chunk that moved the position is never read again. */
         var resumeAdvanced = !string.IsNullOrEmpty(chunk.Value.Resume.Marker);
 
+        var csvDiscards = default(CsvDiscardCounts);
+
+        /* The portion's discards and the rotation drop count only when the carry commits (#12603): a read that left the position where
+           it was is read again, and would count the same bytes again. */
         if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvRecordsDiscarded += _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation);
+            csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
         }
 
         /* The held stderr entry moves with the marker and only when it advanced, as the csvlog carry does. The position is
@@ -248,9 +252,9 @@ public sealed class RdsLogEventIngestor
             await store.TimeAsync(() => _resume.SaveAsync(serverId, kind, chunk.Value.Resume, cancellationToken));
         }
 
-        return (RdsIngestOutcome.Read(written, foreignZoneLines, csvRecordsDiscarded,
+        return (RdsIngestOutcome.Read(written, foreignZoneLines, csvDiscards.Total,
             filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing,
-            errorVerbosityReread: errorVerbosityReread, slowStatementsDropped: slowDropped), chunk.Value.ReadAgain);
+            errorVerbosityReread: errorVerbosityReread, slowStatementsDropped: slowDropped, csvDiscards: csvDiscards), chunk.Value.ReadAgain);
     }
 
     /// <summary>
@@ -260,7 +264,7 @@ public sealed class RdsLogEventIngestor
     internal static string? MonitoringLoginOf(string? connectionString)
         => string.IsNullOrEmpty(connectionString) ? null : new NpgsqlConnectionStringBuilder(connectionString).Username;
 
-    private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry, bool ErrorVerbosityReread, int SlowDropped)> StoreAsync(
+    private async Task<(int Written, int ForeignZoneLines, CsvDiscardCounts CsvDiscards, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry, bool ErrorVerbosityReread, int SlowDropped)> StoreAsync(
         int serverId,
         string storageName,
         string text,
@@ -279,7 +283,7 @@ public sealed class RdsLogEventIngestor
     {
         List<PgLogEvent> events;
         int foreignZoneLines;
-        var csvRecordsDiscarded = 0;
+        var csvDiscards = default(CsvDiscardCounts);
         var nextCarry = RdsCsvlogCarry.CsvCarry.Empty;
         var nextEntry = string.Empty;
         var errorVerbosityReread = false;
@@ -288,12 +292,12 @@ public sealed class RdsLogEventIngestor
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(carry.Partial))
             {
-                return (0, 0, 0, carry, nextEntry, false, 0);
+                return (0, 0, default, carry, nextEntry, false, 0);
             }
 
             var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
             var entries = portion.Entries;
-            csvRecordsDiscarded = portion.RecordsDiscarded;
+            csvDiscards = portion.Discards;
             nextCarry = portion.Next;
 
             /* The SAME foreign-zone rule the stderr path applies below, via PgLogEventClassifier's own
@@ -310,7 +314,7 @@ public sealed class RdsLogEventIngestor
         {
             if (string.IsNullOrEmpty(text) && heldEntry.Length == 0 && abandonedEntry.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry, false, 0);
+                return (0, 0, default, nextCarry, nextEntry, false, 0);
             }
 
             /* #7186: the last entry of a portion RDS said had more pending may be cut before its DETAIL or STATEMENT
@@ -329,7 +333,7 @@ public sealed class RdsLogEventIngestor
 
             if (text.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry, false, 0);
+                return (0, 0, default, nextCarry, nextEntry, false, 0);
             }
 
             /* Outside IngestAsync's tolerant catch, which covers the AWS FETCH: a zone refusal is a statement
@@ -360,10 +364,10 @@ public sealed class RdsLogEventIngestor
 
         if (events.Count == 0)
         {
-            return (0, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
+            return (0, foreignZoneLines, csvDiscards, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
         }
 
-        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
+        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvDiscards, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
     }
 
     /// <summary>
