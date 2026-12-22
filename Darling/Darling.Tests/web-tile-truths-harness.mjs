@@ -28,7 +28,7 @@ class FakeNode {
     this.children = [];
     this.attrs = {};
     this.dataset = {};
-    this.style = {};
+    this.style = { setProperty: (name, value) => { this.style[name] = value; } };
     this.className = "";
     this.text = text == null ? null : String(text);
     this.listeners = {};
@@ -375,6 +375,19 @@ try {
     sqlserverDefault: shape(fleet.metricBandsPending("sqlserver")),
   };
 
+  /* A fresh instance of viewer-local.js over a fake browser store holding `files`, to read back what one instance stored. */
+  const viewerLocalUrl = pathToFileURL(path.join(scratch, "viewer-local.js")).href;
+  const loadViewerLocal = async (label, files) => {
+    const data = new Map(Object.entries(files));
+    const fake = { getItem: (k) => (data.has(k) ? data.get(k) : null), setItem: (k, v) => { data.set(k, String(v)); }, removeItem: (k) => { data.delete(k); } };
+    Object.defineProperty(globalThis, "localStorage", { value: fake, configurable: true, writable: true });
+    try {
+      return { mod: await import(viewerLocalUrl + "?" + label), data };
+    } finally {
+      delete globalThis.localStorage;
+    }
+  };
+
   /* #12486: the header's slot holds the band's last height until the card draws the band. The hold is the shipped server.js's and the heights go through the
      shipped viewer-local.js (the real copy for the hold, its own instance over a fake browser store for the round trip). A failure in this section is
      reported as `error` so the tests that read it fail by their own assertion. */
@@ -470,17 +483,6 @@ try {
         failedReads[name] = { whileOut, afterAnswer: page.slot.style.minHeight, remembered: realLocal.rememberedHeaderHeight(name) };
       }
 
-      const viewerLocalUrl = pathToFileURL(path.join(scratch, "viewer-local.js")).href;
-      const loadViewerLocal = async (label, files) => {
-        const data = new Map(Object.entries(files));
-        const fake = { getItem: (k) => (data.has(k) ? data.get(k) : null), setItem: (k, v) => { data.set(k, String(v)); }, removeItem: (k) => { data.delete(k); } };
-        Object.defineProperty(globalThis, "localStorage", { value: fake, configurable: true, writable: true });
-        try {
-          return { mod: await import(viewerLocalUrl + "?" + label), data };
-        } finally {
-          delete globalThis.localStorage;
-        }
-      };
       const first = await loadViewerLocal("first", {});
       first.mod.rememberHeaderHeight("srv-a", 141.4);
       first.mod.rememberHeaderHeight("srv-b", 120);
@@ -520,6 +522,122 @@ try {
       }
 
       return { hold, noCard, failedReads, tileOpen, roundTrip, order: parsed.heights.map((pair) => pair[1]), fallbacks };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    }
+  })();
+
+  /* #12588: the tab bar's slot reserves the height its tab's note last drew, and one line when none is remembered. The page is the shipped server.js and the heights go
+     through the shipped viewer-local.js. A fleet read answered with a card for another server ends each page at showUnknownServer without drawing panels, so the slot's
+     first frame is read after renderServer returns and before the answer. The note's measure is set on a note slot handed to settleNoteHeight, the call paintTabs makes. */
+  const noteHeight = await (async () => {
+    try {
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      const otherCard = { server_name: "srv-other", display_name: "srv-other", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      const firstFrame = async (name, tabId) => {
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        fleetReply = { cards: [otherCard], worst_servers: [] };
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        const slot = main.children[2];
+        const frame = { className: slot.className, held: slot.style["--tab-note-height"] ?? null };
+        release();
+        for (let i = 0; i < 1000 && !(slot.children.length === 1 && hasClass(slot.children[0], "error")); i++) await wait(5);
+        fleetGate = null;
+        return frame;
+      };
+      const drewNote = (px) => {
+        const note = new FakeNode("div");
+        note.appendChild(new FakeNode("div"));
+        note.offsetHeight = px;
+        return note;
+      };
+      const settle = (note, postgres, id = "activity") => {
+        const slot = new FakeNode("div");
+        serverPage.settleNoteHeight(slot, note, { id }, postgres);
+        return slot.style["--tab-note-height"] ?? null;
+      };
+
+      realLocal.rememberEngine("srv-note-height-pg", true);
+      const firstVisit = await firstFrame("srv-note-height-pg", "activity");
+      const drawn = { held: settle(drewNote(96), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const revisit = await firstFrame("srv-note-height-pg", "activity");
+      const changed = { held: settle(drewNote(48), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const revisitChanged = await firstFrame("srv-note-height-pg", "activity");
+      const notAHeight = { held: settle(drewNote(0), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const noNote = { held: settle(new FakeNode("div"), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const revisitNoNote = await firstFrame("srv-note-height-pg", "activity");
+
+      /* A height drawn under the other engine's key is not the PostgreSQL tab's. */
+      realLocal.rememberEngine("srv-note-height-pg-io", true);
+      settle(drewNote(130), false, "io");
+      const otherEngine = await firstFrame("srv-note-height-pg-io", "io");
+
+      return { firstVisit, drawn, revisit, changed, revisitChanged, notAHeight, noNote, revisitNoNote, otherEngine };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    } finally {
+      fleetGate = null;
+    }
+  })();
+
+  /* #12588: the heights go through the browser store by engine and tab id. A key or value this code would not store is never stored, one that is not readable as a
+     height reads as nothing remembered, and the store holds a bounded number. */
+  const noteStore = await (async () => {
+    try {
+      const first = await loadViewerLocal("note-first", {});
+      first.mod.rememberNoteHeight("postgres/waits", 96.4);
+      first.mod.rememberNoteHeight("sqlserver/queries", 48);
+      for (const notAHeight of [0, -5, 5000, NaN, "140", null]) first.mod.rememberNoteHeight("postgres/io", notAHeight);
+      first.mod.rememberNoteHeight("mysql/waits", 50);
+      first.mod.rememberNoteHeight("postgres/" + "w".repeat(50), 50);
+      first.mod.rememberNoteHeight("postgres/Waits", 50);
+      const key = first.mod.KEY_NOTE_HEIGHTS;
+      const stored = first.data.get(key);
+      const second = await loadViewerLocal("note-second", { [key]: stored });
+      const roundTrip = {
+        waits: second.mod.rememberedNoteHeight("postgres/waits"),
+        queries: second.mod.rememberedNoteHeight("sqlserver/queries"),
+        notAHeight: second.mod.rememberedNoteHeight("postgres/io"),
+        otherEngine: second.mod.rememberedNoteHeight("mysql/waits"),
+        longId: second.mod.rememberedNoteHeight("postgres/" + "w".repeat(50)),
+        upperCase: second.mod.rememberedNoteHeight("postgres/Waits"),
+      };
+      second.mod.forgetNoteHeight("postgres/waits");
+      roundTrip.forgotten = second.mod.rememberedNoteHeight("postgres/waits");
+      roundTrip.forgottenStored = JSON.parse(second.data.get(key)).heights.length;
+
+      const parsed = JSON.parse(stored);
+      const keys = parsed.heights.map((pair) => pair[0]);
+      const withHeights = (heights) => JSON.stringify({ ...parsed, heights });
+      const variants = {
+        notJson: "{ not json",
+        olderShape: JSON.stringify({ v: parsed.v, keys }),
+        notAnArray: withHeights("tall"),
+        words: withHeights(keys.map((k) => [k, "tall"])),
+        zero: withHeights(keys.map((k) => [k, 0])),
+        negative: withHeights(keys.map((k) => [k, -1])),
+        fraction: withHeights(keys.map((k) => [k, 140.5])),
+        huge: withHeights(keys.map((k) => [k, 5000])),
+        noHeight: withHeights(keys.map((k) => [k])),
+        numberKey: withHeights(keys.map(() => [7, 96])),
+      };
+      const fallbacks = {};
+      for (const [name, text] of Object.entries(variants)) {
+        const loaded = await loadViewerLocal("note-variant-" + name, { [key]: text });
+        fallbacks[name] = loaded.mod.rememberedNoteHeight("postgres/waits") ?? loaded.mod.rememberedNoteHeight("sqlserver/queries");
+      }
+
+      const crowded = await loadViewerLocal("note-crowded", {});
+      for (let i = 0; i < 101; i++) crowded.mod.rememberNoteHeight("postgres/tab" + i, 50 + (i % 5));
+      const capped = {
+        stored: JSON.parse(crowded.data.get(key)).heights.length,
+        oldest: crowded.mod.rememberedNoteHeight("postgres/tab0"),
+        newest: crowded.mod.rememberedNoteHeight("postgres/tab100"),
+      };
+
+      return { roundTrip, fallbacks, capped };
     } catch (e) {
       return { error: String((e && e.stack) || e) };
     }
@@ -575,6 +693,8 @@ try {
     pending,
     headerHeight,
     noteSlot,
+    noteHeight,
+    noteStore,
     alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),

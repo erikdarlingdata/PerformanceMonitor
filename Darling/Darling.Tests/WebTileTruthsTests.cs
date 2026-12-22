@@ -178,6 +178,73 @@ public sealed class WebTileTruthsTests
         Assert.Equal("subtabs-slot", NoteSlot().GetProperty("pgQueries").GetString());
     }
 
+    private static JsonElement NoteHeight(string section = "noteHeight")
+    {
+        var x = Run().GetProperty(section);
+        Assert.False(x.TryGetProperty("error", out var error), "the tab-note-height cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesTheHeightTheNoteLastDrew_OnARevisit_AndOneLineOnAFirstVisit()
+    {
+        // #12588: a note that wraps is taller than the one line the slot reserves, so the panels move down when the card draws it. The revisit reserves the height the note
+        // last drew for the tab and engine. A first visit, and a PostgreSQL tab with only the other engine's height remembered, keep the one line.
+        var x = NoteHeight();
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("firstVisit").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("firstVisit").GetProperty("held").ValueKind);
+        Assert.Equal("96px", x.GetProperty("drawn").GetProperty("held").GetString());
+        Assert.Equal(96, x.GetProperty("drawn").GetProperty("stored").GetInt32());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("revisit").GetProperty("className").GetString());
+        Assert.Equal("96px", x.GetProperty("revisit").GetProperty("held").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("otherEngine").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("otherEngine").GetProperty("held").ValueKind);
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReplacesTheRememberedNoteHeight_WhenTheNoteDrawsADifferentHeight_AndForgetsItWhenNoNoteDraws()
+    {
+        // #12588: the height of the note that drew replaces the remembered one, in the slot and for the next visit. A measure that is not a height (no layout) leaves it,
+        // and a tab that drew no note forgets it, so the next visit reserves one line again.
+        var x = NoteHeight();
+        Assert.Equal("48px", x.GetProperty("changed").GetProperty("held").GetString());
+        Assert.Equal(48, x.GetProperty("changed").GetProperty("stored").GetInt32());
+        Assert.Equal("48px", x.GetProperty("revisitChanged").GetProperty("held").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("notAHeight").GetProperty("held").ValueKind);
+        Assert.Equal(48, x.GetProperty("notAHeight").GetProperty("stored").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("noNote").GetProperty("stored").ValueKind);
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("revisitNoNote").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("revisitNoNote").GetProperty("held").ValueKind);
+    }
+
+    [Fact]
+    public void TheRememberedNoteHeight_RoundTripsThroughTheBrowserStore_GarbageIsNeverStoredOrRead_AndTheStoreIsBounded()
+    {
+        // #12588: the height is stored by engine and tab id in whole pixels. A key or value this code would not write is never stored, a stored one that is not readable
+        // as a height (older shape, wrong types, out of range, not JSON) reads as nothing remembered, and the store drops its oldest entry past the cap.
+        var x = NoteHeight("noteStore");
+        var round = x.GetProperty("roundTrip");
+        Assert.Equal(96, round.GetProperty("waits").GetInt32());
+        Assert.Equal(48, round.GetProperty("queries").GetInt32());
+        foreach (var name in new[] { "notAHeight", "otherEngine", "longId", "upperCase", "forgotten" })
+        {
+            Assert.Equal(JsonValueKind.Null, round.GetProperty(name).ValueKind);
+        }
+        Assert.Equal(1, round.GetProperty("forgottenStored").GetInt32());
+
+        var variants = x.GetProperty("fallbacks").EnumerateObject().ToList();
+        Assert.NotEmpty(variants);
+        foreach (var v in variants)
+        {
+            Assert.True(v.Value.ValueKind == JsonValueKind.Null, v.Name + " reads as nothing remembered");
+        }
+
+        var capped = x.GetProperty("capped");
+        Assert.Equal(100, capped.GetProperty("stored").GetInt32());
+        Assert.Equal(JsonValueKind.Null, capped.GetProperty("oldest").ValueKind);
+        Assert.Equal(JsonValueKind.Number, capped.GetProperty("newest").ValueKind);
+    }
+
     [Fact]
     public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
     {

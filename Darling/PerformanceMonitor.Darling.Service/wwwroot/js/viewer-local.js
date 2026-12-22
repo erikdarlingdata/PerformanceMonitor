@@ -42,6 +42,9 @@ export const KEY_REASON_SERVERS = "darling.local.reasonServers.v1";
 /** The height in pixels the server header's band (tiles and reason line) last drew for each server this browser has opened (#12486), by hash of the
  *  route's server name (a name is never stored). The header holds that height while its fleet card loads. */
 export const KEY_HEADER_HEIGHTS = "darling.local.headerHeights.v1";
+/** The height in pixels the server page's tab note last drew for each tab and engine (#12588), under a key of the engine and the tab id. The tab slot holds that
+ *  height while the fleet card loads. */
+export const KEY_NOTE_HEIGHTS = "darling.local.tabNoteHeights.v1";
 /** The server id a fleet card gave each server this browser has opened (#8554), by hash of the route's server name (a name is never stored).
  *  A saved database filter is keyed by that id, so with it the server page can apply the filter before the card arrives. */
 export const KEY_SERVER_IDS = "darling.local.serverIds.v1";
@@ -64,6 +67,9 @@ const MAX_REASON_SERVERS = 500;
 const MAX_HEADER_HEIGHTS = 500;
 /** The tallest band height a stored value may name: a band of a few rows is well under it, so a larger number is not one this code wrote. */
 export const MAX_HEADER_HEIGHT_PX = 600;
+const MAX_NOTE_HEIGHTS = 100;
+/** The tallest tab note height a stored value may name: a note of several lines is well under it, so a larger number is not one this code wrote. */
+export const MAX_NOTE_HEIGHT_PX = 400;
 const MAX_SERVER_IDS = 500;
 
 /** The severities with a colour choice, in the order the settings list them, and the palette each falls back to. */
@@ -100,6 +106,7 @@ let sidebarGroups = new Set(); // collapsed sidebar groups: tag ids, plus the fi
 let pgServers = new Set(); // hashes of the route names of servers a fleet card called PostgreSQL (#8554), oldest first
 let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
 let headerHeights = new Map(); // hash of the route's server name -> the height in pixels its header band last drew (#12486), oldest first
+let noteHeights = new Map(); // engine and tab id -> the height in pixels the tab's note last drew (#12588), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
 let storeScope = null; // the front door's picked store, or null (store mode: the keys are what they always were)
 let attention = new Map(); // server_id -> { count, critical, latestMs } from the last alert read
@@ -206,6 +213,14 @@ export function reload() {
   if (hh && Array.isArray(hh.heights)) {
     for (const pair of hh.heights.slice(-MAX_HEADER_HEIGHTS)) {
       if (Array.isArray(pair) && Number.isInteger(pair[0]) && isHeaderHeight(pair[1])) headerHeights.set(pair[0], pair[1]);
+    }
+  }
+
+  noteHeights = new Map();
+  const nh = readJson(KEY_NOTE_HEIGHTS);
+  if (nh && Array.isArray(nh.heights)) {
+    for (const pair of nh.heights.slice(-MAX_NOTE_HEIGHTS)) {
+      if (Array.isArray(pair) && isNoteKey(pair[0]) && isNoteHeight(pair[1])) noteHeights.set(pair[0], pair[1]);
     }
   }
 
@@ -443,6 +458,39 @@ export function rememberHeaderHeight(routeName, px) {
 export function forgetHeaderHeight(routeName) {
   if (!headerHeights.delete(nameHash(routeName))) return;
   writeJson(KEY_HEADER_HEIGHTS, { heights: [...headerHeights] });
+}
+
+/** True for a tab note key this code could have stored: the engine, a slash and a tab id (#12588). */
+export function isNoteKey(key) {
+  return typeof key === "string" && /^(postgres|sqlserver)\/[a-z0-9_-]{1,40}$/.test(key);
+}
+
+/** True for a height this code could have stored: a whole number of pixels from 1 to MAX_NOTE_HEIGHT_PX. */
+export function isNoteHeight(n) {
+  return Number.isInteger(n) && n > 0 && n <= MAX_NOTE_HEIGHT_PX;
+}
+
+/** The height in pixels the tab note last drew for the engine and tab in this browser (#12588), or null when none is remembered. */
+export function rememberedNoteHeight(key) {
+  const h = noteHeights.get(key);
+  return h === undefined ? null : h;
+}
+
+/** Notes the height the tab note just drew, in whole pixels, replacing the one remembered. A key or value this code would not store leaves what was there.
+ *  A changed height moves the tab to the newest end, so the entry dropped at the cap is the one changed longest ago. */
+export function rememberNoteHeight(key, px) {
+  const height = typeof px === "number" ? Math.round(px) : NaN;
+  if (!isNoteKey(key) || !isNoteHeight(height) || noteHeights.get(key) === height) return;
+  noteHeights.delete(key);
+  noteHeights.set(key, height);
+  if (noteHeights.size > MAX_NOTE_HEIGHTS) noteHeights.delete(noteHeights.keys().next().value);
+  writeJson(KEY_NOTE_HEIGHTS, { heights: [...noteHeights] });
+}
+
+/** Drops the height remembered for the engine and tab, so its next visit reserves one note line. */
+export function forgetNoteHeight(key) {
+  if (!noteHeights.delete(key)) return;
+  writeJson(KEY_NOTE_HEIGHTS, { heights: [...noteHeights] });
 }
 
 /** The server id a fleet card gave the server named by the route when this browser last saw one, or null. */
