@@ -140,11 +140,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in
-    /// between them (#12566). A window of many rows reads each of the two in slices of days, each slice its own hold (#12739). A changed fingerprint of a summed day, a changed raw range start or archive view reruns the split read once,
-    /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time of a finished Query Store run as their upper bound (#12648),
-    /// and a write to the server's Query Store rows that begins or ends meanwhile counts as a changed plan (#12715).
-    /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/>, <paramref name="betweenBoundReads"/> and <paramref name="beforeSlice"/> (the read's name and slice number) are test seams.
+    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold (#12566) and a large window in slices of days (#12739).
+    /// A plan that changed during the reads runs them once more, then the one-transaction read takes over. A plan with no sums bounds both reads by the newest finished run (#12648, #12715).
+    /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/>, <paramref name="betweenBoundReads"/> and <paramref name="beforeSlice"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, QueryTextScanCache? scanCache = null,
@@ -166,7 +164,7 @@ public partial class LocalDataService
             var writes = plan.UsesSums ? default : _duckDb.QueryStoreRuns.Mark(serverId);
             var through = plan.UsesSums ? (DateTime?)null : await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
             await _duckDb.YieldToPollingWriterAsync(token);
-            var slices = PlanObjectUsageSlices(planned, ObjectUsageSliceRows);
+            var slices = await PlanObjectUsageSlicesTiedAsync(serverId, windowStartUtc, planned, token);
             var executions = slices is null
                 ? await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through)
                 : await GetObjectExecutionsInSlicesAsync(serverId, databaseName, windowStartUtc, phases, plan, slices, through, beforeSlice, token);
@@ -290,11 +288,18 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
 
     /// <summary>
     /// <see cref="ObjectUsageStatementsSql"/> with the plan's summed days read from the sums tables: the raw rows are limited to the plan's
-    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts.
+    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts. With a slice
+    /// and <paramref name="keyRows"/> it reads only those keys' rows of the slice (#12739).
     /// </summary>
-    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null, ObjectUsageSlice? slice = null)
+    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null, ObjectUsageSlice? slice = null, string? keyRows = null)
     {
-        var template = slice is null ? ObjectUsageStatementsSql : ObjectUsageStatementsSliceSql;
+        var template = slice is null ? ObjectUsageStatementsSql : keyRows is null ? ObjectUsageStatementsSliceSql : ObjectUsageStatementsCatchUpSql;
+        var sql = ObjectUsageStatementsSqlFromTemplate(template, plan, throughUtc, slice);
+        return keyRows is null ? sql : sql.Replace("/*KEYS*/", keyRows, StringComparison.Ordinal);
+    }
+
+    private static string ObjectUsageStatementsSqlFromTemplate(string template, ObjectUsageDayPlan? plan, DateTime? throughUtc, ObjectUsageSlice? slice)
+    {
         if (plan is null || !plan.UsesSums)
         {
             return ObjectUsageThroughSqlFor(template, throughUtc, slice);

@@ -137,7 +137,7 @@ wanted AS
         database_name,
         query_id,
         MAX(query_text) AS query_text
-    FROM texts
+    FROM /*WANTED_FROM*/texts
     /*WANTED_FILTER*/WHERE " + ObjectUsageMention + @"
     GROUP BY
         database_name,

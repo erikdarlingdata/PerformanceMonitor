@@ -23,7 +23,7 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// The executions and references reads of <c>get_object_usage</c> in slices of days (#12739), each slice its own read-lock hold with a
-/// yield to a polling writer between slices. A day holds whole intervals, so the slices' sums add up to the one-statement read.
+/// yield to a polling writer between slices. No cut falls between days that one interval has rows on, so the slices' sums add up to the one-statement read.
 /// </summary>
 public partial class LocalDataService
 {
@@ -32,6 +32,9 @@ public partial class LocalDataService
 
     /// <summary>The slice size in rows of <see cref="PlanObjectUsageSlices"/>. A test sets a small one to slice a small seed.</summary>
     internal long ObjectUsageSliceRows { get; set; } = DefaultObjectUsageSliceRows;
+
+    /// <summary>The most statements one catch-up read of a slice takes by key.</summary>
+    private const int ObjectUsageCatchUpKeys = 500;
 
     /// <summary>The note of an executions window, shared by the one-statement read and the slices.</summary>
     internal const string ObjectExecutionSourceNote = "Lite's stored Query Store rows, the newest snapshot of each interval summed.";
@@ -51,11 +54,45 @@ public partial class LocalDataService
         .Replace("w.query_text/*SLICE_COLUMNS*/", "w.query_text,\n    g.query_id,\n    w.matched", StringComparison.Ordinal);
 
     /// <summary>
+    /// <see cref="ObjectUsageStatementsSql"/> for the statements of other databases named by <c>/*KEYS*/</c> rows, in the columns of the
+    /// slice SQL. A statement dropped from a slice for texts that do not mention the database takes its rows there by key (#12739).
+    /// </summary>
+    internal static readonly string ObjectUsageStatementsCatchUpSql = ObjectUsageStatementsSql
+        .Replace("/*WANTED_FROM*/texts", "(VALUES /*KEYS*/) AS k(database_name, query_id, query_text)", StringComparison.Ordinal)
+        .Replace("/*WANTED_FILTER*/WHERE " + ObjectUsageMention, "WHERE database_name <> $2", StringComparison.Ordinal)
+        .Replace("w.query_text/*SLICE_COLUMNS*/", "w.query_text,\n    g.query_id,\n    false AS matched", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The first and last day of each interval with rows on more than one of the plan's raw days (the seven-column key the reads dedup on).
+    /// $1 server_id, $2 the window start. A summed day holds whole intervals by its build, so only raw days can be tied.
+    /// </summary>
+    internal const string ObjectUsageStraddleSql = @"
+SELECT DISTINCT CAST(first_day AS TIMESTAMP), CAST(last_day AS TIMESTAMP)
+FROM
+(
+    SELECT MIN(day) AS first_day, MAX(day) AS last_day
+    FROM
+    (
+        SELECT
+            database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role,
+            CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS day
+        FROM v_query_store_stats
+        WHERE server_id = $1
+        AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+        AND   collection_time >= $2 - INTERVAL '1 day'
+        AND   CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) IN (/*DAYS*/)
+    )
+    GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+    HAVING MIN(day) <> MAX(day)
+)";
+
+    /// <summary>
     /// The slices of days a window's two reads run in, or null when one hold reads it whole (#12739). A slice takes consecutive days of the
     /// plan until their rows reach <paramref name="rowBudget"/>, and never fewer than one day. A row with no interval start can tie its
-    /// interval to another day, so a window with one is not sliced.
+    /// interval to another day, so a window with one is not sliced. No cut falls inside a <paramref name="tied"/> run of days.
     /// </summary>
-    internal static IReadOnlyList<ObjectUsageSlice>? PlanObjectUsageSlices(ObjectUsagePlanRead planned, long rowBudget)
+    internal static IReadOnlyList<ObjectUsageSlice>? PlanObjectUsageSlices(
+        ObjectUsagePlanRead planned, long rowBudget, IReadOnlyList<(DateOnly First, DateOnly Last)>? tied = null)
     {
         if (planned.Days.Count < 2 || planned.AnyNoStart)
         {
@@ -69,7 +106,7 @@ public partial class LocalDataService
         {
             var date = DateOnly.FromDateTime(day.Day);
             var dayRows = RowsOf(day);
-            if (rows > 0 && rows + dayRows > rowBudget)
+            if (rows > 0 && rows + dayRows > rowBudget && (tied is null || !tied.Any(t => t.First < date && date <= t.Last)))
             {
                 slices.Add(new ObjectUsageSlice(from, date));
                 from = date;
@@ -88,6 +125,38 @@ public partial class LocalDataService
         return slices;
     }
 
+    /// <summary>
+    /// <see cref="PlanObjectUsageSlices"/> over the days of a window, with the runs of days that one interval's raw rows are on read first,
+    /// under their own short hold (#12739). Only a window that slices pays for the read.
+    /// </summary>
+    internal async Task<IReadOnlyList<ObjectUsageSlice>?> PlanObjectUsageSlicesTiedAsync(
+        int serverId, DateTime windowStartUtc, ObjectUsagePlanRead planned, CancellationToken token)
+    {
+        var slices = PlanObjectUsageSlices(planned, ObjectUsageSliceRows);
+        if (slices is null || planned.Days.Count(d => !d.Summed) < 2)
+        {
+            return slices;
+        }
+
+        var tied = new List<(DateOnly First, DateOnly Last)>();
+        using (var connection = await OpenConnectionAsync())
+        using (var command = connection.CreateCommand())
+        {
+            var rawDays = string.Join(", ", planned.Days.Where(d => !d.Summed).Select(d => "DATE '" + d.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'"));
+            command.CommandText = ObjectUsageStraddleSql.Replace("/*DAYS*/", rawDays, StringComparison.Ordinal);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
+            using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+            {
+                tied.Add((DateOnly.FromDateTime(reader.GetDateTime(0)), DateOnly.FromDateTime(reader.GetDateTime(1))));
+            }
+        }
+
+        await _duckDb.YieldToPollingWriterAsync(token);
+        return tied.Count == 0 ? slices : PlanObjectUsageSlices(planned, ObjectUsageSliceRows, tied);
+    }
+
     /// <summary>The row count a day's fingerprint carries, the first of its counts.</summary>
     private static long RowsOf(ObjectUsageDayFingerprint day)
         => long.TryParse(day.Counts.Split('|')[0], NumberStyles.None, CultureInfo.InvariantCulture, out var rows) ? Math.Max(1, rows) : 1;
@@ -96,6 +165,14 @@ public partial class LocalDataService
 
     /// <summary>The order the engine gives two texts: byte by byte over their UTF-8 form.</summary>
     private static int CompareUtf8(string x, string y) => Encoding.UTF8.GetBytes(x).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(y));
+
+    /// <summary>The <c>/*KEYS*/</c> rows of <see cref="ObjectUsageStatementsCatchUpSql"/>: a database name, a query id and a NULL text each.</summary>
+    private static string CatchUpKeyRows(IEnumerable<(string Database, long? QueryId)> keys)
+        => string.Join(
+            ", ",
+            keys.Select(k => "(CAST('" + k.Database.Replace("'", "''", StringComparison.Ordinal) + "' AS VARCHAR), "
+                + (k.QueryId is { } id ? "CAST(" + id.ToString(CultureInfo.InvariantCulture) + " AS BIGINT)" : "CAST(NULL AS BIGINT)")
+                + ", CAST(NULL AS VARCHAR))"));
 
     /// <summary>
     /// <see cref="GetObjectExecutionsAsync"/> read slice by slice: the span and the modules of each slice's days under that slice's own
@@ -223,8 +300,8 @@ public partial class LocalDataService
 
     /// <summary>
     /// <see cref="GetObjectReferencesAsync"/> read slice by slice (#12739): each slice's statements under that slice's own hold, merged by
-    /// statement, and parsed once all slices are read. A statement is kept when it matched in any slice. <paramref name="beforeSlice"/>
-    /// is a test seam called with <c>references</c> and the slice number, holding no lock.
+    /// statement, and parsed once all slices are read. A statement is kept when it matched in any slice, and a slice that dropped it for
+    /// texts without the mention is read again by key. <paramref name="beforeSlice"/> is a test seam called with <c>references</c> and the slice number.
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesInSlicesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases,
@@ -236,21 +313,15 @@ public partial class LocalDataService
         var readStarted = Stopwatch.GetTimestamp();
         long parseTicks = 0, executeTicks = 0, fetchTicks = 0;
         var statements = new Dictionary<(string Database, long? QueryId), StatementTotals>();
-        for (var i = 0; i < slices.Count; i++)
+        var returned = new List<HashSet<(string Database, long? QueryId)>>();
+
+        /* One hold: the rows of sql merged into statements, and the keys it returned. */
+        async Task<HashSet<(string Database, long? QueryId)>> ReadStatementsAsync(string sql)
         {
-            if (i > 0)
-            {
-                await _duckDb.YieldToPollingWriterAsync(token);
-            }
-
-            if (beforeSlice is not null)
-            {
-                await beforeSlice("references", i);
-            }
-
+            var keys = new HashSet<(string Database, long? QueryId)>();
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
-            command.CommandText = ObjectUsageStatementsSqlFor(plan, throughUtc, slices[i]);
+            command.CommandText = sql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
@@ -262,6 +333,7 @@ public partial class LocalDataService
             while (hasRow)
             {
                 var key = (reader.GetString(0), reader.IsDBNull(4) ? (long?)null : Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture));
+                keys.Add(key);
                 if (!statements.TryGetValue(key, out var totals))
                 {
                     statements[key] = totals = new StatementTotals();
@@ -283,6 +355,37 @@ public partial class LocalDataService
             }
 
             fetchTicks += Stopwatch.GetTimestamp() - fetchStarted;
+            return keys;
+        }
+
+        for (var i = 0; i < slices.Count; i++)
+        {
+            if (i > 0)
+            {
+                await _duckDb.YieldToPollingWriterAsync(token);
+            }
+
+            if (beforeSlice is not null)
+            {
+                await beforeSlice("references", i);
+            }
+
+            returned.Add(await ReadStatementsAsync(ObjectUsageStatementsSqlFor(plan, throughUtc, slices[i])));
+        }
+
+        /* A slice drops a statement of another database whose texts there do not mention the database. Its rows there count when it matched in another slice. */
+        var matchedElsewhere = statements
+            .Where(s => s.Value.Matched && !string.Equals(s.Key.Database, databaseName, StringComparison.Ordinal))
+            .Select(s => s.Key)
+            .ToList();
+        for (var i = 0; matchedElsewhere.Count > 0 && i < slices.Count; i++)
+        {
+            var missing = matchedElsewhere.Where(k => !returned[i].Contains(k)).ToList();
+            for (var at = 0; at < missing.Count; at += ObjectUsageCatchUpKeys)
+            {
+                await _duckDb.YieldToPollingWriterAsync(token);
+                await ReadStatementsAsync(ObjectUsageStatementsSqlFor(plan, throughUtc, slices[i], CatchUpKeyRows(missing.Skip(at).Take(ObjectUsageCatchUpKeys))));
+            }
         }
 
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);

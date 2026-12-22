@@ -59,7 +59,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 
     private void Snapshot(
         DuckDBConnection connection, DateTime at, DateTime intervalStart, string database, long? queryId, long intervalId, long executions,
-        string module, string? text, bool viaDimension)
+        string module, string? text, bool viaDimension, DateTime? firstExecution = null)
     {
         if (viaDimension && text is not null)
         {
@@ -71,15 +71,16 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             @"INSERT INTO query_store_stats
                 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
                  execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, query_text_digest)
-              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, $9,
+              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE(CAST($12 AS TIMESTAMP), $9),
                      CASE WHEN $11 THEN NULL ELSE CAST($10 AS VARCHAR) END,
                      CASE WHEN $11 AND $10 IS NOT NULL THEN unhex(sha256($10)) END",
-            _nextId--, at, ServerId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension);
+            _nextId--, at, ServerId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution);
     }
 
     /// <summary>
     /// Twelve closed days. The database's own statements repeat on every day, one of them with no text. Another database's statements
-    /// mention it on every day (10), on one day only and with no text on the rest (12), or never and with no text (13).
+    /// mention it on every day (10), on one day only with a text that does not mention it on another day and no text on the rest (12), or
+    /// never and with no text (13). One interval of the other database has a snapshot on day 7 and one on day 6.
     /// </summary>
     private void SeedDays(DuckDBConnection c)
     {
@@ -93,9 +94,15 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             Snapshot(c, day.AddHours(21).AddMinutes(2), day.AddHours(21), "Sales", 3, id + 21, 6, "Adhoc", null, viaDimension: false);
             Snapshot(c, day.AddHours(21).AddMinutes(3), day.AddHours(21), "Sales", null, id + 21, 2, "Adhoc", null, viaDimension: false);
             Snapshot(c, day.AddHours(5).AddMinutes(5), day.AddHours(5), "Other", 10, id + 5, 11 + d, "Adhoc", "select 1 from Sales.dbo.OrdersView", viaDimension: d % 2 == 1);
-            Snapshot(c, day.AddHours(6).AddMinutes(5), day.AddHours(6), "Other", 12, id + 6, 3, "Adhoc", d == 2 ? "select 1 from Sales.dbo.Calendar" : null, viaDimension: false);
+            Snapshot(c, day.AddHours(6).AddMinutes(5), day.AddHours(6), "Other", 12, id + 6, 3, "Adhoc", d == 2 ? "select 1 from Sales.dbo.Calendar" : d == 7 ? "select 2" : null, viaDimension: false);
             Snapshot(c, day.AddHours(7).AddMinutes(5), day.AddHours(7), "Other", 13, id + 7, 4, "Adhoc", null, viaDimension: false);
             Snapshot(c, day.AddHours(8).AddMinutes(5), day.AddHours(8), "Other", 11, id + 8, 2, "Adhoc", "select 1 from dbo.Nothing", viaDimension: true);
+            if (d == 7)
+            {
+                var first = day.AddHours(23);
+                Snapshot(c, day.AddHours(23).AddMinutes(50), first, "Other", 4, 777, 20, "dbo.StraddleProc", "exec dbo.StraddleProc", viaDimension: false, firstExecution: first);
+                Snapshot(c, _today.AddDays(-6).AddMinutes(20), _today.AddDays(-6), "Other", 4, 777, 31, "dbo.StraddleProc", "exec dbo.StraddleProc", viaDimension: false, firstExecution: first);
+            }
         }
     }
 
@@ -250,7 +257,8 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 
         internal void WriterAsked() => _writerAsked.Set();
 
-        internal bool WriterHoldsTheLock() => _writerHeld.Wait(Hang);
+        /// <summary>True when the writer has the lock now: it does not wait for the writer.</summary>
+        internal bool WriterHoldsTheLock() => _writerHeld.IsSet;
 
         internal void ReleaseOtherReader()
         {
@@ -284,6 +292,9 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         var baseline = int.MaxValue;
         store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > baseline, rig.ReleaseOtherReader, rig.Stop, rig.WriterAsked);
         var heldBeforeTheSecondSlice = false;
+        /* The yield waits until the writer leaves its poll. Its real-time bound is seconds, so a stalled thread cannot end the wait before the writer holds the lock. */
+        var shippedYieldBound = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = TimeSpan.FromSeconds(5);
         try
         {
             await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, beforeSlice: (name, slice) =>
@@ -303,6 +314,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         }
         finally
         {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shippedYieldBound;
             rig.Finish();
         }
 
@@ -311,8 +323,9 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     }
 
     /// <summary>
-    /// Every statement spans every slice, and a statement of another database matches in one slice and has no text in the rest. Two days are
-    /// read from their rows and the rest from their sums. The reply is the one-statement reply, for the database and for another.
+    /// Every statement spans every slice. A statement of another database matches in one slice, has no text in some and a text without the
+    /// mention in another. One interval has snapshots on two raw days. Two more days are read from their rows and the rest from their sums.
+    /// The reply is the one-statement reply, for the database and for another.
     /// </summary>
     [Fact]
     public async Task ASlicedRead_ReturnsTheOneStatementReply_OverStatementsThatSpanSlices()
@@ -342,8 +355,8 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     }
 
     /// <summary>
-    /// A summed day is cleared after the plan and rebuilt, with a late snapshot, before the second slice of the executions read. The re-plan
-    /// sees the day summed again with a new fingerprint, so the read runs again and the reply is the one-statement reply.
+    /// A summed day is cleared after the plan, so the executions slices miss it, and rebuilt, with a late snapshot, before the references
+    /// read. The re-plan sees the day summed again with a new fingerprint, so the read runs again and the reply is the one-statement reply.
     /// </summary>
     [Fact]
     public async Task ASummedDayRebuiltBetweenTwoSlices_RunsTheReadAgain_AndTheReplyIsTheOneStatementReply()
@@ -373,17 +386,17 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             },
             beforeSlice: async (name, slice) =>
             {
-                if (name == "executions" && slice == 1 && !rebuilt)
+                if (name == "references" && slice == 0 && !rebuilt)
                 {
                     rebuilt = true;
                     await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
                 }
             });
 
-        Assert.True(rebuilt, "the day was not rebuilt between two slices");
-        Assert.Equal(2, fired);
+        Assert.True(rebuilt, "the day was not rebuilt between the two reads");
         var scanned = await ScannedReplyAsync(service, "Sales");
         Assert.Equal(scanned.Executions, Canon(executions));
         Assert.Equal(scanned.References, Canon(references));
+        Assert.Equal(2, fired);
     }
 }
