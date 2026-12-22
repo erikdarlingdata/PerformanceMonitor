@@ -24,20 +24,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5245: <c>GET /api/server-databases?server=&lt;route key&gt;</c>, the web viewer's database picker list: the user databases the
-/// store has collected for one server, as <c>{ "server": "...", "databases": [...], "truncated": false }</c>. The list stops at
-/// <see cref="MaxDatabases"/> names and <c>truncated</c> is true when there are more.
-///
-/// <para>A route and not an MCP tool because no agent needs the list. It runs <see cref="CollectedDatabases.NamesLimitedSql"/>,
-/// <see cref="CollectedDatabases.NamesSql"/> (the desktop picker's constant) plus a row limit, so the lists cannot drift. It is
-/// read-only, on the viewer-role pool.</para>
-///
-/// <para>A database name is whatever the monitored server holds (it may carry <c>&lt;</c>, <c>&amp;</c> or a quote), so the body
-/// is JSON from <see cref="JsonSerializer"/>'s default encoder, which escapes <c>&lt; &gt; &amp; ' +</c> as <c>\uXXXX</c>, sent
-/// as <c>application/json</c>. The page shows each name with <c>textContent</c>.</para>
-///
-/// <para>The server resolves through <see cref="DarlingServerResolver.ResolveOrErrorAsync"/>, so an unknown name gets the usual
-/// 400 and a registry fault the fixed 5xx body.</para>
+/// #5245: <c>GET /api/server-databases?server=&lt;route key&gt;</c>, the web database picker's list, capped at
+/// <see cref="MaxDatabases"/> with <c>truncated</c>. A route, not an MCP tool, as no agent needs it.
+/// <para>Runs <see cref="CollectedDatabases.NamesLimitedSql"/>, the desktop's <see cref="CollectedDatabases.NamesSql"/> plus a
+/// limit, so the lists cannot drift. Read-only, on the viewer-role pool.</para>
+/// <para>Names are whatever the server holds, so <see cref="JsonSerializer"/>'s default encoder escapes HTML characters,
+/// the type is <c>application/json</c>, and the page uses <c>textContent</c>.</para>
+/// <para><see cref="DarlingServerResolver.ResolveOrErrorAsync"/> gives the usual 400 for an unknown name.</para>
 /// </summary>
 internal static class DarlingServerDatabasesEndpoint
 {

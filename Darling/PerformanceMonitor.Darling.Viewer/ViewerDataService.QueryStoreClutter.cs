@@ -18,12 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Query Store clutter read for the Viewer (#3797), the desktop half of <c>get_query_store_clutter</c>.
-/// The four arms run the same statements as the MCP tool (<see cref="DarlingQueryStoreClutterReader"/>), and the verdict,
-/// reason tokens and recommendation prose come from <see cref="QueryStoreClutter"/>, so one place decides a database is Critical (#2530).
-/// This file only flattens each arm onto one grid row and passes stamps through <see cref="ViewerTimeHelper.ForDisplay"/>.
-/// Measurements stay nullable numbers so columns sort by magnitude. The XAML binding supplies the format and the em-dash for null.
-/// A replica-excluded database stays in the grid as <c>Excluded</c> = "excluded", so "not cluttered" and "not shown" differ.
+/// The Viewer's Query Store clutter read (#3797), the desktop half of <c>get_query_store_clutter</c>. It runs the MCP tool's
+/// statements (<see cref="DarlingQueryStoreClutterReader"/>) and takes verdicts and prose from <see cref="QueryStoreClutter"/>,
+/// so one place decides Critical (#2530). Measurements stay nullable numbers so columns sort by magnitude.
+/// A replica-excluded database stays in the grid as "excluded", so "not cluttered" differs from "not shown".
 /// </summary>
 public partial class ViewerDataService
 {
@@ -138,13 +136,10 @@ public partial class ViewerDataService
         QueryStoreOverheadSummary Overhead);
 
     /// <summary>
-    /// Where this server's coverage starts for the clutter window (#4966), through <see cref="DataWindowFloor"/>.
-    /// The panel draws from two ranged sources (plan churn from <c>query_store_stats</c>, read cost from the <c>query_store</c>
-    /// collector's runs), so the note names the later start. A source that comes back alone is named, and neither gives null.
-    /// The read cost counts only the <c>query_store</c> collector's runs (#5022, <see cref="DarlingQueryStoreClutterReader.CollectorName"/>).
-    /// Two probe calls, because <see cref="DataWindowFloor.GetAsync"/> answers the earliest start and this panel needs the latest.
-    /// Null when the window lies wholly before the coverage, and for a window of 90 minutes or less, which makes no probe call.
-    /// A probe that throws throws here (see <see cref="LaterStartAsync"/>).
+    /// Where this server's coverage starts for the clutter window (#4966): the later of the plan churn
+    /// (<c>query_store_stats</c>) and the read cost (<c>query_store</c> collector runs, #5022) starts, or the one that answers. Two probes, since
+    /// <see cref="DataWindowFloor.GetAsync"/> answers the earliest. Null when the window lies before coverage, when no source
+    /// answers, and without probing for a window of 90 minutes or less. A probe that throws, throws here (<see cref="LaterStartAsync"/>).
     /// </summary>
     public Task<DateTime?> GetQueryStoreClutterDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         LaterStartAsync(

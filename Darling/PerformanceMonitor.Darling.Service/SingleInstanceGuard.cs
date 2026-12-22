@@ -12,22 +12,17 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// A system-wide single-instance lock for the Darling service (#1581). A stray <c>Service.exe --version</c> fell through into a
-/// real startup and spun up a SECOND instance, which fought the first over the bundled PostgreSQL shared-memory segment and the
-/// MCP/web ports. This guard backs up the arg handling in <see cref="DarlingCliCommands"/> by stopping ANY second invocation that
-/// reaches startup: it acquires a named mutex BEFORE running the host, and if another instance holds it the caller logs and exits.
+/// A system-wide single-instance lock for the Darling service (#1581): a second instance fights the first over the bundled
+/// PostgreSQL shared memory and the MCP/web ports. Acquired BEFORE the host runs, and a caller that finds it held logs and exits.
 ///
-/// <para>The production name is <see cref="ServiceMutexName"/> in the <c>Global\</c> namespace so it spans terminal-services
-/// sessions: the service runs in session 0 and an interactive run is in the user session, so a <c>Local\</c> mutex would not
-/// collide. Creating a <c>Global\</c> object needs <c>SeCreateGlobalPrivilege</c>, which the service account and elevated consoles
-/// hold, and tests pass a <c>Local\</c> name.</para>
+/// <para>The name is <see cref="ServiceMutexName"/> in <c>Global\</c>, because the service runs in session 0 and an interactive run
+/// does not. Creating it needs <c>SeCreateGlobalPrivilege</c> (the service account and elevated consoles). Tests pass a <c>Local\</c>
+/// name.</para>
 ///
-/// <para>An <see cref="AbandonedMutexException"/> (a previous instance crashed or was force-killed) is treated as acquired with
-/// <see cref="WasAbandoned"/> set so the caller warns, so a stale abandoned mutex never wedges a future start. The owner releases
-/// the mutex on graceful shutdown (<see cref="Dispose"/>).</para>
+/// <para>An <see cref="AbandonedMutexException"/> (crashed or killed owner) counts as acquired, with <see cref="WasAbandoned"/> set so
+/// the caller warns. <see cref="Dispose"/> releases it.</para>
 ///
-/// <para>The CALLER gates it with <c>OperatingSystem.IsWindows()</c>: the <c>Global\</c> namespace and the managed-Postgres
-/// shared-memory fight are Windows concerns, and the managed bootstrap fail-closes elsewhere.</para>
+/// <para>The CALLER gates it with <c>OperatingSystem.IsWindows()</c>.</para>
 /// </summary>
 internal sealed class SingleInstanceGuard : IDisposable
 {

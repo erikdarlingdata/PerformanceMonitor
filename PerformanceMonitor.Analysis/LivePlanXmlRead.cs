@@ -16,22 +16,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Reads the one value a live plan fetch returns (#9195): the first column of the first row, as
-/// <c>ExecuteScalarAsync</c> gives it, without that call's cost on a large plan.
-///
-/// <para>Microsoft.Data.SqlClient's asynchronous reads of one large value (<c>ExecuteScalarAsync</c>,
-/// <c>ReadAsync</c>, and <c>GetFieldValueAsync</c> even under <see cref="CommandBehavior.SequentialAccess"/>) re-parse
-/// everything buffered each time a packet arrives, so CPU grows faster than the value. A <c>sys.dm_exec_query_plan</c>
-/// plan can reach ten megabytes. The row is read here with <see cref="CommandBehavior.SequentialAccess"/> and the
-/// synchronous <see cref="DbDataReader.GetChars"/>, <see cref="ChunkChars"/> characters a call, which reads each
-/// packet once.</para>
-///
-/// <para>Chunks also keep the command timeout meaningful: it is the cumulative network read time of one call, so one
-/// call for the whole value failed with Execution Timeout Expired on a ten megabyte plan. Per chunk, it bounds a server
-/// that stops answering and not the length of the transfer.</para>
-///
-/// <para>The chunk reads block their thread, so the awaits before them leave the caller's context. A read that fails
-/// under a cancelled token is reported as the cancellation (#2443), never as a failed fetch.</para>
+/// Reads the one value a live plan fetch returns (#9195), the first column of the first row. SqlClient's asynchronous reads of one
+/// large value (even under <see cref="CommandBehavior.SequentialAccess"/>) re-parse the buffer at each packet, so CPU grows faster
+/// than the value. This reads it with synchronous <see cref="DbDataReader.GetChars"/>, <see cref="ChunkChars"/> a call.
+/// <para>The command timeout is cumulative network read time per call, so chunks make it bound a stalled server, not the transfer.</para>
+/// <para>The chunk reads block their thread, so the awaits before them leave the caller's context. A read that fails under a
+/// cancelled token is reported as the cancellation (#2443), never as a failed fetch.</para>
 /// </summary>
 public static class LivePlanXmlRead
 {

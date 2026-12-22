@@ -18,22 +18,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The work behind the four external alert source verbs (<c>--add-alert-source</c>, <c>--rotate-alert-source</c>,
-/// <c>--remove-alert-source</c>, <c>--list-alert-sources</c>, #5654). A source is a registry row in
-/// <c>config.external_alert_source</c> plus one database login of its own. The login can only call
-/// <c>config.submit_external_alert</c>, and the function names the source from the login, so no source can use another's name.
-///
-/// <para>Runs as the store owner on an open connection the caller supplies. The grants are not written here: the login is
-/// created and registered, then the provisioning step that runs on every start
-/// (<see cref="DarlingManagedRoles.BuildExternalAlertSourceRolesSql"/>) is run once, so the verb and the service cannot
-/// disagree about what a source login may hold.</para>
-///
-/// <para>The password is never a statement. It is generated here, turned into a SCRAM-SHA-256 verifier
-/// (<see cref="ScramSha256Verifier"/>), and only the verifier is sent to the server, so no log or statistics view that records
-/// statement text can capture it. The caller prints the password once, inside a connection string.</para>
-///
-/// <para>An owner without CREATEROLE (a bring-your-own store whose owner is not a superuser) cannot make, change or drop a
-/// login. The verbs then change the registry only, and return the statements a database administrator runs for the login.</para>
+/// The work behind the four external alert source verbs (add, rotate, remove, list, #5654). A source is a row in
+/// <c>config.external_alert_source</c> plus its own login, which can only call <c>config.submit_external_alert</c>. The function
+/// names the source from the login, so no source can use another's name.
+/// <para>Runs as the store owner. No grants are written here: it runs the same provisioning step as every start
+/// (<see cref="DarlingManagedRoles.BuildExternalAlertSourceRolesSql"/>).</para>
+/// <para>The password is never sent: only its SCRAM-SHA-256 verifier (<see cref="ScramSha256Verifier"/>), so no statement log
+/// captures it. The caller prints it once.</para>
+/// <para>An owner without CREATEROLE changes the registry only and returns the login statements for an administrator.</para>
 /// </summary>
 internal static class ExternalAlertSourceAdmin
 {
@@ -548,11 +540,10 @@ WHERE CASE s.name
       END";
 
     /// <summary>
-    /// Turns utility statement tracking and the server log's statement text off for the rest of
-    /// <paramref name="transaction"/>, as step 0 of <c>tools/provision-roles.sql</c> does, before the CREATE ROLE or ALTER ROLE
-    /// that carries a verifier (#5654). A setting this owner may not change (PGC_SUSET without a GRANT SET) stays as it is.
-    /// TrackingOn names the tracking settings still on, and the caller then sends no password statement. LoggingOn names the log
-    /// settings that still write the statement to the server log, which the result reports.
+    /// Turns off utility statement tracking and server log statement text for the rest of <paramref name="transaction"/>, before a
+    /// statement carrying a verifier (#5654). A setting this owner may not change stays as it is. TrackingOn names tracking
+    /// settings still on, and the caller then sends no password statement. LoggingOn names log settings that still write it,
+    /// which the result reports.
     /// </summary>
     private static async Task<(string? TrackingOn, string? LoggingOn)> GuardStatementTextAsync(
         NpgsqlConnection owner, NpgsqlTransaction transaction, CancellationToken ct)

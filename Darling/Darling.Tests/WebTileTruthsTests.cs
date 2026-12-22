@@ -260,6 +260,93 @@ public sealed class WebTileTruthsTests
         Assert.Equal(JsonValueKind.Number, capped.GetProperty("newest").ValueKind);
     }
 
+    private static JsonElement HeadHeight()
+    {
+        var x = Run().GetProperty("headHeight");
+        Assert.False(x.TryGetProperty("error", out var error), "the page-head cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageHead_HoldsTheHeightItLastDrewAtThisPageWidth_UntilTheCardArrives_AndHoldsNothingAtAnotherWidth()
+    {
+        // #12734: at a narrow page width the badges and the database button arrive with the card and wrap the range control onto a second line, which grows the head and moves
+        // every panel below it. The head holds the height it last drew for the server at the same page width (two lines narrow, one line wide) from the first frame of a revisit,
+        // and the card releases it. A first visit holds nothing, the band's own remembered height is a separate one, and a height stored with no width holds nothing.
+        var x = HeadHeight();
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("narrowFirst").GetProperty("held").ValueKind);
+        Assert.Equal("141px", x.GetProperty("narrowRevisit").GetProperty("band").GetString());
+        Assert.Equal("58px", x.GetProperty("narrowRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("narrowRevisit").GetProperty("after").GetString());
+        Assert.Equal(141, x.GetProperty("bandAfter").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("wideFirst").GetProperty("held").ValueKind);
+        Assert.Equal("27px", x.GetProperty("wideRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("wideRevisit").GetProperty("after").GetString());
+
+        // A revisit at a wider page than the one the head was drawn at holds nothing, and the head its card drew replaces the stored pair, so the next visit at that width holds it.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("widerRevisit").GetProperty("held").ValueKind);
+        Assert.Equal("27px", x.GetProperty("widerNext").GetProperty("held").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("bareRevisit").GetProperty("held").ValueKind);
+
+        // The head is narrower by a classic vertical scrollbar when the card lands than at the first frame of a reload, while the viewport's width is the same: the revisit holds
+        // the height, and holds it too when the page already scrolls at the first frame.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("scrollFirst").GetProperty("held").ValueKind);
+        Assert.Equal("58px", x.GetProperty("scrollRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("scrollRevisit").GetProperty("after").GetString());
+        Assert.Equal("58px", x.GetProperty("scrollAlreadyScrolling").GetProperty("held").GetString());
+
+        // The stored pair keeps its width through the browser store: read again, it gives the height at that width and nothing at another.
+        Assert.Equal(58, x.GetProperty("reloadedPair").GetProperty("sameWidth").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("reloadedPair").GetProperty("otherWidth").ValueKind);
+    }
+
+    [Fact]
+    public void TheServerPageHead_GivesUpTheHeldHeight_WhenTheReadNamesNoCard_KeepsTheStoredPairWhenTheReadFails_AndStoresNoMeasureThatIsNotAHeight()
+    {
+        // #12734: a fleet read that names no card for the route ends the wait, so the held minimum goes and the height is forgotten. A read that fails releases the hold too, but says
+        // nothing about the server, so the stored pair stays. A measure that is not a height (zero, none) or a page width that is not a width leaves the pair the store holds.
+        var x = HeadHeight();
+        Assert.Equal("58px", x.GetProperty("goneVisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("goneVisit").GetProperty("after").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("goneRevisit").GetProperty("held").ValueKind);
+
+        Assert.Equal("58px", x.GetProperty("failedVisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("failedVisit").GetProperty("after").GetString());
+        Assert.Equal(58, x.GetProperty("failedStored").GetInt32());
+        Assert.Equal("58px", x.GetProperty("failedRevisit").GetProperty("held").GetString());
+
+        var noLayout = x.GetProperty("noLayout");
+        Assert.Equal(JsonValueKind.Null, noLayout.GetProperty("afterZeroFirst").ValueKind);
+        Assert.Equal(58, noLayout.GetProperty("stored").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterZero").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterNoMeasure").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterNoWidth").GetInt32());
+    }
+
+    [Fact]
+    public void TheServerPageHead_HoldsNothing_ForARevisitInTheSessionThatAlreadyHasTheCard_AndAReloadedTabStillHolds()
+    {
+        // #12734: a revisit inside the session paints the head from the card the page remembers and fetches nothing, so no answer would release a held minimum.
+        // The head holds nothing there, while a reloaded tab (a page that remembers no card) holds the height the session stored.
+        var x = HeadHeight();
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("sessionFirst").GetProperty("held").ValueKind);
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("sessionRevisit").GetProperty("held").ValueKind);
+        Assert.Equal("58px", x.GetProperty("sessionReload").GetProperty("held").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageHead_RemembersNoMeasure_WhileTheDatabasesPopoverIsOpen_AndRemembersOneOnceItIsClosed()
+    {
+        // #12734: the Databases popover is part of the head, so a head measured while it is open is taller than the head itself. The poll that answers while the reader
+        // keeps it open stores nothing, the next visit holds the height drawn before, and the first answer after it closes stores the head again.
+        var x = HeadHeight().GetProperty("popover");
+        Assert.Equal("true", x.GetProperty("opened").GetString());
+        Assert.Equal("true", x.GetProperty("keptOpen").GetString());
+        Assert.Equal("58px", x.GetProperty("whileOpen").GetProperty("held").GetString());
+        Assert.Equal("false", x.GetProperty("closed").GetString());
+        Assert.Equal("27px", x.GetProperty("afterClose").GetProperty("held").GetString());
+    }
+
     [Fact]
     public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
     {

@@ -39,11 +39,10 @@ public static class DarlingSecrets
     }
 
     /// <summary>
-    /// What a DPAPI decrypt failure means, in the operator's terms (#2255). <c>ProtectedData.Unprotect</c> throws
-    /// <c>CryptographicException: Key not valid for use in specified state</c>, which an operator reads as SQL Server rejecting the
-    /// login. The blobs are <see cref="DataProtectionScope.LocalMachine"/>, so the likely cause is a credential saved by a Viewer on
-    /// a different PC, and every remedy is "encrypt it on this host". One function so the surfaces that hit this cannot explain it
-    /// differently. Its remedies do not fit the store's own credential file: see <see cref="DescribeStoreCredentialDecryptFailure"/> (#4744).
+    /// A DPAPI decrypt failure in the operator's terms (#2255). The raw exception reads like SQL Server rejecting a login.
+    /// The blobs are <see cref="DataProtectionScope.LocalMachine"/>, so every remedy is "encrypt it on this host".
+    /// Shared so the surfaces that hit this explain it alike. The store's credential file needs
+    /// <see cref="DescribeStoreCredentialDecryptFailure"/> instead (#4744).
     /// </summary>
     internal static string DescribeDecryptFailure(string what) =>
         $"Could not DPAPI-decrypt {what}. This is a Windows Data Protection failure on THIS host, not SQL Server " +
@@ -56,12 +55,11 @@ public static class DarlingSecrets
         "'env:' / 'file:' reference, which is not machine-bound.";
 
     /// <summary>
-    /// What a DPAPI decrypt failure means for the managed store's own credential file (#4744). The remedies of
-    /// <see cref="DescribeDecryptFailure"/> do nothing here: <c>pg-credential.dpapi</c> holds the store owner's generated password,
-    /// which cannot be regenerated. The likely cause is a store copied from the machine that created it, so run the command there.
+    /// The decrypt failure for the managed store's own credential file (#4744). Its password cannot be regenerated, so
+    /// <see cref="DescribeDecryptFailure"/>'s remedies do not apply: run the command on the machine that created the store.
     /// </summary>
-    /// <param name="credentialFileName">The credential file's name, so the message names the file the operator is
-    /// looking at; <see cref="DarlingManagedPostgres.CredentialFileName"/> for the store owner's credential.</param>
+    /// <param name="credentialFileName">Named in the message.
+    /// <see cref="DarlingManagedPostgres.CredentialFileName"/> for the store owner's credential.</param>
     internal static string DescribeStoreCredentialDecryptFailure(string credentialFileName) =>
         "Could not DPAPI-decrypt the store credential. This is a Windows Data Protection failure on THIS machine, " +
         "not PostgreSQL rejecting a login. The store's credential file (" + credentialFileName + ", beside the " +
@@ -123,11 +121,10 @@ public static class DarlingSecrets
         + "Make the two agree: run --edit-server with the file's values (the start-up warning about this server gives the command), or set the entry in darling.json back to the registry's values.";
 
     /// <summary>
-    /// Dereferences an <c>env:</c>/<c>file:</c> reference held in a server's stored secret slot (#5240), after asking
-    /// <see cref="DarlingOwnedSecrets.ReferenceRefusal(string?)"/> whether it names one of this service's own files or secrets.
-    /// Asking here makes the rule hold for a slot however it was written. A refusal throws <see cref="InvalidOperationException"/>
-    /// naming the setting, so the connect path logs, backs off and retries that one server. The text names no path or variable, and
-    /// the referenced value is never read.
+    /// Dereferences a stored <c>env:</c>/<c>file:</c> reference (#5240), first asking
+    /// <see cref="DarlingOwnedSecrets.ReferenceRefusal(string?)"/> here so the rule holds however the slot was written.
+    /// A refusal throws <see cref="InvalidOperationException"/> naming the setting and no path or variable, without reading
+    /// the referenced value, so only that server fails.
     /// </summary>
     private static string ResolveStoredReference(
         string reference, string settingName, bool declaredByFile, bool declaredForOtherSettings = false, SecretReferenceApproval? approval = null)
@@ -165,12 +162,11 @@ public static class DarlingSecrets
     }
 
     /// <summary>
-    /// Resolves a monitored server's SQL-auth password from the <c>encryptedPassword</c> slot, in order: an <c>env:</c>/<c>file:</c>
-    /// reference, a sealed value (any <c>sealed:</c> version), a legacy DPAPI value, then the <c>password</c> slot (#1804).
-    /// <paramref name="usedPlaintext"/> is true only for a literal. A stored reference naming one of this service's own secrets is
-    /// refused (<see cref="ResolveStoredReference"/>). A sealed value opens only through the key ring and for the connection it was
-    /// saved for. A DPAPI value opens only on Windows, and only when darling.json declares it or an upgrade pin still matches the
-    /// row (#5366). Every refusal throws before any credential is sent.
+    /// The SQL-auth password from <c>encryptedPassword</c>, in order: <c>env:</c>/<c>file:</c> reference, <c>sealed:</c>
+    /// value, legacy DPAPI value, then the <c>password</c> slot (#1804). <paramref name="usedPlaintext"/> is true only for a
+    /// literal. A reference to the service's own secrets is refused. A sealed value opens only through the key ring, for the
+    /// connection it was saved for. A DPAPI value opens only on Windows, when darling.json declares it or an upgrade pin
+    /// still matches the row (#5366). Every refusal throws before any credential is sent.
     /// </summary>
     public static string ResolvePassword(MonitoredServer server, out bool usedPlaintext, IPasswordKeyRing? ring = null) =>
         ResolvePassword(server, out usedPlaintext, ring ?? DarlingPasswordKey.Current, LegacyDpapi.Current);
@@ -218,11 +214,11 @@ public static class DarlingSecrets
     }
 
     /// <summary>
-    /// #6254: the secret for a connection to the server's Query Store replica, or null when its authentication needs none. Resolves
-    /// like <see cref="ResolvePassword(MonitoredServer, out bool, IPasswordKeyRing?)"/> (a sealed value is bound to the replica too),
-    /// but a stored <c>env:</c>/<c>file:</c> reference carries no binding, so it is used for the replica only when darling.json
-    /// declares it (<see cref="MonitoredServer.EncryptedPasswordDeclaredByFile"/>). Otherwise a writer who cannot change the host
-    /// could redirect it with a replica change. The refusal names neither the variable nor the path.
+    /// #6254: the Query Store replica's secret, or null when its authentication needs none. Resolves like
+    /// <see cref="ResolvePassword(MonitoredServer, out bool, IPasswordKeyRing?)"/> (a sealed value is bound to the replica too).
+    /// A stored <c>env:</c>/<c>file:</c> reference has no binding, so it is used only when darling.json declares it
+    /// (<see cref="MonitoredServer.EncryptedPasswordDeclaredByFile"/>): otherwise a writer who cannot change the host could
+    /// redirect it with a replica change. The refusal names neither the variable nor the path.
     /// </summary>
     internal static string? ResolveReplicaPassword(MonitoredServer server, IPasswordKeyRing? ring = null)
     {
@@ -247,13 +243,11 @@ public static class DarlingSecrets
     }
 
     /// <summary>
-    /// Resolves a server's remediation credential password (#2138 phase 1), the second opt-in identity a write to a monitored server
-    /// travels on. It accepts the stored shapes <see cref="ResolvePassword(MonitoredServer, out bool, IPasswordKeyRing?)"/> does,
-    /// minus plaintext.
+    /// The remediation credential password (#2138), the second opt-in identity for writes to a monitored server. Accepts the
+    /// shapes <see cref="ResolvePassword(MonitoredServer, out bool, IPasswordKeyRing?)"/> does, minus plaintext.
     ///
-    /// <para>Returns <b>null</b> for an unarmed server rather than throwing: no remediation password is the shipped state of every
-    /// server, and an exception in the normal case is one callers learn to swallow. A sealed or DPAPI value that will not open does
-    /// throw. An <c>env:</c>/<c>file:</c> reference naming this service's own files or secrets is refused before it resolves.</para>
+    /// <para>Returns <b>null</b> for an unarmed server, the shipped state, rather than throwing. A sealed or DPAPI value that
+    /// will not open does throw. A reference to this service's own files or secrets is refused before it resolves.</para>
     /// </summary>
     public static string? ResolveRemediationPassword(MonitoredServer server, IPasswordKeyRing? ring = null) =>
         ResolveRemediationPassword(server, ring ?? DarlingPasswordKey.Current, LegacyDpapi.Current);
@@ -289,10 +283,9 @@ public static class DarlingSecrets
     }
 
     /// <summary>
-    /// Resolves the password of a server's hypothetical-index login (#6170) from <c>hypotheticalIndexEncryptedPassword</c>: an
-    /// <c>env:</c>/<c>file:</c> reference only. A stored reference naming one of this service's own files or secrets is refused
-    /// (<see cref="DarlingOwnedSecrets.ReferenceRefusal(string?)"/>, #5240) unless darling.json declares it for this server
-    /// (<see cref="MonitoredServer.HypotheticalIndexEncryptedPasswordDeclaredByFile"/>). Anything else is refused. Throws
+    /// The hypothetical-index login's password (#6170): an <c>env:</c>/<c>file:</c> reference only, anything else is refused.
+    /// One naming this service's own files or secrets is refused (#5240) unless darling.json declares it for this server
+    /// (<see cref="MonitoredServer.HypotheticalIndexEncryptedPasswordDeclaredByFile"/>). Throws
     /// <see cref="InvalidOperationException"/> naming the setting and no path or variable. The value is never trimmed.
     /// </summary>
     public static string ResolveHypotheticalIndexPassword(MonitoredServer server)
@@ -547,11 +540,9 @@ public static class DarlingSecrets
 }
 
 /// <summary>
-/// #9749: a saved secret this host cannot open (a sealed value whose key is missing or whose connection changed, an unusable
-/// old-format value, a DPAPI blob that will not decrypt, or a key ring that refuses). It does not clear on its own: the operator
-/// restores the key or re-enters the secret. Two refusals that do clear (key ring not loaded yet, an old-format value waiting
-/// for the one-time pin step) stay a plain <see cref="InvalidOperationException"/>. This type derives from it so existing catches
-/// still work, and the worker's connect failure log tests the type to say "will keep failing until fixed".
+/// #9749: a saved secret this host cannot open. It does not clear until the operator restores the key or re-enters it.
+/// Refusals that do clear (key ring not loaded yet, old-format value awaiting the pin step) stay a plain
+/// <see cref="InvalidOperationException"/>. The worker's connect log tests this type to say "will keep failing".
 /// </summary>
 internal sealed class SavedSecretUnavailableException : InvalidOperationException
 {

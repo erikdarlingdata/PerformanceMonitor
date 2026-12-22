@@ -19,8 +19,8 @@ namespace PerformanceMonitor.Common;
 /// <param name="RouteId">The route whose agent level answered 1; its limits are the next four members.</param>
 /// <param name="DedupKeys">Every incident dedup key of the alert (a row is recorded per key); empty when it has none.</param>
 /// <param name="Facts">
-/// #5821: what the alert's history row will hold, written on its link rows (V188) so the brief's alerts section reads them
-/// even when an agent claims the request before that row exists. Null writes NULLs and the brief reads the history row.
+/// #5821: the history row's content, written on the link rows (V188) so a request claimed before that row exists still has it.
+/// Null writes NULLs and the brief reads the history row.
 /// </param>
 public sealed record InvestigationAlert(
     int RouteId,
@@ -287,15 +287,13 @@ public sealed record InvestigationOpenedRow(
     public DateTime CursorTimeUtc => EventTimeUtc ?? OpenedAtUtc;
 }
 
-/// <summary>One request as a list reads it, with the state computed from the lease and the expiry, not the stored word.
-/// <see cref="PracticeOf"/> (#5918) is the request a practice request replays; null for every other request, and then absent from the answer.
-/// <see cref="DisplayName"/> and <see cref="InstanceName"/> (#5999) are the registry's names for the server, read when the row is served
-/// (<see cref="ServerName"/> stays the name the request was opened with). Darling always fills <see cref="DisplayName"/> and leaves
-/// <see cref="InstanceName"/> null once the server has left the registry. A store with no server list leaves both null, and Lite names
-/// them from ServerManager (#6011). A null is absent from the answer.
-/// The answer key is <c>instance_name</c>, not <c>host_name</c>, which the MCP data-detail filter numbers as a client host.
-/// <see cref="DetailText"/> (#6551) is a change-watch request's alert detail; null for every other request, and then absent from the answer.
-/// <see cref="HeldBy"/> (#9485) is the planned change window that held the request at open; Darling only, null for a request never held and for every Lite row.</summary>
+/// <summary>One request as a list reads it, with the state computed from the lease and expiry, not the stored word.
+/// <see cref="PracticeOf"/> (#5918) is the request a practice request replays.
+/// <see cref="DisplayName"/> and <see cref="InstanceName"/> (#5999) are registry names read at serve time, while <see cref="ServerName"/>
+/// keeps the opening name. Darling always fills <see cref="DisplayName"/>, <see cref="InstanceName"/> is null once the server left the
+/// registry, and Lite names them from ServerManager (#6011). The key is <c>instance_name</c>: MCP data-detail numbers <c>host_name</c>.
+/// <see cref="DetailText"/> (#6551) is a change-watch request's alert detail. <see cref="HeldBy"/> (#9485) is the change window
+/// that held the request at open, Darling only. Null members are absent from the answer.</summary>
 public sealed record InvestigationRequestRow(
     Guid RequestId,
     int RouteId,
@@ -412,12 +410,10 @@ public static class ServerActionNames
     public const int AzureManagedInstanceEdition = 8;
 
     /// <summary>
-    /// Whether <paramref name="action"/> can ever run on a server of that engine (#6269): a Query Store plan force and a plan-cache
-    /// eviction are SQL Server only, a session kill runs on SQL Server and PostgreSQL. A switch for an action the engine
-    /// cannot run is refused. False for a name not in <see cref="All"/>.
-    /// <para>#6727: <paramref name="sqlEngineEdition"/> is the probed edition of a SQL Server target. Azure SQL Database has no plan handle
-    /// eviction and no plan guides, and Azure SQL Managed Instance has no plan guides, so the switch does not turn on for them.
-    /// Null (not collected yet) answers as an ordinary SQL Server, and the tool still refuses at run time.</para>
+    /// Whether <paramref name="action"/> can run on that engine (#6269), so a switch for one it cannot run is refused. A session
+    /// kill runs on both, estimated plans on PostgreSQL only, the rest on SQL Server only. False for a name not in <see cref="All"/>.
+    /// <para>#6727: by <paramref name="sqlEngineEdition"/>, Azure SQL Database has no plan eviction or plan guides and Managed
+    /// Instance has no plan guides. Null (not collected) counts as ordinary SQL Server, and the tool still refuses at run time.</para>
     /// </summary>
     public static bool IsValidForEngine(string? action, bool postgres, int? sqlEngineEdition)
     {

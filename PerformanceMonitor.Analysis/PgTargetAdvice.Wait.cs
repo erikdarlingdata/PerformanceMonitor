@@ -15,20 +15,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the wait profile: the four type rollups and the four named standouts, value-stated from the collector's
-/// fact, then what that wait IS in PostgreSQL and the levers that move it, each with its counter-objective.
+/// Advice for the wait profile: the type rollups and named standouts, with their levers and counter-objectives.
 /// </summary>
 /// <remarks>
-/// An Aurora fact's sentence says the engine MEASURED the wait. A sampled fact's says the figure is "estimated from
-/// sampling" at the stated period, cannot see a shorter wait, and is backend-sample time summed over tasks. No wait
-/// block says the server "spent" time waiting, because time-over-tasks per wall second can exceed one. Both pins are in
+/// An Aurora fact says the engine MEASURED the wait. A sampled one says "estimated from sampling" at the stated period.
+/// No wait block says the server "spent" time: time over tasks per wall second can exceed one. Pinned by
 /// <c>PgTargetWaitTests</c>.
-/// PostgreSQL has MVCC, so a relation-lock queue is DDL, <c>LOCK TABLE</c>, <c>TRUNCATE</c>, or a conflicting mode held
-/// by a long or parked transaction, never a reader/writer isolation problem. The remedies are PostgreSQL's: find the
-/// holder, <c>lock_timeout</c>, <c>idle_in_transaction_session_timeout</c>, <c>CONCURRENTLY</c>. The SQL Server
-/// isolation-level remedy is named nowhere in this file, and a test pins that.
-/// WAL waits' remedies are the WAL device, <c>wal_buffers</c>, commit batching and the checkpoint ceiling, never
-/// <c>synchronous_commit</c>, <c>fsync</c> or <c>full_page_writes</c>, which live only in the posture family.
+/// Under MVCC a relation-lock queue is DDL, <c>LOCK TABLE</c>, <c>TRUNCATE</c> or a parked transaction, never reader/writer
+/// isolation. The SQL Server isolation-level remedy is named nowhere in this file (test-pinned).
+/// WAL wait remedies are never <c>synchronous_commit</c>, <c>fsync</c> or <c>full_page_writes</c>, which belong only to
+/// the posture family.
 /// </remarks>
 public static partial class PgTargetAdvice
 {
@@ -172,11 +168,8 @@ public static partial class PgTargetAdvice
             "finding for the leading wait will fire and the standard advice applies.");
 
     /// <summary>
-    /// The block for <c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c>: the Aurora composer's shape in the SAMPLED grade's words.
-    /// It adds the window mean beside the peak (#3653 peak-and-mean gate), the duty cycle when watched and wall time
-    /// differ, and the pre-V133 caveat when <c>sampled_ms_known = 0</c>, or the first-occurrence rendering when
-    /// <c>is_new</c>. Says "estimated from sampling", never "the engine measured" or "spent". Static when the fact set
-    /// lacks the key.
+    /// The block for <c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c>, in the sampled grade's words: "estimated from sampling", never
+    /// "the engine measured" or "spent". Static when the fact set lacks the key.
     /// </summary>
     private static AdviceBlock ComposeSampledWaitAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
     {

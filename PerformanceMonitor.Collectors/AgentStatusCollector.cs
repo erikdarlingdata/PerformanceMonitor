@@ -16,22 +16,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// SQL Agent service status snapshot (#1433): the current-state facts retained job history can't hold. Whether the Agent
-/// is Running/Stopped (<c>sys.dm_server_services</c>), its startup type, and the next scheduled run across enabled jobs
-/// (<c>msdb.dbo.sysjobschedules</c>). One row per cycle per server. The Job History tab header reads the latest row, and
-/// Darling's self-alert path raises "Agent Not Running" off it.
-///
-/// <para>Snapshot, not incremental: no watermark, readers take the newest row. <c>next_scheduled_run</c> is decoded from
-/// <c>sysjobschedules.next_run_date/next_run_time</c> via <c>msdb.dbo.agent_datetime</c> (msdb-readable, unlike the
-/// <c>syssessions</c> path RunningJobsCollector uses, so no running-jobs AWS RDS gate). It is the MIN over enabled jobs'
-/// future runs.</para>
-///
-/// <para>Azure SQL Database has no SQL Agent and no <c>sys.dm_server_services</c>. AWS RDS does not expose the
-/// service-control state that DMV reads. <see cref="AppliesTo"/> (<c>!IsAzureSqlDb &amp;&amp; !IsAwsRds</c>) is the one
-/// gate both hosts consult, mirroring <see cref="RunningJobsCollector"/>. A login without msdb access is not a gate
-/// (#2559): the decode fails into PERMISSIONS (error 916), which bands NO_PERMISSIONS and raises no alert (see
-/// <see cref="CollectorTargetInfo.HasMsdbAccess"/>). Managed Instance returns no <c>sys.dm_server_services</c> rows, so
-/// the query reports it as running (#6886): the platform owns the Agent.</para>
+/// SQL Agent status snapshot (#1433): running state, startup type and the earliest next run across enabled jobs. One row per
+/// cycle, readers take the newest. The Job History header and Darling's "Agent Not Running" alert use it.
+/// <para><see cref="AppliesTo"/> (not Azure SQL DB, not AWS RDS, which lack the service state) is the one gate both hosts use.
+/// No msdb access is not a gate (#2559): error 916 bands NO_PERMISSIONS and raises no alert (see
+/// <see cref="CollectorTargetInfo.HasMsdbAccess"/>). Managed Instance has no <c>sys.dm_server_services</c> rows and reports
+/// running (#6886).</para>
 /// </summary>
 public sealed class AgentStatusCollector : CollectorDefinitionBase<AgentStatusCollector.Row>
 {

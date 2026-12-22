@@ -15,21 +15,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The AWS answers the four RDS readers of one runner share for a short time (#9522): a cluster's writer, an instance's log
-/// file listing, one log file portion, and an instance's <c>DbiResourceId</c>. The collectors of one cycle ask the same
-/// questions of the same instance seconds apart, so the first asks and the others read its answer.
-///
-/// <para>A portion is kept under the file, marker and line count the request carried. A reader whose own position is that
-/// marker gets the kept answer, and a reader at any other position asks AWS. Each <see cref="RdsLogSource"/> keeps its own
-/// position and moves it only after its own rows are stored, so no reader consumes a window for another.</para>
-///
-/// <para>A writer is kept for <see cref="WriterLifetime"/> and dropped at once when a call addressed to it fails
-/// (<see cref="ForgetWriter"/>). The lifetime is short because a failover can leave the old writer up as a reader, where
-/// every call still succeeds and nothing fails to say the writer moved.</para>
-///
-/// <para>An entry holds the call in flight, so readers that ask together wait on one AWS call. A call that fails or is
-/// cancelled is not kept, and a waiting reader makes its own call. Answers are keyed by AWS role, region and id, so a
-/// server never gets an answer fetched under another role.</para>
+/// AWS answers (cluster writer, log file listing and portion, <c>DbiResourceId</c>) that one runner's RDS readers share
+/// briefly (#9522), since a cycle's collectors ask the same questions seconds apart.
+/// <para>A portion is keyed by file, marker and line count. Each <see cref="RdsLogSource"/> keeps its own position, moved only
+/// after its rows are stored, so no reader consumes a window for another.</para>
+/// <para>A writer is dropped on a failed call (<see cref="ForgetWriter"/>) and expires fast, because a failover can leave the
+/// old writer up as a reader where calls still succeed.</para>
+/// <para>Readers asking together share one call. Failed or cancelled calls are not kept. Keys include the AWS role, so no
+/// server gets an answer fetched under another role.</para>
 /// </summary>
 public sealed class RdsLookupCache
 {

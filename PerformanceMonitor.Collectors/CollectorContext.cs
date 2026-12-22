@@ -59,12 +59,12 @@ public sealed class CollectorContext
     public static readonly TimeSpan EventFallbackWindow = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// Which of the definition's two watermark columns <see cref="Watermark"/> was read from (#3778): true for <c>UtcWatermarkColumn</c> (a UTC instant), false for <c>WatermarkColumn</c>,
-    /// which for the one definition that declares both is a LOCAL wall-clock stamp off pre-rung rows. False whenever <see cref="Watermark"/> is null.
-    /// <para>A definition that dedups client-side must not compare stamps across frames (V134): <c>CpuUtilizationCollector.ReadAsync</c> compares the UTC twin against a UTC watermark
-    /// and the local stamp against a local one, so the autumn fall-back hour dedups correctly.</para>
-    /// <para>Init-only, unlike <see cref="Watermark"/>: the per-database and per-item refreshes read the declared column alone and would leave this flag stale for a definition
-    /// that declared a UTC twin with a <c>PerDatabaseWatermarkColumn</c>. None does.</para>
+    /// True when <see cref="Watermark"/> was read from <c>UtcWatermarkColumn</c> (#3778), false from <c>WatermarkColumn</c> (for the one
+    /// definition with both, a LOCAL wall-clock stamp on older rows) or when <see cref="Watermark"/> is null.
+    /// <para>A definition that dedups client-side must not compare stamps across frames (V134): UTC to UTC, local to local, so the
+    /// fall-back hour dedups correctly.</para>
+    /// <para>Init-only, unlike <see cref="Watermark"/>: the per-database and per-item refreshes read the declared column alone and
+    /// would leave this flag stale for a definition with both a UTC twin and a <c>PerDatabaseWatermarkColumn</c>. None has both.</para>
     /// </summary>
     public bool WatermarkFromUtcColumn { get; init; }
 
@@ -310,11 +310,11 @@ public sealed class CollectorContext
     private readonly List<CollectorMeasurement> _measurements = new();
 
     /// <summary>
-    /// Records that this definition measured <paramref name="value"/> of <paramref name="label"/>, the only supported way to add to <see cref="Measurements"/>.
-    /// <para>A repeated label ACCUMULATES, because one context serves the whole cycle and the per-database and per-item loops call <c>ReadAsync</c>/<c>ReadItemAsync</c> against this same object.
-    /// Appending would render <c>events_read=3 events_read=0 events_read=11</c>, which is not a count of anything.</para>
-    /// <para>Throws on a label <see cref="CollectorMeasurementNote.IsValidLabel"/> rejects, since labels are first-party constants. The renderer counts rejects instead of throwing, for a list assembled by hand.</para>
-    /// <para>Counts are non-negative: the health read's detector (<c>CollectorHealthClassifier.HasMeasurements</c>) does not accept a leading <c>-</c>.</para>
+    /// Records that this definition measured <paramref name="value"/> of <paramref name="label"/>, the only supported way to add to
+    /// <see cref="Measurements"/>.
+    /// <para>A repeated label ACCUMULATES: one context serves the whole cycle, including the per-database and per-item loops.</para>
+    /// <para>Throws on a label <see cref="CollectorMeasurementNote.IsValidLabel"/> rejects. Counts are non-negative:
+    /// <c>CollectorHealthClassifier.HasMeasurements</c> does not accept a leading <c>-</c>.</para>
     /// </summary>
     /// <exception cref="ArgumentException">The label is not a legal count name.</exception>
     public void Measure(string label, long value)

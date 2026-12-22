@@ -11,20 +11,16 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9485: planned change windows. A person or an agent declares that a planned change touches one server, a list or every
-/// server between two times. An investigation request that opens inside the window, or inside the tail after it, is
-/// created HELD: listable and claimable, but not handed to the request runner (it does not wake
-/// <c>wait_for_investigation_requests</c> and is not posted to the route's webhook). Pages and the alert history do not change.
-/// <para>V318: <c>config.investigation_change_windows</c> holds one row per window. <c>server_ids</c> NULL means every
-/// server. <c>cleared_at</c> ends the window early and holds nothing opened after it. <c>summarized_at</c> is written when
-/// the close summary is journaled. <c>config.investigation_requests</c> gains <c>held_window_id</c> and
-/// <c>hold_released_at</c> (set when a late join releases the hold). A request is held while
-/// <c>held_window_id IS NOT NULL AND hold_released_at IS NULL</c>.</para>
-/// <para>Membership is decided once, when the request opens, against its recorded <c>opened_at</c> by
-/// <see cref="HeldWindowIdSql"/>. The edges follow the instant-row convention (#9140): held when
-/// <c>starts_at &lt; opened_at AND opened_at &lt;= ends_at + tail</c>.</para>
-/// <para>Alert-triggered and change-watch requests (both through <c>InvestigationRequestStore.OpenOrJoinAsync</c>) are
-/// held. Chat, force-check, practice and follow-up requests are asked for on purpose and are never held.</para>
+/// #9485: planned change windows. An investigation request opening inside a window or its tail is created HELD: listable
+/// and claimable, but not handed to the runner (no <c>wait_for_investigation_requests</c> wake, no webhook post). Pages
+/// and alert history do not change.
+/// <para>V318 <c>config.investigation_change_windows</c>: <c>server_ids</c> NULL means every server, <c>cleared_at</c> ends
+/// a window early, <c>summarized_at</c> is set when the close summary is journaled. A request is held while
+/// <c>held_window_id IS NOT NULL AND hold_released_at IS NULL</c> (a late join releases it).</para>
+/// <para>Decided once from <c>opened_at</c> by <see cref="HeldWindowIdSql"/>: held when
+/// <c>starts_at &lt; opened_at AND opened_at &lt;= ends_at + tail</c> (#9140).</para>
+/// <para>Alert-triggered and change-watch requests (<c>InvestigationRequestStore.OpenOrJoinAsync</c>) are held. Chat,
+/// force-check, practice and follow-up requests are never held.</para>
 /// </summary>
 public static class InvestigationChangeWindows
 {

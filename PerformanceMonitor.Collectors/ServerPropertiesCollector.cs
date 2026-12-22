@@ -15,19 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server edition, version, and CPU/memory hardware metadata for license audit and FinOps cost attribution (on-load-only
-/// collector). Extracted verbatim from Lite's RemoteCollectorService.ServerProperties.cs, including the Azure SQL DB
-/// edition/service-tier naming, the vCore parse from the service objective (dm_os_sys_info.cpu_count reports the compute node's
-/// cores on Azure), and the server-health probe (LPIM / IFI / memory-dump count) as a best-effort supplemental query whose failure
-/// never fails the properties row.
-///
-/// <para><c>utc_offset_minutes</c> is the offset IN FORCE at collection, so a de-skew that subtracts it from a column that
-/// outlives a DST transition (#3231) is an hour wrong for the far side. <c>time_zone_id</c> is <c>CURRENT_TIMEZONE_ID()</c>, a
-/// Windows zone id, stored beside the offset (#3653 item 13). The function exists on SQL Server 2022+ and Azure SQL Database /
-/// Managed Instance only, and on an older engine the batch that names it fails to COMPILE, so no guard inside it helps. The read
-/// sits in its own <c>sp_executesql</c> batch behind a version / edition gate and inside <c>TRY … CATCH</c> (as the hardware read
-/// does for a missing grant, #1591). A NULL zone id means a pre-2022 engine, and the MCP <c>get_server_properties</c> payload
-/// says so.</para>
+/// Server edition, version and CPU/memory hardware for license audit and FinOps (on load only), with a best-effort health
+/// probe whose failure never fails the row. On Azure the vCore count comes from the service objective (<c>cpu_count</c> is
+/// the compute node's).
+/// <para><c>utc_offset_minutes</c> is the offset IN FORCE at collection, so de-skewing a time across a DST change is off by an
+/// hour (#3231). <c>time_zone_id</c> (#3653) uses <c>CURRENT_TIMEZONE_ID()</c>, which fails to COMPILE before SQL Server 2022
+/// (Azure SQL DB and MI have it), so it runs in its own gated <c>sp_executesql</c> batch in <c>TRY … CATCH</c> (also for a
+/// missing grant, #1591). NULL means pre-2022.</para>
 /// </summary>
 public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPropertiesCollector.Row>
 {
