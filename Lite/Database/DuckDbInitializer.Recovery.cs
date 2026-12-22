@@ -410,8 +410,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Called where a database operation failed. A damaged-store error (<see cref="IsDamagedStore"/>) queues a length check
-    /// (<see cref="ReportDamagedStore"/>). Any error other than DuckDB's FATAL is ignored. A fatal error marks the database as
+    /// Called where a database operation failed. A DuckDB FATAL error is looked for first. Any other error is ignored, except that
+    /// a damaged-store error (<see cref="IsDamagedStore"/>) queues a length check (<see cref="ReportDamagedStore"/>). A fatal
+    /// error, whatever its text, marks the database as
     /// reopening and starts one background reopen, unless one is running or the database has failed. After
     /// <see cref="MaxReopenCycles"/> reopens in this run, a fatal error marks it failed.
     ///
@@ -420,14 +421,13 @@ public partial class DuckDbInitializer
     /// </summary>
     public void ReportFailure(Exception exception)
     {
-        /* #12042: a damaged store is its own state, never a reopen. */
-        if (ReportDamagedStore(exception))
-        {
-            return;
-        }
-
+        /* #12596: the fatal type is looked at before the text. A fatal error can carry the damaged-store text (a failed read
+           inside a checkpoint), and the length check runs SQL, which fails on an invalidated database, so it would leave the
+           store marked healthy. A file that is short fails again after the reopen, with an error that is not fatal. */
         if (!IsDatabaseInvalidated(exception))
         {
+            /* #12042: a damaged store is its own state, never a reopen. */
+            ReportDamagedStore(exception);
             return;
         }
 
