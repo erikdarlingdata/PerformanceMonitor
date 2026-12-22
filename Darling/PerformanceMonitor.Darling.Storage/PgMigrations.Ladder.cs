@@ -14,24 +14,9 @@ namespace PerformanceMonitor.Darling.Storage;
 public static partial class PgMigrations
 {
     /// <summary>
-    /// V152 (#4503) drops the auto-created per-column GROUP BY indexes TimescaleDB builds on the materialization
-    /// hypertables of six Query Store rollups (<see cref="TimescaleSupport.QueryStoreStatsHourlyView"/>, its corrected,
-    /// daily, corrected-daily, interval-daily and day-grain-daily siblings), as #3597 did for
-    /// <see cref="TimescaleSupport.QueryStoreStatsIntervalHourlyView"/>. The dropped ones have lifetime <c>idx_scan</c> of
-    /// zero. <c>server_id</c> is kept everywhere and <c>server_name</c> on the two hourly views.
-    ///
-    /// <para>The index is found by view and indexed COLUMN, never by a built name. PostgreSQL truncates identifiers at
-    /// 63 bytes with no hash, so a name such as <c>_materialized_hypertable_112_runtime_stats_interval_id_bucket_idx</c>
-    /// (68 characters) exists on disk truncated and a string-built <c>DROP INDEX IF EXISTS</c> would silently no-op. The
-    /// <c>DO</c> block reads <c>pg_index</c>/<c>pg_attribute</c> for a two-key btree whose first key is a drop-list column
-    /// and second is <c>bucket</c>, and drops it by its real name via <c>::regclass</c>. It returns early on a store
-    /// without <c>timescaledb_information</c>, skips a missing CAGG, and re-running finds nothing to drop.</para>
-    ///
-    /// <para><c>SET LOCAL lock_timeout</c> is <see cref="MigrationCommandTimeoutSeconds"/> minus 20 s. <c>DROP INDEX</c> takes
-    /// <c>AccessExclusiveLock</c> on each hypertable and its chunks, and a background refresh can hold that lock for minutes,
-    /// so a flat 5 s would fail the rung. The margin makes the server's retryable <c>55P03</c> fire before the client-side
-    /// command timeout cancels the statement, and the next start retries the rung. This is a per-statement wait, shorter
-    /// than the whole-session <see cref="MigrationLockWaitTimeoutSeconds"/>.</para>
+    /// V152 (#4503) drops the unused per-column GROUP BY indexes TimescaleDB builds on six Query Store rollups (#3597).
+    /// Found by view and column, never by name: PostgreSQL truncates identifiers at 63 bytes, so a string-built
+    /// <c>DROP INDEX IF EXISTS</c> would no-op. <c>lock_timeout</c> fires (retryable 55P03) before the command timeout.
     /// </summary>
     private static readonly string V152Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -90,23 +75,9 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V153 (#4608, split #4615) adds a plain btree on <c>first_execution_time</c> for
-    /// <see cref="PerformanceMonitor.Darling.Storage.QueryStoreIntervalLatest"/>'s <c>query_store_interval_latest</c> (V143),
-    /// the column the retention sweep's <see cref="PerformanceMonitor.Darling.Service.DarlingRetention.TimeSlicedDeleteSql"/>
-    /// filters on and the read gate's per-server floor (<c>PlainTableFloorSql</c>) reads. V154 is the twin for
-    /// <c>query_store_interval_wide</c> (V145), a separate rung so each build gets its own
-    /// <see cref="MigrationCommandTimeoutSeconds"/> window. The measurements are on #4608 and #4615.
-    ///
-    /// <para>Plain index, not <c>CONCURRENTLY</c>: <c>MigrateAsync</c> wraps each rung in one transaction and
-    /// PostgreSQL rejects <c>CREATE INDEX CONCURRENTLY</c> there (25001). The build blocks writers but not readers.</para>
-    ///
-    /// <para>Not <see cref="UnorderedRowCappedDeleteSql"/>: that exists for the tables whose V149 dropped their
-    /// <c>last_seen</c> btree. Here the read gate needs the index anyway, and without it the capped delete still walks the
-    /// unique index.</para>
-    ///
-    /// <para><c>max_parallel_maintenance_workers = 2</c> (#4615) cut the build about 2.3x on 20 M rows. It is a plain GUC,
-    /// harmless on a bring-your-own store. <c>SET LOCAL</c> holds because the rung's whole SQL is one command in one
-    /// transaction (<see cref="MigrateLockedAsync"/>).</para>
+    /// V153 (#4608, #4615): btree on <c>first_execution_time</c> of <c>query_store_interval_latest</c> (V143), for retention and
+    /// the read gate's per-server floor. Not <c>CONCURRENTLY</c>: PostgreSQL rejects it in the rung's transaction (25001).
+    /// V154 is the wide table's twin, a separate rung for its own <see cref="MigrationCommandTimeoutSeconds"/> window.
     /// </summary>
     private static readonly string V153Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -125,47 +96,22 @@ CREATE INDEX IF NOT EXISTS idx_query_store_interval_wide_first_exec
 ON collect.query_store_interval_wide (first_execution_time);";
 
     /// <summary>
-    /// V171 (#5571) makes <c>collect.query_store_interval_wide</c> a table partitioned by day on <c>first_execution_time</c>
-    /// and attaches the existing table whole, as <c>query_store_interval_wide_legacy</c>. No row is copied, moved or scanned.
-    /// V172 does the same for <c>query_store_interval_latest</c> (<see cref="BuildQueryStoreIntervalPartitionRungSql"/>).
-    ///
-    /// <para>Catalog-only: rename the table and its indexes, create an empty partitioned parent, and attach the renamed table
-    /// with bounds <c>(MINVALUE) TO (MAXVALUE)</c>. That constraint is only <c>first_execution_time IS NOT NULL</c>, which the
-    /// column's <c>NOT NULL</c> already proves, so <c>ATTACH PARTITION</c> skips its validation scan (the live test checks
-    /// PostgreSQL's DEBUG1 "is implied by existing constraints" line and <c>seq_scan</c>). Parent indexes are made with
-    /// <c>CREATE INDEX ... ON ONLY</c> then <c>ALTER INDEX ... ATTACH PARTITION</c>, never a plain <c>CREATE INDEX</c> on the
-    /// parent: that BUILDS a child when no valid equivalent exists, which on a large table would blow the startup timeout,
-    /// while <c>ATTACH</c> fails at once. An INVALID leftover (the #5507 shape) is dropped here and the background step rebuilds
-    /// it.</para>
-    ///
-    /// <para>The rename takes ACCESS EXCLUSIVE, so a long reader delays it. <c>lock_timeout</c> is
-    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s (V153's precedent), so the rung fails with a lock error and the
-    /// next start retries. No collector writes during a rung.</para>
-    ///
-    /// <para>A relkind <c>p</c> table is skipped, so a re-run is a no-op. The parent is built <c>LIKE</c> the live table to keep
-    /// the attnum order the positional writers use (V155). No <c>WITH</c> clause because PostgreSQL refuses storage parameters
-    /// on a partitioned table, and the legacy table keeps fillfactor 50. No GRANT: default privileges cover the new parent
-    /// (DarlingManagedRoles section 4), which a live test reads as the viewer. Names are fixed (<c>X_legacy</c>, each index
-    /// name plus <c>_legacy</c>). The daily partitions, default partition and NOT VALID CHECK are made by the background step.
-    /// No Lite twin.</para>
+    /// V171 (#5571) partitions <c>query_store_interval_wide</c> by day, attaching the old table whole as <c>_legacy</c>, catalog-only.
+    /// <c>NOT NULL</c> proves the MINVALUE/MAXVALUE bound, so <c>ATTACH</c> skips its scan. Parent indexes use <c>ON ONLY</c> then
+    /// <c>ATTACH</c>: a plain <c>CREATE INDEX</c> builds a child and can blow the startup timeout. <c>LIKE</c> keeps attnum order
+    /// for positional writers (V155). The background step makes the daily partitions, default partition and CHECK. No Lite twin.
     /// </summary>
     private static readonly string V171Sql = BuildQueryStoreIntervalPartitionRungSql(wide: true);
 
     /// <summary>
-    /// V172 (#5571) is V171's rung for <c>collect.query_store_interval_latest</c>, in its own migration for its own
-    /// <see cref="MigrationCommandTimeoutSeconds"/> window (<see cref="V171Sql"/>). The rung drops the legacy table's
-    /// <c>trg_plan_regression_daily_late</c> copy (V168) and recreates it on the parent, which clones it onto the legacy table.
+    /// V172 (#5571): V171's rung for <c>collect.query_store_interval_latest</c>, in its own timeout window
+    /// (<see cref="V171Sql"/>). It recreates the V168 <c>trg_plan_regression_daily_late</c> trigger on the parent.
     /// </summary>
     private static readonly string V172Sql = BuildQueryStoreIntervalPartitionRungSql(wide: false);
 
     /// <summary>
-    /// V173 (#5582) adds the exact stamp-grain rollup of <c>collect.query_store_interval_wide</c>:
-    /// <c>collect.query_store_compose_stamp</c>, its per-(server, hour) validity table <c>_built</c>, the fleet-level
-    /// <c>_hours</c> table, and two row triggers (INSERT, UPDATE) on the partitioned parent that mark a (server, hour) stale
-    /// when a row lands in or leaves an hour the builder may have done. See <see cref="QueryStoreComposeStamp"/>, which the rung
-    /// embeds. Catalog-only: tables are created empty and <c>CREATE TRIGGER</c> on a partitioned table clones onto each leaf
-    /// without scanning. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s (as V171) because the trigger
-    /// needs SHARE ROW EXCLUSIVE on the parent and each leaf. The hourly tick fills the rollup. No GRANT, no Lite twin.
+    /// V173 (#5582): the stamp-grain rollup of <c>query_store_interval_wide</c> (<see cref="QueryStoreComposeStamp"/>), created empty.
+    /// The hourly tick fills it. The triggers need SHARE ROW EXCLUSIVE on the parent and leaves. No GRANT, no Lite twin.
     /// </summary>
     private static readonly string V173Sql = "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.CreateSql;
 
@@ -175,25 +121,15 @@ ON collect.query_store_interval_wide (first_execution_time);";
     private static readonly string V261Sql = "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + WebAccessGroupSchema.CreateSql;
 
     /// <summary>
-    /// V174 (#5655) adds <c>config.service_version</c>: one row per service host with the version it reported at start, its
-    /// process start time and the write time, so Manage Servers can show the service's version once. It is a separate table
-    /// keyed by service host, like <c>config.password_key_service</c>, because <c>config.config_service</c>'s self-bump trigger
-    /// would make every service reload on each start. See <see cref="ServiceVersionTable"/>. Created empty, no GRANT, no Lite twin.
+    /// V174 (#5655) adds <c>config.service_version</c> (<see cref="ServiceVersionTable"/>). It is its own table because
+    /// <c>config.config_service</c>'s self-bump trigger would reload every service on each start. No Lite twin.
     /// </summary>
     private static readonly string V174Sql = ServiceVersionTable.CreateSql;
 
     /// <summary>
-    /// V175 (#5631) adds <c>collect.plan_regression_daily.rowcount_sum</c>, the day's sum of <c>avg_rowcount * execution_count</c>,
-    /// so PLAN_REGRESSION can tell a plan whose cost followed a bigger output from a real regression on the daily path. NULL when
-    /// any interval of the day had no <c>avg_rowcount</c>, so a missing count never reads as a small one. The same step bumps
-    /// <c>late_seq</c> on every built day so reads fall back to the interval table until the hourly builder refills the column.
-    /// Both happen only when the column is added, so a second run changes nothing.
-    ///
-    /// <para>The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s (as V173) because the new column needs
-    /// ACCESS EXCLUSIVE. The migration also adds <c>collect.query_store_interval_latest.avg_rowcount</c> (<c>bigint</c>, as
-    /// <c>query_store_stats.avg_rowcount</c>) for the rows-per-call reads. It is not backfilled, so older interval rows read NULL
-    /// and the output-size rule skips them. On a day-partitioned store the partitions inherit the column from the parent. No
-    /// GRANT (blanket SELECT covers a column), no Lite twin.</para>
+    /// V175 (#5631) adds <c>plan_regression_daily.rowcount_sum</c> (NULL if any interval lacks <c>avg_rowcount</c>) and bumps
+    /// <c>late_seq</c> so built days refill, only when the column is added. Also adds <c>avg_rowcount</c> to
+    /// <c>query_store_interval_latest</c>, not backfilled. The lock timeout covers ACCESS EXCLUSIVE. No Lite twin.
     /// </summary>
     private static readonly string V175Sql = "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
 DO $$
@@ -230,42 +166,23 @@ END
 $$;";
 
     /// <summary>
-    /// V180 (#5654) adds the tables for alerts another service raises through Darling's channels, routes and mute rules:
-    /// <c>config.external_alert_source</c> (maps a login role to a source name), <c>config.external_alert_pending</c> (the queue
-    /// the provisioned function appends to and the service drains) and <c>config.external_alert_state</c> (which keys are firing),
-    /// plus the nullable <c>config.config_mute_rules.external_source</c> (NULL names no source). See
-    /// <see cref="ExternalAlertTables"/>. No GRANT: the <c>config</c> blanket SELECT covers the tables, and owner-only writes and
-    /// each source role's one EXECUTE are provisioning's. No Lite twin.
+    /// V180 (#5654): tables for alerts another service raises through Darling (<see cref="ExternalAlertTables"/>), plus
+    /// <c>config_mute_rules.external_source</c> (NULL names no source). No GRANT: the <c>config</c> blanket SELECT covers it
+    /// and provisioning owns the writes. No Lite twin.
     /// </summary>
     private static readonly string V180Sql = ExternalAlertTables.CreateSql;
 
     /// <summary>
-    /// V184 (#5632 Phase A) adds the tables for Level 1 investigations an alert hands to the operator's own agent, and the agent
-    /// columns on <c>config.config_notification_routes</c> (nullable or constant default, so stored routes keep their effect and a
-    /// NULL agent level names no agent). See <see cref="InvestigationTables"/>. No GRANT: the <c>config</c> blanket SELECT covers the
-    /// tables and the narrow writes are provisioning's (<c>DarlingManagedRoles</c>, <c>Darling/tools/provision-roles.sql</c>). No
-    /// Lite twin yet.
+    /// V184 (#5632): Level 1 investigation tables (<see cref="InvestigationTables"/>) and agent columns on notification routes.
+    /// No GRANT: <c>config</c> blanket SELECT covers it, writes are provisioning's. No Lite twin yet.
     /// </summary>
     private static readonly string V184Sql = InvestigationTables.CreateSql;
 
     /// <summary>
-    /// V185 (#5812) builds the open days of <c>collect.plan_regression_daily</c> as partial days.
-    /// <c>collect.plan_regression_daily_built</c> gains <c>built_through</c>, the exclusive <c>first_execution_time</c> a partial
-    /// build covered: a day's totals are its rows (by <c>last_execution_time</c>) whose first execution is below it. A partial build
-    /// is valid while <c>partial_seq = late_seq</c> and leaves <c>built_seq</c> NULL, and a whole build stamps <c>built_seq</c> and
-    /// clears both. Code that reads a day as built only while <c>built_seq = late_seq</c> reads a partial day live, and a whole
-    /// build still reads as whole whatever <c>built_through</c> holds, so no built day is invalidated. The watermark is on
-    /// <c>first_execution_time</c> because it never moves when an interval row updates (<c>last_execution_time</c> does) and the
-    /// interval table is partitioned and indexed on it, so the live half touches only rows after the watermark.
-    ///
-    /// <para>The trigger marks the open days: its upper bound is two hours before the current hour
-    /// (<see cref="PlanRegressionDaily.LateTriggerLagHours"/>), so a row whose first execution is below it moves <c>late_seq</c>
-    /// and invalidates a whole or partial build (#5631). The builder's watermark is three hours before the current hour by the
-    /// store's clock, one hour under the trigger's, so a write whose transaction began up to an hour before a build still marks
-    /// its day. Steady collection stays quiet because running and just-ended intervals start at or after the bound. That depends
-    /// on the clocks agreeing (<c>first_execution_time</c> is the monitored server's, <c>now()</c> the store's): the bound sits an
-    /// hour below a just-ended 60-minute interval's start, so a store clock up to an hour ahead stays quiet. A bigger skew, or
-    /// intervals over an hour, fires it on every apply and the open days read live: slower, never a wrong number.</para>
+    /// V185 (#5812): partial builds of open days in <c>plan_regression_daily</c>, watermarked by <c>built_through</c> on
+    /// <c>first_execution_time</c>, which updates never move and which partitions the interval table. The trigger bound is
+    /// <see cref="PlanRegressionDaily.LateTriggerLagHours"/> back, an hour above the builder's watermark. Skew between the
+    /// monitored server's clock and the store's can fire it on every apply: open days then read live, never wrong.
     /// </summary>
     private static readonly string V185Sql = $@"
 ALTER TABLE collect.plan_regression_daily_built
@@ -281,42 +198,23 @@ CREATE TRIGGER trg_plan_regression_daily_late
     EXECUTE FUNCTION collect.plan_regression_daily_mark_late();";
 
     /// <summary>
-    /// V192 (#5977, wave 1 of #5971) is the store for query tags: the tag set (<c>config.query_tags</c>), hand assignments by
-    /// <c>query_hash</c> or object, rules, the per-pass sightings of query keys and caller fields (<c>collect.query_tag_sightings</c>),
-    /// the materialised tag map the reads join (one tag per key) and the one-row version state. It is the only migration of #5971.
-    ///
-    /// <para>Deleting a tag cascades to its assignments, rules and map rows, while deleting a rule leaves its map rows until the next
-    /// rebuild. A statement-level trigger bumps <c>config.query_tag_state.rules_version</c> on a write to tags, assignments or rules.
-    /// Its function is <c>SECURITY DEFINER</c> with a pinned search_path, unlike V117's invoker-rights beacon, because the mcp role writes
-    /// the three tables and the viewer role deletes server-scoped rows on server removal, and neither holds anything on the state row.</para>
-    ///
-    /// <para>Grants are provisioning's (<c>DarlingManagedRoles</c>, <c>Darling/tools/provision-roles.sql</c>). The service writes
-    /// sightings, the map and the state row as owner. All tables are created empty. Lite twin: the DuckDB tables come in #5989.</para>
+    /// V192 (#5977, #5971): the query tag store. A statement trigger bumps <c>query_tag_state.rules_version</c>. Its function
+    /// is <c>SECURITY DEFINER</c> (unlike V117's beacon) because the mcp and viewer roles that write hold nothing on the state row.
+    /// Grants are provisioning's. Lite twin: #5989.
     /// </summary>
     private static readonly string V192Sql = QueryTagSchema.CreateSql;
 
     /// <summary>
-    /// V219 (#6750 part 3): <c>collect.query_store_self_keys</c> and its one-row <c>query_store_self_keys_state</c> backfill record
-    /// (<see cref="QueryStoreSelfKeys"/>), plus two row triggers on <c>collect.query_store_text</c> that key every writer's text
-    /// (<see cref="QueryStoreSelfKeys.TriggerSql"/>). The keys of earlier text are backfilled after start: one scan of the TOAST-heavy
-    /// table could pass the migration silence limit. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as
-    /// V173's, because <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock an older instance may be contending. No GRANT, as V168
-    /// notes. <b>No Lite twin:</b> Lite keeps the text inline.
+    /// V219 (#6750): <c>query_store_self_keys</c> and its triggers (<see cref="QueryStoreSelfKeys"/>). Earlier text is backfilled
+    /// after start, since one TOAST-heavy scan could pass the migration silence limit. <b>No Lite twin:</b> Lite keeps text inline.
     /// </summary>
     private static readonly string V219Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreSelfKeys.CreateSql + "\n" + QueryStoreSelfKeys.MarkerOnlyTriggerSql;
 
     /// <summary>
-    /// V220 (#6798): <c>idx_job_history_job_success</c> on <c>collect.job_history (server_id, job_id, run_datetime DESC) INCLUDE
-    /// (run_duration_seconds, collection_time) WHERE step_id = 0 AND run_status = 1</c>, for the per-job statistics in
-    /// <see cref="DarlingJobHistoryReader.BuildJobHistorySql"/>. Through V150's <c>idx_job_history_server_run</c> the read fetches the
-    /// server's whole range from scattered heap pages and drops step rows and other jobs. This partial index seeks the listed jobs
-    /// without the heap. A compressed chunk keeps no rows in it, so the read takes those chunks through the compressed batches'
-    /// <c>server_id</c> segment-by index.
-    ///
-    /// Plain <c>CREATE INDEX IF NOT EXISTS</c>: <c>MigrateAsync</c> runs the rung in one transaction, where
-    /// <c>timescaledb.transaction_per_chunk</c> cannot run. The build holds a SHARE lock that blocks collector inserts, so the lock
-    /// timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's.
+    /// V220 (#6798): partial index for <see cref="DarlingJobHistoryReader.BuildJobHistorySql"/>'s per-job statistics. Compressed
+    /// chunks hold no rows in it. Plain <c>CREATE INDEX</c>: <c>transaction_per_chunk</c> cannot run in the rung's transaction,
+    /// and the SHARE lock blocks collector inserts.
     /// </summary>
     private static readonly string V220Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -326,9 +224,7 @@ CREATE INDEX IF NOT EXISTS idx_job_history_job_success
     WHERE step_id = 0 AND run_status = 1;";
 
     /// <summary>
-    /// V302 (#8570): <c>idx_job_history_job_failed</c> on <c>collect.job_history (server_id, run_datetime DESC, instance_id DESC)</c>
-    /// <c>WHERE step_id = 0 AND run_status = 0</c>, the failed-outcome twin of V220's index, for the Daily Health Report's 48 hour
-    /// failed-jobs read. Failures are rare, so it has no INCLUDE columns. Plain <c>CREATE INDEX</c> and the lock timeout are V220's.
+    /// V302 (#8570): the failed-outcome twin of V220's index, for the Daily Health Report's failed-jobs read.
     /// </summary>
     private static readonly string V302Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -337,36 +233,22 @@ CREATE INDEX IF NOT EXISTS idx_job_history_job_failed
     WHERE step_id = 0 AND run_status = 0;";
 
     /// <summary>
-    /// V221 (#6800): <c>collect.query_store_hash_hourly</c>, the narrow hourly source of the fleet tag roll-up, and
-    /// <c>hash_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and reasoning are on
-    /// <see cref="QueryStoreComposeStamp.HashHourlyCreateSql"/>. The same text creates the day table <c>query_store_hash_daily</c>,
-    /// built by <see cref="QueryStoreHashDaily"/>. The hourly tick backfills: every hour whose <c>hash_built_seq</c> (NULL) differs from
-    /// <c>late_seq</c> is rebuilt. The rung scans nothing. The new column needs an ACCESS EXCLUSIVE lock on a ledger the wide table's
-    /// late-row triggers row-lock, so the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's.
+    /// V221 (#6800): the fleet tag roll-up's hourly source (<see cref="QueryStoreComposeStamp.HashHourlyCreateSql"/>), backfilled
+    /// by the tick. The new column needs ACCESS EXCLUSIVE on a ledger that late-row triggers row-lock.
     /// </summary>
     private static readonly string V221Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.HashHourlyCreateSql;
 
     /// <summary>
-    /// V239 (#7146, part 3 of #5506): <c>collect.query_store_compose_fleet</c>, the fleet rollup of the Query Store compose stamp, and
-    /// <c>fleet_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and reasoning are on
-    /// <see cref="QueryStoreComposeStamp.FleetCreateSql"/>. The hourly tick backfills every hour whose <c>fleet_built_seq</c> (NULL)
-    /// differs from <c>late_seq</c>. The rung scans nothing. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less
-    /// 20 s, as V221's, because the ALTER takes ACCESS EXCLUSIVE on a ledger that late-row triggers row-lock. <b>No Lite twin:</b> Lite
-    /// has no compose stamp.
+    /// V239 (#7146, #5506): the compose stamp's fleet rollup (<see cref="QueryStoreComposeStamp.FleetCreateSql"/>), backfilled
+    /// by the tick. The ALTER takes ACCESS EXCLUSIVE on a ledger that late-row triggers row-lock. <b>No Lite twin.</b>
     /// </summary>
     private static readonly string V239Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.FleetCreateSql;
 
     /// <summary>
-    /// V240 (#7169): six nullable <c>numeric</c> <c>_wsum</c> columns on <c>collect.query_store_top_daily</c>, one per averaged column
-    /// V161 summarizes, each <c>sum(avg_x * execution_count)</c>, so the long-window <c>get_query_store_top</c> weights Query Store
-    /// intervals by executions. V161's unweighted <c>_sum</c> and <c>_n</c> are still written but no reader uses them.
-    ///
-    /// A day built before the rung has NULL sums. The reader treats it as not built (<see cref="QueryStoreTopDaily.DayIsWeightedSql"/>),
-    /// reads it from the wide table, and the tick rebuilds it, <see cref="QueryStoreTopDaily.MaxBuildsPerTick"/> a tick, newest first.
-    /// The same test covers rollback and an older instance writing the same store. The ALTER needs an ACCESS EXCLUSIVE lock the
-    /// builder's transaction also holds, so the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V239's.
+    /// V240 (#7169): execution-weighted <c>_wsum</c> columns on <c>query_store_top_daily</c>. A day with NULL sums reads as not
+    /// built (<see cref="QueryStoreTopDaily.DayIsWeightedSql"/>) and is rebuilt, which also covers an older instance writing.
     /// </summary>
     private static readonly string V240Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + @"
@@ -379,37 +261,28 @@ ALTER TABLE collect.query_store_top_daily
     ADD COLUMN IF NOT EXISTS avg_rowcount_wsum numeric;";
 
     /// <summary>
-    /// V246 (#7609): <c>(query_hash, bucket DESC)</c> on <c>query_store_stats_corrected_hourly</c>'s materialization, for
-    /// <c>get_query_fleet_summary</c>'s hash-only filter (<see cref="TimescaleSupport.CreateQueryStoreCorrectedHourlyHashIndexSql"/>).
-    /// Non-concurrent because the rung runs in one transaction. A no-op without TimescaleDB or the view.
+    /// V246 (#7609): hash index for <c>get_query_fleet_summary</c>'s hash-only filter. Not concurrent: one transaction.
+    /// A no-op without TimescaleDB or the view.
     /// </summary>
     private static readonly string V246Sql = TimescaleSupport.CreateQueryStoreCorrectedHourlyHashIndexSql;
 
     /// <summary>
-    /// V248 (#7730): the key trigger of <c>collect.query_store_text</c> also keys the statements that builds before #7463 sent with no
-    /// marker (<see cref="SqlServerOwnStatement"/>). The state row is deleted (<see cref="QueryStoreSelfKeys.ReopenBackfillSql"/>) so
-    /// <c>RunDelayedAsync</c> backfills the earlier rows after start, and reads use the text probe until it has. No full-table scan
-    /// here. Recreating the triggers takes a SHARE ROW EXCLUSIVE lock, so the lock timeout is V219's. No Lite twin: Lite has no key table.
+    /// V248 (#7730): the text key trigger also keys statements that older builds send with no marker (#7463). Deleting the state row
+    /// makes <c>RunDelayedAsync</c> backfill, and reads use the text probe until then. No full scan here. No Lite twin.
     /// </summary>
     private static readonly string V248Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreSelfKeys.TriggerSql + "\n" + QueryStoreSelfKeys.ReopenBackfillSql;
 
     /// <summary>
-    /// V251 (#7762): the compose rollup's row trigger marks a row late from the next hour on, one hour sooner than V173's, so the
-    /// builder reads an hour at 90 minutes instead of three hours. Replaces the trigger function and recreates both triggers
-    /// (<see cref="QueryStoreComposeStamp.LateMarkOffsetZeroSql"/>), catalog-only, with V173's lock timeout. <b>No Lite twin.</b> An
-    /// older build marks and builds under the old rule, the safe side.
+    /// V251 (#7762): the compose rollup trigger marks rows late from the next hour on, so the builder reads an hour sooner
+    /// (<see cref="QueryStoreComposeStamp.LateMarkOffsetZeroSql"/>). An older build keeps the V173 rule, the safe side. No Lite twin.
     /// </summary>
     private static readonly string V251Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.LateMarkOffsetZeroSql;
 
     /// <summary>
-    /// V255 (#8106): <c>collect.wait_stats_cadence_baseline</c>, the cadence wait baseline supply. When <c>wait_stats</c> is already a
-    /// hypertable it is the continuous aggregate <c>WITH NO DATA</c> (catalog-only, transaction-safe), and the ensure sweep on the same
-    /// start gives it its policies and backfills it. Otherwise (no TimescaleDB, or a fresh store whose table converts after the
-    /// ladder) it is the plain view over <c>collect.wait_stats</c>, which the sweep replaces once the table is a hypertable.
-    /// <c>wait_stats_interval_baseline</c> is untouched and retires through <c>TimescaleSupport.SupersededBaselineRelations</c> once
-    /// the successor covers it. <b>No Lite twin:</b> Lite has no rollup tier.
+    /// V255 (#8106): <c>collect.wait_stats_cadence_baseline</c>. A continuous aggregate <c>WITH NO DATA</c> (transaction-safe) if
+    /// <c>wait_stats</c> is already a hypertable, else a plain view the ensure sweep replaces after conversion. <b>No Lite twin.</b>
     /// </summary>
     private static readonly string V255Sql = @"
 DO $$
@@ -434,11 +307,8 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V259 (#8549): <c>collect.wait_stats_daily</c>, the Daily Summary's closed-day source: per server, UTC day and wait type, the
-    /// summed positive <c>delta_wait_time_ms</c> (its <c>wait_per_spelling</c> grain). Created as V255's: the continuous aggregate on a
-    /// hypertable store (<c>WITH NO DATA</c>), else the plain view (<c>date_trunc('day')</c> for <c>time_bucket</c>) that the sweep
-    /// replaces. The start-up backfill fills closed days, not this rung, because it reads every server's rows. An older build reads raw
-    /// <c>wait_stats</c>. <b>No Lite twin:</b> Lite has no rollup tier.
+    /// V259 (#8549): <c>collect.wait_stats_daily</c>, the Daily Summary's closed-day source, shaped as V255's (aggregate or plain view).
+    /// The start-up backfill fills closed days, not the rung, which would read every server's rows. <b>No Lite twin.</b>
     /// </summary>
     /* Declared before the Scripts array on purpose: a static readonly is null until its initializer runs, and the array reads it. */
     private static readonly string V259Sql = @"
@@ -464,9 +334,8 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V273 (#8824): <c>collect.wait_stats_hourly</c>, V259's shape at hour grain, so the Daily Summary reads an open day's hours without
-    /// summing raw <c>wait_stats</c>. Created as V255's. The refresh policy's first run fills it, so there is no backfill step. An
-    /// older build reads raw <c>wait_stats</c>.
+    /// V273 (#8824): <c>collect.wait_stats_hourly</c>, V259 at hour grain for open days' hours, shaped as V255's.
+    /// The refresh policy's first run fills it.
     /// </summary>
     private static readonly string V273Sql = @"
 DO $$
@@ -486,10 +355,8 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V263 (#8549): <c>collect.job_history_oldest_daily</c>, the smallest <c>run_datetime</c> per server and UTC collection day, so the
-    /// Job History picker's "Data starts" note reads one small row per server per day instead of sorting every compressed chunk.
-    /// V259's shape, created as V255's. The start-up backfill fills closed days, not this rung, because it reads every row of the table.
-    /// An older build reads raw <c>job_history</c>. <b>No Lite twin:</b> Lite reads its oldest run from a columnar table.
+    /// V263 (#8549): <c>collect.job_history_oldest_daily</c>, the smallest <c>run_datetime</c> per server and collection day, so the
+    /// Job History "Data starts" note does not sort compressed chunks. Shaped and backfilled as V259. <b>No Lite twin.</b>
     /// </summary>
     /* Declared before the Scripts array on purpose: a static readonly is null until its initializer runs, and the array reads it. */
     private static readonly string V263Sql = @"
@@ -588,23 +455,10 @@ $rung$;";
     }
 
     /// <summary>
-    /// V277 (#8967): <c>collect.attention_events</c> becomes a TimescaleDB hypertable by SWAP, not <c>migrate_data</c>, whose rewrite
-    /// holds ACCESS EXCLUSIVE past <see cref="MigrationCommandTimeoutSeconds"/> on a big store and would fail this startup-critical
-    /// rung on every start. The rung only renames (catalog-only): the populated table and index become
-    /// <c>attention_events_legacy</c> and <c>idx_attention_events_time_legacy</c>, and an EMPTY table with the same columns and index
-    /// replaces them, which <c>TimescaleSupport.ConvertToHypertablesAsync</c> then converts. Nothing copies the legacy rows here.
-    /// <see cref="AttentionSwapSql"/> holds the text and that step runs it too, so a store that gains the extension later swaps the
-    /// same way.
-    ///
-    /// The rename runs only when the extension exists, the table is plain, no <c>_legacy</c> table exists and the table holds a row,
-    /// so every other case and a re-run do nothing. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, V171's.
-    ///
-    /// <c>collect.attention_events_legacy_copy</c> is the progress row of the copy that moves the legacy rows. It is the probe's
-    /// sentinel (created last, empty on every store), nothing here writes it, and it is never dropped, because the probe reads it and
-    /// a finished store must still read as this rung. The copy deletes its row.
-    ///
-    /// No GRANT: the managed-roles sweep re-asserts the default privileges at every start. An older build ignores the legacy table,
-    /// so until the copy ends its readers show only the rows written since the swap.
+    /// V277 (#8967): makes <c>collect.attention_events</c> a hypertable by swap, since <c>migrate_data</c> holds ACCESS EXCLUSIVE past
+    /// the command timeout. The rung only renames to <c>_legacy</c> and creates an empty table (<see cref="AttentionSwapSql"/>).
+    /// <c>attention_events_legacy_copy</c> is the copy's progress row and the probe's sentinel, so never drop it. Until the copy
+    /// ends, readers of an older build show only rows written since the swap.
     /// </summary>
     private static readonly string V277Sql = AttentionSwapSql((MigrationCommandTimeoutSeconds - 20) + "s") + @"
 
@@ -615,10 +469,9 @@ CREATE TABLE IF NOT EXISTS collect.attention_events_legacy_copy (
 );";
 
     /// <summary>
-    /// The swap of <c>collect.attention_events</c> to a table a hypertable can replace (#8967), shared by V277 and
-    /// <c>TimescaleSupport.ConvertToHypertablesAsync</c>. It runs in a transaction because the lock timeout is <c>SET LOCAL</c>. See
-    /// <see cref="V277Sql"/> for when it does nothing. The hypertable check goes through <c>EXECUTE</c> so
-    /// <c>timescaledb_information</c> is parsed only on a store that has it.
+    /// The swap of <c>collect.attention_events</c> to a hypertable-ready table (#8967), shared by V277 and
+    /// <c>ConvertToHypertablesAsync</c>. See <see cref="V277Sql"/>. It needs a transaction because of <c>SET LOCAL</c>, and
+    /// <c>EXECUTE</c> keeps <c>timescaledb_information</c> unparsed on stores without it.
     /// </summary>
     internal static string AttentionSwapSql(string lockTimeout) => "SET LOCAL lock_timeout = '" + lockTimeout + @"';
 DO $swap$
@@ -656,17 +509,10 @@ END
 $swap$;";
 
     /// <summary>
-    /// V279 (#8570): <c>collect.query_store_stats_corrected_hourly</c> compresses ordered by <c>query_hash, bucket DESC</c>, the order
-    /// <see cref="TimescaleSupport.EnableAggregateCompressionSql(string)"/> gives a fresh store, so the Query Store fleet summary and
-    /// top list read one query's hours from one batch through the <c>query_hash</c> min/max metadata.
-    ///
-    /// <c>collect.aggregate_compression_order_history</c> records each change with its outcome and is the rung's sentinel (plain
-    /// table, never purged, naive UTC). The ALTER runs only when TimescaleDB is installed and the aggregate already compresses, and
-    /// only chunks compressed afterwards take the new order. A release before TimescaleDB 2.14 refuses it while compressed chunks
-    /// exist: the rung records <c>skipped</c> with the message and the aggregate keeps <c>bucket DESC</c>, with correct reads.
-    /// <c>lock_not_available</c> is re-raised so the runner's lock retry handles a busy materialization.
-    ///
-    /// Declared above <see cref="Scripts"/> because static fields initialize in textual order and the ladder reads this one when built.
+    /// V279 (#8570): <c>query_store_stats_corrected_hourly</c> compresses ordered by <c>query_hash, bucket DESC</c>, as a fresh
+    /// store does, so one query's hours sit in one batch. Older chunks keep their order. TimescaleDB before 2.14 refuses the ALTER
+    /// while compressed chunks exist: recorded as <c>skipped</c>. <c>aggregate_compression_order_history</c> is the sentinel.
+    /// Declared above <see cref="Scripts"/>: static fields initialize in textual order.
     /// </summary>
     private static readonly string V279Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -701,17 +547,8 @@ END
 $$;";
 
     /// <summary>
-    /// V280 (#8570): <c>idx_plan_correction_server_db_query_time</c> on <c>collect.plan_correction (server_id, database_name, query_id,
-    /// collection_time DESC) WHERE recommendation_name IS NOT NULL</c>, for the recommendation half of the force-plan target read
-    /// (<c>DarlingForcePlanTargetStateReader.SqlTemplate</c>'s <c>apc_latest</c>). V46's <c>idx_plan_correction_time</c> reads the
-    /// server's whole 24 hours and drops other queries' rows afterwards, because no index leads on the database and query. The
-    /// statement's own <c>recommendation_name IS NOT NULL</c> implies the partial predicate, so the planner seeks each target query
-    /// newest first.
-    ///
-    /// Plain <c>CREATE INDEX IF NOT EXISTS</c>, V220's shape: neither <c>CONCURRENTLY</c> nor <c>timescaledb.transaction_per_chunk</c>
-    /// can run in the rung's one transaction. The build holds a SHARE lock on the uncompressed chunks that blocks collector inserts, so
-    /// the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's and V220's. Valid on a plain table and a
-    /// hypertable.
+    /// V280 (#8570): partial index on <c>collect.plan_correction</c> for the force-plan target read (<c>apc_latest</c>), which
+    /// V46's time index cannot seek by database and query. Plain <c>CREATE INDEX</c> as V220's: one transaction.
     /// </summary>
     private static readonly string V280Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -720,22 +557,14 @@ CREATE INDEX IF NOT EXISTS idx_plan_correction_server_db_query_time
     WHERE recommendation_name IS NOT NULL;";
 
     /// <summary>
-    /// V291 (#9215): the covering <c>(server_id, bucket DESC)</c> index on <c>query_store_stats_corrected_hourly</c>'s materialization,
-    /// replacing the plain <c>(server_id, bucket)</c> group index. See
-    /// <see cref="TimescaleSupport.CreateQueryStoreCorrectedHourlyServerCoveringIndexSql"/>: a no-op on a store without TimescaleDB or
-    /// the view, and a fresh store gets the index when the view is created.
+    /// V291 (#9215): covering <c>(server_id, bucket DESC)</c> index replacing the group index
+    /// (<see cref="TimescaleSupport.CreateQueryStoreCorrectedHourlyServerCoveringIndexSql"/>). A no-op without TimescaleDB or the view.
     /// </summary>
     private static readonly string V291Sql = TimescaleSupport.CreateQueryStoreCorrectedHourlyServerCoveringIndexSql;
 
     /// <summary>
-    /// V292 (#9223): <c>ix_qs_corrected_daily_hash_bucket</c>, a covering <c>(query_hash, bucket DESC)</c> index on the corrected daily
-    /// Query Store rollup's materialization, for the hash-only filter of the <c>mid</c> arm of <c>get_query_fleet_summary</c>'s
-    /// statement. Its newest chunks are still uncompressed and had no index on the hash. The hourly rollup got the same index in V246
-    /// and V284.
-    ///
-    /// One build per chunk under a SHARE lock (blocks the refresh's writes, not reads) with V246's lock timeout
-    /// (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). No narrow index of this name exists, so unlike V284 nothing is dropped.
-    /// A catalog read when the index exists, and a no-op without TimescaleDB or the view.
+    /// V292 (#9223): covering <c>(query_hash, bucket DESC)</c> index on the corrected daily Query Store rollup, whose newest
+    /// uncompressed chunks had none for the hash-only filter. The SHARE lock blocks refresh writes. A no-op without the view.
     /// </summary>
     private static readonly string V292Sql = TimescaleSupport.CreateQueryStoreCorrectedDailyHashCoveringIndexSql;
 
@@ -743,33 +572,16 @@ CREATE INDEX IF NOT EXISTS idx_plan_correction_server_db_query_time
     internal const string AttentionCountIndexName = "idx_attention_events_count_time";
 
     /// <summary>
-    /// V293 (#9277): <c>idx_attention_events_count_time</c>, a partial index on the <c>event_kind = 'count'</c> rows of
-    /// <c>collect.attention_events</c> with <c>attention_count</c> included. <c>get_client_timeouts</c> sums those one-per-run rows, and
-    /// without the index reads the whole <c>(server_id, collection_time)</c> range and drops the sampled events after the heap fetch.
-    /// With it the read is an index-only scan.
-    ///
-    /// One build under a SHARE lock (blocks the collector's writes, not reads) with V246's lock timeout
-    /// (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). The rung runs under <see cref="V293CommandTimeoutSeconds"/>: on a store
-    /// without TimescaleDB, or one whose start-path swap to a hypertable has not yet taken its lock, the table is one plain heap read
-    /// in one statement, and service start waits up to that bound for the rung before collectors start. A catalog read when the index
-    /// exists.
+    /// V293 (#9277): partial index on the <c>event_kind = 'count'</c> rows of <c>attention_events</c>, so <c>get_client_timeouts</c>
+    /// is index-only. The SHARE lock blocks collector writes, and one unconverted plain table is a single build, so it runs under
+    /// <see cref="V293CommandTimeoutSeconds"/> and service start can wait for it.
     /// </summary>
     private static readonly string V293Sql = "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + TimescaleSupport.CreateAttentionCountIndexSql;
 
     /// <summary>
-    /// V294 (#9284): <c>collect.query_store_stats_corrected_daily</c> compresses ordered by <c>query_hash, bucket DESC</c>, the order
-    /// <see cref="TimescaleSupport.EnableAggregateCompressionSql(string)"/> gives a fresh store and V279 gave the hourly rollup.
-    /// Without min/max metadata on <c>query_hash</c>, a compressed daily chunk decompresses every batch for a one-hash read (the
-    /// <c>mid</c> arm of <c>get_query_fleet_summary</c>'s statement) unless it has a bloom filter, which only a chunk compressed after
-    /// V292's index gets.
-    ///
-    /// Same shape as <see cref="V279Sql"/>: the ALTER is catalog-only and runs only when TimescaleDB is installed and the rollup
-    /// already compresses, chunks compressed earlier keep <c>bucket DESC</c>, a refusal is recorded as <c>skipped</c> while reads stay
-    /// correct, and <c>lock_not_available</c> is re-raised for the runner's lock retry. Each outcome is a row in
-    /// <c>collect.aggregate_compression_order_history</c>.
-    ///
-    /// The rung's sentinel is <c>ix_aggregate_compression_order_history_view</c> on that history table, which exists on every store
-    /// since V279, so the mark is found by catalog with or without TimescaleDB. It also serves a read of one aggregate's latest outcome.
+    /// V294 (#9284): <c>query_store_stats_corrected_daily</c> compresses ordered by <c>query_hash, bucket DESC</c>, same shape as
+    /// <see cref="V279Sql"/>. Without min/max metadata on <c>query_hash</c> a one-hash read decompresses every batch.
+    /// The sentinel is <c>ix_aggregate_compression_order_history_view</c>, which needs no TimescaleDB.
     /// </summary>
     private static readonly string V294Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -799,47 +611,25 @@ END
 $$;";
 
     /// <summary>
-    /// V296 (#9280): <c>collect.query_store_top_hourly</c>, the hourly summary the Query Store statement list's daily read serves its
-    /// edge hours from, and <c>top_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and reasoning are on
-    /// <see cref="QueryStoreComposeStamp.TopHourlyCreateSql"/>. The hourly tick backfills every hour whose <c>top_built_seq</c> (NULL)
-    /// differs from <c>late_seq</c>. The rung scans nothing. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less
-    /// 20 s, as V173's, V221's and V239's, because the ALTER takes ACCESS EXCLUSIVE on a ledger that late-row triggers row-lock.
-    /// <b>No Lite twin:</b> Lite has no compose stamp.
+    /// V296 (#9280): <c>collect.query_store_top_hourly</c> (<see cref="QueryStoreComposeStamp.TopHourlyCreateSql"/>), backfilled
+    /// by the tick. The ALTER takes ACCESS EXCLUSIVE on a ledger that late-row triggers row-lock. <b>No Lite twin.</b>
     /// </summary>
     private static readonly string V296Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.TopHourlyCreateSql;
 
     /// <summary>
-    /// V284 (#9149): covering hash indexes for the fleet summary's hourly reads. <c>get_query_fleet_summary</c> sums three columns per
-    /// (server, database) of one query hash over the newest days of the hourly rollups, which the daily rollup cannot serve without
-    /// changing the answer, and read one heap page per row through a plain (query_hash, bucket) index. The rung gives
-    /// <c>query_stats_interval_hourly</c> and <c>query_stats_hourly</c> a covering <c>(query_hash, bucket DESC)</c> index and replaces
-    /// V246's index on <c>query_store_stats_corrected_hourly</c> with a covering one of the same name, built under a temporary name and
-    /// renamed after the old one is dropped, so readers keep an index. The plan cache materializations keep their group indexes.
-    ///
-    /// One build per materialization under a SHARE lock (blocks the refresh's writes, not reads) with V246's lock timeout
-    /// (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). The non-concurrent <c>DROP INDEX</c> of V246's index takes ACCESS
-    /// EXCLUSIVE until commit, so reads wait for that tail and the rung must get past open readers inside the lock timeout. A catalog
-    /// read when the indexes exist, and a no-op without TimescaleDB or the views.
+    /// V284 (#9149): covering hash indexes for <c>get_query_fleet_summary</c>'s hourly reads. V246's index is replaced via a
+    /// temporary name and rename so readers keep one. <c>DROP INDEX</c> takes ACCESS EXCLUSIVE to commit, so reads wait for that tail.
+    /// A no-op without TimescaleDB or the views.
     /// </summary>
     private static readonly string V284Sql =
         TimescaleSupport.CreateQueryStoreCorrectedHourlyHashCoveringIndexSql + "\n" + TimescaleSupport.CreateQueryStatsHourlyHashCoveringIndexesSql;
 
     /// <summary>
-    /// V281 (#9043): <c>collect.query_store_text_seen</c>, the narrow table that holds the Query Store text liveness stamp
-    /// (<see cref="QueryStoreTextSeen"/>), so the per-collection touch writes a small row instead of a new copy of a text row and its
-    /// trigrams.
-    ///
-    /// Order in the rung's one transaction: the table with no key, the statement trigger on <c>collect.query_store_text</c> that writes
-    /// the seen row of every inserted text row, the backfill, the primary key, then the foreign key (<c>ON DELETE CASCADE</c>). The
-    /// constraints come last because loading into a keyed table is far slower. <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock
-    /// held to the commit, so no insert falls between the trigger and the backfill. The lock timeout is
-    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's and V219's. The time follows the text table's main heap, so
-    /// this is one of the floor-setting rungs of <see cref="MigrationLockWaitTimeoutSeconds"/>.
-    ///
-    /// An older build keeps stamping and pruning on <c>query_store_text.last_seen</c> and never reads the seen table. The trigger stays
-    /// and the cascade removes the seen rows of text rows it prunes. See <see cref="QueryStoreTextSeen.TextRowRefreshHours"/> for what
-    /// keeps its first prune from retiring live text.
+    /// V281 (#9043): <c>query_store_text_seen</c>, a narrow liveness-stamp table (<see cref="QueryStoreTextSeen"/>).
+    /// Keys are added after the backfill because loading a keyed table is far slower, and the trigger's SHARE ROW EXCLUSIVE lock
+    /// lets no insert slip between. A floor-setting rung of <see cref="MigrationLockWaitTimeoutSeconds"/>. An older build
+    /// keeps using <c>last_seen</c>, see <see cref="QueryStoreTextSeen.TextRowRefreshHours"/>.
     /// </summary>
     private static readonly string V281Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n"
@@ -850,15 +640,9 @@ $$;";
         + QueryStoreTextSeen.ForeignKeySql;
 
     /// <summary>
-    /// V288 (#9151): <c>idx_collection_log_watermark</c> (V150) gains <c>INCLUDE (rows_collected)</c>, so the Fleet Custom View panels'
-    /// collector-estimate read, which counts the rows each collector last wrote, stops taking one heap page per log row. The
-    /// newest-row lookups that end in <c>LIMIT 1</c> read the same leading keys and keep their plan.
-    ///
-    /// The rung builds the covering index under <c>idx_collection_log_watermark_new</c>, drops the narrow one and renames, so readers
-    /// always have an index (the viewer's V150 sentinel holds). The build holds a SHARE lock on <c>collect.collection_log</c> under
-    /// V152's lock timeout (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). The non-concurrent <c>DROP INDEX</c> takes ACCESS
-    /// EXCLUSIVE until commit, so reads wait for that tail and the rung must get past open readers inside the lock timeout. A store that
-    /// already has the covering index (the name with more attributes than keys) gets a catalog read.
+    /// V288 (#9151): <c>idx_collection_log_watermark</c> gains <c>INCLUDE (rows_collected)</c>, so the collector-estimate read
+    /// skips the heap. Built under <c>_new</c>, then drop and rename, so readers always have an index (V150's sentinel).
+    /// <c>DROP INDEX</c> takes ACCESS EXCLUSIVE to commit.
     /// </summary>
     private static readonly string V288Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -888,20 +672,10 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V298 (#9304): <c>collect.query_text_dim_seen</c> and <c>collect.query_plan_dim_seen</c>, the narrow tables that hold the payload
-    /// dimension tables' liveness stamp (<see cref="PayloadDimensionSeen"/>), V281's rung (<see cref="V281Sql"/>) applied to the two
-    /// dimensions.
-    ///
-    /// Order in the one transaction: the lock timeout, then per dimension the stamp table with no key, the statement trigger, the
-    /// backfill, the primary key, the foreign key (<c>ON DELETE CASCADE</c>) and the index on the stamp's <c>last_seen</c>. Last, each
-    /// dimension's own <c>idx_{dim}_last_seen</c> is dropped, because the GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) orders
-    /// by the stamp table's index. The dimension's <c>last_seen</c> column stays for an older build. The trigger's SHARE ROW EXCLUSIVE
-    /// lock and the lock timeout are V281's.
-    ///
-    /// An older build stamps and prunes on the dimension row's own <c>last_seen</c> and never reads the stamp tables, so its prune scans
-    /// the dimension. The triggers stay. The foreign key removes the stamp rows of rows it prunes until V326 drops it
-    /// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), after which this build's GC deletes a stamp with no dimension row. See
-    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> for what keeps its first prune from retiring live content.
+    /// V298 (#9304): liveness-stamp tables for the two payload dimensions (<see cref="PayloadDimensionSeen"/>), shaped as
+    /// <see cref="V281Sql"/>. It drops each dimension's <c>last_seen</c> index, since the GC orders by the stamp's, but keeps the
+    /// column for older builds. V326 drops the foreign key (<see cref="PayloadDimensionSeenForeignKeyDrop"/>). See
+    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> for older-build pruning.
     /// </summary>
     private static readonly string V298Sql = PayloadDimensionSeen.RungSql(MigrationCommandTimeoutSeconds - 20);
 
