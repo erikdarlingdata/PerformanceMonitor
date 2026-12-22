@@ -420,6 +420,7 @@ public sealed class ServerAddViewerRoleLiveTests : IDisposable
 
             var changes = new (string Label, DarlingMcpServerAdminTools.EditColumnValue Change)[]
             {
+                ("host", Col("host", NpgsqlTypes.NpgsqlDbType.Text, "moved-host")),
                 ("port", Col("port", NpgsqlTypes.NpgsqlDbType.Integer, 1444)),
                 ("database", Col("database", NpgsqlTypes.NpgsqlDbType.Text, "other")),
                 ("read_only_intent", Col("read_only_intent", NpgsqlTypes.NpgsqlDbType.Boolean, true)),
@@ -429,6 +430,12 @@ public sealed class ServerAddViewerRoleLiveTests : IDisposable
                 ("trust_server_certificate", Col("trust_server_certificate", NpgsqlTypes.NpgsqlDbType.Boolean, true)),
                 ("multi_subnet_failover", Col("multi_subnet_failover", NpgsqlTypes.NpgsqlDbType.Boolean, true)),
             };
+
+            /* A new identity field needs a case here. The edit call cannot change engine, and the replica has its own
+               test (StoreServerPasswordRulesLiveTests). */
+            Assert.Equal(
+                typeof(PerformanceMonitor.Darling.Storage.ServerConnectionIdentity).GetProperties().Length,
+                changes.Length + 2);
 
             foreach (var (label, change) in changes)
             {

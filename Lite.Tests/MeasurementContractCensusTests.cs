@@ -32,7 +32,7 @@ namespace PerformanceMonitorLite.Tests;
 /// at comparison; gauges never delta'd" — seven rules, and #3614 added the eighth ("a host restart seeds
 /// EVERY delta family, keys and pass window"). The review that produced the issue numbered TEN, and two of
 /// its numbers reached the tree: <see cref="DeltaFamilyIntervalColumnTests"/> calls the interval rule
-/// <b>rule 4</b> and <see cref="DeltaFamilySeedingCensusTests"/> calls the seeding rule <b>rule 7</b>. The
+/// <b>rule 4</b> and the seeding tests call the seeding rule <b>rule 7</b>. The
 /// review's own enumeration was never written into the issue or its comments, and the body's order cannot be
 /// the review's (the interval rule is FIRST in the body and fourth in the review; the epoch rule is fourth
 /// in the body and cannot be seventh). So: 4 and 7 keep their numbers, the six remaining named rules take the
@@ -116,9 +116,9 @@ namespace PerformanceMonitorLite.Tests;
 /// twin sweeps all four Darling trees, because a Service tool's reader field is populated by a
 /// <c>Darling.Storage</c> alias the <c>lite</c> filter cannot reach.</description></item>
 /// <item><description><b>A host restart seeds EVERY delta family, keys and pass window.</b> <b>PINNED</b> by
-/// <see cref="DeltaFamilySeedingCensusTests"/> (#3614, #3630): both hosts' seeders against the calculator's
-/// family list, byte-identical shared reads, per-family guards, <c>ClearServer</c> on both remove paths.
-/// Left alone here.</description></item>
+/// <c>Seed_EveryDeltaFamilyLiteStores_HasABaselineAfterARestart</c> and
+/// <c>Seed_EveryDeltaFamily_HasABaselineAfterARestart</c> (#3614, #3630): each host's seeder against the
+/// calculator's family list. Left alone here.</description></item>
 /// <item><description><b>Gauges are never delta'd.</b> A perfmon counter whose <c>cntr_type</c> is a gauge
 /// (Total Server Memory (KB), Memory Grants Pending, Processes blocked…) is a level, and differencing it turns a
 /// falling level into a fake counter reset. Darling V132 / Lite v62 store the type; the behaviour is covered in
