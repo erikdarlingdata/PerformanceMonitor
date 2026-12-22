@@ -24,8 +24,6 @@ public sealed partial class PgTargetRelationshipGraph
 
     private partial void BuildGrowthEdges()
     {
-        /* filled by lane 38 of #3691. */
-
         /* growth → bloat trend, same database: is the growth dead space? */
         AddEdge(PgTargetFactKeys.DatabaseGrowth, PgTargetFactKeys.BloatTrend, GrowthCategory,
             "PG_BLOAT_TREND fired on a table in a database this trend names: part of the growth is dead space autovacuum has not reclaimed, so the bloat card's levers come before any storage decision",

@@ -12,25 +12,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one rule for "current" in the PostgreSQL state reads (#7878, #7910): a stored row is current only if it came from the collector's
-/// newest successful run for the server. A row from an earlier run is the last thing seen before the state cleared or the object was
-/// dropped, and must not be presented as present.
-///
-/// <para>The log, not the data table: these collectors write no row for an absent state (xmin and autovacuum store nothing when nothing is
-/// wrong), so the newest data row cannot say whether a later capture found nothing. Only <c>collection_log</c> has one row per run.</para>
-///
-/// <para>The second-newest run, not the newest: a row is stamped when its run starts and the run's <c>collection_log</c> row when it ends
-/// (<c>DarlingObservability.LogCollectionAsync</c>), so comparing with the newest run's log time would call every row of the newest run
-/// stale. A row belongs to the newest run exactly when it was written after the run before it ended, so the cut is the second-newest
-/// SUCCESS run's log time. With fewer than two SUCCESS runs in the window every row is current. A skipped log write only makes the rule keep
-/// a row, never drop one.</para>
-///
-/// <para>Runs that skipped a database do not count: the per-database autovacuum collector logs SUCCESS when some databases failed to read
-/// and records the loss only in the run's note. Counting such a run would call every table of the skipped database cleared, so a database
-/// that fails every cycle leaves fewer than two eligible runs and every row is current.</para>
-///
-/// <para>The window end is the caller's <c>$3</c>, so an as-of read judges "current" at that instant. $1 server_id, $2/$3 window (naive
-/// UTC): the parameters every reader here binds.</para>
+/// The one rule for "current" in the PostgreSQL state reads (#7878, #7910): a row is current only if it came from the
+/// collector's newest successful run for the server, else it may show a state that cleared or an object that was dropped.
+/// <para>It reads <c>collection_log</c>, not the data table: these collectors write no row for an absent state (xmin, autovacuum).</para>
+/// <para>The cut is the SECOND-newest SUCCESS run's log time: rows are stamped at run start and the log row at run end
+/// (<c>DarlingObservability.LogCollectionAsync</c>), so the newest log time would call the newest run's rows stale. With
+/// fewer than two SUCCESS runs in the window every row is current. A skipped log write only keeps a row, never drops one.</para>
+/// <para>Runs that skipped a database do not count: per-database autovacuum logs SUCCESS and notes the loss, which would call
+/// that database's tables cleared. A database failing every cycle leaves fewer than two runs, so every row is current.</para>
+/// <para>The window end is the caller's <c>$3</c>, so an as-of read judges "current" then. $1 server_id, $2/$3 window (naive
+/// UTC), as every reader here binds.</para>
 /// </summary>
 public static class PgCurrentCapture
 {

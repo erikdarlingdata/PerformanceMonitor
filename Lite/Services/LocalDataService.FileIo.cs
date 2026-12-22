@@ -183,13 +183,12 @@ HAVING COUNT(rated_reads) > 0
 ORDER BY lower(database_name), database_name, file_name, 3";
 
     /// <summary>
-    /// Gets file I/O latency trend data by file for charting (top 10 files by reads and top 10 by writes).
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES. The top-10 ranking (<c>top_files</c>) scans the whole
-    /// call window unbucketed, and only the per-collection SELECT beneath it buckets. Latency is a ratio (summed stall over summed operations),
-    /// so it needs no interval arithmetic. A <c>rated</c> row is one whose stored interval is not the #3540 sentinel 0, nulled (not filtered) so
-    /// an unrated row still counts toward <c>collection_count</c>, as in <see cref="WaitTrendsSql"/>. <c>HAVING</c> drops a bucket with no rated
-    /// row, so it stays absent, not 0. When EVERY bucket returned holds one physical collection, each point is stamped at its raw
-    /// <c>first_collection_time</c> instead of the grid line, and a single merged bucket anywhere (any file) keeps <c>bucket_start</c> throughout.</para>
+    /// File I/O latency trend by file (top 10 by reads and top 10 by writes).
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s budget per series. <c>top_files</c> ranks over the whole
+    /// window unbucketed. A row whose stored interval is the #3540 sentinel 0 is nulled, not filtered, so it still counts
+    /// toward <c>collection_count</c> (see <see cref="WaitTrendsSql"/>). <c>HAVING</c> drops a bucket with no rated row, so
+    /// it is absent, not 0. Points stamp at <c>first_collection_time</c> only when every bucket of every file holds one
+    /// collection, else at <c>bucket_start</c>.</para>
     /// </summary>
     public async Task<List<FileIoTrendPoint>> GetFileIoLatencyTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, IReadOnlyList<string>? databaseNames = null)
     {
@@ -261,11 +260,10 @@ ORDER BY lower(database_name), database_name, file_name, 3";
     }
 
     /// <summary>
-    /// #6970: the Overview timeline's I/O Latency row draws one ops-weighted read-latency line, so it needs one row per bucket, not per file per
-    /// bucket. This is <see cref="FileIoLatencyTrendSqlFor"/> with its final SELECT folded to that line: summed stall and reads over the file
-    /// buckets that had reads, as <c>IoLatencyWeighting.Weighted</c> does to the per-file points. A bucket whose files all had no reads still
-    /// comes back with 0 stall and 0 reads, because the line draws it as 0. Groups are (bucket_start, first_collection_time) so the caller stamps
-    /// at <c>first_collection_time</c> when <c>max_collection_count</c> is 1 on every row, otherwise at <c>bucket_start</c>.
+    /// #6970: the Overview I/O Latency line, one row per bucket: <see cref="FileIoLatencyTrendSqlFor"/> summed over the file
+    /// buckets that had reads, as <c>IoLatencyWeighting.Weighted</c> does. A bucket with no reads comes back as 0 stall and
+    /// 0 reads (drawn as 0). The caller stamps at <c>first_collection_time</c> when <c>max_collection_count</c> is 1 on every
+    /// row, else at <c>bucket_start</c>.
     /// </summary>
     internal static string FileIoOverviewLatencyTrendSqlFor(string dbClause) => $@"{FileIoLatencyRatedCtesFor(dbClause)},
 file_buckets AS (
@@ -421,13 +419,12 @@ HAVING COUNT(rated_seconds) > 0
 ORDER BY file_label, 2";
 
     /// <summary>
-    /// Gets file I/O throughput trend data (MB/s) by file for charting. Divides by each row's stored sample_interval_seconds. A pre-v60 row
-    /// with none falls back to the LAG() over collection_time (#3540).
-    /// <para>#3653 (#3540 rule 1, readers NULL-not-0 on unknowable): the two rate arms end at <c>END</c>, not <c>ELSE 0</c>.</para>
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES. The LAG-derived interval is computed once over the RAW
-    /// per-collection rows (<c>with_interval</c>) before bucketing. A bucket's rate is summed bytes over summed rated seconds (time-weighted,
-    /// never an average of per-collection rates), and a bucket with no rated collection is dropped (<c>HAVING</c>). Singleton stamping follows
-    /// <see cref="WaitTrendsSql"/>'s rule.</para>
+    /// File I/O throughput trend (MB/s) by file. Divides by the stored sample_interval_seconds. A pre-v60 row without one
+    /// falls back to LAG() over collection_time (#3540).
+    /// <para>#3653: an unknowable rate is NULL, not 0.</para>
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s budget per series. The LAG interval is computed over raw rows
+    /// before bucketing. A bucket's rate is summed bytes over summed rated seconds, and one with no rated collection is
+    /// dropped. Singleton stamping follows <see cref="WaitTrendsSql"/>.</para>
     /// </summary>
     public async Task<List<FileIoThroughputPoint>> GetFileIoThroughputTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
     {

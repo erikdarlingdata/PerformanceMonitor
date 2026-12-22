@@ -49,15 +49,10 @@ public enum LiteRecommendationsState
 }
 
 /// <summary>
-/// A single recommendation rendered as a card: a WPF-free DTO wrapping a <see cref="LiteRecommendationItem"/> plus the
-/// display and visibility flags the XAML binds to.
-///
-/// <para>
-/// Lite is advise-only (#2138): its store is a per-workstation DuckDB file and cannot hold a shared remediation journal, so
-/// there is no Apply button. There is also no "Open in Active Queries" deep-link, because the surface is a shared tab with
-/// a server selector. Every card offers "Ask AI" (copies an MCP investigation prompt) and cards with a derivable copy-paste
-/// statement also offer "Copy fix".
-/// </para>
+/// One recommendation as a card: a WPF-free DTO wrapping a <see cref="LiteRecommendationItem"/> plus display flags.
+/// <para>Lite is advise-only (#2138): a per-workstation DuckDB store cannot hold a shared remediation journal, so there is no
+/// Apply button. The shared tab has a server selector, so no "Open in Active Queries" link. Cards offer "Ask AI", and
+/// "Copy fix" when a statement can be derived.</para>
 /// </summary>
 public sealed class LiteRecommendationCardViewModel
 {
@@ -303,12 +298,10 @@ public sealed class LiteRecommendationsViewModel
             RecommendationCardCore.WindowEmptyText(engineMessage));
 
     /// <summary>
-    /// The clock one server's cards convert on (#4766): the server's own clock once collected (<paramref name="collected"/>,
-    /// from <c>server_properties</c>), else the clock of that SERVER'S OWN open tab (<paramref name="openTabClock"/>), else the
-    /// machine's (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>). Before the first
-    /// <c>server_properties</c> row the server tab keeps the connect probe's fixed offset, so its cards keep it too rather than
-    /// dropping to UTC. Never the ACTIVE tab's clock: this tab has its own server selector, and another server's zone puts the
-    /// cards an hour or more off. The MCP tools keep their own UTC fallback (<c>McpServerLocalWindow.ClockForAsync</c>).
+    /// The clock one server's cards convert on (#4766): the collected server clock (<paramref name="collected"/>), else that
+    /// SERVER'S OWN open tab's (<paramref name="openTabClock"/>, the connect probe's offset), else the machine's
+    /// (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>). Never the ACTIVE tab's: this tab has its own
+    /// selector. MCP tools keep their own UTC fallback (<c>McpServerLocalWindow.ClockForAsync</c>).
     /// </summary>
     internal static ServerClock CardClock(ServerClock? collected, ServerClock? openTabClock) =>
         ServerTimeHelper.ClockForServer(collected, openTabClock);

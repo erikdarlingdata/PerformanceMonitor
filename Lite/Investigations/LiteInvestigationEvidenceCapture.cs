@@ -1220,7 +1220,7 @@ ORDER BY collection_time DESC";
     /// </summary>
     internal const int MinReportXmlChars = 64;
 
-    /// <summary>XML kept as written (<c>&lt;</c>, not its <c><</c> escape), as the jsonb column prints it, so the cap counts
+    /// <summary>XML kept as written (<c>&lt;</c>, not its <c>\u003C</c> escape), as the jsonb column prints it, so the cap counts
     /// what is stored.</summary>
     private static readonly JsonSerializerOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 

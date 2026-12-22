@@ -18,14 +18,12 @@ using System.Security.Principal;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// <c>--grant-cert-key-access &lt;thumbprint&gt;</c> (#7718): gives the service account Read on the private key of a certificate
-/// in a Windows certificate store, so the <c>store</c> form of <c>web.network.tls</c> and <c>mcp.network.tls</c> can open it. It
-/// is the command form of certlm.msc &gt; All Tasks &gt; Manage Private Keys.
+/// <c>--grant-cert-key-access &lt;thumbprint&gt;</c> (#7718): gives the service account Read on the private key of a
+/// Windows-store certificate, so the <c>store</c> form of <c>web.network.tls</c> and <c>mcp.network.tls</c> can open it.
 ///
 /// <list type="bullet">
-/// <item>It grants Read only (<see cref="ReadMask"/>, the bits <c>icacls (R)</c> grants) to one account: the service's registered
-/// account, or the one <c>--account</c> names. It refuses every group: broad principals by SID (<see cref="IsBroadPrincipal"/>)
-/// and every other group by what Windows says the SID names (<see cref="RefuseByKind"/>).</item>
+/// <item>It grants Read only (<see cref="ReadMask"/>) to one account: the service's registered account, or the one
+/// <c>--account</c> names. It refuses every group (<see cref="IsBroadPrincipal"/> by SID, <see cref="RefuseByKind"/> the rest).</item>
 /// <item>It adds one allow entry after the explicit entries and before the inherited ones, keeps every existing entry and never
 /// replaces the DACL.</item>
 /// <item>It changes nothing without elevation for <c>LocalMachine</c>, when the account already has Read, or when an explicit
@@ -34,8 +32,8 @@ namespace PerformanceMonitor.Darling.Service.Hosting;
 /// <item>It reads and writes the key's security descriptor, never its bytes.</item>
 /// </list>
 ///
-/// <para>The pure parts take no machine state, so tests run them over in-memory descriptors and self-signed certificates.
-/// <see cref="OpenKeyTarget"/>, <see cref="ResolveAccount"/> and <see cref="RunForReal"/> are the Windows half.</para>
+/// <para>The pure parts take no machine state so tests can run them. <see cref="OpenKeyTarget"/>,
+/// <see cref="ResolveAccount"/> and <see cref="RunForReal"/> are the Windows half.</para>
 /// </summary>
 internal static class DarlingTlsKeyAccess
 {
@@ -259,11 +257,9 @@ internal static class DarlingTlsKeyAccess
     /* ---- PURE: who may be granted, and the one new entry ---- */
 
     /// <summary>
-    /// True for a principal that stands for many accounts, by SID alone: Everyone, Users, Authenticated Users, Interactive,
-    /// Network, Batch, Service, Anonymous, the terminal server, remote and console logon groups, ALL SERVICES, application package
-    /// groups, Guests, Power Users, Remote Desktop Users, IIS_IUSRS, Remote Management Users, and a domain's Domain Users, Domain
-    /// Guests and Domain Computers. The command refuses these whatever <c>--account</c> says (#7718): a TLS private key is read by
-    /// the service account alone. <see cref="RefuseByKind"/> is the second check and refuses every other group.
+    /// True for a principal that stands for many accounts, by SID alone. The command refuses these whatever <c>--account</c>
+    /// says, because a TLS private key is read by the service account alone (#7718).
+    /// <see cref="RefuseByKind"/> is the second check and refuses every other group.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static bool IsBroadPrincipal(SecurityIdentifier sid)

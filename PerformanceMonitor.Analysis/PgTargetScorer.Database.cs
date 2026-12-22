@@ -11,24 +11,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_database</c>: the per-database counter facts from the one <c>pg_database_stats</c> read. <c>PG_TPS</c> is
-/// context (0), and <c>PG_DEADLOCK_RATE</c> grades deadlocks per observed hour. <c>PG_HIT_RATIO</c> is declared and never
-/// emitted (the hit ratio is an arm of <c>PG_BUFFER_CACHE_PRESSURE</c>) and scores 0 should a row carry the key.
-///
-/// <para>The two deadlock bars are the alert band's, and the lineage is MEASURED:
-/// <c>ServerHealthThresholds.DeadlockWarnPerHourDefault</c> / <c>DeadlockCriticalPerHourDefault</c>
-/// (<c>PerformanceMonitor.Common/ServerHealthBands.cs</c>, #3368). The fleet card bands a PostgreSQL server's
-/// <c>FleetPgDeadlockSql</c> difference on the same tiers (<c>DarlingFleetReader</c>), so the analysis rate and the card
-/// a reader is sent to agree. The values are repeated rather than bound because this assembly references nothing (see
-/// <c>PostgresOutagePredictorThresholds</c>), and <c>PgTargetTempTests</c> pins the two pairs equal, as
-/// <c>FactScorerTests</c> does for the SQL Server <c>DEADLOCKS</c> arm. The #3691 calibration on Aurora PostgreSQL found
-/// both tiers inside that population's empty interval, so the first-occurrence anomaly
-/// (<c>ANOMALY_PG_DEADLOCK_RATE</c>) is the detector that fires there. The stock-PostgreSQL population is not yet
-/// measured.</para>
-///
-/// <para>The alert's <c>pg_count_threshold</c> is a different instrument on a different source: the PostgreSQL deadlock
-/// ALERT counts <c>pg_deadlocks</c> rows (the log capture). It is not shared here, and the advice says how the two can
-/// disagree.</para>
+/// <c>pg_database</c> facts from <c>pg_database_stats</c>. <c>PG_TPS</c> is context (0), <c>PG_DEADLOCK_RATE</c> grades
+/// deadlocks per observed hour, and <c>PG_HIT_RATIO</c> is never emitted and scores 0 (the hit ratio is an arm of
+/// <c>PG_BUFFER_CACHE_PRESSURE</c>).
+/// <para>The deadlock bars are the alert band's (<c>ServerHealthThresholds.DeadlockWarnPerHourDefault</c> /
+/// <c>DeadlockCriticalPerHourDefault</c>, #3368), so analysis and the fleet card agree. Repeated, not bound, because this
+/// assembly references nothing (see <c>PostgresOutagePredictorThresholds</c>). <c>PgTargetTempTests</c> pins them equal.
+/// On Aurora PostgreSQL the anomaly <c>ANOMALY_PG_DEADLOCK_RATE</c> is what fires (#3691).</para>
+/// <para>The alert's <c>pg_count_threshold</c> counts <c>pg_deadlocks</c> log rows, a different source that is not shared
+/// here. The advice says how the two can disagree.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {

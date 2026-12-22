@@ -23,23 +23,16 @@ public static class PlanRowAccuracy
     private const int MaxAgreementDecimals = 4;
 
     /// <summary>
-    /// The plan node's row line: <c>"{actual} of {expected} ({percent}%)"</c>, both totals. The rule:
-    /// <i>Print N0. If the whole percent computed from the printed numbers differs from the printed percentage, add the
-    /// fewest decimals (fixed-point, never scientific, capped at 4) at which they agree. A non-zero value never prints as
-    /// zero. If it would, print it fixed-point to its first significant digit.</i>
+    /// The plan node's row line: <c>"{actual} of {expected} ({percent}%)"</c>, both totals. Numbers print as <c>N0</c>.
     /// <list type="bullet">
     /// <item>The percentage is <c>actualRows / expectedRows * 100</c> to a whole number, from the unrounded values. It is
-    /// left off, and the line prints <c>"X of Y"</c>, when <paramref name="expectedRows"/> is not above zero.</item>
-    /// <item>The agreement search runs from 0 to 4 decimals, printing a whole number <c>N0</c> and any other <c>N</c> plus
-    /// that count. The text is parsed back (group separator allowed) and the search stops at the first count where the
-    /// whole percent of the printed numbers equals the printed percentage. A printed divisor of zero never agrees. At 4
-    /// it stops either way, so 0.00012345 can print a line that contradicts its percentage.</item>
-    /// <item>A non-zero value whose text would read as zero is reprinted with the decimals needed to show its first
-    /// significant digit (0.000005 prints "0.000005"), uncapped.</item>
-    /// <item>Only <c>N</c> formats print the row counts, so no magnitude prints an exponent. Culture follows
-    /// <paramref name="provider"/>, the current culture by default.</item>
+    /// left off (<c>"X of Y"</c>) when <paramref name="expectedRows"/> is not above zero.</item>
+    /// <item>If the whole percent of the printed numbers differs from it, the fewest decimals (up to 4) at which they agree
+    /// are added. A printed divisor of zero never agrees, and at 4 the search stops even if they differ.</item>
+    /// <item>A non-zero value that would print as zero shows its first significant digit, uncapped.</item>
+    /// <item>Only <c>N</c> formats are used, so no exponent prints. Culture follows <paramref name="provider"/>,
+    /// the current culture by default.</item>
     /// </list>
-    /// A Key Lookup that ran 117 times for 1 row (estimate 0.00964372 each) reads <c>1 of 1.128 (89%)</c>.
     /// </summary>
     public static string FormatActualOfExpected(double actualRows, double expectedRows, IFormatProvider? provider = null)
     {

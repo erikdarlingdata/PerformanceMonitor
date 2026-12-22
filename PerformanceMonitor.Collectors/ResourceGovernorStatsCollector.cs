@@ -17,22 +17,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Resource Governor workload group and resource pool counters (#10539), one row per workload group with its pool's
-/// counters beside it, so a workload group can be a PerfCast growth unit. The DMVs need VIEW SERVER STATE (VIEW SERVER
-/// PERFORMANCE STATE from SQL Server 2022). The catalog view <c>sys.resource_governor_configuration</c> needs VIEW ANY
-/// DEFINITION and returns no row without it, so it is read through an OUTER APPLY and <c>resource_governor_enabled</c>
-/// is NULL for that login while every group row still comes back.
-///
-/// <para><b>Pool columns repeat per group row.</b> The pool columns, <c>delta_pool_cpu_usage_ms</c> included, repeat on
-/// every group row of that pool. A reader takes them once per <c>(server_id, pool_id, collection_time)</c> and never
-/// sums them. A group new in an existing pool is a baseline row (<c>sample_interval_seconds</c> 0) that still carries
-/// the pool's delta. A pool with no workload group has no row.</para>
-///
-/// <para><b>Deltas.</b> The counters count from <c>statistics_start_time</c>, which <c>ALTER RESOURCE GOVERNOR RESET
-/// STATISTICS</c> and an engine start set. Groups key on (group_id, name, statistics_start_time) and pools on
-/// (pool_id, name, pool statistics_start_time), so a reset, restart, new object, or a group re-created under a reused id
-/// starts a new series written as a baseline. The pool counter is differenced once per pool per run
-/// (<see cref="PoolCounter"/>), so two groups in one pool never split or double its delta.</para>
+/// Resource Governor group and pool counters (#10539), one row per workload group with its pool's beside it. Needs VIEW
+/// SERVER STATE (VIEW SERVER PERFORMANCE STATE from 2022). <c>sys.resource_governor_configuration</c> needs VIEW ANY
+/// DEFINITION and returns no row without it, so an OUTER APPLY leaves <c>resource_governor_enabled</c> NULL.
+/// <para><b>Pool columns repeat on every group row</b>, <c>delta_pool_cpu_usage_ms</c> included. Read them once per
+/// <c>(server_id, pool_id, collection_time)</c>, never summed. A new group in an existing pool is a baseline row
+/// (<c>sample_interval_seconds</c> 0) that still carries the pool delta. A pool with no group has no row.</para>
+/// <para><b>Deltas.</b> Groups key on (group_id, name, statistics_start_time), pools on (pool_id, name, pool
+/// statistics_start_time), so a reset, restart, new object or reused id starts a baseline series. The pool counter is
+/// differenced once per pool per run (<see cref="PoolCounter"/>).</para>
 /// </summary>
 public sealed class ResourceGovernorStatsCollector : CollectorDefinitionBase<ResourceGovernorStatsCollector.Row>
 {

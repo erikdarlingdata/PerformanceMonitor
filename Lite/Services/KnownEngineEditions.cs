@@ -21,14 +21,11 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The engine edition that Lite applies the Azure SQL Database master scope (<see cref="AzureMasterScope"/>, #4894)
-/// by. The alert sweep, analysis, the overview card, the daily summary and the MCP reads all ask this one class.
-///
-/// <para>A live connection status that reports an edition wins and is remembered. Without one, the last known edition
-/// is used: a live one from this run, else the stored one loaded by <see cref="Seed"/> (#2511). With neither, the
-/// server stays unscoped. The first alert sweep after a start runs before the first connection check, and a failed
-/// check writes a blank status, so the live edition alone left a master target unscoped in those sweeps.</para>
-///
+/// The engine edition Lite applies the Azure SQL Database master scope (<see cref="AzureMasterScope"/>, #4894) by, for
+/// the alert sweep, analysis, overview card, daily summary and MCP reads.
+/// <para>A live status that reports an edition wins and is remembered, else the last live or stored one
+/// (<see cref="Seed"/>, #2511), else unscoped. The first sweep runs before the first connection check, and a failed
+/// check writes a blank status.</para>
 /// <para>Keyed by the storage server id (<see cref="StorageId"/>).</para>
 /// </summary>
 internal sealed class KnownEngineEditions
@@ -59,12 +56,9 @@ internal sealed class KnownEngineEditions
     }
 
     /// <summary>
-    /// Seeds the editions that <paramref name="readStoredEditions"/> returns, waiting at most <paramref name="limit"/>.
-    /// True when the read answered within the limit.
-    ///
-    /// <para>Never throws, because a scope seed must not stop the start. A read that fails or runs past the limit is
-    /// logged as a warning. A late read still seeds, because <see cref="Seed"/> never replaces an edition a live status
-    /// reported. A late failure is logged too, so its exception is observed.</para>
+    /// Seeds the stored editions, waiting at most <paramref name="limit"/>. True when the read answered in time.
+    /// <para>Never throws: a scope seed must not stop the start. A failed or slow read logs a warning. A late read still
+    /// seeds (<see cref="Seed"/> never replaces a live edition), and a late failure is logged so it is observed.</para>
     /// </summary>
     public async Task<bool> SeedFromStoreAsync(Func<Task<IReadOnlyDictionary<int, int>>> readStoredEditions, TimeSpan limit)
     {

@@ -19,12 +19,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer half of the store-service command plane (<c>DarlingCommandExecutor</c> is the service half): the viewer
-/// INSERTs a <c>pending</c> row into <c>config.config_command</c> and polls it until the service writes a terminal
-/// <c>status</c> (<c>succeeded</c>/<c>failed</c>) plus <c>result_status</c>/<c>result_json</c>. The Add-server dialog drives
-/// <c>test_connect</c> this way because the service holds the network path and credentials.
-/// <para>SQL is public-const with bound <c>$N</c> parameters. The enqueue goes through <see cref="ExecuteWriteScalarAsync"/>,
-/// so a read-only seat throws <see cref="ViewerReadOnlyException"/>. <c>args_json</c> is bound as <c>jsonb</c>.</para>
+/// The viewer half of the store-service command plane (service half: <c>DarlingCommandExecutor</c>): INSERT a <c>pending</c>
+/// <c>config.config_command</c> row and poll to a terminal <c>status</c>. The service holds the network path and credentials.
+/// <para>SQL is public const with bound <c>$N</c> parameters. Enqueue goes through <see cref="ExecuteWriteScalarAsync"/>, so
+/// a read-only seat throws <see cref="ViewerReadOnlyException"/>. <c>args_json</c> is bound as <c>jsonb</c>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -134,11 +132,11 @@ WHERE command_id = $1
     }
 
     /// <summary>
-    /// Polls a command row every <see cref="s_commandPollInterval"/> until it reaches a terminal state or the timeout elapses.
-    /// Every Viewer command waits through this, so it is the one place that stops waiting (#6247): on a timeout or caller
-    /// cancel it cancels its own row (<see cref="CancelPendingCommandAsync"/>) so an abandoned command cannot run later.
-    /// <para>Returns the terminal <see cref="CommandResult"/>. A timeout that cancelled the row is a <c>failed</c> result carrying
-    /// <see cref="CommandCancelledErrorText"/>. Null means the service had already claimed the command, so it is running.</para>
+    /// Polls a command row every <see cref="s_commandPollInterval"/> until terminal or timed out. Every Viewer command waits
+    /// here: on timeout or caller cancel it cancels its own row (<see cref="CancelPendingCommandAsync"/>) so an abandoned
+    /// command cannot run later (#6247).
+    /// <para>A timeout that cancelled the row returns a <c>failed</c> result with <see cref="CommandCancelledErrorText"/>.
+    /// Null means the service had already claimed it, so it is running.</para>
     /// </summary>
     public async Task<CommandResult?> PollCommandResultAsync(
         long commandId,
@@ -302,16 +300,12 @@ WHERE command_id = $1
             : null;
 
     /// <summary>
-    /// The engine-aware version label for a <c>test_connect</c> result payload (#3145), the one reader of the probe's version
-    /// facts for both Add-server dialogs. Sits beside <see cref="BuildTestConnectArgs"/> because that builds the request and
-    /// this reads the reply.
-    /// <para>The payload carries <c>engine</c> (a <see cref="CollectorTargetEngine"/> name), <c>postgresMajorVersion</c> and
-    /// <c>isAurora</c> beside the SQL Server <c>majorVersion</c>. A major of 0 is not a version.</para>
-    /// <para>An absent or unparseable <c>engine</c> yields a null kind, which
-    /// <see cref="MonitoredEngineVersion.DescribeEngineVersion"/> answers on the SQL Server arm, so an older service keeps its label.</para>
-    /// <para><c>engineEdition</c> decides whether a SQL Server answer is an Azure platform: Azure SQL Database reports
-    /// <c>majorVersion</c> 12, which the year table would label "SQL Server 2014". Edition 5 or 8 reads as "Azure SQL Database"
-    /// or "Azure SQL Managed Instance". A missing, non-numeric or other edition keeps the year label.</para>
+    /// The engine-aware version label for a <c>test_connect</c> payload (#3145), the one reader for both Add-server dialogs.
+    /// <para>A major of 0 is not a version. An absent or unparseable <c>engine</c> gives a null kind, which
+    /// <see cref="MonitoredEngineVersion.DescribeEngineVersion"/> answers on the SQL Server arm, so an older service keeps its
+    /// label.</para>
+    /// <para>Azure SQL Database reports <c>majorVersion</c> 12 ("SQL Server 2014" by year), so <c>engineEdition</c> 5 or 8 reads as
+    /// Azure SQL Database or Managed Instance. Any other edition keeps the year label.</para>
     /// </summary>
     public static string ProbeVersionLabel(JsonElement probeResult)
     {

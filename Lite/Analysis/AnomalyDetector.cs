@@ -596,8 +596,8 @@ SELECT (SELECT COUNT(*) FROM v_wait_stats
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4a): one row per target-local hour tile — arg_max replaces the
-               ORDER BY … LIMIT 1 peak-time subquery, DuckDB's per-tile twin of Darling's array_agg. $4..$6
+            /* #3653 A8 option B: one row per target-local hour tile — arg_max is DuckDB's per-tile twin of
+               Darling's array_agg for the peak time. $4..$6
                bind BaselineLocalClock's window clock (map.WindowClock), never the cached baseline clock.
 
                #4731: the peak time orders by value, then collection_time DESC - Darling's
@@ -1216,12 +1216,9 @@ FROM (SELECT (SELECT COUNT(*) FROM " + StoredEventCopies.BlockedProcessReports("
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4a-2): one row per target-local hour tile, read latency and write
-               latency both carried per tile — arg_max replaces the old PEAK's implicit "whichever row" tie
-               (there was no peak-time column here before; none is added now, since no existing metadata key
-               reads one). $4..$6 bind map.WindowClock, never the cached baseline clock. Until #3653's earlier
-               slice this read AVG ALONE for read/write; MAX was added THEN so a single file's stall burst
-               fires the way CPU or batch requests would — this slice keeps that PEAK/MEAN pair, per tile. */
+            /* #3653 A8 option B: one row per target-local hour tile, with read and write latency per tile. $4..$6
+               bind map.WindowClock, never the cached baseline clock. MAX beside AVG (#3653) lets a single file's
+               stall burst fire. */
             cmd.CommandText = @"
 WITH active AS (
     /* The read-or-write-bearing file rows: the statistic's row set. */
@@ -1451,9 +1448,8 @@ ORDER BY local_hour";
                unknowable delta (first sighting/reset/gap) and the row is skipped, never read as 0.
                Keeps the window statistic in the same requests/sec unit as the baseline and the
                BatchRequestFloor/Fallback thresholds.
-               #3653 A8 option B (lane L4b): one row per target-local hour tile — arg_max replaces the
-               implicit peak-time tie (there was none before; none is added now, since no existing
-               metadata key reads one). $4..$6 bind map.WindowClock, never the cached baseline clock. */
+               #3653 A8 option B: one row per target-local hour tile. $4..$6 bind map.WindowClock, never the
+               cached baseline clock. */
             cmd.CommandText = @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(delta_cntr_value * 1.0 / NULLIF(sample_interval_seconds, 0)) FILTER (WHERE delta_cntr_value >= 0 AND sample_interval_seconds > 0) AS peak_batch,
@@ -1579,11 +1575,9 @@ ORDER BY local_hour";
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4b): the per_collection CTE keeps grouping by collection_time (design's
-               rule for a CTE-shaped family), and the OUTER select groups a second time into one row per
-               target-local hour tile — arg_max replaces the implicit peak-time tie (there was none before;
-               none is added now, since no existing metadata key reads one). $4..$6 bind map.WindowClock,
-               never the cached baseline clock. */
+            /* #3653 A8 option B: the per_collection CTE groups by collection_time, and the OUTER select groups
+               again into one row per target-local hour tile. $4..$6 bind map.WindowClock, never the cached
+               baseline clock. */
             cmd.CommandText = @"
 WITH per_collection AS (
     SELECT collection_time,
@@ -1731,11 +1725,9 @@ ORDER BY local_hour";
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4b): the per_collection CTE keeps grouping by collection_time (design's
-               rule for a CTE-shaped family), and the OUTER select groups a second time into one row per
-               target-local hour tile — arg_max replaces the implicit peak-time tie (there was none before;
-               none is added now, since no existing metadata key reads one). $4..$6 bind map.WindowClock,
-               never the cached baseline clock. */
+            /* #3653 A8 option B: the per_collection CTE groups by collection_time, and the OUTER select groups
+               again into one row per target-local hour tile. $4..$6 bind map.WindowClock, never the cached
+               baseline clock. */
             cmd.CommandText = @"
 WITH per_collection AS (
     SELECT collection_time,
@@ -1885,9 +1877,8 @@ ORDER BY local_hour";
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B (lane L4b): one row per target-local hour tile — arg_max replaces the
-               implicit peak-time tie (there was none before; none is added now, since no existing
-               metadata key reads one). $4..$6 bind map.WindowClock, never the cached baseline clock. */
+            /* #3653 A8 option B: one row per target-local hour tile. $4..$6 bind map.WindowClock, never the
+               cached baseline clock. */
             cmd.CommandText = @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(total_server_memory_mb::DOUBLE PRECISION / NULLIF(target_server_memory_mb::DOUBLE PRECISION, 0) * 100) FILTER (WHERE target_server_memory_mb > 0) AS peak_pressure,

@@ -14,24 +14,20 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The per-store secret that keys the two identities a log event is stored with, <c>raw_line_hash</c> and
-/// <c>statement_fingerprint</c> (#4004): HMAC-SHA-256 under a 32-byte key the service generates and keeps OUTSIDE the store.
+/// The per-store secret keying <c>raw_line_hash</c> and <c>statement_fingerprint</c> (#4004): HMAC-SHA-256 under a 32-byte
+/// key the service generates and keeps OUTSIDE the store.
 ///
-/// <para>Keyed because an unkeyed SHA-256 over text a store reader can mostly rebuild let them enumerate the literals offline
-/// (#3996's review recovered a four-digit PIN from a stored <c>raw_line_hash</c>, and a dollar-quoted body leaked through the
-/// fingerprint, since <see cref="PgLogTextRedactor.RedactStatement"/> does not mask it). The key is never in the store, never
-/// logged, and neither hash is returned by any surface.</para>
+/// <para>Keyed because an unkeyed hash of mostly-guessable text lets a store reader enumerate the literals offline, and
+/// <see cref="PgLogTextRedactor.RedactStatement"/> does not mask dollar-quoted bodies (#3996). The key is never in the store,
+/// never logged, and neither hash is returned by any surface.</para>
 ///
-/// <para>One key per store for its life: every log-event read dedupes on <c>raw_line_hash</c> and the lock-wait facts group on
-/// <c>statement_fingerprint</c>. The service loads it once at start, shares it with every transport, and never replaces one that
-/// exists. Two stores have two keys.</para>
+/// <para>One key per store for its life, never replaced, because reads dedupe on <c>raw_line_hash</c> and group on
+/// <c>statement_fingerprint</c>. It is loaded once at start and shared with every transport.</para>
 ///
-/// <para>Rows stored before #4004 keep unkeyed hashes until retention drops them (the raw text was never stored, so they cannot
-/// be re-keyed). The first cycle after the upgrade stores each entry still in the tail's overlap window once more, and a
-/// statement shape's fingerprint changes once (#4013).</para>
+/// <para>Rows stored before #4004 keep unkeyed hashes until retention drops them (no raw text to re-key). The first cycle
+/// after that upgrade stores the tail's overlap entries once more, and a shape's fingerprint changes once (#4013).</para>
 ///
-/// <para>A class, not a record, holding only the derived subkeys, and <see cref="ToString"/> names no byte of any, so no
-/// generated member can put key material in a log line.</para>
+/// <para>A class, not a record, and <see cref="ToString"/> names no key byte, so no generated member can log key material.</para>
 /// </summary>
 public sealed class PgLogHashKey
 {

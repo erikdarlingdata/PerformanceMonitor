@@ -1399,12 +1399,12 @@ public static class DailySummarySql
         var successorFloor = coverage.StitchFloor(legacy, stitchTier, windowStartUtc);
         if (successorFloor is null)
         {
-            /* #3653 A6, lane LA-6 (coordinator ruling on #4182): this branch already runs only when
+            /* #3653 A6, #4182: this branch already runs only when
                StitchFloor answered null, which per StitchedRelationSql's own remarks means it would splice a
                SINGLE relation — "collect.{legacy} AS f" (no successor, empty successor) or
                "collect.{successor} AS f" (successor covers the whole window) — never a stitch. Reading the name
                back off the builder's own splice (rather than re-deriving "which one won" here) keeps every SQL
-               splice on the one path (decision 1): this call and StitchedRelationSql agree by construction.
+               splice on the one path: this call and StitchedRelationSql agree by construction.
                Built with QueriesCteForCagg directly (not the two-argument overload above, whose OWN daily
                branch always names the legacy — it exists for callers with no coverage to probe a successor
                with) so a successor-only daily answer is not silently downgraded back to the legacy. */

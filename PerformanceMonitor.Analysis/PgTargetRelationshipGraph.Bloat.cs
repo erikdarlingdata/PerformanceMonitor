@@ -28,8 +28,6 @@ public sealed partial class PgTargetRelationshipGraph
 
     private partial void BuildBloatEdges()
     {
-        /* filled by lane 13 of #3691. */
-
         /* trend ↔ backlog, same table: the damage and its cause, either one leading. */
         AddEdge(PgTargetFactKeys.BloatTrend, PgTargetFactKeys.AutovacuumBacklog, BloatCategory,
             "PG_AUTOVACUUM_BACKLOG fired on a table this trend names: the dead tuples autovacuum is not clearing are where the growth is coming from",

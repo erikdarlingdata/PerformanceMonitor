@@ -14,14 +14,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which databases one Azure SQL DB registration's per-database sweep covers (#2220).
-///
-/// <para>A registration that NAMES a database is a registration OF that database, and its sweep covers exactly that one.
-/// Only a registration that names none, or names <c>master</c> (where a catalog-less connection lands), is a registration of
-/// the logical SERVER and enumerates. Otherwise N registrations on one logical server each sweep all N databases and store the
-/// siblings' rows under their own <c>server_id</c>, the hash of <c>host[:database][:RO]</c> (#857, #1836).</para>
-///
-/// <para>Shared by both hosts so Lite and Darling cannot disagree on the rule.</para>
+/// Which databases one Azure SQL DB registration's per-database sweep covers (#2220), shared by both hosts.
+/// <para>A registration naming a database covers only that one. One naming none or <c>master</c> is the logical SERVER and
+/// enumerates. Otherwise N registrations would each sweep all N and store siblings' rows under their own <c>server_id</c>
+/// (#857, #1836).</para>
 /// </summary>
 public static class AzureSweepScope
 {
@@ -53,14 +49,12 @@ public static class AzureSweepScope
         string.Equals(database, "master", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The failure a per-database fan-out keeps as its first error (#6312): the first CONNECTION failure when any database
-    /// failed to connect, otherwise the first failure. A firewall outage (40615 on every user database) must not be reported as
-    /// the XE-missing answer one other database gave first.
+    /// The failure a per-database fan-out keeps as its first error (#6312): the first CONNECTION failure when any, else the
+    /// first failure, so a firewall outage (40615) is not reported as another database's XE-missing answer.
     /// </summary>
     /// <param name="kept">The error kept so far, or null when nothing has failed yet.</param>
     /// <param name="candidate">The error of the database that just failed.</param>
-    /// <param name="errorNumbersOf">Reads the SQL error numbers off an exception; each app supplies its own, because
-    /// this project has no SqlClient.</param>
+    /// <param name="errorNumbersOf">Reads the SQL error numbers off an exception. Each app supplies it: no SqlClient here.</param>
     public static Exception PreferConnectionFailure(
         Exception? kept, Exception candidate, Func<Exception, IEnumerable<int>> errorNumbersOf)
     {
