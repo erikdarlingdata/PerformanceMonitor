@@ -854,12 +854,15 @@ LIMIT 1";
         var started = Stopwatch.GetTimestamp();
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey,
+            CollectorFrequencyMinutesFor("pg_wait_insights", server.ServerId), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
+        var note = RdsIngestNote(outcome, PiWaitsNotReachedNote, PiWaitsEmptyNote);
+
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
-            RdsIngestNote(outcome, PiWaitsNotReachedNote, PiWaitsEmptyNote));
+            outcome.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
     }
 
     /// <summary>
