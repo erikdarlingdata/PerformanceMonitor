@@ -12,42 +12,14 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_sessions</c>: connection saturation (#3542), <c>peak_sessions / (max_connections - superuser_reserved_connections)</c>.
-/// PostgreSQL refuses the connection outright (<c>FATAL: too many clients already</c>) where SQL Server queues a
-/// worker (THREADPOOL), so a refused connection is an outage for the caller and the ratio's top band is a full 1.0.
-///
-/// <para>The collector composes the ratio (<c>PgTargetFactCollector.Sessions.cs</c>): the window's peak backend count
-/// over the ceiling from the <c>CONFIG_PG_MAX_CONNECTIONS</c> / <c>CONFIG_PG_SUPERUSER_RESERVED</c> context facts
-/// (Config is emitted before Sessions). The numerator is <c>pg_stat_database.numbackends</c> (V133), summed per
-/// <c>collection_time</c>, a one-minute LEVEL sampled whether or not a capture rule tripped. The exception-capture
-/// peak (<c>pg_session_states.total_sessions</c>) is the FALLBACK for a store whose rows lack the column. The
-/// deciding source rides the fact as <see cref="SaturationNumeratorSourceKey"/> and both readings stay in the
-/// metadata (<c>peak_total_sessions</c> for #3713's compare banding, <see cref="PeakNumbackendsKey"/> for the level).
-/// A window with no capture still composes the fact when the level decided (the level-only card):
-/// <c>numerator_source = 1</c>, <c>captures_with_rows = 0</c>, none of the capture-derived keys. The parked-share
-/// amplifier and the graph's saturation to idle gate ask for the share's key and so cannot match. This arm grades
-/// <c>saturation_ratio</c> the same from either numerator and never re-reads the config snapshot.</para>
-///
-/// <para>Lineage: the ceiling is engine-defined (<c>max_connections</c> less the reserved carve-out). The bands
-/// (0.8 gives 0.5, 0.9 gives 1.0) are fractions of that line and sit deep in the measured empty interval
-/// (#3691), so every saturation fact carries <c>threshold_lineage = 1</c>. The bars do not move with the numerator.</para>
-///
-/// <para>The score is 0 below the warning band and 0.5 at it. <see cref="FactScorer.ApplyThresholdFormula"/> would
-/// grade any positive value below the concerning bar as a fraction of it, which would read as "fired" to every
-/// sibling predicate that asks <c>BaseSeverity &gt; 0</c>. A fired saturation fact therefore always means the pool is
-/// near its cliff, and the amplifier predicate is presence, not a second bar.</para>
-///
-/// <para><c>PG_MONITORING_PERMISSIONS</c> is emitted instead of a ratio when the monitoring login could not see
-/// session state (the redacted share of stored rows reached the majority line). It is a measured blindness, not a
-/// threshold finding, roots a WARNING-band card at the story line, and has no amplifiers.</para>
-///
-/// <para><c>PG_IDLE_IN_TRANSACTION</c> (#3691, design 3.10) is the longest transaction any session held open while
-/// <c>idle in transaction</c> in the window, from <c>pg_session_states</c>, graded on duration alone. Such a session
-/// holds its snapshot (the xmin horizon), its locks, and its connection slot. The horizon claim escalates the grade
-/// one band (<c>horizon_age &gt; 0</c>, the engine's <c>backend_xmin</c>/<c>backend_xid</c> age). <c>-1</c> is the
-/// collector's "pins nothing" sentinel and must never escalate (V86). Recurrence of one holder identity across
-/// captures is an amplifier, never a bar. A redacted-majority window emits no idle fact and stamps the permissions
-/// advisory <c>idle_in_transaction_unobservable = 1</c> in place of a false zero.</para>
+/// <c>pg_sessions</c>: connection saturation (#3542), peak sessions over <c>max_connections</c> less the reserved
+/// slots. PostgreSQL refuses the connection (<c>too many clients already</c>), so the top band is 1.0.
+/// <para>The numerator is <c>numbackends</c> (V133), else the capture peak <c>total_sessions</c> (#3713). Bands
+/// (#3691) are measured, so the fact carries <c>threshold_lineage = 1</c>. Below warning the score is 0, so
+/// <c>BaseSeverity &gt; 0</c> means near the cliff.</para>
+/// <para><c>PG_MONITORING_PERMISSIONS</c> replaces the ratio when session state is mostly redacted.
+/// <c>PG_IDLE_IN_TRANSACTION</c> (#3691) grades duration, one band up when it pins the horizon
+/// (<c>horizon_age &gt; 0</c>, never on V86's <c>-1</c>).</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -75,34 +47,21 @@ public static partial class PgTargetScorer
     public const string IdleInTransactionUnobservableKey = "idle_in_transaction_unobservable";
 
     /// <summary>
-    /// The idle-in-transaction DURATION (longest <c>xact_duration_ms</c> of any <c>idle in transaction</c> session in
-    /// the window, from <c>pg_session_states</c>) at which <see cref="PgTargetFactKeys.IdleInTransaction"/> is
-    /// CONCERNING (60 s gives 0.5) and CRITICAL (10 min gives 1.0). One minute is past any deliberate
-    /// statement-to-statement pause and past the collector's storage floors. measured: inside the empty interval,
-    /// no such row at or over 60 s on the measured population (#3691). An empty interval is a measurement. The
-    /// quantity is a duration, so stock PostgreSQL reads the same bar. The fact carries threshold_lineage = 1. The
-    /// collector passes the WARNING value as the read's floor (<c>$4</c>), so the scorer never grades a fraction of
-    /// the bar.
+    /// Longest <c>idle in transaction</c> duration for CONCERNING (60 s) and CRITICAL (10 min), measured (#3691), so
+    /// <c>threshold_lineage</c> = 1. The collector passes WARNING as the read's floor (<c>$4</c>).
     /// </summary>
     public const double IdleInTransactionWarningMs = 60_000;
     public const double IdleInTransactionCriticalMs = 600_000;
 
     /// <summary>
-    /// One band of <see cref="FactScorer.ApplyThresholdFormula"/>'s scale (CONCERNING 0.5 to CRITICAL 1.0), added to
-    /// the duration grade when the longest holder pins the horizon (<c>horizon_age &gt; 0</c>), clamped at 1.0.
-    /// engine-defined gate: the horizon is PostgreSQL's <c>backend_xmin</c> / <c>backend_xid</c> (V86 stores the age,
-    /// <c>-1</c> pins nothing and never escalates). The step is the formula's band width, so threshold_lineage stays
-    /// 1. A band and not an amplifier because a parked transaction holding vacuum back is a worse fact, and
-    /// amplifiers multiply and cap at 2.0 across the co-fires.
+    /// One band added when the longest holder pins the horizon, clamped at 1.0 (V86 <c>-1</c> never escalates). A band,
+    /// not an amplifier: amplifiers multiply and cap at 2.0 across co-fires.
     /// </summary>
     public const double IdleInTransactionHorizonEscalation = 0.5;
 
     /// <summary>
-    /// The number of captures in the window one holder identity (role, database, application) must have been seen
-    /// over the floor in for the RECURRENCE amplifier to fire (<c>recurring_captures &gt;= 3</c>): three separate
-    /// five-minute captures is a code path, not an incident. unmeasured: chosen, no holder recurred over the floor on
-    /// the measured fleet (#3691). An amplifier gate, not a bar the base is graded on, so threshold_lineage does not
-    /// move (the rule <see cref="ConnectionSaturationCoFireBoost"/> rests on).
+    /// Captures one holder (role, database, application) needs over the floor for the RECURRENCE amplifier.
+    /// unmeasured: chosen (#3691). An amplifier gate, so <c>threshold_lineage</c> does not move.
     /// </summary>
     public const double IdleInTransactionRecurrenceCaptures = 3;
 
@@ -111,22 +70,14 @@ public static partial class PgTargetScorer
     public const double IdleInTransactionRecurrenceBoost = 0.2;
 
     /// <summary>
-    /// The saturation ratio (peak sessions over usable connections) at which the pool is CONCERNING (0.5, the story
-    /// threshold) and CRITICAL (1.0). Eight tenths of the usable slots at the window's peak leaves one burst of
-    /// headroom, nine tenths leaves none. The denominator is engine-defined (max_connections less
-    /// superuser_reserved_connections). The bands are measured: above the measured fleet maximum
-    /// sessions-over-ceiling, in the empty interval (#3691), for both numerators. Aurora population, the
-    /// stock-PostgreSQL population is not yet measured. The fact carries threshold_lineage = 1.
+    /// Saturation ratio for CONCERNING and CRITICAL, measured above the fleet maximum on Aurora only (#3691), so
+    /// <c>threshold_lineage</c> = 1.
     /// </summary>
     public const double ConnectionSaturationWarning = 0.8;
     public const double ConnectionSaturationCritical = 0.9;
 
-    /// <summary>Metadata key on <see cref="PgTargetFactKeys.ConnectionSaturation"/> (#3691): which numerator the
-    /// collector divided by the ceiling. <see cref="SaturationNumeratorNumbackends"/> (1) is the window's peak of
-    /// <c>SUM(numbackends)</c> per <c>collection_time</c> over <c>pg_database_stats</c>.
-    /// <see cref="SaturationNumeratorCapturePeak"/> (0) is the exception-capture peak <c>total_sessions</c> from
-    /// <c>pg_session_states</c>, the fallback for a store without the V133 column or with it on fewer than
-    /// <see cref="NumbackendsCoverageFloor"/> of the window's samples (see <see cref="NumbackendsPartialKey"/>).
+    /// <summary>Metadata key (#3691): which numerator was used, numbackends (1) or the capture peak (0). The capture
+    /// peak is the fallback below <see cref="NumbackendsCoverageFloor"/> coverage (<see cref="NumbackendsPartialKey"/>).
     /// Absent reads as 0.</summary>
     public const string SaturationNumeratorSourceKey = "numerator_source";
 
@@ -171,11 +122,8 @@ public static partial class PgTargetScorer
     public const double NumbackendsCoverageFloor = 0.5;
 
     /// <summary>
-    /// The share of stored <c>pg_session_states</c> rows that came back <c>state_is_redacted</c> at or above which the
-    /// session picture is the monitoring login's blindness, and the collector emits
-    /// <see cref="PgTargetFactKeys.MonitoringPermissions"/> in place of a saturation ratio. One half is the definitional
-    /// majority, not a tuned bar: redaction is per-backend and ownership-based, so the share sits near 1.0 without
-    /// <c>pg_read_all_stats</c> and at 0 with it.
+    /// Redacted share of <c>pg_session_states</c> rows that means the login is blind. One half is a definitional
+    /// majority: redaction sits near 1.0 without <c>pg_read_all_stats</c> and 0 with it.
     /// </summary>
     public const double RedactedShareMajority = 0.5;
 
@@ -209,12 +157,9 @@ public static partial class PgTargetScorer
     public const string TpsAnomalyRatioKey = "tps_anomaly_ratio";
 
     /// <summary>
-    /// The boost the offered-vs-delivered pair adds to a fired saturation fact (x1.3): the session-count anomaly fired
-    /// against this server's own hour-of-week baseline while the transaction-rate anomaly did not. A raw in-window TPS
-    /// trend is not used because routine 20 to 50 times TPS bursts (#3691 calibration) would amplify every batch job.
-    /// Larger than the sibling co-fires' 0.25 because two baselined instruments agree, and 1.0 x 1.3 leaves the second
-    /// co-fire to carry a CRITICAL pool to the 1.5 notify line (#3584: one corroborator is WARNING, two page).
-    /// unmeasured: chosen. A boost does not move threshold_lineage (see <see cref="ConnectionSaturationCoFireBoost"/>).
+    /// Boost when the session-count anomaly fired and the TPS anomaly did not. A raw TPS trend is not used, since
+    /// routine bursts (#3691) would amplify batch jobs. CRITICAL notifies only with a second co-fire (#3584).
+    /// unmeasured: chosen.
     /// </summary>
     public const double OfferedVsDeliveredBoost = 0.3;
 
@@ -227,11 +172,8 @@ public static partial class PgTargetScorer
     public const double IdleInTransactionShareBar = 0.25;
 
     /// <summary>
-    /// Layer-1 base severity for the <c>pg_sessions</c> source: the saturation ratio graded between its two bands and
-    /// zero below the warning line, the idle-in-transaction duration graded between its two bands, zero below the
-    /// floor and lifted one band when the holder pins the horizon, and the permissions advisory at its fixed base.
-    /// Any other fact scores 0. Stamps <c>threshold_lineage = 1</c> on every saturation and idle-in-transaction fact
-    /// it sees, including ones graded 0, and never on the permissions fact, whose only line is definitional.
+    /// Base severity for <c>pg_sessions</c> facts, 0 for any other. Stamps <c>threshold_lineage = 1</c> on saturation
+    /// and idle facts, even when graded 0, never on the permissions fact.
     /// </summary>
     private static partial double ScoreSessionsFact(Fact fact)
     {
@@ -294,32 +236,11 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Layer-2 amplifiers for <see cref="PgTargetFactKeys.ConnectionSaturation"/>. Each asks whether a sibling fired or
-    /// reads the saturation fact's own breakdown, never a bar of another family's.
-    /// <list type="bullet">
-    /// <item><description><b>Parked connections</b>: the peak capture's idle-in-transaction share reached
-    /// <see cref="IdleInTransactionShareBar"/>, so the lever is transaction scoping, not capacity. Partial redaction
-    /// under-reports the count, so this can only fail to fire. On the level-only card (#3691, no capture) the share is
-    /// absent and the predicate asks for the key before it compares, so absence is never read as 0 %.</description></item>
-    /// <item><description><b><see cref="PgTargetFactKeys.CpuPercent"/> fired</b> (Aurora / Performance Insights only,
-    /// inert on stock): the instance is CPU-bound while the pool is near its ceiling, and a pooler will not buy back
-    /// the CPU.</description></item>
-    /// <item><description><b>Offered vs delivered</b> (#3691, D7): <c>ANOMALY_PG_SESSION_SPIKE</c> fired while
-    /// <c>ANOMALY_PG_TPS</c> did not. Reads the two anomaly facts, never a raw in-window trend (see
-    /// <see cref="OfferedVsDeliveredBoost"/>). Both firing is a load surge, not queueing, so the arm stays quiet. This
-    /// is the one amplifier whose predicate writes metadata (<see cref="OfferedVsDeliveredKey"/> and the two ratios),
-    /// because the verdict needs the fact set, which only this seam has. The stamp is a pure function of the set, so
-    /// evaluating it twice writes the same values.</description></item>
-    /// </list>
-    /// <para>The one amplifier on <see cref="PgTargetFactKeys.IdleInTransaction"/> is RECURRENCE: one holder identity
-    /// over the duration floor in <see cref="IdleInTransactionRecurrenceCaptures"/> or more captures
-    /// (<see cref="IdleInTransactionRecurringCapturesKey"/>), x1.2. It is an amplifier and not a bar so the measured
-    /// duration alone grades and the unmeasured capture count can only lift an existing finding.</para>
-    ///
-    /// <para>The <c>PG_IDLE_IN_TRANSACTION</c> co-fire is not enabled here: the parked-connections arm already fires on
-    /// the same sessions, and a second +0.25 would double-count. The idle fact reaches the saturation story through the
-    /// graph edge (<c>PgTargetRelationshipGraph.Saturation.cs</c>) on the same share bar. Nothing here reads
-    /// <see cref="TpsTrendKey"/>, which the database family stamps on <c>PG_TPS</c> as a reader's figure.</para>
+    /// Layer-2 amplifiers for saturation: parked connections (never read as 0 % when the share is absent, #3691),
+    /// CPU fired (Aurora / Performance Insights only) and offered-vs-delivered
+    /// (<see cref="OfferedVsDeliveredBoost"/>, the one predicate that writes metadata).
+    /// <para>Idle-in-transaction takes only RECURRENCE. Its co-fire stays off: the parked arm already counts the same
+    /// sessions.</para>
     /// </summary>
     private static partial List<AmplifierDefinition> SessionsAmplifiers(string key)
     {
@@ -388,13 +309,8 @@ public static partial class PgTargetScorer
     ];
 
     /// <summary>
-    /// The offered-vs-delivered verdict for the saturation fact under <paramref name="key"/>, stamped on it and
-    /// returned: <see cref="PgTargetFactKeys.AnomalySessionSpike"/> fired while <see cref="PgTargetFactKeys.AnomalyTps"/>
-    /// did not fire, or fired with its peak at or under its bucket's centre. The second clause is vacuous today
-    /// (<c>AnomalyGate</c> fires only on <c>peak - centre &gt;= threshold x dispersion</c>) and keeps a future two-sided
-    /// TPS detector (a throughput drop) reading as offered-vs-delivered. Writes <see cref="OfferedVsDeliveredKey"/>,
-    /// <see cref="SessionSpikeRatioKey"/> and <see cref="TpsAnomalyRatioKey"/> every time it runs. A set without the
-    /// saturation fact stamps nothing and returns false.
+    /// True when the session-spike anomaly fired and the TPS anomaly did not, or peaked at or under its centre (which
+    /// keeps a two-sided detector correct). Stamps the three metadata keys on the saturation fact, if present.
     /// </summary>
     public static bool OfferedVsDeliveredFired(IReadOnlyDictionary<string, Fact> facts, string key)
     {

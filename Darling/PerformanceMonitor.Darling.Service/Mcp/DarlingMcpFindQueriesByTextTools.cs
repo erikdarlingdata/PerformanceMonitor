@@ -27,45 +27,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #7610: <c>find_queries_by_text</c>, which statements on one server contain a piece of text. It searches two stores of statement text and
-/// returns the keys other reads take (<c>query_id</c> for <c>get_query_store_query_history</c>, <c>query_hash</c> for <c>get_query_trend</c>).
-///
-/// <para>Two sources, each with its own horizon: Query Store text (<c>collect.query_store_text</c>) and the plan-cache text of the raw tier
-/// (<c>query_stats</c>, text in <c>query_text_dim</c> behind a digest, #1767). <c>query_snapshots</c> is not a source: one row per in-flight
-/// session per sample, and its retention is the operator's, so no single horizon can be stated.</para>
-///
-/// <para>Time budget, because the text is not indexed by default: a rare pattern reads every row in scope. Each source runs in its own
-/// transaction under <c>SET LOCAL statement_timeout</c> (<see cref="BudgetMilliseconds"/>), and for one server the two run at the same time
-/// (#10916). A source that runs out is reported <c>stopped</c> and the other is unaffected.</para>
-///
-/// <para>#8570: the opt-in trigram index on <c>query_store_text (server_id, query_sql_text)</c> (<see cref="QueryStoreTextTrigramIndex"/>)
-/// serves <see cref="QueryStoreSql"/> as written, with the primary-key walk kept for a pattern most texts contain. Rows are the same with
-/// or without the index, and an index that is building or INVALID is never planned.</para>
-///
-/// <para>#7674: the all-servers scope reads plan-cache text through the opt-in trigram index on <c>query_text_dim.query_text</c>
-/// (<see cref="QueryTextTrigramIndex"/>). It is offered only when that index is <c>Ready</c>: otherwise the search is refused with a sentence
-/// naming the option and state, since the match would read the whole text table. It does not read Query Store text. With no
-/// <c>server_name</c> the front door routes this tool as a fan-out.</para>
-///
-/// <para>#7849, #9605: the sample side is a capped probe. The matched digests (<see cref="MatchedDigestsSql"/>, at most
-/// <see cref="ProbeDigestCap"/> + 1) bind to the sample read as an array (<see cref="PlanCacheAllServersProbeSql"/>), which can use the
-/// opt-in sample index (<see cref="QueryTextTrigramIndex.SampleIndexName"/>). The all-servers search first reads the newest
-/// <see cref="AllServersSpanRows"/> samples (<see cref="PlanCacheAllServersLookupSpanSql"/>), so a common pattern ends without the matched-digest
-/// read, which is the costly one on a large store. A short page then reads the matched digests under their own timeout
-/// (<see cref="AllServersMatchShare"/>), and past the cap or after a cut-off match read it goes on in lookup spans sized by row count alone
-/// (<see cref="AllServersSpanRowParts"/>). The spans partition the window newest first and skip keys already found, so a finished search lists
-/// what the whole-window join (<see cref="PlanCacheAllServersSql"/>) lists. The <c>plan_cache</c> source reports <c>sample_read</c>
-/// (<c>lookup</c>, <c>probe</c> or <c>join</c>, <see cref="SampleReadLookup"/>) and <c>matched_texts</c> for the probe.</para>
-///
-/// <para>#8570, #10916, #10933: one server's plan-cache text uses the same probe when the text index is <c>Ready</c>. The match read
-/// (<see cref="MatchedDigestsSql"/>, timeout <see cref="MatchBudgetMilliseconds"/>) runs on its own connection and is waited for only
-/// for a head start (<see cref="MatchHeadStartShare"/>), because a pattern common across the store cannot stop at the cap. Past the cap, or
-/// when the match read fails or times out, each span tests its texts (<see cref="PlanCacheSql"/>), as it does with the index off.
-/// See <see cref="SearchOneServerPlanCacheAsync"/>. With the index ready the source reports <c>sample_read</c> (<c>probe</c> or <c>plain</c>).</para>
-///
-/// <para>The judge runs on the whole text, then the excerpt is cut (#5320). SQL returns the whole stored text of at most <c>limit + 1</c>
-/// rows and the C# side judges it with <see cref="SensitiveStatements.Text"/> first, because a rule that needs context (a <c>bcp</c> name more
-/// than 100 characters before its <c>-P</c> value) loses its anchor in a SQL-side cut. The <c>ILIKE</c> match only chooses which rows are read.</para>
+/// #7610: <c>find_queries_by_text</c>, over Query Store text and the plan-cache text of the raw tier.
+/// <c>query_snapshots</c> is excluded because its retention has no single horizon.
+/// <para>Each source has its own transaction and <c>statement_timeout</c> (text is unindexed by default), in
+/// parallel for one server (#10916). The opt-in trigram indexes (#8570, #7674) change speed, not rows. All-servers
+/// search needs the text index <c>Ready</c> and does not read Query Store text.</para>
+/// <para>The sample side is a capped digest probe with a lookup-span fallback (#7849, #9605, #10933).</para>
+/// <para>SQL returns whole texts and <see cref="SensitiveStatements.Text"/> judges them before the excerpt is cut
+/// (#5320): a SQL-side cut loses the context a rule needs.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFindQueriesByTextTools
@@ -314,24 +283,13 @@ ORDER BY m.database_name, m.query_id";
         }
     }
 
-    /// <summary>Plan-cache text of one span of the raw tier. $1 server_id, $2 database or null, $3 the escaped pattern, $4 the rows still wanted,
-    /// $5 and $6 the span's floor and ceiling (naive UTC, floor inclusive), $7 and $8 the query_hash and database_name of rows earlier spans
-    /// found, so a statement seen again is not listed twice. The one-server search runs this once per span, newest first
-    /// (<see cref="RawTierSpans"/>), in the source's one transaction and budget, so a budget that runs out keeps the earlier spans' rows.
-    /// One row per query_hash and database, the newest sighting (#7905: <c>get_query_trend</c> takes the <c>database_name</c>). The match and the page
-    /// carry the digest only: the whole text (<c>query_text_dim.query_text</c> has no size cap) is read by primary key for at most $4 rows. Two texts of
-    /// one query_hash and database last sighted at the same time are told apart by digest, the lower one listed, as <see cref="PlanCacheProbeSql"/> does.
-    /// <para>Each text is judged once per search, and the search carries the verdicts itself: the transaction is a pure read with no temp table,
-    /// because the <c>mcp</c> role has CONNECT on the managed store's database and nothing else, TEMPORARY included. $9 and $10 are the digests
-    /// earlier spans judged and their verdicts (<c>known</c>). The statement returns the page's <c>hit</c> rows first, then one <c>judged</c> row
-    /// per digest newly judged, which the search appends to the next span's binds. A statement sampled in every span is therefore tested in its
-    /// newest span only. The carried arrays grow to the server's distinct digests in the window. Measured: see <see cref="RawTierSpanParts"/>.
-    /// A digest with no text row is judged unmatched.</para>
-    /// <para>#7674: the match is <c>(d.query_text || '') ILIKE</c>, not <c>d.query_text ILIKE</c>, on purpose. With the opt-in trigram index the
-    /// planner would otherwise bitmap-scan the index over the whole table and join it to this server's digests (1.7 to 2.0 s cold for one server
-    /// against 0.2 to 0.7 s without). The concatenation is not the indexed column, so no index serves it. With the index <c>Ready</c> the search takes
-    /// <see cref="PlanCacheProbeSql"/> first (#8570), and this statement is the read with the index off or after a fall back. The all-servers scope
-    /// matches the bare column (<see cref="MatchedDigestsSql"/>), so the index serves it.</para></summary>
+    /// <summary>Plan-cache text of one raw-tier span. $1 server_id, $2 database, $3 escaped pattern, $4 rows wanted,
+    /// $5 floor (inclusive) and $6 ceiling, $7/$8 keys earlier spans found, $9/$10 digests judged and their verdicts.
+    /// Verdicts are carried because the <c>mcp</c> role has no TEMPORARY privilege. The text is read by key for at
+    /// most $4 rows.
+    /// <para>#7674: the match is <c>(d.query_text || '') ILIKE</c> on purpose, so no trigram index serves it: with the
+    /// index the planner scans it for the whole table. The all-servers scope matches the bare column
+    /// (<see cref="MatchedDigestsSql"/>).</para></summary>
     internal const string PlanCacheSql = @"
 WITH seen AS MATERIALIZED (
     SELECT query_hash, database_name, query_text_digest, MAX(collection_time) AS last_collected
@@ -453,13 +411,10 @@ FROM page AS p
 JOIN query_text_dim AS d ON d.digest = p.query_text_digest
 ORDER BY p.last_collected DESC, p.server_id, p.query_hash, p.database_name";
 
-    /// <summary>#9219: one lookup span of the all-servers search: <see cref="PlanCacheAllServersSpanSql"/>'s parameters ($1 to $7) and $8, the
-    /// most matching texts to find before the statement stops. The pattern is tested only on the texts the span's own samples carry, newest
-    /// first, probed through a lateral <c>LIMIT 1</c> read by primary key that the planner cannot flatten into a join with the whole table, so
-    /// <c>LIMIT $8</c> ends the probing in the plan, not in an estimate. A text can be found under several digests, so matches are reduced to the
-    /// newest per server, query_hash and database after the limit. The last column says the limit was reached: when the reduced page is still short
-    /// of $2, the caller reruns the span with a limit sized to the rows still wanted. The caller bounds a span by a sample row count
-    /// (<see cref="AllServersSpanRows"/>) because a lookup is one random read of the text table per digest.</summary>
+    /// <summary>#9219: one lookup span of the all-servers search: <see cref="PlanCacheAllServersSpanSql"/>'s $1 to $7,
+    /// and $8 the most matching texts to find. The lateral <c>LIMIT 1</c> by primary key cannot flatten into a join, so
+    /// <c>LIMIT $8</c> really ends the probing. The last column says it was reached, and the caller reruns a short page
+    /// with a larger limit.</summary>
     internal const string PlanCacheAllServersLookupSpanSql = @"
 WITH combos AS (
     SELECT s.server_id, s.query_hash, s.database_name, s.query_text_digest, max(s.collection_time) AS last_collected
@@ -662,21 +617,14 @@ FROM page AS p
 JOIN query_text_dim AS d ON d.digest = p.query_text_digest
 ORDER BY p.last_collected DESC, p.server_id, p.query_hash, p.database_name";
 
-    /// <summary>#8570: one server's sample read for a pattern that matched at most <see cref="ProbeDigestCap"/> texts, one span of the raw window,
-    /// newest first, in place of <see cref="PlanCacheSql"/> when the plan-cache text index is <c>Ready</c>. $1 server_id, $2 database or null,
-    /// $3 the matched digests, $4 and $5 the span's floor and ceiling (naive UTC, floor inclusive), $6 the rows still wanted, $7 and $8 the
-    /// query_hash and database_name of rows earlier spans found, $9 the escaped pattern. $3 is empty only when bound with no digests (#10937):
-    /// <c>= ANY</c> of an empty array is false and <c>&lt;&gt; ALL</c> of one is true, so the first arm reads nothing and <c>late</c> is every
-    /// matching text in the snapshot. #11371: a match with no text after a span was read sets one more match for the spans left, or ends the
-    /// search complete. The statement tests no sample's text: it reads the server's samples by the digests and by the matching texts stored
-    /// since. The first column is <c>hit</c>, so rows read as <see cref="PlanCacheSql"/>'s page rows.
-    /// <para>#10933: the match read is one snapshot, so a text stored after it is not in $3. A text's stamps are its batch's collection time and no
-    /// fixed bound caps how long after that the batch commits (a fan-out reads one database at a time under one collection time), so no stamp
-    /// floor finds every such text. <c>late</c> matches $9 again, as <see cref="MatchedDigestsSql"/> does and through the same index, and keeps
-    /// texts not in $3. The span reads samples by $3 and by those texts in two arms, so $3 stays a constant array PostgreSQL can hash.</para>
-    /// <para>#10940: <c>late</c> takes at most $10 + 1 texts, $10 the digest cap. When it finds more than $10 the hits are incomplete, so the
-    /// statement lists none and returns one <see cref="PlanCacheLateOverRowKind"/> row, and the search reads this span and those left by the span
-    /// read. The first arm carries <c>cardinality($3) &gt; 0</c>, so with $3 empty a generic plan skips it without visiting a sample.</para></summary>
+    /// <summary>#8570: one server's span read by matched digests (index <c>Ready</c>). $1 server_id, $2 database, $3
+    /// digests, $4 floor (inclusive) and $5 ceiling, $6 rows wanted, $7/$8 keys already found, $9 escaped pattern.
+    /// $3 may be empty (#10937). Column one is <c>hit</c>, as <see cref="PlanCacheSql"/>.
+    /// <para>#10933: the match read is one snapshot and no stamp floor finds later texts, so <c>late</c> matches $9 again.
+    /// Two arms keep $3 a constant array PostgreSQL can hash.</para>
+    /// <para>#10940: <c>late</c> takes at most $10 + 1 (the cap). Over it the statement returns only
+    /// <see cref="PlanCacheLateOverRowKind"/>. <c>cardinality($3) &gt; 0</c> lets a generic plan skip the first
+    /// arm.</para></summary>
     internal const string PlanCacheProbeSql = @"
 WITH late AS MATERIALIZED (
     SELECT d.digest
@@ -738,13 +686,9 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
     /// cap. It is not a row of the page.</summary>
     internal const string PlanCacheLateOverRowKind = "late_over";
 
-    /// <summary>#10940: whether pg_trgm takes a trigram from <paramref name="pattern"/> for the match's <c>ILIKE '%' || pattern || '%'</c>, so the
-    /// trigram index can narrow it. pg_trgm reads words (runs of letters and digits) and pads a word with two spaces in front when a character comes
-    /// before it and one behind when one comes after, but not at the <c>%</c> on either side. A padded word of three characters gives a trigram.
-    /// So the pattern gives none only when its sole letter or digit, if any, is its first character (<c>)=(</c>, <c>a)=(</c>), and then the match
-    /// reads every text. <see cref="EscapeLike"/> only adds backslashes, so the raw and escaped patterns have the same words. A non-ASCII letter
-    /// counts as pg_trgm counts it under the database locale. Where the locale differs the match read stays, and the rows are the same.
-    /// A character past the BMP is one character.</summary>
+    /// <summary>#10940: whether pg_trgm gets a trigram from <paramref name="pattern"/> for <c>ILIKE '%…%'</c>. A word
+    /// is padded two spaces in front only when a character precedes it, one behind when one follows, never at a
+    /// <c>%</c>. So there is none only when the sole letter or digit, if any, is the first character.</summary>
     internal static bool PatternHasTrigram(string pattern)
     {
         var at = 0;
@@ -783,15 +727,10 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         return false;
     }
 
-    /// <summary>#7849: the <c>sample_read</c> words of the plan-cache source. <see cref="SampleReadProbe"/>: the matched digests were bound to the
-    /// sample read. <see cref="SampleReadJoin"/> (all servers): more than <see cref="ProbeDigestCap"/> texts matched, so each span's samples were
-    /// joined to their own texts. <see cref="SampleReadLookup"/> (all servers, #9605): the matched texts were not counted, because the newest samples
-    /// filled the page first, the budget ended, or the match read timed out. <see cref="SampleReadPlain"/> (one server, #8570): more than the cap
-    /// matched, the match read timed out, was refused or was still running when the spans were done (#10916), the pattern gives the index no trigram
-    /// (<see cref="PatternHasTrigram"/>, #10940), or a probe span's <c>late</c> found more than the cap, so spans tested their texts. One server's
-    /// <see cref="SampleReadProbe"/> can follow spans that tested their texts while the match read ran. A match read that found no text after a span
-    /// hands the rest to the probe with no digests and says probe with <c>matched_texts</c> 0 (#10937). A match read that came back with no time left
-    /// for a probe span says <see cref="SampleReadPlain"/>.</summary>
+    /// <summary>#7849: the <c>sample_read</c> words of the plan-cache source. Probe: matched digests were bound to the
+    /// sample read. Join (all servers): over <see cref="ProbeDigestCap"/> matched. Lookup (#9605): texts not counted.
+    /// Plain (#8570, #10916, #10940): spans tested their texts. Probe with <c>matched_texts</c> 0 (#10937): the match
+    /// read found nothing after a span.</summary>
     public const string SampleReadProbe = "probe";
 
     /// <inheritdoc cref="SampleReadProbe"/>
@@ -997,13 +936,9 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         }
     }
 
-    /// <summary>#10916: the one-server plan-cache source, started beside the Query Store source. With the text index <c>Ready</c> the match read
-    /// (<see cref="ReadMatchAheadAsync"/>) runs on its own connection and the spans run on the source's connection under its one budget. The first
-    /// span waits for a head start (<see cref="MatchHeadStartShare"/>), then reads by the digests (<see cref="PlanCacheProbeSql"/>). A match read
-    /// still running after that does not hold the source: spans test their texts (<see cref="PlanCacheSql"/>), and before each span the source
-    /// looks again, handing the unread spans to the probe when the match read returns at most <see cref="ProbeDigestCap"/> digests (#9150). Both
-    /// reads list a span's rows in the same order and skip keys earlier spans found, so the page is the same either way. A match read still
-    /// running when the source ends is cancelled, so the source ends within its budget.</summary>
+    /// <summary>#10916: one server's plan-cache source. The match read runs on its own connection with a head start
+    /// (<see cref="MatchHeadStartShare"/>). If slow, spans test their texts until it returns (#9150). Both reads order
+    /// and skip keys alike, so the page is the same. A still-running match read is cancelled at the end.</summary>
     private static async Task<object> SearchOneServerPlanCacheAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string? database, string text, string escaped, DateTime floor, int limit,
         SourceBudget planCacheBudget, QueryTextTrigramIndexTracker tracker, CancellationToken cancellationToken)
@@ -1570,13 +1505,9 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         return StoppedAdvice(database, pattern) + index;
     }
 
-    /// <summary>#11371: the plan-cache source's stopped advice. The common-pieces sentence (#11214) is for a stop whose cause is known: the text
-    /// index is Ready and its match read was still running or ended with no answer when the budget ran out. Any other stop of a long pattern says
-    /// only that the search reached its budget, and names the opt-in index when it is off or its state when on, as
-    /// <see cref="QueryStoreStoppedAdvice"/> does. A short pattern keeps the advice to lengthen it. <paramref name="matchedMoreThan"/> is the digest
-    /// cap when a match read found more texts than it: the stop says so and asks for a more specific pattern. With a database named and the match
-    /// read still running, a rare phrase made of common pieces still reads their posting lists, so the shared <c>StoppedAdvice</c> wording would
-    /// read as wrong. Pure.</summary>
+    /// <summary>#11371: the plan-cache stopped advice. The common-pieces sentence (#11214) is only for a Ready index
+    /// whose match read was still running or returned nothing, and <paramref name="matchedMoreThan"/> asks for a more
+    /// specific pattern. Pure.</summary>
     internal static string PlanCacheStoppedAdvice(
         string? database, string pattern, QueryTextTrigramIndexTracker.Snapshot snapshot, bool matchReadStillRunning, int? matchedMoreThan = null)
     {
@@ -1735,13 +1666,10 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
     /// <summary>What one source's read came to, before the reply names its horizon.</summary>
     private sealed record SourceOutcome<TRow>(string Status, string? Message, int Returned, bool Truncated, IReadOnlyList<TRow> Rows, int CompletedSteps);
 
-    /// <summary>The source read as a sequence of statements inside one transaction and one budget. <paramref name="next"/> is asked for each
-    /// step's statement with the rows earlier steps found and the source's clock, and may read first (#7849: the all-servers scope reads the matched
-    /// digests, then returns the sample statement that fits them) under a timeout it takes from that clock. Null ends the source.
-    /// <c>statement_timeout</c> starts at the budget and each statement runs under what earlier steps left, so the source takes at most the budget
-    /// before it is <c>stopped</c>. A stopped source keeps the rows completed steps found: the message counts them and, when
-    /// <paramref name="searched"/> describes the steps, says what they covered. <paramref name="aside"/> sees each row first and takes rows that
-    /// are not page rows (the one-server search's judged digests, which it carries to the next step itself).</summary>
+    /// <summary>A source as a sequence of statements in one transaction and budget. <paramref name="next"/> supplies
+    /// each step (null ends it) and may read first (#7849). Each statement gets what earlier steps left of
+    /// <c>statement_timeout</c>. A stopped source keeps completed steps' rows. <paramref name="aside"/> takes rows that
+    /// are not page rows.</summary>
     private static async Task<SourceOutcome<TRow>> RunSourceAsync<TRaw, TRow>(
         NpgsqlDataSource postgres, SourceBudget budget, int limit,
         Func<NpgsqlConnection, NpgsqlTransaction, int, IReadOnlyList<TRaw>, Func<TimeSpan>, CancellationToken, Task<SourceStatement?>> next,
@@ -1956,13 +1884,9 @@ LIMIT 1";
         }
     }
 
-    /// <summary>#8570: the one-server search's match read, started on its own connection beside the plan-cache source. The text index state is
-    /// read first, only when the option is on. When <c>Ready</c>, <see cref="ReadMatchedDigestsAsync"/> runs under its own timeout, the smaller of
-    /// <see cref="SourceBudget.MatchMilliseconds"/> and the source's budget. <c>Probe</c> is false when the index is not <c>Ready</c> or its state
-    /// could not be read. <c>Matched</c> is null when the match read timed out, failed, or was cancelled by <paramref name="matchToken"/> (#10916),
-    /// and the search takes the span read. The index state is read under <paramref name="cancellationToken"/> only, which is not caught.
-    /// #10940: a pattern the index cannot narrow (<see cref="PatternHasTrigram"/>, read from <paramref name="text"/>) runs no match read, which
-    /// would read every text, and <c>Matched</c> is null.</summary>
+    /// <summary>#8570: the one-server match read on its own connection. <c>Probe</c> is false when the index is not
+    /// Ready. <c>Matched</c> is null on timeout, failure or cancel by <paramref name="matchToken"/> (#10916), and for a
+    /// pattern with no trigram (#10940), which would read every text.</summary>
     private static async Task<(bool Probe, List<byte[]>? Matched)> ReadMatchAheadAsync(
         NpgsqlDataSource postgres, QueryTextTrigramIndexTracker tracker, string text, string escaped, SourceBudget budget,
         CancellationToken cancellationToken, CancellationToken matchToken, Action? reading = null)
