@@ -45,15 +45,12 @@ public static class DarlingPgAutovacuumReader
         DateTime? LatestCaptureAt = null);
 
     /// <summary>
-    /// Latest state per table, joined to that table's earliest reading in the window.
-    /// <para>Ordered by the ratio of dead tuples to that table's own threshold, not the raw count, which would put the biggest
-    /// tables on top permanently and bury a small hot table far past its line.</para>
-    /// <para>The earliest reading shows the trend: climbing dead tuples mean autovacuum is losing, a flat figure at ten times the
-    /// threshold usually means it is blocked or off.</para>
-    /// <para>#7878: the collector stores a table only while it has dead tuples, unanalyzed modifications, insert activity or
-    /// autovacuum disabled, so a vacuumed-clean table's newest row is its last pre-vacuum sample. Such a row has
-    /// <c>is_current</c> false (<see cref="PgCurrentCapture"/>) and sorts after every current table, so the row limit never
-    /// spends a place on it.</para>
+    /// Latest state per table, joined to the earliest reading in the window, which shows the trend: climbing dead tuples mean
+    /// autovacuum is losing, a flat ten-times figure usually means it is blocked or off.
+    /// <para>Ordered by dead tuples over the table's own threshold, not the raw count, which would bury a small hot table.</para>
+    /// <para>#7878: a table is stored only while it has dead tuples, unanalyzed modifications, insert activity or autovacuum off,
+    /// so a vacuumed table's newest row is its last pre-vacuum sample. It has <c>is_current</c> false
+    /// (<see cref="PgCurrentCapture"/>) and sorts after current tables, so it takes no place in the row limit.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
     public const string PgAutovacuumSql = $"""

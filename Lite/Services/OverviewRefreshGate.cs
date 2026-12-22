@@ -11,16 +11,14 @@ using System;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #10946: decides whether the status timer's 30-second tick runs the Overview refresh. The refresh costs several DuckDB reads per
-/// server and collectors write once a minute, so most ticks follow no finished collector round. A refresh a person or an edit asks for
-/// (a server added, a manual collect, the refresh button) always runs.
-/// <para>Time floor: a tick also runs once <see cref="Floor"/> has passed since the last refresh. Every refresh bands the card against
-/// the clock (<c>ApplyCollectionFreshness</c>) and runs the alert sweep, and those change with time when no round finishes (collection
-/// paused, the local database down, a wedged pass). Keyed on the round alone the card would read current for ever.</para>
-/// <para>The round is the collection loop's <c>LastCollectionTime</c>. The gate keeps the value the last refresh READ BEFORE its queries
-/// ran, so a round that finishes during a refresh makes the next tick run. A skipped tick leaves that value alone.</para>
-/// <para>Minimized: the tick is skipped only when the alert engine is off, because the alert sweep runs inside the refresh
-/// (<c>CheckPerformanceAlerts</c>) and a Lite minimized to the tray has to keep alerting. Called on the UI thread only.</para>
+/// #10946: whether the status timer's tick runs the Overview refresh, which costs several DuckDB reads per server.
+/// A requested refresh (server added, manual collect, refresh button) always runs.
+/// <para>A tick also runs after <see cref="Floor"/>, because card freshness and alerts change with time when no round
+/// finishes (collection paused, database down, wedged pass).</para>
+/// <para>The gate keeps the <c>LastCollectionTime</c> read BEFORE the refresh's queries, so a round finishing during a
+/// refresh is picked up. A skipped tick leaves it alone.</para>
+/// <para>Minimized ticks are skipped only when the alert engine is off, since the alert sweep runs inside the refresh
+/// (<c>CheckPerformanceAlerts</c>). UI thread only.</para>
 /// </summary>
 internal sealed class OverviewRefreshGate
 {

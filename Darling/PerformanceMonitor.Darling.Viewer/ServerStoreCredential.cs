@@ -11,16 +11,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Maps a viewer auth choice onto the <c>config.config_monitored_servers.auth</c> value the Darling SERVICE can honor. Its connect
-/// path (<c>PerformanceMonitor.Darling.Service.MonitoredServerConnection</c>, #3484) supports <see cref="Integrated"/> (Windows),
-/// <see cref="Sql"/>, <see cref="ServicePrincipal"/> (Entra client id + secret) and <see cref="ManagedIdentity"/>, so the
-/// control-plane writes those.
-/// <para>The viewer UI (a Lite port) also offers the INTERACTIVE Entra modes (MFA, device code, default credential). The service is
-/// a headless collector with nobody to answer a broker prompt or read an expiring code, so a row with one would be rejected. The
-/// write path BLOCKS those modes with <see cref="UnsupportedAuthMessage"/>.</para>
-/// <para><b>The mapping is a whitelist.</b> <see cref="MapAuth"/> names the honorable modes and returns null for everything else, so
-/// a mode added to <see cref="AuthenticationTypes"/> is rejected here when it is added. A blacklist would have admitted it silently
-/// and written a row the service cannot connect with (#3214's broker-free and #3196's device-code modes).</para>
+/// Maps a viewer auth choice to the <c>config.config_monitored_servers.auth</c> values the Darling SERVICE can honor
+/// (<c>MonitoredServerConnection</c>, #3484): <see cref="Integrated"/>, <see cref="Sql"/>,
+/// <see cref="ServicePrincipal"/> and <see cref="ManagedIdentity"/>.
+/// <para>The headless service cannot answer the interactive Entra modes, so writes block them with
+/// <see cref="UnsupportedAuthMessage"/>.</para>
+/// <para><see cref="MapAuth"/> is a whitelist, so a new <see cref="AuthenticationTypes"/> mode is rejected, not
+/// silently written (#3214, #3196).</para>
 /// </summary>
 public static class ServerStoreCredential
 {

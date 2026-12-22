@@ -16,16 +16,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The fleet sweep's one wire shape (#3466): the builders that turn <see cref="FleetSweepStore"/>'s rows into the JSON both the web feed's <c>/api/sweeps</c> routes and the
-/// <c>get_sweep_reports</c> MCP tool serve, so the two surfaces cannot drift. The store's reads stay row-shaped because the engine joins them relationally.
-/// <para>Stored documents ride embedded as objects, not re-escaped strings: <c>report_json</c>, <c>instrument_liveness_json</c> and the evidence payloads are JSON the service wrote.
-/// A payload that does not parse is carried verbatim as a string rather than dropped, so a reader sees the field held something unreadable, never an absence that looks deliberate.</para>
-/// <para>Every run node carries the mute header (<c>alerts_enabled</c>) and the liveness verdict (<c>instruments_alive</c>) unconditionally. The detail shape carries
-/// <c>would_have_paged</c> whenever the sweep ran under master-off, including empty: "muted, and nothing would have paged" is a statement the operator is owed, where an absent
-/// key reads as "nothing was checked". Documents persisted before the engine's storage gate carry a fabricated <c>would_have_paged: []</c> on alerts-on sweeps (#3478),
-/// so <see cref="BuildRunNode"/> strips the key from the alerts-on embed (the render's copy, never the stored row).</para>
-/// <para>Tick-scale ids are JSON strings on the wire (#3487). A sweep id is <c>DateTime.UtcNow.Ticks</c>-scale, far past JavaScript's <c>Number.MAX_SAFE_INTEGER</c>, so a JSON number
-/// loses its low-order digits in any double-based client. See <see cref="SweepIdString"/>. The two id fields inside the embedded stored report are converted on the freshly parsed copy.</para>
+/// The fleet sweep's one wire shape (#3466), shared by the web <c>/api/sweeps</c> routes and the
+/// <c>get_sweep_reports</c> MCP tool.
+/// <para>Stored JSON is embedded as objects. A payload that does not parse is carried as a string, never dropped.</para>
+/// <para>Every run node carries <c>alerts_enabled</c> and <c>instruments_alive</c>. A master-off sweep's detail shape carries
+/// <c>would_have_paged</c> even when empty, so it does not read as unchecked. Stored alerts-on documents can carry a
+/// fabricated empty one (#3478), which <see cref="BuildRunNode"/> strips from the embed, never the stored row.</para>
+/// <para>Sweep ids are JSON strings (#3487): they exceed JavaScript's <c>Number.MAX_SAFE_INTEGER</c>, including the two
+/// id fields in the embedded report. See <see cref="SweepIdString"/>.</para>
 /// </summary>
 public static class FleetSweepPresentation
 {
@@ -182,11 +180,11 @@ public static class FleetSweepPresentation
     }
 
     /// <summary>
-    /// The watch-item payload: each row with its hysteresis position, the standing counters and the bars they count toward
-    /// (<see cref="FleetSweepWatchStateMachine.EntryConsecutiveSweeps"/> / <see cref="FleetSweepWatchStateMachine.ExitConsecutiveSweeps"/>, from the machine's own constants),
-    /// because "1 consecutive miss" only means something beside "of 2 to close". Each row is named (#3482) from the caller's batch read
-    /// (<see cref="FleetSweepStore.GetSweepServerNamesAsync"/>). The <c>server</c> field is omitted on the fleet-scope sentinel (the fleet has no server name)
-    /// and when the id resolves to no retained verdict row, where the client's "server N" fallback is the honest degrade.
+    /// The watch-item payload: each row with its counters and the machine's entry and exit bars
+    /// (<see cref="FleetSweepWatchStateMachine.EntryConsecutiveSweeps"/>,
+    /// <see cref="FleetSweepWatchStateMachine.ExitConsecutiveSweeps"/>), named (#3482) from
+    /// <see cref="FleetSweepStore.GetSweepServerNamesAsync"/>. <c>server</c> is omitted for the fleet-scope sentinel and
+    /// for an id with no retained verdict row, where the client shows "server N".
     /// </summary>
     public static JsonObject BuildWatchItemsNode(
         IReadOnlyList<FleetSweepWatchItem> items, IReadOnlyDictionary<int, string> serverNamesById)

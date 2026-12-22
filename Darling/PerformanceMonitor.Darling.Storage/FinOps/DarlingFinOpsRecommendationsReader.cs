@@ -309,17 +309,15 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// Runs every monitor-side FinOps recommendation check over the collected store and returns the list sorted by severity.
-    /// Each check has its own try/catch so one failing read drops only that check. <paramref name="monthlyCost"/> is the per-server budget
-    /// (0 emits findings with no savings estimate, as Lite's <c>monthlyCost &gt; 0 ? … : null</c> does).
+    /// Runs every FinOps recommendation check over the store, sorted by severity. A failing check drops only itself.
+    /// <paramref name="monthlyCost"/> of 0 emits findings with no savings estimate, as Lite does.
     /// </summary>
-    /// <param name="secondaryDatabases">Optional (#5558). The databases this node holds only as a secondary copy in an Availability Group,
-    /// as <c>PgSecondaryReplicaScope.ReadAsync</c> resolves them (the caller resolves it, that class is in the Analysis project which depends on this one).
-    /// The idle, dev/test, TDE-blocker and compression rules drop them because the primary reports the same finding. The low IO latency rule keeps them,
-    /// since a replica's storage is its own cost. Null or empty skips nothing. The edition note follows the instance-level <c>server_properties.ag_replica_role</c>,
-    /// since an edition is one decision for the whole group.</param>
-    /// <param name="onCheckFailed">Optional. Invoked once per failed check with its label and the exception,
-    /// but not for the VM check's inner CPU fallback, which degrades to the 24-hour window and still emits.</param>
+    /// <param name="secondaryDatabases">Optional (#5558). Databases this node holds only as an AG secondary, from
+    /// <c>PgSecondaryReplicaScope.ReadAsync</c> (the caller resolves it: Analysis depends on this project). Idle,
+    /// dev/test, TDE-blocker and compression rules drop them since the primary reports them, low IO latency keeps them,
+    /// and the edition note follows <c>server_properties.ag_replica_role</c>. Null or empty skips nothing.</param>
+    /// <param name="onCheckFailed">Optional. Called per failed check with label and exception, but not for the VM check's
+    /// inner CPU fallback, which degrades to the 24-hour window and still emits.</param>
     public static async Task<List<FinOpsRecommendation>> GetRecommendationsAsync(NpgsqlDataSource dataSource, int serverId, decimal monthlyCost, int commandTimeoutSeconds, Action<string, Exception>? onCheckFailed = null,
         IReadOnlyCollection<string>? secondaryDatabases = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {

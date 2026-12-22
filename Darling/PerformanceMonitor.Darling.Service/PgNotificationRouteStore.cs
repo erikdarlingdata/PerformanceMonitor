@@ -17,17 +17,12 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The least-privilege read/write surface over <c>config.config_notification_routes</c> (#3598, V131) the MCP tools
-/// use, the <c>mcp</c> role's view of the table, not the service's.
-///
-/// <para>Two readers: the service's <c>StoreConfigProvider</c> reads routes with their destinations on the owner
-/// connection. This store never selects a destination column: four of the five are bearer secrets carved from the
-/// <c>mcp</c> and <c>viewer</c> roles' SELECT (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>), and one denied
-/// column fails the whole statement with 42501. It reads the GENERATED <c>configured_channels</c> presence column
-/// instead, which discloses no value.</para>
-///
-/// <para>Two writes: <see cref="SetEnabledAsync"/> and <see cref="DeleteAsync"/> move no destination. Authoring a route
-/// (a URL of the caller's choosing) is the Viewer's Settings grid.</para>
+/// The MCP tools' surface over <c>config.config_notification_routes</c> (#3598, V131), under the <c>mcp</c> role.
+/// <para>It never selects a destination column: they are bearer secrets denied to <c>mcp</c> and <c>viewer</c>
+/// (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>), and one denied column fails the statement (42501). It
+/// reads the generated <c>configured_channels</c>. <c>StoreConfigProvider</c> reads destinations as owner.</para>
+/// <para>Its writes (<see cref="SetEnabledAsync"/>, <see cref="DeleteAsync"/>) move no destination. Authoring a route
+/// is the Viewer's Settings grid.</para>
 /// </summary>
 public sealed class PgNotificationRouteStore
 {

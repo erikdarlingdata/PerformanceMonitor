@@ -107,16 +107,13 @@ public enum QueryTagAssignOutcome
 public sealed record QueryTagAssignResult(QueryTagAssignOutcome Outcome, QueryTagAssignmentRow? Assignment, int? PreviousTagId);
 
 /// <summary>
-/// The query-tag store (V192 <c>config.query_tags</c> and <c>config.query_tag_assignments</c>, #5971) over Postgres: tags and hand
-/// assignments. Every name, colour, depth, duplicate and cycle check is the shared <see cref="TagTreeRules"/>, run against a snapshot
-/// read under a transaction-scoped advisory lock so two writers cannot both pass a check against a stale tree. The per-parent unique
-/// index is the backstop (a folded-name collision under two different parents is legal).
-///
-/// <para>A hand assignment is unique per key and server scope (the V192 unique indexes), so assigning a key that already has a hand tag
-/// in the same scope moves it, in one transaction. The map is not rebuilt here: a write bumps <c>config.query_tag_state.rules_version</c>
-/// through the V192 trigger, and the collector's next pass builds the map.</para>
-///
-/// <para>A 42501 (the seat cannot write) is never caught here: it propagates as <see cref="PostgresException"/>.</para>
+/// The query-tag store (V192 <c>config.query_tags</c> and <c>config.query_tag_assignments</c>, #5971) over Postgres. Name,
+/// colour, depth, duplicate and cycle checks are the shared <see cref="TagTreeRules"/>, on a snapshot read under a
+/// transaction-scoped advisory lock so two writers cannot both pass against a stale tree. The per-parent unique index is the
+/// backstop (a folded-name collision under two parents is legal).
+/// <para>A hand assignment is unique per key and server scope, so assigning a key already tagged there moves it, in one
+/// transaction. A write bumps <c>config.query_tag_state.rules_version</c> by trigger and the collector's next pass rebuilds
+/// the map. A 42501 (the seat cannot write) is never caught here: it propagates as <see cref="PostgresException"/>.</para>
 /// </summary>
 public sealed class QueryTagStore
 {

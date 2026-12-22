@@ -21,16 +21,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Reports;
 
 /// <summary>
-/// Builds the Daily Health Report (#7041) for the 24 hours that end at a given instant, from rows the store already holds: the
-/// fleet overview cards (band over the period, collection state, database protection bars), the alert history, the Agent job
-/// history and the newest disk snapshot in the period. Nothing connects to a monitored server.
-///
-/// <para>The title, time zone and low-disk bars come from the store's alert settings row, read on every build, so the scheduler
-/// and <c>get_daily_health_report</c> agree.</para>
-///
-/// <para><b>Point-in-time read.</b> The fleet cards read collection and database protection state as the store holds it when the
-/// report is built. For <c>get_daily_health_report</c> asked for an earlier day, the band, alert, job and disk sections are that
-/// day's and the collection and protection sections are today's.</para>
+/// Builds the Daily Health Report (#7041) for the 24 hours ending at an instant, from stored rows only. Nothing connects to a
+/// monitored server. Title, time zone and low-disk bars come from the alert settings row on every build, so the scheduler and
+/// <c>get_daily_health_report</c> agree.
+/// <para><b>Point-in-time read.</b> Fleet cards read collection and protection state as of the build, so for an earlier day the
+/// band, alert, job and disk sections are that day's and the collection and protection sections are today's.</para>
 /// </summary>
 internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
 {

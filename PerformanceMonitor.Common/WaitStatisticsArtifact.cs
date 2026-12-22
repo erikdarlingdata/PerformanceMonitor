@@ -11,11 +11,9 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The shared test for an isolated single-sample artifact in a <c>SQLServer:Wait Statistics</c> gauge counter (#4476).
-/// Spikes in <c>Waits started per second</c> are isolated (one server, one sample, normal neighbours on both sides) and
-/// carry <c>cntr_type</c> 65792 (a gauge), so the collector stores what the DMV reported. The magnitude matches the
-/// counter's cumulative count since instance start, so the DMV intermittently returns the lifetime count for one sample.
-/// The stored row is never rewritten. The read path uses this predicate to set the point aside visibly.
+/// The shared test for an isolated single-sample artifact in a <c>SQLServer:Wait Statistics</c> gauge counter (#4476): the DMV
+/// intermittently returns the lifetime count for one sample. The stored row is never rewritten. The read path sets the point
+/// aside visibly.
 /// </summary>
 public static class WaitStatisticsArtifact
 {
@@ -37,11 +35,9 @@ public static class WaitStatisticsArtifact
     public const long NeighborRatio = 1_000;
 
     /// <summary>
-    /// True when <paramref name="value"/> is an isolated single-sample artifact in a Wait Statistics gauge series: both
-    /// neighbours are present (a first or last point is never judged), the object matches <see cref="ObjectNameSuffix"/>,
-    /// the stored type is a gauge (<see cref="PerfmonCounterKind.Gauge"/>, since the evidence is a gauge instance with a
-    /// cumulative-shaped number), <paramref name="value"/> is at least <see cref="MinValue"/>, and it exceeds
-    /// <see cref="NeighborRatio"/> times the larger neighbour.
+    /// True when <paramref name="value"/> is an isolated single-sample artifact in a Wait Statistics gauge series. Both neighbours
+    /// must be present (a first or last point is never judged). Only gauges qualify, as the evidence is a gauge with a
+    /// cumulative-shaped number.
     /// </summary>
     public static bool IsIsolatedSingleSampleArtifact(
         string? objectName, PerfmonCounterKind kind, long? previousValue, long value, long? nextValue)
@@ -71,15 +67,12 @@ public static class WaitStatisticsArtifact
     }
 
     /// <summary>
-    /// The SQL twin of <see cref="IsIsolatedSingleSampleArtifact"/> (#4476), for raw instance rows that a trend read sums
-    /// per collection before the artifact can be told apart. Both perfmon trend reads (the Viewer's <c>PerfmonTrendsSql</c>
-    /// and the MCP's <c>PerfmonTrendBucketedSql</c>) sum every instance of a counter into one point in SQL, so a C# check on
-    /// the sum never sees the spiking instance. The expression is built from this type's constants and
-    /// <see cref="PerfmonCounterTypes.GaugeTypes"/>, so the SQL and C# rules cannot drift.
-    /// <para>Every parameter is a bare column or window-function reference supplied as text, never a user value. The
-    /// lag/lead partition differs by caller: the MCP single-counter read partitions by <c>object_name, instance_name</c>
-    /// because <c>counter_name</c> is a query parameter, and a caller reading several counters adds <c>counter_name</c>.
-    /// The <see cref="ObjectNameSuffix"/> match is an exact suffix (<c>right(...) = '...'</c>), like the C# <c>EndsWith</c>.</para>
+    /// The SQL twin of <see cref="IsIsolatedSingleSampleArtifact"/> (#4476), used by both perfmon trend reads (the Viewer's
+    /// <c>PerfmonTrendsSql</c> and the MCP's <c>PerfmonTrendBucketedSql</c>). They sum instances in SQL, so a C# check on the sum
+    /// never sees the spike. Built from this type's constants so the SQL and C# rules cannot drift.
+    /// <para>Parameters are bare column or window-function references, never user values. The lag/lead partition differs by caller:
+    /// the MCP single-counter read partitions by <c>object_name, instance_name</c> because <c>counter_name</c> is a query
+    /// parameter, and a multi-counter caller adds <c>counter_name</c>.</para>
     /// </summary>
     public static string ArtifactPredicateSql(string cntrTypeColumn, string objectNameColumn, string previousValueColumn, string valueColumn, string nextValueColumn) =>
         $"""
@@ -93,11 +86,9 @@ public static class WaitStatisticsArtifact
         """;
 
     /// <summary>
-    /// The bare <see cref="ObjectNameSuffix"/> match (#4476). A lag/lead window forces a per-partition sort over every row,
-    /// so a caller with non-Wait-Statistics rows in the same read (both perfmon trend reads) opens the window only on
-    /// the rows this predicate passes, in a UNION ALL arm with a plain <c>false AS is_artifact</c> for the rest. That
-    /// is faster because the sort skips rows that cannot be artifacts and the planner keeps an index scan.
-    /// Same suffix constant as <see cref="ArtifactPredicateSql"/>.
+    /// The bare <see cref="ObjectNameSuffix"/> match (#4476), same constant as <see cref="ArtifactPredicateSql"/>. A lag/lead
+    /// window sorts every row of a partition, so a read with other rows (both perfmon trend reads) opens it only on rows this
+    /// passes, with a <c>false AS is_artifact</c> UNION ALL arm for the rest. The planner then keeps an index scan.
     /// </summary>
     public static string ObjectNameSuffixMatchSql(string objectNameColumn) =>
         $"{objectNameColumn} IS NOT NULL AND right({objectNameColumn}, {ObjectNameSuffix.Length}) = '{ObjectNameSuffix}'";

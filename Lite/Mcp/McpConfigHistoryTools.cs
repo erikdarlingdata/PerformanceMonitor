@@ -9,16 +9,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The configuration change-history MCP tools (get_server_config_changes, get_database_config_changes, get_trace_flag_changes)
-/// over Lite's DuckDB store. Each wraps the change reader, which diffs append-only config snapshots through
-/// PerformanceMonitor.Common.ConfigChangeDiff. Stored reads, no live monitored-server hit. Server configuration is captured on
-/// connect and on its collector schedule (#10999). Database configuration and trace flags are captured on connect only.
-/// A change needs at least two snapshots, and the empty result says so.
-///
-/// <para>#4966: each tool says where its data starts (<c>effective_start</c>, <c>window_truncated</c>, <c>truncation_note</c>)
-/// from the coverage probe (<see cref="LocalDataService.GetConfigSnapshotCoverageFloorAsync"/>). A change is stamped with the
-/// capture time of the snapshot that showed it, so no change is older than the probe's floor and the plain notice
-/// (<see cref="McpQueryTools.WindowNoticeAsync"/>) is the right one.</para>
+/// The config change-history MCP tools over Lite's DuckDB store, diffing append-only snapshots
+/// (PerformanceMonitor.Common.ConfigChangeDiff). Server configuration is captured on connect and on schedule (#10999),
+/// database configuration and trace flags on connect only. A change needs two snapshots.
+/// <para>#4966: the data start comes from <see cref="LocalDataService.GetConfigSnapshotCoverageFloorAsync"/>. A change
+/// is stamped with its snapshot's time, so <see cref="McpQueryTools.WindowNoticeAsync"/> is the right notice.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpConfigHistoryTools

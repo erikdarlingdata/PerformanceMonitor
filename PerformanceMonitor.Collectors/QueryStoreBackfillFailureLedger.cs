@@ -12,15 +12,12 @@ using System.Threading;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The in-memory count of consecutive failed Query Store backfill slices per (server, database), shared by both
-/// products' workers so they skip a failing database by the same rule. A restart forgets it and costs at most
-/// <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> more failed slices. A completed slice removes
-/// the entry.
-/// <para>Once the count reaches <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> the loop serves
-/// the databases behind that database first. It does not size the slice window, which is per server
-/// (<see cref="QueryStoreBackfillSliceSpans"/>): a command timeout usually means the whole server is loaded. Each
-/// failure also takes a ticket from a running sequence so skipped databases are retried least recently failed first,
-/// or the first skipped database would starve the rest.</para>
+/// The in-memory count of consecutive failed Query Store backfill slices per (server, database), shared by both products'
+/// workers. A restart forgets it, costing at most <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> more
+/// failed slices. A completed slice removes the entry.
+/// <para>At that count the loop serves the databases behind that one first. It does not size the slice window, which is per
+/// server (<see cref="QueryStoreBackfillSliceSpans"/>). Each failure takes a sequence ticket so skipped databases are retried
+/// least recently failed first, or the first would starve the rest.</para>
 /// </summary>
 public sealed class QueryStoreBackfillFailureLedger
 {

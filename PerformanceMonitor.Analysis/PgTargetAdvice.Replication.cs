@@ -13,16 +13,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for replication lag and slot retention (#3691). Value-stated from the replication facts, and honest that
-/// dropping a slot is a data-loss decision the operator owns (the subscriber loses its position), never a
-/// performance win.
+/// Advice for replication lag and slot retention (#3691). Dropping a slot is a data-loss decision the operator owns
+/// (the subscriber loses its position), never a performance win.
 /// </summary>
 /// <remarks>
-/// A lagging standby is read as delivered versus offered on the apply path, so the stage named says whether the gap is
-/// the network and sender (<c>sent</c>), the standby's disk (<c>write</c> / <c>flush</c>) or its apply path
-/// (<c>replay</c>). Time-to-disk-full for a retaining slot is not computed because there is no disk collector for
-/// PostgreSQL targets, and the block says so. The one statement named (<c>pg_drop_replication_slot</c>) rides in the
-/// prose with its cost, never in <see cref="AdviceBlock.RemediationTsql"/>. No <c>CREATE INDEX</c>.
+/// The stage named places the gap: <c>sent</c> is network and sender, <c>write</c> / <c>flush</c> the standby's disk,
+/// <c>replay</c> apply. No time-to-disk-full: PostgreSQL targets have no disk collector, and the block says so.
+/// <c>pg_drop_replication_slot</c> stays in the prose with its cost, never in <see cref="AdviceBlock.RemediationTsql"/>.
+/// No <c>CREATE INDEX</c>.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

@@ -243,16 +243,13 @@ public static class CollectionHealthStatements
         """;
 
     /// <summary>
-    /// The 7-day health read served from the hourly rollup (V186, #5810), the production statement behind <c>GetCollectionHealthAsync</c>. Same
-    /// parameters, columns, order and types as <c>CollectionHealthSql</c>, and the same values except <c>p95_duration_ms</c>.
-    /// <para>A closed hour the rollup holds, from the window's first whole hour on, comes from <c>collect.collection_log_hourly</c>. Everything else
-    /// (the partial first hour, closed hours the table lacks, and everything after the newest rolled hour) comes from the raw log as ranges of
-    /// consecutive hours, so an empty table reads the whole window raw. Raw slices use <c>CollectionLogHourly.AggregatesSql</c>, the writer's
-    /// expressions. Parts merge per collector: counts and sums add, maxima take MAX, and the average is <c>sum::numeric / count</c>, as
-    /// <c>AVG(integer)</c> computes it. <c>FinalSelectSql</c> keeps the keyed LATERAL lookups (#4955) on the raw log.</para>
-    /// <para>p95 is bucketed, because an exact percentile cannot be rebuilt from hourly rows. The read sums the duration histograms and reports the
-    /// upper bound of the slot holding position <c>ceil(0.95 n)</c> (<c>CollectionLogHourly.DurationBucketBounds</c>, within 47% of exact), capped at
-    /// the window's maximum. The slot above an hour reads the maximum. NULL for a collector with no timed run.</para>
+    /// The 7-day health read behind <c>GetCollectionHealthAsync</c>, from the hourly rollup (V186, #5810), matching
+    /// <c>CollectionHealthSql</c> except <c>p95_duration_ms</c>.
+    /// <para>Rolled closed hours come from <c>collect.collection_log_hourly</c>. The partial first hour, missing hours and the
+    /// tail come from the raw log using <c>CollectionLogHourly.AggregatesSql</c>. <c>FinalSelectSql</c> keeps the keyed
+    /// LATERAL lookups (#4955) on the raw log.</para>
+    /// <para>p95 is bucketed from duration histograms (<c>CollectionLogHourly.DurationBucketBounds</c>, within 47%), capped
+    /// at the maximum. The slot above an hour reads the maximum. NULL with no timed run.</para>
     /// </summary>
     public static readonly string ComposedSql = ComposeCollectionHealthSql();
 

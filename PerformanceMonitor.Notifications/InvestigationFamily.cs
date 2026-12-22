@@ -13,14 +13,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The investigation family of an alert (#5632, ruling Q9): the grain an agent investigation is grouped on, one open
-/// request per server, investigation family and 30-minute window. Finer than the notification families of
-/// <see cref="AlertFamily"/> (which split the monitor's own health and the daily reports from everything else): blocking
-/// and a slow query on one server are two incidents and start two agents.
-/// <para>Six families from the issue's draft (blocking, query performance, resources, availability, jobs, self-monitor)
-/// plus <see cref="Other"/> for custom and external alerts and for anything the map does not name. Reports and the
-/// recoveries the product delivers as alerts never start an investigation: <see cref="Of"/> answers null for them.
-/// Analysis findings take their family from their category (<see cref="AnalysisCategoryFamilies"/>).</para>
+/// The grain agent investigations group on (#5632): one open request per server, family and 30-minute window.
+/// Finer than <see cref="AlertFamily"/>, so blocking and a slow query start two agents.
+/// <para><see cref="Other"/> covers custom, external and unmapped alerts. Reports and delivered recoveries never
+/// start one (<see cref="Of"/> is null). Analysis findings map by category (<see cref="AnalysisCategoryFamilies"/>).</para>
 /// <para>The spellings are the store's: <c>investigation_requests.family</c> has a CHECK on exactly <see cref="All"/>.</para>
 /// </summary>
 public static class InvestigationFamily
@@ -50,11 +46,9 @@ public static class InvestigationFamily
     public static readonly IReadOnlyList<string> All = new[] { Blocking, QueryPerformance, Resources, Availability, Jobs, SelfMonitor, Other };
 
     /// <summary>
-    /// The investigation family of every metric in the <see cref="AlertFamily.Performance"/> family of
-    /// <see cref="AlertFamily.MetricFamilies"/>, by name. A null value is a recovery the product delivers as an alert:
-    /// it never starts an investigation. The family test fails when a performance metric is added to
-    /// <see cref="AlertFamily.MetricFamilies"/> without an entry here, so a new alert gets a deliberate family.
-    /// The other notification families map whole (<see cref="Of"/>).
+    /// The investigation family of each <see cref="AlertFamily.Performance"/> metric in
+    /// <see cref="AlertFamily.MetricFamilies"/>. Null is a recovery delivered as an alert: it never starts one. The family
+    /// test fails on a performance metric with no entry. Other notification families map whole (<see cref="Of"/>).
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string?> PerformanceMetricFamilies = new Dictionary<string, string?>(StringComparer.Ordinal)
     {

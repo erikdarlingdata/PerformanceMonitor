@@ -22,13 +22,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The store write and reads of a person's feedback on an investigation report (#5913, #5632), on
 /// <c>config.investigation_feedback</c> (V191). Apart from <see cref="InvestigationRequestStore"/> because Lite has no
 /// feedback table.
-/// <para><see cref="RecordAsync"/> upserts on V191's unique index <c>(request_id, lower(author))</c>, so a second record by
-/// the same author in any letter case replaces the first and two racing clicks leave one row. Rules
-/// (<see cref="InvestigationFeedbackRules"/>) run first, so an invalid verdict, text over 4000 characters, or a request
-/// with no report is refused in plain words and never reaches the CHECKs.</para>
-/// <para>Writes are admin only (V191's grants). A viewer-role login throws <see cref="PostgresException"/> with SQLSTATE
-/// 42501, which the web and the Viewer each translate. Reads need only SELECT. Deleting a request cascades to its
-/// feedback.</para>
+/// <para><see cref="RecordAsync"/> upserts on <c>(request_id, lower(author))</c>, so an author's second record in any letter
+/// case replaces the first and racing clicks leave one row. <see cref="InvestigationFeedbackRules"/> run first, so a bad
+/// verdict, over-long text or a request with no report is refused in plain words and never reaches the CHECKs.</para>
+/// <para>Writes are admin only (V191's grants): a viewer-role login throws <see cref="PostgresException"/> 42501, which the web
+/// and the Viewer each translate. Reads need only SELECT. Deleting a request cascades to its feedback.</para>
 /// </summary>
 public sealed class InvestigationFeedbackStore
 {

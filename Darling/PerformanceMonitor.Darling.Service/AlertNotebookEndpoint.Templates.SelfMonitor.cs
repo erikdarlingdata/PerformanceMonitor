@@ -19,18 +19,14 @@ internal static partial class AlertNotebookEndpoint
     /// version (#4223). Bumped only if this template's SHAPE changes.</summary>
     internal const int SelfMonitorTemplateVersion = 1;
 
-    /// <summary>Collection Stopped, Capture Down and Collector Cost Regression: self-monitor alerts about the monitor's own
-    /// health (<see cref="DarlingTriageEndpoint.PerServerSelfMonitorMetrics"/>). None of the reads carries a
-    /// <see cref="ComposeSpec"/> source, so the cells are reads only, with no timeline panel.
-    ///
-    /// <para><c>get_collection_log</c> status filter: none for Collection Stopped (recent runs can be ERROR, PERMISSIONS,
-    /// EXTENSION_MISSING or empty), <c>SESSION_MISSING</c> for Capture Down (the only status
-    /// <see cref="DarlingSelfAlertEvaluator.MissingCaptureSessionsSql"/> returns), and <c>collector_name</c>-scoped with no
-    /// status for Cost Regression.</para>
-    ///
-    /// <para>Cost Regression's collector name comes from <see cref="AlertContext.CollectorName"/> in
-    /// <paramref name="row"/>'s <c>ContextJson</c>, never from prose. A row without it gets a note cell instead of the
-    /// collector-scoped reads.</para>
+    /// <summary>Collection Stopped, Capture Down and Collector Cost Regression: alerts about the monitor's own health
+    /// (<see cref="DarlingTriageEndpoint.PerServerSelfMonitorMetrics"/>). No read carries a <see cref="ComposeSpec"/> source, so
+    /// the cells are reads only, with no timeline panel.
+    /// <para><c>get_collection_log</c> status filter: none for Collection Stopped, <c>SESSION_MISSING</c> for Capture Down (all
+    /// <see cref="DarlingSelfAlertEvaluator.MissingCaptureSessionsSql"/> returns), and <c>collector_name</c> scope with no status
+    /// for Cost Regression.</para>
+    /// <para>Cost Regression's collector name comes from <see cref="AlertContext.CollectorName"/> in <paramref name="row"/>'s
+    /// <c>ContextJson</c>, never from prose. Without it a note cell replaces the collector-scoped reads.</para>
     /// </summary>
     private static JsonArray BuildSelfMonitorCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,

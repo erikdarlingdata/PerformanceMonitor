@@ -16,16 +16,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_log_events</c> (#3601), the classified PostgreSQL server-log events, for <c>get_pg_log_events</c> and the Viewer's
-/// log-events panel, and the per-table autovacuum run history (#3603) <c>get_pg_autovacuum_health</c> sets beside its catalog sample.
-/// <para>Every read dedupes on <c>raw_line_hash</c>, for <see cref="DarlingPgDeadlockReader"/>'s reason: the <c>pg_read_file</c> transport
-/// re-reads an overlapping tail every cycle. <c>DISTINCT ON (raw_line_hash)</c> takes the earliest sighting and <c>times_seen</c> counts them.
-/// On the consume-once RDS route an event normally arrives once.</para>
-/// <para>Windowed on <c>occurred_at</c>, bounded below on <c>collection_time</c> too. The hypertable is chunked on <c>collection_time</c> and an
-/// event is collected AFTER it occurs, so <c>collection_time &gt;= window start</c> is true of every admitted row and lets the planner exclude older chunks.</para>
-/// <para>Page contract (#3594, #3613): <c>LIMIT</c> is the caller's, bound as a parameter. The tool fetches one more row to observe truncation.
-/// <c>window_total</c> counts the deduped keys on the same statement, after the filters and before the limit. The dedupe, count and sightings run
-/// over the hash and the two times alone (#10110), so message, detail and context text is read for the page's rows only.</para>
+/// Reads <c>collect.pg_log_events</c> (#3601) for <c>get_pg_log_events</c>, the Viewer's log-events panel and
+/// <c>get_pg_autovacuum_health</c>'s run history (#3603).
+/// <para>Dedupes on <c>raw_line_hash</c> like <see cref="DarlingPgDeadlockReader"/> (<c>pg_read_file</c> re-reads an
+/// overlapping tail), taking the earliest sighting.</para>
+/// <para>Windowed on <c>occurred_at</c>, with <c>collection_time</c> bounded too so older chunks are excluded.</para>
+/// <para>#3594, #3613: the tool fetches one row past <c>LIMIT</c> to see truncation, and <c>window_total</c> counts
+/// before it. Text columns are read for the page's rows only (#10110).</para>
 /// </summary>
 public static class DarlingPgLogEventReader
 {

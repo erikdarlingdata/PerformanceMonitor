@@ -17,14 +17,10 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Transaction ID and MultiXact ID freeze headroom per database. SQL Server has no counterpart.
-/// <para>Transaction ids are 32-bit and wrap. Escalation: an anti-wraparound autovacuum at <c>autovacuum_freeze_max_age</c>,
-/// a failsafe mode at <c>vacuum_failsafe_age</c>, warnings near 40M remaining ids, and at 3M remaining the server refuses
-/// new transaction ids (writes and DDL stop, reads continue). No failover fixes that, because every replica shares it.</para>
-/// <para>MultiXact ids are a second, independent counter that is separately fatal. Row locks by several transactions
-/// (<c>SELECT FOR UPDATE</c>/<c>FOR SHARE</c>, foreign-key checks) burn them faster than plain ids. Both live on
-/// <c>pg_database</c>, so both are collected here.</para>
-/// <para>Not Aurora-gated: it reads only core catalogs. Aurora restarts read replicas as a cluster approaches wraparound,
-/// so read availability degrades <i>before</i> the writer goes read-only. That is observed, not collected.</para>
+/// <para>32-bit ids wrap: anti-wraparound autovacuum at <c>autovacuum_freeze_max_age</c>, failsafe at
+/// <c>vacuum_failsafe_age</c>, warnings near 40M remaining, and at 3M no new ids (writes and DDL stop). Failover does
+/// not help. MultiXacts are a separate, equally fatal counter that row locks and FK checks burn faster.</para>
+/// <para>Core catalogs only, so not Aurora-gated. Aurora restarts read replicas near wraparound (not collected).</para>
 /// </summary>
 public sealed class PgWraparoundStatsCollector : PostgresCollectorDefinitionBase<PgWraparoundStatsCollector.Row>
 {

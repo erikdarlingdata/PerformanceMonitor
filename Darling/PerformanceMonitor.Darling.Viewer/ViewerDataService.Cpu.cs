@@ -33,16 +33,13 @@ public sealed record CpuUtilizationSample(DateTime SampleTime, double SqlServerC
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Raw per-sample CPU read since <paramref name="sinceUtc"/>, bucketed to <see cref="TrendBuckets.AutoMinutes"/>'s width (#4234). $1 server_id,
-    /// $2 window start (naive UTC), $3 bucket width in minutes. The window filters on <c>collection_time</c>, the partition column.
-    ///
-    /// <para>#1262: <c>sample_time</c> is the monitored server's LOCAL clock. <c>MAX(sample_time) OVER (batch) - collection_time</c> rounded to 15
-    /// minutes recovers the UTC offset. A DST change inside one batch places the samples past it an hour wrong. #3653: <c>COALESCE(sample_time_utc,
-    /// de-skew)</c> prefers the stored UTC instant. The output alias stays <c>sample_time</c> so <c>ORDER BY</c> sorts the projected UTC value.</para>
-    ///
-    /// <para>A NULL <c>other_process_cpu_utilization</c> (SQL on Linux, #1048) is not 0 (#7682): a bucket whose rows all lack it returns null for other and
-    /// total, and a mixed bucket averages the rows that have it. <c>first_sample_time</c> and <c>sample_count</c> let the reader stamp a one-sample
-    /// bucket at its raw time.</para>
+    /// Raw CPU samples since <paramref name="sinceUtc"/>, bucketed to <see cref="TrendBuckets.AutoMinutes"/> (#4234).
+    /// $1 server_id, $2 window start (naive UTC), $3 bucket minutes. Filters on <c>collection_time</c>, the partition column.
+    /// <para>#1262: <c>sample_time</c> is the monitored server's LOCAL clock. #3653: <c>sample_time_utc</c> is preferred,
+    /// else the per-batch offset de-skews (a DST change inside a batch skews samples an hour). The alias stays
+    /// <c>sample_time</c> so <c>ORDER BY</c> sorts the UTC value.</para>
+    /// <para>A NULL <c>other_process_cpu_utilization</c> (Linux, #1048) is not 0 (#7682): an all-NULL bucket returns null
+    /// for other and total. <c>first_sample_time</c> and <c>sample_count</c> stamp a one-sample bucket at its raw time.</para>
     /// </summary>
     public static readonly string CpuUtilizationSql = $"""
         WITH raw AS

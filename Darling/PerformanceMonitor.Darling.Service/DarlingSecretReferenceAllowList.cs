@@ -43,15 +43,14 @@ internal sealed record RegistryReferenceRow(
 
 /// <summary>
 /// The env:/file: references the service host has approved for a monitored server's stored password slots (#11725).
-///
-/// <para>A store login can write any text into <c>config.config_monitored_servers</c>, so a reference in a row is not evidence a
-/// host administrator wanted it. A stored reference is resolved only when darling.json declares it
-/// (<see cref="MonitoredServer.EncryptedPasswordDeclaredByFile"/>) or it is on this list for that slot, row, host and port.</para>
-///
-/// <para>The file sits beside the service's key files (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>) and loads through
-/// <see cref="DarlingServiceKeyFile"/>. It holds reference strings and their connection, never a resolved value. An empty list
-/// is a header line, never an empty file. The file is re-read when an approval is missing, so <c>--allow-secret-ref</c> needs no
-/// restart.</para>
+/// <para>A store login can write any text into <c>config.config_monitored_servers</c>, so a reference in a row is not evidence
+/// a host administrator wanted it. A stored one resolves only when darling.json declares it
+/// (<see cref="MonitoredServer.EncryptedPasswordDeclaredByFile"/>) or it is on this list for that slot, row, host and
+/// port.</para>
+/// <para>The file sits beside the service's key files (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>), loads through
+/// <see cref="DarlingServiceKeyFile"/>, and holds reference strings and their connection, never a resolved value. An empty
+/// list is a header line, never an empty file. It is re-read when an approval is missing, so <c>--allow-secret-ref</c> needs
+/// no restart.</para>
 /// </summary>
 internal sealed class DarlingSecretReferenceAllowList
 {

@@ -20,16 +20,11 @@ using System.Windows.Threading;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Gives every tab, grid column header, grid row and empty grid cell an accessible name taken from what
-/// is on screen (Lite click-through F17).
-/// <para>A tab or column whose header is a panel has no <c>AutomationProperties.Name</c>, so UI Automation
-/// names it by the header's type name ("System.Windows.Controls.StackPanel"), and a grid row by its item's
-/// type name. A string header is named correctly by WPF already, and a name set by hand always wins.</para>
-/// <para>A class handler on the control types, not a style or template, so every theme and every control with
-/// its own template gets it.</para>
-/// <para>The handlers run on every <c>SizeChanged</c>. After an element is first seen, that path is a property
-/// read and a return. The tree is walked and text watchers added only on first sight, on a content or text
-/// change, and when a virtualized row or cell is reused for another item.</para>
+/// Gives every tab, grid column header, grid row and empty grid cell an accessible name from what is on screen.
+/// <para>WPF names a panel header, or a grid row, by its type name. A string header is already right, and a hand-set name
+/// always wins. A class handler, not a style or template, so every theme and custom template gets it.</para>
+/// <para>The handlers run on every <c>SizeChanged</c>, so after first sight that path is only a property read and a return.
+/// The tree is walked and text watchers added on first sight, on a content or text change, and on a recycled row or cell.</para>
 /// </summary>
 public static class AccessibleNames
 {
@@ -123,11 +118,9 @@ public static class AccessibleNames
         "RowWatch", typeof(TextWatch), typeof(AccessibleNames), new PropertyMetadata(null));
 
     /// <summary>
-    /// A grid cell with nothing visible in it (a Retries column on a job that never retried) is named by UI
-    /// Automation from the row's type name ("Item: ...ViewerJobHistoryRow, Column Display Index: 7"). The cell
-    /// is named "&lt;column&gt;: blank" instead, dropped again if its text fills in. A cell is blank when it holds
-    /// only empty text blocks and plain layout panels. Anything else (check box, button, image, coloured box)
-    /// is content, as is a cell with text or a hand-set name.
+    /// UI Automation names an empty grid cell from the row's type name, so it is named "&lt;column&gt;: blank", dropped again if
+    /// text fills in. Blank means only empty text blocks and plain layout panels. A check box, button, image, coloured box, text
+    /// or hand-set name counts as content.
     /// </summary>
     internal static void OnCellSized(object sender, RoutedEventArgs e)
     {
