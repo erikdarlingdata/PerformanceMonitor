@@ -92,6 +92,22 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
     }
 
     [Fact]
+    public async Task ALagReadBackFromHistory_AndRedecidedDuringASilence_StillWritesItsRecovery()
+    {
+        var history = new FakeHistory { Standing = new AlertHistoryStanding(new[] { Fire("SalesA", Start.AddHours(-5)) }, Array.Empty<AlertHistoryClear>()) };
+        var e = Build(history);
+        var behind = new[] { Reading("SalesA", true) };
+        var refire = TimeSpan.FromMinutes(5);
+
+        await e.SeedStandingAsync(7, behind, 300, 0);
+        var silenced = Assert.Single(e.EvaluateDatabases(7, behind, 300, 0, refire));
+        e.NoteSuppressed(silenced);
+
+        var alert = Assert.Single(e.EvaluateDatabases(7, new[] { Reading("SalesA", false) }, 300, 0, refire));
+        Assert.Equal("AG Sync Recovered", alert.MetricName);
+    }
+
+    [Fact]
     public async Task TwoStandingDatabases_AfterARestart_FireNothing_AndTheHistoryIsReadOnce()
     {
         var history = new FakeHistory { Standing = new AlertHistoryStanding(new[] { Fire("SalesB", Start.AddHours(-5)), Fire("SalesA", Start.AddHours(-9)) }, Array.Empty<AlertHistoryClear>()) };

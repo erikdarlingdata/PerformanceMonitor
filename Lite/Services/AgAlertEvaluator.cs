@@ -53,6 +53,10 @@ public readonly record struct AgAlert(
     /// The send takes time, and the server can be removed while it runs: an answer that arrives with a generation
     /// the server has since moved past belongs to a server that is gone, and is dropped rather than recorded.</summary>
     public int Generation { get; init; }
+
+    /// <summary>#12638: true when the decision that raised this distributed AG alert is what marked its condition active.
+    /// <see cref="DagAlertEvaluator.NoteSuppressed"/> takes that mark back.</summary>
+    public bool MarkedActive { get; init; }
 }
 
 /// <summary>
@@ -204,11 +208,9 @@ public sealed class AgAlertEvaluator
             {
                 _lastSyncBehindAlert.TryAdd(key, open.FireAtUtc);
             }
-            else
-            {
-                /* #12638: it caught up while Lite was closed. EvaluateDatabases then raises the recovery that closes the row. */
-                _activeSyncBehind.Add(key);
-            }
+
+            /* #12638: the history holds an open row, so a recovery is owed whenever the database catches up. */
+            _activeSyncBehind.Add(key);
         }
     }
 
@@ -493,7 +495,7 @@ public sealed class AgAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.Behind)
             {
-                _activeSyncBehind.Add(key);
+                var markedActive = _activeSyncBehind.Add(key);
                 var syncRetryKey = RetryKeyFor(key, AgAlertPolicy.SyncFellBehindMetric);
                 /* #5493: the shape "Server Unreachable" has (ConnectionAlertPolicy). A database with no stamp is the
                    entry: one alert. While it stays behind it repeats only when the refire interval is on and has
@@ -511,7 +513,14 @@ public sealed class AgAlertEvaluator
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
                     _lastSyncBehindAlert[key] = now;
-                    _unannounce[syncRetryKey] = () => _lastSyncBehindAlert.Remove(key);
+                    _unannounce[syncRetryKey] = () =>
+                    {
+                        _lastSyncBehindAlert.Remove(key);
+                        if (markedActive)
+                        {
+                            _activeSyncBehind.Remove(key);
+                        }
+                    };
 
                     /* The stamp stays at this send even when no channel took it: the retry is brought back by its due
                        time, not by a stamp that looks old. */
@@ -612,7 +621,8 @@ public sealed class AgAlertEvaluator
     }
 
     /// <summary>What the sweep calls, in place of <see cref="NoteSent"/>, for an alert it did not send because the server is
-    /// silenced (#12638). A disconnected, suspended or lagging condition is then decided again on the next sweep.</summary>
+    /// silenced (#12638). A disconnected, suspended or lagging condition is then decided again on the next sweep, and one
+    /// that ends first raises no recovery unless it was already announced.</summary>
     public void NoteSuppressed(AgAlert alert)
     {
         if (IsStale(alert) || alert.RetryKey is not string retryKey)

@@ -79,7 +79,7 @@ public sealed class DagAlertEvaluator
             {
                 if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
                 {
-                    _activeDisconnected.Add(key);
+                    var markedActive = _activeDisconnected.Add(key);
                     var retryKey = RetryKey(DagAlertPolicy.LinkDisconnectedMetric, key);
                     var decision = Decide(_lastDisconnect, key, retryKey, disconnectRefire, now);
                     if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -94,7 +94,8 @@ public sealed class DagAlertEvaluator
                             IsResolution: false,
                             Context: Context(link.DagName, link.MemberAgName),
                             RefireStampKey: key,
-                            RetryKey: retryKey));
+                            RetryKey: retryKey)
+                        { MarkedActive = markedActive });
                     }
                 }
                 else
@@ -114,7 +115,7 @@ public sealed class DagAlertEvaluator
             var health = DagAlertPolicy.JudgeHealth(link.SynchronizationHealthDesc);
             if (health == DagHealthJudgement.Unhealthy)
             {
-                _activeNotHealthy.Add(key);
+                var markedActive = _activeNotHealthy.Add(key);
                 var retryKey = RetryKey(DagAlertPolicy.LinkNotHealthyMetric, key);
                 var decision = Decide(_lastNotHealthy, key, retryKey, stateRefire, now);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -127,7 +128,8 @@ public sealed class DagAlertEvaluator
                         IsResolution: false,
                         Context: Context(link.DagName, link.MemberAgName),
                         RefireStampKey: key,
-                        RetryKey: retryKey));
+                        RetryKey: retryKey)
+                    { MarkedActive = markedActive });
                 }
             }
             else if (health == DagHealthJudgement.Healthy)
@@ -175,7 +177,7 @@ public sealed class DagAlertEvaluator
             var judgement = DagAlertPolicy.JudgeLag(group, lagThresholdSeconds, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
-                _activeLag.Add(key);
+                var markedActive = _activeLag.Add(key);
                 var retryKey = RetryKey(DagAlertPolicy.LagMetric, key);
                 var decision = Decide(_lastLag, key, retryKey, stateRefire, now);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -189,7 +191,8 @@ public sealed class DagAlertEvaluator
                         IsResolution: false,
                         Context: Context(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)),
                         RefireStampKey: key,
-                        RetryKey: retryKey));
+                        RetryKey: retryKey)
+                    { MarkedActive = markedActive });
                 }
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
@@ -226,6 +229,24 @@ public sealed class DagAlertEvaluator
             stamps[key] = _utcNow();
         }
     }
+
+    /// <summary>What the sweep calls, in place of <see cref="NoteSent"/>, for an alert it did not send because the server is
+    /// silenced (#12638). A condition that ends before it is announced raises no recovery.</summary>
+    public void NoteSuppressed(AgAlert alert)
+    {
+        if (alert.MarkedActive && alert.RefireStampKey is string key)
+        {
+            ActiveFor(alert.MetricName)?.Remove(key);
+        }
+    }
+
+    private HashSet<string>? ActiveFor(string metric) => metric switch
+    {
+        DagAlertPolicy.LinkDisconnectedMetric => _activeDisconnected,
+        DagAlertPolicy.LinkNotHealthyMetric => _activeNotHealthy,
+        DagAlertPolicy.LagMetric => _activeLag,
+        _ => null,
+    };
 
     private Dictionary<string, DateTime>? StampsFor(string metric) => metric switch
     {
@@ -280,7 +301,9 @@ public sealed class DagAlertEvaluator
         if (!_authority.TryGetValue(dagName, out var current) || current.ServerId == serverId || vantage > current.Vantage
             || IsAbandoned(current.SeenUtc))
         {
-            _authority[dagName] = (serverId, vantage, seenUtc);
+            /* The judging server keeps its newest snapshot time, as Darling's Claim does. */
+            var seen = current.ServerId == serverId && current.SeenUtc > seenUtc ? current.SeenUtc : seenUtc;
+            _authority[dagName] = (serverId, vantage, seen);
             return true;
         }
 

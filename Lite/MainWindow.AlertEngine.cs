@@ -591,9 +591,14 @@ public partial class MainWindow : Window
                     _agAlertEvaluator.NoteSuppressed(alert);
                 }
 
-                foreach (var alert in dagAlerts.Where(a => a.IsResolution))
+                foreach (var alert in dagAlerts)
                 {
-                    await SendAgAlert(serverId, serverName, alert, silenced: true);
+                    if (alert.IsResolution)
+                    {
+                        await SendAgAlert(serverId, serverName, alert, silenced: true);
+                    }
+
+                    _dagAlertEvaluator.NoteSuppressed(alert);
                 }
 
                 _agSweepFailures.Succeeded(serverId);

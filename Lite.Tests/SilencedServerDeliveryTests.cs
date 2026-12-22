@@ -26,6 +26,11 @@ public class SilencedServerDeliveryTests
     private static AgDatabaseReading Database(string name, long lag, bool suspended) =>
         new("AG1", name, "NODE2", SecondaryLagSeconds: lag, RedoQueueSizeKb: 0, IsSuspended: suspended, SuspendReasonDesc: null);
 
+    private static DagLinkReading[] Link(string connected, string health) =>
+        new[] { new DagLinkReading("DAG1", "AG2", "SECONDARY", connected, health, true) };
+
+    private static DagLagReading[] LinkLag(long seconds) => new[] { new DagLagReading("DAG1", "AG2", "SalesDb", seconds, false) };
+
     [Fact]
     public void ASilence_StopsDelivery_ForTheServerEntry_AndSurvivesATabCloseAndARestart()
     {
@@ -97,6 +102,79 @@ public class SilencedServerDeliveryTests
 
         Assert.Equal(2, silenced.Count);
         Assert.Equal(AgAlertPolicy.ReplicaDisconnectedMetric, Assert.Single(after).MetricName);
+    }
+
+    [Fact]
+    public void ALagThatStartsAndEndsDuringASilence_RaisesNoRecovery()
+    {
+        var e = new AgAlertEvaluator();
+
+        var silenced = e.EvaluateDatabases(7, new[] { Database("SalesA", lag: 900, suspended: false) }, 300, 0, TimeSpan.Zero);
+        foreach (var alert in silenced)
+        {
+            e.NoteSuppressed(alert);
+        }
+
+        Assert.Single(silenced);
+        Assert.Empty(e.EvaluateDatabases(7, new[] { Database("SalesA", lag: 0, suspended: false) }, 300, 0, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void ADistributedLinkThatFailsAndRecoversDuringASilence_RaisesNoRecovery()
+    {
+        var e = new DagAlertEvaluator();
+
+        var silenced = e.EvaluateLinks(8, Link("DISCONNECTED", "NOT_HEALTHY"), null, null);
+        silenced.AddRange(e.EvaluateLag(8, LinkLag(900), 300, null));
+        foreach (var alert in silenced)
+        {
+            e.NoteSuppressed(alert);
+        }
+
+        Assert.Equal(3, silenced.Count);
+        Assert.Empty(e.EvaluateLinks(8, Link("CONNECTED", "HEALTHY"), null, null));
+        Assert.Empty(e.EvaluateLag(8, LinkLag(0), 300, null));
+    }
+
+    [Fact]
+    public void AnnouncedBeforeASilence_AndRecoveredDuringIt_RaisesTheRecovery()
+    {
+        var now = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        var ag = new AgAlertEvaluator(() => now);
+        var dag = new DagAlertEvaluator(() => now);
+        var refire = TimeSpan.FromMinutes(5);
+        var behind = new[] { Database("SalesA", lag: 900, suspended: false) };
+        foreach (var alert in ag.EvaluateDatabases(7, behind, 300, 0, refire))
+        {
+            ag.NoteSent(alert, null, refire);
+        }
+
+        foreach (var alert in dag.EvaluateLinks(8, Link("DISCONNECTED", "NOT_HEALTHY"), refire, refire))
+        {
+            dag.NoteSent(alert, null, refire);
+        }
+
+        /* The re-fire is due, so both are decided again inside the silence. */
+        now = now.AddMinutes(6);
+        var agSilenced = ag.EvaluateDatabases(7, behind, 300, 0, refire);
+        foreach (var alert in agSilenced)
+        {
+            ag.NoteSuppressed(alert);
+        }
+
+        var dagSilenced = dag.EvaluateLinks(8, Link("DISCONNECTED", "NOT_HEALTHY"), refire, refire);
+        foreach (var alert in dagSilenced)
+        {
+            dag.NoteSuppressed(alert);
+        }
+
+        Assert.Single(agSilenced);
+        Assert.Equal(2, dagSilenced.Count);
+        var caughtUp = ag.EvaluateDatabases(7, new[] { Database("SalesA", lag: 0, suspended: false) }, 300, 0, refire);
+        Assert.Equal("AG Sync Recovered", Assert.Single(caughtUp).MetricName);
+        Assert.Equal(
+            new[] { DagAlertPolicy.LinkReconnectedMetric, DagAlertPolicy.LinkHealthyMetric },
+            dag.EvaluateLinks(8, Link("CONNECTED", "HEALTHY"), refire, refire).Select(a => a.MetricName));
     }
 
     [Fact]
