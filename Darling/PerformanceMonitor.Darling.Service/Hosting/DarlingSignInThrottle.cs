@@ -18,32 +18,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// A per-source delay that grows after failed credential checks, for the surfaces reachable before a credential: the web
-/// dashboard's token sign-in and the MCP host's bearer check. Without it a token can be tried at line rate from inside
-/// <c>allowFrom</c> (on the MCP loopback bind, from any local process). The cost of the Nth attempt from one source doubles from
-/// the <see cref="FreeFailures"/>th on, up to <see cref="MaxDelay"/>.
+/// A per-source delay that grows after failed credential checks, for surfaces reachable before a credential (web token
+/// sign-in, MCP bearer check), so a token cannot be tried at line rate. It doubles from the <see cref="FreeFailures"/>th
+/// failure, up to <see cref="MaxDelay"/>.
 ///
-/// <para><see cref="BeginAttemptAsync"/> is one atomic step: under a single lock it checks the source's wait and the total budget
-/// and, when the attempt may run, reserves it before any token is compared. A held attempt answers 429 with <c>Retry-After</c> and
-/// compares nothing, so a correct credential inside the wait is refused too (otherwise the wait would reveal which attempt was
-/// right). A reservation is in flight until the caller reports the comparison: <see cref="Accepted"/> gives it back,
-/// <see cref="Missed"/> records a miss. Both count against the free allowance, so at most <see cref="FreeFailures"/> + 1 tokens
-/// are compared before the wait starts, whatever the concurrency. An attempt that arrives when only in-flight reservations use up
-/// the allowance is not answered 429, because they may be right tokens about to be given back: it waits (bounded by
-/// <see cref="InFlightWaitLimit"/>, cancellable) and is decided again. A held attempt reserves nothing, so a client retrying on a
-/// timer cannot lengthen its own wait.</para>
+/// <para><see cref="BeginAttemptAsync"/> is one atomic step: under one lock it checks the source's wait and the total budget
+/// and reserves the attempt before any token is compared. A held attempt answers 429 and compares nothing, even a correct
+/// token, or the wait would reveal which was right. In-flight reservations and misses both count, so at most
+/// <see cref="FreeFailures"/> + 1 tokens are compared before the wait, at any concurrency. When only in-flight reservations
+/// use up the allowance, the attempt waits instead of 429. A held attempt reserves nothing, so retrying cannot lengthen
+/// its wait.</para>
 ///
-/// <para>Like <see cref="DarlingHttpRefusalLog"/>, this keys on a source address a network port hands out freely, so it is
-/// bounded. A source quiet for <see cref="ForgetAfter"/> is forgotten, and past <see cref="DefaultMaxTrackedSources"/> the
-/// longest-quiet entry is dropped. IPv6 sources are grouped by /64 and every loopback address is one source
-/// (<see cref="SourceKey"/>). A total budget of <see cref="GlobalMaxAttempts"/> reservations per <see cref="GlobalWindow"/> holds
-/// across every source, so rotating addresses does not multiply the attempts. A source that presented the right token within
-/// <see cref="RecentSuccessWindow"/> is not held by the total budget (its own wait still applies), so failing sources cannot lock
-/// out working clients. A proxy in front of the port makes every client one source unless it is in
-/// <c>web.network.trustedProxies</c> (web host only). The MCP host reads no forwarded headers.</para>
+/// <para>The source address is cheap to vary, so tracking is bounded (<see cref="ForgetAfter"/>,
+/// <see cref="DefaultMaxTrackedSources"/>). IPv6 is grouped by /64 and all loopback is one source. A total budget of
+/// <see cref="GlobalMaxAttempts"/> per <see cref="GlobalWindow"/> spans all sources. A source that succeeded within
+/// <see cref="RecentSuccessWindow"/> skips only that budget, so failing sources cannot lock out working clients. A proxy
+/// makes every client one source unless in <c>web.network.trustedProxies</c> (web only, MCP reads no forwarded
+/// headers).</para>
 ///
-/// <para>The waits live in memory, so a service restart clears them. Every decision takes the time as an argument, so the policy
-/// is testable without a wait. Only the bounded in-flight wait uses real time.</para>
+/// <para>Waits are in memory, so a restart clears them. Time is passed in for testability.</para>
 /// </summary>
 internal sealed class DarlingSignInThrottle
 {
@@ -155,13 +148,10 @@ internal sealed class DarlingSignInThrottle
     }
 
     /// <summary>
-    /// The one atomic step in front of every credential comparison, for a caller that can wait. It repeats <see cref="BeginAttempt"/>
-    /// while the answer is pending: when only in-flight reservations (which may be right tokens about to be given back) use up the
-    /// allowance, the attempt waits for one to finish, at most <see cref="InFlightWaitLimit"/> of real time, and is decided again. If
-    /// the limit passes with them unresolved, the attempt is held for the delay <see cref="DelayAfter"/> gives the recorded misses
-    /// plus those in-flight reservations, so its <c>Retry-After</c> is the real hold. Cancelling <paramref name="cancellationToken"/>
-    /// throws <see cref="OperationCanceledException"/> and a waiting attempt holds no reservation. The returned attempt is reserved
-    /// (compare once, then report <see cref="Accepted"/> or <see cref="Missed"/>) or held (answer 429, compare nothing).
+    /// The atomic step in front of every credential comparison, for a caller that can wait. While only in-flight reservations use
+    /// up the allowance, it waits up to <see cref="InFlightWaitLimit"/> and decides again, then holds with a real
+    /// <c>Retry-After</c>. A waiting or cancelled attempt holds no reservation. The result is reserved (compare once, then report
+    /// <see cref="Accepted"/> or <see cref="Missed"/>) or held (answer 429, compare nothing).
     /// </summary>
     public async Task<SignInAttempt> BeginAttemptAsync(string source, Func<DateTime> clock, CancellationToken cancellationToken)
     {
@@ -189,11 +179,9 @@ internal sealed class DarlingSignInThrottle
     }
 
     /// <summary>
-    /// The synchronous form of the atomic step: decides now, never waits. When the source is inside its wait, or the total budget is
-    /// spent and the source has no recent success, the attempt is held and nothing is reserved. When only in-flight reservations use
-    /// up the allowance the answer is pending (<see cref="SignInAttempt.IsPending"/>), nothing is reserved and
-    /// <see cref="BeginAttemptAsync"/> waits and asks again. Otherwise the attempt is reserved and the caller compares once, then
-    /// reports <see cref="Accepted"/> or <see cref="Missed"/>.
+    /// The synchronous form: never waits. A held attempt, or a pending one (<see cref="SignInAttempt.IsPending"/>, only in-flight
+    /// reservations use up the allowance), reserves nothing. Otherwise the caller compares once and reports
+    /// <see cref="Accepted"/> or <see cref="Missed"/>.
     /// </summary>
     public SignInAttempt BeginAttempt(string source, DateTime nowUtc) => Decide(source, nowUtc, out _);
 

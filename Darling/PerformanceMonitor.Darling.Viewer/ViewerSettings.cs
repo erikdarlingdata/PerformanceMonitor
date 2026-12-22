@@ -94,18 +94,12 @@ public sealed class ViewerConfigLocation
 }
 
 /// <summary>
-/// The viewer's read of darling.json, the same file the Darling service uses. The viewer needs only the postgres section (it
-/// talks to the central store, never to monitored SQL Servers), so it duplicates that sliver of the service's DarlingConfig
-/// rather than referencing the service project.
-/// Resolution order: explicit path, then DARLING_CONFIG, then darling.json next to the binary, then the parent directory (the
-/// release zip puts the viewer in a viewer\ subfolder under the service root). Comments and trailing commas are allowed and
-/// property names are case-insensitive.
-/// Managed mode (<c>postgres.managed = true</c>, the default): the service owns the bundled Postgres and the viewer derives
-/// the connection string: 127.0.0.1, the port, the darling user and the password the service generated, unprotected from the
-/// DPAPI-LocalMachine credential file beside the data directory. The derivation constants are the service's
-/// <c>DarlingManagedPostgres</c>/<c>DarlingSecrets</c> values, pinned against the service by a Darling.Tests round-trip test.
-/// Bring-your-own mode (<c>postgres.connectionString</c>) is used verbatim, except a relative <c>Root Certificate</c> is anchored
-/// to this file's directory rather than the working directory (#1970, <see cref="ViewerCertificateAnchor"/>).
+/// The viewer's read of the service's darling.json: only the postgres section, duplicated so the viewer does not reference the
+/// service project. Order: explicit path, DARLING_CONFIG, beside the binary, parent directory.
+/// Managed mode (default): derives the connection string from the port and the service's DPAPI-LocalMachine credential file.
+/// The derivation constants are the service's, pinned by a Darling.Tests round-trip test.
+/// Bring-your-own mode uses <c>postgres.connectionString</c> verbatim, except a relative <c>Root Certificate</c> is anchored to
+/// this file's directory (#1970, <see cref="ViewerCertificateAnchor"/>).
 /// </summary>
 public sealed class ViewerSettings
 {
@@ -264,15 +258,12 @@ public sealed class ViewerSettings
         ResolveConfigLocation(explicitPath, baseDirectory, installedServiceFolder).Path;
 
     /// <summary>
-    /// The resolver: explicit path, then <c>DARLING_CONFIG</c>, then beside the viewer, then the service root. Reports which
-    /// rule won and whether the file exists, for the startup diagnostics (#1954). <see cref="ResolveConfigPath"/> projects
-    /// this, so the diagnostics and the load cannot disagree about the file.
+    /// Explicit path, then <c>DARLING_CONFIG</c>, then beside the viewer, then the service root. Reports which rule won, for
+    /// startup diagnostics (#1954). <see cref="ResolveConfigPath"/> projects this, so they cannot disagree with the load.
     /// </summary>
-    /// <param name="explicitPath">A path handed on the command line; wins outright.</param>
+    /// <param name="explicitPath">A command-line path, which wins outright.</param>
     /// <param name="baseDirectory">The viewer binary's directory; null means AppContext.BaseDirectory.</param>
-    /// <param name="installedServiceFolder">
-    /// Looks up the folder the installed Darling service runs from (#6473); null means the real lookup in <see cref="ViewerInstalledService"/>.
-    /// </param>
+    /// <param name="installedServiceFolder">The installed service's folder lookup (#6473); null means the real one.</param>
     public static ViewerConfigLocation ResolveConfigLocation(
         string? explicitPath = null, string? baseDirectory = null, Func<string?>? installedServiceFolder = null)
     {
@@ -402,11 +393,9 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// The managed-mode derivation, mirroring the service: data directory is the configured one or
-    /// %ProgramData%\PerformanceMonitorDarling\pg, and the connection is 127.0.0.1 + port + the role <c>postgres.connectAs</c>
-    /// selects (admin by default, or viewer), with that role's DPAPI credential file and the collect/config search path.
-    /// The Viewer never connects as the superuser <c>darling</c>. A missing credential means the service has not finished
-    /// its first run, and the message is readable because the main window shows parse failures.
+    /// Managed mode, mirroring the service: 127.0.0.1, the port and the role <c>postgres.connectAs</c> selects (admin default, or
+    /// viewer) with its DPAPI credential file. The Viewer never connects as the superuser <c>darling</c>. A missing credential
+    /// means the service has not finished its first run.
     /// </summary>
     private static string DeriveManagedConnectionString(PostgresDto postgres, Func<ViewerServiceRunState> serviceState)
     {
@@ -488,16 +477,9 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// What to tell the person when the managed store's credential is not there (#6470, #2197). The Windows service's state and
-    /// whether the store exists pick the message:
-    /// <list type="bullet">
-    /// <item><description>Running or starting: still starting. The first start creates the store and the role credentials, which
-    /// takes minutes (initdb alone is allowed three), so wait. This wins over part-made-store evidence, which a first start
-    /// part-way through also leaves.</description></item>
-    /// <item><description>Not running and a store was started: the bootstrap failed (#2197).</description></item>
-    /// <item><description>Not running and nothing of the store exists: it has never run.</description></item>
-    /// </list>
-    /// State Unknown gives the earlier wording, which hedges both ways.
+    /// The message when the managed store's credential is missing (#6470, #2197). Running or starting: wait, since the first start
+    /// takes minutes, and this wins over part-made-store evidence. Not running with a store started: the bootstrap failed (#2197).
+    /// Not running with no store: never run. Unknown state hedges both ways.
     /// </summary>
     internal static string DescribeMissingCredential(string subject, ViewerServiceRunState service, string? evidence)
     {

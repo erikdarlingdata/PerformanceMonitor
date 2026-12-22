@@ -14,31 +14,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-database size for a PostgreSQL target, hourly (#3691). The series the object-growth question needs and
-/// the engine has no source for.
+/// Per-database size for a PostgreSQL target, hourly (#3691), since size questions are rates. The SQL Server twin is
+/// <c>database_size_stats</c>.
 ///
-/// <para>A series because every size question is a rate (growth, time to fill the volume, when growth
-/// started). The SQL Server twin is <c>database_size_stats</c>.</para>
+/// <para>Templates are collected, with <c>is_template</c> stored. Aurora reports the database's size, not the shared
+/// volume's.</para>
 ///
-/// <para>One read of the shared <c>pg_database</c> catalog covers every database, so there is no per-database
-/// fan-out (the <see cref="PgWraparoundStatsCollector"/> shape). Templates are collected, with
-/// <c>is_template</c> stored, so a consumer can tell absence from zero. Aurora reports the database's size, not
-/// the shared volume's.</para>
+/// <para>A database this role may not size is NULL, never 0: <c>pg_database_size()</c> raises without <c>CONNECT</c> or
+/// <c>pg_read_all_stats</c> and one raise fails the whole read, so the query tests both first.</para>
 ///
-/// <para>A database this role may not size is NULL, never 0. <c>pg_database_size()</c> raises without
-/// <c>CONNECT</c> or <c>pg_read_all_stats</c>, and one raise fails the whole read. The query tests both first
-/// (<c>has_database_privilege</c> and <c>pg_has_role ... 'USAGE'</c>, as <c>dbsize.c</c> does) and sizes only
-/// databases that pass, so a vendor-owned database lands as <c>size_bytes NULL</c>.</para>
+/// <para><c>total_bytes</c> is NULL when any database's size is, or the partial sum would trend as shrinkage.</para>
 ///
-/// <para><c>total_bytes</c> is the instance total on every row, so the instance series needs no GROUP BY. It is
-/// NULL when any database's size is, because a partial sum would trend the vendor database's growth as the
-/// others shrinking.</para>
-///
-/// <para>Hourly with 365-day retention: size moves in checkpoint- and autovacuum-sized steps, and the question
-/// is year-over-year growth.</para>
-///
-/// <para>Named <c>pg_database_size_stats</c> because <c>pg_database_size</c> is the PostgreSQL function, and a
-/// table of that name would confuse text searches and the viewer coverage ratchet's substring scan.</para>
+/// <para>Not named <c>pg_database_size</c>, which is the PostgreSQL function.</para>
 /// </summary>
 public sealed class PgDatabaseSizeStatsCollector : PostgresCollectorDefinitionBase<PgDatabaseSizeStatsCollector.Row>
 {
@@ -48,14 +35,11 @@ public sealed class PgDatabaseSizeStatsCollector : PostgresCollectorDefinitionBa
     {
     }
 
-    /// <param name="DatabaseName">The database's name, <c>pg_database.datname</c>.</param>
-    /// <param name="SizeBytes"><c>pg_database_size(oid)</c> in bytes, or NULL where this role lacks both
-    /// <c>CONNECT</c> and <c>pg_read_all_stats</c>. Not measured, never 0.</param>
-    /// <param name="TotalBytes">The instance total in bytes, the same on every row of one collection. NULL when
-    /// any <see cref="SizeBytes"/> is NULL. Filled by <see cref="ReadAsync"/>, not by the query.</param>
+    /// <param name="DatabaseName"><c>pg_database.datname</c>.</param>
+    /// <param name="SizeBytes"><c>pg_database_size(oid)</c>, or NULL where this role may not size it. Never 0.</param>
+    /// <param name="TotalBytes">The instance total, NULL when any <see cref="SizeBytes"/> is. Filled by <see cref="ReadAsync"/>.</param>
     /// <param name="IsTemplate"><c>pg_database.datistemplate</c>, so a consumer can set templates aside.</param>
-    /// <param name="AllowsConnections"><c>pg_database.datallowconn</c>, stored for the same reason as in
-    /// <see cref="PgWraparoundStatsCollector"/>.</param>
+    /// <param name="AllowsConnections"><c>pg_database.datallowconn</c>, as in <see cref="PgWraparoundStatsCollector"/>.</param>
     public readonly record struct Row(
         string DatabaseName,
         long? SizeBytes,
