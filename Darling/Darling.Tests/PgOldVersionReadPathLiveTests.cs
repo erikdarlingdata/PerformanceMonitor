@@ -100,6 +100,7 @@ public sealed class PgOldVersionReadPathLiveTests
         }
 
         var writer = new PgCollectorRowWriter();
+        writer.UseJsonColumns(definition);
         using var importer = await store.BeginBinaryImportAsync(PgCollectorRowWriter.CopyCommandFor(definition), ct);
         writer.Importer = importer;
         foreach (var row in rows)
