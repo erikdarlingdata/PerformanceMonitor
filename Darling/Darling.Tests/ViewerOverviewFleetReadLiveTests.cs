@@ -190,7 +190,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
             }
 
             var now = DateTime.UtcNow;
-            var overview = await DarlingFleetReader.GetFleetOverviewAsync(postgres, now.AddHours(-24), now, now, cancellationToken: ct);
+            var overview = await DarlingFleetReader.GetFleetOverviewAsync(postgres, now.AddHours(-1), now, now, cancellationToken: ct);
             var serviceCard = overview.Cards.Single(c => c.ServerId == NullMetrics);
             var rebuilt = serviceCard.ToHealthMetricsValue;
             Assert.Equal((saved, FleetHealthBand.Critical), (serviceCard.DeadlockRateThresholds, serviceCard.Band));
