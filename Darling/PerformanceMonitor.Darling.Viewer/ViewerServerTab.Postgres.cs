@@ -1590,7 +1590,9 @@ public partial class ViewerServerTab
         }
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
-        var limitText = engineLimited is { Count: > 0 }
+        var limitText = engineLimited?.Contains("log_capture") == true
+            ? "Azure Database for PostgreSQL keeps the server log out of reach of SQL, and no setting or grant changes that."
+            : engineLimited is { Count: > 0 }
             ? "Query ids in the log are an Aurora engine limit before PostgreSQL 14, not a setting you can change. Its parameter group does not let log_line_prefix carry %Q, "
               + "and its csvlog has no query id, so no plan can be joined to a statement. PostgreSQL 14 or later can use csvlog."
             : null;

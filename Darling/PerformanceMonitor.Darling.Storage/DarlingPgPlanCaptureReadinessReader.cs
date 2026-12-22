@@ -66,9 +66,11 @@ public static class DarlingPgPlanCaptureReadinessReader
     /// before PostgreSQL 14 (or one whose version it could not read).</summary>
     public static bool IsEngineLimitRow(string? facet, bool isSatisfied, string? detail) =>
         !isSatisfied
-        && string.Equals(facet, "plan_attribution", StringComparison.Ordinal)
         && detail is not null
-        && detail.StartsWith(PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix, StringComparison.Ordinal);
+        && ((string.Equals(facet, "plan_attribution", StringComparison.Ordinal)
+             && detail.StartsWith(PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix, StringComparison.Ordinal))
+            || (string.Equals(facet, "log_capture", StringComparison.Ordinal)
+                && detail.StartsWith(PgPlanCaptureReadinessCollector.AzureLogCaptureLimitPrefix, StringComparison.Ordinal)));
 
     /* DISTINCT ON (facet) ordered by collection_time DESC gives the newest row per facet in one pass — the
        standard PostgreSQL idiom, and cheaper than a correlated MAX per facet on a hypertable.

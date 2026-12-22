@@ -930,7 +930,8 @@ public sealed class DarlingMcpPgPlanTools
                 /* #8912: the Aurora engine limit (before PostgreSQL 14) is not a precondition left to fix, so it does not count in the unmet total. */
                 if (DarlingPgPlanCaptureReadinessReader.IsEngineLimitRow(facet, false, reader.IsDBNull(2) ? null : reader.GetString(2)))
                 {
-                    engineLimited = true;
+                    /* The engine-limit sentence below is Aurora's; an Azure log_capture row is only left out of the count. */
+                    engineLimited |= facet == "plan_attribution";
                     continue;
                 }
 

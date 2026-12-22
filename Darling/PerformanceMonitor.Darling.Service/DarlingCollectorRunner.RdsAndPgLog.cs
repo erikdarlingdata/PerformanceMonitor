@@ -192,6 +192,7 @@ public sealed partial class DarlingCollectorRunner
             (PgServerLogTail.FilesSkippedByRotationMeasurement, managedRoute ? RdsLogFilesSkippedNote : PgServerLogTail.LogFilesSkippedNote),
             (PgServerLogTail.BytesSkippedMeasurement, PgServerLogTail.LogBytesSkippedNote),
             (PgServerLogTail.MatchesLimitedMeasurement, PgServerLogTail.LogMatchesLimitedNote),
+            (PgPlanCaptureCollector.UnreadablePlanMeasurement, PgPlanCaptureCollector.UnreadablePlanNote),
         })
         {
             if (result.Measurements.Any(m => string.Equals(m.Label, label, StringComparison.Ordinal) && m.Value > 0))
@@ -294,7 +295,8 @@ public sealed partial class DarlingCollectorRunner
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + outcome.StoreMs);
 
         var measurements = MeasurementsFor(server, foreignZoneLines: 0, outcome.CsvRecordsDiscarded,
-            outcome.ForgedCaptures, filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing);
+            outcome.ForgedCaptures, filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing,
+            unreadablePlans: outcome.UnreadablePlans);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsPlanLogNotReachedNote, RdsPlanLogEmptyNote));
@@ -541,10 +543,12 @@ LIMIT 1";
     /// self-hosted collectors.</summary>
     private IReadOnlyList<CollectorMeasurement> MeasurementsFor(
         ServerRuntime server, int foreignZoneLines, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
-        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0)
+        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0,
+        int unreadablePlans = 0)
     {
         if (foreignZoneLines <= 0 && csvRecordsDiscarded <= 0 && forgedCaptures <= 0 && raiseShapedSkipped <= 0
-            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0)
+            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0
+            && unreadablePlans <= 0)
         {
             return CollectorContext.NoMeasurements;
         }
@@ -572,6 +576,11 @@ LIMIT 1";
         if (forgedCaptures > 0)
         {
             context.Measure(PgPlanCaptureCollector.ForgedCaptureMeasurement, forgedCaptures);
+        }
+
+        if (unreadablePlans > 0)
+        {
+            context.Measure(PgPlanCaptureCollector.UnreadablePlanMeasurement, unreadablePlans);
         }
 
         /* #4058 item 1: the RDS deadlock ingestor's own RAISE-shaped skip count, same measurement label the

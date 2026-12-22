@@ -126,6 +126,7 @@ WITH settings AS (
        derive it and asserted the opposite of the other four. */ @"
     SELECT
         current_setting('shared_preload_libraries', true)                        AS preload,
+        current_setting('session_preload_libraries', true)                       AS session_preload,
         current_setting('auto_explain.log_min_duration', true)                   AS threshold,
         current_setting('auto_explain.log_format', true)                         AS log_format,
         current_setting('log_line_prefix', true)                                 AS line_prefix,
@@ -158,6 +159,7 @@ WITH settings AS (
            with has_function_privilege, callable by any role, against the exact signature the shared tail calls, and
            coalesces a NULL to false, the direction that never presents a precondition this cannot prove as met. */ @"
         {{IS_SELF_HOSTED}}::boolean                                              AS self_hosted,
+        {{IS_AZURE}}::boolean                                                    AS is_azure,
         current_setting('logging_collector', true)                               AS logging_collector,
         coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'EXECUTE'), false) AS read_file_granted,
         coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE'), false) AS current_logfile_granted,
@@ -172,6 +174,7 @@ probe AS (
         s.message_locale,
         s.is_aurora,
         s.self_hosted,
+        s.is_azure,
         s.logging_collector,
         s.log_dest,
         s.read_file_granted,
@@ -180,7 +183,9 @@ probe AS (
         " + /* BOUNDARY-AWARE, not a substring. shared_preload_libraries is a comma-separated list, and a plain
            substring test reports true for any library whose name merely CONTAINS this one (measured: both
            my_auto_explain_shim and auto_explain_extra false-positive that way). */ @"
-        coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'                 AS loaded,
+        coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'                 AS shared_loaded,
+        coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'
+            OR coalesce(s.session_preload, '') ~ '(^|,)\s*"?(\$libdir/)?auto_explain"?\s*(,|$)' AS loaded,
         EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions WHERE name = 'auto_explain') AS catalogued,
         (SELECT max(default_version) FROM pg_catalog.pg_available_extensions WHERE name = 'auto_explain') AS catalog_version,
         " + /* DERIVED ONCE, for the reason library_loaded is: the shipped #2605 bug was one fact derived in
@@ -271,9 +276,13 @@ probe AS (
 SELECT
     'library_loaded'::text                                                        AS facet,
     p.loaded                                                                      AS is_satisfied,
-    coalesce(p.preload, '(unreadable)')                                           AS observed,
-    'auto_explain must be listed in shared_preload_libraries. On Aurora/RDS this is a custom CLUSTER '
-        || 'parameter group plus a WRITER REBOOT - it cannot be turned on with SET or ALTER SYSTEM.'::text AS detail
+    CASE WHEN p.loaded AND NOT p.shared_loaded THEN 'session_preload_libraries=' || p.session_preload
+         ELSE coalesce(p.preload, '(unreadable)') END                             AS observed,
+    CASE WHEN p.loaded AND NOT p.shared_loaded
+         THEN 'auto_explain is loaded through session_preload_libraries, which loads it in each new session with no restart.'
+         ELSE 'auto_explain must be listed in shared_preload_libraries. On Aurora/RDS this is a custom CLUSTER '
+              || 'parameter group plus a WRITER REBOOT - it cannot be turned on with SET or ALTER SYSTEM.'
+    END::text                                                                     AS detail
 FROM probe AS p
 
 UNION ALL
@@ -381,7 +390,7 @@ SELECT
        NOT gated on loaded: log_line_prefix is a real core GUC that always exists and always means what it
        says, and it is worth knowing this is wrong BEFORE the library goes on, because fixing it afterwards
        means every plan captured in between is stored without its query id or not at all. */ @"
-    CASE WHEN p.csv_listed THEN p.csv_has_query_id WHEN p.jsonlog_only THEN false ELSE p.prefix_qid_after_pid END,
+    CASE WHEN p.csv_listed THEN p.csv_has_query_id WHEN p.jsonlog_only THEN false ELSE p.prefix_qid_after_pid AND p.pg14_or_later END,
     coalesce(p.line_prefix, '(unreadable)'),
     CASE
         " + /* #7292: a target with csvlog listed is not judged by the prefix: the plan reader takes the csv route
@@ -395,12 +404,11 @@ SELECT
             THEN 'log_destination lists csvlog, but this PostgreSQL is older than 14 and its csvlog '
                  || 'record has no query_id column, so a captured plan cannot be joined to its statement. '
                  || 'No parameter group setting adds one on Aurora, so the step is an upgrade to PostgreSQL 14 or later.'
-        WHEN p.csv_listed
-            THEN 'log_destination lists csvlog, but this PostgreSQL is older than 14 and its csvlog '
-                 || 'record has no query_id column, so a captured plan cannot be joined to its statement. '
-                 || 'The plan reader reads the csvlog whenever it is listed, so a log_line_prefix with %Q does not '
-                 || 'help while csvlog stays in log_destination. Take csvlog out of log_destination so the server logs '
-                 || 'to stderr, with %Q directly after [%p] in log_line_prefix, or upgrade to PostgreSQL 14 or later.'
+        " + /* #12641: %Q and the csvlog query_id column both arrived in PostgreSQL 14. */ @"
+        WHEN NOT p.pg14_or_later AND NOT p.is_aurora
+            THEN 'This PostgreSQL is older than 14, or its version could not be read. %Q in log_line_prefix and the '
+                 || 'csvlog query_id column both arrived in PostgreSQL 14, so no setting here joins a captured plan to '
+                 || 'its statement. The step is an upgrade to PostgreSQL 14 or later.'
         WHEN p.jsonlog_only
             THEN 'log_destination has jsonlog and no csvlog or stderr. The plan readers read stderr or csvlog and '
                  || 'never jsonlog, so no plan is stored from this target at all. Add csvlog to log_destination '
@@ -536,12 +544,17 @@ SELECT
        being loaded, for message_locale's reason: the deadlock and log-event reads depend on all three with no auto_explain in
        the picture. No row at all on Aurora or RDS, where the log arrives through the provider's API and none of the three
        applies. logging_collector is restart-only; log_destination takes a reload; the grant takes neither. */ @"
-    p.collector_on AND p.dest_readable AND p.read_file_granted,
+    NOT p.is_azure AND p.collector_on AND p.dest_readable AND p.read_file_granted,
     'logging_collector=' || coalesce(p.logging_collector, '(unreadable)')
         || '; log_destination=' || coalesce(nullif(p.log_dest, ''), '(unreadable)')
         || '; pg_read_file EXECUTE=' || CASE WHEN p.read_file_granted THEN 'granted' ELSE 'missing' END
         || '; pg_current_logfile EXECUTE=' || CASE WHEN p.current_logfile_granted THEN 'granted' ELSE 'missing' END,
     CASE
+        " + /* #12641: the reason PgPlanCaptureCollector.AppliesTo gives. No setting or grant changes it, so there is no step to name. */ @"
+        WHEN p.is_azure
+            THEN '" + AzureLogCaptureLimitPrefix + @"Azure keeps logging_collector off and owns pg_read_file, so the server log '
+                 || 'cannot be read from SQL (it ships only through diagnostic settings or the server logs download), and no '
+                 || 'grant changes that. No plan is captured from this target.'
         WHEN p.collector_on AND p.dest_readable AND p.read_file_granted
             THEN 'logging_collector is on, log_destination lists stderr, csvlog or jsonlog, and the monitoring login can execute '
                  || 'pg_read_file(text, bigint, bigint). That is a precondition being met, not a claim that anything was read.'
@@ -560,7 +573,7 @@ SELECT
              || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
     END
 FROM probe AS p
-WHERE p.self_hosted";
+WHERE p.self_hosted OR p.is_azure";
 
     public override string Name => "pg_plan_capture_readiness";
 
@@ -580,6 +593,9 @@ WHERE p.self_hosted";
     /// </summary>
     public const string AuroraPlanAttributionLimitPrefix = "Engine limit on Aurora PostgreSQL, not a setting you can change. ";
 
+    /// <summary>#12641: how the <c>log_capture</c> detail opens on Azure Database for PostgreSQL, where the server log is out of SQL's reach.</summary>
+    public const string AzureLogCaptureLimitPrefix = "Engine limit on Azure Database for PostgreSQL, not a setting you can change. ";
+
     /// <summary>
     /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail
     /// picks the file by modification time without it, which is wrong for a <c>log_filename</c> pattern that does not sort
@@ -594,10 +610,11 @@ WHERE p.self_hosted";
     {
         ArgumentNullException.ThrowIfNull(context);
         /* #12102: the log_capture facet is judged for a self-hosted target only. */
-        var selfHosted = !context.Target.IsAurora && !context.Target.IsAwsRds;
+        var selfHosted = !context.Target.IsAurora && !context.Target.IsAwsRds && !context.Target.IsAzurePostgres;
         return new(QueryText
             .Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{IS_SELF_HOSTED}}", selfHosted ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{IS_AZURE}}", context.Target.IsAzurePostgres ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{CURRENT_LOGFILE_ADVISORY}}", CurrentLogFileAdvisorySql, StringComparison.Ordinal));
     }
 

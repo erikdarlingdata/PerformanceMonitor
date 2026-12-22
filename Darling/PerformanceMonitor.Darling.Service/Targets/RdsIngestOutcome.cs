@@ -47,7 +47,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
     int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0,
-    bool ErrorVerbosityReread = false, int SlowStatementsDropped = 0)
+    bool ErrorVerbosityReread = false, int SlowStatementsDropped = 0, int UnreadablePlans = 0)
 {
     /// <summary>
     /// The source was never asked — this target's host is not an RDS or Aurora endpoint, so this transport
@@ -62,10 +62,10 @@ public readonly record struct RdsIngestOutcome(
     public static RdsIngestOutcome Read(
         int rows, int foreignZoneLines = 0, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
         int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, bool errorVerbosityReread = false,
-        int slowStatementsDropped = 0)
+        int slowStatementsDropped = 0, int unreadablePlans = 0)
         => new(rows, true, foreignZoneLines, csvRecordsDiscarded, forgedCaptures, raiseShapedSkipped,
             filesSkipped, resumeFileMissing, ErrorVerbosityReread: errorVerbosityReread,
-            SlowStatementsDropped: slowStatementsDropped);
+            SlowStatementsDropped: slowStatementsDropped, UnreadablePlans: unreadablePlans);
 
     /// <summary>
     /// This cycle's outcome after another read pass (#4708): counts add, the source was reached if either pass reached it,
@@ -83,5 +83,6 @@ public readonly record struct RdsIngestOutcome(
             ResumeFileMissing || next.ResumeFileMissing,
             StoreMs + next.StoreMs,
             ErrorVerbosityReread || next.ErrorVerbosityReread,
-            SlowStatementsDropped + next.SlowStatementsDropped);
+            SlowStatementsDropped + next.SlowStatementsDropped,
+            UnreadablePlans + next.UnreadablePlans);
 }
