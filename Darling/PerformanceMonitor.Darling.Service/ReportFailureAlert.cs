@@ -20,14 +20,12 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The pure half of the "Report Failure" alert (#1119): which stored executions are news, how they group into reports, and the card.
-/// The evaluator half is <c>DarlingSelfAlertEvaluator.ApplyReportFailuresAsync</c>.
+/// The pure half of the "Report Failure" alert (#1119): which executions are news, how they group, and the card. The evaluator
+/// half is <c>DarlingSelfAlertEvaluator.ApplyReportFailuresAsync</c>. A <c>collect.ssrs_execution_log</c> row whose status is
+/// not <c>rsSuccess</c> fires. The log holds a status code, not error text.
 ///
-/// <para>An execution in <c>collect.ssrs_execution_log</c> whose status is not <c>rsSuccess</c> fires. The log holds a status code, not the
-/// error text.</para>
-///
-/// <para>Failures group by catalog database and report path, never by status: one slow report is logged under several statuses and one
-/// status covers a broken query and a slow report. Each report is its own incident, so a webhook consumer opens one ticket per report.</para>
+/// <para>Failures group by catalog database and report path, never by status. Each report is its own incident, so a webhook
+/// consumer opens one ticket per report.</para>
 /// </summary>
 public static class ReportFailureAlert
 {

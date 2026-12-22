@@ -20,15 +20,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6476: whose identity a command-line connection test used. <c>--test-connection</c> and <c>--add-server</c> probe in the CLI
-/// process, which runs as the person at the console. For Windows authentication that proves only that this person can connect:
-/// the service runs as another account (<c>NT SERVICE\PerformanceMonitor Darling</c> unless re-homed), so a pass can still be
-/// followed by a login error in the service, and a failure here can be a pass there.
-///
-/// <para>When the Windows service is running this asks it through the <c>test_connect</c> command in <c>config.config_command</c>
-/// (queue, poll, cancel a row it never claimed, delete the credential-bearing row after a reply). When it is not, or does not
-/// answer, the test runs as the console user and <see cref="ConsoleUserNote"/> says so, with the grant that gives the service
-/// account a login. A SQL-authenticated server needs none of this.</para>
+/// #6476: <c>--test-connection</c> and <c>--add-server</c> probe as the console user, but the service runs as another account,
+/// so a Windows-authentication result need not match. A running service is asked through <c>test_connect</c> (cancel an
+/// unclaimed row, delete the credential-bearing row after a reply). Otherwise <see cref="ConsoleUserNote"/> says who tested.
 /// </summary>
 public static class DarlingServiceConnectionTest
 {

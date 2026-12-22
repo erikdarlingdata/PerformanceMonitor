@@ -18,14 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the config / trace-flag MCP tools (<see cref="DarlingMcpConfigHistoryTools"/>).
-/// The store keeps config as append-only snapshots keyed by <c>capture_time</c>, so the three <c>*_changes</c> tools fetch the
-/// ordered snapshots and diff them in C# via <see cref="PerformanceMonitor.Common.ConfigChangeDiff"/>, which the viewer and
-/// Lite share. All are stored reads.
-///
-/// <para>The config collectors run on connect only (<c>FrequencyMinutes = 0</c>), so a stable deployment may hold one
-/// snapshot and show no changes yet. The change tools emit only collected values: server-config <c>requires_restart</c> /
-/// <c>description</c>, database-config <c>setting_type</c> and <c>change_description</c> are omitted.</para>
+/// Stored reads for the config and trace-flag MCP tools. <c>*_changes</c> tools diff snapshots with
+/// <see cref="PerformanceMonitor.Common.ConfigChangeDiff"/>, shared with the viewer and Lite.
+/// Config is collected on connect only, so one snapshot shows no changes. Only collected values are emitted, so
+/// <c>requires_restart</c>, <c>description</c>, <c>setting_type</c> and <c>change_description</c> are omitted.
 /// </summary>
 internal static class DarlingConfigHistoryReader
 {
@@ -68,11 +64,10 @@ internal static class DarlingConfigHistoryReader
         """;
 
     /// <summary>
-    /// #6234: the bounded form of every snapshot read below, for the change watch's detection. A diff needs the capture before
-    /// the first one it reports, so the bound is the newest capture at or before $N and everything after it (all of them if none).
-    /// <paramref name="perColumn"/> makes the baseline per value of that column (a database), so a database missing from the newest
-    /// capture still gets its own baseline. <paramref name="baselineFilter"/> narrows which captures can be the baseline (a
-    /// predicate over the alias <c>b</c>, #9270: the newest settled capture). Only the change watch calls this.
+    /// #6234: the bounded form of every snapshot read below, for the change watch only. A diff needs the previous capture, so the
+    /// bound is the newest capture at or before $N (all rows if none). <paramref name="perColumn"/> gives each value (database)
+    /// its own baseline, even when missing from the newest capture. <paramref name="baselineFilter"/> narrows which captures can
+    /// be the baseline (predicate over alias <c>b</c>, #9270).
     /// </summary>
     internal static string BaselineBound(
         string table, string serverParameter, string afterParameter, string timeColumn = "capture_time", string? perColumn = null, string? baselineFilter = null) =>

@@ -9,13 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The aggregate expressions the Query Store top reads (the Viewer's grid and the MCP <c>get_query_store_top</c>) use for each
-/// averaged column (#7169). Each row is one interval's average with that interval's <c>execution_count</c>, so the average over
-/// several intervals is weighted: <c>SUM(avg * execution_count) / SUM(execution_count)</c>. An <c>AVG(avg)</c> counts a 1-execution
-/// interval as much as a 10,000-execution one, and the ranking <see cref="RankByDuration"/> is the plan's total duration. Every
-/// expression reads columns named <c>avg_*</c> and <c>execution_count</c> of the deduplicated rows and is a double (the daily
-/// summary's <c>*_wsum</c> columns hold the same sum as <c>numeric</c>, so the long-window read agrees with the table read). Lite's
-/// DuckDB grid has its own copy of the same shape.
+/// Weighted averages for the Query Store top reads (Viewer grid and <c>get_query_store_top</c>, #7169): rows are interval
+/// averages, so weight by <c>execution_count</c>. <see cref="RankByDuration"/> is total duration. Results are double (daily
+/// summary <c>*_wsum</c> columns hold the same sum as <c>numeric</c>). Lite's DuckDB grid has its own copy.
 /// </summary>
 public static class QueryStoreWeightedAverage
 {

@@ -21,14 +21,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-chart right-click Copy, Save and Export menu, a Darling-local port of Lite's <c>ContextMenuHelper.SetupChartContextMenu</c>.
-/// Lite's helper is Lite-only and reads Lite's <c>App.CsvSeparator</c>, so it is ported rather than shared (as #1409 did for
-/// the drill-down menus). The viewer never re-executes a query, so there is no live-plan item.
-///
-/// <para>A drill-down chart's menu is one <see cref="ContextMenu"/>: drill-down item, separator, then these items.
-/// <see cref="BuildChartContextMenu"/> builds the copy and export items and takes over right-click (through
-/// <c>AttachChartContextMenu</c> in ViewerServerTab.DrillDown.cs), then the drill-down wiring <c>Insert</c>s its item at the
-/// top (#1409). The one chart with no drill-down (collector duration) gets the menu through <see cref="WireChartContextMenus"/>.</para>
+/// Per-chart right-click Copy, Save and Export menu, a Darling port of Lite's Lite-only helper (no live-plan item: the viewer
+/// never re-executes a query). Drill-down wiring inserts its item at the top (#1409). The collector duration chart, with no
+/// drill-down, uses <see cref="WireChartContextMenus"/>.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -98,11 +93,9 @@ public partial class ViewerServerTab
         });
 
     /// <summary>
-    /// One exported chart point (#4766): <paramref name="plottedX"/> is the chart's X (the naive-UTC instant as an OA date),
-    /// shown in <paramref name="zone"/>, the zone the chart's tick, hover and crosshair labels use. A repeated hour reads as
-    /// the same wall time twice (06:30Z on a US Eastern autumn change day is the second 01:30), so the fourth cell,
-    /// <see cref="DisplayZone.UtcOffsetText"/>, tells them apart (-04:00 or -05:00). It is on every row so the time column
-    /// keeps one format. Pure, so a test names the zone instead of reading the display mode.
+    /// One exported chart point (#4766): <paramref name="plottedX"/> is the chart's X (naive UTC as an OA date), shown in
+    /// <paramref name="zone"/> like the chart labels. A repeated autumn hour reads as the same wall time twice, so the fourth cell
+    /// (<see cref="DisplayZone.UtcOffsetText"/>) tells them apart, on every row to keep one format.
     /// </summary>
     internal static string ChartCsvDataLine(double plottedX, string series, double value, string separator, TimeZoneInfo zone)
     {

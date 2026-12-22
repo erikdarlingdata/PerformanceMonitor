@@ -16,14 +16,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The hidden <c>--self-check-launch-memory [&lt;expected-limit-mib&gt;]</c> verb (#6995): samples the Linux launch guard's memory reader
-/// once, prints the metric and the limit's source, and exits non-zero unless the reader measures resident memory against the cgroup limit
-/// when the container has one. The Linux container smoke runs it in the built image under <c>docker run --memory 512m</c>, because the
-/// Windows test project only feeds the sampler fake <c>/proc</c> files (#5479).
+/// Hidden <c>--self-check-launch-memory [&lt;expected-limit-mib&gt;]</c> verb (#6995): samples the Linux launch guard's memory
+/// reader once and exits non-zero unless it measures resident memory against the container's cgroup limit, if any. The Linux
+/// container smoke runs it, because the Windows test project feeds only fake <c>/proc</c> files (#5479).
 ///
-/// <para>The sampler is the guard's own (<see cref="LaunchMemoryGuard.CreateLinuxSampler"/>). The cgroup limit is read here a second time
-/// through the host profile's resolver, so a sampler that stops asking the cgroup is caught. With an expected limit the reading must
-/// also be that size.</para>
+/// <para>The sampler is the guard's own (<see cref="LaunchMemoryGuard.CreateLinuxSampler"/>). The limit is read a second time
+/// so a sampler that stops asking the cgroup is caught.</para>
 /// </summary>
 internal static class DarlingLaunchMemorySelfCheck
 {

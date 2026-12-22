@@ -12,17 +12,13 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the PostgreSQL-target vocabulary (<see cref="PgTargetFactKeys"/>), the <c>pg_</c> arm
-/// <see cref="FactAdvice"/> delegates to (#3542). <see cref="Compose"/> is the value-stated block built from the FULL
-/// scored fact set at analysis time (the <c>ComposeConfigMaxdop</c> pattern), and <see cref="Static"/> is the read-time
-/// fallback for a finding persisted without frozen story text.
+/// Advice for the PostgreSQL-target facts (<see cref="PgTargetFactKeys"/>), the <c>pg_</c> arm <see cref="FactAdvice"/>
+/// delegates to (#3542). <see cref="Compose"/> builds value-stated text from the full scored fact set at analysis time, and
+/// <see cref="Static"/> is the read-time fallback for a finding with no frozen story text.
 /// </summary>
 /// <remarks>
-/// One partial file per family. Dispatch is by key: exact constants for the fixed keys, prefix for the two dynamic
-/// families (<see cref="PgTargetFactKeys.WaitKeyPrefix"/>, <see cref="PgTargetFactKeys.BadActorKeyPrefix"/>) and for
-/// the <c>CONFIG_PG_</c> / <c>ANOMALY_PG_</c> classes.
-/// A sampled wait fact says "estimated from sampling" and never that the server "spent" time waiting. A posture block
-/// never argues a durability setting as a speed trade (D6), pinned by <c>PgTargetPostureIsolationTests</c>.
+/// A sampled wait fact says "estimated from sampling", never that the server "spent" time waiting. A posture block never
+/// argues a durability setting as a speed trade, pinned by <c>PgTargetPostureIsolationTests</c>.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

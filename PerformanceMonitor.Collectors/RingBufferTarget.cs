@@ -63,14 +63,12 @@ public static class RingBufferTarget
     }
 
     /// <summary>
-    /// #8146: an Azure SQL Database create of a session whose DDL carries <c>max_events_limit</c>, which is unverified
-    /// there. A session at the engine's default limit beats none, so a refused create is sent once more with the option
-    /// left out (<paramref name="create"/> gets null), only when the errors read by <paramref name="errorNumbersOf"/>
-    /// include one of <see cref="OptionRefusedErrorNumbers"/>. Any other failure, and a cancellation, reaches the caller.
-    /// If the retry fails too, its exception surfaces, except an "already there" one
-    /// (<see cref="IsOnlyAlreadyPresent"/>): create and start can go as one batch, so the first attempt may have created a
-    /// session it never started, and the callers swallow "already there" as benign. Then the first attempt's exception
-    /// surfaces, so a session that did not start is not hidden. Twin of the retry in <c>AlwaysOnXeSessions.CreateAsync</c>.
+    /// #8146: <c>max_events_limit</c> is unverified on Azure SQL Database, so a refused create is retried once without it
+    /// (<paramref name="create"/> gets null), only when <paramref name="errorNumbersOf"/> reports one of
+    /// <see cref="OptionRefusedErrorNumbers"/>. Other failures and cancellation reach the caller.
+    /// If the retry fails as "already there" (<see cref="IsOnlyAlreadyPresent"/>), the first exception surfaces: the first batch may
+    /// have created a session it never started, and callers swallow "already there". Twin of the retry in
+    /// <c>AlwaysOnXeSessions.CreateAsync</c>.
     /// </summary>
     public static async Task CreateWithoutLimitOnRefusalAsync(int maxEvents, Func<int?, Task> create, Func<Exception, IEnumerable<int>> errorNumbersOf)
     {

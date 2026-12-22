@@ -21,13 +21,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's system-tray icon and minimize-to-tray behavior, ported from Lite's SystemTrayService. Differences:
-/// <list type="bullet">
-/// <item>no collection Pause/Resume menu item, because the Darling service collects. Pause Notifications (#11889) holds only the toasts.</item>
-/// <item>minimize-to-tray reads a <c>Func&lt;bool&gt;</c> instead of Lite's <c>App.MinimizeToTray</c> static.</item>
-/// <item>the snoozable toast takes a persist-snooze callback that writes the mute rule to Postgres.</item>
-/// </list>
-/// The icon lives for the process lifetime. The MainWindow's alert-history poll surfaces the toasts.
+/// The viewer's tray icon and minimize-to-tray, ported from Lite's SystemTrayService. No collection Pause/Resume item (the
+/// Darling service collects, and Pause Notifications, #11889, holds only toasts). Minimize-to-tray reads a
+/// <c>Func&lt;bool&gt;</c>, and snoozing a toast writes a mute rule to Postgres through a callback.
+/// The icon lives for the process lifetime, and the MainWindow's alert-history poll raises the toasts.
 /// </summary>
 public sealed class SystemTrayService : IDisposable
 {

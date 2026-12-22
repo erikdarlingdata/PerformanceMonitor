@@ -18,15 +18,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7082: the pattern key of one PostgreSQL deadlock report, for the 30-day signature store (<c>config.investigation_signature_days</c>)
-/// and the alert's page-or-hold decision.
+/// #7082: the pattern key of one PostgreSQL deadlock report, for the 30-day signature store
+/// (<c>config.investigation_signature_days</c>) and the alert's page-or-hold decision. Not <c>deadlock_hash</c>, which covers
+/// timestamp and pids, so it marks one report.
 ///
-/// <para>Not <c>deadlock_hash</c>: it covers the timestamp and the pids, so it marks one report, not one pattern.</para>
-///
-/// <para>The key is the statement pair: every participant's statement from the report's graph
-/// (<see cref="PgDeadlockLogParser.ParseStatements"/>, literals already replaced), whitespace collapsed, then sorted so two sessions
-/// swapping roles give the same key. With no statement in the graph the key falls back to the lock shape: participant count, lock modes and
-/// resources. The key starts with <c>pg:</c> so it can never equal a SQL Server <c>dl1-</c> signature in the same table.</para>
+/// <para>The key is every participant's statement (<see cref="PgDeadlockLogParser.ParseStatements"/>), whitespace collapsed and
+/// sorted so swapped roles match. With no statement it is the lock shape (count, modes, resources). The <c>pg:</c> prefix keeps
+/// it distinct from a SQL Server <c>dl1-</c> signature in the same table.</para>
 /// </summary>
 public static class PgDeadlockSignature
 {

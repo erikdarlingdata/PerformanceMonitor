@@ -15,12 +15,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The one read-side predicate that hides the monitor's own Query Store statement from every reader that ranks Query Store
 /// queries (#6654, #6665).
 ///
-/// <para>The collector drops a row whose text carries <see cref="QueryStoreCollector.SelfQueryMarker"/>, but it tests
-/// <c>row.QueryText</c>, which is NULL on Darling: the text is fetched separately (<c>FetchQueryTextSeparately</c>) and landed in
-/// <c>collect.query_store_text</c>, which has no marker check. The collector is left alone because a server-side <c>NOT LIKE</c>
-/// cost 75% of the read's time (#1565) and stored rows stay for the retention window.</para>
+/// <para>The collector's <see cref="QueryStoreCollector.SelfQueryMarker"/> test sees <c>row.QueryText</c>, which is NULL on
+/// Darling: the text lands separately in <c>collect.query_store_text</c>. A server-side <c>NOT LIKE</c> is too costly (#1565).</para>
 ///
-/// <para>Fail-open: a query with no known text passes. The marker is a plain word, so it is spliced into the SQL as a literal.</para>
+/// <para>Fail-open: a query with no known text passes. The marker is a plain word, so it is spliced into SQL as a literal.</para>
 /// </summary>
 public static class QueryStoreSelfStatement
 {
@@ -88,9 +86,8 @@ public static class QueryStoreSelfStatement
     }
 
     /// <summary>
-    /// #7730: the marker test OR the old-statement test (<see cref="SqlServerOwnStatement"/>) over a text expression: one that carries
-    /// the marker, or one of the closed list of texts that builds before #7463 sent with no marker. The old-statement test hashes the
-    /// text with its ASCII whitespace removed, behind a length bound (no large text goes through the regular expression) and behind
+    /// #7730: the marker test OR the old-statement test (<see cref="SqlServerOwnStatement"/>, texts sent with no marker before
+    /// #7463) over a text expression. The latter hashes the whitespace-stripped text behind a length bound and
     /// <see cref="SqlServerOwnStatement.RawPrefilter"/>. The expression is repeated, so pass a column reference, not a subquery.
     /// NULL is not the monitor's own.
     /// </summary>

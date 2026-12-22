@@ -11,13 +11,11 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The ONE rule for whether a <c>sys.configurations</c> row's configured value matches its in-use value (#5633). Four
-/// consumers compute the flag (Darling's <c>get_server_config</c>, Lite's twin, the Darling viewer's Configuration tab and
-/// Lite's), so it lives here.
+/// The ONE rule for whether a <c>sys.configurations</c> configured value matches its in-use value (#5633), shared by Darling's
+/// <c>get_server_config</c>, Lite's twin and both Configuration tabs.
 ///
-/// <para><b>Configured 0 and in use 16 for <c>min server memory (MB)</c> is a match.</b> SQL Server's floor for that setting
-/// is 16 MB: a configured 0 (the default) runs as 16, which is the engine behaving normally, not a pending change. Nothing
-/// else is special-cased.</para>
+/// <para>Configured 0 and in use 16 for <c>min server memory (MB)</c> is a match: the engine floors it at 16 MB. Nothing else
+/// is special-cased.</para>
 /// </summary>
 public static class ConfigValuesMatch
 {
