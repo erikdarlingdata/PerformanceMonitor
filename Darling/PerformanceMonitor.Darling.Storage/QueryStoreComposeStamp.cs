@@ -20,17 +20,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The exact stamp-grain rollup of <c>collect.query_store_interval_wide</c> (#5582, V173): partials per collection
-/// time, server, database, module and query_hash, which the compiler combines like its single-scan base.
-/// <para><b>Validity is per (server, hour):</b> a pair is valid only while <c>late_seq</c> (bumped by row triggers)
-/// equals <c>built_seq</c>, read BEFORE aggregating. Keys are per server (V168), so appliers do not queue on one
-/// tuple.</para>
-/// <para><see cref="BuildHourAsync"/> builds one hour per transaction, deferring while a writer that could hold an
-/// unmarked row is open (<see cref="OpenWriterSql"/>). A late bump leaves the pair stale for the next tick.</para>
-/// <para>A partly valid hour rebuilds only its stale servers (<see cref="ServerFilterSql"/>). The fleet table spans
-/// servers, so its hour is rebuilt whole.</para>
-/// <para>An hour is built once it is <see cref="BuildLag"/> old (#7762). Columns come from
-/// <see cref="PartialColumnMap"/> and are never <c>double precision</c>. The V173 DDL stays a literal. No Lite twin.</para>
+/// The exact stamp-grain rollup of <c>collect.query_store_interval_wide</c> (#5582, V173), one hour per transaction.
+/// A (server, hour) pair is valid only while <c>late_seq</c> (bumped by row triggers) equals <c>built_seq</c>,
+/// read BEFORE aggregating. Columns are never <c>double precision</c> and the V173 DDL stays a literal. No Lite twin.
+/// A partly valid hour rebuilds only its stale servers. The fleet table spans servers, so it is rebuilt whole.
 /// </summary>
 public static class QueryStoreComposeStamp
 {
@@ -673,11 +666,9 @@ ALTER TABLE collect.query_store_compose_stamp_built
     public const int TopStartHourRungVersion = 345;
 
     /// <summary>
-    /// #10929: adds <c>start_hour</c> (the row's interval start hour) to the top-hourly table and
-    /// <c>top_start_built_seq</c> to the ledger. NULL makes the planner rebuild the hour and the read distrust it.
-    /// <para>An older build writes a NULL <c>start_hour</c>. That is safe because the column equals <c>late_seq</c> only
-    /// while the other four sequences do (<see cref="UpsertBuiltSql"/>, <see cref="MarkTopBuiltSql"/>).</para>
-    /// <para>The ledger ALTER takes ACCESS EXCLUSIVE on a table the triggers write, so it runs under a lock timeout.</para>
+    /// #10929: adds <c>start_hour</c> and <c>top_start_built_seq</c>. NULL makes the planner rebuild the hour and the
+    /// read distrust it. An older build's NULL rows are safe: <c>top_start_built_seq</c> equals <c>late_seq</c> only
+    /// while the other sequences do. The ledger ALTER takes ACCESS EXCLUSIVE, so it runs under a lock timeout.
     /// </summary>
     public const string TopStartHourSql = """
 /* #10929: the hour of the row's interval start, a grain column inside the collection hour. NULL on rows a build that predates it wrote. */
@@ -871,11 +862,9 @@ WHERE hour < $1;";
     internal const string BlockedByWriterTail = " + " + WriterGuardSql + " > cutoff.since";
 
     /// <summary>
-    /// The oldest open wide-table writer that could hold an unmarked row of hour $1 (#5582). The trigger skips rows of
-    /// the writer's own hour (<see cref="WhenOffset"/>), so such a commit after the build reads would leave rows
-    /// missing from an hour that reads as current. The build is deferred instead.
-    /// <para>A NULL <c>xact_start</c> counts as open. <c>pg_stat_activity</c> is read once per transaction, so this must
-    /// be its first read, after the advisory lock. A PREPARE TRANSACTION is not seen (the service never prepares one).</para>
+    /// The oldest open wide-table writer that could hold an unmarked row of hour $1 (#5582): the trigger skips rows of
+    /// the writer's own hour (<see cref="WhenOffset"/>), so the build defers. A NULL <c>xact_start</c> counts as open.
+    /// <c>pg_stat_activity</c> is read once per transaction, so this must be its first read, after the advisory lock.
     /// </summary>
     public const string OpenWriterSql = @"
 SELECT w.pid, w.xact_start, w.application_name, w.backend_type
@@ -1005,15 +994,9 @@ ON CONFLICT (hour) DO UPDATE SET built_at = EXCLUDED.built_at;";
 
     /// <summary>
     /// The hours to build: $1 the floor (<see cref="FloorHour"/>), $2 the cap per kind (<see cref="ChooseBuilds"/>).
-    /// Stale hours newest first, then never-built hours at least <see cref="BuildLag"/> old, none below the floor or the
-    /// earliest coverage claim. "Now" is the STORE's clock, as the trigger reads, to drop service skew (#5582).
-    /// <para><c>backlog</c> (#6865): stale only because a later table's sequence trails, so no writer touched it.
-    /// <c>fleet_only</c> (#7146), <c>top_only</c> (#9280) and <c>cmp_only</c> (#11493) rebuild just that table, except
-    /// that <c>top_only</c> ignores the comparison sequence, which the next tick handles.</para>
-    /// <para><c>blocked</c>: an open writer would defer the hour. The cap is also per blocked, so a writer on the
-    /// newest hours does not starve older ones.</para>
-    /// <para>A failed hour (#5867) waits for <c>retry_at</c>, and after a statement timeout (SQLSTATE $4) runs under
-    /// <see cref="ExtendedBuildStatementTimeoutSeconds"/>.</para>
+    /// "Now" is the STORE's clock, as the trigger reads, to drop service skew (#5582). The cap is also per blocked, so
+    /// a writer on the newest hours does not starve older ones. A failed hour waits for <c>retry_at</c> (#5867).
+    /// <c>top_only</c> ignores the comparison sequence, which the next tick handles.
     /// </summary>
     public const string PlanSql = @"
 WITH bounds AS
@@ -1666,12 +1649,9 @@ WHERE collection_time >= $1
     }
 
     /// <summary>
-    /// Rebuilds one hour's FLEET rows only, from the hour's stamp rows, in one transaction (#7146). For an hour whose stamp and
-    /// hash-hourly rows are valid and only <c>fleet_built_seq</c> differs (<see cref="Build.FleetOnly"/>). It reads no wide-table row.
-    /// Takes the hour's advisory lock (<see cref="HourLockSql"/>), deletes and inserts the fleet rows as the full build does, then marks
-    /// the pairs (<see cref="MarkFleetBuiltSql"/>), which copies <c>built_seq</c> so a late writer's bump leaves the hour stale for the
-    /// full build. No open-writer check, since no wide-table row is read and the stamp rows do not change here. Returns the hour's
-    /// stamp rows (<see cref="SourceRowsSql"/>), never null.
+    /// Rebuilds one hour's FLEET rows only, from its stamp rows (#7146). No open-writer check, since no wide-table row
+    /// is read. Copying <c>built_seq</c> leaves a late writer's bump stale for the full build. Returns the hour's stamp
+    /// rows, never null.
     /// </summary>
     public static async Task<long?> BuildFleetHourAsync(
         NpgsqlConnection connection, DateTime hour, CancellationToken cancellationToken,
@@ -1738,13 +1718,8 @@ WHERE collection_time >= $1
     }
 
     /// <summary>
-    /// Rebuilds one hour's TOP rows only, in one transaction (#9280). For an hour whose stamp, hash-hourly and fleet rows are valid and
-    /// only <c>top_built_seq</c> differs (<see cref="Build.TopOnly"/>). It reads the hour's wide rows once and rewrites none of the
-    /// other rollups. Takes the hour's advisory lock (<see cref="HourLockSql"/>) and runs the open-writer check
-    /// (<see cref="OpenWriterSql"/>) as <see cref="BuildHourAsync"/> does, because it reads the wide table: a deferred hour changes
-    /// nothing and returns null. It reads the pairs (<see cref="ReadPairsSql"/>) BEFORE aggregating, replaces the top rows, then sets
-    /// <c>top_built_seq</c> to the values read (<see cref="MarkTopBuiltSql"/>), so a late write leaves the pair stale. Returns the
-    /// hour's stamp rows (<see cref="SourceRowsSql"/>) when it built.
+    /// Rebuilds one hour's TOP rows only (#9280). Reads the pairs BEFORE aggregating, so a late write leaves the pair
+    /// stale. It reads the wide table, so an open writer defers it and it returns null. Else returns the stamp rows.
     /// </summary>
     public static async Task<long?> BuildTopHourAsync(
         NpgsqlConnection connection, DateTime hour, CancellationToken cancellationToken,
@@ -1885,14 +1860,8 @@ WHERE collection_time >= $1
     }
 
     /// <summary>
-    /// Rebuilds one hour's COMPARISON rows only, in one transaction (V361, #11493). For an hour whose other rollups are valid and only
-    /// <c>cmp_built_seq</c> differs (<see cref="Build.CmpOnly"/>). It reads the hour's wide rows once and rewrites none of the other
-    /// rollups. Takes the hour's advisory lock (<see cref="HourLockSql"/>) and runs the open-writer check
-    /// (<see cref="OpenWriterSql"/>) as <see cref="BuildHourAsync"/> does: a deferred hour changes nothing and returns null. It reads
-    /// the pairs (<see cref="ReadPairsSql"/>) BEFORE aggregating, replaces the comparison rows, then sets <c>cmp_built_seq</c> and the
-    /// first-execution range (<see cref="MarkCmpBuiltSql"/>), so a late write leaves the pair stale. A failed insert fails the build
-    /// (the transaction rolls back and the hour is recorded as failed), since this path has nothing else to commit. Returns the hour's
-    /// stamp rows (<see cref="SourceRowsSql"/>) when it built.
+    /// Rebuilds one hour's COMPARISON rows only (V361, #11493), like <see cref="BuildTopHourAsync"/>. A failed insert
+    /// fails the build, since this path has nothing else to commit. Null when an open writer defers the hour.
     /// </summary>
     public static async Task<long?> BuildCmpHourAsync(
         NpgsqlConnection connection, DateTime hour, CancellationToken cancellationToken,
@@ -2098,11 +2067,8 @@ WHERE collection_time >= $1
     }
 
     /// <summary>
-    /// One maintenance tick: remove the expired hours, plan, then build each hour in its own transaction. A failed build is logged,
-    /// recorded (<see cref="RecordFailureSql"/>, #5867) and the loop goes on. It is retried next tick (under
-    /// <see cref="ExtendedBuildStatementTimeoutSeconds"/> after a statement timeout) until it has failed
-    /// <see cref="ComposeFailuresBeforeBackoff"/> times in a row or timed out under the extended timeout, then once a day. Once
-    /// <see cref="MaxTickDuration"/> has passed no further build starts, and the planned hours left are reported as deferred.
+    /// One maintenance tick: remove expired hours, plan, then build each hour in its own transaction. A failed build is
+    /// recorded and retried, then backs off to once a day (#5867). No build starts after <see cref="MaxTickDuration"/>.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken)
