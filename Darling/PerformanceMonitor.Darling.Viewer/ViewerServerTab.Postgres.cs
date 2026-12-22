@@ -1997,7 +1997,7 @@ public partial class ViewerServerTab
                 + "that has not run yet: Collection Health shows its runs.")
             : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
               + ". Scans count from the last statistics reset. Check an index's use before you drop it with DROP INDEX CONCURRENTLY.",
-                "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index.");
+                "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index."));
     }
 
     /// <summary>
