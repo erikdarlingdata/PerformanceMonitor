@@ -22,14 +22,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries inner tab's sub-tab dispatch, with the index constants below matching <c>QueriesSubTabControl</c> in
-/// <c>ViewerServerTab.xaml</c> one for one. Copied from Lite's <c>ServerTab</c> with reads rewired to
-/// <see cref="ViewerDataService"/>. A sub-tab switch reloads through <see cref="RefreshActiveInnerTabAsync"/>, and
-/// <see cref="LoadQueriesAsync"/> loads only the newly-visible sub-tab over the toolbar's window. The three grids each carry a
-/// UTC time-range slicer whose drag re-reads over the selection, and sorting a grid re-labels the slicer's curve.
-/// The Performance Trends, Active Queries and Query Heatmap sub-tabs live in <c>ViewerServerTab.QueryTrends.cs</c>,
-/// <c>.ActiveQueries.cs</c> and <c>.QueryHeatmap.cs</c>. The slicer overlay-on-select (#1409) is in
-/// <c>ViewerServerTab.SlicerOverlay.cs</c> and the double-click history windows in <c>ViewerServerTab.History.cs</c>.
+/// The Queries tab's sub-tab dispatch. The index constants match <c>QueriesSubTabControl</c> in
+/// <c>ViewerServerTab.xaml</c> one for one. A sub-tab switch reloads only the newly visible sub-tab.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -308,13 +302,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// #5329: what an hourly-routed grid really covers, for <see cref="UpdateTruncationBanner"/>. The grid sums the rollup
-    /// buckets this server holds, so its start is <paramref name="FirstBucket"/> (per server, null when none), not the raw
-    /// table's floor, which the comparison reads and the slicer reads when it stays on raw.
-    ///
-    /// <para>#10111: <paramref name="SlicerReadsRollup"/> is true when the slicer above the grid reads the same rollup for the window's
-    /// whole hours (<see cref="ViewerDataService.QueryStatsSlicerReadsRollup"/>, <see cref="ViewerDataService.ProcStatsSlicerReadsRollup"/>),
-    /// so it starts where the grid starts.</para>
+    /// What an hourly-routed grid covers, for <see cref="UpdateTruncationBanner"/> (#5329): it starts at this server's first
+    /// rollup bucket (<paramref name="FirstBucket"/>, null when none), not the raw floor. <paramref name="SlicerReadsRollup"/>
+    /// means the slicer above reads the same rollup and so starts there too (#10111).
     /// </summary>
     internal readonly record struct HourlyServed(DateTime? FirstBucket, bool SlicerReadsRollup = false);
 
@@ -602,12 +592,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The instant a "Showing since" banner names, in the display zone with the ambiguous-hour offset suffix but on the
-    /// invariant culture, as Lite's banner (<c>DisplayZone.Format</c>) and the web's notice are. A machine whose default
-    /// calendar is not Gregorian (Thai Buddhist, Hijri) would otherwise print 2026 as 2569 or 1448, and
-    /// <c>FormatForDisplay</c> stays on the current culture on purpose for the grids' columns. The time carries its seconds,
-    /// because a note in whole minutes could print the range's own start minute for a row some seconds into it. Every "Showing
-    /// since" note on the server tab goes through this.
+    /// The "Showing since" instant in the display zone with the ambiguous-hour offset, but on the invariant culture, as Lite's
+    /// banner and the web's notice are: a non-Gregorian calendar would print another year. It shows seconds, since a
+    /// whole-minute note could print the range's own start minute. Every such note on the server tab uses this.
     /// </summary>
     private static string BannerTime(DateTime naiveUtc) =>
         PerformanceMonitor.Ui.DisplayZone.Format(naiveUtc, ViewerTimeHelper.CurrentDisplayZone(), "yyyy-MM-dd HH:mm:ss");
@@ -766,12 +753,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Raises or hides the "Showing since" banner of the Query Store Regressions grid (#4966). The read compares the range with
-    /// the 7 days before it, so the notice keys on that EARLIER window: a server added two days ago covers the range whole but
-    /// has two days of baseline, and a note compared with the range's own start would stay silent. The probe's answer
-    /// (<see cref="ViewerDataService.GetQueryStoreRegressionsDataStartAsync"/>) is compared with
-    /// <see cref="ViewerDataService.QueryStoreRegressionsBaselineStart"/> of the range's start, through
-    /// <see cref="UpdateTruncationBanner"/>. <c>internal static</c> so the store-backed tests run the same step as the tab.
+    /// Raises or hides the Query Store Regressions "Showing since" banner (#4966). The read compares the range with the 7 days
+    /// before it, so the notice keys on that earlier window: a short baseline shows even when the range is covered whole.
+    /// Internal so store-backed tests run the tab's step.
     /// </summary>
     /// <param name="banner">The grid's banner.</param>
     /// <param name="probe">The grid's data-start probe, started beside its read.</param>
@@ -832,10 +816,9 @@ public partial class ViewerServerTab
     // ── Slicers (Lite's ServerTab.Slicers.cs; the slicer sends UTC bounds, the viewer reads take naive UTC) ──
 
     /// <summary>
-    /// #9365: awaits a tab's chart (slicer) read, which started beside the grid's. The grid is already bound, so a chart failure
-    /// must not fail the refresh. It is retried once inside the same refresh (not when a sub-tab pick cancelled it or a newer
-    /// refresh is queued), and a second failure writes ONE warning naming the tab and the read, leaves the plain-words text for
-    /// the status line and answers null so the caller draws an empty chart. A cancelled load rethrows.
+    /// Awaits a tab's chart read started beside the grid's (#9365). The grid is already bound, so a chart failure must not fail
+    /// the refresh: retried once (unless superseded), then one warning, the status line text, and null for an empty chart.
+    /// Cancellation rethrows.
     /// </summary>
     /// <param name="read">The read the loader started beside the grid's.</param>
     /// <param name="again">Starts the same read once more.</param>

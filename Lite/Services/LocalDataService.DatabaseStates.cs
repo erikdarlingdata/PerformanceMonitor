@@ -20,14 +20,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Whether the last deviation sweep for a server SKIPPED its maintenance block (#2266), so a sustained contention window logs once
-    /// rather than once per sweep.
-    ///
-    /// <para>The maintenance block (baseline seed, the #2189 heal, the #2203 forget and the prune) is best-effort: on a write-lock
-    /// <c>TimeoutException</c> it skips everything and the deviation read runs anyway. A sustained skip stops baselines being seeded and healed,
-    /// and an unhealed baseline inverts the alert permanently (#2189), so the skip has to be visible.</para>
-    ///
-    /// <para>Per server, because the lock is process-wide but the consequence is not. Never pruned: one bool per server ever swept.</para>
+    /// Whether the last deviation sweep SKIPPED its maintenance block on a write-lock timeout (#2266), so a long contention
+    /// logs once. A sustained skip stops baseline seeding and healing, and an unhealed baseline inverts the alert (#2189).
+    /// <para>Per server, never pruned.</para>
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> _lastMaintenanceSkipped = new();
 
@@ -106,18 +101,13 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// Picks the source ONE database-state read uses: the hot <c>database_states</c> table when it holds at least two snapshots for the server,
-    /// else <c>v_database_states</c> (hot plus Parquet archive) when that does, else the hot table. The alert sweep, the override editor and
-    /// the re-baseline button all call this, so the editor lists the databases the alert is judging.
-    ///
-    /// <para>The deviation rule compares the two newest snapshots and the maintenance statements treat the newest as the full database list,
-    /// so both need two snapshots in one place. The hot table lacks them just after the 512 MB archive-and-reset and after a week without a
-    /// collection, and an empty hot table reads as "no databases": the prune deletes every auto-baseline and the alert path takes the empty
-    /// read as "every database recovered". With fewer than two in both, the hot table is returned: a brand-new server has nothing to compare
-    /// and its first snapshot still seeds its baselines.</para>
-    ///
-    /// <para>The caller holds a lock on <paramref name="connection"/> until its reads are done, so the archive-and-reset (write lock) cannot
-    /// empty the chosen source in between. A failed read throws, and the alert engine logs it and skips the check, which never resolves an active alert.</para>
+    /// The one source a database-state read uses: <c>database_states</c> if it has two snapshots for the server, else
+    /// <c>v_database_states</c> (hot plus archive) if that does, else the hot table (new server). The sweep, override editor
+    /// and re-baseline all use it.
+    /// <para>Needed because an empty hot table (after a reset or a long gap) reads as "no databases": the prune would delete
+    /// every auto-baseline and every database would read as recovered.</para>
+    /// <para>The caller holds a lock until its reads finish, so archive-and-reset cannot empty the source. A failed read
+    /// throws and the check is skipped, never resolving an alert.</para>
     /// </summary>
     private static async Task<DatabaseStatesSource> ChooseDatabaseStatesSourceAsync(LockedConnection connection, int serverId)
     {
@@ -185,22 +175,14 @@ SELECT
             "occasionally. If it repeats, the write lock is contended.";
 
     /// <summary>
-    /// The databases whose collected state deviates from their expected state, for the baseline-deviation database-state alert. Fires only
-    /// when the deviation is in the TWO most recent collections, so restart transients (RECOVERY_PENDING / RECOVERING) and a standby's
-    /// RESTORING flicker do not page.
-    /// First AUTO-SEEDS a baseline (the effective state) for any database in the newest snapshot that has none, EXCEPT an integrity or transient
-    /// state (<see cref="DatabaseStateTokens.NeverBaselinedSqlList"/>), which stays pending so onboarding mid-outage does not learn it as expected.
-    /// Then HEALS an auto-baseline that records one of those states to ONLINE once the database reaches ONLINE (#2189). A user override and an
-    /// OFFLINE or STANDBY baseline are never touched. Then FORGETS the alerted-state of any database back at its expected state (#2203) so a
-    /// second episode can announce, and tidies auto-baselines for databases that dropped off the newest snapshot.
-    ///
-    /// <para>Snapshots: one source for the whole sweep, chosen by <see cref="ChooseDatabaseStatesSourceAsync"/> under the sweep's write lock.</para>
-    ///
-    /// <para>No verdict: returns null, never an empty list, when the store cannot judge this pass, and the alert engine then fires and resolves
-    /// nothing. That is the case when the chosen source holds fewer than two snapshots, or its newest is older than
-    /// <see cref="ArchiveService.HotDataDays"/> days. An empty list is a verdict: nothing deviates. A null return changes nothing in the store,
-    /// except that the baseline seed still runs on a source with one fresh snapshot so a brand-new server learns its baselines. On a stale
-    /// source nothing runs.</para>
+    /// Databases deviating from their expected state in the TWO newest collections, so restart transients do not page.
+    /// First auto-seeds missing baselines, except <see cref="DatabaseStateTokens.NeverBaselinedSqlList"/> states, heals an
+    /// auto-baseline of one of those to ONLINE once ONLINE (#2189, never a user override or OFFLINE/STANDBY), forgets the
+    /// alerted state of recovered databases (#2203) and prunes dropped ones.
+    /// <para>One source for the sweep (<see cref="ChooseDatabaseStatesSourceAsync"/>), under its write lock.</para>
+    /// <para>Returns null (no verdict, the engine fires and resolves nothing), not an empty list, when the source has under
+    /// two snapshots or its newest is older than <see cref="ArchiveService.HotDataDays"/> days. The seed still runs on one
+    /// fresh snapshot. Nothing runs on a stale source.</para>
     /// </summary>
     public async Task<List<DatabaseStateInfo>?> GetDatabaseStateDeviationsAsync(int serverId)
     {

@@ -17,18 +17,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Automatic plan correction (#1952): what the engine's plan-regression detector is doing, per database. Each row holds the
-/// FORCE_LAST_GOOD_PLAN enablement state from sys.database_automatic_tuning_options and the live recommendation set from
-/// sys.dm_db_tuning_recommendations, with its details JSON shredded into typed columns and the Query Store query text
-/// resolved at collection time.
-/// <para>The DMV keeps recommendations only until a restart, and a restart DURING a verification silently unforces the plan,
-/// so a cycle that captured a Verifying row is the only surviving record. That is why this is not on the FrequencyMinutes 0
-/// (on-load) tier.</para>
-/// <para>Both objects are DATABASE-scoped, so this takes the enumeration path (EXECUTE [db].sys.sp_executesql per database)
-/// like database_scoped_config and query_store, with the Azure SQL DB per-database-connection branch.</para>
-/// <para>Every database is enumerated, not just the Query-Store-enabled ones: desired ON / actual OFF with reason
-/// QUERY_STORE_OFF is the case to catch. The engine's reason_desc answers "is Query Store blocking this", so nothing here
-/// re-probes it.</para>
+/// Automatic plan correction (#1952): per database, the FORCE_LAST_GOOD_PLAN state and the live
+/// sys.dm_db_tuning_recommendations set, with Query Store text.
+/// <para>The DMV keeps recommendations only until a restart, and a restart during a verification silently unforces the plan,
+/// so a Verifying row is the only record. Hence this is not on the on-load tier.</para>
+/// <para>Both objects are database-scoped, so it enumerates with EXECUTE [db].sys.sp_executesql, with an Azure SQL DB
+/// per-connection branch. Every database is read: desired ON / actual OFF with QUERY_STORE_OFF is the case to catch.</para>
 /// </summary>
 public sealed class PlanCorrectionCollector : CollectorDefinitionBase<PlanCorrectionCollector.Row>
 {
@@ -92,27 +86,20 @@ public sealed class PlanCorrectionCollector : CollectorDefinitionBase<PlanCorrec
     }
 
     /// <summary>
-    /// The per-database read, shared by both branches: the enumeration path quote-doubles it into
-    /// <c>EXECUTE [db].sys.sp_executesql</c>, and the Azure branch runs it as-is on a connection already pointed at the database.
-    /// <para>#2673, #2764 (the sp_QuickieStore rule, stage first): sys.dm_db_tuning_recommendations has no statistics, so the
-    /// optimizer guesses its cardinality high and satisfies joins to sys.query_store_plan / sys.query_store_query by scanning
-    /// the whole plan store, which tails badly on a bloated Query Store. The small recommendation set is materialised into a
-    /// #temp first, then the plans, queries and texts keyed by it, and the shipping SELECT joins the temps and never the live
-    /// views. SET NOCOUNT ON keeps the SELECT INTOs from emitting result sets. Every #temp is dropped explicitly.</para>
-    /// <para>OPTION(RECOMPILE) on the staging SELECT INTO and the shipping SELECT is for plan cache hygiene: this body runs per
-    /// database per server every cycle and its plan is never reused. Compile cost is small (about 84 ms CPU across all five
-    /// statements, #2764). Do not remove the hints to save compile time (#2760 removed them on a wrong attribution).</para>
-    /// <para>The details JSON is shredded with JSON_VALUE and not OPENJSON, which needs database compatibility level 130, and a
-    /// compat-100 database on a 2017+ instance is legal. Numeric extractions use TRY_CAST, not TRY_CONVERT, which is not a
-    /// built-in below compat 110 (Msg 195). House rule: TRY_CAST unless a CONVERT style code is needed.</para>
-    /// <para>Both spellings of the aborted/error counts are COALESCEd: MS Learn's column table documents
-    /// <c>regressedPlanAbortedCount</c> while its example queries shred <c>regressedPlanErrorCount</c>, and the wrong one binds
-    /// a silent NULL.</para>
-    /// <para>The Query Store joins are LEFT. Microsoft's Example 3 INNER JOINs sys.query_store_plan twice, which drops a live
-    /// recommendation whose plan has aged out of Query Store. A recommendation with no resolvable text lands with a null
+    /// The per-database read: the enumeration path quote-doubles it into <c>EXECUTE [db].sys.sp_executesql</c>, the Azure branch
+    /// runs it as is.
+    /// <para>#2673, #2764: sys.dm_db_tuning_recommendations has no statistics, so joins to the Query Store views scan the whole plan
+    /// store. Recommendations, plans, queries and texts are staged in #temps and the shipping SELECT joins only those.
+    /// SET NOCOUNT ON keeps the SELECT INTOs from emitting result sets.</para>
+    /// <para>Keep OPTION(RECOMPILE) on the staging and shipping SELECTs: the plan is never reused (#2760 removed them on a wrong
+    /// attribution).</para>
+    /// <para>JSON_VALUE, not OPENJSON (needs compatibility level 130), and TRY_CAST, not TRY_CONVERT (Msg 195 below 110), so
+    /// compat-100 databases work.</para>
+    /// <para>Both count spellings (<c>regressedPlanAbortedCount</c>, <c>regressedPlanErrorCount</c>) are COALESCEd: the wrong one
+    /// binds a silent NULL. The Query Store joins are LEFT, so a recommendation with an aged-out plan survives, with null
     /// query_text.</para>
-    /// <para>The enablement half is a no-GROUP-BY aggregate so it yields exactly one row even when the view is empty, and the
-    /// DMV is LEFT JOINed to it, so a database with zero recommendations still reports its enablement state.</para>
+    /// <para>The enablement half is a no-GROUP-BY aggregate LEFT JOINed to the DMV, so a database with no recommendations still
+    /// reports its state.</para>
     /// </summary>
     private const string PayloadBodyText = @"
 SET NOCOUNT ON;
@@ -538,12 +525,10 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
         target is null || target.MeetsMinimumVersion(14, unknownIsNewest: true);
 
     /// <summary>
-    /// #7813: the empty answer of get_plan_corrections on a server with no plan correction rows. A version below SQL Server 2017
-    /// has no automatic tuning (the same gate as <see cref="AppliesTo"/>), a fact about the version and not about collection.
-    /// On any other version an empty store means no successful cycle has been stored, because every cycle writes an enablement
-    /// row per database read (the one-row anchor in <see cref="PayloadBodyText"/>). The sentence points at collection health and
-    /// claims nothing about Query Store. Both products' tools and the web page print it as is, so it names no store column,
-    /// system view or tool.
+    /// #7813: the empty answer of get_plan_corrections. Below SQL Server 2017 there is no automatic tuning (the gate of
+    /// <see cref="AppliesTo"/>). Otherwise an empty store means no successful cycle was stored (each writes an enablement row per
+    /// database), so it points at collection health. Both products' tools and the web page print it as is, so it names no column,
+    /// view or tool.
     /// </summary>
     public static string NoRowsMessage(CollectorTargetInfo target) =>
         Instance.AppliesTo(target)

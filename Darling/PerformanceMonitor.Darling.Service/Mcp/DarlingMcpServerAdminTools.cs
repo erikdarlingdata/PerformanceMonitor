@@ -28,21 +28,17 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>add_servers</c> (bulk) and <c>remove_server</c>: the MCP write surface for adding and removing monitored servers, built on the shared
-/// authorities (<see cref="DarlingServerConnector.ProbeAsync"/>, the case-folded dedupe on <see cref="ServerIdHelper.BuildStorageName"/> #1549,
-/// <see cref="ProtectPasswordForStorage"/>, <c>StoreConfigProvider.SeedMonitoredServersAsync</c>).
-/// <para><b>add_servers</b> runs its array sequentially to avoid a probe storm. A save that throws makes that entry and every later one
-/// <c>not_saved</c> (#4734). An INSERT that changes no rows is answered from the row holding the id, never <c>added</c>. A literal secret is
-/// <c>invalid</c> while the password key cannot seal it, an <c>env:</c>/<c>file:</c> reference always is (#4734, #5366), and interactive Entra modes
-/// are <c>invalid</c> because they cannot run headless (#3484). Every status maps to a counter through <see cref="CounterOfStatus"/> (#3541).</para>
-/// <para><b>remove_server</b> resolves against <c>config.config_monitored_servers</c>, not the <c>servers</c> registry, which is only written on
-/// first successful connect (#3653). A DELETE acts on an exact name only: several matches are refused, a part-name match answers
-/// <c>partial_match</c> with nothing removed (#9665).</para>
-/// <para><b>Security.</b> The <c>mcp</c> role can write <c>config.config_monitored_servers</c> (<see cref="DarlingManagedRoles"/>) but
-/// <c>encrypted_password</c> is SELECT-carved, so a token-holder can write a credential and never read one back. The SQL password transits the MCP
-/// endpoint in the request JSON, so serve it over HTTPS with <c>mcp.network.tls</c> (#5288) or a TLS reverse proxy.</para>
-/// <para>Left out of MCP on purpose (#9637): <c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c> and <c>--recompress-plan-dim</c> need a disk
-/// check and run long. <c>--drop-xe-sessions</c> drops sessions other installs may share, so it stays a command-line step.</para>
+/// <c>add_servers</c> and <c>remove_server</c>, the MCP write surface, on the shared probe, dedupe (#1549), protect and
+/// seed paths.
+/// <para><b>add_servers</b> runs sequentially to avoid a probe storm. A save that throws marks it and all later entries
+/// <c>not_saved</c> (#4734). No rows changed is never <c>added</c>. A literal secret is <c>invalid</c> while the password key
+/// cannot seal it, an <c>env:</c>/<c>file:</c> reference always is (#4734, #5366), as are interactive Entra modes (#3484).</para>
+/// <para><b>remove_server</b> resolves against <c>config.config_monitored_servers</c> (#3653). It deletes only on an exact,
+/// unambiguous name (#9665).</para>
+/// <para><b>Security.</b> The <c>mcp</c> role can write that table but never read <c>encrypted_password</c>. The password
+/// travels in the request JSON, so use <c>mcp.network.tls</c> (#5288) or a TLS proxy.</para>
+/// <para>Deliberately not in MCP (#9637): <c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c> and <c>--recompress-plan-dim</c> (long, need a disk check) and
+/// <c>--drop-xe-sessions</c> (drops sessions other installs may share).</para>
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpServerAdminTools
@@ -1186,12 +1182,10 @@ ORDER BY d.host, d.database";
     }
 
     /// <summary>
-    /// The #2280 check: why this entry must not be added, or null when it may be.
-    /// Compares the identity the entry would have if keyed on the database the server actually reached against the identities already claimed,
-    /// and only when that database differs from the declared one. Silent when the probe reported no database: unknown is not colliding.
-    /// The key is the full identity (host, database, <c>read_only_intent</c>, engine, port #2218), so a read-only and a read-write registration
-    /// of one database stay a valid pair. It cannot see two existing rows that both mis-resolve to a database neither names, because rows record
-    /// only the database they declare. #2277's tripwire reports that at connect.
+    /// #2280: why this entry must not be added, or null. Compares its identity keyed on the database actually reached (only
+    /// when it differs from the declared one, silent when unreported) with those claimed. The full identity (host, database,
+    /// <c>read_only_intent</c>, engine, port #2218) keeps read-only and read-write pairs valid. Two existing mis-resolved rows
+    /// are #2277's connect-time tripwire.
     /// </summary>
     internal static string? ActualIdentityCollision(
         ParsedServerEntry entry, string? connectedDatabase, ISet<string> claimedKeys)
@@ -1247,15 +1241,10 @@ ORDER BY d.host, d.database";
     }
 
     /// <summary>
-    /// Pure answer for a write that changed no rows (#4734). <c>server_id</c> is a 32-bit hash of the storage key and the insert is
-    /// <c>ON CONFLICT (server_id) DO NOTHING</c>, so two different keys can hash to one id and a concurrent add can land between the duplicate
-    /// gate's read and the write. <paramref name="holderStorageKey"/> is the storage key of the row holding the id now, or null.
-    /// <list type="bullet">
-    /// <item>A different key holds the id: <c>collides</c>.</item>
-    /// <item>The same key holds it (case-folded): <c>duplicate</c>, a concurrent add registered it. (#5240: the store's write usually answers
-    /// that earlier as <see cref="InsertKeyClaimed"/>.)</item>
-    /// <item>No row holds it: <c>not_saved</c>, never <c>added</c>.</item>
-    /// </list>
+    /// The answer for a write that changed no rows (#4734): <c>server_id</c> is a 32-bit hash and the insert is
+    /// <c>ON CONFLICT (server_id) DO NOTHING</c>. <paramref name="holderStorageKey"/> is the current holder's key or null.
+    /// A different key is <c>collides</c>, the same key is <c>duplicate</c> (concurrent add, #5240), none is <c>not_saved</c>,
+    /// never <c>added</c>.
     /// </summary>
     internal static ServerResult ClassifyUnwrittenInsert(ParsedServerEntry entry, string? holderStorageKey)
     {
@@ -1328,12 +1317,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
-    /// The one lock every write that gives a definition an address takes (#5240): <see cref="InsertServerAsync"/> and the edit store's
-    /// <c>WriteAsync</c>. The table has no unique index on the storage key and an edit keeps its row's old <c>server_id</c>, so without the lock two
-    /// writers can each find an address free and take it. Transaction-scoped, so commit or rollback releases it and a pooled connection never keeps
-    /// it. It covers the re-check and the write only, the probe (up to about 45 seconds) runs before. <c>hashtext</c> is executable by PUBLIC, and
-    /// <c>pg_advisory_xact_lock</c> is granted to <c>admin</c>, <c>web</c> and <c>mcp</c> only, so <c>viewer</c> is refused. The wait is bounded by
-    /// the command's own deadline.
+    /// The one lock every write giving a definition an address takes (#5240), since no unique index covers the storage key.
+    /// Transaction-scoped, covering only the re-check and write, not the probe. <c>pg_advisory_xact_lock</c> is granted to
+    /// <c>admin</c>, <c>web</c> and <c>mcp</c>, so <c>viewer</c> is refused. The command deadline bounds the wait.
     /// </summary>
     internal const string IdentityLockSql = "SELECT pg_advisory_xact_lock(hashtext('config_monitored_servers.identity'))";
 

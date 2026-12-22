@@ -16,39 +16,27 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The store's log-hash key on disk (#4004): the secret <see cref="PgLogHashKey"/> keys <c>raw_line_hash</c> and
-/// <c>statement_fingerprint</c> with. The service generates it, keeps it outside the store so a store reader has nothing to test a
-/// guess against, and loads it once at start for every collector that hashes log text.
+/// The store's log-hash key on disk (#4004), the secret <see cref="PgLogHashKey"/> keys log-text hashes with. It is kept
+/// outside the store so a store reader has nothing to test a guess against, and loaded once at start.
 ///
-/// <para><b>Where it lives</b> (<see cref="DirectoryFor"/>), by distribution:</para>
-/// <list type="bullet">
-/// <item><description>Managed Windows: beside <c>pg-credential.dpapi</c>, as a DPAPI (LocalMachine) blob restricted to SYSTEM,
-/// Administrators and the service account.</description></item>
-/// <item><description>Compose: in the <c>darling-credentials</c> volume beside the role passwords (#3914), an owner-only file.</description></item>
-/// <item><description>Bring-your-own: in <c>darling-keys</c> beside <c>darling.json</c>, a directory the service creates owner-only (the
-/// config directory itself is the operator's and is left as it is).</description></item>
-/// </list>
-/// <para>On Windows the file holds a DPAPI blob (<see cref="WindowsFileName"/>), on Linux the key in base64 in a 0600 file
-/// (<see cref="UnixFileName"/>).</para>
+/// <para>Location (<see cref="DirectoryFor"/>): managed Windows, a DPAPI LocalMachine blob beside the credentials,
+/// restricted to SYSTEM, Administrators and the service account. Compose, an owner-only file in <c>darling-credentials</c>
+/// (#3914). Bring-your-own, an owner-only <c>darling-keys</c> directory beside <c>darling.json</c>, leaving the config
+/// directory as it is.</para>
 ///
-/// <para><b>Trust follows #3983's compose role passwords</b>: the directory is set owner-only first
-/// (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>), then the file must be a regular file no one else can reach
-/// (<see cref="DarlingManagedRoles.UntrustedComposeCredentialReason"/>): no group or other bits on Unix, and on Windows owned by a trusted
-/// principal, not readable by ordinary users, with no access beyond SYSTEM, Administrators and the service account (#4028), judged and
-/// read through one handle nobody can rename, replace or write (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>).</para>
+/// <para>Trust follows the compose role passwords (#3983, #4028): the directory is made owner-only first
+/// (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>), then the file must be a regular file no one else
+/// can reach (<see cref="DarlingManagedRoles.UntrustedComposeCredentialReason"/>), judged and read through one handle
+/// nobody can swap (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>).</para>
 ///
-/// <para><b>An existing key is not replaced, with one exception.</b> A new key gives every stored log event a new identity: reads
-/// dedupe on <c>raw_line_hash</c> and lock-wait facts group on <c>statement_fingerprint</c>. So a key is generated only when no file exists,
-/// and a file that cannot be trusted, read or parsed is refused: the load returns no key with the reason, and the collectors that hash
-/// refuse to run (<see cref="PgLogHashKey.UnavailableMessage"/>) until an operator fixes or deletes the file. Deleting is how an
-/// operator rotates.</para>
+/// <para>An existing key is not replaced, since a new one gives every stored log event a new identity. An untrusted or
+/// unreadable file is refused and the hashing collectors do not run (<see cref="PgLogHashKey.UnavailableMessage"/>).
+/// Deleting the file rotates.</para>
 ///
-/// <para>The exception (#4004): a directory other users could write to until the service set it owner-only. A file in it could have been
-/// planted and the file check cannot see a Unix owner, so the directory check removes the key there with every role password
-/// (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>), and this load generates a new one. Refusing instead would hold
-/// for one start only: the next start finds the directory owner-only and would trust the planted file. The removal is logged as an error,
-/// since a directory that keeps being reopened (a Kubernetes fsGroup re-applied on every mount) rotates the key on every start, and the first
-/// <c>pg_log_events</c> run after it notes the replacement on its collection-log row (<see cref="RotationNote"/>).</para>
+/// <para>The exception (#4004): in a directory others could write to, the file may be planted and the file check cannot see
+/// a Unix owner, so the directory check removes it with the role passwords and a new key is made. Refusing would hold for
+/// one start only. The removal is logged as an error and noted on a run (<see cref="RotationNote"/>), since a Kubernetes
+/// fsGroup re-applied on every mount rotates the key every start.</para>
 /// </summary>
 public static class DarlingLogHashKeyFile
 {
@@ -244,14 +232,14 @@ public static class DarlingLogHashKeyFile
             + "Nothing in that directory is read or written while it is not trusted; fix what the reason names and restart.");
 }
 
-/// <summary>What <see cref="DarlingLogHashKeyFile.Load"/> found (#4004): the key, or why there is none. Its
-/// <see cref="Key"/> prints as its type name only, so the record's generated <c>ToString</c> carries no key material.</summary>
+/// <summary>What <see cref="DarlingLogHashKeyFile.Load"/> found (#4004). <see cref="Key"/> prints as its type name only, so
+/// the record's generated <c>ToString</c> carries no key material.</summary>
 /// <param name="Key">The key, or null when it cannot be used.</param>
 /// <param name="Path">The key file's path.</param>
 /// <param name="Generated">True when this load wrote a new key because none existed.</param>
 /// <param name="Refusal">Why there is no key, written for the operator; null when there is one.</param>
-/// <param name="Replaced">The reason the directory check discarded the old key this start
-/// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>). Null when nothing was replaced, including a first-ever key.</param>
+/// <param name="Replaced">Why the directory check discarded the old key this start
+/// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>). Null when no key was discarded.</param>
 public sealed record DarlingLogHashKeyLoad(PgLogHashKey? Key, string Path, bool Generated, string? Refusal, string? Replaced = null);
 
 /// <summary>

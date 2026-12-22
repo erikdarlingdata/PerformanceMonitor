@@ -21,15 +21,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Fleet-wide NOC roll-up. Darling keys every server's rows by <c>server_id</c> in one store, so one cross-server aggregate
-/// totals the fleet, which neither the Dashboard nor Lite can do.
-///
-/// <para>Fleet totals (<see cref="GetFleetTotalsAsync"/>, <see cref="FleetTotalsSql"/>) are one SQL aggregate over the collector views.
-/// Blocking takes each server's XE count when it has any XE row this window, else its DMV count (the Overview card's rule, <c>ServerSummaryBlockingSql</c>),
-/// so the total matches the sum of the card counts.</para>
-///
-/// <para>Health-band counts, collection failures and the worst-N ranking (<see cref="FleetRollup.Build"/>) reduce in C# over the
-/// <see cref="ServerSummaryItem"/> list the Overview loads, reusing #1426's card banding. The caller passes the same one-hour window as the cards.</para>
+/// The fleet-wide roll-up. Every server shares one store, so one cross-server aggregate totals the fleet.
+/// <para>Blocking per server takes the XE count when it has any XE row this window, else the DMV count
+/// (<c>ServerSummaryBlockingSql</c>), so the total matches the card counts.</para>
+/// <para>Health bands, failures and worst-N (<see cref="FleetRollup.Build"/>) reduce in C# over the Overview's
+/// <see cref="ServerSummaryItem"/> list (#1426). Pass the cards' one-hour window.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -122,20 +118,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The cross-server fleet totals over a window. <c>total_blocking_events</c> applies the Overview card's XE-preferred, DMV-fallback rule
-    /// per server before summing (Lite's <c>COALESCE(NULLIF(xe,0), dmv)</c>), so an RDS server with only DMV snapshots counts and a server
-    /// with XE reports is not double-counted. <c>total_deadlocks</c> is the SQL Server graph COUNT plus the PostgreSQL counter differences
-    /// (#3539), the same <c>LAG</c>-per-<c>(server_id, database_name)</c> shape as <c>ServerSummaryPgDeadlockSql</c> and the service's fleet reader,
-    /// positive differences only so a statistics reset drops its interval. Never <c>SUM(deadlocks)</c>, which is a lifetime counter repeated in every
-    /// sample. $1 window start, $2 window end, $3 the <see cref="EventWindowFloor"/> for $1 (all naive UTC).
-    ///
-    /// <para>The PostgreSQL arm orders only the pairs that moved (#5526), as <c>DarlingFleetReader.FleetPgDeadlockSql</c> explains: a pair whose counter
-    /// never takes two different values adds nothing to the sum, so an unordered aggregate keeps the pairs with <c>min(deadlocks) &lt;&gt; max(deadlocks)</c>
-    /// (<c>min</c> and <c>max</c> skip NULLs) and <c>LAG</c> runs one server at a time over those only. Unlike the service's read it needs
-    /// no "a counter in every row" half, because it returns only the total.</para>
-    ///
-    /// <para>$3 bounds the three event-table scans on the partition column (#3895), as the service's fleet reader does, so they do not open
-    /// every retained chunk to count the last hour. The PostgreSQL arm is windowed on <c>collection_time</c> and needs no floor.</para>
+    /// Cross-server fleet totals. Blocking applies the XE-preferred, DMV-fallback rule per server before summing.
+    /// <c>total_deadlocks</c> is the SQL Server graph count plus PostgreSQL positive counter differences (#3539): never
+    /// <c>SUM(deadlocks)</c>, a lifetime counter. $1 start, $2 end, $3 <see cref="EventWindowFloor"/> of $1 (naive UTC).
+    /// <para>The PostgreSQL arm <c>LAG</c>s only pairs whose counter moved (#5526, <c>DarlingFleetReader.FleetPgDeadlockSql</c>).</para>
+    /// <para>$3 bounds the event-table scans on the partition column (#3895). The PostgreSQL arm needs no floor.</para>
     /// </summary>
     /* #5644 W1: the blocking total sums WAITS (BlockingWaits.WaitsCteSql), not report rows, as the service's fleet
        tile does, so the viewer and the web UI show the same number. */
@@ -403,11 +390,10 @@ public sealed class FleetRollup
         : "Deadlocks: " + TotalDeadlocks.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// How many servers <see cref="TotalDeadlocks"/> read a deadlock source for, with the causes named (#3029), through the shared
-    /// <see cref="FleetDeadlockCoverage"/> so this panel and the service's <c>get_fleet_overview</c> report the same denominator.
-    ///
-    /// <para><see cref="FleetDeadlockCoverage.ServersTotal"/> is <see cref="TotalServers"/>, the enabled fleet, so the four causes need not
-    /// add up to it. The shortfall is <see cref="UnknownCount"/>, which has its own line (<see cref="UnknownStatusText"/>).</para>
+    /// How many servers <see cref="TotalDeadlocks"/> read a deadlock source for, with causes (#3029), shared with
+    /// <c>get_fleet_overview</c> via <see cref="FleetDeadlockCoverage"/>.
+    /// <para>The four causes need not add up to <see cref="FleetDeadlockCoverage.ServersTotal"/> (the enabled fleet):
+    /// the shortfall is <see cref="UnknownCount"/>.</para>
     /// </summary>
     public FleetDeadlockCoverage DeadlockCoverage { get; init; } = new();
 
@@ -602,13 +588,10 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// Rolls the per-server Overview cards up into the fleet view-model. Band counts, servers-with-failures and the worst-first ranking
-    /// reduce <paramref name="summaries"/> with #1426's card banding. The blocking and deadlock totals come from <paramref name="totals"/>.
-    /// <paramref name="worstCount"/> caps the "Needs attention" list.
-    ///
-    /// <para><paramref name="totalServerCount"/> is the ENABLED fleet size, which <see cref="TotalServers"/> reports. The real caller must
-    /// pass it: <paramref name="summaries"/> holds only the servers whose summary read succeeded this cycle (#2753), and deriving the total
-    /// from its count made "Total Servers" wobble while the sidebar did not. It defaults to the summaries' count for callers that pass a full set.</para>
+    /// Rolls the Overview cards up into the fleet view-model (card banding, #1426). Blocking and deadlock totals come from
+    /// <paramref name="totals"/>. <paramref name="worstCount"/> caps "Needs attention".
+    /// <para>The caller must pass <paramref name="totalServerCount"/>, the ENABLED fleet size: <paramref name="summaries"/>
+    /// holds only the reads that succeeded (#2753). It defaults to their count for full sets.</para>
     /// </summary>
     public static FleetRollup Build(IReadOnlyList<ServerSummaryItem> summaries, FleetTotals? totals, int worstCount = DefaultWorstCount, int? totalServerCount = null)
     {
@@ -701,18 +684,11 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// How many servers <see cref="TotalDeadlocks"/> read a deadlock source for, reduced from the same cards as every other count here, so
-    /// coverage and the total reconcile by construction (#3029).
-    ///
-    /// <para><paramref name="registeredTotal"/> is the denominator, not the summaries' count, because the SQL total counts the whole enabled
-    /// fleet and a denominator that shrank to whatever loaded would report a smaller fleet than exists.</para>
-    ///
-    /// <para>Only the arms <see cref="FleetDeadlockCoverage.IsCovered"/> names count as read. Every other arm, including an enum value a
-    /// later build adds, lands in the silent bucket, so a new source kind cannot inflate the read count. The PostgreSQL arm is covered and
-    /// tallied on its own (#3539).</para>
-    ///
-    /// <para>The causes need not sum to <paramref name="registeredTotal"/>: an enabled server with no summary this cycle is in none of them
-    /// and is <see cref="UnknownCount"/> (<see cref="UnknownStatusText"/>, <see cref="DeadlockUnreportedCause"/>).</para>
+    /// Deadlock-source coverage, reduced from the same cards as the other counts (#3029). <paramref name="registeredTotal"/>
+    /// is the denominator, not the summaries' count.
+    /// <para>Only arms <see cref="FleetDeadlockCoverage.IsCovered"/> names count as read, so a new source kind cannot inflate
+    /// it. PostgreSQL is tallied on its own (#3539). A server with no summary is <see cref="UnknownCount"/>
+    /// (<see cref="UnknownStatusText"/>, <see cref="DeadlockUnreportedCause"/>).</para>
     /// </summary>
     public static FleetDeadlockCoverage ReduceDeadlockCoverage(IReadOnlyList<ServerSummaryItem> summaries, int registeredTotal)
     {

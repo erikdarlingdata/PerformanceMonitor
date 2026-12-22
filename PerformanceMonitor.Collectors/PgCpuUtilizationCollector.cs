@@ -15,32 +15,13 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Instance-level CPU utilization for a managed PostgreSQL/Aurora target (#2719).
-///
-/// <para>There is no SQL for this collector. PostgreSQL has no source for instance CPU-percent-of-capacity
-/// (<c>pg_stat_kcache</c> is per-query kernel time). The source is AWS RDS Performance Insights'
-/// <c>os.cpuUtilization.total.avg</c>, reached over the RDS/PI API like #2538's log capture. The worker
-/// dispatches this collector straight to <c>DarlingCollectorRunner.IngestPgCpuAsync</c>, so
-/// <see cref="BuildQuery"/> and <see cref="ReadAsync"/> are never called. They exist for the interface contract
-/// and so <see cref="PgSchemaGenerator"/> can generate the table's DDL from the same column metadata.</para>
-///
-/// <para>Performance Insights is used over CloudWatch <c>CPUUtilization</c> because it is the counter the
-/// instance's own OS reports and is enabled on every monitored Aurora Postgres instance.</para>
-///
-/// <para>The reading is percent of the capacity currently allocated, not of a fixed ceiling (#3281). On Aurora
-/// Serverless v2 one busy core on a one-vCPU allocation reads exactly <c>100.0</c>, which triggers scale-up and
-/// is not a saturation incident. So <c>acu_utilization_percent</c> (<c>os.general.acuUtilization.avg</c>, percent
-/// of the configured ceiling) is the one a saturation band may read. See <c>ServerHealthClassifier.CpuSeverity</c>
-/// and <c>RdsCpuIngestor</c>.</para>
-///
-/// <para>Since V136 the row also carries host memory (#3691): <c>os.memory.*</c> as bytes (PI publishes
-/// kilobytes, stored x1024) and <c>configured_memory_bytes</c>, the Serverless v2 capacity of that minute x
-/// <see cref="BytesPerAcu"/> (NULL on a provisioned class). Memory is columns on this row, not a table, because
-/// it is one PI response, one minute stamp and one COPY, and a 73rd hypertable would push the compression grid
-/// past what the hour can pay (<c>TimescaleSupport</c>).</para>
-///
-/// <para>A stock PostgreSQL target has no row, because the engine has no host-memory figure. A consumer that
-/// finds no row reads <c>unavailable</c>, never "no memory". NULL memory columns on a row mean PI had no memory
-/// sample for that minute.</para>
+/// <para>No SQL: PostgreSQL has no instance CPU source, so the data is AWS Performance Insights, read by
+/// <c>DarlingCollectorRunner.IngestPgCpuAsync</c>. <see cref="BuildQuery"/> and <see cref="ReadAsync"/> exist only for
+/// the interface and for <see cref="PgSchemaGenerator"/>'s DDL.</para>
+/// <para>CPU is percent of the capacity currently allocated (#3281): a busy core on a small Serverless v2 allocation
+/// reads 100 and only triggers scale-up. A saturation band reads <c>acu_utilization_percent</c>.</para>
+/// <para>Host memory columns (V136, #3691) come from the same PI response. A stock PostgreSQL target has no row, and a
+/// consumer that finds none reads <c>unavailable</c>, never "no memory". NULL memory means PI had no sample.</para>
 /// </summary>
 public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<PgCpuUtilizationCollector.Row>
 {
@@ -56,31 +37,23 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     /// </summary>
     public const long BytesPerAcu = 2L * 1024 * 1024 * 1024;
 
-    /// <param name="SampleTime">The Performance Insights data point's own timestamp, distinct from the prefix
-    /// <c>collection_time</c>. PI returns one point per minute whatever the ingestor's cadence, so client-side
-    /// dedup against this column survives a missed cycle.</param>
-    /// <param name="CpuPercent"><c>os.cpuUtilization.total.avg</c>, 0-100, percent of the capacity currently
-    /// allocated, which moves on Aurora Serverless v2 (see the class doc). Nullable because PI can return a null
-    /// value for a period it has no sample for.</param>
-    /// <param name="AcuUtilizationPercent"><c>os.general.acuUtilization.avg</c>, 0-100, percent of the configured
-    /// ACU ceiling in use (#3281), the figure a saturation band reads. A null bands Unknown, not Healthy.</param>
-    /// <param name="ServerlessCapacityAcu"><c>os.general.serverlessDatabaseCapacity.avg</c>, the ACU allocated at
-    /// this minute, the numerator behind <paramref name="AcuUtilizationPercent"/>.</param>
-    /// <param name="MaxConfiguredAcu"><c>os.general.maxConfiguredAcu.avg</c>, the configured ACU ceiling. Recorded
-    /// per sample because the setting can change.</param>
-    /// <param name="MemoryTotalBytes"><c>os.memory.total.avg</c> x 1024, the host's RAM (V136).</param>
-    /// <param name="MemoryFreeBytes"><c>os.memory.free.avg</c> x 1024, unassigned memory (V136).</param>
-    /// <param name="MemoryCachedBytes"><c>os.memory.cached.avg</c> x 1024, the file-system cache that
-    /// <c>effective_cache_size</c> describes (V136).</param>
-    /// <param name="MemoryBuffersBytes"><c>os.memory.buffers.avg</c> x 1024, I/O buffering ahead of storage
-    /// (V136).</param>
-    /// <param name="MemoryActiveBytes"><c>os.memory.active.avg</c> x 1024, assigned memory (V136).</param>
-    /// <param name="MemoryPercent">Azure flexible servers only (V390, #12299): <c>memory_percent</c> from Azure
-    /// Monitor, 0-100. NULL on Aurora rows. Not a payload column: <c>RdsCopyWriter</c> appends it to the COPY list
-    /// and <see cref="WritePayload"/> does not write it.</param>
-    /// <param name="ConfiguredMemoryBytes">Aurora Serverless v2 only: <paramref name="ServerlessCapacityAcu"/> x
-    /// <see cref="BytesPerAcu"/>. NULL on a provisioned class and where the capacity metric had no sample
-    /// (V136).</param>
+    /// <param name="SampleTime">The PI data point's own timestamp, not <c>collection_time</c>. Client-side dedup on it
+    /// survives a missed cycle.</param>
+    /// <param name="CpuPercent">0-100 of the capacity currently allocated (see the class doc). PI can return
+    /// null.</param>
+    /// <param name="AcuUtilizationPercent">0-100 of the configured ACU ceiling (#3281), what a saturation band reads.
+    /// Null bands Unknown, not Healthy.</param>
+    /// <param name="ServerlessCapacityAcu">The ACU allocated this minute.</param>
+    /// <param name="MaxConfiguredAcu">The configured ACU ceiling, per sample because it can change.</param>
+    /// <param name="MemoryTotalBytes">The host's RAM (V136). PI publishes memory in kilobytes, stored x1024.</param>
+    /// <param name="MemoryFreeBytes">Unassigned memory (V136).</param>
+    /// <param name="MemoryCachedBytes">The file-system cache <c>effective_cache_size</c> describes (V136).</param>
+    /// <param name="MemoryBuffersBytes">I/O buffering ahead of storage (V136).</param>
+    /// <param name="MemoryActiveBytes">Assigned memory (V136).</param>
+    /// <param name="MemoryPercent">Azure flexible servers only (V390, #12299), NULL on Aurora. Not a payload column:
+    /// <c>RdsCopyWriter</c> appends it to the COPY list and <see cref="WritePayload"/> does not write it.</param>
+    /// <param name="ConfiguredMemoryBytes">Aurora Serverless v2 only, capacity times <see cref="BytesPerAcu"/>. NULL on a
+    /// provisioned class or with no capacity sample (V136).</param>
     public readonly record struct Row(
         System.DateTime SampleTime,
         double? CpuPercent,
