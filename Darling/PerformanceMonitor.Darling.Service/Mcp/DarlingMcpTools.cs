@@ -26,11 +26,10 @@ using PerformanceMonitor.Darling.Analysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The six diagnostic-analysis MCP tools (analyze_server, get_analysis_facts, compare_analysis, audit_config, get_analysis_findings,
-/// mute_analysis_finding) over Darling's Postgres store. Each body mirrors Lite's <c>McpAnalysisTools</c> field for field (the #1224
-/// miss vocabulary via <see cref="McpHelpers.Status"/>, the shared <see cref="FactAdvice"/>, <see cref="CoFiredSummary"/> and
-/// <see cref="ToolRecommendations"/>), differing only in <see cref="DarlingAnalysisService"/> and server resolution
-/// (<see cref="DarlingServerResolver"/>). A response-shape change here must land in BOTH apps' McpAnalysisTools too, and vice versa.
+/// The diagnostic-analysis MCP tools over Darling's Postgres store. Each body mirrors Lite's <c>McpAnalysisTools</c> field for field
+/// (the #1224 miss vocabulary), differing only in <see cref="DarlingAnalysisService"/> and server resolution
+/// (<see cref="DarlingServerResolver"/>).
+/// A response-shape change here must land in BOTH apps' McpAnalysisTools too, and vice versa.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpTools
@@ -1251,16 +1250,11 @@ public sealed class DarlingMcpTools
     }
 
     /// <summary>
-    /// A <c>CONFIG_PG_*</c> fact's value as an operator would read it in <c>pg_settings</c>, with its unit, because the number alone is
-    /// ambiguous (4 could be a cost ratio or four megabytes). Keyed off the FACT KEY, not sniffed from the value, because a magnitude
-    /// heuristic would call a 1 GB <c>work_mem</c> a boolean.
-    ///
-    /// <para>Two inversions. <c>CONFIG_PG_AUTOVACUUM_OFF</c> is a FINDING flag, so value 1 means the <c>autovacuum</c> setting is
-    /// <c>off</c> and the rendering flips it back to the setting's word. <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>'s value is the table's
-    /// backlog RATIO, not its reloption, which is <c>off</c> by construction, so the row states that and the ratio stays in the advice.</para>
-    ///
-    /// <para>Not a copy of <c>PgTargetAdvice</c>'s private <c>Knob*</c> formatters, which are private to the analysis assembly. This
-    /// renders the same shapes (whole GB when whole else MB, whole minutes, one decimal on a ratio) so a value reads alike in both.</para>
+    /// A <c>CONFIG_PG_*</c> value with its unit, keyed off the FACT KEY: a magnitude heuristic would call a 1 GB <c>work_mem</c> a boolean.
+    /// <para>Two inversions. <c>CONFIG_PG_AUTOVACUUM_OFF</c> is a FINDING flag, so 1 means <c>autovacuum</c> is <c>off</c>.
+    /// <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>'s value is the table's backlog RATIO, not its reloption,
+    /// so the row states <c>off</c> and the ratio stays in the advice.</para>
+    /// <para>Renders the same shapes as <c>PgTargetAdvice</c>'s private <c>Knob*</c> formatters, so a value reads alike in both.</para>
     /// </summary>
     private static string FormatConfigPgValue(Fact fact) => fact.Key switch
     {
@@ -1340,11 +1334,10 @@ public sealed class DarlingMcpTools
     }
 
     /// <summary>
-    /// #4198: this tool's bytes are spread across MANY findings, and a busy store's default call ran over the 32 KB
-    /// <see cref="McpResponseBudget.DefaultBytes"/>. So the group page defaults to 18 chains (<c>limit</c> raises it, and
-    /// <c>findings_truncated</c> flags more), and confidence_basis and advice preview to <see cref="FindingTextPreviewLength"/>
-    /// characters (<c>full_text</c> opts back in). remediation_command is NEVER previewed: a destructive change's two-sided risk
-    /// disclosure cut in half is worse than not shown.
+    /// #4198: the bytes spread across MANY findings, so the default chain page is small (<c>limit</c> raises it, <c>findings_truncated</c> flags more) and
+    /// confidence_basis and advice preview to <see cref="FindingTextPreviewLength"/> characters (<c>full_text</c> opts
+    /// back in). remediation_command is NEVER
+    /// previewed: a destructive change's two-sided risk disclosure cut in half is worse than not shown.
     /// </summary>
     private const int FindingTextPreviewLength = 160;
 
@@ -1819,15 +1812,14 @@ WHERE d.server_id = $1";
     }
 
     /// <summary>
-    /// Resolves <c>mute_analysis_finding</c>'s <c>server_name</c> with the shared rule (<see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/>,
-    /// also used by <c>remove_server</c>): the one registration whose storage name matches exactly (case-sensitive), else every exact match
-    /// on storage or display name, otherwise every partial match. Anything other than exactly one match is refused with the candidates named.
-    /// #4734: the read resolver's first-match rule muted an arbitrary sibling when a name was shared by per-database and <c>:RO</c>
-    /// registrations of one host.
-    ///
-    /// <para>Pure, so the rule unit-tests without a store. The tool writes only when <see cref="MuteScope.Answer"/> is null, and echoes
-    /// <see cref="MuteScope.Label"/>, the RESOLVED storage name. A name matching nothing is <c>not_found</c> with the server list, and a
-    /// blank name matches nothing: omit <c>server_name</c> to mute across all servers.</para>
+    /// Resolves <c>mute_analysis_finding</c>'s <c>server_name</c> with the rule <c>remove_server</c> shares
+    /// (<see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/>): the one exact storage-name match (case-sensitive), else every exact
+    /// match on storage or display name, else every partial match. Anything but exactly one match is refused with the
+    /// candidates named. #4734: a first-match rule mutes an arbitrary sibling when per-database and <c>:RO</c>
+    /// registrations of one host share a name.
+    /// <para>Pure, for tests. The tool writes only when <see cref="MuteScope.Answer"/> is null and echoes the resolved
+    /// <see cref="MuteScope.Label"/>.
+    /// No match is <c>not_found</c>, and a blank name matches nothing: omit <c>server_name</c> to mute across all servers.</para>
     /// </summary>
     internal static MuteScope ResolveMuteScope(
         IReadOnlyList<RegisteredServer> registry,

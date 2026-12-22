@@ -7,28 +7,21 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Every regular expression the plan-analysis project runs on plan text goes through here. Plan XML can
-/// come from a person or an MCP client, and a pattern such as <c>\s*AND\s+PROBE\s*\(...</c> on a long run
-/// of spaces backtracks for minutes. Two limits apply:
+/// Every regex the plan-analysis project runs on plan text goes through here: plan XML can come from a person or an MCP client
+/// and can backtrack for minutes. Each call has a match timeout (<see cref="TimeoutMilliseconds"/>), and inside
+/// <see cref="BeginPlan()"/> one plan has a wall-clock deadline (<see cref="PlanBudgetMilliseconds"/>) from the start of
+/// analysis, checked by the helpers and the non-regex loops (<see cref="TimeIsUp"/>). Once passed, further checks are skipped.
+/// <para>A timeout or skip never throws or invents a result: it is recorded (<see cref="TakeSkipped"/>) and the analyzer adds
+/// one note naming the skipped checks. Each helper takes the check's name, and each call site picks the timeout answer:</para>
 /// <list type="bullet">
-/// <item><description>each call has a match timeout (<see cref="TimeoutMilliseconds"/>);</description></item>
-/// <item><description>inside <see cref="BeginPlan()"/>, one plan has a wall-clock deadline
-/// (<see cref="PlanBudgetMilliseconds"/>) counted from the start of analysis, regex time or not. The
-/// regex helpers and the loops without a regex (<see cref="TimeIsUp"/>) check it, and once passed every
-/// further check is skipped.</description></item>
+/// <item><description><c>IsMatch</c>: the caller's <c>onTimeout</c>, or a plain text search in the linear-fallback overloads
+/// (not recorded as skipped).</description></item>
+/// <item><description><c>Match</c> and <c>Replace</c>: <c>completed</c> says they did not finish.</description></item>
+/// <item><description><c>Matches</c>: lazy, so an early exit ends the pass, and <see cref="MatchRun.Incomplete"/> says it
+/// stopped early.</description></item>
 /// </list>
-/// A timeout or skipped call never throws and never invents a result: it is recorded
-/// (<see cref="TakeSkipped"/>) and the analyzer adds one note naming the skipped checks. Each helper takes
-/// the check's name for that note, and each call site picks the answer a timeout gives:
-/// <list type="bullet">
-/// <item><description><c>IsMatch</c> gives the caller's <c>onTimeout</c> value, or, in the overloads that take a
-/// linear fallback, a plain text search that needs no regex and is not recorded as skipped;</description></item>
-/// <item><description><c>Match</c> and <c>Replace</c> report through <c>completed</c> that they did not finish;</description></item>
-/// <item><description><c>Matches</c> yields lazily, so an early exit still ends the pass, and
-/// <see cref="MatchRun.Incomplete"/> says it stopped before the end.</description></item>
-/// </list>
-/// The <see cref="TimeSpan"/> overloads let a test force a timeout in a few milliseconds. The
-/// <c>[GeneratedRegex]</c> fields carry the same timeout, and every use goes through the <see cref="Regex"/> overloads.
+/// The <see cref="TimeSpan"/> overloads let tests force a timeout. <c>[GeneratedRegex]</c> fields carry the same timeout and
+/// are used through the <see cref="Regex"/> overloads.
 /// </summary>
 internal static class PlanRegex
 {

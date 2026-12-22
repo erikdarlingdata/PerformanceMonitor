@@ -17,27 +17,21 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The READ half of the per-batch Query Store watermark side table (#5684, V178; the write half is
-/// <see cref="QueryStoreWatermarks"/>). It answers the per-database watermark seed read: the highest <c>last_execution_time</c> of a
-/// (server, database) pair's <c>collect.query_store_stats</c> rows after a floor, with its witness, the newest <c>collection_time</c>
-/// among the rows at that value. The raw answer visits every row of the pair in the last three hours. This read touches the side
-/// table and one raw index probe.
-///
-/// <para><b>A value that is too HIGH is the dangerous direction</b> (it skips Query Store rows for good), so the result is, in every
-/// case, either equal to the raw read or lower:</para>
+/// <see cref="QueryStoreWatermarks"/>): for a (server, database) pair, the highest <c>last_execution_time</c> of its
+/// <c>collect.query_store_stats</c> rows after a floor, with the newest <c>collection_time</c> at that value.
+/// <para><b>A value that is too HIGH skips Query Store rows for good</b>, so the result equals the raw read or is lower:</para>
 /// <list type="number">
-/// <item><b>Side arm.</b> The side table's best row after the floor (<c>batch_max DESC, collection_time DESC</c>), plus the coverage
-/// start, in one statement. Every arm uses a strict <c>&gt;</c> against the floor, like the raw read.</item>
-/// <item><b>Verification.</b> The side value is returned only after one raw row is found with that row's server, database, query_id,
-/// plan_id, <c>collection_time</c> and <c>last_execution_time</c> = the side value, through
-/// <c>idx_query_store_stats_server_db_query_plan_time</c>. A side row whose raw row is gone (a restore, a hand DELETE) fails it, and
-/// the read is then the full raw read.</item>
-/// <item><b>Raw arm</b>, only while the floor is below <c>covered_since</c>: the raw read over <c>(floor, covered_since)</c>. The two
-/// arms combine by the larger value, then the larger <c>collection_time</c>. An overlap is harmless.</item>
+/// <item><b>Side arm.</b> The side table's best row after the floor (<c>batch_max DESC, collection_time DESC</c>), plus the
+/// coverage start, in one statement. Every arm uses a strict <c>&gt;</c> against the floor, like the raw read.</item>
+/// <item><b>Verification.</b> The side value is returned only if one raw row matches its server, database, query_id, plan_id,
+/// <c>collection_time</c> and <c>last_execution_time</c> (via <c>idx_query_store_stats_server_db_query_plan_time</c>). A side
+/// row whose raw row is gone (a restore, a hand DELETE) fails, and the read is then the full raw read.</item>
+/// <item><b>Raw arm</b>, only while the floor is below <c>covered_since</c>: the raw read over <c>(floor, covered_since)</c>.
+/// The two arms combine by the larger value, then the larger <c>collection_time</c>. An overlap is harmless.</item>
 /// </list>
-/// A missing side row only lowers the answer, with ONE exception: a read that comes back EMPTY. The caller maps a null watermark to
-/// "now minus 60 minutes" AND records no backfill gap, so an empty answer where raw holds a value loses the rows in between
-/// silently. A pair with no side row above the floor therefore runs the full raw read (#5707). A store with no side tables
-/// (SQLSTATE 42P01) reads raw.
+/// A missing side row only lowers the answer, EXCEPT for a read that comes back EMPTY: the caller maps a null watermark to
+/// "now minus 60 minutes" AND records no backfill gap, silently losing rows. So a pair with no side row above the floor runs
+/// the full raw read (#5707). A store with no side tables (SQLSTATE 42P01) reads raw.
 /// </summary>
 public sealed class QueryStoreWatermarkReader
 {

@@ -17,13 +17,10 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The write side of the query text dimension (#9241). A collector's batch of a diverted table is appended to a
-/// per-connection TEMP stage with the table's columns minus the digest columns, then published in one transaction: texts the
-/// dimension lacks go into <c>query_text_dim</c>, and the batch goes into the table with a NULL inline text and the digest.
-///
-/// <para>The dimension has no key (Lite avoids ART indexes), so the anti-join in the publish statement is all that keeps a
-/// digest unique. A collector's write holds no store lock, so two connections can publish the same new text at once and each
-/// add it, which would multiply rows in every <c>vh_</c> read. A semaphore per dimension table serialises the publish.</para>
+/// The write side of the query text dimension (#9241). A batch of a diverted table goes into a per-connection TEMP stage, then
+/// one transaction adds the missing texts to <c>query_text_dim</c> and inserts the batch with NULL inline text and the digest.
+/// <para>The dimension has no key (Lite avoids ART indexes) and a collector's write holds no store lock, so a semaphore per
+/// dimension table serialises the publish. Two connections adding the same new text would multiply rows in every <c>vh_</c> read.</para>
 /// </summary>
 internal static class TextDimensionWriter
 {
@@ -46,11 +43,10 @@ internal static class TextDimensionWriter
     }
 
     /// <summary>
-    /// How a batch of <paramref name="table"/> is written. A table is diverted only when its <c>vh_</c> view exists: where the
-    /// view could not be built (a digest column whose add failed, retried at the next start) reads the inline text, so a text
-    /// written without it would read back NULL. A table with a digest column never takes the positional appender, because the
-    /// column sits after the payload and the appender wants every column, so even an inline batch goes through the stage and is
-    /// inserted by name.
+    /// How a batch of <paramref name="table"/> is written. It is diverted only when its <c>vh_</c> view exists: without the view
+    /// (a failed digest column add, retried at the next start) reads use the inline text, which a diverted write leaves NULL. A
+    /// table with a digest column never takes the positional appender (it wants every column), so even an inline batch is staged
+    /// and inserted by name.
     /// </summary>
     internal static WritePlan PlanFor(DuckDBConnection connection, string table)
     {
@@ -193,16 +189,11 @@ WHERE NOT EXISTS (SELECT 1 FROM {d.DimTable} AS e WHERE e.digest = s.dg)");
     }
 
     /// <summary>
-    /// Deletes the dimension rows no table references and returns how many went (#9241). A text stays after its last hot row
-    /// is archived or collapsed, so this lets the dimension shrink with the hot store.
-    ///
-    /// <para>The caller holds the store's write lock, which excludes a read-lock holder (the Query Store backfill) but not a
-    /// collector's write. The dimension semaphore does: <see cref="Publish"/> holds it from the start of its transaction through the
-    /// commit, and this takes it for the DELETE in the same sorted order. A publish that found a digest has committed its fact
-    /// rows before the DELETE looks for references, and a later one finds the row gone and adds it again. Without it, a batch
-    /// reusing a digest whose last row was just archived could commit a row whose text this DELETE removed. No cycle: a
-    /// publisher never waits for a store lock, and this takes the semaphore under the write lock.</para>
-    ///
+    /// Deletes the dimension rows no table references and returns the count (#9241), so the dimension shrinks with the hot store.
+    /// <para>The caller holds the store's write lock, which excludes read-lock holders (the Query Store backfill) but not a
+    /// collector's write. The dimension semaphore does: <see cref="Publish"/> holds it from transaction start through commit and
+    /// this takes it for the DELETE in the same sorted order. Without it, a batch reusing a just-archived digest could commit a
+    /// row whose text this DELETE removed. No cycle: a publisher never waits for a store lock.</para>
     /// <para>Throws on a failure, having deleted nothing: the caller decides whether that matters.</para>
     /// </summary>
     internal static long RemoveUnreferenced(DuckDBConnection connection)
