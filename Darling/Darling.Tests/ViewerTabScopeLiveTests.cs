@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -188,6 +189,40 @@ public sealed class ViewerTabScopeLiveTests
             }
 
             Assert.Equal(Visibility.Collapsed, Named<FrameworkElement>(tab, "FinOpsDbSizeChartGroup").Visibility);
+        });
+    }
+
+    [Fact]
+    public async Task TheManageServersList_StampsEachRowWithItsOwnServersClock()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Connection), "Set DARLING_TEST_PG to run the live viewer tab tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(Connection!, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await using var connection = await OpenAsync(scratch.ConnectionString, ct);
+        var now = DateTime.UtcNow;
+        foreach (var (serverId, offsetMinutes) in new[] { (9401, 330), (9402, -420) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO config_monitored_servers (server_id, name, host, is_enabled) VALUES ($1, $2, $2, TRUE)",
+                serverId, "clock-" + serverId.ToString(CultureInfo.InvariantCulture));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES ($1, $2, $1, 'row-clock', 'Enterprise Edition', '16.0.4085.2', 'RTM', 3, $3)",
+                serverId, Naive(now.AddHours(-1)), offsetMinutes);
+        }
+
+        var store = new ViewerServerStore(Path.Combine(Path.GetTempPath(), "TabScope_" + Guid.NewGuid().ToString("N") + ".json"));
+        var profiles = new ViewerProfileStore(store, Path.Combine(Path.GetTempPath(), "TabScope_" + Guid.NewGuid().ToString("N") + ".json"));
+
+        InTheme(async () =>
+        {
+            var window = new ManageServersWindow(store, profiles, viewer);
+            await Load(window, "RefreshGridAsync", []);
+
+            Assert.Equal(
+                new[] { 330, -420 },
+                Named<DataGrid>(window, "ServersGrid").Items.OfType<ManagedServerListItem>()
+                    .OrderBy(i => i.Row.ServerId).Select(i => i.Clock!.OffsetMinutesAt(now)));
         });
     }
 
