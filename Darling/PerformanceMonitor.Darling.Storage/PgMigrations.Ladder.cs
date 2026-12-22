@@ -1414,5 +1414,7 @@ END $$;";
         new Migration(PgIndexUsageAttached.Version, "pg-index-usage-attached", PgIndexUsageAttached.MigrationSql),
         /* V396 (#12692): collect.pg_blocking_edges.blocked_wait_ms, one nullable bigint column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgBlockingEdgeWait.Version, "pg-blocking-edge-wait", PgBlockingEdgeWait.MigrationSql),
+        /* V399 (#12757): collect.pg_function_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it. */
+        new Migration(PgFunctionStatsTable.Version, "pg-function-stats", PgFunctionStatsTable.MigrationSql),
     };
 }

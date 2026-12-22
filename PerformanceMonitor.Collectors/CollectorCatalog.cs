@@ -115,6 +115,7 @@ public static class CollectorCatalog
         PgIndexBloatCollector.Instance,
         PgSequenceCapacityCollector.Instance,
         PgIndexGapsCollector.Instance,
+        PgFunctionStatsCollector.Instance,
         PgSubscriptionStatsCollector.Instance,
         /* #12133: the relations that hold each database's wraparound floor, a plain hourly per-database read of pg_class. */
         PgWraparoundTablesCollector.Instance,

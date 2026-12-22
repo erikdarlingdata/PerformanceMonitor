@@ -144,7 +144,7 @@ public sealed class TimeHonestyRungTests
         /* No table, no collector: the censuses did not move; each payload grew by exactly one. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
-        Assert.Equal(74, TimescaleSupport.HypertableCount);
+        Assert.Equal(75, TimescaleSupport.HypertableCount);
         Assert.Equal(4, CpuUtilizationCollector.Instance.PayloadColumns.Count);
         Assert.Equal(23, ServerPropertiesCollector.Instance.PayloadColumns.Count);
     }

@@ -714,8 +714,8 @@ jobs:
       # customer runs and made scheduler-racing failures luck-of-the-slot instead of reproducible.
       # Values are the product's own derivation from the live hypertable count
       # (TimescaleSupport.HypertableCount = the 62-collector catalog + collection_log = 63):
-      #   timescaledb.max_background_workers = HypertableCount + 2  = 76
-      #   max_worker_processes = 3 + (HypertableCount + 2) + 8      = 87
+      #   timescaledb.max_background_workers = HypertableCount + 2  = 77
+      #   max_worker_processes = 3 + (HypertableCount + 2) + 8      = 88
       # Kept honest by CiClusterWorkerSizingTests (parses this file against the formula) and
       # CiClusterWorkerSizingLiveTests (asserts the running cluster serves them). Must configure
       # the cluster identically to build.yml's darling-pg job: that guard parses the appended
@@ -736,8 +736,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 76"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 87"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 77"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 88"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
           # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
           Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
@@ -1350,8 +1350,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 76"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 87"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 77"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 88"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
           # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
           Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
@@ -1794,8 +1794,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 76"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 87"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 77"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 88"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
           # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
           Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
@@ -2473,8 +2473,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 76"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 87"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 77"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 88"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
