@@ -213,21 +213,32 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     /// </summary>
     private async Task<bool> TryCreateViewOverReadableFilesAsync(DuckDBConnection connection, string table, string hot)
     {
+        List<ArchiveFileStamp> files;
+        try
+        {
+            files = ArchiveParquetFiles(table);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger?.LogDebug(ex, "Could not list the archive files of {Table}", table);
+            return false;
+        }
+
         var readable = new List<string>();
         var unreadable = new List<string>();
-        foreach (var file in ArchiveParquetFiles(table))
+        foreach (var file in files)
         {
             try
             {
                 using var probe = connection.CreateCommand();
-                probe.CommandText = $"SELECT * FROM read_parquet({ParquetSourceSql([file])}) LIMIT 0";
+                probe.CommandText = $"SELECT * FROM read_parquet({ParquetSourceSql([file.Path])}) LIMIT 0";
                 await probe.ExecuteNonQueryAsync();
-                readable.Add(file);
+                readable.Add(file.Path);
             }
             catch (Exception ex)
             {
-                _logger?.LogDebug(ex, "Could not read archive file {File}", file);
-                unreadable.Add(Path.GetFileName(file));
+                _logger?.LogDebug(ex, "Could not read archive file {File}", file.Name);
+                unreadable.Add(file.Name);
             }
         }
 
@@ -272,9 +283,13 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
             return globs;
         }
 
-        foreach (var pattern in ArchiveParquetPatterns(table))
+        /* MatchType.Simple: '?' is exactly one character, as it is in DuckDB's glob. The default Win32
+           matching lets a run of '?' match fewer characters before the extension, which would include the
+           part glob for a name DuckDB's glob then does not match. */
+        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
+        foreach (var pattern in new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" })
         {
-            if (Directory.EnumerateFiles(_archivePath, pattern, s_exactPattern).Any())
+            if (Directory.EnumerateFiles(_archivePath, pattern, exact).Any())
             {
                 globs.Add(Path.Combine(_archivePath, pattern).Replace("\\", "/"));
             }
@@ -282,20 +297,6 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
 
         return globs;
     }
-
-    /* The files those globs match now, in DuckDB path form. */
-    private List<string> ArchiveParquetFiles(string table) =>
-        ArchiveParquetPatterns(table)
-            .SelectMany(pattern => Directory.EnumerateFiles(_archivePath, pattern, s_exactPattern))
-            .Select(file => file.Replace("\\", "/"))
-            .ToList();
-
-    private static string[] ArchiveParquetPatterns(string table) => [$"*_{table}.parquet", $"*_{table}_pt???.parquet"];
-
-    /* MatchType.Simple: '?' is exactly one character, as it is in DuckDB's glob. The default Win32
-       matching lets a run of '?' match fewer characters before the extension, which would include the
-       part glob for a name DuckDB's glob then does not match. */
-    private static readonly EnumerationOptions s_exactPattern = new() { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
 
     /* The read_parquet source argument for one or more globs: a quoted string for one, a list for several. */
     internal static string ParquetSourceSql(List<string> globs) =>
