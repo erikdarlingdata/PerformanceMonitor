@@ -96,6 +96,84 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>App statics the alert Save neither sets nor writes: other writers own them. Every other settable static is an alert
+    /// setting and must come back from the file, so a new one is covered without a change here.</summary>
+    private static bool SavedElsewhere(string name) =>
+        name is nameof(App.AnalyzerConfig) or nameof(App.DefaultTimeRangeHours) or nameof(App.DefaultTimeRangeId)
+            or nameof(App.AutoRefreshEnabled) or nameof(App.AutoRefreshIntervalSeconds) or nameof(App.AccuracyRatioDivergenceLimit)
+            or nameof(App.AnalysisTimeoutSeconds) or nameof(App.ConnectionTimeoutSeconds) or nameof(App.XeRingBufferMaxEvents)
+            or nameof(App.CsvSeparator) or nameof(App.TimeDisplayMode) or nameof(App.ColorTheme)
+            or nameof(App.AlertDetailWindowWidth) or nameof(App.AlertDetailWindowHeight) or nameof(App.OverviewSortMode)
+            or nameof(App.SettingsWindowTab) or nameof(App.CollapsedFleetGroups) or nameof(App.CheckForUpdatesOnStartup)
+        || new[] { "Smtp", "TeamsWebhook", "TeamsProxy", "SlackWebhook", "SlackProxy", "GenericWebhook", "GenericSigning", "PagerDuty" }
+            .Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
+
+    private static object OtherThan(PropertyInfo setting, object? current) => current switch
+    {
+        bool value => !value,
+        int value => value + 1,
+        long value => value + 1,
+        double value => value - 0.25,
+        Enum value => Enum.GetValues(value.GetType()).Cast<object>().First(other => !other.Equals(value)),
+        List<string> => new List<string> { setting.Name == nameof(App.AlertExcludedVolumes) ? "T:\\" : "kept_" + setting.Name },
+        string when setting.Name == nameof(App.MuteRuleDefaultExpiration) => "7 days",
+        _ => throw new InvalidOperationException($"App.{setting.Name}: give this setting type a second value here."),
+    };
+
+    /// <summary>#1840: the Save copies each control into an <c>App</c> static and then writes the statics to settings.json. A static
+    /// it sets and does not write applies for the session and reverts at the next launch. Every alert setting is given a value that is
+    /// not its current one, saved through the window, loaded over the old values and compared.</summary>
+    [Fact]
+    public void EveryAlertSetting_SavedThroughTheWindow_LoadsBackFromTheFile()
+    {
+        StaTestThread.Run(() =>
+        {
+            var all = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToList();
+            var before = all.ToDictionary(p => p, p => p.GetValue(null));
+            var alertSettings = all.Where(p => !SavedElsewhere(p.Name)).ToList();
+            var chosen = alertSettings.ToDictionary(p => p, p => OtherThan(p, before[p]));
+            try
+            {
+                foreach (var (setting, value) in chosen)
+                {
+                    setting.SetValue(null, value);
+                }
+
+                var window = NewWindow();
+                var root = new JsonObject();
+                var errors = new SettingsValidationErrors();
+                window.ApplyAlertSettings(root, errors);
+                Assert.Equal(0, errors.Count);
+                File.WriteAllText(Path.Combine(_configDir, "settings.json"), root.ToJsonString());
+
+                foreach (var setting in alertSettings)
+                {
+                    setting.SetValue(null, before[setting]);
+                }
+
+                App.LoadAlertSettings(_configDir, key => "stored:" + key, (key, url) => Assert.Fail($"LoadAlertSettings wrote credential '{key}'."));
+
+                var reverted = alertSettings
+                    .Where(p => Show(p.GetValue(null)) != Show(chosen[p]))
+                    .Select(p => $"{p.Name}: saved {Show(chosen[p])}, loaded {Show(p.GetValue(null))}")
+                    .ToList();
+                Assert.Empty(reverted);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+
+        static string Show(object? value) => value is List<string> list ? string.Join(", ", list) : Convert.ToString(value) ?? "";
+    }
+
     [Fact]
     public void AValueOnATabThatIsNotShowing_IsStillSaved()
     {
