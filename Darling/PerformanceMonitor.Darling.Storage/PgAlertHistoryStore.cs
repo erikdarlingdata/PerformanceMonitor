@@ -251,6 +251,16 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
     }
 
     /// <summary>
+    /// #12592: <see cref="IAlertHistoryStore.GetStandingAcrossServersAsync"/>. <c>idx_config_alert_log_time</c> leads with
+    /// <c>server_id</c>, so the servers the log holds are listed first, one index descent each (no skip scan before PostgreSQL 18),
+    /// and both reads then seek the index for that list.
+    /// </summary>
+    public async Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
+        string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
+        await ReadStandingAsync(null, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+
+    /// <summary>
     /// #7076: <see cref="IAlertHistoryStore.GetKeyedStandingAsync"/> over the <c>server_id</c> 0 bucket, narrowed to one exact <c>alert_key</c>,
     /// because the bucket holds every store-wide key. A row written before V234 has a NULL key and never matches. A store below V234 has no
     /// column, so the read throws and the caller logs it.
@@ -263,16 +273,20 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
             : await ReadStandingAsync(0, alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
 
     private async Task<AlertHistoryStanding> ReadStandingAsync(
-        int sidValue, string? alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        int? sidValue, string? alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
+
+        /* #12592: null reads every server the log holds. */
+        var serverFilter = sidValue is null ? "server_id = ANY($1)" : "server_id = $1";
+        object serverValue = sidValue is { } one ? one : await ReadLoggedServerIdsAsync(connection);
 
         var fires = new System.Collections.Generic.List<AlertHistoryFire>();
         using (var fireCommand = new NpgsqlCommand(@"
 SELECT alert_time, current_value, context_json, detail_text
 FROM config_alert_log
-WHERE server_id = $1
+WHERE " + serverFilter + @"
 AND   metric_name = $2
 AND   alert_time >= COALESCE($3, '-infinity'::timestamp)
 AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
@@ -282,7 +296,7 @@ AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
             + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter)
             + "\nORDER BY alert_time DESC\nLIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { CommandTimeout = _commandTimeoutSeconds })
         {
-            fireCommand.Parameters.AddWithValue(sidValue);
+            fireCommand.Parameters.AddWithValue(serverValue);
             fireCommand.Parameters.AddWithValue(metricName);
             fireCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = sinceUtc is { } since
                 ? DateTime.SpecifyKind(AlertHistoryEscalationSeed.TruncateToMicroseconds(since), DateTimeKind.Unspecified) : DBNull.Value });
@@ -314,12 +328,12 @@ AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
         using var clearCommand = new NpgsqlCommand(@"
 SELECT alert_time, context_json, detail_text
 FROM config_alert_log
-WHERE server_id = $1
+WHERE " + serverFilter + @"
 AND   metric_name = ANY($2)
 AND   alert_time >= $3" + (alertKey is null ? "" : "\nAND   alert_key = $4") + @"
 ORDER BY alert_time DESC
 LIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { CommandTimeout = _commandTimeoutSeconds };
-        clearCommand.Parameters.AddWithValue(sidValue);
+        clearCommand.Parameters.AddWithValue(serverValue);
         clearCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = System.Linq.Enumerable.ToArray(resolutionMetricNames) });
         clearCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(fires[^1].FireAtUtc, DateTimeKind.Unspecified) });
         if (alertKey is not null)
@@ -342,6 +356,31 @@ LIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { C
            by a row left out. Those fires are not trusted as open (see FromCappedRead). */
         return AlertHistoryStanding.FromCappedRead(
             fires, clears, clears.Count >= StandingRowCap ? clears[^1].AtUtc : null);
+    }
+
+    /// <summary>#12592: the distinct <c>server_id</c> values in the alert log, by a loose scan of <c>idx_config_alert_log_time</c>.
+    /// The log itself is the list, so a server since removed from the registry is still read.</summary>
+    private async Task<int[]> ReadLoggedServerIdsAsync(NpgsqlConnection connection)
+    {
+        using var command = new NpgsqlCommand(@"
+WITH RECURSIVE servers AS
+(
+    (SELECT server_id FROM config_alert_log ORDER BY server_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT n.server_id FROM config_alert_log AS n WHERE n.server_id > s.server_id ORDER BY n.server_id LIMIT 1)
+    FROM servers AS s
+    WHERE s.server_id IS NOT NULL
+)
+SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { CommandTimeout = _commandTimeoutSeconds };
+
+        var ids = new System.Collections.Generic.List<int>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            ids.Add(reader.GetInt32(0));
+        }
+
+        return ids.ToArray();
     }
 
     /// <summary>#5825: the most delivered fire rows <see cref="GetOpenDeliveredFiresAsync"/> returns. An alert that

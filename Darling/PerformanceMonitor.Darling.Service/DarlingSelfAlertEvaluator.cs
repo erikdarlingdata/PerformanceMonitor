@@ -998,9 +998,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, string> _agReplicaConnectedState = new(StringComparer.Ordinal);
 
     /* #12592: the replicas whose first reading this process has seen (kept through Forget, so the history answers once), and
-       each server's open-disconnect history, read once. */
+       the open-disconnect history of every server, read once. */
     private readonly ConcurrentDictionary<string, bool> _agReplicaBaselined = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<int, AlertHistoryStanding> _agDisconnectStanding = new();
+    private Lazy<Task<AlertHistoryStanding>>? _agDisconnectStanding;
     private readonly ConcurrentDictionary<string, bool> _activeAgSyncBehind = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);

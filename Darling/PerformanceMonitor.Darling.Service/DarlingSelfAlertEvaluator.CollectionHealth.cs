@@ -1398,7 +1398,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (_agReplicaBaselined.TryAdd(key, true)
                     && previousState is null
                     && string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase)
-                    && await HasOpenAgDisconnectAsync(serverId, replica.AgName, replica.ReplicaServerName, cancellationToken))
+                    && await HasOpenAgDisconnectAsync(serverId, replica.AgName, replica.ReplicaServerName))
                 {
                     previousState = "DISCONNECTED";
                     reconnectedUnseen = true;
@@ -1506,34 +1506,36 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
     }
 
-    /// <summary>#12592: whether the history before this start holds an unanswered "AG Replica Disconnected" for the replica. One
-    /// bounded read per server per process start. A failed read is kept as empty (the silent baseline) and is not retried.</summary>
-    private async Task<bool> HasOpenAgDisconnectAsync(int serverId, string agName, string replicaServerName, CancellationToken cancellationToken)
+    /// <summary>#12592: whether the history before this start holds an unanswered "AG Replica Disconnected" for the replica. The
+    /// read covers every server, because a replica's state does not depend on which server reports it: one server can have written
+    /// the disconnect and another be the first to report after the start. One bounded read per process start. A failed read is kept
+    /// as empty (the silent baseline) and is not retried.</summary>
+    private async Task<bool> HasOpenAgDisconnectAsync(int serverId, string agName, string replicaServerName)
     {
-        if (!_agDisconnectStanding.TryGetValue(serverId, out var standing))
+        /* Servers are swept in parallel: the Lazy makes one read of it, and the others wait for that one. */
+        var read = LazyInitializer.EnsureInitialized(
+            ref _agDisconnectStanding, () => new Lazy<Task<AlertHistoryStanding>>(() => ReadAgDisconnectStandingAsync(serverId)));
+
+        return AgAlertContexts.HasOpenReplicaDisconnect(await read.Value, agName, replicaServerName);
+    }
+
+    /// <summary>#12592: the read behind <see cref="HasOpenAgDisconnectAsync"/>. <paramref name="serverId"/> is the server whose
+    /// sweep asked, for the failure's log line and read-failure count.</summary>
+    private async Task<AlertHistoryStanding> ReadAgDisconnectStandingAsync(int serverId)
+    {
+        var readClock = Stopwatch.StartNew();
+        try
         {
-            var readClock = Stopwatch.StartNew();
-            try
-            {
-                standing = await _historyStore.GetStandingAsync(
-                    Key(serverId), AgReplicaDisconnectedMetric, new[] { AgReplicaReconnectedMetric },
-                    _serviceStartUtc - AgAlertContexts.ReplicaDisconnectLookBack, _serviceStartUtc);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogWarning("Could not read the open AG Replica Disconnected incidents from alert history for server {ServerId} after {ElapsedMs} ms; a replica that reconnected while the service was down is not announced: {Message}", serverId, readClock.ElapsedMilliseconds, ex.Message);
-                _readFailures?.RecordReadFailure(Key(serverId), "AG replica disconnect seed self-alert", readClock.ElapsedMilliseconds);
-                standing = AlertHistoryStanding.Empty;
-            }
-
-            _agDisconnectStanding[serverId] = standing;
+            return await _historyStore.GetStandingAcrossServersAsync(
+                AgReplicaDisconnectedMetric, new[] { AgReplicaReconnectedMetric },
+                _serviceStartUtc - AgAlertContexts.ReplicaDisconnectLookBack, _serviceStartUtc);
         }
-
-        return AgAlertContexts.HasOpenReplicaDisconnect(standing, agName, replicaServerName);
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Could not read the open AG Replica Disconnected incidents from alert history, asked for server {ServerId}, after {ElapsedMs} ms; a replica that reconnected while the service was down is not announced: {Message}", serverId, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(Key(serverId), "AG replica disconnect seed self-alert", readClock.ElapsedMilliseconds);
+            return AlertHistoryStanding.Empty;
+        }
     }
 
     /// <summary>

@@ -271,6 +271,25 @@ public sealed class DarlingSelfAlertTests
             return StandingFor(serverId, metricName);
         }
 
+        /// <summary>#12592: the server keys whose <see cref="StandingFor"/> answers the read across servers holds together.</summary>
+        public string[] ServerKeysWithHistory { get; set; } = { "424242" };
+
+        public Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
+            string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true)
+        {
+            OpenFireQuestions.Add(("*", metricName, resolutionMetricNames.ToArray()));
+            if (OpenFireThrows)
+            {
+                throw new InvalidOperationException("history is down");
+            }
+
+            var held = StandingFor is null
+                ? Array.Empty<AlertHistoryStanding>()
+                : ServerKeysWithHistory.Select(key => StandingFor(key, metricName)).ToArray();
+            return Task.FromResult(new AlertHistoryStanding(
+                held.SelectMany(s => s.Fires).OrderByDescending(f => f.FireAtUtc).ToList(), held.SelectMany(s => s.Clears).ToList()));
+        }
+
         public Task<DateTime?> GetLastEmailSentUtcAsync(string serverId, string metricName, string? dedupKey = null) =>
             Task.FromResult<DateTime?>(null);
 
@@ -5187,6 +5206,33 @@ public sealed class DarlingSelfAlertTests
         Assert.Equal("AG Replica Reconnected", reconnected.MetricName);
         Assert.Equal("AG1:NODE2", reconnected.Context?.AgReplicaIdentity);
         Assert.Contains("when it reconnected is not known", reconnected.DetailText, StringComparison.Ordinal);
+        Assert.Equal("*", Assert.Single(h.History.OpenFireQuestions, q => q.Metric == "AG Replica Disconnected").ServerKey);
+    }
+
+    [Fact]
+    public async Task AgReplicaConnectedAtFirstSighting_DisconnectWrittenByAnotherServer_ReconnectsOnce()
+    {
+        const int otherServer = 200001;
+        var h = new Harness();
+        var open = new AlertHistoryFire(h.Now.AddHours(-2), 0, null, await DisconnectDetailAsync());
+        h.History.StandingFor = (server, _) => server == ServerId.ToString(CultureInfo.InvariantCulture)
+            ? new AlertHistoryStanding(new[] { open }, Array.Empty<AlertHistoryClear>())
+            : AlertHistoryStanding.Empty;
+        var e = h.Build();
+
+        /* The disconnect is in ServerId's history. A secondary that wrote none of it reports first after the start. */
+        await e.ApplyAgReplicaHealthAsync(
+            otherServer, "SEC", new[] { ReplicaRow(connected: "CONNECTED", role: "SECONDARY", replica: "NODE2", isLocal: true) }, Ct);
+        Assert.Equal("AG Replica Reconnected", Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        /* Then ServerId reports from the primary and takes the group over: the replica is already answered. */
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[]
+        {
+            ReplicaRow(connected: "CONNECTED", role: "PRIMARY", replica: "NODE1", isLocal: true),
+            ReplicaRow(connected: "CONNECTED", role: "SECONDARY", replica: "NODE2"),
+        }, Ct);
+
+        Assert.Single(h.Deliverer.Outcomes);
         Assert.Single(h.History.OpenFireQuestions, q => q.Metric == "AG Replica Disconnected");
     }
 

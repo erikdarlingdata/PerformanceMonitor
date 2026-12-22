@@ -26,6 +26,7 @@ namespace Darling.Tests;
 public sealed class StandingGrainLiveStoreTests
 {
     private const int Server = -571520;
+    private const int OtherServer = -571521;
     private const string Ag = "AG1";
     private const string Replica = "NODE2";
     private static readonly DateTime Now = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Unspecified).AddTicks(10 * 123);
@@ -48,7 +49,7 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, true, 'email', NULL, false, $4, $5)", connectio
 
     private static async Task DeleteTestRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        using var cleanup = new NpgsqlCommand($"DELETE FROM config_alert_log WHERE server_id IN ({Server}, 0);", connection);
+        using var cleanup = new NpgsqlCommand($"DELETE FROM config_alert_log WHERE server_id IN ({Server}, {OtherServer}, 0);", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
@@ -100,6 +101,21 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, true, 'email', NULL, false, $4, $5)", connectio
         standing = await store.GetStandingAsync(key, "AG Sync Fell Behind", titles, null, Now);
         Assert.Null(standing.OpenFor(OwnsA, x => AgAlertContexts.OwnsSyncClear(x.DetailText, Ag, "SalesA", Replica)));
         Assert.NotNull(standing.OpenFor(OwnsB, x => AgAlertContexts.OwnsSyncClear(x.DetailText, Ag, "SalesB", Replica)));
+    });
+
+    [Fact]
+    public Task AReadAcrossServers_FindsOneServersDisconnect_AndAnothersReconnectAnswersIt() => RunLiveAsync(async (store, c) =>
+    {
+        const string group = "AG12592";
+        var titles = new[] { "AG Replica Reconnected" };
+        await InsertAsync(c, Now.AddHours(-3), "AG Replica Disconnected", null, $"Availability Group '{group}': replica {Replica} is DISCONNECTED from the primary.");
+
+        var standing = await store.GetStandingAcrossServersAsync("AG Replica Disconnected", titles, Now.AddDays(-30), Now);
+        Assert.True(AgAlertContexts.HasOpenReplicaDisconnect(standing, group, Replica));
+
+        await InsertAsync(c, Now.AddHours(-2), "AG Replica Reconnected", null, $"Availability Group '{group}': replica {Replica} is connected to the primary again.", serverId: OtherServer);
+        standing = await store.GetStandingAcrossServersAsync("AG Replica Disconnected", titles, Now.AddDays(-30), Now);
+        Assert.False(AgAlertContexts.HasOpenReplicaDisconnect(standing, group, Replica));
     });
 
     [Fact]
