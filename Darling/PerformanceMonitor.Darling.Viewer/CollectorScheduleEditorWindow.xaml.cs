@@ -428,7 +428,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             ShowStatus(writable
                 ? "Custom schedule. Changes apply only to this server."
-                : "Using the fleet-wide default, read only. Uncheck 'Use default schedule' to customize this server.");
+                : "Using the fleet-wide default (read-only). Uncheck 'Use default schedule' to customize this server.");
         }
     }
 

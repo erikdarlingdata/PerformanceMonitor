@@ -683,7 +683,7 @@
                             <TextBlock x:Name="FinOpsIndexLockingCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                             <TextBlock x:Name="FinOpsLockingDbLabel" Text="Database:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                             <ComboBox x:Name="FinOpsLockingDbSelector" Width="200" FontSize="11" Padding="4,2" SelectionChanged="FinOpsLockingDbSelector_Changed"/>
-                            <TextBlock Text="Totals since restart. Cells are shaded per column by wait time." Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <TextBlock Text="Cumulative since restart. Cells are shaded per column by wait time." Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                         </WrapPanel>
                         <StackPanel Grid.Row="1">
                             <TextBlock x:Name="FinOpsOptimizedLockingNote" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,0,10,6" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>

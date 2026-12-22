@@ -1209,7 +1209,7 @@
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <ComboBox x:Name="LockingDbSelector" Width="200" FontSize="11" Padding="4,2"
                               SelectionChanged="LockingDbSelector_Changed"/>
-                    <TextBlock Text="Totals since restart. Cells are shaded per column by wait time." Margin="12,0,0,0" VerticalAlignment="Center"
+                    <TextBlock Text="Cumulative since restart. Cells are shaded per column by wait time." Margin="12,0,0,0" VerticalAlignment="Center"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </WrapPanel>
                 <StackPanel Grid.Row="1">
