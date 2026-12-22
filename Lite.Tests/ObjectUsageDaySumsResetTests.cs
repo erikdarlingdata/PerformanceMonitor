@@ -487,16 +487,20 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Empty(await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(resetMb)));
         Assert.All(ObjectUsageDaySums.AllTables, t => Assert.Equal(0L, CountOf($"SELECT count(*) FROM {t}")));
 
-        /* Passes with a CHECKPOINT between them and none between their days build until the target and stop. */
+        /* Passes with a CHECKPOINT between them and none between their days build until the target and stop. How many days fit
+           depends on the sums tables' fixed block cost against one day's bytes (#12701). */
         var limit = new HotStoreResetLimit(resetMb, "test");
         var built = 0;
+        var last = 0;
         for (var pass = 0; pass < 4; pass++)
         {
-            built += await PassAsync(limit);
+            last = await PassAsync(limit);
+            built += last;
             _ = CheckpointedSumsBytes();
         }
 
-        Assert.Equal(1, built);
+        Assert.InRange(built, 1, 5);
+        Assert.Equal(0, last);
         var kept = CheckpointedSumsBytes();
         Assert.True(ObjectUsageDaySums.WithinResetShare(kept, resetMb), $"the sums take {kept} bytes of a share of {full * 0.6}");
 
