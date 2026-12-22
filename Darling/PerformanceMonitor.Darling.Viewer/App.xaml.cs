@@ -227,11 +227,13 @@ public partial class App : Application
         if (exception != null && IsTrayToolTipCrash(exception))
         {
             ViewerLogger.Warn("AppDomain", "Suppressed Hardcodet TrayToolTip crash (issue #422)");
-            ViewerLogger.Flush();
+            ViewerLogger.FlushBeforeExit();
             return;
         }
 
         ViewerLogger.Error("App", "Unhandled domain exception", exception);
+        /* The process ends after this handler, so no timer flush follows (#12590). */
+        ViewerLogger.FlushBeforeExit();
     }
 
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
