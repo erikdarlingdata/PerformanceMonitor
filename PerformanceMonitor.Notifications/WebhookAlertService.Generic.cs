@@ -214,38 +214,15 @@ public partial class WebhookAlertService
         RecordChannelFailure(NotificationRouter.GenericChannel, entries, error);
 
     /// <summary>
-    /// Substitutes the alert's values into the operator's JSON body template. Every placeholder expands to JSON-escaped
-    /// text, because the tokens sit inside JSON string literals and a quote or backslash in a server name, wait type or
-    /// error message would otherwise terminate the literal or inject into the posted JSON. Escaping goes through
-    /// <see cref="JsonSerializer"/> (see <see cref="EscapeForJson"/>), not <c>JsonEncodedText.Encode</c>, which throws on
-    /// the lone surrogates SQL Server names can carry. The surrounding quotes are stripped to leave the inner text.
-    /// <para>
-    /// #2302: <c>{{context_json}}</c> and <c>{{incidents_json}}</c> bypass the escaping. They are raw JSON values
-    /// substituted unquoted (<c>"context": {{context_json}}</c>), in the <see cref="AlertContextSerializer"/> shape persisted
-    /// as the alert-history ContextJson, except that code-block bodies and remediation payloads are redacted first
-    /// (<see cref="RedactForWebhook"/>). <c>{{dedup_key}}</c> is an ordinary escaped string carrying the key the PagerDuty
-    /// channel derives, including its metric+server fallback when an alert has no incident. A template that quotes a raw
-    /// token anyway produces malformed JSON, which the caller's well-formedness check reports as a config error.
-    /// </para>
-    /// <para>
-    /// #2710: <c>{{resource_name}}</c> and <c>{{database}}</c> are escaped strings, empty when the alert carries no
-    /// fingerprintable incident, using the same "first incident" derivation as every other channel
-    /// (<see cref="DeriveResourceName"/> / <see cref="DeriveResourceDatabase"/>). <c>{{triage_url}}</c> is the computed
-    /// triage-page link the other channels carry (<see cref="TriageLink.Build"/>), empty when no
-    /// <see cref="IAlertSettings.TriageBaseUrl"/> is configured.
-    /// </para>
-    /// <para>
-    /// #3297: <c>{{detail}}</c> is the alert's flat prose detail as an escaped string, empty when the alert has no prose over
-    /// its structured context. It also leads <c>{{context}}</c>, because templates saved earlier cannot carry a token that
-    /// did not exist then.
-    /// </para>
-    /// <para>
-    /// #5821: <c>{{investigation_json}}</c> is the investigation request the alert opened or joined, as one JSON object the
-    /// caller has composed and masked at <c>mcp.dataDetail</c>. Its rendering follows its position: unquoted
-    /// (<c>"investigation": {{investigation_json}}</c>) it is the raw object, inside a string literal it is that object's
-    /// JSON-escaped text. With no request (no agent route, a muted alert, a report, a recovery, a route at its limit) it is
-    /// the empty string: <c>""</c> bare, nothing inside quotes.
-    /// </para>
+    /// Substitutes the alert's values into the operator's JSON body template. Placeholders expand to JSON-escaped text, so
+    /// a server name or message cannot break out of the literal or inject into the posted JSON (<see cref="EscapeForJson"/>).
+    /// <para>#2302: <c>{{context_json}}</c> and <c>{{incidents_json}}</c> are raw unquoted values, with code blocks and
+    /// remediation redacted first (<see cref="RedactForWebhook"/>). Quoting one gives malformed JSON, reported as a config
+    /// error.</para>
+    /// <para>#2710: <c>{{resource_name}}</c>, <c>{{database}}</c> and <c>{{triage_url}}</c> are empty when not available.</para>
+    /// <para>#3297: <c>{{detail}}</c> also leads <c>{{context}}</c>, for templates saved without it.</para>
+    /// <para>#5821: <c>{{investigation_json}}</c> is masked at <c>mcp.dataDetail</c>, raw when unquoted and escaped text
+    /// inside a string, empty when there is no request.</para>
     /// </summary>
     internal static string BuildGenericPayload(
         string metricName,
@@ -384,11 +361,8 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Every token <see cref="BuildGenericPayload"/> substitutes, in the order the matcher tries them. <c>context_json</c>
-    /// comes before <c>context</c> so correctness does not lean on backtracking.
-    /// <para>A list, and the matcher is built from it, because both apps' Settings windows print the token set as help
-    /// text. That text drifted twice (#2710 added <c>triage_url</c> to Darling's list and not Lite's, #3297 added
-    /// <c>detail</c> to neither), so <c>Lite.Tests.GenericWebhookTests</c> checks both windows against this list.</para>
+    /// Every token <see cref="BuildGenericPayload"/> substitutes, in match order (<c>context_json</c> before
+    /// <c>context</c>). Both Settings windows print it as help text, checked by <c>Lite.Tests.GenericWebhookTests</c>.
     /// </summary>
     internal static readonly string[] GenericBodyTokens =
     {
@@ -452,13 +426,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Replaces copy-paste remediation T-SQL with <see cref="TsqlWebhookHint"/> before anything leaves the process, as
-    /// every channel in this file does (#2302). Code-block items keep their heading and the flag (so a consumer can see a
-    /// remediation exists) but carry the hint as their body and no <c>Remediation</c> payload, and the typed payload is
-    /// stripped from every item. Returns a copy, because the same context flows on to the other channels and mutating it
-    /// would redact their email too.
-    /// <para>#3297: this covers the structured context only. An alert's flat prose detail is delivered verbatim; see
-    /// <see cref="AlertDetailText"/> for why, and for the pin that keeps a generated command out of it.</para>
+    /// Replaces remediation T-SQL with <see cref="TsqlWebhookHint"/> before anything leaves the process (#2302) and strips
+    /// the typed payload. Returns a copy, so other channels keep theirs. #3297: covers structured context only, the prose
+    /// detail goes verbatim (<see cref="AlertDetailText"/>).
     /// </summary>
     private static AlertContext RedactForWebhook(AlertContext context)
     {
@@ -505,15 +475,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Escapes a value for interpolation inside a JSON string literal: the escaped inner text, without the surrounding
-    /// quotes. HTML-sensitive and non-ASCII characters escape to <c>\uXXXX</c>.
-    /// <para>
-    /// Uses <see cref="JsonSerializer"/> and not <see cref="JsonEncodedText.Encode(string)"/>: SQL Server nvarchar/sysname
-    /// can hold a lone surrogate (an object or login name containing <c>NCHAR(0xD800)</c>, or a RAISERROR message), and
-    /// <c>JsonEncodedText.Encode</c> throws <see cref="ArgumentException"/> on invalid UTF-16, which would let a
-    /// low-privileged user drop the generic webhook for the incident they cause. The serializer relaxes invalid UTF-16 to
-    /// U+FFFD and never throws.
-    /// </para>
+    /// The escaped inner text of a JSON string literal.
+    /// <para>Uses <see cref="JsonSerializer"/>, not <see cref="JsonEncodedText.Encode(string)"/>, which throws on a lone
+    /// surrogate: a low-privileged user can put one in a name and so drop the webhook for the incident they cause.</para>
     /// </summary>
     private static string EscapeForJson(string? value)
     {
