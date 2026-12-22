@@ -15,34 +15,14 @@ using System.Threading;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Masks secrets out of a <c>pg_settings</c> / <c>pg_db_role_setting</c> value before it is stored (#4348).
-/// <para>The monitoring role holds <c>pg_monitor</c>, which includes <c>pg_read_all_settings</c>, so it reads
-/// <c>GUC_SUPERUSER_ONLY</c> settings such as <c>primary_conninfo</c>, which carries the replication password on a
-/// standby.</para>
-/// <para>Rules, applied to every <c>name</c>/<c>value</c> pair:</para>
-/// <list type="bullet">
-/// <item>Inside any value the secret is masked and the rest kept:
-/// <list type="bullet">
-/// <item>the value of a libpq <c>password</c> or <c>sslpassword</c> keyword, quoted or not, honoring libpq's
-/// quoting and <c>\\</c> / <c>\'</c> escapes;</item>
-/// <item>the password in a URI's user info (<c>scheme://user:secret@host</c>), and a <c>password</c> query
-/// parameter;</item>
-/// <item>the value of an assignment or option whose name contains <c>PASS</c>, <c>SECRET</c>, <c>TOKEN</c>,
-/// <c>CREDENTIAL</c>, <c>PWD</c>, or a standalone <c>KEY</c> segment (case-insensitive), such as
-/// <c>PGPASSWORD=...</c>, <c>--password=...</c> or <c>--encryption-key ...</c>, on both the <c>=</c> and the
-/// space-separated path.</item>
-/// </list>
-/// Host, port, user, dbname and application_name are never touched.</item>
-/// <item><c>ssl_passphrase_command</c> has its whole value masked (an empty value stays empty).</item>
-/// <item>An extension setting (a dotted name such as <c>anon.salt</c>) has its whole value masked when ANY dot-separated
-/// segment contains, as a case-insensitive substring, <c>password</c>, <c>passwd</c>, <c>passphrase</c>, <c>secret</c>,
-/// <c>salt</c>, <c>token</c>, <c>key</c>, <c>credential</c> or <c>pwd</c>. The substring test can only over-mask
-/// (<c>myext.turkey_interval</c>), never leak, and <c>myext.keep_alive</c> stays visible.</item>
-/// <item>A core setting such as <c>password_encryption</c> keeps its value: only the dotted form is masked by name.</item>
-/// </list>
-/// <para>Every rule maps an already-masked marker onto itself, so <see cref="Redact"/> is idempotent. That matters
-/// because the one-time scrub of existing rows (S1b of #4348) also calls it and may see rows a newer collector already
-/// redacted.</para>
+/// Masks secrets out of a <c>pg_settings</c> / <c>pg_db_role_setting</c> value before it is stored (#4348):
+/// <c>pg_monitor</c> reads superuser-only settings such as <c>primary_conninfo</c>, which holds a replication password.
+/// <para>Only the secret is masked (libpq password keywords, URI passwords, secret-named assignments and options).
+/// Host, port, user, dbname and application_name stay. <c>ssl_passphrase_command</c> and a dotted extension setting
+/// with a secret-like segment are masked whole, a substring test that can only over-mask. Other core settings such as
+/// <c>password_encryption</c> are not masked by name.</para>
+/// <para>An already-masked marker maps onto itself, so <see cref="Redact"/> is idempotent: the one-time scrub of
+/// stored rows may see redacted values.</para>
 /// </summary>
 public static class PgSettingRedactor
 {
@@ -208,24 +188,17 @@ public static class PgSettingRedactor
         @"(?<=^|\s)(?<kw>sslpassword|password)\s*=\s*(?:'(?:\\[\s\S]|[^'\\])*(?:'|$)" + UnquotedValue + "|" + UnquotedValue + ")",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /// <summary>The password half of a URI's user info, <c>scheme://user:secret@host</c>. A bare <c>user@host</c> does not
-    /// match, and the user name may be empty (<c>postgresql://:secret@host</c>). libpq's <c>isspace</c> is not
-    /// Unicode-aware, so the password may hold a raw space or NBSP. The password class excludes only <c>/</c>, because
-    /// libpq reads user info up to the <c>@</c> before the first <c>/</c> without stopping at <c>?</c> or <c>#</c>, and
-    /// generated passwords hold both. The password runs to the LAST <c>@</c> of the authority, so a password holding
-    /// <c>@</c> is masked whole. A URI with no user info whose query holds an <c>@</c> is read as libpq reads it and
-    /// masked.</summary>
+    /// <summary>The password in a URI's user info, <c>scheme://user:secret@host</c> (the user may be empty). The class
+    /// excludes only <c>/</c>: libpq reads user info up to the <c>@</c> before the first <c>/</c>, past <c>?</c>,
+    /// <c>#</c>,
+    /// spaces and NBSP. It runs to the LAST <c>@</c>, so a password holding <c>@</c> is masked whole.</summary>
     private static readonly TimeBoundPattern UriUserInfoPassword = new(
         @"://(?<user>[^:@/\s\u00A0]*):[^/]*@",
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
 
-    /// <summary>A credential-bearing HTTP header written into a command (<c>curl -H "Authorization: Bearer ..."</c>,
-    /// <c>X-Api-Key: ...</c>, <c>Cookie: ...</c>). The name is any header name that ends in Authorization, Token, Key,
-    /// Secret, Auth, Cookie, Password, Passwd, Passphrase, Pwd or Credential (so <c>{"password": "x"}</c> and
-    /// <c>password: x</c> match), at the start of the text, after whitespace, a quote, or one of <c>{ , ; (</c>. Everything
-    /// after the colon is masked to the closing quote or the end of the line. Only a leading <c>Bearer</c>, <c>Basic</c>,
-    /// <c>Token</c>, <c>Negotiate</c> or <c>NTLM</c> word is kept. A <c>Digest</c> value holds quotes of its own, so it
-    /// is masked to the end of the line.</summary>
+    /// <summary>A credential-bearing HTTP header in a command (<c>curl -H "Authorization: Bearer ..."</c>): any name
+    /// ending in a secret word, masked to the closing quote or end of line. Only a leading auth scheme word is kept. A
+    /// <c>Digest</c> value holds quotes of its own, so it is masked to the end of the line.</summary>
     private static readonly TimeBoundPattern HeaderSecret = new(
         @"(?<=^|[\s""'{,;(])(?<hdr>[\w-]*(?:Authorization|Token|Key|Secret|Auth|Cookie|Password|Passwd|Passphrase|Pwd|Credential))(?<nq>[""']?)[ \t]*:[ \t]*(?<q>[""']?)(?:(?<scheme>(?:Bearer|Basic|Token|Negotiate|NTLM)[ \t]+)(?<val>[^""'\r\n]+)|(?<scheme>Digest[ \t]+)(?<val>[^\r\n]+)|(?<val>[^""'\r\n]+))",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -256,14 +229,11 @@ public static class PgSettingRedactor
         @"(?<=[?&])(?<key>password)=(?:[""'][^""'&#]*(?:[""']|$)|[^&#\s'""]*)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /// <summary>A shell-style or option-style assignment (<c>NAME=value</c>) whose name contains PASS (which covers
-    /// PASSWORD, PASSWD and PASSPHRASE), SECRET, TOKEN, CREDENTIAL, PWD, or a standalone KEY segment, such as
-    /// <c>PGPASSWORD</c>, <c>AWS_SECRET_ACCESS_KEY</c> or <c>WALG_LIBSODIUM_KEY</c> inside an <c>archive_command</c>. KEY is
-    /// bounded by <c>(?&lt;![A-Za-z0-9])</c>/<c>(?![A-Za-z0-9])</c> so it matches only as its own segment, which keeps
-    /// libpq's <c>sslkey=/path</c> unmasked. The value takes the same libpq quoting as <see cref="LibpqPasswordKeyword"/>
-    /// plus double quotes, plus any non-whitespace glued after the closing quote. The leading <c>(?=[\w.-]*=)</c> changes
-    /// no match (#4348). It fails fast once per start position, where a long name-class run with no <c>=</c> would
-    /// otherwise retry <c>[\w.-]*</c> at every position, which is quadratic.</summary>
+    /// <summary>A <c>NAME=value</c> assignment whose name contains PASS, SECRET, TOKEN, CREDENTIAL, PWD or a standalone
+    /// KEY segment. The KEY bounds keep libpq's <c>sslkey=/path</c> unmasked. The value takes libpq quoting, double
+    /// quotes
+    /// and any text glued after the closing quote. The leading <c>(?=[\w.-]*=)</c> fails fast, or a long name run with
+    /// no <c>=</c> is quadratic (#4348).</summary>
     private static readonly TimeBoundPattern AssignmentSecretName = new(
         AssignmentPattern(@"(?<![\w.?&-])", UnquotedValue),
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -331,13 +301,10 @@ public static class PgSettingRedactor
         @"(?<=^|\s)(?:(?<flag>-u|--user|-U|--proxy-user)[\s=]*""(?<user>[^:""]+):(?<val>(?:\\.|[^""\\])*)""|(?<flag>-u|--user|-U|--proxy-user)[\s=]*'(?<user>[^:']+):(?<val>[^']*)'|(?<flag>-u|--user|-U|--proxy-user)[\s=]*(?<user>[^:\s]+):(?<val>(?:""[^""]*""|'[^']*'|\S)+))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /// <summary><c>sshpass -p secret</c>. <c>-p</c> is too short and generic for <see cref="OptionSecretSpaced"/>'s name
-    /// list, so this is scoped to the literal <c>sshpass</c> command name (optionally path-prefixed) and covers
-    /// <c>-p secret</c> and <c>-psecret</c>. Earlier options are allowed before <c>-p</c> (<c>sshpass -v -p x</c>) through a
-    /// non-greedy run of tokens, so <c>sshpass -f file</c> does not match. <c>-p</c> is case-SENSITIVE
-    /// (<c>(?-i:-p)</c>) because sshpass's <c>-P</c> takes a prompt text, and folding them would mask that prompt instead
-    /// of the real value (<c>sshpass -P prompt -p s3</c> masks <c>s3</c>). A quoted value with a space is masked
-    /// whole.</summary>
+    /// <summary><c>sshpass -p secret</c> and <c>-psecret</c>, with earlier options allowed. Scoped to <c>sshpass</c>
+    /// because <c>-p</c> is too generic. <c>-p</c> is case-SENSITIVE: sshpass's <c>-P</c> takes a prompt text, and
+    /// folding
+    /// them would mask the prompt instead of the secret.</summary>
     private static readonly TimeBoundPattern SshpassOption = new(
         @"(?<prefix>(?:^|(?<=/|\s))sshpass(?:\s+\S+)*?\s+)(?-i:-p)\s*(?:""(?<val>[^""]*)""|'(?<val>[^']*)'|(?<val>\S+))",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -438,12 +405,9 @@ public static class PgSettingRedactor
     }
 
     /// <summary>
-    /// Masks the secret out of <paramref name="value"/> per the rules on this type, given the setting's
-    /// <paramref name="name"/>. Never throws. Null in gives null out, and an empty string is returned unchanged.
-    /// <para>Every pattern runs under a bounded match time (#4348): the lookaround-bearing ones under
-    /// <see cref="MatchTimeout"/>, the rest under <see cref="RegexOptions.NonBacktracking"/>, which is linear in the input.
-    /// If ANY pattern times out, the whole value is masked, and <paramref name="onMatchTimeout"/>, if given, is invoked
-    /// with only the setting's NAME, never the value or a fragment of it.</para>
+    /// Masks the secret out of <paramref name="value"/> for the setting <paramref name="name"/>. Never throws.
+    /// <para>Every pattern has a bounded match time or is linear (#4348). On a timeout the whole value is masked and
+    /// <paramref name="onMatchTimeout"/> gets only the setting's NAME, never any of the value.</para>
     /// </summary>
     public static string? Redact(string? name, string? value, Action<string?>? onMatchTimeout = null)
     {

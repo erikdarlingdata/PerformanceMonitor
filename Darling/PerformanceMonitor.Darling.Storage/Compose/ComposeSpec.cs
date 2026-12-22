@@ -36,13 +36,9 @@ public static class ComposeLimits
     public const long MaxQueryStoreWideRows = 6_800_000;
 
     /// <summary>
-    /// The most wide-table rows a panel that reads them TWICE may be expected to read (#5582): a RankedTimeSeries panel that still
-    /// compiles the two-scan text (a <c>query_hash</c> group, a series past <see cref="MaxSingleScanBuckets"/> buckets, or a bucket x
-    /// member product past <see cref="MaxSingleScanBaseRows"/>). The same 45 s budget over 8.19 us per row: 6.53 cold for the first scan,
-    /// 0.13 for the hash aggregate, 1.54 for the second scan, measured WARM because it rereads the same pages through shared buffers.
-    /// Halving the one-scan limit would refuse the flagship "top 10 queries over time, fleet, one day" panel on a day 8% busier than
-    /// measured. A store whose memory cannot hold the window's pages would still stop at the 60 s timeout. The guard improves the
-    /// message, and <c>statement_timeout</c> and <c>temp_file_limit</c> remain the safety limits.
+    /// The most wide-table rows a panel that reads them TWICE may be expected to read (#5582): a RankedTimeSeries panel
+    /// on the two-scan text. The guard only improves the message. <c>statement_timeout</c> and <c>temp_file_limit</c>
+    /// remain the safety limits.
     /// </summary>
     public const long MaxQueryStoreWideRowsTwoScans = 5_400_000;
 
@@ -55,12 +51,10 @@ public static class ComposeLimits
     public const long MaxRawQueryStatsRows = 15_000_000;
 
     /// <summary>
-    /// The most raw <c>collect.procedure_stats</c> rows one composed panel read raw for its whole window may be expected to read (#5811).
-    /// A 24 h fleet panel was measured at about 1.1 us per row, which would allow about 40 million, but per-row costs on large stores
-    /// under collection load reach 3 us (query_stats, <see cref="MaxRawQueryStatsRows"/>), so the cap is 15 million. The estimate counts
-    /// collected rows, so it runs above the rows kept. A panel past the cap refuses at once with the narrower-window text, including a
-    /// window the route cannot serve because its count guard tripped or the source is not yet on the route (#9357). The cap is for an
-    /// UNFILTERED statement: one with an <c>eq</c> filter keeps <see cref="MaxRawFilteredProcedureStatsRows"/>.
+    /// The most raw <c>collect.procedure_stats</c> rows an UNFILTERED composed panel may be expected to read for its
+    /// whole window (#5811). The estimate counts collected rows, so it runs above the rows kept. Past the cap the panel
+    /// refuses with the narrower-window text, even where the route cannot serve the window (#9357). A statement with an
+    /// <c>eq</c> filter uses <see cref="MaxRawFilteredProcedureStatsRows"/>.
     /// </summary>
     public const long MaxRawProcedureStatsRows = 15_000_000;
 
@@ -80,22 +74,17 @@ public static class ComposeLimits
     public const double StampRowWeight = 0.3;
 
     /// <summary>
-    /// The weight of one row of the fleet rollup (<c>collect.query_store_compose_fleet</c>, V239, #7146, #7285), against 1.0 for a wide
-    /// row. Unlike <see cref="StampRowWeight"/> it is per ROW OF THE FLEET TABLE, which keeps one row per stamp time and
-    /// <c>query_hash</c> however many servers fed it, so the servers' wide-row count says nothing about the read. It costs one rollup row,
-    /// 1.89 us against 6.53 us cold (0.29, rounded up to 0.3), and the figure leans toward refusing. The fleet table's served hours are
-    /// counted from its own row count, in <c>QueryStoreWideReadGuard</c>.
+    /// The weight of one fleet rollup row (<c>collect.query_store_compose_fleet</c>, #7146, #7285), against 1.0 for a
+    /// wide row. It is per row of the fleet table, which keeps one row per stamp time and <c>query_hash</c> however many
+    /// servers fed it, so <c>QueryStoreWideReadGuard</c> counts its served hours from its own row count.
     /// </summary>
     public const double FleetRowWeight = 0.3;
 
     /// <summary>
-    /// The weight of a wide row in the raw tail of a panel that reads the fleet rollup (#7353), against 1.0 for a cold wide row. The tail
-    /// is the hours after the stamp's newest built hour, mostly in shared buffers. Counted at the cold rate it made the guard refuse a
-    /// fleet 24 hour panel that ran in 10 to 13 s. Measured cold at 2.91 us per row, 0.45 of 6.53, so 0.5 keeps a margin. The guard
-    /// applies it only when the current day partition has fresh statistics (<c>QueryStoreIntervalPartitions.FreshStatisticsSeconds</c>,
-    /// read from the catalogs with the fleet table's size). Without statistics the same arm took 13.4 us per row, so a partition never
-    /// analyzed counts the tail at 1.0. The hourly ANALYZE in <c>QueryStoreIntervalPartitions</c> and a pass a minute after 00:00 UTC
-    /// keep it fresh. A panel that does not read the fleet rollup keeps the tail at 1.0.
+    /// The weight of a wide row in the raw tail of a panel that reads the fleet rollup (#7353): the tail is mostly in
+    /// shared buffers. It applies only when the current day partition has fresh statistics
+    /// (<c>QueryStoreIntervalPartitions.FreshStatisticsSeconds</c>), else the tail counts at 1.0, as it does for a panel
+    /// that does not read the rollup.
     /// </summary>
     public const double FleetTailRowWeight = 0.5;
 
@@ -108,11 +97,9 @@ public static class ComposeLimits
     public const long MaxSingleScanBaseRows = 1_000_000;
 
     /// <summary>
-    /// The most buckets a Query Store RankedTimeSeries panel may span and still read the wide table once (#5582). The single-scan
-    /// statement holds one row per (bucket, group) in a CTE at about 436 bytes of temp file, so 100 buckets x 30 thousand members would
-    /// write about 1.3 GB against <see cref="TempFileLimit"/> and fail. <see cref="MaxSingleScanBaseRows"/> bounds that product and this
-    /// bounds the series length alone. A longer series, or a <c>query_hash</c> group (one member per statement), compiles the two-scan
-    /// text, whose temp use follows the group count alone.
+    /// The most buckets a Query Store RankedTimeSeries panel may span and still read the wide table once (#5582), so its
+    /// temp file stays under <see cref="TempFileLimit"/>. A longer series, or a <c>query_hash</c> group, compiles the
+    /// two-scan text, whose temp use follows the group count alone.
     /// </summary>
     public const int MaxSingleScanBuckets = 100;
 
@@ -139,23 +126,17 @@ public static class ComposeLimits
     public const int MaxAnnotationEvents = 200;
 
     /// <summary>
-    /// The per-session <c>statement_timeout</c> applied to the <c>viewer</c> and <c>mcp</c> roles, the hard backstop a composed query
-    /// can never exceed (a <c>LIMIT</c> bounds OUTPUT, a group-by scans and sorts before it). Applied in the role PROVISIONING DDL
-    /// (<c>DarlingManagedRoles</c> and <c>tools/provision-roles.sql</c>), not a versioned migration: a role's statement_timeout has no
-    /// probeable schema footprint, so tying it to the schema version would break the viewer's connect-time version gate. A Postgres
-    /// interval literal.
+    /// The <c>statement_timeout</c> of the <c>viewer</c> and <c>mcp</c> roles, the backstop a composed query cannot
+    /// exceed (a <c>LIMIT</c> bounds output only). Set in role provisioning, not a migration: it has no probeable schema
+    /// footprint, so tying it to the schema version would break the viewer's connect-time version gate.
     /// </summary>
     public const string StatementTimeout = "60s";
 
     /// <summary>
-    /// The per-session <c>temp_file_limit</c> applied to the <c>viewer</c> and <c>mcp</c> roles (#4605), the on-disk-spill half of the DoS
-    /// controls beside <see cref="StatementTimeout"/>. A read that would spill past it (a bad join, a sort that outgrew work_mem) is
-    /// cancelled with SQLSTATE 53400 instead of filling the store's volume and starving the collector's writes. Rendered by the same
-    /// renderer as <see cref="StatementTimeout"/> (<c>DarlingManagedRoles.BuildComposeStatementTimeoutSql</c> and
-    /// <c>tools/provision-roles.sql</c>) so provisioning and the control-plane reload cannot disagree. A Postgres size literal,
-    /// superuser-only (<c>PGC_SUSET</c>) like <c>log_min_duration_statement</c> on these roles.
-    /// <para>1 GB: the largest legitimate spill per call seen in the field (summed across leader and workers) was 322 MB, from the
-    /// rollup coverage probe, and the runaway panel #4605 spilled 1,830 MB. No <c>max_parallel_workers_per_gather</c> cap accompanies it.</para>
+    /// The <c>temp_file_limit</c> of the <c>viewer</c> and <c>mcp</c> roles (#4605): a read that would spill past it is
+    /// cancelled with SQLSTATE 53400 instead of filling the store's volume and starving the collector's writes. It is
+    /// superuser-only (<c>PGC_SUSET</c>) and rendered with <see cref="StatementTimeout"/>, so provisioning and the
+    /// control-plane reload cannot disagree.
     /// </summary>
     public const string TempFileLimit = "1GB";
 
@@ -545,12 +526,10 @@ public static class ComposeSpec
     /* ─────────────────────────── range ─────────────────────────── */
 
     /// <summary>
-    /// Validates a definition <c>range</c> object: absent (inherit the caller's default), RELATIVE <c>{hours}</c> (a positive int within
-    /// the window ceiling), or, only where <paramref name="allowAbsolute"/> says so, ABSOLUTE <c>{windowStart, windowEnd}</c> (#2735, a
-    /// notebook cell's pinned window, parsed by <see cref="TryParseUtcInstant"/> like the run path's). Both shapes at once are rejected.
-    /// The absolute pair must be start&lt;end within <see cref="ComposeLimits.MaxWindowHours"/>. There is no clamp-to-now here because the
-    /// write path has no clock (the run path clamps a future end). The view-level range stays relative-only: an absolute window at the
-    /// root would silently fall back to the renderer's 24h default.
+    /// Validates a definition <c>range</c> object: absent (inherit), relative <c>{hours}</c>, or, when
+    /// <paramref name="allowAbsolute"/>, absolute <c>{windowStart, windowEnd}</c> (#2735), never both. There is no
+    /// clamp-to-now because the write path has no clock. The view-level range stays relative-only, because an absolute
+    /// window at the root silently falls back to the renderer's default.
     /// </summary>
     public static (ComposeRange? Range, string? Error) ParseRange(JsonNode? node, bool allowAbsolute = false)
     {

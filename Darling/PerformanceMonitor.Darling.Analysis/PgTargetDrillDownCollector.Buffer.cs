@@ -44,24 +44,14 @@ public sealed partial class PgTargetDrillDownCollector
     internal const double ColdUsageCountCeiling = 1.0;
 
     /// <summary>
-    /// The latest <c>pg_buffer_usage</c> capture in the window, as the top <c>$4</c> relations by buffers
-    /// with the capture-wide totals on every row. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC),
-    /// <c>$4</c> the relation cap, <c>$5</c> the relation-name cap.
-    ///
-    /// <para><b>Latest, taken whole.</b> Residency is a level, not a counter (<c>DarlingPgBufferUsageReader</c>), and the
-    /// pool totals are consistent within one capture, not across captures. The <c>newest</c> CTE picks one
-    /// <c>collection_time</c> and every row is from it.</para>
-    ///
-    /// <para>The totals are window functions over the capture, not a second read, because a share computed against a pool
-    /// that has since moved is wrong. <c>buffers_listed</c> is the sum over the rows the collector kept (it drops
-    /// relations under 8 buffers), so it is at most <c>pool_buffers_used</c> and the payload states both. Kind shares
-    /// split <c>buffers_listed</c> by <c>relkind</c>: <c>r</c>/<c>m</c> heap, <c>i</c> index, <c>t</c> TOAST, everything
-    /// else as other. That includes the NULL kind of a buffer from another database or a shared catalog, which the
-    /// collector keeps because dropping it would understate the fill. Partitioned parents (<c>p</c>/<c>I</c>) have no
-    /// storage.</para>
-    ///
-    /// <para><c>cold_buffers</c> sums relations whose <c>avg_usage_count</c> is at or below <c>$6</c>
-    /// (<see cref="ColdUsageCountCeiling"/>). A NULL average is not cold. Ordered by buffers, then name.</para>
+    /// The latest <c>pg_buffer_usage</c> capture, top $4 relations by buffers with capture-wide totals. $1 server, $2/$3
+    /// window, $5 name cap, $6 cold ceiling (<see cref="ColdUsageCountCeiling"/>). Residency is a level and totals agree
+    /// only within one capture, so every row comes from one capture, and totals are window functions, not a second read.
+    /// <para><c>buffers_listed</c> covers only the rows the collector kept, so it can be below
+    /// <c>pool_buffers_used</c>. A
+    /// NULL kind (another database or a shared catalog) counts as other, so the fill is not understated. A NULL
+    /// average is
+    /// not cold.</para>
     /// </summary>
     public const string PgTargetBufferCompositionSql = @"
 WITH newest AS (
@@ -157,31 +147,15 @@ AND   e.extension_name = 'pg_buffercache'";
 
     /// <summary>
     /// The buffer-composition drill-down (#3691) for a finding whose path carries
-    /// <see cref="PgTargetFactKeys.BufferCachePressure"/>: what the cache holds beside the counters that say it is
-    /// short. The latest <c>pg_buffer_usage</c> capture gives pool fill, the ten largest resident relations with
-    /// their pool and dirty shares, the index, heap and TOAST split, the dirty share, and the share in relations the
-    /// clock sweep evicts first.
-    ///
-    /// <para>The pressure figures are reused from the root fact's metadata, never recomputed.
-    /// <c>PgTargetFactCollector.Buffer.cs</c> stamps <c>miss_share</c>, <c>hit_ratio_suppressed</c>,
-    /// <c>evictions</c>, <c>buffers_alloc</c>, <c>observed_ms</c> and <c>cache_turnovers_per_hour</c>, and
-    /// <see cref="AnalysisFinding.RootFactMetadata"/> carries them here when the composite is the root. When it is on
-    /// the path but not the root the figures are null.</para>
-    ///
-    /// <para>The composite scores at least 0.5 at its concerning line (<c>PgTargetScorer.GradeArm</c>), so "on the path"
-    /// already passes the 0.5 gate, which is kept because the walk is shared. The <c>CONFIG_PG_SHARED_BUFFERS</c>
-    /// advisory that roots alone on a quiet server (0.4) is not enriched.</para>
-    ///
-    /// <para>Nothing to show is a sentence, never an empty array, and which sentence is read, not guessed.
-    /// <c>pg_buffer_usage</c> collects hourly and needs <c>pg_buffercache</c>. A window with no capture is a cadence
-    /// gap (the extension is installed and one <c>max()</c> gives the age of the last capture) or an extension gap
-    /// (<c>pg_extension_availability</c> says <c>available</c> or <c>absent</c>). A missing availability row is
-    /// reported as the cadence arm, since the pass did not read a state.</para>
-    ///
-    /// <para>The summary is folded into the finding's frozen advice here, because <see cref="FactAdvice.PopulateStoryText"/>
-    /// composes the prose from facts alone before any drill-down runs. <see cref="PgTargetAdvice.WithBufferComposition"/>
-    /// writes the words and this method re-freezes them. A finding whose <c>StoryText</c> is empty or legacy is left
-    /// as it was and the payload section still carries the numbers.</para>
+    /// <see cref="PgTargetFactKeys.BufferCachePressure"/>: what the latest <c>pg_buffer_usage</c> capture holds.
+    /// <para>Pressure figures are reused from <see cref="AnalysisFinding.RootFactMetadata"/>, never recomputed, so
+    /// they are
+    /// null when the composite is not the root.</para>
+    /// <para>Nothing to show is a sentence, never an empty array: a cadence gap (hourly collector) or a
+    /// <c>pg_buffercache</c> extension gap, read from <c>pg_extension_availability</c>, where a missing row reads as
+    /// cadence.</para>
+    /// <para>The summary is folded into the frozen advice here, because <see cref="FactAdvice.PopulateStoryText"/> runs
+    /// before any drill-down. An empty or legacy <c>StoryText</c> is left alone.</para>
     /// </summary>
     private async partial Task CollectBufferCompositionAsync(AnalysisFinding finding, AnalysisContext context)
     {
