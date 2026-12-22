@@ -27,19 +27,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
 /// <summary>
-/// #6234: the change watch's worker pass, run on the investigation sweep's tick, for SQL Server targets.
-/// <para><b>Detect, at most once an hour per target.</b> It reads the changes recorded since the target's last detect (the
-/// snapshot readers behind <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and
-/// <c>get_trace_flag_changes</c>, plan forcing by an agent or a person, and restarts and resizes from the
-/// <c>server_properties</c> snapshots, #10253) and records them: each change opens a watch for its server or extends the open
-/// one. The database-scoped configuration diff is the costliest statement the service sends to the store, hence
-/// <see cref="DetectInterval"/>. The last-detect time is in memory only, so a restart detects every target on its first run.
-/// The marks and change keys in the store keep a change from being missed or recorded twice (see
-/// <see cref="DetectLookback"/>).</para>
-/// <para><b>Evaluate, on every run.</b> Every open watch whose window has ended (including one that ended while the service
-/// was down) is compared with the hour before and the same hour a week earlier. When a measure moved, ONE request opens
-/// through the dispatcher's own gate and route (<c>change_watch</c> trigger kind), otherwise the watch closes quietly.
-/// Finding due watches is one indexed read of the small watch table.</para>
+/// #6234: the change watch's pass for SQL Server targets, on the investigation sweep's tick.
+/// <para><b>Detect</b>, at most once per <see cref="DetectInterval"/> per target (the database-scoped config diff is the store's costliest
+/// statement): server and database config, trace flag and plan forcing changes, restarts and resizes (#10253) open or extend a watch for the server. The
+/// last-detect time is in memory, so a restart detects all. Store marks and change keys prevent missed or double
+/// records (<see cref="DetectLookback"/>).</para>
+/// <para><b>Evaluate</b>, every run: each ended watch, including ones that ended while the service was down, is compared with the hour
+/// before and the same hour a week earlier. A moved measure opens ONE <c>change_watch</c> request through the
+/// dispatcher's gate, else the watch closes quietly.</para>
 /// </summary>
 public sealed partial class ChangeWatchPass
 {
@@ -916,11 +911,10 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// #10253: a check of the start time that faulted. The check runs before the claim, so the watch is claimed here and the
-    /// attempt counted: it stays claimed, is retried once the claim is stale, and closes as failed at
-    /// <see cref="ChangeWatchStore.MaxAttempts"/>. An open due watch defers every later change of its server, so a check that
-    /// always faulted would hold those changes unread until they age out of the detect look-back. The warning is logged once the
-    /// claim is held (null means another pass has the watch and the attempt). A fault in the claim itself reaches the caller's
+    /// #10253: a faulted start-time check runs before the claim, so claim here and count the attempt: it is retried once stale and closes
+    /// as failed at <see cref="ChangeWatchStore.MaxAttempts"/>. An open due watch defers every later change of its
+    /// server until they age out of the
+    /// detect look-back. The warning is logged once the claim is held (null: another pass has it). A claim fault reaches the caller's
     /// catch.
     /// </summary>
     private async Task CheckFailedAsync(ChangeWatchRow watch, string message, CancellationToken cancellationToken)

@@ -32,19 +32,14 @@ internal sealed record AddServerFlags(
 }
 
 /// <summary>
-/// #9237: <c>PerformanceMonitorLite.exe --add-server</c> (also <c>--add-servers</c>) adds monitored servers without the window,
-/// like Darling's verb of the same name, for a headless Lite that runs as a user nobody signs in as. It writes the shared servers.json,
-/// stores the password in that user's Credential Manager (target <c>PerformanceMonitorLite_</c> plus the server id) and records that
-/// user's host confirmation.
+/// #9237: <c>--add-server</c> / <c>--add-servers</c> adds servers to a headless Lite without the window, like Darling's verb.
+/// It writes the shared servers.json, the running user's Credential Manager (<c>PerformanceMonitorLite_</c> plus server id) and
+/// that user's host confirmation. Input is JSON on stdin (#9582) or flags for one server.
 ///
-/// <para>Servers come from a JSON array on standard input (fields as Darling's, #9582) or from flags for one server. A password is only
-/// read from standard input, one line when flags name the server: never an argument, never echoed, never logged. There is no password
-/// prompt, because Lite is a GUI-subsystem exe and a shell does not wait for one.</para>
-///
-/// <para>Every entry is checked before anything is written, and each refused entry is reported with its number and host (#9746).
-/// Any refused entry exits with code 1 and no change. A server already listed (same address, database and read-only intent) is updated
-/// in place, with the new password. A running Lite holds the server list in memory and writes it back, so the verb refuses to run
-/// beside one: <c>--stop</c> first.</para>
+/// <para>A password is read only from stdin: never an argument, never echoed, never logged, and no prompt (a shell does not wait
+/// for a GUI-subsystem exe). Every entry is checked before any write. Each refusal is reported with number and host (#9746),
+/// and any refusal exits 1 with no change. A listed server (address, database, read-only intent) is updated in place with the new
+/// password. A running Lite writes its server list back, so the verb refuses beside one: <c>--stop</c> first.</para>
 /// </summary>
 internal static class AddServerCommand
 {
@@ -774,11 +769,9 @@ internal static class AddServerCommand
     }
 
     /// <summary>
-    /// Puts back what a failed run wrote. With no Lite open, the files and credentials go back as they were. Inside a running Lite (#9640)
-    /// the server manager writes the list back itself, so restoring the file would make file and list disagree. The failed entry changes
-    /// nothing: a new one is removed, an updated one is put back (<paramref name="failedUpdateListed"/>, the listed instance, and its saved
-    /// login). Entries saved before it stay saved and the message says which. With <paramref name="everyEntrySaved"/> (only the host
-    /// record write failed) no entry failed and the message says every entry stays saved.
+    /// Undoes a failed run. With no Lite open, files and credentials go back as they were. Inside a running Lite (#9640) the manager
+    /// writes the list, so only the failed entry is undone (new removed, updated put back with its login) and saved entries stay,
+    /// named in the message. With <paramref name="everyEntrySaved"/> (only the host record write failed) all stay.
     /// </summary>
     private static void UndoWrites(TextWriter error, Machine env, ServerManager manager, WriteUndo undo, int reached, SaveLog saved, ServerConnection? failedNew, ServerConnection? failedUpdateListed, bool everyEntrySaved = false)
     {
@@ -819,12 +812,9 @@ internal static class AddServerCommand
     }
 
     /// <summary>
-    /// The settings a listed entry holds that this Windows account's host record does not confirm, which the Add Server window would ask
-    /// about: a Query Store replica, a utility database, a certificate trusted without a check, encryption that is Optional (or weaker
-    /// than the confirmed one), and a kept managed identity client id (<paramref name="keepsManagedIdentityClientId"/>).
-    /// All count as unconfirmed when the record is not for this host. Empty when <paramref name="change"/> is null. #9582: a run that
-    /// gives the encryption mode or certificate trust replaces and confirms it, so <paramref name="replacesEncryption"/> and
-    /// <paramref name="replacesCertificate"/> leave that setting out.
+    /// The listed entry's settings this account's host record does not confirm, which the Add Server window would ask about. All are
+    /// unconfirmed when the record is for another host. Empty when <paramref name="change"/> is null. #9582: a run that gives the
+    /// encryption mode or certificate trust confirms it (<paramref name="replacesEncryption"/>, <paramref name="replacesCertificate"/>).
     /// </summary>
     internal static List<string> UnconfirmedSettings(
         ServerConnection server, ServerHostChange? change, bool keepsManagedIdentityClientId,

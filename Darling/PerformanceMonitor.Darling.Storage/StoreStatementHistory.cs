@@ -16,28 +16,22 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's own statement history (#5097): an hourly snapshot of per-statement DELTAS of the store's <c>pg_stat_statements</c>,
-/// so mean milliseconds per call can be read hour by hour across restarts and resets.
-///
-/// <para>The baseline lives in <c>config.store_statement_baseline</c> and the subtraction happens in SQL, because a top-N history
-/// cannot re-seed from memory: a statement outside last hour's top N has no stored previous row.</para>
-///
-/// <para><c>pg_stat_statements_info.stats_reset</c> is the epoch (<see cref="DecideEpoch"/>). Unchanged: the baseline holds. Changed to
-/// after the previous capture: the reset was inside the interval, so current counters are credited whole. Any other change or no previous
-/// capture: the pass records a baseline and no history. Inside one epoch a fallen counter means the entry was evicted and came back, so it
-/// is credited whole and flagged as a lower bound, which also covers a restart that leaves <c>stats_reset</c> unchanged.</para>
-///
-/// <para>An hour keeps the <see cref="TopStatements"/> by time and the <see cref="TopStatementsByDirtied"/> by dirtied blocks (#9410). The
-/// capture row carries <c>statements_seen</c> and <c>dealloc_delta</c> so a reader can tell when the cap or eviction hid something.
-/// Statements without a query id (the extension hides other roles' ids) are counted in <c>hidden_statements</c> and never keyed.</para>
-///
-/// <para>The snapshot reads through the SECURITY DEFINER <c>config.store_statement_stats_v2()</c> (#9410) and its info companion, never
-/// <c>pg_stat_statements</c> directly. If the functions are missing or not executable, the extension is not loaded, or the role may not
-/// create temporary tables, the pass writes one capture with outcome <c>precondition</c> and no history.</para>
-///
-/// <para>Limits: an evicted entry that came back and passed its old baseline shows <c>current - baseline</c>, an undercount with no flag
-/// (only <c>dealloc_delta</c> hints). <c>first_seen</c> can be an upper bound when an entry was already there but missing from the baseline
-/// (a query id that became visible after a <c>pg_read_all_stats</c> grant, or a renamed role). <c>statements_seen</c> is 0 on a rebaseline.</para>
+/// The store's own statement history (#5097): an hourly snapshot of per-statement DELTAS of <c>pg_stat_statements</c>.
+/// <para>The baseline lives in <c>config.store_statement_baseline</c> and the subtraction happens in SQL: a top-N history cannot
+/// re-seed from memory, as a statement outside last hour's top N has no stored previous row.</para>
+/// <para><c>pg_stat_statements_info.stats_reset</c> is the epoch (<see cref="DecideEpoch"/>). Unchanged: the baseline holds.
+/// Changed to after the previous capture: the current counters are credited whole. Any other change, or no previous capture:
+/// a baseline and no history. Inside one epoch a fallen counter means the entry was evicted and came back (also covers a restart
+/// that keeps <c>stats_reset</c>), so it is credited whole and flagged as a lower bound.</para>
+/// <para>An hour keeps the <see cref="TopStatements"/> by time and the <see cref="TopStatementsByDirtied"/> by dirtied blocks
+/// (#9410). <c>statements_seen</c> and <c>dealloc_delta</c> show when the cap or eviction hid something. Statements with no query
+/// id (other roles' ids are hidden) are counted in <c>hidden_statements</c> and never keyed.</para>
+/// <para>Reads go through the SECURITY DEFINER <c>config.store_statement_stats_v2()</c> (#9410) and its info companion, never
+/// <c>pg_stat_statements</c> directly. If the functions are missing or not executable, the extension is not loaded, or the role
+/// may not create temporary tables, the pass writes one capture with outcome <c>precondition</c> and no history.</para>
+/// <para>Limits: an evicted entry that came back past its old baseline shows an unflagged undercount (<c>dealloc_delta</c> only
+/// hints). <c>first_seen</c> can be an upper bound for an entry missing from the baseline (id newly visible after a
+/// <c>pg_read_all_stats</c> grant, or a renamed role). <c>statements_seen</c> is 0 on a rebaseline.</para>
 /// </summary>
 public static class StoreStatementHistory
 {

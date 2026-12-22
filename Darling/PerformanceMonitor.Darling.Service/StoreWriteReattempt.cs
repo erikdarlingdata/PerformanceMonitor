@@ -19,27 +19,19 @@ namespace PerformanceMonitor.Darling.Service;
 internal readonly record struct StoreWriteOutcome(int RowsWritten, bool Reattempted);
 
 /// <summary>
-/// The once-only re-attempt policy for a collector's store write (#3099), a pure function of two attempt delegates: the host supplies
-/// the COPY, this decides whether a failure gets a second one.
-/// <para>Once, not a loop: the next scheduled cycle is the second retry. The immediate re-attempt saves the sample that would otherwise be
-/// lost on collectors whose <c>WatermarkColumn</c> is the base <c>null</c>.</para>
-/// <para>Both attempts run on the caller's token, and a cancelled token suppresses the re-attempt, so one cannot outlive an orderly stop
-/// while holding a sweep permit and a store connection. The suppression is in the filter, so a write that fails during a stop still
-/// reports its own transport fault.</para>
+/// The once-only re-attempt policy for a collector's store write (#3099). Once, not a loop: the next cycle is the second retry,
+/// and the immediate one saves a sample on collectors with no <c>WatermarkColumn</c>. A cancelled token suppresses it, in the
+/// filter, so a write failing during a stop still reports its own fault.
 /// </summary>
 internal static class StoreWriteReattempt
 {
     /// <summary>
-    /// Whether re-running the batch is sound. Both must hold.
-    /// <para>A transport fault (<see cref="PostgresTransportFault.IsTransportFault"/>) means the connection failed rather than the backend
-    /// replying. A <see cref="Npgsql.PostgresException"/> in the chain would get an identical answer again.</para>
-    /// <para>The COPY's start phase (#3095, <see cref="StoreCopyPhase.Start"/>) means <c>BeginBinaryImportAsync</c> itself faulted, so no row
-    /// started and no <c>CollectorDeltaCalculator</c> baseline moved. Once the row loop begins, a re-run could duplicate the batch and commit a
-    /// fabricated zero delta, which reads as an idle interval and never self-corrects.</para>
-    /// <para>The stamping site is <see cref="DarlingCollectorRunner"/>'s COPY block, pinned by <c>TheCopyWriteStampsTheStartPhaseUntilBeginReturns</c>
-    /// (no site hard-stamps <c>Start</c>). Widening that <c>try</c> or adding a stamp changes what this gate authorises.</para>
-    /// <para><see cref="StoreCopyPhase.Unknown"/> declines (an unstamped exception, and the dimension flush and commit after the COPY, #1767), so a
-    /// missing stamp costs a sample instead of authorising a duplicate.</para>
+    /// Both must hold: a transport fault (a <see cref="Npgsql.PostgresException"/> would answer the same again), and the COPY's start
+    /// phase (#3095, <see cref="StoreCopyPhase.Start"/>), where no row started and no <c>CollectorDeltaCalculator</c> baseline moved.
+    /// Once the row loop begins, a re-run could duplicate the batch and commit a fabricated zero delta.
+    /// <para><see cref="DarlingCollectorRunner"/>'s COPY block stamps the phase (pinned by
+    /// <c>TheCopyWriteStampsTheStartPhaseUntilBeginReturns</c>): widening that <c>try</c> changes what this authorises.
+    /// <see cref="StoreCopyPhase.Unknown"/> declines, including the flush and commit after the COPY (#1767).</para>
     /// </summary>
     internal static bool IsSafeToReattempt(Exception fault) =>
         PostgresTransportFault.IsTransportFault(fault)

@@ -298,11 +298,9 @@ ORDER BY wait_type, 2";
     }
 
     /// <summary>
-    /// Batched sibling of <see cref="GetWaitStatsTrendAsync"/>: the per-second trend for all selected wait types in one query.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series, so <c>seriesCount</c> is always 1 into
-    /// <see cref="TrendBuckets.AutoMinutes"/>. A bucket's rate is summed wait over summed rated seconds, and a bucket with no
-    /// rated collection is dropped (<c>HAVING</c>). When every bucket holds exactly one collection, points are stamped at
-    /// <c>first_collection_time</c> instead of <c>bucket_start</c>. Darling's twin is <c>ViewerDataService.WaitTrendsSql</c> (PR #4304).</para>
+    /// <see cref="GetWaitStatsTrendAsync"/> for several wait types in one query, with the chart point budget applied per series
+    /// (#4234). When every bucket holds one collection, points are stamped at <c>first_collection_time</c>. Darling's twin is
+    /// <c>ViewerDataService.WaitTrendsSql</c> (PR #4304).
     /// </summary>
     public async Task<Dictionary<string, List<WaitStatsTrendPoint>>> GetWaitStatsTrendsByTypesAsync(int serverId, List<string> waitTypes, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -444,12 +442,9 @@ ORDER BY wait_type, 2";
     }
 
     /// <summary>
-    /// The bucketed total-wait trend statement text (#4234), split out of <see cref="GetTotalWaitTrendAsync"/>
-    /// so its shape is checkable without a live DuckDB. $1 server_id, $2/$3 the UTC window (also the GREATEST
-    /// clamp), $4 the bucket width in minutes. <paramref name="exclude"/> is the <c>ignored_wait_types.json</c> exclusion clause
-    /// (<see cref="IgnoredWaitTypes.BuildExclusionClause"/>), inlined as safe-identifier literals.
-    /// <para>A collection's rate is undefined (#3540) when every wait type it reported stored a 0 interval (a restart), so <c>rated</c>
-    /// nulls it. A bucket's rate is summed rated wait over summed rated seconds, and a bucket with no rated collection is dropped by <c>HAVING</c>.</para>
+    /// The bucketed total-wait trend SQL (#4234), split out to be checkable without DuckDB. <paramref name="exclude"/> is inlined as
+    /// safe-identifier literals. A collection whose intervals are all 0 (a restart) has no rate (#3540), and a bucket with no rated
+    /// collection is dropped.
     /// </summary>
     internal static string TotalWaitTrendSql(string exclude) => $@"
 WITH per_collection AS
@@ -830,17 +825,10 @@ LIMIT 2000";
     private static readonly TimeSpan LatestSnapshotFreshness = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// Long-running queries from the latest collection snapshot: sessions whose total elapsed time exceeds the threshold, plus how
-    /// many over-threshold sessions the <paramref name="exclusions"/> knob removed from the same snapshot, split by arm
-    /// (program-name prefix / exact login) (#3653).
-    /// <para>The knob and <paramref name="excludedDatabases"/> (#3742) are applied in the read, ahead of <c>LIMIT</c>.
-    /// Excluded sessions are the longest-running by construction, so a post-read filter lets them fill the cap and hide the
-    /// real long-running query. The <c>candidates</c> CTE flags each row once per arm, the outer query keeps the unflagged
-    /// ones under the cap, and the excluded counts are scalars over the same CTE, so rows and counts describe one snapshot.
-    /// Counts are DISTINCT <c>session_id</c> (a MARS session with two request rows is one session). Each count is taken
-    /// <c>AND NOT</c> the earlier arms (program, login, database), so a session matching several arms counts once and the counts sum
-    /// to the sessions removed. An arm with no entries is the literal <c>FALSE</c>. Database entries match exact and case-insensitive
-    /// (<c>ILIKE</c>), with operands appended after the knob's so no bound ordinal moves.</para>
+    /// Sessions over the elapsed-time threshold in the latest snapshot, plus counts the <paramref name="exclusions"/> knob removed
+    /// (#3653). The knob and <paramref name="excludedDatabases"/> (#3742) apply ahead of <c>LIMIT</c>, or excluded long runners fill
+    /// the cap. Counts are DISTINCT <c>session_id</c> (MARS), each <c>AND NOT</c> the earlier arms (program, login, database), so they
+    /// sum to the sessions removed. Database operands bind after the knob's so no ordinal moves.
     /// </summary>
     public async Task<LongRunningQueryReadResult> GetLongRunningQueriesAsync(
         int serverId,

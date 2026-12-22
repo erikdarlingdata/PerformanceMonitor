@@ -17,25 +17,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The Query Store hints in place (#6581), per database, every pass: <c>sys.query_store_query_hints</c>, SQL Server
-/// 2022 and later and Azure SQL. A hint changes a query's plan like a forced plan does, and nothing else Darling
-/// collects shows one being set or cleared.
-///
-/// <para><b>Marker row.</b> One row per database per pass with every payload column but <c>database_name</c> NULL,
-/// written even when no hint exists, so a reader tells a CLEARED hint from an uncaptured database (same shape as
-/// <see cref="QueryStoreForcedPlansCollector"/>).</para>
-///
-/// <para><b>Databases.</b> The forced-plans collector's. A database whose Query Store is off, in error or a readable
-/// secondary, or that has no <c>sys.query_store_query_hints</c> (a Managed Instance on an older update policy),
-/// returns no result set and writes nothing.</para>
-///
-/// <para><b>Version gate.</b> The view needs SQL Server 2022 (major 16), so <see cref="AppliesTo"/> skips older
-/// targets without a query or a logged error. Azure SQL Database and Managed Instance are never version-gated, and a
-/// Managed Instance without the view is caught by the per-database existence check.</para>
-///
-/// <para><b>Load.</b> One statement per database over <c>sys.query_store_query_hints</c> alone, bounded by
-/// <see cref="MaxRowsPerDatabase"/>, never joined to another Query Store view (#6221). The hint text is user-written
-/// and goes through the statement scrub. Plain table on every store (<see cref="StaysPlainTable"/>).</para>
+/// Query Store hints in place per database (#6581), SQL Server 2022+ and Azure SQL. A marker row (payload NULL but
+/// <c>database_name</c>) is written every pass, so a CLEARED hint differs from an uncaptured database. A database with Query
+/// Store off, in error, readable secondary or without the view writes nothing. The query reads that view alone (#6221), and hint
+/// text goes through the statement scrub.
 /// </summary>
 public sealed class QueryStoreHintsCollector : CollectorDefinitionBase<QueryStoreHintsCollector.Row>
 {

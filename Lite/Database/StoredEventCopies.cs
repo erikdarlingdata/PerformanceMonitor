@@ -14,28 +14,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Reads of the four event tables whose rows a later collection cycle can store again: blocked process reports, long query completions,
-/// system_health events and deadlocks. After the 512 MB reset (ArchiveService.ArchiveAllAndResetAsync), or when the watermark read fails,
-/// the collector reads its fallback window again, so the archive can hold an event's first copy and a later batch a second.
-/// Every read of these tables goes through here and drops the copies after its own filter. Exceptions: an EXISTS, the two last-capture
-/// MAX(collection_time) reads (a later batch's copies move them on purpose), and the deadlock count, bucket and MAX(deadlock_time) forms.
-///
-/// <para>The rule: per identity, every row of the first batch that stored it stays and later copies go (each identity's MIN(collection_time),
-/// joined back on every identity part with IS NOT DISTINCT FROM so a NULL part matches a NULL part). A collector stamps one collection_time
-/// on a run, strictly later than the previous run's (CollectionTimeClock.NextStrictlyAfter), so identical rows of one batch all stay.
-/// The minimum is grouped and not a window, because a window carries every row, XML included, through the operator and a large read
-/// would break Lite's memory_limit.</para>
-///
-/// <para>Deadlocks keep ONE row per identity: a run at an Azure SQL Database master stamps one collection_time on every database, so a deadlock's
-/// telemetry copy and ring-buffer copy can share a batch. The keeper is the one the startup cleanup (DeadlockDuplicateCleanup) keeps: the earliest
-/// collection_time, the lowest deadlock_id breaking a tie. Deadlock COUNT and bucket reads use <see cref="DeadlockDistinctCount"/> over v_deadlocks
-/// instead, and only reads that return deadlock rows use <see cref="Deadlocks"/>.</para>
-///
-/// <para>The rule runs after the read's own filter, not in the archive view, where a collection_time filter could not run below it and the rule
-/// would cover the whole archive. An event_time filter needs nothing more: a copy keeps its first copy's event_time. A collection_time filter passes
-/// its lower bound as <c>collectedFrom</c>, and the rule also reads <see cref="CollectorContext.EventFallbackWindow"/> before it, so a copy inside
-/// the window whose first copy came just before it goes too. This assumes the monitored server's clock (which stamps event_time) is not ahead of the
-/// collector's: if it is, a copy stored just inside the window's start is read though its first copy was stored before it.</para>
+/// Reads of the four event tables (blocked process reports, long query completions, system_health events, deadlocks). The 512 MB
+/// reset or a failed watermark read makes a collector reread its fallback window, so events get stored twice. Every read goes
+/// through here and drops copies after its own filter, except an EXISTS, the two last-capture MAX(collection_time) reads (copies
+/// move them on purpose), and the deadlock count, bucket and MAX(deadlock_time) forms.
+/// <para>Per identity (NULL-safe), the first batch's rows stay and later copies go. A run stamps one collection_time, strictly later
+/// than the last run's, so identical rows of a batch all stay. The minimum is grouped: a window would carry the XML and break Lite's
+/// memory_limit.</para>
+/// <para>Deadlocks keep ONE row per identity, since an Azure master run can store two copies in one batch: earliest
+/// collection_time, then lowest deadlock_id, as DeadlockDuplicateCleanup. Counts use <see cref="DeadlockDistinctCount"/>, only
+/// row reads use <see cref="Deadlocks"/>.</para>
+/// <para>The rule is not in the archive view, where a collection_time filter could not run below it. A copy keeps its first copy's
+/// event_time, so an event_time filter needs nothing more. A collection_time filter
+/// passes <c>collectedFrom</c>, and the rule reads <see cref="CollectorContext.EventFallbackWindow"/> before it. This assumes the
+/// monitored server's clock is not ahead of the collector's.</para>
 /// </summary>
 internal static class StoredEventCopies
 {
