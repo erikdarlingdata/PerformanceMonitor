@@ -20,25 +20,14 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The service's refill of a rollup the ensure sweep rebuilt WITH NO DATA while raw still held rows (#10320). Its refresh
-/// policy reaches only its start offset back, so older days would stay empty, and the raw purge held, until
-/// <c>--backfill-rollups</c>.
-///
-/// <para>The sweep marks each such <see cref="RollupBackfill.Targets"/> rollup in <c>collect.collector_state</c> (server 0,
-/// <see cref="RebuiltRollupRefillOwner"/>). The value is the slice width in buckets, so the refill resumes it.</para>
-///
-/// <para><see cref="RefillRebuiltRollupsAsync"/> works them in <see cref="RollupBackfill.Targets"/> order, each waiting on
-/// its marked sources, newest first. It refreshes the legacy Query Store hourly only while the freeze reads
+/// policy reaches only its start offset back, so older days would stay empty, and the raw purge held.
+/// <para>Each rollup is marked in <c>collect.collector_state</c> (<see cref="RebuiltRollupRefillOwner"/>) with its slice
+/// width, so the refill resumes it. The legacy Query Store hourly is refreshed only while the freeze reads
 /// <see cref="LegacyQueryStoreFreeze.NotReached"/> (#10227).</para>
-///
-/// <para>A slice is a whole number of buckets, up to <see cref="RollupBackfill.SliceWidth"/>. One raw hourly bucket can
-/// cost seconds on a large store, so the width halves after a pass cut mid-slice with the floor unmoved and doubles after
-/// a fast slice. A 55P03 collision with the rollup's refresh policy defers it to the next pass.</para>
-///
-/// <para>A slice lies below the measured floor. A plain refresh materializes only what the invalidation log still covers,
-/// so a slice is forced unless the log covers all of it.</para>
-///
-/// <para>The <c>--backfill-rollups</c> verb plans from the same floor, and TimescaleDB serializes refreshes of one
-/// aggregate (55P03).</para>
+/// <para>Rollups go in <see cref="RollupBackfill.Targets"/> order, each waiting on its marked sources, newest first. The
+/// width halves after a pass cut mid-slice and doubles after a fast slice, since one bucket can be slow.</para>
+/// <para>A plain refresh materializes only what the invalidation log still covers, so a slice the log does not fully
+/// cover is forced.</para>
 /// </summary>
 public static partial class TimescaleSupport
 {
@@ -270,11 +259,9 @@ WHERE c.view_schema = 'collect' AND c.view_name = $1";
         return await floor.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
     }
 
-    /// <summary>The refill's probe of one rollup (#10320): the source's oldest row, the oldest and newest bucket the rollup has
-    /// materialized, and its materialized bytes and approximate row count. <paramref name="materialization"/> is the rollup's
-    /// materialization hypertable, and <c>$1</c> names it as text. The min and max read that hypertable, never the view: a real-time
-    /// view (<c>materialized_only = false</c>) answers them from its source above the watermark too, so an empty rebuilt rollup would
-    /// read as holding its whole source. The newest bucket is the end <see cref="RebuiltRollupRefillSampleSql"/> measures back from.</summary>
+    /// <summary>The refill's probe of one rollup (#10320), <c>$1</c> naming <paramref name="materialization"/> as text. The
+    /// min and max read that hypertable, never the view: a real-time view (<c>materialized_only = false</c>) answers from
+    /// its source above the watermark, so an empty rebuilt rollup would look full.</summary>
     public static string RebuiltRollupRefillProbeSql(string materialization, string source, string sourceTimeColumn, string sourceFilter = "") => $@"
 SELECT
     (SELECT min({sourceTimeColumn}) FROM collect.{source}{sourceFilter}) AS source_oldest,
@@ -283,12 +270,9 @@ SELECT
     approximate_row_count($1::text::regclass) AS materialized_rows,
     hypertable_size($1::text::regclass) AS materialized_bytes";
 
-    /// <summary>The probe's calibration sample (#10320): the distinct buckets and rows the materialization hypertable
-    /// (<paramref name="materialization"/>) holds over <see cref="RebuiltRollupRefillSampleWindow"/> back from its newest bucket. The
-    /// verb's <see cref="RollupBackfill.ProbeSql"/> counts every distinct bucket, a scan that grows with every slice the refill adds.
-    /// <see cref="RebuiltRollupRefillCalibrate"/> turns the sample into bytes per real bucket, so holes are not counted. <c>$1</c> is the
-    /// window's start, bound as a value so the planner excludes every chunk below it. A start computed inside the statement excludes
-    /// none, and a chunk wider than the window is then read whole.</summary>
+    /// <summary>The probe's calibration sample (#10320): distinct buckets and rows of <paramref name="materialization"/> over
+    /// <see cref="RebuiltRollupRefillSampleWindow"/> back from its newest bucket. <c>$1</c> is the window start, bound as a
+    /// value so the planner excludes chunks below it.</summary>
     public static string RebuiltRollupRefillSampleSql(string materialization) => $@"
 SELECT count(DISTINCT bucket) AS sample_buckets, count(*) AS sample_rows
 FROM {materialization}
@@ -312,12 +296,10 @@ SELECT EXISTS (
           JOIN pg_namespace AS n ON n.oid = c.relnamespace
           WHERE n.nspname = i.chunk_schema AND c.relname = i.chunk_name))";
 
-    /// <summary>The calibration the refill hands <see cref="RollupBackfill.Plan"/> (#10320): bytes per bucket the rollup really holds.
-    /// The divisor is the sample's distinct buckets, never the span between the oldest and newest bucket, which counts the holes and so
-    /// under-estimates, the one direction the preflight must not err. The bytes are the sample's share of the materialized bytes by
-    /// rows. With no usable row statistics every byte is charged to the sample, which over-estimates. When the whole span, from
-    /// <paramref name="coverageOldestUtc"/> to <paramref name="newestBucketUtc"/> at <paramref name="bucketWidth"/>, holds more bytes
-    /// per bucket than the sample, the span's density is taken, so a store whose fleet shrank is not under-estimated.</summary>
+    /// <summary>Bytes per bucket the rollup really holds, for <see cref="RollupBackfill.Plan"/> (#10320). Divides by distinct
+    /// buckets, not the span, since holes would under-estimate, which the preflight must not. No row statistics charges all
+    /// bytes to the sample. A denser whole span (<paramref name="coverageOldestUtc"/> to
+    /// <paramref name="newestBucketUtc"/> at <paramref name="bucketWidth"/>) wins, for a store whose fleet shrank.</summary>
     public static RollupBackfillProbe RebuiltRollupRefillCalibrate(
         DateTime? sourceOldestUtc, DateTime? coverageOldestUtc, long sampleBuckets, long sampleRows, long materializedRows, long materializedBytes,
         DateTime? newestBucketUtc = null, TimeSpan bucketWidth = default)
@@ -460,10 +442,10 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// Works the refill markers (#10320), at most <paramref name="maxSlices"/> slices. <paramref name="freeSpace"/> answers the
-    /// disk preflight. <paramref name="budget"/> sets the width rule and bounds the 55P03 wait.
-    /// <paramref name="warnings"/> limits each WARNING to once a UTC day per rollup (null warns every time and drops the lock
-    /// deferral warning). <paramref name="beforeSlice"/> and <paramref name="afterSlice"/> bracket each slice.
+    /// Works the refill markers (#10320), at most <paramref name="maxSlices"/> slices. <paramref name="freeSpace"/> answers
+    /// the disk preflight and <paramref name="budget"/> sets the width rule and bounds the 55P03 wait.
+    /// <paramref name="warnings"/> limits each WARNING to once a UTC day per rollup (null warns every time and drops the
+    /// lock deferral warning). <paramref name="beforeSlice"/> and <paramref name="afterSlice"/> bracket each slice.
     /// <paramref name="clock"/> and <paramref name="utcNow"/> are seams. A failure moves on to the next rollup,
     /// cancellation keeps the markers.
     /// </summary>
