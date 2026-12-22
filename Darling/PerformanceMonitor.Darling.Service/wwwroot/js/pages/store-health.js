@@ -52,12 +52,12 @@ const KIND_LABELS = {
 
 /** The sentence under the tables grid. */
 /** Under the grid when the statistics were never reset: why the per-day columns are empty (#8823). */
-export const RATES_NOTE = "The per-day columns are empty because the statistics were never reset. The counters are older than the last start, so their age is not known. A statistics reset gives rates.";
+export const RATES_NOTE = "Per-day columns are empty because statistics were never reset. A statistics reset gives rates.";
 
-export const ESTIMATE_NOTE = "Empty space is an estimate worked out from table statistics. Measure reads one table and gives a measured figure.";
+export const ESTIMATE_NOTE = "Empty space is estimated from table statistics. Measure reads one table for an exact figure.";
 
 /** The one line that replaces the coverage section when every partition has every index. */
-export const COVERAGE_CLEAN_LINE = "Every partition of every partitioned table has each index of its parent, and none is invalid.";
+export const COVERAGE_CLEAN_LINE = "All partitions have every index of their parent, and none is invalid.";
 
 const upperFirst = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const named = (r) => r.schema_name + "." + r.table_name;
@@ -429,7 +429,7 @@ export function readAtLine(part, asOf, ageSeconds) {
 export function heldLine(heldForSeconds) {
   const held = Number(heldForSeconds);
   return Number.isFinite(held) && held > 0
-    ? "The store's tables and indexes are read at most once every " + spanText(held) + ". A refresh inside that time shows the same read; after it, a refresh shows the last read at once and a new read runs behind it."
+    ? "Table and index figures are read at most once every " + spanText(held) + ". Refreshing sooner shows the same figures."
     : "";
 }
 

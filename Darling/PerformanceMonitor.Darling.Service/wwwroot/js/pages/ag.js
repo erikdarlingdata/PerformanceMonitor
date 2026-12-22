@@ -46,8 +46,7 @@ import { displayNameFor } from "../server-order.js";
    an instance that hosts no AGs (and never run against Azure SQL Database). Say so plainly rather than implying
    something failed. */
 const NO_AGS_MESSAGE =
-  "No Availability Groups observed on any monitored server. The AG collectors write no rows for an instance that " +
-  "hosts none, and they do not run against Azure SQL Database.";
+  "No Availability Groups observed on any monitored server.";
 
 /* A short non-color severity cue so severity is never conveyed by color alone (M2, as on the fleet cards). */
 const SEV_BADGE = { Critical: "CRIT", Warning: "WARN" };
@@ -222,7 +221,7 @@ function rollup(d) {
     moreCardsThanGroups
       ? el("div", {
           class: "meta",
-          text: "Each card below is one reporting server's view of a group, so a group that two or more servers report appears once for each of them.",
+          text: "Each card below is one reporting server's view of a group.",
         })
       : null,
   ]);
