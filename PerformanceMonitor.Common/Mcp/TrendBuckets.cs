@@ -50,20 +50,15 @@ internal readonly record struct TrendBudget(int AutoPoints, int MaxPoints, bool 
 }
 
 /// <summary>
-/// How the windowed trend reads size their points (#3897), shared by both SKUs so the same request buckets the same way on Lite and
-/// Darling. Each point summarizes one fixed-width bucket. The width is chosen so the answer lands near <see cref="McpPointBudget"/>
-/// points, and the caller can name a width (<c>bucket_minutes</c>) up to the read's own cap.
+/// How the windowed trend reads size their points on both SKUs (#3897): one fixed-width bucket each, near <see cref="McpPointBudget"/>
+/// points, or the caller's <c>bucket_minutes</c>.
 ///
-/// <para>The width comes from a ladder (<see cref="LadderMinutes"/>) rather than a division, so a window gets a width a person would
-/// pick and every width divides a day, so no bucket straddles UTC midnight. Both SKUs bucket from <see cref="OriginSql"/>, so a width
-/// that does not divide a day bins the same rows the same way on both.</para>
+/// <para>Widths come from <see cref="LadderMinutes"/> and each divides a day, so no bucket straddles UTC midnight. Both SKUs bucket from
+/// <see cref="OriginSql"/>, so a width that does not divide a day still bins alike.</para>
 ///
-/// <para>Points are counted with the edge bucket (<see cref="PointsFor"/>): a window that does not start on a bucket boundary touches
-/// one more bucket than its length divided by the width, so the count that decides the width and the count that enforces the cap match
-/// what the payload holds.</para>
+/// <para><see cref="PointsFor"/> counts the edge bucket, so the width choice and the cap check match the payload.</para>
 ///
-/// <para>It refuses rather than clamps (#3541): a width out of range, or one that would put more points on the wire than the read's
-/// cap, is answered with <see cref="McpHelpers.Refusal"/> naming the width that would fit.</para>
+/// <para>A width out of range or over the cap is refused, not clamped, naming the width that fits (#3541).</para>
 /// </summary>
 internal static class TrendBuckets
 {
@@ -268,17 +263,14 @@ internal static class TrendBuckets
     }
 
     /// <summary>
-    /// Resolves the bucket width for one read: the caller's <paramref name="requested"/> width when it is in range and fits
-    /// <paramref name="budget"/>'s cap, the ladder's pick for the auto target when none was sent. Returns null when
-    /// <paramref name="bucketMinutes"/> is usable, the refusal envelope when it is not.
+    /// Resolves the bucket width for one read. Returns null when <paramref name="bucketMinutes"/> is usable, else the refusal envelope.
     /// </summary>
-    /// <param name="hoursBack">The window's length (already validated by <see cref="McpHelpers.ValidateWindow"/>).</param>
+    /// <param name="hoursBack">The window length (already validated by <see cref="McpHelpers.ValidateWindow"/>).</param>
     /// <param name="requested">The caller's <c>bucket_minutes</c>; null to size automatically.</param>
-    /// <param name="seriesCount">How many series the answer will carry (1 for a single-series read).</param>
+    /// <param name="seriesCount">How many series the answer will carry.</param>
     /// <param name="budget">The auto target and the explicit cap.</param>
     /// <param name="bucketMinutes">The resolved width, meaningful only when this returns null.</param>
-    /// <param name="narrowHint">The sentence a refusal ends with when even a day-wide bucket cannot bring the window under
-    /// the cap (#7877): what the caller can change, named by the read (a read with a database filter says so).</param>
+    /// <param name="narrowHint">What the refusal says to change when even a day-wide bucket is over the cap (#7877).</param>
     public static string? Resolve(
         int hoursBack, int? requested, int seriesCount, TrendBudget budget, out int bucketMinutes,
         string narrowHint = "Narrow hours_back or move as_of to a shorter window.")

@@ -13,23 +13,16 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_temp</c>: temp-file spill and its <c>work_mem</c> co-fire (#3542, design 3.9).
+/// <c>pg_temp</c>: temp-file spill and its <c>work_mem</c> co-fire (#3542).
 ///
-/// <para>The spill fact is a SPOT fact: spilled bytes per second of observed time against an absolute floor. A
-/// baseline-relative temp-rate z is not among the v1 detectors. Below the floor the fact scores 0, not the formula's
-/// fraction (the <c>GradeArm</c> shape), because <c>BaseSeverity &gt; 0</c> arms <c>work_mem</c> and a trickle of temp
-/// files would otherwise arm the knob fleet-wide.</para>
+/// <para>The spill fact is spilled bytes per observed second against an absolute floor. Below it the score is 0, not a fraction,
+/// because <c>BaseSeverity &gt; 0</c> arms <c>work_mem</c> and a trickle of temp files would arm the knob fleet-wide.</para>
 ///
-/// <para>Both bars are measured (#3691 calibration, per-server <c>temp_bytes</c> per second over
-/// <c>pg_database_stats</c>), the constants carry their percentile, and the facts carry <c>threshold_lineage = 1</c>.
-/// The quantity is engine-neutral but the population is Aurora, so stock PostgreSQL is not measured. No SQL Server
-/// constant is reused: that pass grades tempdb by version store and file usage.</para>
+/// <para>Bars are measured on Aurora (#3691), not stock PostgreSQL, and reuse no SQL Server constant.</para>
 ///
-/// <para>D5, structural: <c>CONFIG_PG_WORK_MEM</c> is not in <see cref="PgTargetFactKeys.ConfigAdvisoryRoots"/> and
-/// its base is 0 unless the collector stamped spill evidence onto it (<see cref="WorkMemSpillBytesPerSecKey"/>, see
-/// <c>PgTargetFactCollector.Database.cs</c>: the shared scorer grades one fact at a time and never amplifies a base
-/// of 0). With the stamp at or above the spill floor it roots at <see cref="ConfigAdvisoryBase"/> and the spill
-/// co-fire amplifier (<see cref="KnobCoFireBoost"/>, 0.4 x 1.25) lifts it to exactly the 0.5 incident line.</para>
+/// <para><c>CONFIG_PG_WORK_MEM</c> has base 0 unless the collector stamped spill evidence
+/// (<see cref="WorkMemSpillBytesPerSecKey"/>), since the scorer never amplifies a base of 0. With it, the co-fire
+/// amplifier lifts it to the incident line (D5).</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -173,16 +166,11 @@ public static partial class PgTargetScorer
     public const double TempCauseBoost = 0.3;
 
     /// <summary>
-    /// The temp chain's Layer-2 amplifiers. <c>CONFIG_PG_WORK_MEM</c> is lifted from the advisory base to the incident
-    /// line by <c>PG_TEMP_SPILL</c> firing (<c>BaseSeverity &gt; 0</c>, the floor, not presence). The spill is
-    /// corroborated by the knob having co-fired and by a <c>PG_BAD_ACTOR_*</c> that wrote temp blocks. Predicates read
-    /// a sibling's <see cref="Fact.BaseSeverity"/> or metadata, never its amplified <see cref="Fact.Severity"/>, which
-    /// would depend on emission order.
+    /// The temp chain's amplifiers. Predicates read a sibling's <see cref="Fact.BaseSeverity"/> or metadata, never the amplified
+    /// <see cref="Fact.Severity"/>, which depends on emission order.
     ///
-    /// <para>The knob co-fire is also an amplifier on the spill. The inference engine roots stories in severity order
-    /// and breaks ties by emission order (config is emitted first). A spill at the floor is 0.5 and the co-fired knob is
-    /// exactly 0.5 (0.4 x 1.25), so the knob would root first and one condition would become two cards. With this boost
-    /// the spill is at least 0.65 whenever the knob fired, so the walk is spill to knob.</para>
+    /// <para>The spill is amplified by the knob too: stories root by severity with ties by emission order (config first), so
+    /// without the boost the knob roots first and one condition becomes two cards.</para>
     /// </summary>
     private static partial List<AmplifierDefinition> TempAmplifiers(string key)
     {

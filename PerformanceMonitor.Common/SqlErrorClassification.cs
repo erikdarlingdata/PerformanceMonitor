@@ -11,15 +11,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The single source of truth for how a SQL Server error number is judged.
-/// <list type="bullet">
-/// <item><see cref="IsTransient"/>: should we retry?</item>
-/// <item><see cref="IsMasterAccessDenied"/>: does this login lack rights to master?</item>
-/// <item><see cref="ShouldFallBackToSingleDatabase"/>: should database-scoped collection go single-DB?</item>
-/// </list>
-/// The last two are different questions (#1631). The retryable set must be disjoint from both: error 40613
-/// sat on the retryable and give-up lists at once (#1506).
-/// Plain integers, no SqlClient dependency, so every project can reference this.
+/// The single source of truth for how a SQL Server error number is judged. <see cref="IsMasterAccessDenied"/> and
+/// <see cref="ShouldFallBackToSingleDatabase"/> are different questions (#1631). The retryable set is disjoint from both (#1506).
+/// Plain integers with no SqlClient dependency, so every project can reference it.
 /// </summary>
 public static class SqlErrorClassification
 {
@@ -47,12 +41,9 @@ public static class SqlErrorClassification
     };
 
     /// <summary>
-    /// Errors meaning a login cannot read <c>master</c>, so Azure SQL DB collectors fall back to the
-    /// connection's own catalog (#857). Entries describe the login's rights, never the server's reachability:
-    /// 40613 (also retryable) and 40615 (a firewall rejection) caused #1506.
-    /// 40615 still triggers the single-database fallback through <see cref="SingleDatabaseFallbackErrorNumbers"/>
-    /// (#1631). 4060 and 18456 stay because a contained user gets them on master, but can also be transient,
-    /// so callers treat the verdict as revocable.
+    /// Errors meaning a login cannot read <c>master</c>, so Azure SQL DB collectors fall back to their own catalog (#857).
+    /// Entries describe the login's rights, never reachability: 40613 and 40615 do not belong (#1506). 4060 and 18456 stay because
+    /// a contained user gets them on master, but they can also be transient, so callers treat the verdict as revocable.
     /// </summary>
     public static readonly IReadOnlySet<int> MasterAccessDeniedErrorNumbers = new HashSet<int>
     {
@@ -64,13 +55,10 @@ public static class SqlErrorClassification
     };
 
     /// <summary>
-    /// Errors after which Azure SQL DB database-scoped collection stops enumerating from <c>master</c> and falls back
-    /// to the connection's own catalog. A superset of <see cref="MasterAccessDeniedErrorNumbers"/> plus 40615.
-    /// 40615 is a firewall rejection at the server, but database-level IP rules are evaluated first, so a client can
-    /// be blocked at the server and allowed at the database. Dropping it from the fallback broke every
-    /// database-scoped collector (#1631).
-    /// The verdict is a revocable throttle: it expires (15 minutes), clears when a server returns from an outage, and
-    /// is skipped when there is no target database. 40613 stays out because it is transient.
+    /// Errors after which Azure SQL DB database-scoped collection stops enumerating from <c>master</c> and uses its own catalog:
+    /// <see cref="MasterAccessDeniedErrorNumbers"/> plus 40615, a server firewall rejection that a database-level IP rule can
+    /// still allow (#1631). The verdict is revocable: it expires, clears when a server returns from an outage, and is skipped with
+    /// no target database. 40613 stays out because it is transient.
     /// </summary>
     public static readonly IReadOnlySet<int> SingleDatabaseFallbackErrorNumbers = new HashSet<int>(
         MasterAccessDeniedErrorNumbers)

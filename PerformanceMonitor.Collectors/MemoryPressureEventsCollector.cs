@@ -126,34 +126,21 @@ OPTION(RECOMPILE);";
     };
 
     /// <summary>
-    /// #7441: how far the record the watermark holds may sit from its stored stamp when this process has no memory of the
-    /// server yet. The query derives <c>sample_time</c> on every poll from <c>SYSUTCDATETIME()</c> minus
-    /// <c>ms_ticks - timestamp</c>, two clocks that run slightly apart (about 60 ppm), so the newest stored record comes back
-    /// above its stored stamp and a strict <c>&lt;= watermark</c> test stored it again on every poll. A fixed tolerance only
-    /// delays the repeat, because a skipped row never moves the watermark and its gap grows on every poll.
-    ///
-    /// <para>Memory is the exact answer and this bound is only the cold-start guess. The query returns each row's raw ring
-    /// buffer <c>timestamp</c>, which does not move with the clocks, and <see cref="ReadAsync"/> remembers the highest raw value
-    /// stored per server (<see cref="ReadMemory"/>). #8981: the memory is persisted through the host's collector state
-    /// (<see cref="MemoryStateKey"/>), so the guess runs only when the state is absent.</para>
-    ///
-    /// <para>The guess is the row nearest the watermark by absolute gap. It is not exact: shared skew moves every row the same
-    /// way, so it picks the held row only when no older record sits within twice the skew of it. Otherwise the held record is
-    /// stored once more, then memory is set and later reads skip by raw value. The bound also stops the nearest row being taken
-    /// for the held record after that record has aged out of the ring buffer. 10 minutes is what 60 ppm builds up in about
-    /// 116 days. <see cref="CpuUtilizationCollector"/> keeps its own fixed tolerance (#5644) because its records arrive every
-    /// minute, so its watermark moves.</para>
+    /// #7441: how far the record the watermark holds may sit from its stored stamp on a cold start. <c>sample_time</c> is derived
+    /// each poll from two clocks that drift apart, so a strict <c>&lt;= watermark</c> test re-stored the newest record forever, and
+    /// a fixed tolerance only delays that, since a skipped row never moves the watermark.
+    /// <para>Memory of the raw ring buffer <c>timestamp</c>, which does not drift, is the exact answer (<see cref="ReadMemory"/>,
+    /// persisted per #8981 through <see cref="MemoryStateKey"/>). This bound only guesses the held row as the nearest by absolute
+    /// gap, so at worst it is stored once more. It also stops the nearest row standing in for a held record aged out of the buffer.
+    /// <see cref="CpuUtilizationCollector"/> keeps a fixed tolerance (#5644): its records arrive every minute.</para>
     /// </summary>
     internal static readonly TimeSpan HeldRecordMaxSkew = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// What the last read left for a server. <c>StartTime</c> is the instance start time that read saw
-    /// (<c>sys.dm_os_sys_info.sqlserver_start_time</c>): a different value means a restart or reboot, so the raw ring buffer
-    /// timestamps are a new series. A VM suspend or clock step moves <c>sample_time</c> but not this value or the raw
-    /// timestamps. <c>Confirmed</c> is the highest raw timestamp known to be stored or dropped for good, and every row at or
-    /// below it is skipped. <c>Pending</c> is the highest raw timestamp the last read handed to the host to store. It becomes
-    /// <c>Confirmed</c> only when the next read sees the watermark past <c>PendingBasis</c> (the watermark the last read ran
-    /// under), because the host moves the watermark only after a write succeeds and a failed write must find its rows again.
+    /// What the last read left for a server. A different <c>StartTime</c> (<c>sqlserver_start_time</c>) means a restart, so raw
+    /// timestamps are a new series. A VM suspend or clock step moves <c>sample_time</c> only. Rows at or below <c>Confirmed</c> are
+    /// skipped. <c>Pending</c> becomes <c>Confirmed</c> only when the watermark passes <c>PendingBasis</c>, since the host moves it
+    /// only after a successful write and a failed write must find its rows again.
     /// </summary>
     private sealed record ReadMemory(DateTime StartTime, long? Confirmed, long? Pending, DateTime? PendingBasis);
 

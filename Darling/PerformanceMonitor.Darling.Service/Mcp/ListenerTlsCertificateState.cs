@@ -11,43 +11,26 @@ using System;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// One network listener's live TLS-certificate facts, published by that listener's host when it loads the certificate
-/// and observed by the worker's alert sweep (#3514, #5288). The expiry belongs to the served certificate, which only the
-/// host knows, not to anything on disk.
+/// One network listener's live TLS certificate facts, published by its host at load and read by the worker's alert sweep (#3514). One
+/// subclass per listener, so a certificate two listeners serve raises two alerts that resolve separately (#5288).
 ///
-/// <para>One subclass per listener, each its own singleton: <see cref="WebTlsCertificateState"/> and
-/// <see cref="McpTlsCertificateState"/>. Each listener makes its own fail-closed decision and has its own self-alert, so a
-/// certificate both serve is published twice and the two alerts stand and resolve separately (#5288).</para>
+/// <para>It describes the served certificate, not the file: the host loads it once, so a new file on disk changes nothing until restart. It
+/// is published even when refused as expired, so the worker can raise the Critical.</para>
 ///
-/// <para>Served certificate, not the file: exposure is file-defined and restart-only, so the host loads the certificate
-/// once. A fresh certificate dropped on disk without a restart leaves the old one serving, which will lapse and take the
-/// listener to loopback-only. It is published even when the host refused it for lifetime (expired at start), so the
-/// worker can still raise the Critical.</para>
+/// <para>The host's refusal is carried, not re-derived (#3517): a not-yet-valid certificate is judged once at load, so a worker judging
+/// <c>NotBefore</c> later would resolve an alert on a listener still unreachable. A load failure publishes a verdict too
+/// (<see cref="PublishLoadRefusal"/>), because null reads as healthy.</para>
 ///
-/// <para>The snapshot carries the host's refusal decision, not only the dates (#3517). Expiry is the worker's to
-/// derive because the certificate lapses while the process runs. Not-yet-valid is judged once, at load: the host refused
-/// and bound loopback-only until the next start, so a worker re-deriving from <c>NotBefore</c> would call the listener
-/// healthy once the clock crossed the date and resolve an alert about a listener still unreachable. The host says what it
-/// decided (<see cref="Snapshot.RefusedNotYetValid"/>) and the worker repeats it.</para>
-///
-/// <para>One writer (the host's start path), one reader (the worker's sweep), and the state is one immutable record
-/// reference swapped atomically. Null until the host publishes. Loopback-only installs and an unconfigured or
-/// misconfigured <c>tls</c> block leave it null, which the worker reads as "no LAN TLS certificate to watch".</para>
-///
-/// <para>A load failure publishes a verdict instead of clearing, because null reads as healthy (a stopped listener, no
-/// TLS) and resolves a standing expiry alert. A certificate that cannot be loaded (a changed password, a mismatched key)
-/// leaves the listener loopback-only, so the host says so (<see cref="PublishLoadRefusal"/>) and the worker repeats it,
-/// as for <see cref="Snapshot.RefusedNotYetValid"/>.</para>
+/// <para>One writer, one reader, one immutable record swapped atomically. Null until published, and for loopback-only or unconfigured
+/// TLS.</para>
 /// </summary>
 public abstract class ListenerTlsCertificateState
 {
-    /// <summary>A published snapshot of one listener's loaded TLS certificate. <see cref="NotBeforeUtc"/> and
-    /// <see cref="NotAfterUtc"/> are normalized to UTC by the publisher (X.509 <c>NotBefore</c> and <c>NotAfter</c> are
-    /// local times). <see cref="RefusedNotYetValid"/> is the host's load-time verdict that the certificate's window had
-    /// not opened, so it declined to serve it and the listener is loopback-only (#3517). It stays true until the host
-    /// publishes again or clears. <see cref="LoadRefusal"/> is the reason the configured certificate could not be loaded
-    /// at all (a wrong password, a mismatched key, an unreadable file), null when it loaded. The date and identity fields
-    /// of such a snapshot are blank and mean nothing.</summary>
+    /// <summary>A listener's loaded certificate. Times are UTC (X.509 <c>NotBefore</c>/<c>NotAfter</c> are local).
+    /// <see cref="RefusedNotYetValid"/>
+    /// is the host's load-time verdict and stays true until it publishes again or clears (#3517). <see cref="LoadRefusal"/> is why the
+    /// certificate could not load, null when it did. The date and identity fields of such a snapshot are
+    /// blank.</summary>
     public sealed record Snapshot(
         DateTimeOffset NotBeforeUtc,
         DateTimeOffset NotAfterUtc,
@@ -80,13 +63,10 @@ public abstract class ListenerTlsCertificateState
     /// Start in one supervisor tick and re-publishes before the next sweep, so no resolution flickers.</summary>
     public void Clear() => _current = null;
 
-    /// <summary>The failed start's counterpart of <see cref="Clear"/> (the owning host only), for a start that adopted a
-    /// certificate and stopped short of serving it (port in use, store credential not ready). It withdraws the facts of a
-    /// usable certificate so the worker stops alerting about one nothing serves. It keeps a refusal: a load refusal, a
-    /// not-yet-valid refusal or an expired certificate (<see cref="Snapshot.NotAfterUtc"/> at or before
-    /// <paramref name="nowUtc"/>), because the listener is loopback-only on that verdict and a cleared state reads as the
-    /// healthy "no certificate to watch", which would resolve the Critical. The verdict stays until a successful load
-    /// publishes over it or the listener stops (<see cref="Clear"/>).</summary>
+    /// <summary><see cref="Clear"/> for a start that adopted a certificate but never served it (owning host only). It keeps a load refusal,
+    /// a not-yet-valid refusal or an expired certificate (at or before <paramref name="nowUtc"/>): the listener is
+    /// loopback-only on that verdict,
+    /// and a cleared state would resolve the Critical.</summary>
     public void ClearUnlessRefusal(DateTimeOffset nowUtc)
     {
         var current = _current;

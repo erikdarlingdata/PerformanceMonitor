@@ -19,11 +19,10 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Inventory facts: edition, product version/level, storage, HADR/cluster flags, host OS and AG replica role. Every value comes from
-    /// SERVERPROPERTY scalars or OBJECT_ID-guarded dynamic SQL that needs NO special permission, so this succeeds for any connected login, even an
-    /// Azure SQL DB login lacking VIEW DATABASE STATE. The five hardware columns (reader indices 4, 5, 6, 8, 9) are typed-NULL placeholders filled
-    /// by a separate <see cref="HardwareQueryText"/> read, which keeps the reader column order. sys.dm_os_sys_info is NOT referenced so a
-    /// permission gap cannot sink the whole inventory row (#1535).
+    /// Inventory facts. Every value needs no special permission, so any connected login succeeds, even an Azure SQL DB one lacking VIEW
+    /// DATABASE STATE. Hardware columns are typed NULLs that keep the reader's column order.
+    /// <see cref="HardwareQueryText"/> fills them, so that sys.dm_os_sys_info is never referenced here and a permission
+    /// gap cannot sink the row (#1535).
     /// </summary>
     internal const string InventoryQueryText = @"
 DECLARE
@@ -100,13 +99,9 @@ SELECT
     @ag_role;";
 
     /// <summary>
-    /// Hardware facts from sys.dm_os_sys_info: CPU count, physical memory, start time, socket/core topology, host type and uptime. That DMV needs VIEW SERVER
-    /// STATE (VIEW DATABASE STATE on Azure SQL DB), so it runs in its OWN best-effort read and a permission gap loses only these fields, never
-    /// the inventory row (#1535). The uptime is two tick counts of the same DMV row, so no wall clock (which a daylight saving change shifts by
-    /// an hour) enters it (#7176).
+    /// Hardware facts need VIEW SERVER STATE (VIEW DATABASE STATE on Azure SQL DB), so they are a separate best-effort read (#1535).
+    /// The uptime is two tick counts of one DMV row, and this subtracts it from a UTC instant, so no DST shift enters it (#7176).
     /// </summary>
-    /// <summary>The UTC start instant for an uptime the server counted in ticks. Plain subtraction from a UTC instant: no zone, so a start
-    /// before a daylight saving change is exactly as far back as the tick count says (#7176).</summary>
     internal static DateTime StartUtcFromUptimeSeconds(double uptimeSeconds, DateTime utcNow) => utcNow.AddSeconds(-uptimeSeconds);
 
     internal const string HardwareQueryText =
@@ -221,17 +216,10 @@ SELECT
         decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null);
 
     /// <summary>
-    /// Collected metrics (CPU, storage, idle DBs, provisioning status) for EVERY server in the local DuckDB in ONE round trip (#4227, parity
-    /// with Darling's fleet merge). A server with a collected <c>server_properties</c> row but no rows in any of the five source tables still
-    /// gets an entry with all fields null, as the per-server statement's anchor row did.
-    ///
-    /// <para>The set of servers is the ones with a collected <c>server_properties</c> row, not the <c>servers</c> table: nothing in this SKU
-    /// inserts into <c>servers</c>, so driving from it returns an empty dictionary and the Server Inventory never gets its collected overlay.
-    /// The set also holds a server removed from the monitor list until retention purges its rows. The caller looks servers up by id from its
-    /// own list, so those entries are never read.</para>
-    ///
-    /// <para>One statement instead of one read per server: each per-server read pays its own connection open and read-lock acquisition, a cost
-    /// this pays once for the whole fleet.</para>
+    /// Collected metrics for every server in the local DuckDB in one read (#4227). A server with a <c>server_properties</c> row and no
+    /// source rows still gets an entry, all fields null. The set comes from <c>server_properties</c>, not
+    /// <c>servers</c>, which nothing in this SKU inserts into.
+    /// A removed server stays until retention purges it, which is harmless because callers look up by their own server ids.
     /// </summary>
     public async Task<Dictionary<int, ServerMetricsRow>> GetServerMetricsAsync()
     {
@@ -451,11 +439,9 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
     }
 
     /// <summary>
-    /// The Server Inventory health score for one fleet-read row: the SAME score the Utilization tab shows for that server, from the same inputs
-    /// over the same window (<see cref="FinOpsHealthCalculator.Score"/>): the 24-hour p95 CPU, the newest memory row's buffer pool over its
-    /// physical memory, and the free share of the newest database-size snapshot. Null (the cell says Not collected) when the window holds no
-    /// CPU sample or the server has no memory row (no Utilization card either). Ordinals: 1 avg CPU, 5 p95 CPU, 14 physical memory,
-    /// 15 buffer pool, 16 memory row time, 17 allocated MB, 18 free MB.
+    /// The inventory health score for one fleet-read row, the same score and inputs as the Utilization tab
+    /// (<see cref="FinOpsHealthCalculator.Score"/>).
+    /// Null (Not collected) with no CPU sample in the window or no memory row.
     /// </summary>
     internal static int? FleetHealthScoreFor(System.Data.Common.DbDataReader reader)
     {
@@ -472,14 +458,8 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
     }
 
     /// <summary>
-    /// The provisioning verdict for one fleet-read row, or null when the server has no CPU sample in the 24-hour window (its average CPU is NULL).
-    ///
-    /// <para>Null, not a verdict from zeros: with nothing to average, <c>Evaluate</c> reads 0% CPU and calls the server OVER_PROVISIONED,
-    /// telling a server that sent no CPU sample to shrink. The Server Inventory grid shows a null status as Not collected. A logical server's
-    /// master gets the N/A verdict, a secondary gets NOT_JUDGED_SECONDARY (#7705), under <see cref="ProvisioningVerdict.MinSamples"/> samples the
-    /// verdict is NOT_ENOUGH_DATA, and high stolen memory is UNDER_PROVISIONED (#6139). Ordinals match the fleet SELECT: 1 avg CPU, 4 max CPU,
-    /// 5 p95 CPU, 6 max workers, 7 current workers, 8 grant waiters, 9 grant timeouts, 10 forced grants, 11 grant utilization, 12 engine edition,
-    /// 13 edition, 15 buffer pool, 19 CPU sample count, 20 total server memory, 21 the AG replica role.</para>
+    /// The provisioning verdict for one fleet-read row, null when the 24-hour window has no CPU sample: judging zeros would call the server
+    /// OVER_PROVISIONED. See <c>Evaluate</c> for the verdicts (#7705, #6139).
     /// </summary>
     internal static string? FleetProvisioningStatusFor(System.Data.Common.DbDataReader reader)
     {

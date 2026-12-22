@@ -12,26 +12,14 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_bloat</c>: table and index bloat TRENDS. <c>PG_BLOAT_TREND</c> reads the hourly <c>pg_table_bloat_stats</c>
-/// samples and <c>PG_INDEX_BLOAT_TREND</c> the daily <c>pg_index_bloat</c> samples. The bar is on GROWTH of the estimate
-/// across a lookback, never a point estimate, and a sparse series states its sample count in metadata.
-///
-/// <para>A spot percentage is never graded. The fleet calibration (#3691) showed small heaps and indexes dominate the
-/// high estimates, because the column-width arithmetic is noise against a handful of pages, so a percentage without a
-/// size floor would page on most servers (the trap of #2542). Heaps and indexes under the size floor are never graded,
-/// and a percentage is spoken only as growth of the BYTES estimate against its own earlier value.</para>
-///
-/// <para>Lineage: the growth line, size floors and lookback are <b>measured</b> from that calibration, which used
-/// Aurora PostgreSQL. Growth of a bytes estimate is engine-neutral, so it stands in for stock PostgreSQL. The CRITICAL
-/// line sits above anything routine. A fact graded through these carries <c>threshold_lineage = 1</c>. The three-sample
-/// minimum for a daily-cadence trend is <b>unmeasured</b>, and an index fact held back by it carries
-/// <c>threshold_lineage = 0</c>.</para>
-///
-/// <para>Metadata contract with the collector (<c>PgTargetFactCollector.Bloat.cs</c>): the keys below are the whole
-/// interface between the read and the grade, and the advice partial reads the same names. A missing key reads as 0
-/// through <c>GetValueOrDefault</c>, which every gate here treats as "does not fire". The top-3 objects ride on
-/// <see cref="Fact.Ranked"/>, each with its own <c>growth_bytes</c> / <c>growth_pct</c> / <c>dead_tuples</c>.
-/// <see cref="Fact.Metadata"/> stays doubles-only.</para>
+/// <c>pg_bloat</c>: table and index bloat TRENDS, from <c>pg_table_bloat_stats</c> (<c>PG_BLOAT_TREND</c>) and
+/// <c>pg_index_bloat</c> (<c>PG_INDEX_BLOAT_TREND</c>). A spot percentage is never graded: column-width arithmetic is noise
+/// on a few pages (#2542, #3691). Only growth of the bytes estimate is, above the size floors.
+/// <para>The growth line, size floors and lookback are <b>measured</b> on Aurora PostgreSQL (#3691) and carry
+/// <c>threshold_lineage = 1</c>. The index sample minimum is <b>unmeasured</b>: a fact it holds back carries <c>0</c>.</para>
+/// <para>The metadata keys below are the whole contract with <c>PgTargetFactCollector.Bloat.cs</c> and the advice partial.
+/// A missing key reads as 0, which every gate treats as "does not fire". The top objects ride on <see cref="Fact.Ranked"/>,
+/// and <see cref="Fact.Metadata"/> stays doubles-only.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -74,11 +62,9 @@ public static partial class PgTargetScorer
     public const long BloatSizeFloorBytes = 64L * 1024 * 1024;
 
     /// <summary>
-    /// Samples an INDEX needs inside the lookback before its trend is graded. The index collector is daily, and three is
-    /// the first count with a middle to disagree with the ends. Lineage: <b>unmeasured</b>, chosen, not measured. Calibrate
-    /// against <c>pg_index_bloat</c> before the next release. An index fact held back by this gate carries
-    /// <c>threshold_lineage = 0</c> and <see cref="BloatUnavailableReasonKey"/> = <see cref="BloatReasonInsufficientSamples"/>.
-    /// The hourly table read has no such gate, and the fact states its sample count either way.
+    /// Samples an index needs inside the lookback before its trend is graded (the table read has no such gate).
+    /// <b>unmeasured</b>, chosen: three is the first count with a middle to disagree with the ends. A fact held back carries
+    /// <c>threshold_lineage = 0</c> and <see cref="BloatReasonInsufficientSamples"/> in <see cref="BloatUnavailableReasonKey"/>.
     /// </summary>
     public const int IndexBloatMinimumSamples = 3;
 
@@ -180,11 +166,9 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// The trend grade, shared by both facts: nothing without a graded object, nothing under the size floor (re-applied so
-    /// a hand-built fact cannot bypass the collector's bind), nothing under the growth line on EITHER arm. Then the shared
-    /// ramp from 0.5 at the bytes line to 1.0 at the critical line. An earlier estimate of zero passes the fraction arm, so
-    /// the bytes line decides alone. Stamps <c>threshold_lineage = 1</c> on a graded fact and <c>0</c> on an index fact
-    /// held back by the chosen sample minimum.
+    /// The trend grade for both facts. No object, under the size floor (re-applied so a hand-built fact cannot bypass the
+    /// collector's bind) or under the growth line on EITHER arm scores nothing. An earlier estimate of zero passes the
+    /// fraction arm. <c>threshold_lineage</c> is 1 on a graded fact, 0 on an index fact held back by the sample minimum.
     /// </summary>
     private static double ScoreBloatTrend(Fact fact, bool isIndex)
     {
@@ -227,13 +211,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The object names a bloat fact carries (the worst in <see cref="Fact.ObjectName"/> and every object on
-    /// <see cref="Fact.Ranked"/>), for the same-object co-fire predicates. Public because the graph and the advice read
-    /// the same set. An index fact's names are <c>schema.table.index</c>, and <paramref name="parentTables"/> returns their
-    /// <c>schema.table</c> prefix so an index can be matched to its table's fact.
-    ///
-    /// <para><see cref="Fact.ObjectName"/> is unioned in rather than assumed to be <c>Ranked[0]</c>, because a hand-built
-    /// fact can name an object without ranking anything.</para>
+    /// The object names a bloat fact carries, for the graph and advice co-fire predicates. With <paramref name="parentTables"/>
+    /// an index name <c>schema.table.index</c> gives its <c>schema.table</c>. <see cref="Fact.ObjectName"/> is unioned in
+    /// because a hand-built fact can name an object without ranking anything.
     /// </summary>
     public static HashSet<string> BloatNamedObjects(Fact fact, bool parentTables = false)
     {
@@ -270,11 +250,9 @@ public static partial class PgTargetScorer
         string.IsNullOrEmpty(backlog.ObjectName) || BloatNamedObjects(bloat).Contains(backlog.ObjectName);
 
     /// <summary>
-    /// Layer-2 amplifiers for the bloat family: bloat is the DAMAGE whose cause is the backlog (dead tuples autovacuum did
-    /// not reclaim), and a held horizon makes them unreclaimable. Boost values are <b>unmeasured</b>, chosen, not measured.
-    /// Calibrate against co-fire rates before the next release. Every predicate reads the sibling's
-    /// <see cref="Fact.BaseSeverity"/>, never <see cref="Fact.Severity"/>. No config co-fire: <c>fillfactor</c> is per-object
-    /// and no server knob makes a table bloat.
+    /// Layer-2 amplifiers for bloat: the dead-tuple backlog causes it, and a held horizon makes it unreclaimable. Boosts are
+    /// <b>unmeasured</b>, chosen. Every predicate reads the sibling's <see cref="Fact.BaseSeverity"/>, never
+    /// <see cref="Fact.Severity"/>. No config co-fire: <c>fillfactor</c> is per-object and no server knob makes a table bloat.
     /// </summary>
     private static partial List<AmplifierDefinition> BloatAmplifiers(string key) => key switch
     {
