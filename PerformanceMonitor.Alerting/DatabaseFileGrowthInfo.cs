@@ -11,20 +11,12 @@ using System;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One database file's current size, its growth over a lookback window, and the volume it sits on (#2349).
-///
-/// <para>It sits between two alerts that look at disk. <c>tempdb Space</c> fires on reserved / (reserved + unallocated), and
-/// autogrowth adds unallocated extents, so the percentage FALLS as tempdb balloons. <c>Volume Free Space</c> fires only when the
-/// drive is nearly full, and cannot attribute the space to one file.</para>
-///
-/// <para>Both gates come from one read. <see cref="GrowthMb"/> is measured against a sample from the lookback window rather than
-/// tracked in memory, so there is no per-file state to keep.</para>
-///
-/// <para><b>A row is an observation and carries its own identity (#3636).</b> "Grew at least X MB inside the lookback" is a fact
-/// about two COLLECTIONS, and <c>database_size_stats</c> lands one per HOUR. The engine re-reads the same rows every ~30 s with a
-/// 5-minute cooldown, so without <see cref="ObservedAtUtc"/> the rise arm could not tell "still growing" from "no new data yet":
-/// one hourly observation could give up to twelve cards (#3579 found the same mechanism in the forced-plan alert). The level gate
-/// does not use it: a file at 80% of its volume IS still at 80% every pass, and re-fires on the cooldown by design.</para>
+/// One database file's size, growth over a lookback window and volume (#2349). It covers what <c>tempdb Space</c> misses (its
+/// percentage FALLS as autogrowth adds unallocated extents) and what <c>Volume Free Space</c> misses (only near full, no file named).
+/// <see cref="GrowthMb"/> compares with a stored sample, so there is no per-file state in memory.
+/// <para>Growth is an observation about two COLLECTIONS (<c>database_size_stats</c> lands hourly), so the row carries its identity
+/// (<see cref="ObservedAtUtc"/>, #3636): without it the rise arm cannot tell "still growing" from "no new data", and one
+/// observation gives many cards. The level gate does not use it: a full file stays full and re-fires on the cooldown by design.</para>
 /// </summary>
 public class DatabaseFileGrowthInfo
 {
@@ -77,14 +69,11 @@ public class DatabaseFileGrowthInfo
         GrowthWindowMinutes > 0 ? GrowthMb / (GrowthWindowMinutes / 60.0) : 0;
 
     /// <summary>
-    /// The <c>collection_time</c> of the NEWEST sample for this file (the collector's clock), which is the identity of the
-    /// observation this row reports (#3636). The same stamp for the same file is one observation surfacing twice, not two growth
-    /// events. The engine keeps the stamp it last alerted on per (server, database, file) and does not re-fire the RISE gate on
-    /// the same one regardless of cooldown (the guard of <c>ForcePlanFailureInfo.ObservedAtUtc</c>, #3579). The LEVEL gate never
+    /// The <c>collection_time</c> of the NEWEST sample for this file (the collector's clock): the identity of the observation this row
+    /// reports (#3636). The engine keeps the stamp it last alerted on per (server, database, file) and does not re-fire the RISE gate on
+    /// the same one, whatever the cooldown (the guard of <c>ForcePlanFailureInfo.ObservedAtUtc</c>, #3579). The LEVEL gate never
     /// consults it.
-    ///
-    /// <para>Nullable so an adapter that does not supply it degrades to the cooldown repeat rather than to silence: a <c>null</c>
-    /// never equals a remembered stamp, so the cooldown alone rate-limits it. Both shipped adapters supply it.</para>
+    /// <para>Nullable so an adapter without it repeats on the cooldown instead of going silent. Both shipped adapters supply it.</para>
     /// </summary>
     public DateTime? ObservedAtUtc { get; set; }
 }

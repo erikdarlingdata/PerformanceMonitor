@@ -15,18 +15,14 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// Step 0 of every pass (#3538 A2): stamps <see cref="AnalysisContext.Coverage"/> from the wait-stats collection series and,
-    /// when the window was only partly observed, emits the <see cref="WindowCoverage.FactKey"/> context fact.
-    /// Every rate and fraction fact below divides by this stamp. Darling's <c>PgFactCollector.CollectObservedCoverageAsync</c>
-    /// is the twin and the SQL is byte-identical. <see cref="WindowCoverage"/> carries the measurement's argument.
-    ///
-    /// <para><c>$4</c> is the window start minus the gap policy so the first in-window row finds its predecessor.
-    /// <c>$5</c> is <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, bound so this read and the delta calculator
-    /// agree where "observed" ends. The lead-in and tail gaps are finished in C# because the row set cannot see the window's edges.</para>
-    ///
-    /// <para>It lives here, not in <c>AnalysisService</c>, so every path that collects facts gets the stamp before the first
-    /// division. It carries no catch: a store that cannot answer should fail the pass loudly, not degrade into "unobserved",
-    /// which would report a dead collector.</para>
+    /// Step 0 of every pass (#3538): stamps <see cref="AnalysisContext.Coverage"/> from the wait-stats series and emits the
+    /// <see cref="WindowCoverage.FactKey"/> fact for a partly observed window. The SQL is byte-identical to Darling's
+    /// <c>PgFactCollector.CollectObservedCoverageAsync</c>.
+    /// <para><c>$4</c> is the window start minus the gap policy so the first row finds its predecessor. <c>$5</c> is
+    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> so this read and the delta calculator agree where "observed"
+    /// ends.</para>
+    /// <para>It lives here, not in <c>AnalysisService</c>, so every fact path is stamped before the first division by it. No catch: a
+    /// store that cannot answer fails the pass, never reads as "unobserved", which would report a dead collector.</para>
     /// </summary>
     private async Task CollectObservedCoverageAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -132,14 +128,10 @@ WHERE collection_time >= $2";
     }
 
     /// <summary>
-    /// Collects one wait stats Fact per significant wait type. Value is wait_time_ms over the OBSERVED collection time
-    /// (<see cref="AnalysisContext.ObservedDurationMs"/>), not the nominal window (#3538 A2). The metadata keeps
-    /// <c>period_duration_ms</c> and <c>coverage_fraction</c>, so the divisor is their product.
-    ///
-    /// <para><c>delta_wait_time_ms</c> sums every CONCURRENT task, so a fraction above 1.0 is legal and the same 25% means
-    /// different things on 4 and 64 schedulers. The thresholds do not normalise for that (#3538 A5).</para>
-    ///
-    /// <para>An unobserved window (coverage 0) emits no wait facts: a fabricated 0 would read as a quiet server.</para>
+    /// One fact per significant wait type: wait_time_ms over the OBSERVED time (<see cref="AnalysisContext.ObservedDurationMs"/>), not
+    /// the nominal window (#3538). Metadata keeps <c>period_duration_ms</c> and <c>coverage_fraction</c>, whose product is the divisor.
+    /// <para><c>delta_wait_time_ms</c> sums concurrent tasks, so a fraction above 1.0 is legal, and thresholds do not normalise by
+    /// scheduler count. An unobserved window emits no wait facts: a fabricated 0 would read as a quiet server.</para>
     /// </summary>
     private async Task CollectWaitStatsFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -208,10 +200,9 @@ ORDER BY SUM(delta_wait_time_ms) DESC";
     }
 
     /// <summary>
-    /// Collects the BLOCKING_EVENTS fact from blocked_process_reports. Value is the busiest 4-hour sub-window's events per
-    /// hour (#3871), the PG collector's shape (see <c>PgFactCollector.CollectBlockingFactsAsync</c>). Each bucket divides by
-    /// its OWN covered hours (#7895, <see cref="FactCollectorHelpers.PeakBucketRate"/>), never under one hour.
-    /// DuckDB's 3-arg <c>time_bucket</c> takes the same window-start origin as PG's <c>date_bin</c>.
+    /// BLOCKING_EVENTS: the busiest 4-hour sub-window's events per hour (#3871), the PG collector's shape
+    /// (<c>PgFactCollector.CollectBlockingFactsAsync</c>). Each bucket divides by its own covered hours, never under one hour (#7895).
+    /// The 3-arg <c>time_bucket</c> takes the same window-start origin as PG's <c>date_bin</c>.
     /// <c>events_per_hour</c> stays published as whole-window context.
     /// </summary>
     private async Task CollectBlockingFactsAsync(AnalysisContext context, List<Fact> facts)

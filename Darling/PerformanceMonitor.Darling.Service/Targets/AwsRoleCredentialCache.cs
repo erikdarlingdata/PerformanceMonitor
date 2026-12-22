@@ -19,13 +19,13 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The assumed-role credentials the process holds, one <see cref="AwsAssumedRoleCredentials"/> per <see cref="AwsRoleKey"/> (#5452). Two
-/// servers naming the same role and external ID share one entry and one STS call per refresh.
-/// <para><see cref="For"/> checks on every call, in order: the allow list (a role it does not allow is never assumed, even when a row stores
-/// it or an entry is cached, <see cref="AwsRoleAssumeKind.NotAllowed"/>), then the partition (the ARN's must match the target region's,
-/// checked every call because one key can be asked for from regions in two partitions, <see cref="AwsRoleAssumeKind.PartitionMismatch"/>).
-/// Both throw before any client is built or AWS call made. STS is called when an SDK client first signs a request with the returned handle.</para>
-/// <para>One cache per process. <see cref="Retain"/> drops the keys that no enabled server names.</para>
+/// The assumed-role credentials the process holds, one per <see cref="AwsRoleKey"/> (#5452), so servers naming the same
+/// role and external ID share one STS call per refresh.
+/// <para><see cref="For"/> checks on every call, in order: the allow list (a disallowed role is never assumed, even when
+/// stored or cached, <see cref="AwsRoleAssumeKind.NotAllowed"/>), then the partition (ARN against region, since one key
+/// can serve two partitions, <see cref="AwsRoleAssumeKind.PartitionMismatch"/>). Both throw before any AWS call. STS
+/// is called when an SDK client first signs a request.</para>
+/// <para><see cref="Retain"/> drops keys no enabled server names.</para>
 /// </summary>
 public sealed class AwsRoleCredentialCache
 {

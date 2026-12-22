@@ -15,18 +15,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the buffer-cache composite: per-component evidence (hit ratio, evictions when tracked, bgwriter),
-/// saying which arms are structurally absent on this flavour / major.
+/// Buffer-cache composite advice: per-component evidence (hit ratio, tracked evictions, bgwriter), naming the arms this flavour
+/// or major lacks.
 /// </summary>
 /// <remarks>
-/// <c>PG_BUFFER_CACHE_PRESSURE</c> roots the incident story and <c>CONFIG_PG_SHARED_BUFFERS</c> roots the advisory
-/// card, both from the same fact. Miss share and block rate are stated but not graded on Aurora, where a
-/// <c>blks_read</c> may be a local-tier hit. Evictions are PG 16+ only.
-/// The product does not collect RAM, so sizing names "a quarter of memory" as a starting point with the cost of
-/// overshooting, and never uses <c>effective_cache_size</c> as a memory figure. No DDL.
-/// <see cref="FactAdvice.PopulateStoryText"/> freezes the card from facts alone, so what the cache HOLDS is folded in
-/// afterwards through <see cref="WithBufferComposition"/>, and the payload <c>note</c> and the re-frozen card carry one
-/// string. The composition EXTENDS the sizing sentence rather than repeating it.
+/// <c>PG_BUFFER_CACHE_PRESSURE</c> roots the incident story and <c>CONFIG_PG_SHARED_BUFFERS</c> the advisory card, from one fact.
+/// On Aurora, miss share and block rate are stated but not graded (<c>blks_read</c> may be a local-tier hit). Evictions are PG 16+.
+/// RAM is not collected, so sizing says "a quarter of memory" with the cost of overshooting, never uses <c>effective_cache_size</c>
+/// as memory, and gives no DDL. <see cref="FactAdvice.PopulateStoryText"/> freezes the card from facts, so
+/// <see cref="WithBufferComposition"/> folds the cache contents in later, extending the sizing sentence, so the payload <c>note</c>
+/// and the re-frozen card carry one string.
 /// </remarks>
 public static partial class PgTargetAdvice
 {
@@ -420,15 +418,12 @@ public enum PgTargetBufferCompositionStatus
 }
 
 /// <summary>
-/// What the buffer-composition drill-down found (#3691), handed to the advice composer so words and numbers share one
-/// object. Shares are fractions in [0, 1]. The kind shares and <paramref name="ColdShare"/> are over the LISTED
-/// buffers (the collector drops relations under 8 buffers, so the payload carries both counts).
-/// <paramref name="ColdShare"/> counts relations whose AVERAGE usage count is at or below 1, a relation-level reading
-/// of what the clock sweep evicts first. The pressure figures (<paramref name="MissShare"/>,
-/// <paramref name="HitRatioSuppressed"/>, <paramref name="Evictions"/>, <paramref name="BuffersAlloc"/>,
-/// <paramref name="ObservedMs"/>, <paramref name="CacheTurnoversPerHour"/>) are the root fact's metadata, null when the
-/// finding carried none. <paramref name="LastCaptureAt"/> / <paramref name="LastCaptureHoursBeforeWindow"/> are for
-/// the no-capture arm.
+/// The buffer-composition drill-down, handed to the advice composer so words and numbers share one object (#3691). Shares are
+/// fractions in [0, 1]. The kind shares and <paramref name="ColdShare"/> are over LISTED buffers only (the collector drops small
+/// relations, so the payload carries both counts). ColdShare counts relations whose AVERAGE usage count is at or below 1, a
+/// relation-level reading of what the clock sweep evicts first. MissShare, HitRatioSuppressed, Evictions, BuffersAlloc, ObservedMs
+/// and CacheTurnoversPerHour are the root fact's metadata, null when the finding carried none.
+/// <paramref name="LastCaptureAt"/> and <paramref name="LastCaptureHoursBeforeWindow"/> are for the no-capture arm.
 /// </summary>
 public sealed record PgTargetBufferCompositionSummary(
     PgTargetBufferCompositionStatus Status,
@@ -458,11 +453,10 @@ public sealed record PgTargetBufferCompositionSummary(
     double? CacheTurnoversPerHour);
 
 /// <summary>
-/// One resident relation in the latest capture, largest first. <paramref name="RelationName"/> is NULL for a buffer in
-/// another database or a shared catalog (the collector cannot name it), and <paramref name="RelationNameTruncated"/>
-/// says whether the read bound cut it. <paramref name="RelationKind"/> is <c>pg_class.relkind</c> as stored and
-/// <paramref name="Kind"/> the word for it. <paramref name="ShareOfPool"/> is over the whole pool,
-/// <paramref name="DirtyShare"/> over this relation's own buffers.
+/// One resident relation in the latest capture, largest first. <paramref name="RelationName"/> is NULL for a buffer in another
+/// database or a shared catalog, and <paramref name="RelationNameTruncated"/> says whether the read bound cut it.
+/// <paramref name="RelationKind"/> is <c>pg_class.relkind</c> and <paramref name="Kind"/> the word for it.
+/// <paramref name="ShareOfPool"/> is over the whole pool, <paramref name="DirtyShare"/> over this relation's own buffers.
 /// </summary>
 public sealed record PgTargetBufferResident(
     int Rank,

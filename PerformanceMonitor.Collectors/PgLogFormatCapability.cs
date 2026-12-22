@@ -16,32 +16,23 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether a target's <c>log_destination</c> includes <c>csvlog</c> (#4053), cached per target like
-/// <see cref="PgReadBinaryFileCapability"/>, so <c>pg_log_events</c> asks at most once an hour.
+/// Whether a target's <c>log_destination</c> includes csvlog or jsonlog (#4053), cached per target like
+/// <see cref="PgReadBinaryFileCapability"/> and probed on the runner's connection because <c>BuildQuery</c> has none.
+/// Cached on a TTL, not at connect: <c>log_destination</c> is a <c>SIGHUP</c> setting that changes with no reconnect.
 ///
-/// <para>The cache exists because <c>BuildQuery</c> is synchronous with no connection of its own: the format decision is made
-/// on the runner's connection before <c>BuildQuery</c> runs, as <see cref="CollectorContext.PgReadBinaryFileGranted"/> does.</para>
+/// <para>jsonlog wins over csvlog, which wins over stderr (#4053): a jsonlog field is JSON-escaped, so a planted raw
+/// newline cannot forge a record boundary (see <see cref="PgServerLogJsonParser"/>).</para>
 ///
-/// <para>An hour, not connect time: <c>log_destination</c> is a <c>SIGHUP</c> setting, so <c>ALTER SYSTEM</c> plus a reload
-/// takes effect with no reconnect, and connect-time facts on <see cref="CollectorTargetInfo"/> could miss a csvlog switch for
-/// as long as the connection lives. The two caches answer unrelated questions and invalidate independently.</para>
-///
-/// <para>jsonlog wins over csvlog, which wins over stderr (#4053). <c>BuildQuery</c> checks
-/// <see cref="CollectorContext.PgLogUsesJsonlog"/> first: a jsonlog field is JSON-string-escaped, so a planted raw newline
-/// cannot forge a record boundary (see <see cref="PgServerLogJsonParser"/>). Both flags can be true when an operator lists
-/// both destinations.</para>
-///
-/// <para>The same entry also holds <c>log_error_verbosity</c> (#12075), which decides whether the stderr readers take a
-/// SQLSTATE front off a message (<see cref="ErrorVerbosityAsync"/>).</para>
+/// <para>The entry also holds <c>log_error_verbosity</c> (#12075) for the stderr readers
+/// (<see cref="ErrorVerbosityAsync"/>).</para>
 /// </summary>
 public static class PgLogFormatCapability
 {
     /// <summary>
-    /// True exactly when <c>csvlog</c> is one of the target's log destinations, and (the second value) when <c>jsonlog</c> is,
-    /// spaces stripped and compared case-insensitively (PostgreSQL accepts <c>'Stderr, CSVlog'</c>), the same normalisation
-    /// <see cref="PgServerLogTail.TailCsvCteSql"/> and <see cref="PgServerLogTail.TailJsonCteSql"/> apply, so the probe and the
-    /// queries cannot disagree. Both ride back as one colon-joined scalar (#4053), one round trip shared by
-    /// <c>IsCsvlogEnabledAsync</c> and <c>IsJsonlogEnabledAsync</c>.
+    /// True when <c>csvlog</c> (first value) and <c>jsonlog</c> (second) are log destinations, as one colon-joined scalar
+    /// (#4053). Normalised like <see cref="PgServerLogTail.TailCsvCteSql"/> and <see cref="PgServerLogTail.TailJsonCteSql"/>
+    /// (spaces stripped, any case), so the probe and the queries cannot disagree. <c>IsCsvlogEnabledAsync</c> and
+    /// <c>IsJsonlogEnabledAsync</c> share the one round trip.
     /// </summary>
     public const string ProbeSql =
         "SELECT ('csvlog' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ',')))::text "
@@ -60,11 +51,9 @@ public static class PgLogFormatCapability
     public static TimeSpan CacheTtl { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The collectors that read the csvlog tail when this cache says csvlog is on, and so whose no-file marker is evidence
-    /// about THIS cache (#4053): <c>pg_log_events</c>, <c>pg_deadlocks</c> and <c>pg_plan_capture</c>. A collector still reading
-    /// only the stderr tail must NOT be listed: its <see cref="PgNoStderrLogFileException"/> says nothing about csvlog, and on a
-    /// csvlog-only target it would drop this verdict every cycle. Narrower than <see cref="PgReadBinaryFileCapability"/>'s grant
-    /// cache, which all three share.
+    /// The collectors that read the csvlog tail when this cache says csvlog is on, so their no-file marker is evidence about
+    /// THIS cache (#4053). A stderr-only collector must NOT be listed: its <see cref="PgNoStderrLogFileException"/> would drop
+    /// this verdict every cycle on a csvlog-only target. Narrower than <see cref="PgReadBinaryFileCapability"/>'s grant cache.
     /// </summary>
     public static readonly IReadOnlySet<string> RoutedCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -116,12 +105,10 @@ public static class PgLogFormatCapability
     }
 
     /// <summary>
-    /// The target's server-wide <c>log_error_verbosity</c> (#12075), from the SAME cache entry as the csvlog and jsonlog
-    /// answers, sharing their <see cref="CacheTtl"/> and <see cref="Invalidate"/>. The first ask for an entry sends
-    /// <see cref="ErrorVerbositySql"/> on <paramref name="connection"/> (already open). <see cref="PgLogErrorVerbosity.Unknown"/>
-    /// when the statement fails or returns no row, when the value is none of <c>terse</c>, <c>default</c> and <c>verbose</c>, and
-    /// when its source is not server-level: a superuser can set it for one session, role or database, and this connection's
-    /// session then sees that override. A failed read is not stored, so the next ask sends the statement again.
+    /// The target's server-wide <c>log_error_verbosity</c> (#12075), from the same cache entry, <see cref="CacheTtl"/> and
+    /// <see cref="Invalidate"/> as the csvlog and jsonlog answers. <paramref name="connection"/> must be open.
+    /// <see cref="PgLogErrorVerbosity.Unknown"/> when the read fails, returns no row or an unknown value, or the source is not
+    /// server-level (a session, role or database override shows only to this session). A failed read is not stored.
     /// </summary>
     public static async ValueTask<PgLogErrorVerbosity> ErrorVerbosityAsync(DbConnection connection, string targetKey, CancellationToken cancellationToken)
     {
@@ -153,11 +140,9 @@ public static class PgLogFormatCapability
     }
 
     /// <summary>
-    /// Forgets <paramref name="targetKey"/>'s cached <c>log_error_verbosity</c> (#12078), so the next
-    /// <see cref="ErrorVerbosityAsync"/> sends <see cref="ErrorVerbositySql"/> again, at most once in the entry's lifetime: an
-    /// entry forgotten once is left alone until <see cref="CacheTtl"/> or <see cref="Invalidate"/> ends it. The csvlog and
-    /// jsonlog answers and the entry's age stay. Cleared only over the entry this call read, so a probe that replaced it
-    /// meanwhile is not overwritten.
+    /// Forgets <paramref name="targetKey"/>'s cached <c>log_error_verbosity</c> (#12078), at most once in the entry's lifetime
+    /// (until <see cref="CacheTtl"/> or <see cref="Invalidate"/>). The other answers and the entry's age stay, and it clears
+    /// only the entry it read, so a newer probe is not overwritten.
     /// </summary>
     public static void ForgetErrorVerbosity(string targetKey)
     {

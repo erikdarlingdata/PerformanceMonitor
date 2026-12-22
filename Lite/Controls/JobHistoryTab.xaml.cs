@@ -61,12 +61,9 @@ public partial class JobHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Initializes the control with required dependencies. <paramref name="displayNames"/> snapshots server_id to operator
-    /// display name from the config layer (#2126): the name lives on <c>ServerConnection</c>, and the stored
-    /// <c>servers.display_name</c> column is unpopulated.
-    /// <para><paramref name="openTabClocks"/> (#4966) snapshots the clock of every open server tab by server id, the second source
-    /// of a server's clock after the collected one. It is called on the UI thread at the start of each load because open tabs
-    /// are UI objects, and the read gets the snapshot.</para>
+    /// Initializes the control. <paramref name="displayNames"/> snapshots server_id to display name from <c>ServerConnection</c>
+    /// (#2126: <c>servers.display_name</c> is unpopulated). <paramref name="openTabClocks"/> (#4966) snapshots open tabs' clocks, the
+    /// second source of a server's clock after the collected one, on the UI thread since tabs are UI objects.
     /// </summary>
     public void Initialize(
         LocalDataService dataService, Func<IReadOnlyDictionary<int, string>>? displayNames = null,
@@ -277,11 +274,10 @@ public partial class JobHistoryTab : UserControl
     }
 
     /// <summary>
-    /// The "Showing since" note of the grid (#4966), worded in the zone the grid words its rows in
+    /// The grid's "Showing since" note (#4966), worded in the grid's row zone
     /// (<see cref="JobHistoryZone(int?, TimeDisplayMode, IReadOnlyDictionary{int, ServerClock}?, IReadOnlyDictionary{int, ServerClock}?)"/>).
-    /// For one server that is the clock the read windowed on (<see cref="LocalDataService.ReadJobHistoryClockAsync"/>). For All Servers
-    /// the note names the mixed-list clock ("UTC" or "local"), and the probe reads the whole set
-    /// (<see cref="LocalDataService.GetJobHistoryDataStartAsync"/>). A load a newer one superseded writes nothing.
+    /// One server uses the read's clock (<see cref="LocalDataService.ReadJobHistoryClockAsync"/>). All Servers names "UTC" or "local"
+    /// and probes the whole set (<see cref="LocalDataService.GetJobHistoryDataStartAsync"/>). A superseded load writes nothing.
     /// </summary>
     private async System.Threading.Tasks.Task ShowDataStartNoteAsync(
         int? serverId, IReadOnlyDictionary<int, ServerClock> readClocks, DateTime startUtc, DateTime endUtc,
@@ -338,22 +334,21 @@ public partial class JobHistoryTab : UserControl
     }
 
     /// <summary>
-    /// The "Showing since" banner of the grid (#4966), through the steps the server tab's grids share. A first collection copies
-    /// the history msdb already holds, so a run can sit long before the probe's coverage: below its cap the note names the earlier of
-    /// the coverage start and the earliest run in <paramref name="read"/> (<see cref="ServerTab.EarlierOfFloorAndRowShown"/>).
-    /// A full page of <see cref="RowCap"/> runs names its oldest run with no probe (<see cref="ServerTab.CappedGridBannerAsync{T}"/>).
-    /// A window of 90 minutes or less, or a probe that throws, shows no note (<see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>).
-    /// Status and Category are applied in the read, ahead of the row cap (#5703). The cap label (<see cref="JobHistoryCap"/>) stays.
-    /// A step of its own so tests run the banner call without building the control.
+    /// The grid's "Showing since" banner (#4966), through the steps the server tab's grids share. A first collection copies msdb's
+    /// history, so a run can predate the probe's coverage: under the cap the note names the earlier of coverage start and earliest run
+    /// (<see cref="ServerTab.EarlierOfFloorAndRowShown"/>). A full <see cref="RowCap"/> page names its oldest run without a probe
+    /// (<see cref="ServerTab.CappedGridBannerAsync{T}"/>). A short window, or a probe that throws, shows no note
+    /// (<see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>). Status and Category apply in the read, ahead of the cap (#5703). The cap
+    /// label (<see cref="JobHistoryCap"/>) stays. Separate so tests can run it without the control.
     /// </summary>
     /// <param name="banner">The grid's banner.</param>
-    /// <param name="probe">The data-start probe, called at most once and not for a short window or a full page.</param>
-    /// <param name="startUtc">The window's start: the one the read and the probe took.</param>
+    /// <param name="probe">The data-start probe, called at most once and never for a short window or full page.</param>
+    /// <param name="startUtc">The window start the read and probe took.</param>
     /// <param name="endUtc">The window's end.</param>
     /// <param name="read">The runs the read returned.</param>
     /// <param name="zone">The zone the time is worded in, to the second.</param>
-    /// <param name="zoneWord">The word ("UTC" or "local") the text ends with for the All Servers view, or null for a single server's note.</param>
-    /// <param name="superseded">True when a newer load has started: checked after the probe answers and before the banner is written.</param>
+    /// <param name="zoneWord">"UTC" or "local" ending the All Servers text, null for a single server.</param>
+    /// <param name="superseded">True when a newer load started, checked after the probe and before the banner is written.</param>
     internal static System.Threading.Tasks.Task ShowJobHistoryDataStartAsync(
         TextBlock banner, Func<System.Threading.Tasks.Task<DateTime?>> probe, DateTime startUtc, DateTime endUtc,
         IReadOnlyCollection<JobHistoryRow> read, TimeZoneInfo zone, string? zoneWord, Func<bool>? superseded = null)

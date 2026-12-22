@@ -25,19 +25,13 @@ public sealed partial class LocalDataService
 
     /// <summary>
     /// Forced plans whose failure counter ROSE between the two most recent collections that carried the plan. $1 server_id.
-    ///
-    /// <para>query_store_stats holds one row per plan per interval per collection, with the forcing columns repeated, so each
-    /// (plan, collection_time) collapses to one value with MAX first. The two-hour window bounds the scan.</para>
-    ///
-    /// <para>The <c>&gt;</c> makes this a delta read: equal or LOWER counters (an unforce/re-force reset) are silence.</para>
-    ///
-    /// <para>The window start is BOUND as <c>$2</c>, not <c>now() - INTERVAL '2 hours'</c>: <c>collection_time</c> is a naive-UTC
-    /// <c>TIMESTAMP</c> and <c>now()</c> is <c>TIMESTAMP WITH TIME ZONE</c>, so the comparison resolves in the host's TimeZone and
-    /// the window widens west of UTC and narrows to nothing east of it. Darling's twin binds it too.</para>
-    ///
-    /// <para>The newer sighting's <c>collection_time</c> is <c>observed_at</c>, second to last (#3579): the alert engine fires once
-    /// per collection, not once per cooldown. Appended so the seven bound ordinals do not move. Darling's twin has the same column
-    /// at the same position.</para>
+    /// <para>query_store_stats repeats the forcing columns per interval, so MAX collapses each (plan, collection_time) first.
+    /// Equal or LOWER counters (an unforce/re-force reset) are silence.</para>
+    /// <para>The window start is BOUND as <c>$2</c>: <c>collection_time</c> is naive UTC, so comparing it with <c>now()</c>
+    /// resolves in the host's TimeZone and widens or empties the window. Darling's twin binds it too.</para>
+    /// <para>The newer sighting's <c>collection_time</c> is <c>observed_at</c> (#3579): the alert engine fires once per
+    /// collection, not once per cooldown. It is appended so the seven bound ordinals do not move, at the same position as in
+    /// Darling's twin.</para>
     /// </summary>
     /* The ninth column, prior_observed_at, exists for text parity with Darling (#4659), where it lets a pass
        reuse its previous answer. Lite does not read it. */
@@ -98,14 +92,12 @@ ORDER BY n.database_name, n.query_id, n.plan_id";
     /// <summary>The same text over the hot table alone, for a window the Parquet archive holds nothing from (#7256).</summary>
     private static readonly string ForcePlanFailuresHotOnlySql = ForcePlanFailuresSql.Replace("v_query_store_stats", PerformanceMonitorLite.Database.LiteTextDimensions.HotSource("query_store_stats"), StringComparison.Ordinal);
 
-    /// <summary>Runs <see cref="ForcePlanFailuresSql"/> for one server. It scans Parquet through <c>v_query_store_stats</c>, so it
-    /// takes a slot of the process-wide <see cref="ArchiveReadLimiter"/> FIRST and the read lock after it
-    /// (<see cref="OpenConnectionAsync(ReadPhaseTimer?, CancellationToken, string?, string?)"/>), then gives the lock back first (#5377).
-    /// A cancelled wait takes and releases nothing.
-    ///
-    /// <para>The archive's newest row is usually days older than the two-hour window, so the read asks
-    /// <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> first and, when the archive has nothing in the window, reads the hot
-    /// table alone: no slot, no Parquet file opened (#7256).</para>
+    /// <summary>Runs <see cref="ForcePlanFailuresSql"/> for one server. It scans Parquet, so it takes an
+    /// <see cref="ArchiveReadLimiter"/> slot FIRST and the read lock after it
+    /// (<see cref="OpenConnectionAsync(ReadPhaseTimer?, CancellationToken, string?, string?)"/>), then gives the lock back first
+    /// (#5377). A cancelled wait takes and releases nothing.
+    /// <para>The archive is usually older than the window, so <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> then reads the
+    /// hot table alone, with no slot and no Parquet file (#7256).</para>
     /// </summary>
     public async Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(int serverId, CancellationToken cancellationToken = default)
     {

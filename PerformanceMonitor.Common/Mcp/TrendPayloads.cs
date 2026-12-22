@@ -75,12 +75,11 @@ internal sealed record MemoryBucketPoint(DateTime BucketStart, double TotalServe
 internal sealed record GrantBucketPoint(DateTime BucketStart, double AvgGrantedMb, double PeakGrantedMb);
 
 /// <summary>
-/// One bucket of a perfmon counter (#3960), its instances summed per collection first. Carries every reading the
-/// envelope may need, because the counter's kind picks which one a point publishes
-/// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>). Each delta is its own class's sum (rated: interval &gt; 0,
-/// unknowable: interval 0, unrecorded: interval NULL), so delta / interval stays exact.
-/// <para><c>ArtifactsSetAside</c> (#4476): instance rows excluded as an isolated single-sample Wait Statistics spike
-/// before the aggregates ran. Defaults to 0 for Lite.</para>
+/// One bucket of a perfmon counter (#3960), instances summed per collection first. It carries every reading a point may publish,
+/// chosen by counter kind (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>). Each delta sums its own class (rated:
+/// interval &gt; 0, unknowable: interval 0, unrecorded: interval NULL), so delta / interval stays exact.
+/// <para><c>ArtifactsSetAside</c> (#4476): rows excluded as an isolated single-sample Wait Statistics spike before aggregating.
+/// Defaults to 0 for Lite.</para>
 /// </summary>
 internal sealed record PerfmonBucketPoint(
     DateTime BucketStart, double AvgValue, long MaxValue, long LastValue,
@@ -584,12 +583,12 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// <c>get_perfmon_trend</c>'s data envelope (#3960). The series' kind decides what a point's number is
-    /// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>). A LEVEL publishes the bucket's average as <c>value</c>
-    /// and its largest as <c>peak_value</c>, with null delta and interval. Anything cumulative publishes the LAST reading
-    /// as <c>value</c> and the deltas summed over their seconds as <c>delta_value</c> / <c>sample_interval_seconds</c>
-    /// (0 when every collection was unknowable). A RATE adds <c>per_second</c> (<see cref="DeltaSeriesShaping.PerSecond"/>,
-    /// null at interval 0 or missing) and <c>peak_per_second</c>, both rounded by <see cref="RoundRate"/>.
+    /// <c>get_perfmon_trend</c>'s data envelope (#3960). The series kind decides a point's number
+    /// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>). For a LEVEL, <c>value</c> is the bucket average, <c>peak_value</c>
+    /// its largest, and delta and interval are null. For anything cumulative, <c>value</c> is the LAST reading, and <c>delta_value</c>
+    /// / <c>sample_interval_seconds</c> are the deltas and seconds summed (0 when every collection was unknowable). A RATE adds
+    /// <c>per_second</c> (<see cref="DeltaSeriesShaping.PerSecond"/>, null at interval 0 or missing) and <c>peak_per_second</c>,
+    /// both rounded by <see cref="RoundRate"/>.
     /// </summary>
     public static string PerfmonTrend(
         string serverName, string counterName, int hoursBack, IReadOnlyList<PerfmonBucketPoint> points,
@@ -727,12 +726,11 @@ internal static class TrendPayloads
         names.Count > PerfmonMissHintNames ? $"the first {PerfmonMissHintNames} of the {names.Count} there are" : $"the {names.Count} there are";
 
     /// <summary>
-    /// One row of <c>get_perfmon_stats</c>' latest snapshot, both SKUs. <c>value</c> is the stored counter, <c>delta_value</c>
-    /// its change over the last collection interval (null on a gauge), and <c>counter_kind</c> the stored type's word
-    /// (<see cref="PerfmonCounterTypes.Word"/>). A row the desktop charts plot per second
-    /// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>) adds <c>per_second</c>, null when no delta was knowable
-    /// (<see cref="DeltaSeriesShaping.PerSecond"/>, rounded by <see cref="RoundRate"/>). Other rows lack the key, so a
-    /// gauge's null is never read as an unknown rate.
+    /// One row of <c>get_perfmon_stats</c>' latest snapshot, both SKUs. <c>delta_value</c> is the change over the last collection
+    /// interval (null on a gauge) and <c>counter_kind</c> the stored type's word (<see cref="PerfmonCounterTypes.Word"/>). A row the
+    /// desktop charts plot per second (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>) adds <c>per_second</c>, null when no
+    /// delta was knowable (<see cref="DeltaSeriesShaping.PerSecond"/>, rounded by <see cref="RoundRate"/>). Other rows lack the key,
+    /// so a gauge's null is never read as an unknown rate.
     /// </summary>
     public static Dictionary<string, object?> PerfmonLatestRow(
         string counterName, string instanceName, long value, long? deltaValue, long? sampleIntervalSeconds, int? cntrType, string? objectName = null)

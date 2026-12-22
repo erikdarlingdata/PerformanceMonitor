@@ -14,20 +14,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The cluster shape and the pending maintenance of an Aurora or RDS PostgreSQL target (#12056): which instances belong to the cluster and in which role,
-/// whether each has a parameter change waiting for a reboot, and the maintenance actions AWS has queued.
-///
-/// <para>There is no SQL. The members and parameter group status come from the <c>DescribeDBClusters</c> or <c>DescribeDBInstances</c> answer the endpoint
-/// ownership check already holds, and the maintenance actions from <c>DescribePendingMaintenanceActions</c>. The worker dispatches this collector's name to
-/// <c>DarlingCollectorRunner.IngestPgInstanceClusterAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run.</para>
-///
-/// <para>One table, two kinds of row, written as a whole snapshot: a <c>member</c> row is one instance, a <c>maintenance</c> row one queued action. Every row
-/// of a run shares its collection time and the read takes the newest, so a finished action disappears. An append of only new rows could not do that.</para>
-///
-/// <para>Its own collector, because <c>rds:DescribePendingMaintenanceActions</c> is a separate IAM action and a refusal stored under another collector would
-/// hide in a status naming another source.</para>
-///
-/// <para>Stock PostgreSQL has no control plane, so <see cref="AppliesTo"/> is false there.</para>
+/// The cluster shape and pending maintenance of an Aurora or RDS PostgreSQL target (#12056): instances and roles, parameter
+/// changes waiting for a reboot, and queued maintenance actions.
+/// <para>There is no SQL: members and parameter group status come from the <c>DescribeDBClusters</c> or <c>DescribeDBInstances</c>
+/// answer the endpoint ownership check holds, actions from <c>DescribePendingMaintenanceActions</c>. The worker dispatches this
+/// name to <c>DarlingCollectorRunner.IngestPgInstanceClusterAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never
+/// run.</para>
+/// <para>One table of <c>member</c> and <c>maintenance</c> rows, written as a whole snapshot per collection time. The read takes the
+/// newest, so a finished action disappears, which appending only new rows could not do.</para>
+/// <para>Its own collector because <c>rds:DescribePendingMaintenanceActions</c> is a separate IAM action, whose refusal would hide
+/// under another source's status. Stock PostgreSQL has no control plane, so <see cref="AppliesTo"/> is false there.</para>
 /// </summary>
 public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase<PgInstanceClusterCollector.Row>
 {

@@ -20,24 +20,19 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Builds Lite's persisted object usage chain (#9596, twinning Darling's <c>ObjectUsageChainBuilder</c> of #9349): for each database whose
-/// <c>index_object_stats</c> snapshots are ahead of its chain, it folds them forward with the shared stepper
-/// (<see cref="ObjectUsageStepper"/>) and stores each step in <c>object_usage_snapshots</c>, <c>object_usage_deltas</c> and
-/// <c>object_usage_runs</c>. It never writes <c>index_object_stats</c>.
-/// <para>A database with no chain row, or one built under an older <see cref="ObjectUsageChainVersion.Current"/>, has its chain rows
-/// deleted and is built from its oldest stored snapshot, or from <see cref="_trimFloor"/> when the cap has trimmed the chain since the app
-/// started. Otherwise the stepper is restored from the chain rows and the raw rows of each answering instance's last snapshot and
-/// carries on after the watermark.</para>
-/// <para>One snapshot is one read (read lock released before the step) and one write transaction under the store's READ lock. This
-/// class is the only writer of the three chain tables and its gate keeps it to one pass at a time, so no writer collides with its
-/// UPDATEs and DELETEs, and the read lock keeps out archival and a size reset. The post-collection CHECKPOINT takes the write lock
-/// (#12041), and the pass yields to a polling writer between its holds (#12738), so the writer waits for one hold at most. A write
-/// lock per step would shut every collector append and read out. The runs a step ends are closed by one statement over the whole set.
-/// A pass that stops or fails leaves a chain ending at the last whole snapshot.</para>
-/// <para>The housekeeping loop of <see cref="CollectionBackgroundService"/> runs it, never a request path. A database is listed when
-/// its newest snapshot in the hot <c>index_object_stats</c> table is newer than its chain. The newest snapshot is always hot (archival
-/// moves only rows older than a week), so the listing never reads the archive. A database whose snapshots are all archived is not
-/// listed, and <c>get_object_usage</c> folds it.</para>
+/// Builds Lite's persisted object usage chain (#9596, twin of Darling's <c>ObjectUsageChainBuilder</c>, #9349) from
+/// <c>index_object_stats</c> with the shared <see cref="ObjectUsageStepper"/>. It never writes <c>index_object_stats</c>.
+/// <para>A database with no chain row, or one built under an older <see cref="ObjectUsageChainVersion.Current"/>, has its
+/// chain rows deleted and is rebuilt from its oldest stored snapshot, or from <see cref="_trimFloor"/> when the cap has
+/// trimmed since the app started. Otherwise it resumes after the watermark.</para>
+/// <para>One snapshot is one read and one write transaction under the store's READ lock. This class is the only writer of
+/// the three chain tables, its gate allows one pass at a time, and the read lock keeps out archival and a size reset. A
+/// write lock would shut out every collector. The post-collection CHECKPOINT takes the write lock (#12041), and the pass
+/// yields to a polling writer between its holds (#12738), so that writer waits for one hold at most. A stopped or failed
+/// pass leaves a chain ending at the last whole snapshot.</para>
+/// <para>Only the housekeeping loop of <see cref="CollectionBackgroundService"/> runs it, never a request path. A database
+/// is listed when its newest hot snapshot is ahead of its chain (the newest is always hot). One whose snapshots are all
+/// archived is not listed, and <c>get_object_usage</c> folds it.</para>
 /// </summary>
 internal sealed class ObjectUsageChainBuilder
 {
@@ -74,11 +69,10 @@ internal sealed class ObjectUsageChainBuilder
     internal const int ServedWindowDays = 7;
 
     /// <summary>
-    /// The shortest span of newest snapshots worth keeping, in calendar days with the newest day counted as the first. A chain that cannot
-    /// hold this under the cap is dropped and the fold answers. A window of <see cref="ServedWindowDays"/> days read at or after the newest
-    /// snapshot starts on the 8th day at the earliest, and its baseline is the snapshot at or before its start, on the 8th day or the 9th
-    /// when the 8th day's first snapshot is later than the start. A trim cuts at a midnight, so the span holds both days whole. A window
-    /// whose baseline is older still folds.
+    /// The fewest calendar days of newest snapshots worth keeping, the newest day counted first. A
+    /// <see cref="ServedWindowDays"/>-day window starts on the 8th day at the earliest, its baseline is on the 8th or 9th, and
+    /// a trim cuts at midnight, so both days stay whole. A chain that cannot hold this under the cap is dropped and the fold
+    /// answers, as it does for a window with an older baseline.
     /// </summary>
     internal const int MinKeptDays = ServedWindowDays + 2;
 
@@ -458,11 +452,10 @@ internal sealed class ObjectUsageChainBuilder
     }
 
     /// <summary>
-    /// One snapshot: step the shared stepper, then write the snapshots row, the delta rows and the run changes in one transaction. The
-    /// stepper and open runs live in memory for the pair, so the transaction first checks that the stored chain still ends at
-    /// <paramref name="storedLast"/>. A size reset between steps recreates the store with empty chain tables, and a step written into
-    /// that would leave runs missing for every index that stayed open. The check and writes sit under one read lock, which a reset cannot take.
-    /// Returns false, having written nothing, when the chain no longer ends there.
+    /// Steps one snapshot and writes it in one transaction, first checking that the stored chain still ends at
+    /// <paramref name="storedLast"/>: a size reset between steps recreates empty chain tables, and a step written into them
+    /// would leave runs missing for every index that stayed open. Check and writes share one read lock, which a reset cannot
+    /// take. Returns false, having written nothing, when the chain ends elsewhere.
     /// </summary>
     private async Task<bool> StepAsync(
         int serverId, string databaseName, ObjectUsageStepper stepper, Dictionary<(int ObjectId, int IndexId), RunIdentity> open, DateTime time,
@@ -847,12 +840,11 @@ internal sealed class ObjectUsageChainBuilder
     }
 
     /// <summary>
-    /// Keeps the three chain tables under <see cref="CapRows"/>. Over it, the oldest days go through <see cref="PurgeAsync"/> with a later
-    /// cutoff until the rest is under <see cref="TrimTargetShare"/> of the cap, so a longer window folds. If the newest
-    /// <see cref="MinKeptDays"/> days do not fit, one database's chain is dropped and the check runs again: the database being extended
-    /// when the cap was reached, else the one whose newest days hold the most rows. A dropped database waits in <see cref="_stopped"/>
-    /// until it fits. A trim's cutoff becomes <see cref="_trimFloor"/>. Returns the sentence for the pass's one warning, or null when
-    /// the chain was under the cap.
+    /// Keeps the chain tables under <see cref="CapRows"/>: trims the oldest days (<see cref="PurgeAsync"/>) to under
+    /// <see cref="TrimTargetShare"/> of the cap. If <see cref="MinKeptDays"/> days do not fit, it drops one database's chain
+    /// (the one being extended, else the one with the most rows in its newest days) and checks again. A dropped database waits
+    /// in <see cref="_stopped"/> until it fits, and a trim's cutoff becomes <see cref="_trimFloor"/>. Returns the pass's warning
+    /// sentence, or null when the chain was under the cap.
     /// </summary>
     private async Task<string?> EnforceCapAsync(CancellationToken cancellationToken)
     {

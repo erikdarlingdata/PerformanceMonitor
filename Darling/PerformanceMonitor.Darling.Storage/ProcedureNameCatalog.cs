@@ -16,19 +16,15 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #11583: the procedure name catalog (V364, filled by the collector's procedure_stats batch). No index serves a bare
-/// <c>object_name</c>, so a Custom Views panel filtered on it read every row of its window. The catalog lists each
-/// (server, database, schema, object) written, so the panel reads the matching keys first and then reads
+/// <c>object_name</c>, so a Custom Views panel reads the matching (server, database, schema, object) keys here first and then
 /// <c>collect.procedure_stats</c> through <see cref="ProcedureStatsNameIndex"/>.
-///
-/// <para>Catalog row: <c>first_seen</c> is the earliest stored <c>collection_time</c> of the name, <c>last_seen</c> its latest,
-/// moved forward only when it advances by more than an hour. A window reads the name when
-/// <c>last_seen &gt;= start - 1 hour</c> and <c>first_seen &lt;= end</c>.</para>
-///
-/// <para>Coverage row (per server): rows with a <c>collection_time</c> in [covered_from, covered_through] all have their catalog
-/// row. A batch moves <c>covered_from</c> to its time when rows exist between the old <c>covered_through</c> and the batch (a
-/// build without the catalog wrote them) or when it holds a row the catalog cannot key (a NULL database_name). The read takes
-/// the catalog route only for servers whose coverage holds over the whole window, and reads the rest with the plain
-/// object_name predicate.</para>
+/// <para>Catalog row: <c>first_seen</c> is the earliest stored <c>collection_time</c> of the name, <c>last_seen</c> the latest, moved
+/// forward only when it advances by more than an hour. A window reads the name when <c>last_seen &gt;= start - 1 hour</c> and
+/// <c>first_seen &lt;= end</c>.</para>
+/// <para>Coverage row (per server): every row with a <c>collection_time</c> in [covered_from, covered_through] has its catalog row.
+/// A batch moves <c>covered_from</c> to its time when rows exist between the old <c>covered_through</c> and it (a build without the
+/// catalog wrote them) or when it holds a row the catalog cannot key (NULL database_name). Only servers whose coverage holds over
+/// the whole window take the catalog route, the rest the plain object_name predicate.</para>
 /// </summary>
 public static class ProcedureNameCatalog
 {
@@ -75,12 +71,10 @@ ON CONFLICT (server_id) DO UPDATE SET
     covered_through = GREATEST(c.covered_through, excluded.covered_through)";
 
     /// <summary>
-    /// The catalog step on the same transaction. $1 server_id, $2 the batch's stored collection_time. Reads the batch back from
-    /// the table, so an import or a second batch at the same time is covered alike.
-    ///
-    /// <para>#11583: PostgreSQL row-locks every row an ON CONFLICT DO UPDATE conflicts with, even when its WHERE is false. The
-    /// NOT EXISTS drops a key whose row needs no update (the negation of the DO UPDATE's WHERE), so that row is never locked or
-    /// WAL-logged. ON CONFLICT stays for a key another transaction inserts after the filter ran.</para>
+    /// The catalog step on the same transaction. $1 server_id, $2 the batch's stored collection_time. Reads the batch back from the
+    /// table, so an import or a second batch at the same time is covered too.
+    /// <para>#11583: ON CONFLICT DO UPDATE row-locks every conflicting row even when its WHERE is false, so NOT EXISTS drops keys that
+    /// need no update (never locked or WAL-logged). ON CONFLICT stays for a key inserted after the filter ran.</para>
     /// </summary>
     public const string CatalogUpsertSql = @"
 WITH b AS

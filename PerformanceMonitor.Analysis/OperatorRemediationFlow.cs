@@ -11,18 +11,14 @@ using System;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// What live Query Store showed for one target after a targeted eviction, measured after the evict against the pre-evict evidence
-/// the journal recorded.
+/// What live Query Store showed for one target after a targeted eviction, against the journal's pre-evict evidence.
 /// </summary>
 /// <param name="ObservedExecutions">Executions since the eviction, across all plans for the query. Zero is a real answer.</param>
 /// <param name="ElapsedSinceEvict">Wall-clock since the eviction.</param>
-/// <param name="ActivePlanHash">The <c>query_plan_hash</c> executions were attributed to since the eviction, read from
-/// post-eviction runtime-stats intervals. Null until one has attributed a plan.
-/// <para>A targeted <c>DBCC FREEPROCCACHE(plan_handle)</c> evicts from the plan cache but Query Store keeps its plan row, so
-/// "is the regressed hash present in Query Store" is always yes after an eviction. Only which plan the post-eviction executions
-/// ran under answers the question, and that waits for runtime stats to be flushed. It is compared against the regressed
-/// plan's hash, not the best plan's.</para></param>
-/// <param name="ObservedCpuPerExecUs">Post-evict cpu/exec in microseconds, or null when there is nothing to average yet.</param>
+/// <param name="ActivePlanHash">The <c>query_plan_hash</c> that post-eviction executions ran under, from runtime-stats intervals,
+/// null until one attributes a plan (it waits for the stats flush). <c>DBCC FREEPROCCACHE(plan_handle)</c> leaves the Query Store
+/// plan row, so the regressed hash being present means nothing. Compare with the regressed plan's hash, not the best plan's.</param>
+/// <param name="ObservedCpuPerExecUs">Post-evict cpu/exec in microseconds, or null with nothing to average yet.</param>
 public sealed record RemediationObservation(
     long ObservedExecutions,
     TimeSpan ElapsedSinceEvict,
@@ -112,14 +108,13 @@ public static class OperatorRemediationFlow
     /// Judge one observation.
     /// </summary>
     /// <param name="observation">What the server showed after the eviction.</param>
-    /// <param name="regressedPlanHash">The <c>query_plan_hash</c> of the plan the eviction removed,
-    /// <c>StructuredForcePlanTarget.LatestPlanHash</c>.</param>
-    /// <param name="baselineCpuPerExecUs">The pre-evict regressed cpu/exec the decision was taken on
-    /// (<c>StructuredForcePlanEvidence.LatestCpuPerExecUs</c>), the evidence the operator was shown, so the journal row can be re-checked by hand.</param>
-    /// <param name="minObservationExecutions">The executions limb. Callers pass
-    /// <see cref="ForcePlanBotSettings.MinReviewExecutions"/>, so the floor matches review and detection.</param>
-    /// <param name="observationWindow">The elapsed limb. Callers pass
-    /// <see cref="ForcePlanBotSettings.ObservationWindowMinutes"/> as a <see cref="TimeSpan"/>.</param>
+    /// <param name="regressedPlanHash">The evicted plan's <c>query_plan_hash</c> (<c>StructuredForcePlanTarget.LatestPlanHash</c>).</param>
+    /// <param name="baselineCpuPerExecUs">The pre-evict regressed cpu/exec the operator was shown
+    /// (<c>StructuredForcePlanEvidence.LatestCpuPerExecUs</c>), so the journal row can be re-checked by hand.</param>
+    /// <param name="minObservationExecutions">The executions limb: <see cref="ForcePlanBotSettings.MinReviewExecutions"/>, so the
+    /// floor matches review and detection.</param>
+    /// <param name="observationWindow">The elapsed limb: <see cref="ForcePlanBotSettings.ObservationWindowMinutes"/> as a
+    /// <see cref="TimeSpan"/>.</param>
     public static RemediationObservationResult Observe(
         RemediationObservation observation,
         string? regressedPlanHash,
