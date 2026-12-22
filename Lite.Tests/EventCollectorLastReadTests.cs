@@ -46,7 +46,8 @@ public sealed class EventCollectorLastReadTests
     };
 
     private static CollectorContext Context(
-        DateTime collectionTime, IReadOnlyDictionary<string, string>? state = null, string? database = null)
+        DateTime collectionTime, IReadOnlyDictionary<string, string>? state = null, string? database = null,
+        bool attention = false)
         => new()
         {
             ServerId = 42,
@@ -56,8 +57,8 @@ public sealed class EventCollectorLastReadTests
             Target = new CollectorTargetInfo { IsAzureSqlDb = database is not null, SqlMajorVersion = 16 },
             State = state ?? CollectorContext.NoState,
             CurrentDatabaseName = database,
-            AlwaysOnSessionName = "PerformanceMonitor_Lite_1_Attention",
-            LongQuerySessionName = "PerformanceMonitor_Lite_1_LongQueries",
+            AlwaysOnSessionName = attention ? "PerformanceMonitor_Lite_0a1b2c3d_Attention" : null,
+            LongQuerySessionName = LongQueryCompletionsCollector.XeSessionNameFor(LongQueryCompletionsCollector.LiteProduct, "0a1b2c3d"),
         };
 
     private static object? Cutoff(Collector collector, CollectorContext context)
@@ -75,7 +76,7 @@ public sealed class EventCollectorLastReadTests
     public async Task NoStoredEvent_CutsOffFromTheLastSuccessfulRead(string name, string? database)
     {
         var collector = Of(name);
-        var first = Context(s_firstRead, database: database);
+        var first = Context(s_firstRead, database: database, attention: name == "attention");
         Assert.Equal(s_firstRead - CollectorContext.EventFallbackWindow, Cutoff(collector, first));
 
         using var reader = new FakeCollectorDataReader();
@@ -83,7 +84,7 @@ public sealed class EventCollectorLastReadTests
         Assert.Empty(first.PendingState);
         first.LandStagedItemState();
 
-        var next = Context(s_firstRead.AddMinutes(15), first.PendingState, database);
+        var next = Context(s_firstRead.AddMinutes(15), first.PendingState, database, name == "attention");
 
         Assert.Equal(s_firstRead - CollectorContext.EventFallbackWindow, Cutoff(collector, next));
         Assert.Contains(LastReadState.StateKey, collector.StateKeys);
