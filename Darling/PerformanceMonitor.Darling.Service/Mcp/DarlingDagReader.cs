@@ -17,20 +17,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Shapes the distributed availability group (DAG) link rows (#12342) into the <c>distributed_ags</c> section of the AG health
-/// answer, the one <c>/api/ag</c> and <c>get_ag_health</c> share. Pure, so the grouping and the bands test over fixture rows.
-///
-/// <para>One view per (reporting server, DAG), the AG read's own "one server's view" grain: the global primary lists the DAG's two
-/// member groups (itself and the forwarder), the forwarder lists its own side. A DAG's member is an availability GROUP, so
-/// <c>member_ag_name</c> is a group name. The link row of a view is the row <see cref="DagLinkTopology.JudgedRowIndex"/> picks, the
-/// one the band is judged on: the remote row (the global primary's row for the forwarder is the link as the primary sees it), else a
-/// row whose side is unknown, else the local row (the forwarder's own row is the link as the forwarder sees it). Its connected state and
-/// synchronization health are the link's.</para>
-///
-/// <para>The band, the stale flag and the worst lag come from <see cref="DagLinkTopology"/>, the rule the Viewer and Lite apply to the
-/// same rows (#12377): a DISCONNECTED or NOT_HEALTHY link reads Critical, a view older than <see cref="ServerHealthThresholds.OfflineThreshold"/>
-/// reads Stale and at least Warning (a Critical band stays Critical), and the worst lag leaves suspended databases out. Databases are
-/// listed worst first and capped when a byte budget applies, with the full count and the worst lag over every database kept.</para>
+/// Shapes distributed AG link rows (#12342) into the <c>distributed_ags</c> section that <c>/api/ag</c> and
+/// <c>get_ag_health</c> share. Pure, for fixture tests.
+/// <para>One view per (reporting server, DAG). A DAG member is an availability GROUP. The link's state and health come from the
+/// row <see cref="DagLinkTopology.JudgedRowIndex"/> picks: the remote row, else unknown side, else local.</para>
+/// <para>Band, stale flag and worst lag are <see cref="DagLinkTopology"/>'s, shared with the Viewer and Lite (#12377):
+/// DISCONNECTED or NOT_HEALTHY is Critical, a view older than <see cref="ServerHealthThresholds.OfflineThreshold"/> is Stale and
+/// at least Warning, and lag leaves out suspended databases. A byte budget caps databases, worst first, keeping the full count.</para>
 /// </summary>
 internal static class DarlingDagReader
 {

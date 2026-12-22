@@ -17,22 +17,18 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// <c>collect.store_job_runs</c> (#9440): the one door through which the store's read roles see TimescaleDB's per-run job history.
+/// <c>collect.store_job_runs</c> (#9440): the one door through which read roles see TimescaleDB's job history.
 ///
-/// <para><b>Why a function.</b> <c>timescaledb_information.job_history</c> shows a row only to a member of the database owner's role or
-/// the job's owner role, and the <c>mcp</c> and <c>viewer</c> logins are neither. The function runs as the store owner (SECURITY DEFINER).
-/// A run row is not secret, so every reader gets it. The error text can name objects and statements, so it comes back only when the
-/// CALLER could have read it through the view: the view's two tests, run for <c>session_user</c> and for the role the login switched to
-/// (<c>SET ROLE</c>, or <c>-c role=</c>). <c>error_readable</c> says which rows were withheld. This is the rule #9428 uses for
-/// <c>last_error_readable</c>.</para>
+/// <para><c>timescaledb_information.job_history</c> hides rows from the read logins, so this runs SECURITY DEFINER.
+/// Every reader gets the run rows. Error text can name objects and statements, so it returns only when the CALLER
+/// (<c>session_user</c> or the role switched to) could read it through the view. <c>error_readable</c> marks withheld rows
+/// (the rule of #9428).</para>
 ///
-/// <para><b>Created at service start, not in a versioned migration,</b> like the statement statistics readers (#3899): the roles it is
-/// granted to must exist, and a migration runs before them. The hourly pass heals a dropped function or grant. The body is PL/pgSQL
-/// because it names <c>timescaledb_information</c> views that a store without TimescaleDB, or older than 2.15, lacks, and PL/pgSQL
-/// resolves them only when the function runs. It returns no rows when the history view is missing, and the tool never calls it then.</para>
+/// <para>Created at service start, not in a migration (#3899): the granted roles must exist first. The body is PL/pgSQL
+/// because the views it names may be absent, and it resolves them only when run.</para>
 ///
-/// <para><b>Hygiene.</b> The search path is pinned to <c>pg_catalog, pg_temp</c> and every object is schema-qualified. EXECUTE is revoked
-/// from PUBLIC and granted to the read roles that exist. The function is STABLE and capped at <see cref="MaxRows"/>.</para>
+/// <para>The search path is pinned to <c>pg_catalog, pg_temp</c>, every object is schema-qualified, EXECUTE is revoked
+/// from PUBLIC and granted to the read roles. STABLE, capped at <see cref="MaxRows"/>.</para>
 /// </summary>
 public static class StoreJobRunsFunction
 {

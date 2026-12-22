@@ -11,13 +11,11 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The thresholds of the Query Store regressions read (get_query_store_regressions), shared by Darling's read
-/// (<c>QueryStoreRegressionBaseline</c>) and Lite's (<c>LocalDataService.GetQueryStoreRegressionsAsync</c>) so the two
-/// products flag the same rows (#5506, #6268). COST: Regular CPU per execution is more than <see cref="CostGatePercent"/>%
-/// above its baseline and the rise times its recent runs adds at least <see cref="CostMinAddedCpuMs"/> ms of CPU
-/// (#6781, <see cref="CostTestSql"/>). TIMEOUTS (Aborted runs) or ERRORS (Exception runs): the group's per-hour rate in the
-/// recent window is at least <see cref="FailureRateMultiple"/> times the baseline's, or any at all where the baseline had
-/// none, with at least <see cref="FailureMinRecentRuns"/> such runs.
+/// Thresholds of get_query_store_regressions, shared by Darling's and Lite's reads so both flag the same rows (#5506, #6268).
+/// COST: Regular CPU per execution rose more than <see cref="CostGatePercent"/>% above baseline and the rise times recent runs
+/// adds at least <see cref="CostMinAddedCpuMs"/> ms (#6781, <see cref="CostTestSql"/>).
+/// TIMEOUTS (Aborted) or ERRORS (Exception): the recent per-hour rate is at least <see cref="FailureRateMultiple"/> times the
+/// baseline's, or any where the baseline had none, with at least <see cref="FailureMinRecentRuns"/> such runs.
 /// </summary>
 public static class QueryStoreRegressionRules
 {
@@ -25,12 +23,9 @@ public static class QueryStoreRegressionRules
     public const int CostGatePercent = 25;
 
     /// <summary>
-    /// #6781: a query qualifies for <c>cost</c> only when it also added at least this many milliseconds of CPU over the recent
-    /// window: its recent Regular runs times the rise in its CPU per run. CPU, not duration, because CPU is the test's own
-    /// metric: a plan that went parallel raises CPU per run while elapsed time falls. A fixed amount over the window, not a rate
-    /// per hour: a once-a-day job whose CPU per run rose by minutes adds minutes in one run and still passes, which a minimum
-    /// run count would not allow, and a per-hour rate would drop a once-a-week job out of the long window first. Spelled "1 s"
-    /// in the tools' text and the Viewer's, by hand, as <see cref="CostGatePercent"/> is.
+    /// #6781: minimum added CPU over the recent window (recent Regular runs times the rise per run) for <c>cost</c>. CPU, not
+    /// duration: a parallel plan raises CPU while elapsed time falls. A total, not a rate, so a rarely run job still passes.
+    /// The tools' and Viewer's text spell it "1 s" by hand, as they do <see cref="CostGatePercent"/>.
     /// </summary>
     public const int CostMinAddedCpuMs = 1_000;
 

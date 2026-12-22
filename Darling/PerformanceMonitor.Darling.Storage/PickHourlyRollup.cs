@@ -11,21 +11,17 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V357 (#11213): <c>collect.query_stats_pick_hourly</c>, a continuous aggregate over <c>collect.query_stats</c> that keeps each (server, hash, hour)'s
-/// best text pick and best plan pick as one sortable string each, so the high-impact read's sample lookup does not read every raw row of every kept hash.
-/// A separate aggregate, not a column of <see cref="GrantHourlyRollup"/>: a continuous aggregate's query takes no new column.
+/// V357 (#11213): <c>collect.query_stats_pick_hourly</c>, a continuous aggregate keeping each (server, hash, hour)'s best
+/// text and plan pick as sortable strings, so the high-impact sample lookup skips raw rows. Separate from
+/// <see cref="GrantHourlyRollup"/> because a continuous aggregate's query takes no new column.
 ///
-/// <para><b>Key.</b> (server_id, query_hash, bucket), <c>bucket = time_bucket('1 hour', collection_time)</c>. <c>text_pick</c> is the maximum of a
-/// fixed-width string: execution count (offset to an unsigned 20 digit number), collection time and plan creation time as epoch microseconds, an
-/// inline-text flag, then the text digest as hex with each digit mirrored, so the maximum is the smallest digest. That is the sample lookup's order.
-/// <c>plan_pick</c> is the same over rows with a plan, with the digest not mirrored.</para>
+/// <para><c>text_pick</c> is the max of a fixed-width string in the sample lookup's order: execution count, collection and
+/// plan creation time, inline-text flag, then the digest hex mirrored so the smallest wins. <c>plan_pick</c> covers rows
+/// with a plan, digest not mirrored. Digests are SHA-256 (<see cref="PayloadDimensions.Digest"/>), fixed width.</para>
 ///
-/// <para><b>Digest width.</b> Both digests are <c>bytea</c> SHA-256 (<see cref="PayloadDimensions.Digest"/>), 64 hex characters, so no padding is needed.
-/// Only rows with a non-empty <c>query_hash</c> are kept.</para>
-///
-/// <para><b>Lifecycle.</b> Materialized only, <c>WITH NO DATA</c>, off the hourly phase grid (<see cref="TimescaleSupport.OffGridAggregates"/>) with the grant
-/// rollup's refresh policy, so its first run fills the last day. The reader gates on its ceiling. Retention is <see cref="RetentionInterval"/>, not compressed.
-/// A store without TimescaleDB gets nothing and the sample lookup runs its raw statement. An older build never reads the aggregate.</para>
+/// <para>Materialized only, <c>WITH NO DATA</c>, off the hourly phase grid (<see cref="TimescaleSupport.OffGridAggregates"/>).
+/// The reader gates on its ceiling. Retention is <see cref="RetentionInterval"/>, not compressed. Without TimescaleDB the
+/// lookup runs its raw statement.</para>
 /// </summary>
 public static class PickHourlyRollup
 {

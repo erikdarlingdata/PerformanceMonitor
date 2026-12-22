@@ -15,19 +15,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5245: which databases a database-scoped read covers. A set of names, and an empty set means every database,
-/// so <c>default</c> is "all".
-///
-/// <para>A null, empty or whitespace-only name means "no name": <see cref="One"/> of it is <see cref="All"/>, and
-/// <see cref="Of"/> drops it. Every other name is kept exactly as given, never trimmed or case-folded, because the SQL compares
-/// with <c>=</c> and <c> SalesDb</c> (leading space) is not <c>SalesDb</c>. A repeated name is kept once. An MCP caller's name
-/// arrives in its stored spelling, resolved by <c>McpDatabaseNameFilter</c> (#9065).</para>
-///
-/// <para>A statement carries <see cref="Clause"/> with one <c>$n</c> and always binds <see cref="Parameter"/> there, so the
-/// statement text never changes with the selection: an empty selection binds NULL and the guard short-circuits. The names travel as
-/// one <c>text[]</c> parameter, never in SQL text. <see cref="Clause"/> and <see cref="Parameter"/> match the desktop viewer's
+/// #5245: which databases a database-scoped read covers. An empty set means every database, so <c>default</c> is "all".
+/// <para>A null or blank name is no name. Others are kept exactly, never trimmed or case-folded, because the SQL compares with
+/// <c>=</c>. MCP callers' names are resolved to the stored spelling by <c>McpDatabaseNameFilter</c> (#9065).</para>
+/// <para>A statement carries <see cref="Clause"/> with one <c>$n</c> and always binds <see cref="Parameter"/>, so its text never
+/// changes. The names travel as one <c>text[]</c> parameter, never in SQL text. Both match the Viewer's
 /// <c>DatabaseFilterClause</c> and <c>DatabaseFilterParameter</c> (a test keeps them equal).</para>
-///
 /// <para>The web route caps the names (50, 128 characters each, 4,096 encoded bytes) before it builds a filter.</para>
 /// </summary>
 public readonly record struct DatabaseFilter

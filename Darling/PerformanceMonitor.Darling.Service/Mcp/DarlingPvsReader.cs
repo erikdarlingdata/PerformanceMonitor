@@ -18,21 +18,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The ADR persistent version store reads for the MCP/web surface (#2029): the Viewer's <c>ViewerDataService.FinOps.Pvs.cs</c> reads,
-/// mirrored service-side as <see cref="DarlingPlanCorrectionReader"/> does. The latest read is the FinOps grid's newest-collection
-/// snapshot, one row per database. The trend read is the #2018 chart's window: every stored point for the TOP-5 databases by PVS size
-/// at the newest collection, with percent-of-database computed per POINT from the same row's data-file denominator, so no surface
-/// tells a different story.
-///
-/// <para>The four cleaner times are LOCAL wall clock as stored (<c>PvsStatsCollector</c> ships them verbatim off
-/// <c>sys.dm_tran_persistent_version_store_stats</c>) while <c>collection_time</c> and the derived <c>as_of</c> are naive UTC, so
-/// left raw the payload says the cleaner last ran a whole offset ago (a phantom four-hour stall, on the "ADR cleanup looks stuck"
-/// question). The trend read returns only <c>collection_time</c>.</para>
-///
-/// <para>Converted per row with the server's clock (#4793): <see cref="MapPvsStatsRow"/> converts each time through the server's
-/// <see cref="ServerClock"/> (<see cref="DarlingServerClockReader"/>), its time zone where SQL Server reports one, else the newest
-/// collected offset. <c>aborted_version_cleaner_*</c> can reach back weeks on a quiet database and cross a daylight saving change,
-/// which one subtracted offset puts an hour off.</para>
+/// The persistent version store reads for MCP/web (#2029), mirroring the Viewer's. The trend read covers the TOP-5 databases by
+/// PVS size at the newest collection, with percent-of-database computed per POINT from that row's data-file size.
+/// <para>The cleaner times are stored as server LOCAL time while <c>collection_time</c> is naive UTC, so
+/// <see cref="MapPvsStatsRow"/> converts each through the server's <see cref="ServerClock"/> (#4793): one offset is an hour off
+/// across a daylight saving change.</para>
 /// </summary>
 internal static class DarlingPvsReader
 {

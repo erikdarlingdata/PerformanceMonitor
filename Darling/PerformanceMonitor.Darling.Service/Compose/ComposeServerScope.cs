@@ -20,21 +20,15 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The runner-side half of the composer's server scope (#5525). The compiler scopes every fact read by
-/// <c>server_id</c> (see <see cref="ComposeCompiler.ServerScope"/>), and a name with no registry row resolves to no id.
-/// This finds those names before the compile, so the compiler can keep matching them on the row's stored <c>server_name</c>.
-/// It is one read of the small registry table per run, and its result is <see cref="ComposeRunContext.UnregisteredServers"/>.
-/// <para>What a scoped name means is stated on <see cref="ComposeCompiler.ServerScope"/>.</para>
+/// #5525: finds the scoped names with no registry row, so the compiler can still match them on the row's stored <c>server_name</c>.
+/// See <see cref="ComposeCompiler.ServerScope"/> and <see cref="ComposeRunContext.UnregisteredServers"/>.
 /// </summary>
 internal static class ComposeServerScope
 {
     /// <summary>
-    /// #5633 item 17: maps each scoped name to the registry's stored <c>server_name</c> by an exact match through the resolver every
-    /// other server-scoped tool uses (stored name, then display name, case-insensitive). The resolver's partial tier is not
-    /// used, because "SQL01" would be remapped to "SQL01-DR" and show another server's rows. A name with no
-    /// exact match stays as written: a removed or disabled server whose history is still stored (#5525), or a name nobody
-    /// registered, which the run's unknown-server answer (W13) reports. A name that matches several servers exactly is refused
-    /// with the resolver's own sentence. A faulting registry read leaves the scope untouched.
+    /// #5633 item 17: maps each scoped name to the registry's stored <c>server_name</c> by exact match (stored, then display name).
+    /// No partial tier: "SQL01" would become "SQL01-DR" and show another server's rows. A name with no exact match stays as
+    /// written (#5525, or the unknown-server answer), one matching several servers is refused, and a registry fault leaves the scope alone.
     /// </summary>
     public static async Task<(List<string>? Scope, string? Refusal)> ResolveNamesAsync(
         NpgsqlDataSource postgres, List<string>? scope, CancellationToken cancellationToken, ILogger? logger = null)
@@ -143,13 +137,10 @@ ORDER BY server_name";
         "SELECT n FROM unnest($1::text[]) AS n WHERE NOT EXISTS (SELECT 1 FROM collect.servers AS s WHERE s.server_name = n)";
 
     /// <summary>
-    /// The unregistered subset of <paramref name="servers"/>, or null when the scope is the whole fleet or every name is registered.
-    /// A fault answers with all the names and logs a warning, so a store that cannot answer costs the old read's price and never a
-    /// missing server. A cancelled run is not a fault and propagates.
-    /// <para><paramref name="onLookupFailed"/> is called when the lookup faulted, so a caller can tell "every name is unregistered" from
-    /// "the registry could not be read" (W13). The returned names are the same either way.</para>
-    /// <para>The lookup runs outside the read's own transaction. A re-connect that renames a registry row between the lookup and the
-    /// read can make that one run miss rows stored under the old name.</para>
+    /// The unregistered subset of <paramref name="servers"/>, or null when the scope is the whole fleet or all are registered.
+    /// A fault returns all the names (never a missing server) and logs a warning. Cancellation propagates.
+    /// <para><paramref name="onLookupFailed"/> is called on a fault, to tell it apart from "every name is unregistered".</para>
+    /// <para>Runs outside the read's transaction, so a rename in between can make that one run miss rows under the old name.</para>
     /// </summary>
     public static async Task<IReadOnlyList<string>?> FindUnregisteredAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? servers, CancellationToken cancellationToken, ILogger? logger = null,
@@ -190,11 +181,9 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// #10279: the registry ids of <paramref name="servers"/>, read once in a read only transaction on a connection of its own, for a
-    /// caller that evaluates several statements over the same scope. The caller binds the answer to each statement
-    /// (<see cref="ComposePanelRunner.BindServerIds"/>). Null when the lookup faulted, and each statement then resolves its own
-    /// ids. A cancelled run is not a fault and propagates. A registry change between this read and a statement is the same gap as
-    /// <see cref="FindUnregisteredAsync"/>'s.
+    /// #10279: the registry ids of <paramref name="servers"/>, read once in a read only transaction on its own connection,
+    /// for statements sharing a scope (<see cref="ComposePanelRunner.BindServerIds"/>). Null on a fault, and each statement
+    /// then resolves its own. Cancellation propagates. It has the same registry-change gap as <see cref="FindUnregisteredAsync"/>.
     /// </summary>
     public static async Task<IReadOnlyList<int>?> ResolveServerIdsAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string> servers, CancellationToken cancellationToken, ILogger? logger = null)

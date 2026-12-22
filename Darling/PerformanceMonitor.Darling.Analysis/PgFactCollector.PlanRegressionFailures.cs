@@ -20,20 +20,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The failure half of the PLAN_REGRESSION fact (#6267): a query whose Aborted (timeout) or Exception (error) runs rose.
-/// The cost read counts Regular runs only, so a plan that regresses into timeouts or errors was invisible to it, and its
-/// successful runs can look cheaper because the slow runs that hit the timeout drop out.
-///
-/// <para>Same rule and constants as #6260's regressions read (<see cref="PlanRegressionFailureRule.MinRecentRuns"/>,
-/// <see cref="PlanRegressionFailureRule.RateMultiple"/>, <see cref="PlanRegressionFailureRule.HighMultiple"/>): a group rises when
-/// its per-hour rate in the recent window is at least the multiple of the baseline's (or any at all where the baseline had none)
-/// with at least the minimum runs in the recent window. The recent window is the last
-/// <see cref="PlanRegressionFailureRule.RecentHours"/> hours, the baseline the rest of the 14-day window.</para>
-///
-/// <para><b>Data.</b> The daily totals and <c>query_store_interval_latest</c> hold Regular intervals only, so the read goes to
-/// <c>query_store_interval_wide</c> with <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/>, the predicate of the
-/// partial background index (<see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName"/>). Where the wide table's
-/// gate says raw, the read dedupes the raw rows itself.</para>
+/// The failure half of PLAN_REGRESSION (#6267): a query whose Aborted or Exception runs rose. The cost read counts Regular runs
+/// only, so a plan regressing into timeouts can even look cheaper.
+/// <para>Same rule and constants as the #6260 regressions read (<see cref="PlanRegressionFailureRule"/>). The recent window is
+/// the last <see cref="PlanRegressionFailureRule.RecentHours"/> hours, the baseline the rest of the 14 days.</para>
+/// <para>The daily totals and <c>query_store_interval_latest</c> hold Regular intervals only, so this reads
+/// <c>query_store_interval_wide</c> with <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/>, the predicate of
+/// <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName"/>. Where the wide table's gate says raw, it dedupes
+/// raw rows itself.</para>
 /// </summary>
 public sealed partial class PgFactCollector
 {
