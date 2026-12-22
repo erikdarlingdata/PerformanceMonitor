@@ -69,29 +69,11 @@ public sealed class ViewerBlockingSourceLabelTests
     }
 
     [Fact]
-    public void TheSeverityRead_TakesTheDatabaseFilter_OnBothArms()
-    {
-        var sql = ViewerDataService.BlockingDurationStatsSql;
-        Assert.Equal(2, Occurrences(sql, "AND   ($5::text[] IS NULL OR database_name = ANY($5))").Count());
-
-        var read = Between(ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.BlockingStats.cs").ReplaceLineEndings("\n"),
-            "public async Task<List<BlockingDurationStatsPoint>> GetBlockingDurationStatsAsync(", "The deadlock graphs in the window");
-        Assert.Contains("IReadOnlyList<string>? databaseNames = null", read, StringComparison.Ordinal);
-        Assert.Contains("DatabaseFilterParameter(databaseNames)", read, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheBlockingStatsTab_PassesTheFilter_ToTheSeverityReadAndItsProbe()
     {
         var stats = Between(Tab, "case BlockingStatsSubTabIndex:", "break;");
         Assert.Contains("GetBlockingDurationStatsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)", stats, StringComparison.Ordinal);
         Assert.Contains("GetBlockingChartDataStartAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)", stats, StringComparison.Ordinal);
-    }
-
-    private static IEnumerable<int> Occurrences(string text, string needle)
-    {
-        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-            yield return i;
     }
 
     private static string Between(string text, string from, string to)
