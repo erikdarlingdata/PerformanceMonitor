@@ -11,20 +11,11 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The <c>(server_id, database_name, plan_id) → digest</c> map that lets Query Store facts reference plan XML
-/// they do not carry (#2210). Inline plan XML re-shipped the same plans 5.0x (43 GB total, 3,743 MB a day).
-///
-/// <para>Facts have no digest column: a fact row is written when runtime stats arrive, possibly cycles BEFORE its plan XML is
-/// fetched. The absence of a map row IS the pending state ("plan not yet collected"). The map is also the fetch's source of
-/// truth (#2312): <see cref="TouchAndProbeSql"/> says which referenced plans lack a row.</para>
-///
-/// <para><b>This table's last_seen IS LOAD-BEARING and is the only protection Query Store digests have.</b> The dimension GC
-/// sweeps on <c>last_seen</c> rather than anti-joining references, so every cycle that references a digest must refresh it, which
-/// <see cref="TouchAndProbeSql"/> does (#2312 Finding 3).</para>
-///
-/// <para>The GC's second belt does not cover this: its cutoff is clamped by the oldest DIGEST-CARRYING fact
-/// (<c>DarlingRetention.ComputeDimensionCutoff</c>) and Query Store facts carry none. Do not add a Query Store entry to
-/// <see cref="PayloadDimensions.All"/> to fix that, because the entry means "this fact column holds a digest".</para>
+/// The <c>(server_id, database_name, plan_id) → digest</c> map for plan XML Query Store facts do not carry (#2210).
+/// No map row means the plan is not yet collected.
+/// <para>This table's <c>last_seen</c> is the only protection Query Store digests have from the dimension GC, so every
+/// referencing cycle must refresh it (<see cref="TouchAndProbeSql"/>, #2312). Do not add a Query Store entry to
+/// <see cref="PayloadDimensions.All"/>: an entry means "this fact column holds a digest".</para>
 /// </summary>
 public static class QueryStorePlanMap
 {
@@ -62,18 +53,10 @@ public static class QueryStorePlanMap
        ("which plans share this content") is ever wanted, add it with the query that needs it. */
 
     /// <summary>
-    /// Records what the plan fetch landed: one row per plan, carrying the digest written to <c>query_plan_dim</c>, or a NULL digest
-    /// for a plan whose XML the engine reports as absent (too large to persist, forced-plan failures). The NULL-digest MARKER is
-    /// a stored fact so the probe does not re-select those plans every cycle (#2312, V77).
-    ///
-    /// <para>Both COALESCEs in the conflict arm never replace knowledge with absence: a NULL refetch keeps the stored <c>digest</c>,
-    /// and a fetch without a hash keeps the stored <c>plan_hash</c>. Real content or a real hash still advances both.</para>
-    ///
-    /// <para><c>plan_hash</c> detects in-place rewrites. It is stored because <c>sys.query_store_plan.query_plan_hash</c> reads WITHOUT
-    /// decompressing the plan, and <see cref="TouchAndProbeSql"/> compares it against the batch's live hash each cycle (#2312 Finding 4).</para>
-    ///
-    /// <para>Ordered by the conflict key: concurrent batch upserts that lock rows in different orders deadlock (#1801), as on
-    /// <see cref="DarlingModuleMap.RefreshSql"/>. Keep the ORDER BY.</para>
+    /// One row per fetched plan, with a NULL digest marker for XML the engine reports absent, so the probe does not
+    /// re-select it (#2312, V77). The COALESCEs never replace a digest or hash with NULL. <c>plan_hash</c> detects
+    /// in-place rewrites without decompressing the plan.
+    /// <para>Keep the ORDER BY: batch upserts locking rows in different orders deadlock (#1801).</para>
     /// </summary>
     public const string UpsertSql = @"INSERT INTO collect.query_store_plan_map
     (server_id, database_name, plan_id, digest, plan_hash, last_seen)
@@ -88,38 +71,17 @@ ON CONFLICT (server_id, database_name, plan_id) DO UPDATE SET
 WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen";
 
     /// <summary>
-    /// The liveness assertion AND the missing-set probe, one round trip (#2312): for the distinct
-    /// <c>(database_name, plan_id, plan_hash)</c> a cycle's runtime batch references, refresh BOTH this map row's <c>last_seen</c> and the
-    /// dimension row's, and return per batch row whether the store resolves it and whether its stored hash still matches the live one.
-    ///
-    /// <para>Both stamps come from the SAME pass, so a map row's <c>last_seen</c> is never older than the newest fact batch that
-    /// referenced it and the map prune cannot race the dimension GC. Content then ages out N days since last REFERENCE (V75 horizon).</para>
-    ///
-    /// <para><c>resolved</c> is "a map row exists", including NULL-digest markers, so a plan the engine cannot persist is known.
-    /// <c>hash_stale</c> means the plan kept its id and changed content, and the caller refetches it. A stored NULL hash is never
-    /// stale: it is adopted from the batch. <c>stamped_at</c> is the map row's <c>last_seen</c> as the statement leaves it, and the probe
-    /// cache counts a confirmation from it (<see cref="FetchProbeVerdict.ConfirmedAtUtc"/>).</para>
-    ///
-    /// <para>Query Store resets need no detection: the new plan ids come back unresolved and the fetch list picks them up.</para>
-    ///
-    /// <para>The CTEs run to completion even though the final statement is a SELECT, because PostgreSQL executes data-modifying
-    /// <c>WITH</c> statements exactly once. Without that the stamping would silently stop.</para>
-    ///
-    /// <para>Both guard sites, <c>touched</c> and <c>dim_touch</c>, interpolate <see cref="QueryStoreLivenessTouchGuard.GuardInterval"/>,
-    /// the only place the width is written. Each is a PER-ROW predicate. Hash adoption rides the same guard: un-guarding it would
-    /// rewrite every legacy row each cycle until its first touch.</para>
-    ///
-    /// <para><b>The dimension steps never wait on a row lock (#9304).</b> <c>dim_touch</c> (the stamp row of <c>query_plan_dim_seen</c>,
-    /// never its <c>content_day</c>) uses <c>FOR UPDATE SKIP LOCKED</c>, as <see cref="PayloadDimensions.TouchSql"/> does. The GC locks the
-    /// dimension row then its stamp row, and this statement reaches the stamp row first, so waiting would deadlock (40P01) and roll back
-    /// the cycle. A skipped row is one the GC already holds, at its cutoff. <c>dim_adopt</c> gives a legacy dimension row with no stamp
-    /// row one, as <see cref="PayloadDimensions.TouchSql"/>'s adopt step does. It uses <c>FOR KEY SHARE SKIP LOCKED</c>: a stamp
-    /// written for a row a GC batch then deletes would outlive it (#10025), and the stamp insert would wait through the foreign key (#9304).
-    /// The stamp test sits behind <c>OFFSET 0</c> so the planner cannot push the locking test below it and lock every touched plan's dimension row.</para>
-    ///
-    /// <para>The CTE is ordered by the map's primary key (#1801). An <c>ORDER BY</c> in a CTE feeding <c>UPDATE ... FROM</c> is not a
-    /// guaranteed lock order: it makes the common plan deterministic. If a deadlock is observed, drive the update from an ordered
-    /// <c>SELECT ... FOR UPDATE</c>.</para>
+    /// Liveness stamp and missing-plan probe in one round trip (#2312): refreshes <c>last_seen</c> on the map and
+    /// dimension rows in one pass, so the prune cannot race the GC. <c>resolved</c> includes NULL-digest markers,
+    /// <c>hash_stale</c> means refetch, and a stored NULL hash is adopted, never stale.
+    /// <para>Data-modifying CTEs run even though the final statement is a SELECT. Both guard sites use
+    /// <see cref="QueryStoreLivenessTouchGuard.GuardInterval"/> as a per-row predicate.</para>
+    /// <para><b>The dimension steps never wait on a row lock (#9304).</b> <c>dim_touch</c> uses
+    /// <c>FOR UPDATE SKIP LOCKED</c> because the GC locks in the opposite order (40P01). <c>dim_adopt</c> uses
+    /// <c>FOR KEY SHARE SKIP LOCKED</c> so no stamp outlives a GC delete (#10025). <c>OFFSET 0</c> stops the planner
+    /// locking every touched plan's row.</para>
+    /// <para>The CTE order makes the lock order deterministic in the common plan only (#1801). On a deadlock, drive the
+    /// update from an ordered <c>SELECT ... FOR UPDATE</c>.</para>
     /// </summary>
     public static readonly string TouchAndProbeSql = @"WITH touched AS (
     SELECT m.server_id, m.database_name, m.plan_id, m.digest, batch.plan_hash AS live_hash
@@ -186,12 +148,8 @@ LEFT JOIN (SELECT DISTINCT server_id, database_name, plan_id FROM touched) AS t
 ORDER BY batch.server_id, batch.database_name, batch.plan_id";
 
     /// <summary>
-    /// Strips the <see cref="DateTimeKind"/> off a timestamp before it is bound to any of this class's <c>::timestamp</c> parameters
-    /// (<see cref="UpsertSql"/>'s stamp array, <see cref="TouchAndProbeSql"/>'s <c>$5</c>, the prune cutoff).
-    ///
-    /// <para>The #1969 trap: Npgsql infers <c>timestamptz</c> from a <c>Utc</c> or <c>Local</c> Kind, PostgreSQL converts it into the session
-    /// zone, and the row lands at the wrong hour with no error. A <c>last_seen</c> written early ages a row out ahead of its facts.
-    /// The value is relabelled, not shifted, so callers pass UTC.</para>
+    /// Relabels a UTC value Unspecified before it binds to a <c>::timestamp</c> parameter (#1969): a Utc or Local Kind
+    /// binds as <c>timestamptz</c>, lands at the wrong hour silently, and ages rows out early.
     /// </summary>
     public static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
 

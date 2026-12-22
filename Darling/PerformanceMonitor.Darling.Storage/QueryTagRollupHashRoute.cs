@@ -17,20 +17,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The route of the fleet Query Store tag roll-up (#6800). A fleet read (two or more allowed servers) takes the hours the hourly
-/// builder has done from <c>collect.query_store_hash_hourly</c> and the rest from <c>collect.query_store_interval_wide</c>, so the
-/// answer is what the wide statement (<see cref="QueryTagRollupSql.QueryStoreSql"/>) returns, with one exception: a row whose
-/// <c>first_execution_time</c> is more than 12 hours after the window end. The wide statement bounds that column
-/// (<c>first_execution_time &lt;= window end + FirstExecUpperSlack</c>, #5523, #6847) and drops such a row, while the hour and day
-/// tables carry no <c>first_execution_time</c> and keep it. That needs a monitored server clock more than 12 hours fast, so the
-/// bound is not added to the builds.
-///
-/// <para>The source of a (server, hour) is decided in C# from two small reads in the read's own snapshot. Each server's read starts
-/// on the hour (its start snapped up, #6800), so the partial first hour is not read and the section says so
-/// (<see cref="HourlyWindowEdges.StartNote"/>). A table hour is a whole hour the builder has done, for a pair whose
-/// <c>hash_built_seq</c> equals its <c>late_seq</c>. Everything else is a wide range, merged where hours touch. A server's valid whole
-/// UTC days (<see cref="QueryStoreHashDaily.ValidDaysSql"/>) go to <see cref="Plan.DayPairs"/> first. This class only decides which
-/// instants each source answers.</para>
+/// The fleet Query Store tag roll-up route (#6800): built hours from <c>collect.query_store_hash_hourly</c>, the rest
+/// from <c>collect.query_store_interval_wide</c>. It matches <see cref="QueryTagRollupSql.QueryStoreSql"/> except for
+/// a <c>first_execution_time</c> more than 12 hours past the window end (#5523, #6847), which hash tables keep.
+/// <para>A table hour is a whole built hour with <c>hash_built_seq</c> equal to <c>late_seq</c>. Valid whole UTC days
+/// (<see cref="QueryStoreHashDaily.ValidDaysSql"/>) are taken first. Each server's read starts on the hour
+/// (<see cref="HourlyWindowEdges.StartNote"/>). This class only decides which source answers each instant.</para>
 /// </summary>
 public static class QueryTagRollupHashRoute
 {
@@ -47,15 +39,10 @@ public static class QueryTagRollupHashRoute
     internal const string ProbeSql = "SELECT to_regclass('collect.query_store_hash_hourly') IS NOT NULL";
 
     /// <summary>
-    /// The window's validity facts in one result. A row with a NULL <c>server_id</c> is an hour the builder has done, a row with a server
-    /// is a pair whose table rows are not valid (<c>hash_built_seq</c> NULL or different from <c>late_seq</c>). $1 first hour, $2 end of
-    /// the last whole hour (exclusive), $3 the allowed server ids. <c>late_write</c> (#6865) is true when the rollup rows are stale too
-    /// (a late writer touched the hour). <c>failing</c> (#6865) on a NULL-server row marks an hour with a record in
-    /// <c>collect.query_store_compose_stamp_failures</c>. <c>blocked</c> (#6865) marks a built hour an open writer of the wide table
-    /// would defer, which never builds, so the read must not wait for it. It uses the planner's predicate
-    /// (<see cref="QueryStoreComposeStamp.BlockedByWriterTail"/>) over the cutoff a reader can compute
-    /// (<see cref="QueryStoreComposeStamp.ReaderWriterCutoffSql"/>, #6945): a writer the reading role cannot see (the <c>mcp</c> and
-    /// <c>viewer</c> roles see none of the owner's sessions) counts for nothing.
+    /// Window validity facts: a NULL <c>server_id</c> row is a built hour, a server row is a pair not valid for the
+    /// table. $1 first hour, $2 exclusive end, $3 allowed server ids. <c>late_write</c> and <c>failing</c> (#6865) mark
+    /// stale rollup rows and recorded stamp failures. <c>blocked</c> marks an hour an open writer defers, so the read
+    /// must not wait. Writers the reading role cannot see do not count (#6945).
     /// </summary>
     internal const string LedgerSql = @"
 WITH cutoff AS
@@ -118,14 +105,10 @@ AND   f.hour < $2";
     private static DateTime CeilDay(DateTime value) => value.Ticks % TimeSpan.TicksPerDay == 0 ? FloorDay(value) : FloorDay(value).AddDays(1);
 
     /// <summary>
-    /// Splits each server's span <c>[snapped start, window end]</c> into table hours and wide ranges. Pure: no connection. A whole hour
-    /// is <c>[H, H + 1 h)</c> within the span, so every row the table holds for it passes both of the wide statement's bounds. Each
-    /// instant is in exactly one source. The last wide range runs through the window end's hour (the statement's own bound cuts it),
-    /// which also keeps a window end that falls exactly on an hour start. A snapped start past the window end reads nothing.
-    /// <para><paramref name="validDays"/> are the (day, server) pairs whose day rows may be read. A server takes each valid whole UTC day
-    /// inside its span first, and the hours of a taken day are neither table hours nor wide hours.</para>
-    /// <para>#11774: with <paramref name="exactStarts"/> (a one-server read) <c>[read start, snapped start)</c> is a wide range too, so
-    /// <see cref="Plan.Starts"/> holds the true start.</para>
+    /// Splits each server's <c>[snapped start, window end]</c> into table hours and wide ranges. Pure. Each instant is in
+    /// exactly one source, and the last wide range runs through the window end's hour. <paramref name="validDays"/> are
+    /// taken first, and their hours are in neither list.
+    /// <para>#11774: with <paramref name="exactStarts"/> (one server) the partial first hour is a wide range too.</para>
     /// </summary>
     public static Plan Split(
         IReadOnlyDictionary<int, DateTime> readStarts, DateTime windowEnd, ISet<DateTime> builtHours, ISet<(DateTime Hour, int ServerId)> stalePairs,
@@ -200,13 +183,9 @@ AND   f.hour < $2";
     }
 
     /// <summary>
-    /// #6865: the span a read answers when whole hours the builder has done wait for the hash table. A backlog hour is a built hour whose
-    /// stale pairs are stale only for the hash table (<c>built_seq</c> equals <c>late_seq</c>, <c>hash_built_seq</c> NULL or different).
-    /// Reading one from the wide table cost minutes of disk on a large store, so the read starts after the newest backlog hour.
-    /// Pure. Returns each server's (snapped) start moved to the end of the newest backlog hour when that is later, how many distinct
-    /// backlog hours lie in the span the read would otherwise cover (<c>HoursWaiting</c>), and how many whole hours the read leaves
-    /// out, counted from the first whole hour of the requested window (<paramref name="windowStart"/>) to the latest server's start
-    /// (<c>HoursLeftOut</c>, which includes hours the table's floor cut). An empty dictionary and 0, 0 when no backlog hour is in the span.
+    /// #6865: moves each start past the newest backlog hour (built, but stale only for the hash table), because reading
+    /// one from the wide table is far too expensive. Pure. <c>HoursLeftOut</c> counts from the requested window's first
+    /// whole hour, including hours the table's floor cut.
     /// </summary>
     public static (Dictionary<int, DateTime> Starts, int HoursWaiting, int HoursLeftOut) SpanPastBacklog(
         IReadOnlyDictionary<int, DateTime> readStarts, DateTime windowStart, DateTime windowEnd, ISet<DateTime> backlogHours)
@@ -250,12 +229,9 @@ AND   f.hour < $2";
         + "The full window answers once they are built.";
 
     /// <summary>
-    /// Decides whether the read is routed and how: null means the wide statement (a store below <see cref="MinSchemaVersion"/> or
-    /// without the table, or no hour the table can answer yet). Runs on the read's own connection and transaction so the facts are the
-    /// snapshot's, valid days included: a day rebuild deletes an invalid server's day rows, so a validity answer from one snapshot and
-    /// the read from another could return no rows for that server (#6800). Do not move the day read out of this transaction.
-    /// <para>#11774: one allowed server is routed too, with its true start (<see cref="Split"/>'s <c>exactStarts</c>) and no backlog cut.
-    /// A read no hash table answers (<see cref="Plan.ReadsHashTables"/> false) is null.</para>
+    /// The routed plan, or null for the wide statement. Runs in the read's own transaction, day validity included: a day
+    /// rebuild deletes invalid day rows, so another snapshot could return nothing (#6800). Do not move the day read out.
+    /// <para>#11774: one server is routed with its true start and no backlog cut.</para>
     /// </summary>
     public static async Task<Plan?> TryPlanAsync(
         NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime windowStart, DateTime windowEnd, int readSeconds, CancellationToken cancellationToken)
@@ -340,11 +316,8 @@ AND   f.hour < $2";
     }
 
     /// <summary>
-    /// What the routed statement's hourly arm reads (#7240): the servers in scope, the hour ranges <c>[RangeFrom, RangeTo)</c> and the
-    /// gaps inside them, as parallel arrays. A range is one contiguous run of hours some server reads from the hourly table, so the
-    /// arm never scans the whole days the day table answers (their hourly rows stay until garbage collection). The arm removes the gaps
-    /// with an anti-join. Derived from <see cref="Plan.TablePairs"/> alone: every hour of a range that is not a server's table pair is a
-    /// gap for it. With no table pair the arm reads nothing.
+    /// The hourly arm's input (#7240): servers, hour ranges <c>[RangeFrom, RangeTo)</c> and gaps, as parallel arrays.
+    /// Ranges keep the arm off days the day table answers, and every non-table hour in a range is a gap (anti-join).
     /// </summary>
     internal sealed record HourlyRead(int[] Servers, DateTime[] RangeFrom, DateTime[] RangeTo, int[] GapServers, DateTime[] GapFrom, DateTime[] GapTo);
 
@@ -410,11 +383,8 @@ AND   f.hour < $2";
     }
 
     /// <summary>
-    /// The routed statement's command (<see cref="QueryTagRollupSql.QueryStoreRoutedSqlFor"/>): the hourly arms' servers and gaps
-    /// (<see cref="HourlyReadFor"/>, $1 to $4), the window end ($5), the day pairs when the plan has any ($6 and $7), one
-    /// (servers, from, to) triple per distinct wide range, and one (from, to) pair per hour range. One arm per range lets the planner
-    /// see each range's own bounds (#6800, #7365). <paramref name="edgeMarginSql"/> (#11774) is a one-server read's trusted
-    /// first-execution margin (<see cref="QueryStoreIntervalWide.EdgeMarginSqlFor"/>) for the wide arms, null for the full one.
+    /// The routed statement's command. One arm per range lets the planner see each range's own bounds (#6800, #7365).
+    /// <paramref name="edgeMarginSql"/> (#11774) is a one-server read's first-execution margin, null for the full one.
     /// </summary>
     public static NpgsqlCommand Command(NpgsqlConnection connection, Plan plan, DateTime windowEnd, int readSeconds, string? edgeMarginSql = null)
     {

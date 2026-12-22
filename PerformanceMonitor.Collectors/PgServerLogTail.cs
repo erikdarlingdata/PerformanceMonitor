@@ -14,55 +14,19 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The self-hosted route's log tailer (#3601): the two CTEs every <c>pg_read_file</c> log reader opens with.
-/// They find the CURRENT log file and read its last <see cref="TailBytes"/>.
-/// Each consumer's <c>QueryText</c> stays a compile-time constant, which the collector base relies on.
-///
-/// <para><c>pg_ls_logdir()</c> finds the current file because <c>log_filename</c> is a strftime pattern.
-/// <c>pg_ls_logdir()</c> returns names relative to <c>log_directory</c> and <c>pg_read_file</c> resolves a relative
-/// path against the data directory, so <c>current_setting('log_directory')</c> is right for relative and absolute
-/// settings. A hardcoded <c>'log/'</c> raises 58P01 elsewhere (#3410). The read offset is
-/// <c>greatest(size - TailBytes, 0)</c>.</para>
-///
-/// <para><c>newest</c> excludes <c>.csv</c> and <c>.json</c> siblings (#3997). Those files carry the same content
-/// and can share the same whole-second mtime, so <c>ORDER BY modification DESC LIMIT 1</c> alone can return
-/// either, and no parser here reads them. The filter mirrors <c>StoreLogSweep.IsStderrLogFile</c>. A rotation ties
-/// the same way (#4719), so <c>newest</c> orders by <c>modification DESC, name DESC</c>. Name DESC is a safe tiebreak
-/// only where <c>log_filename</c> sorts chronologically (default <c>postgresql-%Y-%m-%d_%H%M%S</c>, RDS
-/// <c>postgresql.log.YYYY-MM-DD-HH</c>), so keep it behind modification.</para>
-///
-/// <para><c>pg_current_logfile(format)</c> (PostgreSQL 10+, EXECUTE granted to <c>pg_monitor</c>) names the file the
-/// logging collector is writing, and <c>newest</c> orders that name first (#12102). The mtime guess is the fallback
-/// when the function answers NULL or the named file is not listed. PostgreSQL checks EXECUTE when the statement
-/// starts, even inside an untaken <c>CASE</c> branch, so <see cref="WithResume"/> sends this text only when
-/// <see cref="CollectorContext.PgCurrentLogFileGranted"/> is true (<see cref="PgCurrentLogFileCapability"/>) and
-/// otherwise swaps each call for NULL.</para>
-///
-/// <para><c>newest</c> lists nothing unless <c>log_destination</c> includes <c>stderr</c> (#4019). Without it any
-/// remaining <c>.log</c> file is stale. An empty <c>newest</c> sends the query to <see cref="NoStderrLogFileMarkerSql"/>'s
-/// named refusal. The value is compared case-insensitively with spaces removed, since PostgreSQL accepts
-/// <c>'Stderr, CSVlog'</c>.</para>
-///
-/// <para>The listing is gated on <c>logging_collector</c> (#3410): off means the log directory may not exist, and
-/// 58P01 every cycle on a deliberate configuration is the wrong report. The predicate is pseudoconstant, so
-/// <c>pg_ls_logdir()</c> never runs when it is false. <see cref="LoggingCollectorOffMarkerSql"/> is the
-/// <c>UNION ALL</c> marker arm each consumer appends, and <c>ReadAsync</c> turns it into
-/// <see cref="PgLoggingCollectorOffException"/>, a named non-fatal skip.</para>
-///
-/// <para><see cref="NoStderrLogFileMarkerSql"/> is the second marker arm (#3997), true when the collector is on and
-/// <c>newest</c> is empty. It becomes <see cref="PgNoStderrLogFileException"/>. The two markers are mutually exclusive
-/// because one needs the setting off and the other on.</para>
-///
-/// <para>A consumer that keeps a marker under <see cref="ResumeStateKey"/> passes the file and byte offset the
-/// previous read reached (#4699). The read finishes that file from the offset (the last <see cref="TailBytes"/> when
-/// the backlog is larger), then reads the newest file. The next offset is the first line start inside the last
-/// <see cref="ResumeOverlapBytes"/>, so a cut entry is whole next time, and the identity hashes dedupe the overlap.
-/// Every consumer therefore needs an identity column (<c>deadlock_hash</c>, <c>plan_hash</c>, <c>raw_line_hash</c>).
-/// Skipped bytes, skipped files and a missing or recycled marker file are reported on the collection-log row
-/// (<see cref="BytesSkippedMeasurement"/>, <see cref="FilesSkippedByRotationMeasurement"/>,
-/// <see cref="ResumeFileMissingMeasurement"/>, <see cref="ResumeFileRecycledMeasurement"/>). With no marker the read is
-/// the last <see cref="TailBytes"/> of the newest file. The csvlog and jsonlog twins use <see cref="ResumeStateKeyCsv"/>
-/// and <see cref="ResumeStateKeyJson"/>. The managed route (<c>RdsLogSource</c>) keeps its own marker.</para>
+/// The self-hosted log tailer (#3601): the two CTEs every <c>pg_read_file</c> log reader opens with, reading the
+/// last <see cref="TailBytes"/> of the current file. Each consumer's <c>QueryText</c> stays a compile-time constant.
+/// <para><c>pg_ls_logdir()</c> names are relative to <c>log_directory</c>, so never hardcode <c>'log/'</c> (#3410).</para>
+/// <para><c>newest</c> excludes <c>.csv</c> and <c>.json</c> siblings (#3997) and orders by <c>modification DESC,
+/// name DESC</c> (#4719), name only behind the time. <c>pg_current_logfile()</c>'s file sorts first (#12102): EXECUTE
+/// is checked even in an untaken <c>CASE</c>, so <see cref="WithResume"/> sends it only when granted.</para>
+/// <para><c>newest</c> lists nothing unless <c>log_destination</c> includes <c>stderr</c> (#4019), compared without
+/// case or spaces. The listing is gated on <c>logging_collector</c>, off means no directory (#3410). The two marker
+/// arms turn those cases into <see cref="PgLoggingCollectorOffException"/> and
+/// <see cref="PgNoStderrLogFileException"/> (#3997).</para>
+/// <para>With a resume marker (#4699) the read finishes that file, then reads the newest, and overlaps
+/// <see cref="ResumeOverlapBytes"/> so a cut entry is whole next time. Every consumer needs an identity hash column to
+/// dedupe it. Skipped bytes or files are reported on the collection-log row. The managed route keeps its own marker.</para>
 /// </summary>
 public static class PgServerLogTail
 {
@@ -637,11 +601,8 @@ resume AS (
 )";
 
     /// <summary>
-    /// The jsonlog twin of <see cref="TailCteSql"/> (#4053): <c>newest</c> requires <c>'jsonlog' = ANY(...)</c> in
-    /// <c>log_destination</c> and selects the newest <c>name ~* '\.json$'</c> file. Only <see cref="PgLogEventsCollector"/>
-    /// sends it, once <see cref="CollectorContext.PgLogUsesJsonlog"/> is set. jsonlog wins over csvlog when both are
-    /// configured (see <see cref="PgLogFormatCapability"/>). It is an independent literal so a change here cannot alter
-    /// the byte-for-byte pin on the other twins.
+    /// The jsonlog twin of <see cref="TailCteSql"/> (#4053), used by <see cref="PgLogEventsCollector"/>. jsonlog wins
+    /// over csvlog (<see cref="PgLogFormatCapability"/>). A separate literal, so the other twins' byte pin holds.
     /// </summary>
     public const string TailJsonCteSql = @"
 WITH params AS (
@@ -798,15 +759,9 @@ resume AS (
         "pg_catalog.current_setting('logging_collector') <> 'on'";
 
     /// <summary>
-    /// The predicate the second marker arm carries (#3997): <c>logging_collector</c> is on (so
-    /// <see cref="LoggingCollectorOffMarkerSql"/> is false) and <c>newest</c> came back empty.
-    /// <para>The setting decides, not the directory (#4019). <c>newest</c> is empty whenever <c>log_destination</c> lacks
-    /// <c>stderr</c>, because <see cref="TailCteSql"/> checks the setting first. A directory cannot answer it: the
-    /// syslogger writes one small "ending log output to stderr" file when stderr is not a destination, and a target that
-    /// once had stderr keeps its old <c>.log</c> files. The file text is also translated under a non-English
-    /// <c>lc_messages</c>.</para>
-    /// <para>It references <c>newest</c> instead of listing the directory again, so an expensive <c>pg_ls_logdir()</c> runs
-    /// once and both markers read the same listing. Each consumer appends it as for the marker above.</para>
+    /// The second marker arm's predicate (#3997): <c>logging_collector</c> on and <c>newest</c> empty.
+    /// <para>The setting decides, not the directory (#4019): old <c>.log</c> files stay behind. It reads <c>newest</c> so
+    /// <c>pg_ls_logdir()</c> runs once.</para>
     /// </summary>
     public const string NoStderrLogFileMarkerSql =
         "pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";

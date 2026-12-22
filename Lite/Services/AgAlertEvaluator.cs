@@ -17,23 +17,17 @@ using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitorLite.Services;
 
-/// <summary>One Availability Group alert this sweep decided to raise. A plain description, not a delivery: the evaluator is
-/// WPF-free and MainWindow sends it through the path every other Lite alert uses.</summary>
-/// <param name="MetricName">One of the <see cref="AgAlertPolicy"/> metric-name consts, a webhook automation
-/// key, identical to the name Darling fires.</param>
-/// <param name="CurrentValue">The alert's "current" column, matching Darling's for the same condition.</param>
+/// <summary>One Availability Group alert this sweep decided to raise. WPF-free, so MainWindow delivers it.</summary>
+/// <param name="MetricName">An <see cref="AgAlertPolicy"/> metric-name const, a webhook key, identical to Darling's.</param>
+/// <param name="CurrentValue">The alert's "current" column, matching Darling's.</param>
 /// <param name="ThresholdValue">The alert's "expected" column.</param>
 /// <param name="DetailText">The operator-facing explanation.</param>
 /// <param name="IsResolution">True for the reconnect notice, which renders green rather than as a page.</param>
-/// <param name="Context">Discrete facts for database-scoped alerts (#2109), null for replica-grain alerts and resolutions.</param>
-/// <param name="RefireStampKey">Opaque token (#2426), non-null only on an alert whose delivery opens a re-fire window.
-/// The caller hands the alert back through <see cref="AgAlertEvaluator.NoteSent"/> after sending, which stamps the window
-/// (through <see cref="AgAlertEvaluator.NoteDelivered"/>) unless every channel failed. Lite evaluates while a server is
-/// silenced and does not send, and a suppressed alert must not consume a window it was never announced in.</param>
-/// <param name="RetryKey">Opaque token (#4795), non-null on an alert that is tried again when no channel delivered it.
-/// The caller hands the send's answer back through <see cref="AgAlertEvaluator.NoteSent"/>, which records it under this key,
-/// restores the alert's "already reported" marker on a failure, and holds the alert back until the retry is due.
-/// Null on resolution notices.</param>
+/// <param name="Context">Facts for database-scoped alerts (#2109), null for replica alerts and resolutions.</param>
+/// <param name="RefireStampKey">Non-null when delivery opens a re-fire window (#2426). <see cref="AgAlertEvaluator.NoteSent"/>
+/// stamps it unless every channel failed, so a silenced server never consumes a window.</param>
+/// <param name="RetryKey">Non-null when an undelivered alert is retried (#4795), null on resolutions.
+/// <see cref="AgAlertEvaluator.NoteSent"/> restores the "already reported" marker on failure.</param>
 public readonly record struct AgAlert(
     string MetricName,
     string CurrentValue,
@@ -60,15 +54,9 @@ public readonly record struct AgAlert(
 }
 
 /// <summary>
-/// Lite's Availability Group alert state machine (#1696), the twin of Darling's <c>DarlingSelfAlertEvaluator</c> AG section.
-/// It uses the same <see cref="PerformanceMonitor.Common.AgAlertPolicy"/> decisions and metric names, so the two apps cannot
-/// drift on when an AG alert fires or what it is called.
-///
-/// <para>Lite-shaped: state is in plain dictionaries (Lite's alert loop is single-threaded off a UI timer), and the result is
-/// returned for the caller to deliver.</para>
-///
-/// <para>Keyed per AG grain (ag+replica, ag+database+replica), so two lagging databases track independently. The composite key
-/// uses a UNIT SEPARATOR (U+001F) because delimited AG, database and replica names may contain any printable character.</para>
+/// Lite's Availability Group alert state machine (#1696), sharing <see cref="PerformanceMonitor.Common.AgAlertPolicy"/> with
+/// Darling. State is unlocked because Lite's alert loop is single-threaded.
+/// <para>The key separator is U+001F because AG, database and replica names may hold any printable character.</para>
 /// </summary>
 public sealed class AgAlertEvaluator
 {
@@ -127,12 +115,8 @@ public sealed class AgAlertEvaluator
     }
 
     /// <summary>
-    /// #7068: seeds the "already announced" stamp of each database that is behind from the history's open "AG Sync Fell Behind" row
-    /// for that availability group, database and replica, so a restart during a standing lag does not announce it again.
-    /// Call it before <see cref="EvaluateDatabases"/> on each sweep. The history is read once per server per process start and each
-    /// grain is decided once. A grain closed by a later "AG Sync Recovered" row is left alone, and one first seen caught up with an
-    /// open row is recovered. A failed read seeds nothing and is not retried. The stamp becomes the fire's time, so a repeat follows
-    /// the refire interval.
+    /// Seeds "already announced" from the history's open "AG Sync Fell Behind" rows, so a restart does not re-announce a
+    /// standing lag (#7068). Call before <see cref="EvaluateDatabases"/> each sweep. A failed read is not retried.
     /// </summary>
     public async Task SeedStandingAsync(
         int serverId,
@@ -292,15 +276,11 @@ public sealed class AgAlertEvaluator
         }
     }
 
-    /// <summary>
-    /// The replica-grain conditions for one server: "AG Failover" and the disconnect/reconnect pair. Both are
-    /// pure transitions per ag+replica, and the first sighting of a replica is a silent baseline.
-    /// </summary>
-    /// <param name="disconnectRefireInterval">#2426: how often to re-announce a replica that is still
-    /// disconnected. Null is edge-only, one alert per outage. With re-fire on, a replica already down at first sighting announces
-    /// (see the shared policy), because Lite's AG state is in memory and a restart would otherwise silence a standing outage.</param>
-    /// <param name="sweepGeneration">#4795: the <see cref="GenerationOf"/> the sweep captured before reading.
-    /// Given and the server forgotten since, this returns nothing and records nothing. Null evaluates whatever it is handed.</param>
+    /// <summary>The replica conditions for one server: "AG Failover" and disconnect/reconnect. First sighting is silent.</summary>
+    /// <param name="disconnectRefireInterval">#2426: re-announce interval. Null is one alert per outage. When set, a replica
+    /// down at first sighting announces, since state is in memory and a restart would silence a standing outage.</param>
+    /// <param name="sweepGeneration">#4795: <see cref="GenerationOf"/> captured before reading. A server forgotten since
+    /// returns and records nothing.</param>
     public List<AgAlert> EvaluateReplicas(
         int serverId,
         IReadOnlyList<AgReplicaReading> replicas,
@@ -463,18 +443,13 @@ public sealed class AgAlertEvaluator
     }
 
     /// <summary>
-    /// The database-grain conditions for one server: "AG Database Suspended" (an <c>is_suspended</c> false to true edge)
-    /// and "AG Sync Fell Behind" (a state alert, #5493: one alert on entry, a repeat only per the refire interval).
-    ///
-    /// <para>Recovery is driven off the databases this sweep measured as caught up, never off "tracked and did not breach": a lagging
-    /// database that becomes suspended, or whose columns go NULL under quorum loss, stops breaching without recovering.
-    /// Resolutions return as <see cref="AgAlert.IsResolution"/> notices so the caller can record them without paging.</para>
+    /// The database conditions for one server: "AG Database Suspended" and "AG Sync Fell Behind" (#5493).
+    /// <para>Recovery is driven off databases measured as caught up: a suspended or quorum-loss database stops breaching
+    /// without recovering. Resolutions come back as <see cref="AgAlert.IsResolution"/> notices.</para>
     /// </summary>
-    /// <param name="refireInterval">#5493: how long a standing sync-behind alert waits before it is announced again.
-    /// Lite passes <c>connection_refire_minutes</c>, as "Server Unreachable" does. Zero or less is off. An alert no channel delivered
-    /// is sent again after the failed-send delay whatever this says (#4795).</param>
-    /// <param name="sweepGeneration">#4795: as on <see cref="EvaluateReplicas"/>: given and out of date, this returns
-    /// nothing and records nothing.</param>
+    /// <param name="refireInterval">#5493: wait before a standing sync-behind alert repeats, <c>connection_refire_minutes</c>.
+    /// Zero or less is off. An undelivered alert is retried regardless (#4795).</param>
+    /// <param name="sweepGeneration">#4795: as on <see cref="EvaluateReplicas"/>.</param>
     public List<AgAlert> EvaluateDatabases(
         int serverId,
         IReadOnlyList<AgDatabaseReading> databases,
@@ -648,11 +623,8 @@ public sealed class AgAlertEvaluator
     }
 
     /// <summary>
-    /// Opens the re-fire window for an alert the caller actually SENT (#2426). Alerts with no <see cref="AgAlert.RefireStampKey"/> are ignored.
-    ///
-    /// <para>The caller's call, not the evaluator's at decision time, as with Lite's connection re-fire (<c>_lastConnectionDownAlertUtc</c>).
-    /// Lite evaluates every sweep but skips delivery while a server is silenced, and stamping at decision time would let
-    /// those sweeps eat the window.</para>
+    /// Opens the re-fire window for an alert the caller actually SENT (#2426). Not stamped at decision time, or sweeps of a
+    /// silenced server would use up the window.
     /// </summary>
     public void NoteDelivered(AgAlert alert)
     {
@@ -665,14 +637,9 @@ public sealed class AgAlertEvaluator
     }
 
     /// <summary>
-    /// What the sweep calls after it sends an alert (#4795), in place of <see cref="NoteDelivered"/>. When every channel failed
-    /// (<see cref="FailedSendBackoff.EveryChannelFailed"/>) the re-fire window is not opened, the "already reported" marker is
-    /// restored, and the alert is held back for the failed-send delay (a minute, doubling, capped at <paramref name="cap"/>, the alert
-    /// cooldown). Any other answer (delivered, partly delivered, muted, throttled, unreported) ends the retry and does what
-    /// <see cref="NoteDelivered"/> does. Resolution notices carry no retry key.
-    ///
-    /// <para>An answer for an alert decided before its server was forgotten (<see cref="Forget"/>) is dropped whole, so a send still
-    /// running when the server is removed cannot bring back state for it (#4795).</para>
+    /// Called after a send, in place of <see cref="NoteDelivered"/> (#4795). If every channel failed, the window stays
+    /// closed, the "already reported" marker is restored and the alert is held for a doubling delay capped at
+    /// <paramref name="cap"/>. An answer for a server since forgotten is dropped, so it cannot bring back state.
     /// </summary>
     public void NoteSent(AgAlert alert, AlertDelivery? delivery, TimeSpan cap)
     {

@@ -19,22 +19,10 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Collects facts for a PostgreSQL-target analysis pass from Darling's store (#3542), the engine-sibling of
-/// <see cref="PgFactCollector"/>. It is deliberately not methods added to that class (D1): Lite has no PostgreSQL target, so
-/// the Lite-parity census <c>PgFactCollectorTests</c> encodes would be poisoned. The census here is a self-pin, and the SQL is
-/// free to use full PostgreSQL dialect (<c>FILTER</c>, <c>IS DISTINCT FROM</c>, named windows).
-///
-/// <para>Shared with the SQL Server collector: <see cref="FactCommandTimeoutSeconds"/> is the same constant (see
-/// <see cref="DarlingAnalysisService.AnalysisCommandTimeoutSeconds"/>), <see cref="ReportCollectionFailure"/> is the same
-/// three-outcome degrade classified through <see cref="PgBaselineProvider.IsCommandTimeout"/>, the coverage stamp finishes
-/// through <see cref="PgFactCollector.BuildCoverage"/>, parameters bind positionally as <c>$N</c> with naive-UTC
-/// <see cref="DateTime"/>, every store call carries <c>context.CancellationToken</c>, and no query names <c>now()</c>.
-/// <c>AnalysisPassCommandTimeoutTests</c>, <c>AnalysisPassTokenThreadingTests</c> and <c>StoreSqlClockDisciplineTests</c> pin
-/// all of that over this file.</para>
-///
-/// <para>One collect method per family, each in its own partial file, pre-declared in emission order, so content lanes fill
-/// their own file. The coverage witness (without it every PostgreSQL pass is <c>unavailable</c> under #3538 A2) and the
-/// registry metadata fact are the plumbing's own.</para>
+/// Collects facts for a PostgreSQL-target analysis pass from Darling's store (#3542). A separate class from
+/// <see cref="PgFactCollector"/> because Lite has no PostgreSQL target and that class's tests assume Lite parity.
+/// <para>Parameters bind as <c>$N</c> with naive UTC, every store call takes the context token, and no query names
+/// <c>now()</c>. Without the coverage witness every pass is <c>unavailable</c> (#3538).</para>
 /// </summary>
 public sealed partial class PgTargetFactCollector : IFactCollector
 {
@@ -55,25 +43,11 @@ public sealed partial class PgTargetFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Reports a swallowed fact-collection failure so a collector that cannot run is distinguishable from one that found nothing
-    /// (#2826), with <see cref="PgFactCollector"/>'s three outcomes:
-    /// <list type="bullet">
-    /// <item><description><b>Command timeout</b>: WARNING, classified structurally by
-    /// <see cref="PgBaselineProvider.IsCommandTimeout"/> (57014 or a wrapped <see cref="TimeoutException"/>), never by message
-    /// text, because Npgsql renders its client-side deadline as "Exception while reading from stream".</description></item>
-    /// <item><description><b>Schema lacks what the query asked for</b>: DEBUG, for both 42P01 and 42703. A rolling deploy puts
-    /// this service ahead of a not-yet-migrated store and raises 42703 for a column a later rung added
-    /// (<c>postgres_major_version</c>, V100).</description></item>
-    /// <item><description><b>Anything else</b>: ERROR.</description></item>
-    /// </list>
-    /// The site names itself via <see cref="CallerMemberNameAttribute"/> so a copied collect method cannot report under the wrong
-    /// name.
-    ///
-    /// <para>#3691: the failure is also recorded on the context, classified by <see cref="PgFactCollector.ClassifyOutcome"/>
-    /// (the same arms plus <c>cancelled</c>). The family label is the partial file the catch sits in
-    /// (<see cref="CollectionFailure.FamilyOfFile"/>: <c>PgTargetFactCollector.Write.cs</c> gives <c>write</c>), not the
-    /// reporting method, because several families split reads across helpers. The method name is kept as the entry's
-    /// <c>read</c>. <see cref="CallerFilePathAttribute"/> is a compile-time constant at each call site.</para>
+    /// Reports a swallowed fact-read failure so it is not mistaken for "nothing found" (#2826): a command timeout is WARNING
+    /// (<see cref="PgBaselineProvider.IsCommandTimeout"/>, never by message text), 42P01 and 42703 are DEBUG (the service can
+    /// run ahead of a store migration), anything else ERROR.
+    /// <para>The failure is recorded on the context (#3691), with the family taken from the partial file the catch is in
+    /// (<see cref="CollectionFailure.FamilyOfFile"/>).</para>
     /// </summary>
     private void ReportCollectionFailure(
         Exception ex,
@@ -222,16 +196,10 @@ public sealed partial class PgTargetFactCollector : IFactCollector
     private static string Named(Func<AnalysisContext, List<Fact>, Task> family) => CollectionFailure.FamilyOf(family.Method.Name);
 
     /// <summary>
-    /// Runs one heavy family of an on-demand pass under its time budget (#9966). The heavy families are the two that take every
-    /// row of the window from a many-rows-per-collection table: queries (<c>pg_statement_stats</c>) and io (<c>pg_io_stats</c>).
-    /// Every other family reads a latest snapshot or an hourly or daily table and is called directly.
-    ///
-    /// <para>When the context carries a <see cref="AnalysisContext.FamilyDeadline"/>, <paramref name="family"/> reads through a
-    /// token that also ends at the deadline (<see cref="StageDeadline.RunAsync"/>). It runs against <paramref name="facts"/>
-    /// itself because a family reads the facts of the families before it. If the deadline stops it, or fired before it starts,
-    /// its facts are removed, its recorded failures dropped, and <paramref name="familyName"/> is added to
-    /// <see cref="AnalysisContext.FamiliesLeftOutForTime"/>: a budget stop is not a failed read. A stop from the pass's own
-    /// token still unwinds the pass. With no deadline (the scheduled pass) the family is called directly.</para>
+    /// Runs one heavy family (queries, io) of an on-demand pass under <see cref="AnalysisContext.FamilyDeadline"/> (#9966).
+    /// It writes into <paramref name="facts"/> because families read earlier ones. A deadline stop removes its facts and
+    /// failures and adds <paramref name="familyName"/> to <see cref="AnalysisContext.FamiliesLeftOutForTime"/>. The pass's own
+    /// token still unwinds the pass.
     /// </summary>
     internal static async Task RunUnderTheFamilyDeadlineAsync(
         AnalysisContext context, List<Fact> facts, Func<AnalysisContext, List<Fact>, Task> family, string familyName)
@@ -300,13 +268,8 @@ public sealed partial class PgTargetFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Every query this collector executes, for the dialect and hygiene pins in Darling.Tests (<c>$N</c> positional only, no bare
-    /// <c>now()</c> / <c>CURRENT_TIMESTAMP</c>, every <c>FROM</c> / <c>JOIN</c> target a collector table or <c>servers</c>).
-    ///
-    /// <para>Derived by reflection over the <c>public const string *Sql</c> fields rather than hand-listed as
-    /// <see cref="PgFactCollector.AllSql"/> is, because several lanes write SQL here in parallel partial files and a hand list
-    /// would conflict on every merge. <c>PgTargetFactCollectorTests</c> pins the convention by asserting every
-    /// <c>NpgsqlCommand</c> construction in <c>PgTargetFactCollector.*.cs</c> names such a const.</para>
+    /// Every query this collector runs, for the dialect pins in Darling.Tests. Found by reflection over the
+    /// <c>public const string *Sql</c> fields, and <c>PgTargetFactCollectorTests</c> pins that every command names one.
     /// </summary>
     public static IReadOnlyList<string> AllSql { get; } = typeof(PgTargetFactCollector)
         .GetFields(BindingFlags.Public | BindingFlags.Static)
