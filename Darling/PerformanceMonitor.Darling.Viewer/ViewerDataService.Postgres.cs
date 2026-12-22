@@ -793,6 +793,15 @@ LIMIT 1";
         return (newest, window);
     }
 
+    /// <summary>The operations seen in the window and the collector's successful runs in it (#12756), the same reads <c>get_pg_progress</c> serves.</summary>
+    public async Task<(List<DarlingPgProgressReader.PgProgressRow> Operations, DarlingPgProgressReader.PgProgressRuns Runs)> GetPgProgressAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
+    {
+        var operations = await DarlingPgProgressReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var runs = await DarlingPgProgressReader.ReadRunsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        return (operations, runs);
+    }
+
     /// <summary>The oldest, the second newest and the newest stored disk usage snapshot of the window (#12096), the same read <c>get_pg_disk_usage</c> serves.</summary>
     public Task<List<DarlingPgDiskUsageReader.PgDiskUsageRow>> GetPgDiskUsageAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>

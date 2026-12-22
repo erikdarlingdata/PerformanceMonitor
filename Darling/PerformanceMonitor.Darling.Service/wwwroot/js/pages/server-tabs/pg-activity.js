@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
+import { fmtMs, fmtInt, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
@@ -293,6 +293,31 @@ export const PG_AUTOVACUUM_WORKER_COLUMNS = [
   { key: "index_vacuum_count", label: "Index Passes" },
   { key: "running_seconds", label: "Running Seconds" },
   { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+];
+
+/* A phase with no counter has no figure, and a byte count reads as a size. */
+function progressAmount(key) {
+  return (row) => (row[key] == null ? "—" : row.unit === "bytes" ? fmtBytes(row[key]) : fmtInt(row[key]));
+}
+
+/* #12756: the operations of get_pg_progress. */
+export const PG_PROGRESS_COLUMNS = [
+  { key: "operation", label: "Operation" },
+  { key: "command", label: "Command" },
+  { key: "relation", label: "Relation" },
+  { key: "database", label: "Database" },
+  { key: "phase", label: "Phase" },
+  { key: "running", label: "State", display: (row) => (row.running ? "Running" : "Finished"), sortValue: (row) => (row.running ? 1 : 0) },
+  { key: "percent", label: "Percent of Phase", format: "num1" },
+  { key: "done", label: "Done", display: progressAmount("done"), sortValue: (row) => row.done },
+  { key: "total", label: "Total", display: progressAmount("total"), sortValue: (row) => row.total },
+  { key: "unit", label: "Unit" },
+  { key: "unmoved_seconds", label: "Not Moved For", display: (row) => (row.unmoved_seconds == null ? "—" : fmtMs(row.unmoved_seconds * 1000)), sortValue: (row) => row.unmoved_seconds },
+  { key: "waiting_on_pid", label: "Waiting On PID", format: "id" },
+  { key: "pid", label: "PID", format: "id" },
+  { key: "started_seen_at", label: "First Seen", format: "time" },
+  { key: "last_seen_at", label: "Last Seen", format: "time" },
+  { key: "last_moved_at", label: "Last Moved", format: "time" },
 ];
 
 export const PG_SEQUENCE_CAPACITY_COLUMNS = [
