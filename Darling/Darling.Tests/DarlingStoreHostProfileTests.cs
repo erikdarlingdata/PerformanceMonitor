@@ -632,6 +632,26 @@ public sealed class DarlingStoreHostProfileTests
         Assert.Equal(1024, DarlingStoreHostProfile.ApplySharedBuffersRawReadingTolerance("work_mem", 1024, 1023, raw));
     }
 
+    /// <summary>#5716: both verdict producers must route their derived target through the tolerance before
+    /// ClassifyVerdict. <c>GatherSettingProfilesAsync</c> builds the startup profile (via
+    /// <c>GatherStartupProfileAsync</c>, which the worker logs a warning from per stale row) and feeds
+    /// <c>--check-settings</c>' first table and <c>get_store_host</c>; <c>ComputeAndStoreManagedConfVerdictsAsync</c>
+    /// writes the stored <c>collect.managed_conf_verdicts</c> rows the viewer and MCP roles read. No self-alert
+    /// consumes a stale verdict.</summary>
+    [Theory]
+    [InlineData("GatherSettingProfilesAsync")]
+    [InlineData("ComputeAndStoreManagedConfVerdictsAsync")]
+    public void SharedBuffersTolerance_IsAppliedBeforeClassifyVerdictByBothVerdictProducers(string member)
+    {
+        var body = CSharpSourceWalker.StripCommentsAndStrings(
+            StartupCommandTimeoutTests.SerialLoopMemberBody("DarlingStoreHostProfile.cs", member));
+
+        var tolerance = body.IndexOf("ApplySharedBuffersRawReadingTolerance(", StringComparison.Ordinal);
+        var classify = body.IndexOf("ClassifyVerdict(", StringComparison.Ordinal);
+        Assert.True(tolerance >= 0, member + " must call ApplySharedBuffersRawReadingTolerance");
+        Assert.True(tolerance < classify, member + " must apply the tolerance before ClassifyVerdict");
+    }
+
     [Fact]
     public void ClassifyVerdict_OperatorOverrideIsAlwaysOperatorOverride()
     {

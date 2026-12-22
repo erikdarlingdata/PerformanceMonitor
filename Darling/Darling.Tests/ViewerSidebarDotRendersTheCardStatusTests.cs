@@ -46,9 +46,6 @@ public sealed class ViewerSidebarDotRendersTheCardStatusTests
 {
     private static readonly DateTime Now = new(2026, 8, 21, 12, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>The four freshness inputs a real refresh can produce, as (last collection, what it means).</summary>
-    public static TheoryData<int> FreshnessAgesMinutes => new() { 0, 5, 30 };
-
     private static DarlingServer Dot(DateTime? lastCollectionUtc)
     {
         var server = new DarlingServer(1, "SQL2022", "Prod", true, 16);

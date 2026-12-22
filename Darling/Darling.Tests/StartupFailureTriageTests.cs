@@ -626,7 +626,6 @@ public class StartupFailureTriageTests
     /// so every store-site pin in this file would have silently retargeted the config site when the second
     /// site landed and gone on passing, because the arms are deliberately the same shape. The three
     /// variables are named so that none is a substring of another
-    ///
     /// (<c>storeRetryBudget</c> / <c>configRetryBudget</c> / <c>bootstrapRetryBudget</c>).</para>
     /// </summary>
     private static string ExtractRetrySite(string workerSource, string budgetVariable)

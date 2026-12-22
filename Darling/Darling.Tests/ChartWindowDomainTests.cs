@@ -132,4 +132,24 @@ public sealed class ChartWindowDomainTests
            Waits, Blocking/Deadlock Severity, ...) is windowed too instead of falling back to its sparse extent. */
         Assert.Contains("windowHours: res.keptHours || (params && params.hours)", serverTabs, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// compose.js draws a live panel's axis from its own default and longest window. If either differs from the run
+    /// endpoint's, the axis covers another window than the rows were read for.
+    /// </summary>
+    [Fact]
+    public void ComposedTimeSeries_UseTheRunEndpointsDefaultAndLongestWindow()
+    {
+        var compose = ReadRepoFileLf(Path.Combine(
+            "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "compose.js"));
+
+        Assert.Contains($"const DEFAULT_COMPOSE_HOURS = {PerformanceMonitor.Darling.Storage.ComposePanelRunner.DefaultComposeHours};", compose, StringComparison.Ordinal);
+
+        var longest = System.Text.RegularExpressions.Regex.Match(compose, @"const MAX_COMPOSE_WINDOW_HOURS = (\d+) \* (\d+);");
+        Assert.True(longest.Success, "compose.js no longer declares its longest window");
+        Assert.Equal(
+            PerformanceMonitor.Darling.Storage.ComposeLimits.MaxWindowHours,
+            int.Parse(longest.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)
+                * int.Parse(longest.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
+    }
 }
