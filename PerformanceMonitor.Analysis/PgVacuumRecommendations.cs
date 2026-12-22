@@ -414,6 +414,10 @@ public static class PgVacuumRecommendations
 
             if (raisedTrigger > current)
             {
+                /* The server cap also stops a raise that would pass it, so the figure shown is the line the table will get. */
+                var stop = t.VacuumMaxThreshold is { } max && max > 0 && raisedTrigger > max ? max : (long?)null;
+                var stopNote = stop is null ? string.Empty : " The server's autovacuum_vacuum_max_threshold stops it there.";
+                raisedTrigger = stop ?? raisedTrigger;
                 var raiseNumbers = new Dictionary<string, double>(numbers, StringComparer.Ordinal)
                 {
                     ["scale_factor"] = raised,
@@ -421,7 +425,7 @@ public static class PgVacuumRecommendations
                 };
                 return new Recommendation("per_table_trigger_raise", "table", t.Database, qualified,
                     behind + why + string.Create(CultureInfo.InvariantCulture,
-                        $"Raise the trigger to about {raisedTrigger:N0} dead rows instead of {current:N0}. Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon).") + ownCapNote,
+                        $"Raise the trigger to about {raisedTrigger:N0} dead rows instead of {current:N0}.{stopNote} Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon).") + ownCapNote,
                     string.Create(CultureInfo.InvariantCulture,
                         $"ALTER TABLE {qualified} SET ({scaleName} = {raised.ToString("0.####", CultureInfo.InvariantCulture)}, {thresholdName} = {SizedThreshold});"),
                     logBasis, raiseNumbers);

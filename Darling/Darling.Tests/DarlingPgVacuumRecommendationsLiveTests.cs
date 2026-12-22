@@ -258,6 +258,9 @@ FROM generate_series(1, 20) AS g",
                 "ALTER TABLE \"public\".\"below\" SET (autovacuum_vacuum_scale_factor = 0.1091, autovacuum_vacuum_threshold = 1000);",
                 items["\"public\".\"below\""].GetProperty("sql").GetString());
             Assert.Contains(OwnCap, items["\"public\".\"below\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
+            /* Twice its line would pass the server cap, so the figure stops at the cap. */
+            Assert.Contains("Raise the trigger to about 60,050 dead rows instead of 55,050. The server's autovacuum_vacuum_max_threshold stops it there.",
+                items["\"public\".\"below\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain(OwnCap, items["\"public\".\"capped\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
 
             bodySucceeded = true;
