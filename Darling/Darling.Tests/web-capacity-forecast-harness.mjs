@@ -15,6 +15,7 @@ globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEv
 const load = (p) => import(pathToFileURL(path.join(process.argv[2], p)).href);
 const activity = await load("pages/server-tabs/pg-activity.js");
 const fleet = await load("pages/fleet.js");
+const util = await load("util.js");
 
 const wrap = { reason: "freeze_not_due", sentence: "freezes normally", date: null, days_left: 40, burn_per_day: 1000, ids_remaining: 40000, oldest_database: "app", oldest_age: 60000 };
 const data = (disk) => ({
@@ -29,7 +30,14 @@ const dated = activity.pgCapacityRows(data({ reason: "dated", sentence: "s", vol
 const aurora = activity.pgCapacityRows(data({ reason: "aurora_storage_grows", sentence: "Aurora storage grows by itself, so there is no disk date.", volumes: [], volumes_left_out: 0 }));
 const usedColumn = activity.PG_CAPACITY_COLUMNS.find((c) => c.key === "used");
 
+util.setActiveRange({ server: "SRV1", hours: 4, startMs: Date.parse("2026-01-02T07:15:00.000Z"), endMs: Date.parse("2026-01-02T10:30:00.000Z"), asOf: "2026-01-02T10:30:00.000Z" });
+const rangeEnd = util.activeRangeEnd("SRV1");
+const otherServerEnd = util.activeRangeEnd("SRV2") ?? null;
+util.setActiveRange(null);
+const noRangeEnd = util.activeRangeEnd("SRV1") ?? null;
+
 console.log(JSON.stringify({
+  rangeEnd, otherServerEnd, noRangeEnd,
   dated, aurora,
   nullUsed: usedColumn.display(aurora[0]),
   growth: activity.pgDatabaseGrowthRows(data({ volumes: [] })),

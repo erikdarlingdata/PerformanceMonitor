@@ -39,7 +39,7 @@
  * touches innerHTML.
  */
 
-import { el, makeActivatable, captionStrip, daysText } from "../util.js";
+import { el, makeActivatable, captionStrip, daysText, activeRangeEnd } from "../util.js";
 import { worstFirst, emptyShare, VIZ } from "../panels.js";
 import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
@@ -1638,7 +1638,7 @@ export const POSTGRES_TABS = [
         ctx.label + ", what PostgreSQL itself uses on disk and the WAL archiver's counters (every 5 minutes). Free space on the volume is not available from core PostgreSQL",
         "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
       ),
-      ...fanout("get_pg_capacity_forecast", { server }, [
+      ...fanout("get_pg_capacity_forecast", { server, as_of: activeRangeEnd(server) }, [
         {
           title: "Capacity Forecast",
           subtitle: "when disk, transaction IDs, MultiXacts, sequences and connections run out, computed from the stored history",

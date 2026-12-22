@@ -59,6 +59,11 @@ public sealed class WebCapacityForecastTests
             Assert.Equal(100000, dated[2].GetProperty("limit").GetInt32());
             Assert.Equal("more than a year", dated[5].GetProperty("runs_out").GetString());
 
+            /* The read takes no hours, so the panel sends the custom range's end itself. */
+            Assert.Equal("2026-01-02T10:30:00.000Z", r.GetProperty("rangeEnd").GetString());
+            Assert.Equal(JsonValueKind.Null, r.GetProperty("otherServerEnd").ValueKind);
+            Assert.Equal(JsonValueKind.Null, r.GetProperty("noRangeEnd").ValueKind);
+
             var aurora = r.GetProperty("aurora")[0];
             Assert.Equal("Aurora storage grows by itself, so there is no disk date.", aurora.GetProperty("says").GetString());
             Assert.Equal(JsonValueKind.Null, aurora.GetProperty("used").ValueKind);
