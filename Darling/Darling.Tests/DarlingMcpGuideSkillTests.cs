@@ -122,15 +122,15 @@ public sealed class DarlingMcpGuideSkillTests
         Assert.Equal(clean, ((TextResourceContents)readable.Contents[0]).Text);
     }
 
-    /// <summary>#12724: the host's filter runs its time budget on the registered clock. With one that passes a minute at each reading, a clean
-    /// guide file comes back withheld, which is what a stalled test machine did to the real clock.</summary>
+    /// <summary>#12724: the host's filter judges under the registered budget. When its judge runs out of time, a clean guide file comes back
+    /// withheld, which is what a stalled test machine can do to the product's limits.</summary>
     [Fact]
-    public async Task AGuideFileTheFilterHasNoTimeToJudge_IsWithheld()
+    public async Task AGuideFileTheFilterCannotJudgeInTime_IsWithheld()
     {
-        var now = TimeSpan.Zero;
         using var server = await DarlingMcpWritePolicyTests.BuildServer(
             new McpConfig(), BearerToken,
-            configure: services => services.AddSingleton(new StatementSweepClock(() => now += TimeSpan.FromMinutes(1))));
+            configure: services => services.AddSingleton(new StatementSweepBudget(
+                static () => new(SensitiveStatements.ReadBudget, judge: static _ => SensitiveStatements.Verdict.TimedOut))));
         await using var client = await ClientFor(server, BearerToken);
 
         var main = await client.ReadResourceAsync(McpGuideSkill.FileUri(SkillName, "SKILL.md"));

@@ -571,8 +571,8 @@ public sealed class DarlingMcpWritePolicyTests
            JSON parse threw. These cases read the answer as JSON, so the host says so. */
         builder.Services.AddSingleton<IGcfOutputFormat>(new FixedGcfOutputFormat(false));
 
-        // #12724: the statement filter judges for 1.5 s and withholds the rest, so on a busy machine a clean answer can come back withheld.
-        builder.Services.AddSingleton(new StatementSweepClock(static () => TimeSpan.Zero));
+        // #12724: the filter withholds what it cannot judge in time, so on a busy machine a clean answer can come back withheld.
+        builder.Services.AddSingleton(new StatementSweepBudget(StatementFilterProseJudge.PatientBudget));
 
         var writes = DarlingMcpWritePolicy.ResolveForStart(mcp, bearerToken, out _);
         /* #6542: with named tokens (the tokens: argument, built the way the start builds it) the start serves the union of every token's
