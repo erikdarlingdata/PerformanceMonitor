@@ -764,6 +764,46 @@ public sealed class DarlingDeltaSeederTests
         }
     }
 
+    /// <summary>#12625: procedure_stats stores only what moved, so its seed reads the gap policy's hour. A procedure
+    /// last stored 40 minutes before the restart keeps its next interval.</summary>
+    [Fact]
+    public async Task ProcedureStatsSeed_AProcedureStoredFortyMinutesBeforeARestart_KeepsItsNextInterval_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live delta-seeding test.");
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await PgMigrations.MigrateAsync(connection, TestContext.Current.CancellationToken);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteFamilyRowsAsync(connection, TestContext.Current.CancellationToken);
+
+            var now = WholeSecond(DateTime.UtcNow);
+            await ProcAsync(connection, now.AddMinutes(-40), "0x40", "db", "dbo", "p40", 10);
+
+            var deltas = new DarlingDeltaCalculator();
+            await using (var postgres = NpgsqlDataSource.Create(connectionString!))
+            {
+                await deltas.SeedFromStoreAsync(postgres, null, TestContext.Current.CancellationToken);
+            }
+
+            Assert.Equal(5, deltas.CalculateDeltaWithInterval(TestServerId, "proc_stats_exec", "0x40", 15, out var interval,
+                now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+            Assert.Equal(2400, interval);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteFamilyRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>
     /// #7252: pg_statement_stats and pg_wait_stats write only the keys that moved, so a key idle across a restart has
     /// its newest row older than the fifteen-minute window. Both seeds read the gap policy's hour, like query_stats
