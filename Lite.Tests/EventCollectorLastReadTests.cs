@@ -83,8 +83,8 @@ public sealed class EventCollectorLastReadTests
 
         var next = Context(s_firstRead.AddMinutes(15), first.PendingState, database);
 
-        Assert.Contains(LastReadState.StateKey, collector.StateKeys);
         Assert.Equal(s_firstRead - CollectorContext.EventFallbackWindow, Cutoff(collector, next));
+        Assert.Contains(LastReadState.StateKey, collector.StateKeys);
     }
 
     /* A file read that stopped at the cap has not reached the newest events, so the next cutoff must stay behind them. */
