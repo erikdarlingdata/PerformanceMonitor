@@ -67,7 +67,7 @@ public readonly record struct ClientTimeoutsFit(int SampledEvents, int MatchedCa
 /// The <c>get_client_timeouts</c> read (#5640), shared by Lite and Darling: the alert's freshness and span rule
 /// (<see cref="AttentionEvaluator.ReadSpan"/>), SQL (<see cref="AttentionWindowSql"/>) and one payload shape.
 /// <para><c>count</c> and <c>rate_per_minute</c> are exact (event_counter). The top lists and sampled events come from a ring
-/// buffer that keeps at most 1,000 events and can miss some, so they are not the total.</para>
+/// buffer that is capped and can miss some, so they are not the total.</para>
 /// </summary>
 public static class ClientTimeoutsRead
 {

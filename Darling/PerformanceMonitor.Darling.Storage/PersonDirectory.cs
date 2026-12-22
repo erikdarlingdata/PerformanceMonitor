@@ -218,7 +218,7 @@ SELECT EXISTS (SELECT 1 FROM config.person_identity WHERE person_id = $1)
 
     /// <summary>
     /// Deletes a person with nothing attached (#8777). History (<c>investigation_request_askers</c>, <c>investigation_person_messages</c>)
-    /// refuses with <see cref="PersonHasHistoryCode"/> (one foreign key cascades, the other sets null), and is checked first because
+    /// refuses with <see cref="PersonHasHistoryCode"/> (askers cascade, messages set null), and is checked first because
     /// removing sign-ins does not make such a person deletable. Sign-ins or grants refuse with <see cref="PersonInUseCode"/>.
     /// <para>The row lock comes before the checks: a referencing insert's key-share lock conflicts with it, so it commits first
     /// and is read, or waits and fails on its foreign key.</para>
