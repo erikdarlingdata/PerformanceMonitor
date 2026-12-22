@@ -238,7 +238,7 @@ public sealed class PgGenericPlanPhaseLiveTests
     }
 
     [Fact]
-    public async Task AConnectionThatBreaksWhilePlanning_RemembersNoStatementAsFailed()
+    public async Task AConnectionThatBreaksWhilePlanning_RemembersOnlyTheStatementBeingPlanned()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
@@ -267,7 +267,7 @@ public sealed class PgGenericPlanPhaseLiveTests
             await ExecAsync(store, Define + "RETURN 1; END $f$", ct);
             var second = await RunPhaseAsync(store, scratch.ConnectionString, 17, now.AddMinutes(56), ct);
             Assert.NotNull(second);
-            Assert.True(second!.Value.Planned == 3 && second.Value.FailedEarlier == 0, second.Value.Note());
+            Assert.True(second!.Value.Planned == 2 && second.Value.FailedEarlier == 1, second.Value.Note());
         }
         finally
         {

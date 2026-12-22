@@ -319,7 +319,8 @@ internal static class PgGenericPlanPhase
 
                 /* A round that ends with a broken or cancelled connection drops it, and the next round for the database opens a new one. A statement
                    the planner refused (a PostgresException) leaves the connection usable: its transaction is rolled back. A connection that
-                   broke ends the round: its statements are not remembered as failed, so the next pass tries them again. */
+                   broke ends the round. Only the statement that was being planned is remembered as failed: planning it can be what ended the
+                   connection, and a statement that crashes its backend must not be sent on every pass. The rest are tried on the next pass. */
                 var unusable = false;
                 for (var index = 0; index < items.Count; index++)
                 {
@@ -349,9 +350,8 @@ internal static class PgGenericPlanPhase
                     {
                         failed++;
                         unusable |= ex is not PostgresException;
-                        /* A statement the pass's own deadline cut off, or one whose connection broke, did not fail on its own account: it is tried
-                           again next pass. */
-                        if (connection.State == System.Data.ConnectionState.Open && !(ex is OperationCanceledException && deadline.Spent))
+                        /* A statement the pass's own deadline cut off did not fail on its own account: it is tried again next pass. */
+                        if (!(ex is OperationCanceledException && deadline.Spent))
                         {
                             failures[item.QueryId] = nowUtc;
                         }
