@@ -15,18 +15,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4957: runs one rollup-coverage probe in the background shortly after a process opens its store, so the first reader finds every
-/// rollup's floor measured. On a store with a long Query Store history a cold
-/// <see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> takes about ten
-/// seconds (each rollup's <c>min(bucket)</c> decompresses and sorts its oldest compressed chunk). The floors are cached per store
-/// (see <see cref="TimescaleSupport"/>), so one probe covers every data source the process opens on it.
-///
-/// <para>It makes the two calls both production callers make, <see cref="TimescaleSupport.DetectRollupsAsync"/> then
-/// <c>DetectRollupCoverageAsync</c>. It avoids the service's and the Viewer's cached availability answer, because a failed probe
-/// there is cached as "no rollups" for five minutes and a failed warm must change nothing else.</para>
-///
-/// <para>The delay follows <see cref="QueryStoreIntervalWideBrinIndex.RunDelayedAsync"/>: wait, one attempt on the process's own data
-/// source, never throw. It is shorter because the probe is read-only and bounded, and a first call arriving earlier measures inline.</para>
+/// #4957: probes rollup coverage in the background after a process opens its store, because a cold
+/// <see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> is slow
+/// on long Query Store history. Floors are cached per store, so one probe covers every data source.
+/// <para>It calls <see cref="TimescaleSupport.DetectRollupsAsync"/> then <c>DetectRollupCoverageAsync</c>, not the cached availability
+/// answer, where a failed probe is cached as "no rollups": a failed warm must change nothing else.</para>
+/// <para>Like <see cref="QueryStoreIntervalWideBrinIndex.RunDelayedAsync"/>: wait, one attempt, never throw. An earlier call measures
+/// inline.</para>
 /// </summary>
 public static class RollupCoverageWarmup
 {

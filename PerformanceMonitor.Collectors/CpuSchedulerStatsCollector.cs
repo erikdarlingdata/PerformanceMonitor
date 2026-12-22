@@ -15,18 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// CPU scheduler, workload-group, NUMA and OS-memory pressure snapshot (the Dashboard-parity port of
-/// install/17_collect_cpu_scheduler_stats.sql). A point-in-time snapshot with no delta groups, like
-/// <see cref="MemoryStatsCollector"/> and <see cref="SessionStatsCollector"/>. The query collapses sys.dm_os_schedulers
-/// (VISIBLE ONLINE) with single-row joins to the OS, memory, NUMA and workload-group DMVs and an OUTER APPLY over
-/// sys.dm_exec_requests into one row. The pressure warnings are the Dashboard proc's own CASE expressions kept in SQL, so the
-/// stored columns match the Dashboard table, and they are CONVERT(bit, ...) for a clean boolean. The proc's logging and RAISERROR
-/// output belong to the collector framework.
-///
-/// <para>Does not apply to Azure SQL Database (edition 5): sys.dm_os_sys_memory is not exposed there, and sys.dm_exec_requests is
-/// limited to the current connection (VIEW SERVER STATE cannot be granted), so the request counts would be meaningless. Gated like
-/// <see cref="MemoryPressureEventsCollector"/>. Managed Instance (edition 8) exposes all of these DMVs (AppliesTo =
-/// !IsAzureSqlDb).</para>
+/// CPU scheduler, workload-group, NUMA and OS-memory pressure snapshot, one row, no delta groups. The Dashboard twin is
+/// install/17_collect_cpu_scheduler_stats.sql: the pressure warnings are its CASE expressions kept in SQL so stored columns match
+/// its table, CONVERT(bit, ...) for a clean boolean.
+/// <para>Not for Azure SQL Database (edition 5): sys.dm_os_sys_memory is not exposed and sys.dm_exec_requests shows only the current
+/// connection, so request counts would be meaningless. Managed Instance exposes all of these DMVs.</para>
 /// </summary>
 public sealed class CpuSchedulerStatsCollector : CollectorDefinitionBase<CpuSchedulerStatsCollector.Row>
 {

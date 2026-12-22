@@ -18,18 +18,18 @@ namespace PerformanceMonitor.Common;
 /// </summary>
 public static class BlockingThresholdCoverage
 {
-    /// <summary>
-    /// Combines the collector's coverage with the threshold's history.
-    /// </summary>
-    /// <param name="collectorCoverage">The report collector's coverage start (its first logged run in the window, or the window's start when a run precedes it), or null when it has none.</param>
-    /// <param name="earliestReport">The earliest report in the window, read with the chart's own predicate; null if none.</param>
+    /// <summary>Combines the collector's coverage with the threshold's history.</summary>
+    /// <param name="collectorCoverage">The report collector's coverage start (first logged run in the window, or the window's start when a
+    /// run precedes it), or null.</param>
+    /// <param name="earliestReport">Earliest report in the window, read with the chart's own predicate, or null.</param>
     /// <param name="onAtWindowStart">True when the newest snapshot at or before the window's start read above zero.</param>
-    /// <param name="firstOnInWindow">The first snapshot in the window (after its start, up to its end) that read above zero, or null.</param>
-    /// <param name="sawZeroSnapshot">True when a snapshot read zero before the threshold was seen on: any zero at or before the window's start, or any zero in the window dated before <paramref name="firstOnInWindow"/> (every zero in the window when there is none).</param>
+    /// <param name="firstOnInWindow">First snapshot after the window's start, up to its end, that read above zero, or null.</param>
+    /// <param name="sawZeroSnapshot">True when a zero snapshot precedes the threshold being seen on: any at or before the window's start,
+    /// or any in the window before <paramref name="firstOnInWindow"/> (every one when there is none).</param>
     /// <returns>
-    /// With the threshold on at the start, no threshold snapshots, or no zero snapshot, the earlier of the coverage and the
-    /// report. Otherwise the earlier of the report and the later of the coverage and the threshold's start, which is the first
-    /// snapshot that read on, or the earliest report when every snapshot read zero. Only the start can move.
+    /// With the threshold on at the start, no snapshots, or no zero snapshot: the earlier of coverage and report. Otherwise the earlier of
+    /// report and the later of coverage and threshold start (first snapshot that read on, or the earliest report if all read zero). Only
+    /// the start can move.
     /// </returns>
     public static DateTime? Combine(
         DateTime? collectorCoverage, DateTime? earliestReport, bool onAtWindowStart, DateTime? firstOnInWindow, bool sawZeroSnapshot)

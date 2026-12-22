@@ -11,18 +11,13 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The csvlog route's "nothing to read yet" state (#4053): <c>logging_collector</c> is on and
-/// <see cref="CollectorContext.PgLogUsesCsvlog"/> found <c>csvlog</c> in <c>log_destination</c>, but
-/// <see cref="PgServerLogTail.TailCsvCteSql"/>'s <c>newest</c> came back empty. No <c>.csv</c> file has appeared
-/// yet, likely because the target just added <c>csvlog</c>.
-///
-/// <para>Not <see cref="PgNoStderrLogFileException"/>, whose message would tell an operator to add <c>stderr</c>
-/// to a target already read through <c>csvlog</c>. The predicate has the same shape, but the marker literal and
-/// exception are distinct so <c>PgLogEventsCollector.ReadAsync</c> cannot confuse the two states.</para>
-///
-/// <para><c>PgLogEventsCollector</c>'s csvlog statement appends the marker as a second <c>UNION ALL</c> arm
-/// beside <see cref="PgLoggingCollectorOffException.Marker"/>'s, and its <c>ReadAsync</c> throws this on
-/// <see cref="Marker"/>.</para>
+/// #4053: <c>logging_collector</c> is on and <c>log_destination</c> has <c>csvlog</c>, but <see cref="PgServerLogTail.TailCsvCteSql"/>
+/// found
+/// no <c>.csv</c> file yet, likely because <c>csvlog</c> was just added.
+/// <para>Distinct from <see cref="PgNoStderrLogFileException"/>, whose message would tell the operator to add <c>stderr</c> to a target
+/// read
+/// through <c>csvlog</c>. <c>PgLogEventsCollector</c>'s csvlog statement returns the marker in a <c>UNION ALL</c> arm beside
+/// <see cref="PgLoggingCollectorOffException.Marker"/>'s, and its <c>ReadAsync</c> throws this on <see cref="Marker"/>.</para>
 /// </summary>
 public sealed class PgNoCsvlogFileException : Exception
 {

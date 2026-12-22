@@ -9,11 +9,8 @@
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Decides whether a low-disk ("Volume Free Space") alert should (re-)fire for a server, so a standing breach does not re-notify
-/// and re-record an alert-history row every cooldown (a dismissed history row was otherwise replaced by an identical newer one).
-/// Mirrors the failed-job watermark (<c>_lastAlertedFailedJobTime</c>) and the rolling-count edge trigger
-/// (<c>RollingCountAlertGate</c>, #1091): notify on a new or worsening breach, stay quiet at an unchanged level. Shared by Lite
-/// and Dashboard.
+/// Decides whether a low-disk ("Volume Free Space") alert should (re-)fire, so a standing breach does not re-notify and add a history row
+/// every cooldown. Notifies on a new or worsening breach, like <c>RollingCountAlertGate</c> (#1091). Shared by Lite and Dashboard.
 /// </summary>
 public static class LowDiskAlertGate
 {
@@ -49,19 +46,11 @@ public static class LowDiskAlertGate
     public static bool IsCriticallyLow(double freePercent, double freeGb, double criticalFreePercent, double criticalFreeGb) =>
         PerformanceMonitor.Common.DiskCriticalCut.IsCriticallyLow(freePercent, freeGb, criticalFreePercent, criticalFreeGb);
 
-    /// <summary>
-    /// Returns true when a low-disk alert should fire this cycle.
-    /// </summary>
-    /// <param name="currentWorstFreePercent">
-    /// Free-space percentage of the worst (lowest-free) breached volume this cycle.
-    /// </param>
-    /// <param name="lastAlertedFreePercent">
-    /// Free percentage captured when the alert last fired for this server, or <c>null</c> when there is no active low-disk alert
-    /// (the caller clears its watermark when the condition resolves).
-    /// </param>
-    /// <param name="worseningMarginPercent">
-    /// Required worsening, in percentage points; defaults to <see cref="DefaultWorseningMarginPercent"/>.
-    /// </param>
+    /// <summary>Returns true when a low-disk alert should fire this cycle.</summary>
+    /// <param name="currentWorstFreePercent">Free percentage of the lowest-free breached volume this cycle.</param>
+    /// <param name="lastAlertedFreePercent">Free percentage when the alert last fired, or <c>null</c> with no active alert
+    /// (the caller clears its watermark when the condition resolves).</param>
+    /// <param name="worseningMarginPercent">Required worsening, in percentage points.</param>
     public static bool ShouldAlert(
         double currentWorstFreePercent,
         double? lastAlertedFreePercent,
