@@ -12,7 +12,6 @@ using System.Linq;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -731,14 +730,24 @@ public sealed class LaunchMemoryGuardTests
         Assert.False(DarlingWorker.ShouldLaunchSweeps(reading.Bytes, reading.LimitBytes));
     }
 
-    /// <summary>The store host profile (<c>--check-settings</c>) reads the limit the same way the guard does.</summary>
+    /// <summary>The store host profile (<c>--check-settings</c>) reads the limit the same way the guard does: a limit on the
+    /// service's own nested cgroup, not only on the root, so the store is sized from the container and not from the host.</summary>
     [Fact]
-    public void TheStoreHostProfile_UsesTheSameNestedResolver()
+    public void TheStoreHostProfile_SizesFromANestedCgroupLimit_NotTheHostsMemory()
     {
-        var profile = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingStoreHostProfile.cs");
+        var files = new Dictionary<string, string>
+        {
+            [DarlingStoreHostProfile.ProcMeminfoPath] = MeminfoSixtyFourGb,
+            [DarlingStoreHostProfile.ProcSelfCgroupPath] = "0::/system.slice/darling.service\n",
+            [CgroupV2MemoryMaxPath] = "max\n",
+            ["/sys/fs/cgroup/system.slice/darling.service/memory.max"] = TwoGi + "\n",
+        };
 
-        Assert.Contains("ResolveCgroupMemoryLimitBytes(TryReadFile(ProcSelfCgroupPath), TryReadFile)", profile, StringComparison.Ordinal);
-        Assert.DoesNotContain("ParseCgroupV2MemoryMaxBytes(TryReadFile(CgroupV2MemoryMaxPath))", profile, StringComparison.Ordinal);
+        var (containerized, memory) = DarlingStoreHostProfile.LinuxHostFacts(path => files.GetValueOrDefault(path));
+
+        Assert.True(containerized);
+        Assert.Equal(2147483648L, memory.CgroupLimitBytes);
+        Assert.Equal(2147483648L, memory.EffectiveBytes);
     }
 
     /// <summary>The same Linux rig, end to end through the guard: the issue's numbers launch with no log at all.</summary>

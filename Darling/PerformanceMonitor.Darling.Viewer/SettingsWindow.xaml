@@ -544,20 +544,20 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,0,0,0">
                                     <TextBlock x:Name="BandDeadlockWarnPerHourLabel" Text="Deadlocks warn at" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandDeadlockWarnPerHourLabel}" x:Name="BandDeadlockWarnPerHourBox" Width="45" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandDeadlockWarnPerHourLabel}" x:Name="BandDeadlockWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="per hour; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Deadlocks critical at, per hour" x:Name="BandDeadlockCriticalPerHourBox" Width="45" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.Name="Deadlocks critical at, per hour" x:Name="BandDeadlockCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="per hour (1.0 or above; a typical busy server-hour measures 1-2)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="BandBlockingWarnPerHourLabel" Text="Blocking warn at" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandBlockingWarnPerHourLabel}" x:Name="BandBlockingWarnPerHourBox" Width="45" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandBlockingWarnPerHourLabel}" x:Name="BandBlockingWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="per hour; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Blocking critical at, per hour" x:Name="BandBlockingCriticalPerHourBox" Width="45" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.Name="Blocking critical at, per hour" x:Name="BandBlockingCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="per hour (1.0 or above): blocked waits per hour on SQL Server, the unit the Blocking Count alert uses, and blocked captures per hour at the default 1-minute cadence on PostgreSQL, where a tier above 60 means every capture" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
@@ -660,10 +660,10 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AlertRetentionHoldWarnRatioLabel" Text="Retention held past" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRetentionHoldWarnRatioLabel}" x:Name="AlertRetentionHoldWarnRatioBox" Width="45" Text="2.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRetentionHoldWarnRatioLabel}" x:Name="AlertRetentionHoldWarnRatioBox" Width="55" Text="2.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="x its horizon; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Retention held, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="45" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.Name="Retention held, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="55" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="x (2.0 or above; healthy chunk granularity reaches 1.4x)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
@@ -1153,7 +1153,7 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AnalysisNotifySeverityLabel" TextWrapping="Wrap" Text="Notify on finding severity at or above" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AnalysisNotifySeverityLabel}" x:Name="AnalysisNotifySeverityBox" Width="45" TextAlignment="Center" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AnalysisNotifySeverityLabel}" x:Name="AnalysisNotifySeverityBox" Width="55" TextAlignment="Center" VerticalAlignment="Center"/>
                                     <TextBlock Text="(0.0 - 2.0)" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>

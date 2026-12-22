@@ -84,6 +84,9 @@ public sealed class StoreConfigProvider
     /// <summary>
     /// Seeds sections still empty from darling.json (a row-count check guards each, so a re-seed bumps no config_version).
     /// <c>config_service</c> seeds last, so an interrupted seed never reloads a half-seeded store.
+    /// <para>#12597: that row is also the record that the first-run import is done. The server list is imported only while the row is
+    /// absent AND the registry is empty, so removing every server later is never undone from darling.json. A seed that fails before
+    /// the row is written runs again on a later start.</para>
     /// <c>config_collector_schedules</c> stays empty on purpose (an absent row means <see cref="CollectorScheduleDefaults"/>).
     /// </summary>
     public async Task SeedIfEmptyAsync(DarlingConfig config, CancellationToken cancellationToken)
@@ -108,7 +111,11 @@ public sealed class StoreConfigProvider
                 await SeedNotificationAsync(connection, config, now, cancellationToken);
             }
 
-            if (await CountAsync(connection, "config_monitored_servers", cancellationToken) == 0)
+            /* #12597: read once, before this seed writes the row. An empty registry alone does not mean a first run: the operator may
+               have removed the last server. */
+            var importRecorded = await CountAsync(connection, "config_service", cancellationToken) != 0;
+
+            if (!importRecorded && await CountAsync(connection, "config_monitored_servers", cancellationToken) == 0)
             {
                 await SeedMonitoredServersAsync(connection, config, now, cancellationToken);
             }
@@ -129,7 +136,7 @@ public sealed class StoreConfigProvider
             await SyncHypotheticalIndexLoginsAsync(connection, config, cancellationToken);
 
             /* LAST — its presence marks the seed complete (the reload gate keys on config_version). */
-            if (await CountAsync(connection, "config_service", cancellationToken) == 0)
+            if (!importRecorded)
             {
                 await SeedServiceRowAsync(connection, config, now, cancellationToken);
             }
@@ -486,7 +493,7 @@ public sealed class StoreConfigProvider
 
     /// <summary>
     /// #2254 + #2552: the once-per-start report where darling.json and the registry disagree. The store stays authoritative.
-    /// <para>Cause A: a server the store has never had. The seed runs only while <c>config_monitored_servers</c> is empty,
+    /// <para>Cause A: a server the store has never had. The server import runs once per store,
     /// yet <c>--test-connection</c> reads the file and passes it (#2254).</para>
     /// <para>Cause B: a registered server whose per-server file settings are dead text, so an edit leaves the same error
     /// (#2552).</para>
@@ -1951,8 +1958,8 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
 
     private static async Task SeedMonitoredServersAsync(NpgsqlConnection connection, DarlingConfig config, DateTime now, CancellationToken ct)
     {
-        /* Guarded by the caller's COUNT == 0 check — only reached when the registry is empty, so a later
-           Viewer deletion (Stage 3) is never resurrected by a re-seed.
+        /* Guarded by the caller: only reached while the registry is empty and the store has no config_service row (#12597), so a later
+           deletion is never resurrected by a re-seed, the deletion of the last server included.
 
            #5240: this does NOT always finish before the web and MCP listeners can accept a write, so its INSERTs take
            the identity lock like every other write that gives a server an address. Program.cs registers the worker,
@@ -2190,8 +2197,12 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
                 _viewReadFailureStreak = 0;
             }
 
+            /* #12597: whether the first-run import is done, which is what says an empty server list is the operator's own. */
+            var importRecorded = await CountAsync(connection, "config_service", cancellationToken) != 0;
+
             return new StoreConfigView
             {
+                ImportRecorded = importRecorded,
                 ConfigVersion = configVersion,
                 Paused = paused,
                 CapturePlans = capturePlans,
@@ -3749,5 +3760,15 @@ public sealed class StoreConfigView
     public IReadOnlyList<NotificationRoute> NotificationRoutes { get; init; } = Array.Empty<NotificationRoute>();
 
     public IReadOnlyList<MonitoredServer> EnabledServers { get; init; } = Array.Empty<MonitoredServer>();
+
+    /// <summary>#12597: the store holds its <c>config_service</c> row, so the first-run import from darling.json is done.</summary>
+    public bool ImportRecorded { get; init; }
+
+    /// <summary>
+    /// The servers a start monitors. The store's list, empty included, once the import is recorded (#12597). darling.json's list only
+    /// for a store whose seed never finished and holds no enabled server, so such a start does not monitor nothing.
+    /// </summary>
+    public IReadOnlyList<MonitoredServer> StartupServers(IReadOnlyList<MonitoredServer> fileServers) =>
+        ImportRecorded || EnabledServers.Count > 0 ? EnabledServers : fileServers;
     public IReadOnlyList<ScheduleOverride> ScheduleOverrides { get; init; } = Array.Empty<ScheduleOverride>();
 }

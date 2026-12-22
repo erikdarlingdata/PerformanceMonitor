@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -549,7 +550,7 @@ FROM config.store_log_read_marker AS m";
         && !logFile.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>One row of <see cref="LogDirectoryListSql"/>.</summary>
-    private readonly record struct Candidate(string LogFile, long SizeBytes, long? StoredOffset, long? StoredLastSize);
+    internal readonly record struct Candidate(string LogFile, long SizeBytes, long? StoredOffset, long? StoredLastSize);
 
     private const string LcMessagesSql = "SHOW lc_messages";
 
@@ -601,6 +602,13 @@ FROM config.store_log_read_marker AS m";
 
         await using var command = new NpgsqlCommand(LogDirectoryListSql, connection) { CommandTimeout = SweepTimeoutSeconds };
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await ReadListingAsync(reader, cancellationToken);
+    }
+
+    /// <summary>The rows of <see cref="LogDirectoryListSql"/> the sweep reads: the stderr-format files only.</summary>
+    internal static async Task<List<Candidate>> ReadListingAsync(DbDataReader reader, CancellationToken cancellationToken)
+    {
+        var rows = new List<Candidate>();
 
         while (await reader.ReadAsync(cancellationToken))
         {

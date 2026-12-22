@@ -77,6 +77,60 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
 
     private static AgAlertEvaluator Build(FakeHistory history) => new(() => Start, history);
 
+    private static AgReplicaReading ReplicaReading(string replica, string connected) => new(Ag, replica, "SECONDARY", connected);
+
+    private static async Task<List<AgAlert>> ReplicaSweepAsync(AgAlertEvaluator e, params AgReplicaReading[] replicas)
+    {
+        await e.SeedReplicasAsync(7, replicas);
+        return e.EvaluateReplicas(7, replicas);
+    }
+
+    /// <summary>The message the disconnect alert really writes to the history, read off a fire.</summary>
+    private static string DisconnectDetail()
+    {
+        var e = new AgAlertEvaluator(() => Start);
+        e.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "CONNECTED") });
+        return Assert.Single(e.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "DISCONNECTED") })).DetailText;
+    }
+
+    /* #12592: a replica that came back while Lite was closed, read through the real DuckDB history. */
+    [Fact]
+    public async Task AReplicaConnectedAtFirstSighting_WithAnOpenDisconnectInHistory_Reconnects_AndTheAnswerHolds()
+    {
+        await InsertAsync(Start.AddHours(-2), AgAlertPolicy.ReplicaDisconnectedMetric, null, DisconnectDetail());
+        var store = new DuckDbAlertHistoryStore(_duckDb);
+
+        var alert = Assert.Single(await ReplicaSweepAsync(new AgAlertEvaluator(() => Start, store), ReplicaReading(Replica, "CONNECTED")));
+        Assert.Equal(AgAlertPolicy.ReplicaReconnectedMetric, alert.MetricName);
+        Assert.Contains("when it reconnected is not known", alert.DetailText, StringComparison.Ordinal);
+
+        /* The reconnect's own row answers the disconnect, so the next start says nothing. */
+        await InsertAsync(Start.AddHours(-1), AgAlertPolicy.ReplicaReconnectedMetric, null, alert.DetailText);
+        Assert.Empty(await ReplicaSweepAsync(new AgAlertEvaluator(() => Start, store), ReplicaReading(Replica, "CONNECTED")));
+    }
+
+    [Fact]
+    public async Task AReplicaWithNoOpenDisconnect_StaysSilent_AndTheHistoryIsReadOnce()
+    {
+        var history = new FakeHistory();
+        var e = Build(history);
+        var replicas = new[] { ReplicaReading(Replica, "CONNECTED"), ReplicaReading("NODE3", "CONNECTED") };
+
+        Assert.Empty(await ReplicaSweepAsync(e, replicas));
+        Assert.Empty(await ReplicaSweepAsync(e, replicas));
+        Assert.Equal(1, history.Reads);
+    }
+
+    [Fact]
+    public async Task AFailedReplicaHistoryRead_StaysSilent_AndTheNextDisconnectStillAlerts()
+    {
+        var e = Build(new FakeHistory { Throws = true });
+
+        Assert.Empty(await ReplicaSweepAsync(e, ReplicaReading(Replica, "CONNECTED")));
+        var alert = Assert.Single(await ReplicaSweepAsync(e, ReplicaReading(Replica, "DISCONNECTED")));
+        Assert.Equal(AgAlertPolicy.ReplicaDisconnectedMetric, alert.MetricName);
+    }
+
     [Fact]
     public async Task TwoStandingDatabases_AfterARestart_FireNothing_AndTheHistoryIsReadOnce()
     {

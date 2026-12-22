@@ -908,7 +908,7 @@ public sealed class MeasurementContractCensusTests
     /// #3653 LC's freeze, not HourlyAggregates — but no longer refreshing: the daily tier is hierarchical from
     /// them and a continuous aggregate's source is fixed at CREATE, so LC froze the pair in place (no refresh
     /// policy, watermark never advances again) rather than dropping or cascading it. Every hourly-tier reader
-    /// takes the successor through <c>RollupCoverage.HourlyRelationFor</c> where it reaches as far as the
+    /// takes the successor through <c>RollupCoverage.HourlyRelationNameFor</c> where it reaches as far as the
     /// legacy; the daily tier inherits the legacy's contamination at the day grain — LB's three interval-honest
     /// successor dailies now exist, but only LA's stitched reads route to them past the legacy's floor. These
     /// three leave this list only when the legacy CREATE text itself is finally retired.

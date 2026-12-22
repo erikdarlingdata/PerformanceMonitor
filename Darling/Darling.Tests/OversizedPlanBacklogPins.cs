@@ -32,14 +32,14 @@ namespace Darling.Tests;
 /// stalls unrelated collectors on unrelated connections. So "fetch a few at once, it will be faster" reads
 /// like an optimization and IS the regression. A future reader looking only at the sweep sees ten
 /// single-row fetches a quarter-hour and a loop, and the cheapest-looking change available to them is to
-/// widen the loop into the query. These pins make that fail in the author's own test run.</para>
+/// widen the loop into the query. These pins and <see cref="OversizedPlanSweepFetchLiveTests"/> make that fail
+/// in a test run.</para>
 ///
 /// <para>Every fact here was verified red-first by mutating the shipped behaviour it describes.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class OversizedPlanBacklogPins
 {
-    private const string SweepSource = "Darling/PerformanceMonitor.Darling.Service/OversizedPlanBacklogSweep.cs";
     private static PgMigrations.Migration V121 =>
         PgMigrations.Scripts.Single(m => m.Version == 121);
 
@@ -274,55 +274,6 @@ public sealed class OversizedPlanBacklogPins
     }
 
     [Fact]
-    public void OnlyThePerPlanMethod_ReachesAMonitoredServer_SoNPlansCostNConnections()
-    {
-        var source = ReadRepoFile(SweepSource);
-        var map = CSharpMemberMap.Of(source);
-
-        /* Comments and string literals are masked by the walker, so these are CODE occurrences — a mention
-           in a doc comment cannot satisfy or break this. These three shapes are TARGET-specific: the store
-           side of this file opens Postgres connections and builds NpgsqlCommands, so a generic name like
-           ExecuteReaderAsync would not discriminate and would pass while proving nothing. */
-        var reachesTarget = new[] { "TargetProviders.For(", "provider.CreateConnection(", "provider.CreateCommand(" };
-        var found = 0;
-
-        foreach (var call in reachesTarget)
-        {
-            for (var i = map.Code.IndexOf(call, StringComparison.Ordinal); i >= 0;
-                 i = map.Code.IndexOf(call, i + 1, StringComparison.Ordinal))
-            {
-                found++;
-                Assert.Equal("FetchOnePlanAsync", CSharpMemberMap.EnclosingMember(map, i));
-            }
-        }
-
-        /* A scan that found nothing would pass vacuously — three call shapes, once each. */
-        Assert.Equal(reachesTarget.Length, found);
-
-        /* The other side of it: the STORE is never opened from inside the per-plan fetch. A method holding
-           both would be one whose budget covers a target read and a store write together, and the sweep's
-           budget is sized for the target read alone. */
-        var storeOpens = 0;
-        for (var i = map.Code.IndexOf("postgres.OpenConnectionAsync(", StringComparison.Ordinal); i >= 0;
-             i = map.Code.IndexOf("postgres.OpenConnectionAsync(", i + 1, StringComparison.Ordinal))
-        {
-            storeOpens++;
-            Assert.NotEqual("FetchOnePlanAsync", CSharpMemberMap.EnclosingMember(map, i));
-        }
-
-        Assert.Equal(2, storeOpens);
-
-        /* And that method takes ONE plan. A parameter that could hold several is how a batched fetch would
-           arrive, so the signature is the bound rather than the loop that calls it. */
-        var fetch = typeof(OversizedPlanBacklogSweep)
-            .GetMethod("FetchOnePlanAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
-        Assert.Contains(fetch.GetParameters(), p => p.ParameterType == typeof(OversizedPlanBacklog.PendingPlan));
-        Assert.DoesNotContain(
-            fetch.GetParameters(),
-            p => p.ParameterType != typeof(string) && typeof(IEnumerable).IsAssignableFrom(p.ParameterType));
-    }
-
-    [Fact]
     public void NoMethodOnTheSweep_AcceptsASetOfPlans()
     {
         /* The claim RETURNS a set and the per-server pass loops it; nothing HANDS a set to anything. A
@@ -402,18 +353,6 @@ public sealed class OversizedPlanBacklogPins
            to prune: 96 a day here, against a 24-a-day floor at the slowest cadence the pin above admits. */
         var sentinelRowsPerDay = TimeSpan.FromDays(1) / OversizedPlanBacklogSweep.SweepInterval;
         Assert.InRange(sentinelRowsPerDay, 24d, 96d);
-    }
-
-    [Fact]
-    public void TheHandleParameter_IsBoundWideEnoughForTheHexForm()
-    {
-        /* The stored handle is '0x' + 128 hex characters = 130. NVarChar128 would truncate it, the truncated
-           value would CONVERT cleanly and then match nothing, and this sweep would read that as an evicted
-           plan and stamp an expiry — silently, on every row. The parameter enum's NVarChar260 doc records
-           the same trap for sys.traces.path. */
-        var source = CSharpMemberMap.Of(ReadRepoFile(SweepSource)).Code;
-        Assert.Contains("CollectorParameterType.NVarChar260", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("CollectorParameterType.NVarChar128", source, StringComparison.Ordinal);
     }
 
     /* ---- the cadence site --------------------------------------------------------------------------- */

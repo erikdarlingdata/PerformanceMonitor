@@ -13,6 +13,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis;
@@ -21,6 +22,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -263,16 +265,35 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         }
     }
 
-    /* Both RunAnalysisPassAsync callers pass the list, and the service reads it per call. */
+    /* The worker's analysis pass hands the list to the service it builds. RunAnalysisPassAsync's parameter has no default, so
+       a caller that leaves the list out does not compile. The store is unreachable: only the service it builds is read. */
     [Fact]
-    public void RunAnalysisPassCallers_PassTheList()
+    public async Task RunAnalysisPass_HandsItsListToTheServiceItBuilds()
     {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var calls = System.Text.RegularExpressions.Regex.Matches(worker, @"await RunAnalysisPassAsync\((?<args>[^;]*?)\);", System.Text.RegularExpressions.RegexOptions.Singleline);
-        Assert.Equal(2, calls.Count);
-        foreach (System.Text.RegularExpressions.Match call in calls)
-            Assert.Contains("AnalysisSeparatelyMonitoredDatabases(", call.Groups["args"].Value, StringComparison.Ordinal);
-        Assert.Contains("SeparatelyMonitoredDatabases = separatelyMonitoredDatabases", worker, StringComparison.Ordinal);
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=2;Username=none;Database=none");
+        var worker = new DarlingWorker(
+            NullLogger<DarlingWorker>.Instance,
+            NullLoggerFactory.Instance,
+            new McpRuntimeState(),
+            new WebRuntimeState(),
+            new MonitoredServerRegistryState(),
+            new CollectorRuntimeState(),
+            new WebTlsCertificateState(),
+            new BaselineCache(),
+            new ReadLatencyAccumulator())
+        {
+            StoreForTests = postgres,
+        };
+        DarlingAnalysisService? built = null;
+
+        await (Task)typeof(DarlingWorker).GetMethod("RunAnalysisPassAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(worker, new object?[]
+            {
+                ServerId, ServerName, ServerName, null, null, false, null, Separate,
+                TestContext.Current.CancellationToken, (Action<DarlingAnalysisService, Task>)((service, _) => built = service),
+            })!;
+
+        Assert.Same(Separate, built!.SeparatelyMonitoredDatabases);
     }
 
     [Theory]
