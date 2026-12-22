@@ -170,6 +170,9 @@ public sealed class DarlingFrontDoorToolTests
         var provider = services.BuildServiceProvider();
         var stop = new CancellationTokenSource();
         var serverRun = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
+        /* #8134: a discover probe that times out on a busy machine leaves this stream session refusing initialize. */
+        clientOptions ??= new McpClientOptions();
+        clientOptions.DiscoverProbeTimeout = Timeout.InfiniteTimeSpan;
         var client = await McpClient.CreateAsync(
             new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream()), clientOptions);
         return new Running { Client = client, Stop = stop, ServerRun = serverRun, Provider = provider };
