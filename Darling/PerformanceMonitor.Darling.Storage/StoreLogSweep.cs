@@ -18,26 +18,12 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store reading its OWN server log (#3021), the second self-monitoring source beside <see cref="StoreSelfMetrics"/>,
-/// covering the store's runtime COMPLAINTS rather than its size and jobs.
-///
-/// <para>During the continuous-aggregate refresh convoy each <c>Exception while reading from stream</c> in the service log
-/// had a paired <c>ERROR:  canceling statement due to user request</c> in the store's, and <c>FATAL:  connection to client
-/// lost</c> entries clustered inside the refresh windows (see <see cref="StoreSelfMetrics.SweepTimeoutSeconds"/>).</para>
-///
-/// <para>It is a collector rather than an on-demand read because the log is a weekday ring that TRUNCATES
-/// (<c>log_truncate_on_rotation</c>), so the file that would answer a question may be overwritten by the time it is asked.
-/// <c>get_store_log</c> reads what was captured, so it cannot race this sweep's marker. It stores a CENSUS for the reason in
-/// <see cref="StoreLogClassifier"/>.</para>
-///
-/// <para>It is INTERNAL self-telemetry like <c>collect.store_metrics</c> (#2068) and <c>collect.collector_cost</c> (#2674):
-/// plain tables absent from <c>CollectorCatalog.All</c>, so catalog-driven hypertable conversion and retention purge never
-/// recurse onto the tables that observe them, and no <c>collection_log</c> row is written. That is why
-/// <c>collect.store_log_captures</c> exists: every other sampled read borrows its denominator from <c>collection_log</c> (the
-/// <c>get_pg_blocking</c> convention).</para>
-///
-/// <para>It parses no timestamp and no <c>log_line_prefix</c> (see <see cref="StoreLogClassifier"/>): <c>%m</c> renders in
-/// <c>log_timezone</c>, which <c>DarlingManagedPostgres</c> leaves to the host, so the census bins on the sweep's UTC capture
+/// The store reading its own server log (#3021): the runtime complaints, beside <see cref="StoreSelfMetrics"/>.
+/// <para>A collector, not an on-demand read, because the log is a weekday ring that truncates
+/// (<c>log_truncate_on_rotation</c>). It stores a census (see <see cref="StoreLogClassifier"/>).</para>
+/// <para>Internal self-telemetry (#2068, #2674): plain tables absent from <c>CollectorCatalog.All</c>, so no purge
+/// recurses onto them and no <c>collection_log</c> row exists; <c>collect.store_log_captures</c> is the denominator.</para>
+/// <para>Parses no timestamp: <c>%m</c> renders in the host's <c>log_timezone</c>, so it bins on the UTC capture
 /// instant.</para>
 /// </summary>
 public static class StoreLogSweep
@@ -81,12 +67,9 @@ public static class StoreLogSweep
     public const int RetentionDays = 400;
 
     /// <summary>
-    /// Every file in the server's log directory with its marker beside it, oldest first so a capture spanning a rotation reads
-    /// the outgoing file before the incoming one.
-    ///
-    /// <para><c>pg_ls_logdir()</c> rather than a configured name, because <c>log_filename</c> is a strftime pattern. A LEFT JOIN
-    /// and no WHERE: the resume decision is <see cref="StoreLogSlab.ResolveResume"/>'s, and a size comparison in SQL misses the
-    /// truncated-to-the-same-size corner. Seven rows, so filtering server-side buys nothing.</para>
+    /// Every file in the log directory with its marker, oldest first so a rotation reads the outgoing file first.
+    /// <para><c>pg_ls_logdir()</c> because <c>log_filename</c> is a strftime pattern. No WHERE:
+    /// <see cref="StoreLogSlab.ResolveResume"/> decides, and a SQL size test misses truncate-to-the-same-size.</para>
     /// </summary>
     public const string LogDirectoryListSql = @"
 SELECT
@@ -101,14 +84,10 @@ ORDER BY l.modification, l.name";
 
     /// <summary>
     /// One bounded read of one log file. $1 file name, $2 offset, $3 length.
-    ///
-    /// <para><c>pg_read_binary_file</c> rather than <c>pg_read_file</c>: a byte offset can land inside one character, and the
-    /// text form would raise an encoding error or mangle it. Bytes let <see cref="StoreLogSlab.TrimToLastNewline"/> cut at a
-    /// newline before anything decodes.</para>
-    ///
-    /// <para>The path comes from <c>current_setting('log_directory')</c>, as in the two log collectors. Darling's v6 block sets
-    /// it to <c>'log'</c>. Asking keeps this correct on a store whose owner relocated it, and an absolute path is readable because
-    /// the managed store's <c>darling</c> role is the bootstrap superuser.</para>
+    /// <para><c>pg_read_binary_file</c>, not <c>pg_read_file</c>: an offset can land inside a character, so
+    /// <see cref="StoreLogSlab.TrimToLastNewline"/> cuts before decoding.</para>
+    /// <para>The directory comes from <c>current_setting('log_directory')</c> in case an owner relocated it. An absolute
+    /// path is readable because the managed store's <c>darling</c> role is superuser.</para>
     /// </summary>
     public const string ReadFileSql = @"
 SELECT pg_catalog.pg_read_binary_file(
@@ -222,12 +201,10 @@ SET message_text = $1,
 WHERE ctid = $3::tid";
 
     /// <summary>
-    /// Brings rows stored before this build to its rules (#3915, #3944), one bounded slice per call. Releases 3.7.0 through
-    /// 3.8.0 kept each entry whole (an ERROR's STATEMENT line with a password literal, and the first #3899 build's raw slow
-    /// statements) in <c>collect.store_log_events</c> for the 400-day retention, readable by the viewer and mcp roles, with the
-    /// message as text rather than its grouping key. Each row goes through <see cref="StoreLogClassifier.MaskStoredEvent"/>
-    /// and is rewritten only if that changed it. The function is idempotent, so a pass cut short loses nothing. Returns the
-    /// cursor to resume from (null at the table's end) and how many rows were examined and rewritten.
+    /// Brings stored rows to the current masking rules (#3915, #3944), one bounded slice per call. Releases 3.7.0 to 3.8.0
+    /// kept whole entries (password literals included) in <c>collect.store_log_events</c>, readable by the viewer and mcp
+    /// roles. Rewrites only rows <see cref="StoreLogClassifier.MaskStoredEvent"/> changes, idempotent. Returns the resume
+    /// cursor (null at the end) and rows examined and rewritten.
     /// </summary>
     public static async Task<(string? NextCursor, int Examined, int Rewritten)> RemaskStoredEventsAsync(
         NpgsqlConnection connection, string? afterCursor, CancellationToken cancellationToken = default)
@@ -272,13 +249,9 @@ WHERE ctid = $3::tid";
     }
 
     /// <summary>
-    /// One capture: list the log directory, read what is unread in each file, classify it, and write the census, the capture
-    /// row and the advanced marker. Returns what was captured per file.
-    ///
-    /// <para>The marker moves inside the SAME transaction as the rows it accounts for. Both live in the store, so unlike
-    /// #3008's RDS marker (committed after the write, since it lives in ingestor memory) either a file's rows and its new
-    /// offset both land or neither does and the next capture reads the same bytes again. One transaction per FILE, so a
-    /// fault on the second file does not discard the first's progress.</para>
+    /// One capture: read each log file's unread bytes, classify, and write the census, capture row and marker.
+    /// <para>The marker moves in the same transaction as its rows, unlike #3008's RDS marker. One transaction per file, so
+    /// a fault on one keeps the others' progress.</para>
     /// </summary>
     public static Task<List<FileCapture>> SweepAsync(
         NpgsqlConnection connection,
@@ -526,15 +499,9 @@ FROM config.store_log_read_marker AS m";
     }
 
     /// <summary>
-    /// Whether a tick that consumed nothing still records that it RAN. Pure, so it is assertable without a store.
-    ///
-    /// <para>TRUE when the log directory held files but none had a complete new line (a quiet self-hosted store with
-    /// <c>log_checkpoints</c> off and no warnings that hour). Without the row the read counts fewer captures than the cadence
-    /// produces and reports a false outage.</para>
-    ///
-    /// <para>FALSE when the listing itself came back empty: that is a server with no logging collector, which
-    /// <c>get_store_log</c> reports as <c>not_collected</c>. A heartbeat would turn that permanent gap into successful empty
-    /// reads.</para>
+    /// Whether a tick that consumed nothing still records that it ran.
+    /// <para>True when files existed but none had a complete new line, or the read reports a false outage. False when the
+    /// listing was empty (no logging collector, <c>not_collected</c>), or the gap would read as empty successes.</para>
     /// </summary>
     public static bool ShouldWriteHeartbeat(int consumedFiles, int candidateFiles) =>
         consumedFiles == 0 && candidateFiles > 0;
@@ -642,18 +609,12 @@ FROM config.store_log_read_marker AS m";
     internal const int LongLineScanChunkBytes = 1024 * 1024;
 
     /// <summary>
-    /// One slab read and classified: the trimmed text and what it classified to. Null when the read held no complete line and
-    /// the marker stays put.
-    ///
-    /// <para>A line longer than one slab (#9314). A full slab with no newline is either a line the server is still writing
-    /// (no newline before the end of the file, so it waits) or a finished line. A finished line is handed on by its first
-    /// bytes and the marker moves past its newline, found by scanning on in chunks. The scan draws on
-    /// <paramref name="byteBudget"/>: if the capture's bytes or time run out first, the marker moves to where the scan stopped,
-    /// so it advances on every capture whatever the line's length.</para>
-    ///
-    /// <para>A marker inside a line. That stop leaves the marker mid-line (a marker otherwise lands only after a newline or at
-    /// a file's start). The read starts one byte early to see the preceding byte, and the rest of the line is dropped up to its
-    /// newline, so a tail is never classified as a line.</para>
+    /// One slab read and classified. Null when there is no complete line, and the marker stays.
+    /// <para>A full slab with no newline (#9314) waits if the file ends first. Otherwise the line is handed on by its
+    /// first bytes and the marker moves past its newline, or as far as <paramref name="byteBudget"/> allows, so it
+    /// advances every capture.</para>
+    /// <para>A marker left mid-line: the read starts one byte early and drops the tail up to its newline, so a tail is
+    /// never classified as a line.</para>
     /// </summary>
     private static async Task<(StoreLogSlab.Slab Slab, StoreLogClassifier.Census Census, StoreLockWaits.ParseResult Waits)?> ReadSlabAsync(
         NpgsqlConnection connection,

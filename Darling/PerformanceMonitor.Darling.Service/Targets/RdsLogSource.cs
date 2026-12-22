@@ -22,24 +22,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Fetches PostgreSQL server-log text from the RDS API, for targets with no filesystem to read (#2538).
-/// <c>auto_explain</c> writes plans only to the server log. Aurora and RDS have no <c>pg_read_server_files</c>, so the log is
-/// reachable only through <c>DownloadDBLogFilePortion</c>. It holds no credentials: the SDK's default chain finds the
-/// instance profile the service runs under.
-///
-/// <para>RDS returns a position to resume from. It is held in memory per process and the ingestors save it to
-/// <c>collect.collector_state</c> (<see cref="RdsResumeStore"/>, #4704) after each chunk's rows are stored, and restore it
-/// before a server's first read. A position that cannot be resumed falls back to the last <see cref="FirstReadLines"/> lines of
-/// the newest file (<see cref="LogChunk.ResumeFileMissing"/>). Re-reading is harmless: plan rows dedup on (queryid, plan_hash),
-/// deadlocks on <c>deadlock_hash</c> and log events on <c>raw_line_hash</c>.</para>
-///
-/// <para>The position names ONE file, and RDS rotates the log (hourly by default). When the newest file is not the marked
-/// one, the read finishes the marked file first (<see cref="LogChunk.ReadAgain"/>), then moves to the start of the newest
-/// (<see cref="ResumeMarker.NextKey"/>). Files that rotated in between are counted, not read (<see cref="LogChunk.FilesSkipped"/>).</para>
-///
-/// <para>The marker moves only when the caller says so (<see cref="CommitResume"/>). The transport is consume-once, so a marker
-/// advanced inside the fetch would turn any later failure into data loss, while one advanced after the write can at worst
-/// re-store a window the store tolerates. The saved position follows the same order.</para>
+/// Fetches PostgreSQL log text from the RDS API, for targets with no filesystem (#2538): <c>auto_explain</c> plans are
+/// only in the log, reached by <c>DownloadDBLogFilePortion</c>. No credentials: the SDK's default chain.
+/// <para>Resume positions are held in memory and saved to <c>collect.collector_state</c> (<see cref="RdsResumeStore"/>,
+/// #4704). An unresumable one falls back to the newest file's tail; re-reading is harmless because rows dedup.</para>
+/// <para>A position names one file and RDS rotates, so the marked file is finished first, then the newest. Files
+/// between are counted, not read.</para>
+/// <para>The marker moves only on <see cref="CommitResume"/>, after the rows are stored. Advancing in the fetch would
+/// turn any later failure into data loss.</para>
 /// </summary>
 public sealed class RdsLogSource
 {
@@ -178,20 +168,16 @@ public sealed class RdsLogSource
         _logger = logger;
     }
 
-    /// <param name="Text">Raw log text, to be handed to <c>PgPlanLogParser.Extract</c> unchanged.</param>
-    /// <param name="MoreAvailable">RDS had more than one call's worth. This type does not loop, so one cycle cannot spend
-    /// unbounded time on one target.</param>
-    /// <param name="Resume">Where the NEXT read should start, once <see cref="Text"/> has reached the store. See
-    /// <see cref="CommitResume"/>.</param>
-    /// <param name="StartsAtFileStart">#4053: true when this read was requested from offset 0 of a NEW file (a rotation with
-    /// no marker for this key but one under an older csvlog file name). <see cref="Text"/> begins at the file's first byte.</param>
-    /// <param name="ReadAgain">#4708: true when this chunk came from a file that is not the newest, so the caller
-    /// commits it and reads again in the same cycle: the rest of that file first, then the newest from its first line.</param>
-    /// <param name="FilesSkipped">#4708: log files that rotated between the marked file and the newest and that no read
-    /// opened. Set on the chunk that finishes the marked file. The self-hosted tail's <c>log_files_skipped_by_rotation</c>.</param>
-    /// <param name="ResumeFileMissing">#4708: true when a position was held but its file is gone from the RDS listing, so
-    /// this read fell back to the newest file's last <see cref="FirstReadLines"/> lines. The self-hosted tail's
-    /// <c>log_resume_file_missing</c>.</param>
+    /// <param name="Text">Raw log text, handed to <c>PgPlanLogParser.Extract</c> unchanged.</param>
+    /// <param name="MoreAvailable">RDS had more than one call's worth. No loop here, so one target cannot take a whole
+    /// cycle.</param>
+    /// <param name="Resume">Where the next read starts once <see cref="Text"/> is stored (<see cref="CommitResume"/>).</param>
+    /// <param name="StartsAtFileStart">#4053: read from offset 0 of a new file (a rotation under an older csvlog name).</param>
+    /// <param name="ReadAgain">#4708: the chunk came from a file that is not the newest, so commit and read again this
+    /// cycle.</param>
+    /// <param name="FilesSkipped">#4708: files that rotated between the marked and newest file, never opened.</param>
+    /// <param name="ResumeFileMissing">#4708: the held position's file is gone, so this read took the newest file's last
+    /// <see cref="FirstReadLines"/> lines.</param>
     public readonly record struct LogChunk(
         string Text, bool MoreAvailable, ResumeMarker Resume, bool StartsAtFileStart = false,
         bool ReadAgain = false, int FilesSkipped = 0, bool ResumeFileMissing = false);
@@ -359,11 +345,9 @@ public sealed class RdsLogSource
         => ReadNewestAsync(host, kind, 0, cancellationToken);
 
     /// <summary>
-    /// The same read for the server <paramref name="serverId"/>, which keys the cached endpoint check
-    /// (<see cref="RdsEndpointVerifier"/>) with the host and parsed id.
-    /// <paramref name="loginConnectionString"/> is the target's connection string, for the fresh login the check needs.
-    /// <paramref name="role"/> is the server's own AWS role (#5452), null for the process credentials. The log calls and the
-    /// check's Describe calls use the one client built for it.
+    /// The same read for <paramref name="serverId"/>, which keys the cached endpoint check
+    /// (<see cref="RdsEndpointVerifier"/>). <paramref name="loginConnectionString"/> is for the check's fresh login.
+    /// <paramref name="role"/> is the server's AWS role (#5452), null for process credentials.
     /// </summary>
     public async Task<LogChunk?> ReadNewestAsync(
         string host, LogFileKind kind, int serverId, CancellationToken cancellationToken,
@@ -496,11 +480,8 @@ public sealed class RdsLogSource
     }
 
     /// <summary>
-    /// One <c>DownloadDBLogFilePortion</c> call, or the answer another reader of this runner got for the same call (#9522).
-    /// <c>pg_deadlocks</c> and <c>pg_log_events</c> run on one cadence, so their positions are normally equal and the second
-    /// request is the first one's. The answer is the reader's to parse, store and commit under its own position. A reader whose
-    /// position differs sends a different request and gets its own download, so a shared answer never moves a reader past bytes
-    /// it was not handed.
+    /// One <c>DownloadDBLogFilePortion</c> call, or the answer another reader of this runner got for the same request
+    /// (#9522). A reader at a different position sends a different request, so sharing never skips bytes.
     /// </summary>
     private Task<DownloadDBLogFilePortionResponse> DownloadPortionAsync(
         IAmazonRDS client, AwsRoleKey? role, string region, string instanceId, string fileName, string? marker,
@@ -586,26 +567,11 @@ public sealed class RdsLogSource
     }
 
     /// <summary>
-    /// The PostgreSQL log files of one kind, newest first. The first entry is the file a read opens, and the older files a
-    /// rotation leaves behind are finished before the read moves on (#4708). Filtered by name because the instance's log
-    /// list also carries upgrade and other logs, and sorted by last-written because sorting the timestamped names as text
-    /// would order 2026-08-9 after 2026-08-10.
-    ///
-    /// <para>Reads every page of the listing (#4708): <c>DescribeDBLogFiles</c> pages once an instance holds more files than
-    /// one page carries (three days of hourly stderr and csvlog files is about 144), and the newest file or the held file can
-    /// be on a later page. <see cref="ListLogFilesAsync"/> follows the Marker up to <see cref="MaxLogListingPages"/>.</para>
-    ///
-    /// <para>Excludes <c>.csv</c>/<c>.json</c> siblings (#3997), like the self-hosted tail's <c>newest</c> CTE
-    /// (<see cref="PerformanceMonitor.Collectors.PgServerLogTail"/>). RDS writes <c>csvlog</c> output as the stderr file's name
-    /// with <c>.csv</c> appended, so <c>FilenameContains = "postgresql"</c> matches both and ordering by <c>LastWritten</c>
-    /// alone can return either. The plan and deadlock parsers read whatever they are handed as stderr format.</para>
-    ///
-    /// <para>An instance with no openable PostgreSQL log file raises rather than answering "nothing". Only a log that was
-    /// opened and held nothing new licenses the runner's "no new ... in the RDS log window" note, and a silent empty read
-    /// is the #2633 confusion by a second route. A stopped instance, one being created and one whose logs just rotated
-    /// all answer this way and clear on the first cycle that finds a log, and the message says so. It stays a loud ERROR
-    /// so a target nobody can read is not quietly blind (#2994). The return is total, not nullable: an empty list, an
-    /// omitted one and a newest entry with no filename are one fact.</para>
+    /// The PostgreSQL log files of one kind, newest first; older ones are finished before the read moves on (#4708).
+    /// Filtered by name (the list carries other logs) and sorted by last-written (name order puts 2026-08-9 after
+    /// 2026-08-10). Reads every page. Excludes <c>.csv</c>/<c>.json</c> siblings (#3997): the parsers expect stderr format.
+    /// <para>No openable log raises instead of answering "nothing", which would read as an opened, empty log (#2633,
+    /// #2994). The return is never null.</para>
     /// </summary>
     private async Task<List<string>> LogFilesNewestFirstAsync(
         IAmazonRDS client, AwsRoleKey? role, string region, string instanceId, LogFileKind kind,
@@ -733,11 +699,8 @@ public sealed class RdsLogSource
     }
 
     /// <summary>
-    /// #4708: every page of the <c>DescribeDBLogFiles</c> listing for <paramref name="instanceId"/>, gathered into one list.
-    /// Each request repeats the instance and the <c>postgresql</c> name filter and adds the Marker the previous answer returned.
-    /// The loop ends when an answer carries no Marker, carries the Marker it was asked with (a service that keeps answering the
-    /// same thing), or after <see cref="MaxLogListingPages"/> pages. A page with no files but a Marker is followed. At the cap
-    /// the read goes on with the files so far and <see cref="WarnListingCapReached"/> says so.
+    /// #4708: every page of <c>DescribeDBLogFiles</c>. Ends on no Marker, a repeated Marker, or
+    /// <see cref="MaxLogListingPages"/> (<see cref="WarnListingCapReached"/>). An empty page with a Marker is followed.
     /// </summary>
     private async Task<List<DescribeDBLogFilesDetails>> ListLogFilesAsync(
         IAmazonRDS client, string instanceId, CancellationToken cancellationToken)

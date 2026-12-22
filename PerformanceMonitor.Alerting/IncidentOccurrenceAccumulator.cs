@@ -16,18 +16,18 @@ namespace PerformanceMonitor.Alerting;
 /// One fingerprint's occurrence accounting as persisted between observations (#2216).
 /// </summary>
 /// <param name="TotalOccurrences">
-/// Occurrences accumulated over the life of the incident. Monotonic until the incident ends.
+/// Occurrences over the life of the incident, monotonic until it ends.
 /// </param>
 /// <param name="ObservedWindowCount">
-/// The window count already counted. Separate from <c>RollingCountAlertGate</c>'s watermark: that one advances only
-/// when an alert fires, this one on every observation so no event is counted twice.
+/// The window count already counted. Separate from <c>RollingCountAlertGate</c>'s watermark, which advances only on
+/// an alert; this advances on every observation, so no event counts twice.
 /// </param>
 /// <param name="IncidentStartedUtc">
-/// When this fingerprint's incident was first observed. Constant for the incident, so a change marks a new incident.
+/// When the incident was first observed. A change marks a new incident.
 /// </param>
 /// <param name="LastObservedUtc">
-/// When this row was last touched. It makes staleness decidable (see <see cref="IncidentOccurrenceAccumulator.Accumulate"/>),
-/// so a row abandoned by a crash cannot suppress the next incident on the same fingerprint.
+/// Last touched. Decides staleness (<see cref="IncidentOccurrenceAccumulator.Accumulate"/>), so a row abandoned by a
+/// crash cannot suppress the next incident.
 /// </param>
 public readonly record struct IncidentOccurrenceState(
     long TotalOccurrences,
@@ -36,61 +36,29 @@ public readonly record struct IncidentOccurrenceState(
     DateTime LastObservedUtc);
 
 /// <summary>
-/// Turns the per-fingerprint window gauge on <see cref="AlertIncident.OccurrenceCount"/> into the monotonic total on
-/// <see cref="AlertIncident.TotalOccurrences"/> (#2216).
-/// <para>
-/// <c>OccurrenceCount</c> counts events inside the groupers' rolling window, so it falls as events age out. A consumer
-/// that sees one delivery per cooldown (#1154) cannot tell a reading of 3 then 3 from nothing-happened or
-/// three-happened-while-three-aged-out.
-/// </para>
-/// <para>
-/// The total grows by the gauge's rise above what is already counted: <c>total += window - min(observedWindow, window)</c>.
-/// The inner <c>min</c> is the decay: as events age out the counted mark falls with the gauge, or a later rise to the
-/// same level would read as no new events. <c>RollingCountAlertGate</c> applies the same decay to its own watermark.
-/// </para>
-/// <para>
-/// Exactness: a lower bound, exact whenever the window outlives the gap between observations. One occurrence is lost per
-/// event that ages out between two observations (a retirement and an arrival cancel in the gauge). The caller must
-/// therefore observe on every sweep, not only on delivery: events retired during a cooldown would mask arrivals and a
-/// long incident would undercount. Counting an event that arrives and ages out between observations would take an
-/// event-identity watermark at the collector.
-/// </para>
-/// <para>
-/// First contact counts the whole window: with no usable persisted state the total starts at the window count and
-/// <c>IncidentStartedUtc</c> is stamped at <c>nowUtc</c>, so a consumer seeing the total restart can check the incident
-/// timestamp.
-/// </para>
-/// <para>
-/// Staleness is a correctness rule. A host that dies mid-incident leaves a row behind. Trusted when the same fingerprint
-/// recurs weeks later, its high observed mark would decay to the new window count, the recurrence would read as nothing
-/// new, and the total and timestamp would describe an incident that ended long ago. A row untouched for longer than
-/// <c>staleAfter</c> is treated as absent. The caller owns the horizon because it knows its read window: any value at or
-/// above the window works.
-/// </para>
-/// <para>
-/// Pure function: the caller supplies <c>nowUtc</c> and persists <see cref="Result.States"/>, as with
-/// <see cref="RollingCountAlertGate"/>.
-/// </para>
+/// Turns the window gauge <see cref="AlertIncident.OccurrenceCount"/> into the monotonic total
+/// <see cref="AlertIncident.TotalOccurrences"/> (#2216). The gauge falls as events age out (#1154).
+/// <para><c>total += window - min(observedWindow, window)</c>. The <c>min</c> decays the mark with the gauge, so a
+/// later rise counts, as <c>RollingCountAlertGate</c> does.</para>
+/// <para>A lower bound, exact when the window outlives the gap between observations, so the caller must observe every
+/// sweep, not only on delivery.</para>
+/// <para>With no usable state the total starts at the window count. A row untouched longer than <c>staleAfter</c> is
+/// treated as absent, or a dead host's old mark hides a recurrence. Any horizon at or above the window works.</para>
+/// <para>Pure: the caller supplies <c>nowUtc</c> and persists <see cref="Result.States"/>.</para>
 /// </summary>
 public static class IncidentOccurrenceAccumulator
 {
     /// <param name="Incidents">
-    /// The input incidents with <see cref="AlertIncident.TotalOccurrences"/> and
-    /// <see cref="AlertIncident.IncidentStartedUtc"/> filled in. Same order, same count.
+    /// The inputs with <see cref="AlertIncident.TotalOccurrences"/> and
+    /// <see cref="AlertIncident.IncidentStartedUtc"/> filled in. Same order and count.
     /// </param>
     /// <param name="States">
-    /// The state to persist for this (server, metric), keyed by dedup fingerprint. The complete set: a persisted fingerprint
-    /// absent here has no events left in the window, so its incident ended and its row is removed. The store contract is
-    /// replace-the-set, not upsert-each-row.
+    /// The complete state for this (server, metric) by dedup fingerprint: replace the set, never upsert row by row, so an
+    /// ended incident's row is removed.
     /// </param>
     /// <param name="Changed">
-    /// True when the caller should write. The accumulator observes every sweep, so writing always would put a store round
-    /// trip on every metric of every server on every sweep.
-    /// <para>True when something substantive moved (a total, a mark, a fingerprint appearing or disappearing), and on a
-    /// heartbeat when the oldest surviving row has not been touched for half the staleness horizon. Staleness is judged from
-    /// <see cref="IncidentOccurrenceState.LastObservedUtc"/>, so an incident with a perfectly flat gauge would otherwise
-    /// be judged stale after the horizon and reset itself. Half the horizon refreshes a live incident at least once before
-    /// it can expire.</para>
+    /// True when the caller should write: something substantive moved, or the oldest row is older than half the
+    /// staleness horizon (or a flat incident would expire and reset).
     /// </param>
     public readonly record struct Result(
         IReadOnlyList<AlertIncident> Incidents,
@@ -98,25 +66,22 @@ public static class IncidentOccurrenceAccumulator
         bool Changed);
 
     /// <summary>
-    /// Accumulates one observation of a metric's incidents. Returns the incidents carrying their totals plus the full
-    /// state set to persist.
+    /// Accumulates one observation of a metric's incidents, returning them with totals plus the state to persist.
     /// </summary>
     /// <param name="incidents">
-    /// This observation's incidents for one (server, metric), each carrying its window count in
-    /// <see cref="AlertIncident.OccurrenceCount"/>. Null or empty means the window is empty and the result clears the
-    /// metric's state.
+    /// This observation's incidents for one (server, metric), window counts in <see cref="AlertIncident.OccurrenceCount"/>.
+    /// Null or empty clears the metric's state.
     /// </param>
     /// <param name="persisted">
-    /// State loaded for the same (server, metric), or null when the host does not persist. A null or empty map makes
-    /// every delivery a fresh incident, so the total equals the window count, never a false zero.
+    /// State loaded for the same key, or null when the host does not persist. Null or empty makes each delivery a fresh
+    /// incident: the total equals the window count, never a false zero.
     /// </param>
     /// <param name="nowUtc">
-    /// Observation time. Stamped as <c>IncidentStartedUtc</c> for new incidents, as <c>LastObservedUtc</c> for all, and
-    /// used as the staleness reference.
+    /// Observation time and staleness reference.
     /// </param>
     /// <param name="staleAfter">
-    /// How long a persisted row may go untouched before it is treated as absent (see class remarks). Pass the groupers'
-    /// read window or longer. <see cref="TimeSpan.Zero"/> or negative disables the rule, for tests only.
+    /// How long a row may go untouched before it is absent. Pass the read window or longer. Zero or negative disables the
+    /// rule, for tests only.
     /// </param>
     public static Result Accumulate(
         IReadOnlyList<AlertIncident>? incidents,
