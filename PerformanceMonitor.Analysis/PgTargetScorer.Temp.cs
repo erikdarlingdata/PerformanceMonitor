@@ -112,6 +112,10 @@ public static partial class PgTargetScorer
        its top once free storage is at half the bar. */
     public const double LocalStorageCriticalFractionOfBar = 0.5;
 
+    /// <summary>Whether a volume with this much free is already low: the current-level disk findings' own test (#12770).</summary>
+    public static bool IsLocalStorageLow(double freeBytes, double totalBytes) =>
+        ScoreLocalStorageLow(new Fact { Value = freeBytes, Metadata = { [LocalStorageTotalBytesKey] = totalBytes } }) > 0;
+
     /// <summary>
     /// <c>PG_LOCAL_STORAGE_LOW</c>'s base (#12056): 0 at or above the bar, 0.5 at the bar to 1.0 at
     /// <see cref="LocalStorageCriticalFractionOfBar"/> of it. The bar is a share of the total when

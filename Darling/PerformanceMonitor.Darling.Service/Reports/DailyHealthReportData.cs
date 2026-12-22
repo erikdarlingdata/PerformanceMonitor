@@ -29,6 +29,9 @@ internal sealed record DailyHealthLowDisk(string Volume, double FreeGb, double T
 /// change, a maintenance notice or a low-storage event, as <c>pg_instance_events</c> holds it.</summary>
 internal sealed record DailyHealthInstanceEvent(DateTime EventTimeUtc, string Kind, string SourceId, string Message);
 
+/// <summary>One resource that fills up (#12770): what it is, the date and the days left counted from the report's day.</summary>
+internal sealed record DailyHealthCapacityItem(string What, DateTime DateUtc, int DaysLeft);
+
 /// <summary>
 /// One server's section of the Daily Health Report (#7041). Empty lists are the "leave it out" rule: the renderers print a
 /// section only when it holds something, and a server with no sections at all is one line.
@@ -54,10 +57,16 @@ internal sealed record DailyHealthServerReport(
     /// <summary>How many events the period holds when the list above is the newest page of them, so the report can say "and N more".</summary>
     public int InstanceEventTotal { get; init; }
 
+    /// <summary>
+    /// The PostgreSQL resources the daily capacity forecast dates within 90 days of the report's day, soonest first (#12770). Empty for a
+    /// SQL Server target, and the renderers print the section only when it holds something.
+    /// </summary>
+    public IReadOnlyList<DailyHealthCapacityItem> Capacity { get; init; } = Array.Empty<DailyHealthCapacityItem>();
+
     /// <summary>Nothing to report: the one-line server.</summary>
     public bool IsQuiet =>
         Reasons.Count == 0 && Alerts.Count == 0 && FailedJobs.Count == 0 && Protection.Count == 0
-        && LowDisk.Count == 0 && CollectionProblems.Count == 0 && InstanceEvents.Count == 0;
+        && LowDisk.Count == 0 && CollectionProblems.Count == 0 && InstanceEvents.Count == 0 && Capacity.Count == 0;
 
     public int AlertTotal => Alerts.Sum(a => a.Count);
 

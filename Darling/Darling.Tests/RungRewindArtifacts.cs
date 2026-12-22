@@ -1331,6 +1331,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V400 (#12769): the connection stats table, no probe sentinel. The rewind drops it.
         new(400, null,
             "DROP TABLE IF EXISTS collect.pg_connection_stats;"),
+        // V401 (#12770): the daily capacity forecast table, no probe sentinel. The rewind drops the table.
+        new(401, null,
+            "DROP TABLE IF EXISTS collect.capacity_forecast;"),
     ];
 
     /// <summary>
