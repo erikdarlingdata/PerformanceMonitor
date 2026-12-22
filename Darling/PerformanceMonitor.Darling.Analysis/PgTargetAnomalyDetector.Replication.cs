@@ -42,21 +42,14 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_REPLICATION_LAG</c>: the window's peak worst-standby replay gap (bytes, from <c>pg_replication_stats</c>) against the /* filled by lane 12 */
-    /// <c>pg_replay_lag_bytes</c> bucket, the z-score shape through the shared <see cref="AnomalyGate"/>, graded by the shared deviation ramp
-    /// (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). The body: its own fence, the bucket through the provider, the window read a
-    /// <c>public const string ...Sql</c> in this file, the pass deadline on the command, the token on every call, and the gate's metadata plus
-    /// <c>threshold_lineage = 0</c>.
+    /// <c>ANOMALY_PG_REPLICATION_LAG</c>: the window's peak worst-standby replay gap (bytes) against the <c>pg_replay_lag_bytes</c>
+    /// bucket, through the shared <see cref="AnomalyGate"/> and deviation ramp. Folds into <c>PG_REPLICATION_LAG</c>.
     ///
-    /// <para><b>The floors are the fact's own</b> (<c>PgTargetScorer.Replication.cs</c>): the magnitude floor on the trusted path is one default
-    /// WAL segment (<see cref="PgTargetScorer.PgReplayLagBytesFloor"/>, below which a deviation is inside the unit the quantity is measured in),
-    /// and the absolute-fallback bar on an untrustworthy baseline is the slot alert's byte bar by reference
-    /// (<see cref="PgTargetScorer.PgReplayLagBytesFallback"/>), so a young store's lag anomaly fires where the alert would page a slot retaining
-    /// the same WAL. Declared beside the scorer, not in <c>AnomalyThresholds</c>, for the reason stated there. Folds into
-    /// <c>PG_REPLICATION_LAG</c> (<c>PgTargetFactKeys.AnomalyToFamilies</c>).</para>
+    /// <para>The floors are the fact's own, declared in <c>PgTargetScorer.Replication.cs</c> rather than <c>AnomalyThresholds</c>.
+    /// Trusted path: one default WAL segment (<see cref="PgTargetScorer.PgReplayLagBytesFloor"/>). Untrusted baseline: the slot
+    /// alert's byte bar (<see cref="PgTargetScorer.PgReplayLagBytesFallback"/>), so a young store fires where the alert would page.</para>
     ///
-    /// <para>A server with no standby has no rows, no baseline, and the detector contributes nothing: absence is normal, not
-    /// <c>unavailable</c>. The cadence is five minutes, and the fact states its own <c>window_samples</c>.</para>
+    /// <para>No standby means no rows and no finding, which is normal, not <c>unavailable</c>.</para>
     /// </summary>
     private async partial Task DetectReplicationAnomalies(AnalysisContext context, List<Fact> anomalies)
     {

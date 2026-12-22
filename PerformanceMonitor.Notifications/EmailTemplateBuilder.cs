@@ -34,16 +34,15 @@ internal static class EmailTemplateBuilder
     /// Builds both HTML and plain-text bodies for an alert email.
     /// </summary>
     /// <param name="detailText">
-    /// #3297: the alert's flat prose detail, rendered into both bodies as the lead of the Details section. Gated through
+    /// #3297: flat prose detail leading the Details section of both bodies, gated through
     /// <see cref="AlertDetailText.ProseForDelivery"/> so a flattening of <paramref name="context"/> is not printed twice.
     /// </param>
     /// <param name="displayName">
-    /// Name to show in place of <paramref name="metricName"/> in the heading and subject (a custom alert rule's name). Severity and
-    /// color still derive from <paramref name="metricName"/>.
+    /// Shown instead of <paramref name="metricName"/> in heading and subject (a custom rule's name). Severity and color still
+    /// derive from <paramref name="metricName"/>.
     /// </param>
     /// <param name="triageUrl">
-    /// #4220: the per-alert triage-page link (<see cref="TriageLink.Build"/>), the same URL the webhook channels carry. Null renders
-    /// no anchor in the HTML body and no line in the plain-text body.
+    /// #4220: the triage-page link (<see cref="TriageLink.Build"/>), as the webhook channels carry it. Null renders no link.
     /// </param>
     public static (string HtmlBody, string PlainTextBody) BuildAlertEmail(
         string metricName,
