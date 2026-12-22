@@ -815,9 +815,7 @@ WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}
 AND   c.column_name IS NOT NULL";
 
-    /// <summary>The worst band and the count of columns at warning or critical per server, for the servers that have any (#6875). The band is
-    /// <see cref="IdentityColumnFact.Graded"/>: the worse of the percent grade and the days-left grade (#8818). A column an Identity Capacity exclusion
-    /// covers (#10154) is not counted.</summary>
+    /// <summary>Each server's soonest stored capacity date (#12770). A failed read is logged and leaves every card without one.</summary>
     internal static async Task<IReadOnlyDictionary<int, PgCapacityForecastStore.Soon>> ReadPgCapacityAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken, ILogger? logger = null)
     {
@@ -832,6 +830,9 @@ AND   c.column_name IS NOT NULL";
         }
     }
 
+    /// <summary>The worst band and the count of columns at warning or critical per server, for the servers that have any (#6875). The band is
+    /// <see cref="IdentityColumnFact.Graded"/>: the worse of the percent grade and the days-left grade (#8818). A column an Identity Capacity exclusion
+    /// covers (#10154) is not counted.</summary>
     internal static async Task<Dictionary<int, FleetIdentityCapacity>> ReadIdentityCapacityAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken, ILogger? logger = null)
     {
