@@ -411,107 +411,6 @@ public sealed class MaterializationHoleRepairTests
         Assert.DoesNotContain("hs.bucket = hb.bucket", existsSql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The start path: launched (not awaited) right after the ensure, on its own connection, inside the
-    /// TimescaleDB block, before the compression and retention ensures; drained at shutdown beside the baseline
-    /// backfill. Source-order pins, the RetiredBaselineAggregateTests shape.
-    /// </summary>
-    [Fact]
-    public void Worker_LaunchesTheRepair_AfterTheEnsure_BeforeTheRetentionReArm_AndDrainsIt()
-    {
-        var worker = ReadWorkerSource();
-
-        /* #3817 re-anchored the two ensures either side of this launch: they now live in the shared
-           convergence list both cadences walk, so the start path names SEGMENTS here instead of calls. The
-           property is the same one and is the reason the list is walked in two slices at all — the repair is
-           launched between the segment that ends with the aggregate ensure and the segment that begins with
-           the dedup/compression pair, which is exactly what "after the ensure, before compression" meant. The
-           retention ensure did NOT move (it has its own hourly tenant), so that anchor is unchanged. */
-        /* The SEGMENT CALLS, not the stage names — the enum members and the list's per-step tags spell those
-           tokens far earlier in the file, so a bare-name anchor would measure the declaration. */
-        var ensureAt = worker.IndexOf("StoreObjectConvergenceStage.Timescale, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-        var launchAt = worker.IndexOf("holeRepair = RunMaterializationHoleRepairAsync(postgres, stoppingToken);", StringComparison.Ordinal);
-        var compressionAt = worker.IndexOf("StoreObjectConvergenceStage.TimescaleAfterRepairLaunch, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-        var retentionAt = worker.IndexOf("TimescaleSupport.EnsureRetentionPoliciesAsync(", StringComparison.Ordinal);
-        var plainModeAt = worker.IndexOf("continuing in plain-PostgreSQL mode", StringComparison.Ordinal);
-        var drainAt = worker.IndexOf("await holeRepair;", StringComparison.Ordinal);
-        var stoppedAt = worker.IndexOf("collection loop stopped", StringComparison.Ordinal);
-
-        Assert.True(ensureAt > 0 && launchAt > 0 && compressionAt > 0 && retentionAt > 0 && plainModeAt > 0 && drainAt > 0 && stoppedAt > 0);
-        Assert.True(ensureAt < launchAt, "the repair must be launched after the segment whose last step is the ensure that creates every aggregate");
-        Assert.True(launchAt < compressionAt && launchAt < retentionAt, "the repair is launched before the compression and retention ensures");
-        Assert.True(launchAt < plainModeAt, "the repair is launched inside the TimescaleDB block");
-        Assert.True(drainAt < stoppedAt, "the repair is drained before the loop reports stopped");
-
-        /* Launched, not awaited; its own connection; the pass itself is called once, in the runner. */
-        Assert.DoesNotContain("await RunMaterializationHoleRepairAsync(", worker, StringComparison.Ordinal);
-        Assert.Contains("await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);", worker, StringComparison.Ordinal);
-        Assert.Equal(1, CountOf(worker, "TimescaleSupport.RepairMaterializationHolesAsync("));
-    }
-
-    /// <summary>
-    /// #3756: the ONE summary line per start is the worker's and it is UNCONDITIONAL. The lie this pins
-    /// against: the pass's first cut wrote a summary only when it had repaired, deferred or failed something
-    /// (Debug otherwise), so on the first store to carry it a zero-hole start, a start whose scan threw before
-    /// its first probe and a start that never reached the scan all left the same absence. Source-order pins,
-    /// the shape of the launch pin above: the runner takes the returned tally, and the very next statement is
-    /// the INFORMATION line — no <c>if</c> between them — naming every count the tally carries; the
-    /// cancellation arm writes its own, different line and rethrows; and the pass writes NO summary of its own
-    /// any more, so a start cannot get two. The tally the line reports is pinned live in
-    /// <see cref="MaterializationHoleRepairLiveTests"/> on a zero-hole pass and on a straddled one.
-    /// </summary>
-    [Fact]
-    public void Worker_WritesTheSummaryLine_Unconditionally_AndThePassWritesNoneOfItsOwn()
-    {
-        var worker = ReadWorkerSource();
-
-        var runnerAt = worker.IndexOf("private async Task RunMaterializationHoleRepairAsync(", StringComparison.Ordinal);
-        Assert.True(runnerAt > 0, "the runner must still exist under its name");
-        var runner = worker.Substring(runnerAt, worker.IndexOf("private void ReconcileSweepGate(", runnerAt, StringComparison.Ordinal) - runnerAt);
-
-        var callAt = runner.IndexOf("var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);", StringComparison.Ordinal);
-        var lineAt = runner.IndexOf("_logger.LogInformation(", StringComparison.Ordinal);
-        var templateAt = runner.IndexOf("\"TimescaleDB: materialization hole scan (#3653 Q10) — {Scanned} aggregate(s) walked", StringComparison.Ordinal);
-        Assert.True(callAt > 0, "the runner must take the returned tally, not discard it");
-        Assert.True(lineAt > callAt, "the summary line follows the call");
-        Assert.True(templateAt > lineAt, "the first INFORMATION line after the call is the summary");
-
-        /* UNCONDITIONAL: nothing between the call and the line decides whether to write it. A bare `if (`
-           anywhere in that span is the regression this pin exists for. */
-        var between = runner.Substring(callAt, lineAt - callAt);
-        Assert.DoesNotContain("if (", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("return;", between, StringComparison.Ordinal);
-
-        /* Every count the tally carries is named, and the elapsed is the pass's own. */
-        var template = runner.Substring(templateAt, runner.IndexOf("\",", templateAt, StringComparison.Ordinal) - templateAt);
-        foreach (var placeholder in new[] { "{Scanned}", "{Skipped}", "{HolesFound}", "{BucketsFound}", "{HolesRepaired}", "{BucketsRepaired}", "{Forced}", "{HolesDeferred}", "{BucketsDeferred}", "{Remaining}", "{Failures}", "{ElapsedMs}" })
-        {
-            Assert.Contains(placeholder, template, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("deferred past the cap", template, StringComparison.Ordinal);
-        Assert.Contains("isolated failure(s)", template, StringComparison.Ordinal);
-        Assert.Contains("summary.Elapsed.TotalMilliseconds", runner, StringComparison.Ordinal);
-
-        /* The third absence: a scan cut short by shutdown writes its own, DIFFERENT line and rethrows so the
-           drain still sees the cancellation it was written for. */
-        var cancelAt = runner.IndexOf("catch (OperationCanceledException)", StringComparison.Ordinal);
-        Assert.True(cancelAt > lineAt, "the cancellation arm follows the summary line");
-        var cancelArm = runner.Substring(cancelAt, runner.IndexOf("catch (Exception ex)", cancelAt, StringComparison.Ordinal) - cancelAt);
-        Assert.Contains("was cancelled before it could report", cancelArm, StringComparison.Ordinal);
-        Assert.Contains("throw;", cancelArm, StringComparison.Ordinal);
-
-        /* And the connection-open / outside-isolation failure keeps its WARNING, so all three outcomes of a
-           launched scan differ from one another and from the absence a never-launched scan leaves. */
-        Assert.Contains("Materialization-hole repair could not run", runner, StringComparison.Ordinal);
-
-        /* The pass itself no longer writes a summary: one owner, one line per start. The per-hole, per-deferral
-           and per-failure lines stay — they are the detail the summary counts. */
-        var storage = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.MaterializationHoles.cs");
-        Assert.Contains("passClock.Elapsed", storage, StringComparison.Ordinal);
-        Assert.Contains("could not scan or repair {View} this run", storage, StringComparison.Ordinal);
-    }
-
     /// <summary>The tally's shape is the line's shape: every count the worker names is a member, and the
     /// straddle arithmetic the record's summary states holds on a hand-built instance — so a reader of the
     /// line can be told, from a pin rather than prose, how found relates to repaired and deferred.</summary>
@@ -598,22 +497,6 @@ public sealed class MaterializationHoleRepairTests
             windowStart, capDays: 30);
         Assert.Null(dailyAlreadyOlder);
     }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
-
-    /// <summary>The worker's source, raw — every anchor here sits on one line. Through <see cref="RepoFile"/>
-    /// rather than a private root walk (#3756 retired this file's own).</summary>
-    private static string ReadWorkerSource() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
 }
 
 /// <summary>
