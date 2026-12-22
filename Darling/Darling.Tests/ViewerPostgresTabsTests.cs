@@ -503,8 +503,7 @@ public sealed class ViewerPostgresTabsTests
         /* The ONE stated exemption: pg_database_size_stats (V136, #3691) is written by its collector and read by
            nothing yet — the analysis consumer (lane 32) and its Viewer panel are follow-on lanes on #3691. It is
            PLACED on the Storage tab (the placement census above has no exemption path, deliberately) and the
-           tab's note tells the operator it is collected and not yet drawn; PgRegistryPanelPlacementTests carries
-           the matching entry. Both come off in the panel's PR. */
+           tab's note tells the operator it is collected and not yet drawn. The entry comes off in the panel's PR. */
         var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_standby_stats" /* #12099: served by get_pg_standby_stats, no WPF panel */, "pg_slru_stats" /* #12136: served as get_pg_write_stats' slru list, no WPF panel */, "pg_wait_insights" /* #12055: served by get_pg_wait_sampling, no WPF panel */ };
 
         var unasked = ViewerPostgresTabs.All

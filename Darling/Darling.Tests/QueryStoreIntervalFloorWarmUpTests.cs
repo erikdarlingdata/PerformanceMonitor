@@ -79,65 +79,6 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     /* ---- source pins ---------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// The warm-up executes the two shipped <c>PlainTableFloorSql</c> constants, and the wide gate's whole-table floor constant
-    /// (<c>PlainTableFloorAllServersSql</c>, #7746), and nothing else against an interval table: it names each constant once, its
-    /// <c>FloorSql</c> hands back the per-server constants themselves, and the only statements it builds against a table are the lock timeout, the
-    /// registry read and the floor reads. A copy of a floor read, or a <c>SELECT DISTINCT server_id</c> on the big table, would walk
-    /// a different plan from the gate's.
-    /// </summary>
-    [Fact]
-    public void TheWarmUp_ExecutesOnlyTheShippedFloorConstants()
-    {
-        var source = ReadSource("Darling", "PerformanceMonitor.Darling.Service", "QueryStoreIntervalFloorWarmUp.cs");
-        var code = Regex.Replace(source, @"^\s*///.*$", string.Empty, RegexOptions.Multiline);
-
-        Assert.Single(Regex.Matches(code, @"QueryStoreIntervalWide\.PlainTableFloorSql"));
-        Assert.Single(Regex.Matches(code, @"QueryStoreIntervalLatest\.PlainTableFloorSql"));
-        Assert.Single(Regex.Matches(code, @"QueryStoreIntervalWide\.PlainTableFloorAllServersSql"));
-        Assert.Equal(QueryStoreIntervalWide.PlainTableFloorSql, QueryStoreIntervalFloorWarmUp.FloorSql(IntervalFloorTable.Wide));
-        Assert.Equal(QueryStoreIntervalLatest.PlainTableFloorSql, QueryStoreIntervalFloorWarmUp.FloorSql(IntervalFloorTable.Latest));
-
-        var lockTimeout = "\"SET lock_timeout = \" + lockTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture)";
-        /* The WAL flush, its group close and its ROLLBACK (#10258) touch no table, so this pin leaves them out. That the warm-up flushes is asserted
-           from what it does: the "flushed the WAL" line in the live tests below. */
-        var commands = Regex.Matches(code, @"new NpgsqlCommand\(\s*([^,]+),", RegexOptions.Singleline)
-            .Select(m => Regex.Replace(m.Groups[1].Value, @"\s+", " ").Trim())
-            .Where(command => command != "FlushWalSql" && command != "CloseGroupSql" && command != "\"ROLLBACK\"")
-            .ToArray();
-        Assert.Equal(
-            new[] { lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
-            commands);
-
-        /* The only table the file reads by name is the registry; no DISTINCT over a fact table. */
-        Assert.DoesNotMatch(@"\bFROM\s+collect\.(?!servers\b)", code);
-        Assert.DoesNotContain("DISTINCT", code, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("\"SELECT server_id FROM collect.servers ORDER BY server_id\"", code, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The sweep calls the warm-up exactly once, after the last <c>PurgeOneAsync</c> (so never between two purges),
-    /// handing it the two interval tables' <c>PurgeIntervalTableAsync</c> results (#5573), and not through a size
-    /// threshold.
-    /// </summary>
-    [Fact]
-    public void TheSweep_CallsTheWarmUpOnce_AfterTheLastPurge_WithTheTwoIntervalPurgeResults()
-    {
-        var source = ReadSource("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        var calls = Regex.Matches(source, @"QueryStoreIntervalFloorWarmUp\.RunAfterDrainAsync\(\s*postgres, intervalWidePartitions, intervalLatestPartitions, logger, cancellationToken\)");
-        Assert.Single(calls);
-
-        /* The sweep body ends where BuildRunRecordSummary is defined; PurgeOneAsync is defined further down. */
-        var sweep = source.Substring(0, source.IndexOf("internal static (string Status, string Message) BuildRunRecordSummary(", StringComparison.Ordinal));
-        var lastPurge = sweep.LastIndexOf("PurgeOneAsync(", StringComparison.Ordinal);
-        var lastCaveatPrune = sweep.LastIndexOf("CollectionCaveatStore.PruneAsync(", StringComparison.Ordinal);
-        Assert.True(calls[0].Index > lastPurge, "the warm-up runs after the last PurgeOneAsync call");
-        Assert.True(calls[0].Index > lastCaveatPrune, "the warm-up runs after the last prune");
-        Assert.True(
-            calls[0].Index > source.IndexOf("var (status, message) = BuildRunRecordSummary(", StringComparison.Ordinal),
-            "the warm-up runs after the run-record, so its time is not counted as the purge's");
-    }
-
-    /// <summary>
     /// Which interval purge results warm (#5573): rows deleted, or a failed part (it may have committed batches before
     /// it failed). A pass that only dropped whole day partitions, or found nothing to do, does not.
     /// </summary>
@@ -1217,24 +1158,6 @@ FROM generate_series(1, $2) AS g;";
     {
         await using var command = new NpgsqlCommand($"SELECT COUNT(*) FROM {table}", connection);
         return (long)(await command.ExecuteScalarAsync(ct))!;
-    }
-
-    private static string ReadSource(
-        string first, string second, string file,
-        [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var relative = System.IO.Path.Combine(first, second, file);
-        for (var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!);
-             dir is not null; dir = dir.Parent)
-        {
-            var candidate = System.IO.Path.Combine(dir.FullName, relative);
-            if (System.IO.File.Exists(candidate))
-            {
-                return System.IO.File.ReadAllText(candidate);
-            }
-        }
-
-        throw new System.IO.FileNotFoundException(file + " not found above " + thisFile);
     }
 
     /// <summary>

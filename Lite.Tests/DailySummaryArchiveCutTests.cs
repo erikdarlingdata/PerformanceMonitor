@@ -218,4 +218,24 @@ VALUES ({_nextId++}, TIMESTAMP '{time}', {ServerId}, 'TestSrv', 'Db', '{hash}', 
     }
 
     private static void File_WriteGarbage(string path) => System.IO.File.WriteAllText(path, "not a parquet file");
+
+    /// <summary>#3525: a day still forming is rated over its elapsed hours, or a storm is diluted.</summary>
+    [Fact]
+    public void ADayStillForming_IsRatedOverItsElapsedHours_WithItsRunsAndPeakBlock()
+    {
+        var day = new DateTime(2026, 9, 1);
+        var row = new DailySummaryRow
+        {
+            SummaryDate = day,
+            ReferenceUtc = day.AddHours(1),
+            CollectionRuns = 12,
+            MaxBlockDurationMs = 60_000,
+        };
+
+        var signals = row.ToSignals();
+
+        Assert.Equal(TimeSpan.FromHours(1), signals.Window);
+        Assert.Equal(12, signals.CollectionRuns);
+        Assert.Equal(60_000, signals.PeakBlockWaitMs);
+    }
 }

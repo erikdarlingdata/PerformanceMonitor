@@ -22,7 +22,7 @@ namespace Darling.Tests.AgentContract;
 /// MCP host over HTTP with the bearer token. It lists, claims (the claim composes the brief), calls every <c>next_calls</c>
 /// entry the brief names, and reports in report format 1 with the evidence of the calls it made and a proposed note. It
 /// only reads and reports: the four investigation tools and the read tools a brief names are all it calls. Darling ships
-/// no agent; a census (<c>AgentContractNamespaceCensusTests</c>) fails if a shipped project names this namespace.
+/// no agent.
 /// </summary>
 internal sealed class FakeInvestigationAgent
 {

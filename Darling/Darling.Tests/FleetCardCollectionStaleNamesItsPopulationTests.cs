@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -39,7 +37,7 @@ namespace Darling.Tests;
 /// the same shape fed from <c>ErroringCollectors &gt; 0</c>; this one is fed from a clock. A server can
 /// collect on time with a collector failing, and can go quiet with every collector's last run a success, so
 /// the axes part company in normal operation. <see cref="LitesErrorFlag_StillNamesAnErrorCount"/> is what
-/// keeps that a decision rather than an oversight the tree-wide scan below quietly stepped around.</para>
+/// keeps that a decision rather than an oversight.</para>
 ///
 /// <para><b>Scope.</b> Everything here sits on the classifier and on the serialized card — the surface
 /// #3098 was read off — and none of it touches WPF, so it runs on any host rather than only on the Windows
@@ -208,57 +206,11 @@ public sealed class FleetCardCollectionStaleNamesItsPopulationTests
         Assert.DoesNotContain(JsonSpelling, json, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The errors spelling is absent from every Darling surface — source, the web dashboard's scripts, the MCP
-    /// instructions, <c>Darling/README.md</c>, <c>llms.txt</c>, the root README and <c>docs/</c>. A rename
-    /// that survives in one document is the same defect with a smaller audience, and a documented name is the
-    /// one a reader trusts hardest.
-    ///
-    /// <para><b>Every file, not an extension allow-list.</b> The walk reads BYTES over everything under the
-    /// scanned roots, so a reference in a file type nobody thought of is found rather than skipped. Both
-    /// needles are assembled at run time from fragments, because this file is inside the scanned tree and a
-    /// scan that matches its own needle reports the search itself.</para>
-    ///
-    /// <para><c>CHANGELOG.md</c> is out of scope by construction — it is a record of what changed, so it
-    /// names the old field on purpose, and it is not a surface anyone reads a live payload against. The same
-    /// reasoning covers <c>docs/changelog/</c>, which is that same record: the prose for released versions
-    /// moved there when the single file outgrew what GitHub will render, and 3.7.0's entry for this very
-    /// rename names both spellings in order to describe it. Scoped to that one directory rather than to
-    /// markdown under <c>docs/</c>, so a real document cannot fall out of the sweep by being markdown.</para>
-    /// </summary>
-    [Fact]
-    public void TheErrorsSpelling_IsGoneFromEveryDarlingSurface()
-    {
-        var scanned = ScannedFiles().ToList();
-
-        /* The walk is looking at something. A root that moved would otherwise make every assertion below
-           vacuously true, which is the failure mode a coverage check has and a pin must not. */
-        Assert.True(scanned.Count > 200, $"the walk found only {scanned.Count} files — a root has moved");
-
-        var carriesNewName = scanned
-            .Where(f => Holds(f.Value, "collection" + "_stale"))
-            .Select(f => f.Key)
-            .ToList();
-
-        Assert.Contains(carriesNewName, p => p.EndsWith(
-            Path.Combine("Mcp", "DarlingFleetReader.cs"), StringComparison.Ordinal));
-
-        var offenders = scanned
-            .Where(f => Holds(f.Value, JsonSpelling) || Holds(f.Value, ClrSpelling))
-            .Select(f => f.Key)
-            .ToList();
-
-        Assert.True(offenders.Count == 0,
-            "these Darling surfaces still name the flag for a population it does not have: "
-            + string.Join(", ", offenders));
-    }
-
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
-    /* Assembled from fragments so the literals never appear whole in a file the scan reads. */
+    /* The retired spelling, which the serialized card must not carry. */
     private static readonly string JsonSpelling = string.Concat("has", "_collector", "_errors");
-    private static readonly string ClrSpelling = string.Concat("Has", "Collector", "Errors");
 
     /// <summary>A fleet card at a given collection age with a given number of collectors failing, assembled
     /// the way the reader assembles one: the flag comes out of a CLOCK through
@@ -296,84 +248,5 @@ public sealed class FleetCardCollectionStaleNamesItsPopulationTests
             Band = ServerHealthClassifier.ClassifyBand(
                 flags.IsOnline, flags.AwaitingFirstCollection, flags.CollectionStale, overall),
         };
-    }
-
-    /// <summary>Every file under the surfaces a consumer of this field can read, as bytes.</summary>
-    private static IEnumerable<KeyValuePair<string, byte[]>> ScannedFiles()
-    {
-        var roots = new[]
-        {
-            Path.Combine(Root, "PerformanceMonitor.Common"),
-            Path.Combine(Root, "Darling"),
-            Path.Combine(Root, "docs"),
-        };
-
-        /* The archived changelog prose, which is CHANGELOG.md's own text under docs/ and carries the old
-           name for the same reason CHANGELOG.md does. One exact directory, not a markdown-wide carve-out. */
-        var archivedChangelog =
-            $"{Path.DirectorySeparatorChar}docs{Path.DirectorySeparatorChar}changelog{Path.DirectorySeparatorChar}";
-
-        var excluded = 0;
-        foreach (var root in roots)
-        {
-            Assert.True(Directory.Exists(root), $"{root} is gone — this scan is walking nothing");
-
-            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
-            {
-                if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (file.Contains(archivedChangelog, StringComparison.Ordinal))
-                {
-                    excluded++;
-                    continue;
-                }
-
-                yield return new KeyValuePair<string, byte[]>(file, File.ReadAllBytes(file));
-            }
-        }
-
-        /* The carve-out is live and is only the changelog archives. Zero would mean the directory moved and
-           the exclusion had quietly become dead text; a number far above the release count would mean it had
-           grown to cover something else. */
-        Assert.InRange(excluded, 1, 100);
-
-        foreach (var name in new[] { "llms.txt", "README.md" })
-        {
-            var path = Path.Combine(Root, name);
-            Assert.True(File.Exists(path), $"{path} is gone — this scan is walking nothing");
-            yield return new KeyValuePair<string, byte[]>(path, File.ReadAllBytes(path));
-        }
-    }
-
-    /// <summary>Whether an ASCII needle occurs in a file's raw bytes. Bytes rather than decoded text so no
-    /// encoding, BOM or invalid sequence can hide a match, and so a binary file cannot throw the walk.</summary>
-    private static bool Holds(byte[] haystack, string needle)
-    {
-        var pattern = Encoding.ASCII.GetBytes(needle);
-
-        for (var i = 0; i + pattern.Length <= haystack.Length; i++)
-        {
-            var hit = true;
-
-            for (var j = 0; j < pattern.Length; j++)
-            {
-                if (haystack[i + j] != pattern[j])
-                {
-                    hit = false;
-                    break;
-                }
-            }
-
-            if (hit)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

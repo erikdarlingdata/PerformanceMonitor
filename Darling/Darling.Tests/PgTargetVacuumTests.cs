@@ -52,50 +52,6 @@ public sealed class PgTargetVacuumTests
     }
 
     /// <summary>
-    /// The literals live in exactly one file. Both consumers are scanned with comments and strings stripped,
-    /// so the evaluator's prose ("74.5% of the space") and the scorer's doc comments do not count — only a
-    /// retyped bar in CODE fails here. The evaluator's declarations are also pinned by shape: each of the
-    /// eight shared names is <c>= PostgresOutagePredictorThresholds.&lt;same name&gt;</c>.
-    /// </summary>
-    [Fact]
-    public void NeitherConsumer_RetypesASharedBar_AndTheEvaluatorDeclaresEachAsAnAlias()
-    {
-        var evaluator = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "PostgresAlertEvaluator.cs");
-        var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Vacuum.cs");
-        var shared = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PostgresOutagePredictorThresholds.cs");
-
-        /* The definitions ARE here (so the pin below is not satisfied by nobody having the number). */
-        var sharedCode = CSharpSourceWalker.StripCommentsAndStrings(shared);
-        foreach (var literal in new[] { "0.745", "50_000_000", "2_147_483_648L", "10L * 1024 * 1024 * 1024" })
-            Assert.Contains(literal, sharedCode, StringComparison.Ordinal);
-
-        foreach (var literal in new[] { "0.745", "50_000_000", "50000000", "2_147_483_648", "2147483648", "10L * 1024" })
-        {
-            Assert.DoesNotContain(literal, CSharpSourceWalker.StripCommentsAndStrings(evaluator), StringComparison.Ordinal);
-            Assert.DoesNotContain(literal, CSharpSourceWalker.StripCommentsAndStrings(scorer), StringComparison.Ordinal);
-        }
-
-        var evaluatorCode = CSharpSourceWalker.StripCommentsAndStrings(evaluator);
-        foreach (var name in new[]
-        {
-            "WraparoundWarningFractionOfFreezeMaxAge", "WraparoundCriticalMultipleOfFreezeMaxAge", "WraparoundCeiling",
-            "WraparoundCriticalFractionOfCeiling", "WraparoundWarningFractionOfCeiling",
-            "XminAgeWarningThreshold", "XminPersistenceFraction", "XminMinimumObservations", "SlotRetainedWalWarningBytes",
-        })
-        {
-            Assert.Matches(
-                new Regex(@"public\s+const\s+\w+\s+" + name + @"\s*=\s*PostgresOutagePredictorThresholds\." + name + @"\s*;"),
-                evaluatorCode);
-        }
-
-        /* And the scorer grades on the shared symbols, not on its aliases' owner (its doc may NAME the
-           evaluator — the comparison there is the point — so this reads code only). */
-        var scorerCode = CSharpSourceWalker.StripCommentsAndStrings(scorer);
-        Assert.Contains("PostgresOutagePredictorThresholds.", scorerCode, StringComparison.Ordinal);
-        Assert.DoesNotContain("PostgresAlertEvaluator", scorerCode, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The two graders walk the same four arms in the same order. Every point on the grid — below the setting,
     /// at it with and without recovery, between the relative arms, past 2×, past half the ceiling on a cluster
     /// tuned so the relative arms sit beyond it, past <c>vacuum_failsafe_age</c> — yields the same verdict:

@@ -42,8 +42,8 @@ namespace Darling.Tests;
 /// literal, which decided whether a body was read whole.</para>
 ///
 /// <para>Because the walk blanks literal TEXT as well as comments, a scan that needed a literal's contents
-/// would have to read them out of the original source at the offset matched in the walked text (the
-/// <c>PgRegistryPanelPlacementTests.LiteralAt</c> idiom, sound because the two are character-aligned).
+/// would have to read them out of the original source at the offset matched in the walked text (sound
+/// because the two are character-aligned).
 /// Nothing here does: every token these regexes match — a control name, a member access, a method name, a
 /// <c>case</c> label — is code, and code survives the walk untouched.
 /// <see cref="EveryPgGridOnAPgTab_IsFilledBySomePgTabsLoadPath"/> is what goes red if that stops holding,

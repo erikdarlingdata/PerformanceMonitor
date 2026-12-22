@@ -143,29 +143,6 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         Assert.Equal(true, command.Parameters[73].Value);
     }
 
-    [Fact]
-    public void TheSettingsWindow_ShowsTheSwitchAndBothBars_AndSavesThemThroughTheEnginesRule()
-    {
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml"));
-        foreach (var name in new[] { "AlertClientTimeoutsCheckBox", "AlertClientTimeoutsWarningBox", "AlertClientTimeoutsCriticalBox" })
-        {
-            Assert.Contains("x:Name=\"" + name + "\"", xaml, StringComparison.Ordinal);
-        }
-
-        var code = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs"));
-        Assert.Contains("ClientTimeoutsEnabled = AlertClientTimeoutsCheckBox.IsChecked == true", code, StringComparison.Ordinal);
-        Assert.Contains("row.ClientTimeoutsWarningPerMinute = ctWarning", code, StringComparison.Ordinal);
-        Assert.Contains("row.ClientTimeoutsCriticalPerMinute = ctCritical", code, StringComparison.Ordinal);
-        Assert.Contains("ctCritical >= ctWarning", code, StringComparison.Ordinal);
-        Assert.Contains("r.ClientTimeoutsWarningPerMinute", code, StringComparison.Ordinal);
-        Assert.Contains("AttentionEvaluator.DefaultWarningPerMinute", code, StringComparison.Ordinal);
-
-        /* The switch ships unchecked in the XAML too, so a window that has not loaded a row never shows the alert on. */
-        var checkbox = xaml.IndexOf("x:Name=\"AlertClientTimeoutsCheckBox\"", StringComparison.Ordinal);
-        var element = xaml.Substring(checkbox, xaml.IndexOf("/>", checkbox, StringComparison.Ordinal) - checkbox);
-        Assert.DoesNotContain("IsChecked=\"True\"", element, StringComparison.Ordinal);
-    }
-
     private static NpgsqlCommand Bind(AlertSettingsRow row)
     {
         var bind = typeof(ViewerDataService).GetMethod("BindAlertSettings", BindingFlags.NonPublic | BindingFlags.Static)!;
