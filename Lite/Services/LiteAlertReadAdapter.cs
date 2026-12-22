@@ -89,7 +89,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         /* On collection_time, as the blocked-process read above: a delivery cursor, so a late-collected deadlock
            still alerts. */
         /* #12630: the alert counts these rows, so the limit is a memory guard and not the grid's page. */
-        var rows = await Task.Run(() => _dataService.GetRecentDeadlocksAsync(serverId, hoursBack, windowOnCollectionTime: true, limit: 5000), cancellationToken);
+        var rows = await Task.Run(() => _dataService.GetRecentDeadlocksAsync(serverId, hoursBack, windowOnCollectionTime: true, limit: 5000, graphRows: DeadlockAlertRow.AlertGraphRows), cancellationToken);
         /* #5642: the row's own collection_time (a naive-UTC store stamp) is the newest-sample instant the alert's age
            line reads. The DeadlockRow grid type carries it already; the shared DTO had no place for it. */
         foreach (var row in rows)

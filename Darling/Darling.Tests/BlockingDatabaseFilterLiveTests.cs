@@ -302,6 +302,26 @@ FROM generate_series(1, 34) AS r", ServerId, DarlingMcpTestData.Naive(now.AddMin
         Assert.Equal(169_000, waits.Max(w => w.WaitTimeMs));
     });
 
+    /// <summary>#12630: every deadlock is counted, and only the newest 50 carry their graph.</summary>
+    [Fact]
+    public Task TheAlertDeadlockRead_CountsSixty_AndTheFiftyFirstNewestCarriesNoGraph() => RunAsync(async (postgres, now, ct) =>
+    {
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
+SELECT 9000000 + n, $2, $1, 'w', $2 - n * interval '1 second', 'p' || n, 'x', '<deadlock n=""' || n || '""/>'
+FROM generate_series(1, 60) AS n", ServerId, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+        }
+
+        var rows = await new DarlingAlertReadAdapter(postgres)
+            .GetRecentDeadlocksAsync(ServerId.ToString(CultureInfo.InvariantCulture), 1, ct);
+
+        Assert.Equal(60, rows.Count);
+        Assert.True(rows[49].HasDeadlockXml);
+        Assert.False(rows[50].HasDeadlockXml);
+    });
+
     /// <summary>Seeds A, B and C, then runs the body. XE rows (all with a report XML), newest first: C at -5 min, A at -10, B at -11.
     /// DMV rows, with spid pairs no XE row covers: one each for A, B and C, and a D whose only blocking is DMV-captured.</summary>
     private static async Task RunAsync(Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)

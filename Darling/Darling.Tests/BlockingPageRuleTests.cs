@@ -22,7 +22,7 @@ public class BlockingPageRuleTests
     private static bool Pages(int count, long worstWaitMs, int countThreshold = 3, int waitBar = 60) =>
         BlockingPageRule.Evaluate(count, countThreshold, worstWaitMs, waitBar,
             watermark: 0, cooldownElapsed: true, suppressed: false, wasActive: false,
-            newestLongWaitStamp: 100, longWaitMark: 0).Fire;
+            newestLongWaitStamp: 100, longWaitMark: 0, newestCountWaitStamp: 100, countWaitMark: 0).Fire;
 
     [Fact]
     public void OneTwoSecondEvent_DoesNotPage() => Assert.False(Pages(1, 2_000));
@@ -54,15 +54,15 @@ public class BlockingPageRuleTests
     [Fact]
     public void AnOpenIncident_StaysOpenWhileTheCountHolds_SoClearTimingIsUnchanged()
     {
-        var held = BlockingPageRule.Evaluate(4, 3, 5_000, 60, watermark: 4, cooldownElapsed: true, suppressed: false, wasActive: true, newestLongWaitStamp: 100, longWaitMark: 0);
+        var held = BlockingPageRule.Evaluate(4, 3, 5_000, 60, watermark: 4, cooldownElapsed: true, suppressed: false, wasActive: true, newestLongWaitStamp: 100, longWaitMark: 0, newestCountWaitStamp: 100, countWaitMark: 0);
         Assert.False(held.Fire);
         Assert.True(held.Active);
 
-        var neverOpened = BlockingPageRule.Evaluate(4, 3, 5_000, 60, watermark: 0, cooldownElapsed: true, suppressed: false, wasActive: false, newestLongWaitStamp: 100, longWaitMark: 0);
+        var neverOpened = BlockingPageRule.Evaluate(4, 3, 5_000, 60, watermark: 0, cooldownElapsed: true, suppressed: false, wasActive: false, newestLongWaitStamp: 100, longWaitMark: 0, newestCountWaitStamp: 100, countWaitMark: 0);
         Assert.False(neverOpened.Fire);
         Assert.False(neverOpened.Active);
 
-        var cleared = BlockingPageRule.Evaluate(2, 3, 5_000, 60, watermark: 4, cooldownElapsed: true, suppressed: false, wasActive: true, newestLongWaitStamp: 100, longWaitMark: 0);
+        var cleared = BlockingPageRule.Evaluate(2, 3, 5_000, 60, watermark: 4, cooldownElapsed: true, suppressed: false, wasActive: true, newestLongWaitStamp: 100, longWaitMark: 0, newestCountWaitStamp: 100, countWaitMark: 0);
         Assert.False(cleared.Active);
     }
 
@@ -115,7 +115,7 @@ public class BlockingPageRuleTests
         Assert.True(BlockingPageRule.TryHold(stamps, seen, "pg-a", t0.AddMinutes(10), cooldown, t0.AddMinutes(6), 14, 3, 9_000, 60, false, false), "cooldown over and a newer event");
 
         /* A held row followed by one event over the bar: the page rule has no memory of the hold. */
-        var page = BlockingPageRule.Evaluate(15, 3, 90_000, 60, watermark: 0, cooldownElapsed: true, suppressed: false, wasActive: false, newestLongWaitStamp: 100, longWaitMark: 0);
+        var page = BlockingPageRule.Evaluate(15, 3, 90_000, 60, watermark: 0, cooldownElapsed: true, suppressed: false, wasActive: false, newestLongWaitStamp: 100, longWaitMark: 0, newestCountWaitStamp: 100, countWaitMark: 0);
         Assert.True(page.Fire);
     }
 

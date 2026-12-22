@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Darling Data, LLC. All rights reserved.
 using System;
 using System.Threading.Tasks;
+using PerformanceMonitor.Alerting;
 using Xunit;
 
 namespace Darling.Tests;
@@ -20,6 +21,90 @@ public sealed class BlockingPageRepeatTests
         h.Settings.BlockingCountThreshold = 3;
         h.Settings.BlockingWaitSecondsThreshold = 60;
         return h;
+    }
+
+    /// <summary>One blocked session that started at T0 plus <paramref name="startMinutes"/> and has waited
+    /// <paramref name="waitSeconds"/>.</summary>
+    private static BlockedProcessAlertRow Wait(int blocked, double startMinutes, int waitSeconds) => new()
+    {
+        EventTime = T0.AddMinutes(startMinutes).AddSeconds(waitSeconds),
+        DatabaseName = "db",
+        BlockedSpid = blocked,
+        BlockingSpid = 100,
+        WaitTimeMs = waitSeconds * 1000L,
+        LockMode = "X",
+        Source = BlockedProcessAlertRow.XeReportSource,
+    };
+
+    private static async Task SweepAsync(AlertEngineTests.Harness h, AlertEngine engine)
+    {
+        h.Now = h.Now.AddMinutes(6);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+    }
+
+    [Fact]
+    public async Task ShortBlocksThatBringTheCountPastTheBar_BesideAPagedLongBlock_PageNothing()
+    {
+        var h = NewHarness();
+        var engine = h.Build();
+        h.Adapter.Blocking.Add(Wait(101, 0, 60));
+        await SweepAsync(h, engine);
+
+        for (var i = 1; i <= 4; i++)
+        {
+            h.Adapter.Blocking.Add(Wait(101 + i, i, 2));
+            await SweepAsync(h, engine);
+        }
+
+        await SweepAsync(h, h.Build());
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task ThreeWaitsPageOnce_ALaterShortOneDoesNot_AndALaterTwentySecondOneDoes()
+    {
+        var h = NewHarness();
+        var engine = h.Build();
+        h.Adapter.Blocking.AddRange(new[] { Wait(101, 0, 20), Wait(102, 0, 2), Wait(103, 0, 2) });
+        await SweepAsync(h, engine);
+        h.Adapter.Blocking.Add(Wait(104, 1, 2));
+        await SweepAsync(h, engine);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Adapter.Blocking.Add(Wait(105, 2, 20));
+        await SweepAsync(h, engine);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    [Fact]
+    public async Task AWaitACountPageCovered_StillPagesWhenItReachesTheWaitBar()
+    {
+        var h = NewHarness();
+        var engine = h.Build();
+        h.Adapter.Blocking.AddRange(new[] { Wait(101, 0, 20), Wait(102, 0, 2), Wait(103, 0, 2) });
+        await SweepAsync(h, engine);
+        h.Adapter.Blocking.Add(Wait(101, 0, 60));
+        await SweepAsync(h, engine);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    [Fact]
+    public async Task AfterAClear_ShortBlocksBesideACoveredWait_OpenNoIncident()
+    {
+        var h = NewHarness();
+        var engine = h.Build();
+        h.Adapter.Blocking.AddRange(new[] { Wait(101, 0, 20), Wait(102, 0, 2), Wait(103, 0, 2) });
+        await SweepAsync(h, engine);
+        h.Adapter.Blocking.RemoveRange(1, 2);
+        await SweepAsync(h, engine);
+        Assert.Single(h.Resolutions);
+
+        h.Adapter.Blocking.AddRange(new[] { Wait(104, 1, 2), Wait(105, 1, 2) });
+        await SweepAsync(h, engine);
+        h.Adapter.Blocking.Clear();
+        await SweepAsync(h, engine);
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Single(h.Resolutions);
     }
 
     [Fact]

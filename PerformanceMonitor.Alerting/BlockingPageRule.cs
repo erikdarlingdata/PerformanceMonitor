@@ -14,14 +14,16 @@ namespace PerformanceMonitor.Alerting;
 /// <para>Two separate reasons to page:</para>
 /// <list type="bullet">
 /// <item><b>Count arm:</b> at least <c>countThreshold</c> events in the window (default 3) AND the worst wait
-/// among them at least <see cref="CountArmWorstWaitFloorMs"/> (15 seconds, fixed). Three two-second blips do not page.</item>
+/// among them at least <see cref="CountArmWorstWaitFloorMs"/> (15 seconds, fixed), with a wait that long that no page has
+/// covered yet. Three two-second blips do not page.</item>
 /// <item><b>Long-event route:</b> any one event whose own wait is at or over the wait bar
 /// (<c>blockingWaitSecondsThreshold</c>, 60 seconds by default) that no page has covered yet, whatever the count or
 /// its watermark. A bar of 0 turns the route off, together with the snapshot wait arm it is the same setting for.</item>
 /// </list>
 /// The window is the rolling <see cref="AlertEngine.RollingCountWindowHours"/>. The count arm's edge trigger and watermark
-/// are <see cref="RollingCountAlertGate"/>'s, and one cooldown covers both arms. The long-event arm remembers the start of the
-/// newest long wait a page covered (#12630), so a wait that goes on is one page and a later short block is none.
+/// are <see cref="RollingCountAlertGate"/>'s, and one cooldown covers both arms. Each arm remembers the start of the newest
+/// wait of its kind that a page covered (#12630): the wait bar for the long-event arm, 15 seconds for the count arm. A page by
+/// either arm moves both, so a wait that goes on is one page and a later short block is none.
 /// </summary>
 public static class BlockingPageRule
 {
@@ -34,46 +36,54 @@ public static class BlockingPageRule
     /// <summary>The worst wait the count arm needs among its events (#7083). A fixed rule, not a setting.</summary>
     public const long CountArmWorstWaitFloorMs = 15_000;
 
-    /// <summary>One sweep's answer: <see cref="RollingCountAlertGate.Decision"/>'s three values and the long-wait mark to
-    /// keep (<see cref="NewestLongWaitStamp"/>).</summary>
-    public readonly record struct Decision(bool Fire, bool Active, int Watermark, int LongWaitMark);
+    /// <summary>One sweep's answer: <see cref="RollingCountAlertGate.Decision"/>'s three values and the two covered-wait marks
+    /// to keep (<see cref="NewestLongWaitStamp"/>, <see cref="NewestCountWaitStamp"/>).</summary>
+    public readonly record struct Decision(bool Fire, bool Active, int Watermark, int LongWaitMark, int CountWaitMark);
 
     /// <summary>
-    /// Runs the gate for one sweep. When the count reaches the threshold but neither arm is met, no page is raised and
-    /// no incident is opened. An incident that is already open stays open, so the Cleared row still arrives when the
-    /// count falls under the threshold. <paramref name="newestLongWaitStamp"/> is this window's newest wait at the bar and
-    /// <paramref name="longWaitMark"/> the newest one a page has covered. The mark moves only on a fire, so a wait that
-    /// arrives inside the cooldown pages when it elapses.
+    /// Runs the gate for one sweep. When the count reaches the threshold but neither arm is met, or the only waits that met
+    /// one are covered by an earlier page, no page is raised and no incident is opened. An incident that is already open
+    /// stays open, so the Cleared row still arrives when the count falls under the threshold.
+    /// <paramref name="newestLongWaitStamp"/> is this window's newest wait at the bar and <paramref name="longWaitMark"/> the
+    /// newest one a page has covered. <paramref name="newestCountWaitStamp"/> and <paramref name="countWaitMark"/> are the
+    /// same pair for waits at <see cref="CountArmWorstWaitFloorMs"/>. The marks move only on a fire, so a wait that arrives
+    /// inside the cooldown pages when it elapses.
     /// </summary>
     public static Decision Evaluate(
         int count, int countThreshold, long worstWaitMs, int waitBarSeconds,
         int watermark, bool cooldownElapsed, bool suppressed, bool wasActive,
-        int newestLongWaitStamp, int longWaitMark)
+        int newestLongWaitStamp, int longWaitMark,
+        int newestCountWaitStamp, int countWaitMark)
     {
         bool longEvent = waitBarSeconds > 0 && count > 0 && worstWaitMs >= waitBarSeconds * 1000L;
         bool countArm = count >= countThreshold && worstWaitMs >= CountArmWorstWaitFloorMs;
-        /* An empty window forgets the mark, so a stamp from a clock that ran ahead cannot hold the arm shut. */
+        /* An empty window forgets the marks, so a stamp from a clock that ran ahead cannot hold an arm shut. */
         int keptMark = count == 0 ? 0 : longWaitMark;
+        int keptCountMark = count == 0 ? 0 : countWaitMark;
+        int tolerance = (int)NewEventAdvance.TotalSeconds;
 
         if (longEvent || countArm)
         {
-            bool countDue = countArm && count > watermark;
-            bool longDue = longEvent && newestLongWaitStamp > keptMark + (int)NewEventAdvance.TotalSeconds;
-            bool fire = (countDue || longDue) && cooldownElapsed && !suppressed;
+            bool countNew = countArm && newestCountWaitStamp > keptCountMark + tolerance;
+            bool longDue = longEvent && newestLongWaitStamp > keptMark + tolerance;
+            bool fire = ((countNew && count > watermark) || longDue) && cooldownElapsed && !suppressed;
             return new Decision(
-                fire, Active: true,
+                fire,
+                /* Covered waits open nothing, so no Cleared follows a page that never went out. */
+                Active: wasActive || countNew || longDue,
                 Watermark: fire ? count : Math.Min(watermark, count),
-                LongWaitMark: fire && longEvent ? Math.Max(keptMark, newestLongWaitStamp) : keptMark);
+                LongWaitMark: fire ? Math.Max(keptMark, newestLongWaitStamp) : keptMark,
+                CountWaitMark: fire ? Math.Max(keptCountMark, newestCountWaitStamp) : keptCountMark);
         }
 
         if (count >= countThreshold)
         {
             return new Decision(
-                Fire: false, Active: wasActive, Watermark: wasActive ? Math.Min(watermark, count) : 0, keptMark);
+                Fire: false, Active: wasActive, Watermark: wasActive ? Math.Min(watermark, count) : 0, keptMark, keptCountMark);
         }
 
         var gate = RollingCountAlertGate.Evaluate(count, countThreshold, watermark, cooldownElapsed, suppressed);
-        return new Decision(gate.Fire, gate.Active, gate.Watermark, keptMark);
+        return new Decision(gate.Fire, gate.Active, gate.Watermark, keptMark, keptCountMark);
     }
 
     /* Seconds since 2020 fit the watermark's integer column past 2080. */
@@ -102,7 +112,11 @@ public static class BlockingPageRule
         return newest;
     }
 
-    /// <summary>A wait start as the long-wait mark stores it.</summary>
+    /// <summary><see cref="NewestLongWaitStamp"/> at the count arm's <see cref="CountArmWorstWaitFloorMs"/>.</summary>
+    public static int NewestCountWaitStamp(IEnumerable<BlockedProcessAlertRow> events) =>
+        NewestLongWaitStamp(events, (int)(CountArmWorstWaitFloorMs / 1000));
+
+    /// <summary>A wait start as a covered-wait mark stores it.</summary>
     public static int LongWaitStamp(DateTime waitStart) =>
         (int)Math.Clamp((waitStart - LongWaitStampEpoch).TotalSeconds, 0, int.MaxValue - 60);
 

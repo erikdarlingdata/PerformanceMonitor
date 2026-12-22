@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Alerting;
@@ -30,6 +31,34 @@ public class DeadlockAlertRow
     /// reads; a pre-UTC local stamp is never put here, so null means "no age line", not "unknown age".</summary>
     public DateTime? NewestSampleUtc { get; set; }
     public bool HasDeadlockXml => !string.IsNullOrEmpty(DeadlockGraphXml);
+
+    /// <summary>#12630: how many of the alert read's newest deadlocks keep their graph, for the card, the incidents and the
+    /// rollup. The older rows are only counted.</summary>
+    public const int AlertGraphRows = 50;
+
+    private IReadOnlyList<string>? _droppedDatabases;
+    private bool _droppedMonitorVictim;
+
+    /// <summary>True once <see cref="DropGraph"/> ran: the row is counted and is not on the card.</summary>
+    public bool GraphDropped => _droppedDatabases is not null;
+
+    /// <summary>Keeps the two answers the count takes from the graph, then lets the XML go.</summary>
+    public void DropGraph()
+    {
+        _droppedMonitorVictim = MonitorApplicationNames.VictimIsMonitorSession(DeadlockGraphXml, VictimProcessId);
+        _droppedDatabases = DeadlockGraphDatabases.Names(DeadlockGraphXml);
+        DeadlockGraphXml = "";
+    }
+
+    /// <summary>The victim is one of the monitor's own sessions (#7086).</summary>
+    public bool IsMonitorVictim => GraphDropped
+        ? _droppedMonitorVictim
+        : MonitorApplicationNames.VictimIsMonitorSession(DeadlockGraphXml, VictimProcessId);
+
+    /// <summary>Every process in the graph ran in an excluded database. A graph that names none is never excluded.</summary>
+    public bool IsInExcluded(IReadOnlyList<string> excludedDatabases) => _droppedDatabases is { } names
+        ? names.Count > 0 && names.All(n => DatabaseNamePattern.MatchesAny(excludedDatabases, n))
+        : DeadlockGraphDatabases.AllInExcluded(DeadlockGraphXml, excludedDatabases);
 
     /// <summary>
     /// Parses the deadlock graph XML and returns a summary of all processes involved

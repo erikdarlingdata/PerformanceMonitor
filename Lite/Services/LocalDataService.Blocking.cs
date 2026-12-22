@@ -137,7 +137,7 @@ SELECT
     /// <c>get_deadlock_detail</c>'s <c>limit</c> counts graphs. Filtering for XML in C# after a capped fetch let a run of
     /// graph-less rows at the newest end hide older graphs behind the cap.</para>
     /// </summary>
-    public async Task<List<DeadlockRow>> GetRecentDeadlocksAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = DeadlockGridCap, bool graphOnly = false, bool windowOnCollectionTime = false)
+    public async Task<List<DeadlockRow>> GetRecentDeadlocksAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = DeadlockGridCap, bool graphOnly = false, bool windowOnCollectionTime = false, int graphRows = int.MaxValue)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -179,7 +179,7 @@ LIMIT $4";
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            items.Add(new DeadlockRow
+            var row = new DeadlockRow
             {
                 CollectionTime = reader.GetDateTime(0),
                 DeadlockTime = reader.IsDBNull(1) ? null : reader.GetDateTime(1),
@@ -187,7 +187,13 @@ LIMIT $4";
                 VictimSqlText = reader.IsDBNull(3) ? "" : reader.GetString(3),
                 DeadlockGraphXml = reader.IsDBNull(4) ? "" : reader.GetString(4),
                 DatabaseName = reader.IsDBNull(5) ? null : reader.GetString(5)
-            });
+            };
+            if (items.Count >= graphRows)
+            {
+                row.DropGraph();
+            }
+
+            items.Add(row);
         }
 
         return items;

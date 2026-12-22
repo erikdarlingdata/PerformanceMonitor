@@ -524,14 +524,21 @@ LIMIT 5000";
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            items.Add(new DeadlockAlertRow
+            var row = new DeadlockAlertRow
             {
                 VictimProcessId = reader.IsDBNull(0) ? "" : reader.GetString(0),
                 VictimSqlText = reader.IsDBNull(1) ? "" : reader.GetString(1),
                 DeadlockGraphXml = reader.IsDBNull(2) ? "" : reader.GetString(2),
                 /* #5642: the row's own collection instant (naive UTC in the store), the age line's newest sample. */
                 NewestSampleUtc = reader.IsDBNull(3) ? null : DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)
-            });
+            };
+            /* #12630: one graph at a time past the newest ones, so a deadlock storm is not held in memory. */
+            if (items.Count >= DeadlockAlertRow.AlertGraphRows)
+            {
+                row.DropGraph();
+            }
+
+            items.Add(row);
         }
 
         return items;

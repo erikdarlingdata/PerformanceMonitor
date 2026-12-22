@@ -724,6 +724,14 @@ public sealed class AlertEngineTests
         Source = source
     };
 
+    /// <summary>A wait that started a minute after <see cref="BlockingRow"/>'s, so no page for that one covers it (#12630).</summary>
+    private static BlockedProcessAlertRow LaterBlockingRow(int blockedSpid)
+    {
+        var row = BlockingRow(blockedSpid);
+        row.EventTime = row.EventTime!.Value.AddMinutes(1);
+        return row;
+    }
+
     internal static DeadlockAlertRow DeadlockRow(string database = "StackOverflow") => new()
     {
         VictimProcessId = "process1",
@@ -1697,7 +1705,7 @@ public sealed class AlertEngineTests
         Assert.Single(h.Deliverer.Outcomes);
 
         /* A genuinely new report (count climbs past the watermark) fires again. */
-        h.Adapter.Blocking.Add(BlockingRow(77));
+        h.Adapter.Blocking.Add(LaterBlockingRow(77));
         h.Now = h.Now.AddMinutes(6);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
@@ -7977,14 +7985,14 @@ public sealed class AlertEngineTests
         /* A second arrives while delivery is down. The fire moves the watermark to 2 and saves it, and
            the failure puts it back to the 1 the operator was actually told about. */
         h.Deliverer.Report = _ => FailedByWebhook();
-        h.Adapter.Blocking.Add(BlockingRow(77));
+        h.Adapter.Blocking.Add(LaterBlockingRow(77));
         h.Now = h.Now.AddMinutes(6);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Equal("2", h.Deliverer.Outcomes[1].CurrentValue);
         Assert.Equal(1, h.StateStore.EdgeWatermarks[(Key, AlertEngine.BlockingWatermarkMetric)]);
         Assert.Contains((Key, AlertEngine.BlockingWatermarkMetric, 2), h.StateStore.SavedEdge);
-        Assert.Equal((Key, AlertEngine.BlockingWatermarkMetric, 1), h.StateStore.SavedEdge[^1]);
+        Assert.Equal((Key, AlertEngine.BlockingWatermarkMetric, 1), h.StateStore.SavedEdge.Last(s => s.Metric == AlertEngine.BlockingWatermarkMetric));
 
         h.Now = h.Now.AddSeconds(30);
         await engine.EvaluateServerAsync(Harness.Snapshot());

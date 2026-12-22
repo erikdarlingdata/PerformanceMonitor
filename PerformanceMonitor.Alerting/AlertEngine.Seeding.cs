@@ -292,6 +292,13 @@ public sealed partial class AlertEngine
                 _pagedBlockingLongWait[key] = longWait.Value;
             }
 
+            readClock.Restart();
+            var countWait = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, BlockingCountWaitMetric);
+            if (countWait.HasValue)
+            {
+                _pagedBlockingCountWait[key] = countWait.Value;
+            }
+
             if (blocking.HasValue)
             {
                 _lastAlertedBlockingCount[key] = blocking.Value;

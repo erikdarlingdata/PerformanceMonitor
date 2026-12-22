@@ -72,6 +72,29 @@ public sealed class MonitorOwnBlockingAlertReadTests : IClassFixture<SharedDuckD
         Assert.Equal(61, (await AlertBlockedSpidsAsync()).Count);
     }
 
+    /// <summary>#12630: every deadlock is counted, and only the newest 50 carry their graph.</summary>
+    [Fact]
+    public async Task TheAlertDeadlockRead_CountsSixty_AndTheFiftyFirstNewestCarriesNoGraph()
+    {
+        await SeedAsync(true, 0, "OrderEntry", "OrderEntry");
+        using (var readLock = _duckDb.AcquireReadLock())
+        {
+            using var cmd = _conn!.CreateCommand();
+            cmd.CommandText = @"INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
+                SELECT 9000000 + d.n, $1, $2, 'TestServer', $1 - INTERVAL (d.n) SECOND, 'p' || d.n, 'x', '<deadlock n=""' || d.n || '""/>'
+                FROM range(1, 61) AS d(n)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-5), DateTimeKind.Unspecified) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var rows = await new LiteAlertReadAdapter(_service).GetRecentDeadlocksAsync(ServerId.ToString(), 1);
+
+        Assert.Equal(60, rows.Count);
+        Assert.True(rows[49].HasDeadlockXml);
+        Assert.False(rows[50].HasDeadlockXml);
+    }
+
     [Fact]
     public async Task OnlyTheMonitorsOwnPairs_RaiseNoAlertRows_ButTheGridStillShowsThem()
     {
