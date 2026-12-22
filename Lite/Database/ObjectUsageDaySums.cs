@@ -838,7 +838,7 @@ AND   c.day < CAST($3 AS DATE)";
         /* The budget can end the pass on the day that used up the cap. A writer that waits now is no reason to hold back: the measure moves only
            after a CHECKPOINT, and that took the write lock. */
         var capUsedUp = anyCapped || (bounded && budgetSpent && newTried >= newCap);
-        if (capUsedUp && !heldBack && built > 0 && measureFailure is null)
+        if (capUsedUp && !askedHeldBack && built > 0 && measureFailure is null)
         {
             moreDueAfterMeasure?.Invoke();
         }

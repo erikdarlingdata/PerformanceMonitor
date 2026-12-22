@@ -542,6 +542,30 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     }
 
     [Fact]
+    public async Task APassTheDayCapEnded_AsksToRunAfterAMeasure_ThoughADayOfAServerNobodyReadIsHeldBack()
+    {
+        _ = await SeedSixDaysAsync();
+        await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        var limit = LimitWithTarget(1.9 * CheckpointedSumsBytes());
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(12));
+
+        /* The sums fill more than half of the target. The other server's day is held at that half, and the cap of six leaves one of the seven older days. */
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            Snapshot(connection, _today.AddDays(-3).AddHours(3), 1, 1, "Adhoc", ServerId + 1);
+            for (var d = 40; d <= 46; d++)
+            {
+                Snapshot(connection, _today.AddDays(-d).AddHours(3), 1, 1, "Adhoc");
+            }
+        }
+
+        Assert.Equal((6, true), await CappedPassAsync(limit));
+    }
+
+    [Fact]
     public async Task SumsThePassesBuiltAfterAReset_AreKeptByTheNextReset_AndTheReadEqualsTheScan()
     {
         var start = await SeedSixDaysAsync(fillerRows: 20000);
