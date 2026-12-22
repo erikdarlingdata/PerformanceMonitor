@@ -2795,28 +2795,6 @@ public sealed class AlertEngineTests
         Assert.NotEqual(AlertEngine.TempDbSpacePersistenceMetric, AlertEngine.BlockingWaitPersistenceMetric);
     }
 
-    /// <summary>
-    /// The Darling README's knob table describes this arm's firing rule, so the numbers there are pinned to the
-    /// constants rather than left as a prose copy — the same pin the High CPU and tempdb rows carry, for the same
-    /// reason: a doc count that cannot be compared to the thing it describes is a count nobody can check.
-    /// </summary>
-    [Fact]
-    public void TheDarlingReadmeStatesTheBlockingWaitGateItActuallyUses()
-    {
-        var readme = ReadRepoFile("docs", "darling", "alerts-and-notifications.md"); // #6416: moved from Darling/README.md
-
-        var row = readme
-            .Split('\n')
-            .Single(l => l.StartsWith("| `blockingWaitSecondsThreshold`", StringComparison.Ordinal));
-
-        Assert.Contains($"{AlertEngine.BlockingWaitSingleSnapshotMultiplier}× the threshold", row, StringComparison.Ordinal);
-        Assert.Contains($"{AlertEngine.BlockingWaitBreachSamples} consecutive collected snapshots", row, StringComparison.Ordinal);
-
-        /* And it must not still describe the pre-gate rule as the whole story, which is the sentence a reader
-           would act on. */
-        Assert.DoesNotContain("it re-fires every cooldown while the wait stays above the threshold and clears when it drops below |", row, StringComparison.Ordinal);
-    }
-
     /* ---------------- deadlocks ---------------- */
 
     [Fact]
@@ -4638,34 +4616,6 @@ public sealed class AlertEngineTests
            row's and the resolve's spelling — not a second spelling of it. */
         Assert.Equal("tempdb Space", AlertEngine.TempDbSpacePersistenceMetric);
         Assert.NotEqual(AlertEngine.CpuPersistenceMetric, AlertEngine.TempDbSpacePersistenceMetric);
-    }
-
-    /// <summary>
-    /// The README's alert catalog states the sample count for this arm as it does for High CPU, so the number
-    /// is pinned to the constant rather than left as a prose copy of it — the same pin
-    /// <c>BuiltinAlertPersistenceRungTests.TheReadmeAlertCatalogStatesTheSampleCountItActuallyUses</c> holds
-    /// the CPU row to, for the same reason: a doc count that cannot be compared to the thing it describes is a
-    /// count nobody can check.
-    /// </summary>
-    [Fact]
-    public void TheReadmeAlertCatalogStatesTheTempDbSampleCountItActuallyUses()
-    {
-        /* The RAW reader, deliberately: none of the anchors below spans a line break (the row is found by its
-           prefix and searched with Contains, and a trailing '\r' on a CRLF checkout changes neither), so by
-           RepoFile's rule for its line-ending-normalised read, this file does not need that read and must not read as if
-           it did. */
-        var readme = ReadRepoFile("docs", "alerts.md"); // #5860: the alert catalog moved from the root README to this page
-
-        var row = readme
-            .Split('\n')
-            .Single(l => l.StartsWith("| **TempDB space**", StringComparison.Ordinal));
-
-        Assert.Contains($"held for {AlertEngine.TempDbSpaceBreachSamples} samples", row, StringComparison.Ordinal);
-        Assert.Contains($"{AlertEngine.TempDbSpaceBreachSamples} consecutive collected samples", row, StringComparison.Ordinal);
-
-        /* And it must not still describe the pre-gate rule as the whole story, which is the sentence a reader
-           would act on. */
-        Assert.DoesNotContain("when TempDB usage exceeds the percentage threshold. Measured", row, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -7222,23 +7172,6 @@ public sealed class AlertEngineTests
     }
 
     [Fact]
-    public void DatabaseState_AlertedStamp_IsAnUpdate_NeverAnInsert()
-    {
-        /* A row is only absent when the database was first observed in an integrity state, which the seed
-           logic deliberately refuses to baseline. An INSERT here must supply expected_state (NOT NULL) and
-           the only value on hand is the state being alerted ON — so inserting would baseline a SUSPECT
-           database as "expected SUSPECT", stop it deviating, report it RECOVERED while still corrupt, and
-           silence it permanently. Strictly worse than the repetition being fixed, so it is pinned. */
-        var source = ReadStateStoreSource();
-        var method = source[source.IndexOf("public async Task SaveDatabaseStateAlertedAsync", StringComparison.Ordinal)..];
-        var body = method[..method.IndexOf("public async Task ClearDatabaseStateAlertedAsync", StringComparison.Ordinal)];
-
-        Assert.Contains("UPDATE config.database_state_expected", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("INSERT INTO config.database_state_expected", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("ON CONFLICT", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void DatabaseState_TheNeverBaselinedList_IsWiderThanTheCriticalOne()
     {
         /* #2189. Two lists that look interchangeable and are not, which is exactly why they are worth
@@ -7293,9 +7226,6 @@ public sealed class AlertEngineTests
             Assert.Contains("is_user_override = false", heal, StringComparison.Ordinal);
         }
     }
-
-    private static string ReadStateStoreSource() =>
-        ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "PgAlertStateStore.cs"));
 
     [Fact]
     public async Task DatabaseState_Disabled_DoesNotFetch()

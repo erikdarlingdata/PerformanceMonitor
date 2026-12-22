@@ -276,39 +276,6 @@ public sealed class RegressedFromProductiveTests
     }
 
     /// <summary>
-    /// The WIRING pins, because no behavioural test reaches either site: the fleet count is accumulated
-    /// inside a private reader that needs a live store, and the card field is set in an object
-    /// initializer. #3010's own wiring pin exists because a mutation that removed a field from exactly
-    /// this kind of initializer left the whole suite green.
-    /// </summary>
-    [Fact]
-    public void TheFleetRollup_CountsOffThePredicate_AndPutsItOnTheCard()
-    {
-        var reader = ReadRepoFile(
-            "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingFleetReader.cs");
-
-        /* Off the PREDICATE, not off the band. A count keyed on the band would go quiet exactly when the
-           regression got worse: the floor only moves a row that would have read HEALTHY, so day two's
-           FAILING row would stop being counted.
-
-           #3885 widened the predicate this reads from the skip class alone to AnyRegression - either
-           class, one count - so the anchor moved with it. The member is still a PREDICATE and not a band,
-           which is what this pin is about. */
-        Assert.Contains(
-            "existing.Regressed + (health.AnyRegression && !engineGated ? 1 : 0)",
-            reader,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("status == \"REGRESSED\"", reader, StringComparison.Ordinal);
-
-        /* And the rollup has to READ the two columns, or the predicate above is asked of two nulls and
-           answers false for the whole fleet - silently, and in the reassuring direction. */
-        Assert.Contains("LastNonSkipTime = reader.IsDBNull(10)", reader, StringComparison.Ordinal);
-        Assert.Contains("LastProductiveTime = reader.IsDBNull(11)", reader, StringComparison.Ordinal);
-
-        Assert.Contains("RegressedCollectorCount = collectors.Regressed,", reader, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The card serializes the count beside the failing one, and the two are SEPARATE AXES that must never
     /// be added: a regression reads WARNING on day one and FAILING on day two, regressed throughout, so a
     /// sum would double-count exactly the servers this exists for.

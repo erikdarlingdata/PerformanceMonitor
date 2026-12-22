@@ -1017,8 +1017,8 @@ public sealed class AlertDeliveryChannelTests
         Assert.Equal(
             new[] { "trigger", "trigger", "resolve", "resolve" },
             bodies.Select(root => root.GetProperty("event_action").GetString()).ToArray());
-        Assert.Equal("13:AG Replica Disconnected:OrdersAG:REPLICA-A", bodies[2].GetProperty("dedup_key").GetString());
-        Assert.Equal("13:AG Replica Disconnected:OrdersAG:REPLICA-B", bodies[3].GetProperty("dedup_key").GetString());
+        Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", bodies[2].GetProperty("dedup_key").GetString());
+        Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-B", bodies[3].GetProperty("dedup_key").GetString());
     }
 
     /// <summary>

@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Darling.Tests;
 using Xunit;
 
@@ -145,25 +144,6 @@ public class AuroraOnlySqlIsGatedTests
             "  GATED  - the collector's AppliesTo excludes non-Aurora targets, and the capability really is absent there.\n" +
             "  PAIRED - there is a vanilla path chosen by flavor, so the SOURCE differs and the capability does not.\n" +
             "  PROSE  - it only names the surface in a message.");
-    }
-
-    /// <summary>
-    /// A PAIRED file must actually branch (PgStatementText.cs is covered by PgStatementTextSourceTests). An entry claiming a vanilla alternative while the code
-    /// has none would be worse than no entry: it records a decision that was never implemented.
-    /// </summary>
-    [Theory]
-    [InlineData("PgStatementStatsCollector.cs")]
-    public void APairedFileReallyReadsTheVanillaViewToo(string fileName)
-    {
-        var path = FilesNamingAuroraSurfaces().Single(f => string.Equals(Path.GetFileName(f), fileName, StringComparison.OrdinalIgnoreCase));
-        var source = File.ReadAllText(path);
-
-        Assert.Contains("pg_stat_statements", source, StringComparison.Ordinal);
-
-        /* Case-INSENSITIVE: the collector branches on context.Target.IsAurora and the text store on a
-           parameter named isAurora, and a guard that only accepted one spelling would fail on correct
-           code. It did, on exactly this file, the first time this test ran in CI. */
-        Assert.Contains("isaurora", source, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

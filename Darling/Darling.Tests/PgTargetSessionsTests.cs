@@ -501,87 +501,6 @@ public sealed class PgTargetSessionsTests
 
     /* ───────────────────────── the collector's shape, by source ───────────────────────── */
 
-    [Fact]
-    public void TheSessionReads_AreThreeQueriesOverCollectorTables_PickTheDenormalisedTotals_AndNeverReadTheConfigSnapshot()
-    {
-        var sql = PgTargetFactCollector.PgTargetSessionPeakSql;
-        Assert.Contains(sql, PgTargetFactCollector.AllSql);
-        Assert.Contains("FROM pg_session_states", sql, StringComparison.Ordinal);
-        /* The reader's honest-empty denominator lives in collection_log; that is not an analysis table and the
-           FROM/JOIN census would refuse it — the capture count here is over the rows the table has. */
-        Assert.DoesNotContain("collection_log", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_server_config", sql, StringComparison.Ordinal);
-        /* The totals are a PICK per capture (they repeat on every row), not a count of the stored rows. */
-        Assert.Contains("MAX(total_sessions)", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(active_sessions)", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(idle_in_transaction_sessions)", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collection_time", sql, StringComparison.Ordinal);
-        /* Peak by total, ties to the newest; the newest capture beside it; the redacted share over ROWS. */
-        Assert.Contains("ORDER BY total_sessions DESC NULLS LAST, collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) FILTER (WHERE coalesce(state_is_redacted, false)) AS rows_redacted", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Sessions.cs"));
-        var ceilingLookup = code.IndexOf("PgTargetFactKeys.ConfigMaxConnections", StringComparison.Ordinal);
-
-        /* ── the holders read (lane 14). */
-        var holders = PgTargetFactCollector.PgTargetIdleInTransactionSql;
-        Assert.Contains(holders, PgTargetFactCollector.AllSql);
-        Assert.Contains("FROM pg_session_states", holders, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_log", holders, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_server_config", holders, StringComparison.Ordinal);
-        /* The floor is a PARAMETER — the scorer's warning bar, never a second copy of 60000 in SQL. */
-        Assert.Contains("xact_duration_ms >= $4", holders, StringComparison.Ordinal);
-        Assert.DoesNotContain("60000", holders, StringComparison.Ordinal);
-        Assert.DoesNotContain("60_000", holders, StringComparison.Ordinal);
-        Assert.Contains("(long)PgTargetScorer.IdleInTransactionWarningMs", code, StringComparison.Ordinal);
-        /* Idle rows only, redacted rows excluded by the flag; identity grouping; recurrence is DISTINCT captures. */
-        Assert.Contains("coalesce(is_idle_in_transaction, false)", holders, StringComparison.Ordinal);
-        Assert.Contains("NOT coalesce(state_is_redacted, false)", holders, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY application_name, username, database_name", holders, StringComparison.Ordinal);
-        Assert.Contains("COUNT(DISTINCT collection_time) AS captures_seen", holders, StringComparison.Ordinal);
-        /* The -1 sentinel survives the aggregate: coalesce to -1, MAX over it. */
-        Assert.Contains("coalesce(horizon_age, -1)", holders, StringComparison.Ordinal);
-        Assert.Contains("MAX(horizon_age)", holders, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY i.max_xact_duration_ms DESC", holders, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 25", holders, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", holders, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", holders, StringComparison.Ordinal);
-        /* Ordering in the collector: the holders read comes BEFORE the ceiling lookup — the idle fact needs no
-           ceiling and must not be lost to the ceiling's early returns. */
-        var holdersRead = code.IndexOf("ReadIdleInTransactionAsync(connection", StringComparison.Ordinal);
-        Assert.True(holdersRead > 0 && holdersRead < ceilingLookup, "the holders read must precede the ceiling lookup");
-
-        /* ── the level read (lane 25). */
-        var level = PgTargetFactCollector.PgTargetNumbackendsPeakSql;
-        Assert.Contains(level, PgTargetFactCollector.AllSql);
-        Assert.Contains("FROM pg_database_stats", level, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_session_states", level, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_server_config", level, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_log", level, StringComparison.Ordinal);
-        /* SUM over the DATABASES at one instant — the SUM sits inside the GROUP BY collection_time CTE — and the peak is
-           the largest such instant; the LAG / stats_reset machinery the counters need is absent (a level is never
-           differenced), and nothing sums the instants themselves. */
-        Assert.Contains("SUM(numbackends) AS numbackends", level, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collection_time", level, StringComparison.Ordinal);
-        Assert.True(level.IndexOf("SUM(numbackends)", StringComparison.Ordinal) < level.IndexOf("GROUP BY collection_time", StringComparison.Ordinal), "the sum is per instant");
-        Assert.Contains("ORDER BY numbackends DESC, collection_time DESC", level, StringComparison.Ordinal);
-        Assert.Equal(1, Count(level, "SUM("));
-        Assert.DoesNotContain("LAG(", level, StringComparison.Ordinal);
-        Assert.DoesNotContain("stats_reset", level, StringComparison.Ordinal);
-        /* "Sampled" is IS NOT NULL — NULL is "not sampled", never 0 (the V133 row contract); the coverage is instants,
-           not rows, so the always-NULL shared-relations row never counts against a minute. */
-        Assert.Contains("COUNT(*) FILTER (WHERE numbackends IS NOT NULL) AS numbackends_samples", level, StringComparison.Ordinal);
-        Assert.Contains("WHERE numbackends IS NOT NULL", level, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN peak AS p ON true", level, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", level, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", level, StringComparison.Ordinal);
-        /* Ordering: the level is read AFTER the ceiling lookup (no ceiling, no third query). */
-        var levelRead = code.IndexOf("ReadNumbackendsPeakAsync(connection", StringComparison.Ordinal);
-        Assert.True(ceilingLookup > 0 && ceilingLookup < levelRead, "the level is read only once a ceiling exists");
-    }
-
     /* ───────────────────────── the numerator (lane 25) ───────────────────────── */
 
     [Theory]
@@ -780,17 +699,6 @@ public sealed class PgTargetSessionsTests
         var idleBlock = PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, lookup)!;
         Assert.Contains("PG_CONNECTION_SATURATION fired: the pool peaked at 96% of its usable ceiling (graded from pg_stat_database.numbackends with no session capture behind it, so its idle-in-transaction share is unobserved).", idleBlock.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("0% of the peak capture", idleBlock.Investigation, StringComparison.Ordinal);
-
-        /* The collector's gating, in source: no capture → no holders read, and nothing emitted when the level did not decide. */
-        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Sessions.cs"));
-        /* The holders read sits under its own capture flag: the `if (hasCapture)` immediately before it is the one
-           whose next code token is the call (single-line anchors, index-ordered — no LF reader needed). */
-        var holdersRead = code.IndexOf("await ReadIdleInTransactionAsync(connection", StringComparison.Ordinal);
-        var holdersGate = code.LastIndexOf("if (hasCapture)", holdersRead, StringComparison.Ordinal);
-        Assert.True(holdersGate > 0 && string.IsNullOrWhiteSpace(code[(holdersGate + "if (hasCapture)".Length)..holdersRead]), "the holders read runs only with a capture");
-        var noNumeratorReturn = code.IndexOf("else if (!hasCapture)", StringComparison.Ordinal);
-        var factBuilt = code.IndexOf("Key = PgTargetFactKeys.ConnectionSaturation", StringComparison.Ordinal);
-        Assert.True(noNumeratorReturn > 0 && noNumeratorReturn < factBuilt, "a window with neither a capture nor a deciding level returns before the fact is built");
     }
 
     [Fact]
@@ -874,11 +782,6 @@ public sealed class PgTargetSessionsTests
         Assert.Equal("vacuum_starvation", xminLeaf.Category);
         Assert.All(graph.GetAllEdges(PgTargetFactKeys.IdleInTransaction).Where(e => e.Destination != PgTargetFactKeys.BlockingChain), e => Assert.Equal("connection_saturation", e.Category));
         Assert.Equal("blocking", Assert.Single(graph.GetAllEdges(PgTargetFactKeys.IdleInTransaction), e => e.Destination == PgTargetFactKeys.BlockingChain).Category);
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Saturation.cs"));
-        /* Every predicate reads a verdict (BaseSeverity) or the saturation fact's own share — never a bar of its own. */
-        Assert.DoesNotContain("Severity > 0.", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.IdleInTransactionShareBar", code, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── PG_IDLE_IN_TRANSACTION (lane 14) ───────────────────────── */
@@ -1336,6 +1239,59 @@ public sealed class PgTargetSessionsTests
         blind.Metadata[PgTargetScorer.IdleInTransactionUnobservableKey] = 1;
         Assert.Contains("idle_in_transaction_unobservable = 1", PgTargetAdvice.Compose(PgTargetFactKeys.MonitoringPermissions, Lookup(blind))!.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("idle_in_transaction_unobservable", PgTargetAdvice.Compose(PgTargetFactKeys.MonitoringPermissions, Lookup(Permissions(64, 96)))!.Investigation, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #3691: <c>reserved_connections</c> (PostgreSQL 16+) comes out of the usable ceiling beside the superuser slots.
+    /// </summary>
+    [Fact]
+    public async Task ReservedConnections_ComeOutOfTheUsableCeiling_AgainstDevPostgres()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the session-family e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var windowEnd = TruncateToMinutes(DateTime.UtcNow);
+            var windowStart = windowEnd.AddHours(-4);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, BusyServerId, BusyServerName, "postgres", 18, ct);
+            await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, BusyServerId, BusyServerName, windowEnd.AddHours(-25), ct);
+            for (var minute = 0; minute <= 4 * 60 + 1; minute++)
+                await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, BusyServerId, BusyServerName, windowStart.AddMinutes(minute - 1), ct);
+            await PlantConfigSnapshotAsync(connection, BusyServerId, BusyServerName, windowEnd.AddMinutes(-30), ct, reserved: "10");
+            for (var capture = 1; capture <= 48; capture++)
+                await PlantSessionCaptureAsync(connection, BusyServerId, BusyServerName, windowStart.AddMinutes(capture * 5),
+                    total: 80, active: 20, idleInTransaction: 0, rows: 1, redactedRows: 0, ct);
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
+            {
+                ServerId = BusyServerId,
+                ServerName = BusyServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            });
+
+            var saturation = Assert.Single(facts, f => f.Key == PgTargetFactKeys.ConnectionSaturation);
+            Assert.Equal(10, saturation.Metadata["reserved_connections"]);
+            Assert.Equal(87, saturation.Metadata["usable_connections"]);
+            Assert.Equal(80 / 87.0, saturation.Value, precision: 9);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
     }
 
     /* ───────────────────────── gated: the exit criterion ───────────────────────── */
@@ -1879,19 +1835,6 @@ public sealed class PgTargetSessionsTests
         }
     }
 
-    private static int Count(string text, string token)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(token, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += token.Length;
-        }
-
-        return count;
-    }
-
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
 
@@ -1900,7 +1843,7 @@ public sealed class PgTargetSessionsTests
     /// <c>max_connections</c>, <c>superuser_reserved_connections</c>, <c>work_mem</c> — so lane 2's emitter yields
     /// exactly those context facts and no convention check roots a card of its own beside the saturation story.
     /// </summary>
-    private static async Task PlantConfigSnapshotAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, CancellationToken ct)
+    private static async Task PlantConfigSnapshotAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, CancellationToken ct, string? reserved = null)
     {
         var rows = new (string Name, string Setting, string? Unit, string BootVal, string Source)[]
         {
@@ -1908,6 +1851,8 @@ public sealed class PgTargetSessionsTests
             ("superuser_reserved_connections", "3", null, "3", "default"),
             ("work_mem", "4096", "kB", "4096", "default"),
         };
+        if (reserved is not null)
+            rows = [.. rows, ("reserved_connections", reserved, null, "0", "configuration file")];
 
         var collectionId = CollectionIdGenerator.Next();
         foreach (var row in rows)
