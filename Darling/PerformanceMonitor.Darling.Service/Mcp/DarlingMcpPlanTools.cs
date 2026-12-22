@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitor.Darling.Service.FrontDoor;
@@ -477,7 +478,9 @@ public sealed class DarlingMcpPlanTools
                     break;
             }
 
-            var script = DarlingReproScript.Build(kind, text, db, planXml, isolation);
+            var isAzureSqlDb = await DarlingEngineCapability.EngineEditionAsync(postgres, resolved.ServerId, cancellationToken)
+                == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+            var script = DarlingReproScript.Build(kind, text, db, planXml, isolation, isAzureSqlDb);
             if (script == null)
             {
                 /* #5233: each kind names its own collector as a literal, so the capability wiring guard (and a
