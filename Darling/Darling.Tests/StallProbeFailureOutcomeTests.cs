@@ -30,7 +30,7 @@ public sealed class StallProbeFailureOutcomeTests
     {
         Exception exception = sqlError == 0
             ? new OperationCanceledException()
-            : LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(sqlError, 11);
+            : LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(sqlError, 11, "probe failed");
 
         Assert.Equal(outcome, StallWaitProbeRunner.FailureOutcome(exception, connected, budgetExpired, serviceStopping));
     }
