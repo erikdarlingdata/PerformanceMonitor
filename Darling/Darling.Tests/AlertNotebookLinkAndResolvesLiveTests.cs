@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -23,6 +24,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
@@ -54,6 +56,7 @@ public sealed class AlertNotebookLinkAndResolvesLiveTests
         public required NpgsqlDataSource Postgres { get; init; }
         public required NpgsqlConnection Connection { get; init; }
         public required TestServer Server { get; init; }
+        public required CapturingTestLogger Log { get; init; }
 
         public async ValueTask DisposeAsync()
         {
@@ -83,10 +86,11 @@ public sealed class AlertNotebookLinkAndResolvesLiveTests
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(postgres);
         var app = builder.Build();
-        DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), new CapturingTestLogger());
+        var log = new CapturingTestLogger();
+        DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), log);
         await app.StartAsync(ct);
 
-        return new Store { Scratch = scratch, Postgres = postgres, Connection = connection, Server = app.GetTestServer() };
+        return new Store { Scratch = scratch, Postgres = postgres, Connection = connection, Server = app.GetTestServer(), Log = log };
     }
 
     private static DateTime HoursAgo(int hours) => DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddHours(-hours));
@@ -281,6 +285,97 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(store.Postgres, "Prod DR", ct);
         Assert.Null(error);
         Assert.Equal(Other, resolved.ServerId);
+    }
+
+    /* Puts a view over the registry that fails the enabled-server list read from its Nth call on. Every other read of
+       the table still works. One server row means one call per list read. */
+    private static Task FailServerListFromAsync(Store store, int call, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(store.Connection, ct, $@"
+CREATE SEQUENCE server_list_reads;
+CREATE FUNCTION server_list_gate(flag boolean) RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF position('WHERE is_enabled' in current_query()) > 0 THEN
+        IF nextval('server_list_reads') >= {call} THEN
+            RAISE EXCEPTION 'server list gate closed';
+        END IF;
+    END IF;
+    RETURN flag;
+END $f$;
+ALTER TABLE servers RENAME TO servers_real;
+DO $d$
+BEGIN
+    EXECUTE (
+        SELECT 'CREATE VIEW servers AS SELECT '
+            || string_agg(CASE WHEN column_name = 'is_enabled' THEN 'server_list_gate(is_enabled) AS is_enabled'
+                               ELSE quote_ident(column_name) END, ', ' ORDER BY ordinal_position)
+            || ' FROM servers_real'
+        FROM information_schema.columns
+        WHERE table_name = 'servers_real');
+END $d$;");
+
+    private static List<string?> NotesOf(JsonDocument document) =>
+        document.RootElement.GetProperty("notes").EnumerateArray().Select(note => note.GetString()).ToList();
+
+    /* failFrom 1: the link's own lookup fails. failFrom 2: that one works and finds no match, and the next one fails. */
+    [Theory]
+    [InlineData("/api/triage", 1)]
+    [InlineData("/api/triage", 2)]
+    [InlineData("/api/alert-notebook", 1)]
+    [InlineData("/api/alert-notebook", 2)]
+    public async Task ServerListReadFails_ThePageSaysSo_AndTheLogRecordsItOnce(string path, int failFrom)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, _) = await SeedRemovedSql1Async(store, ct);
+        await FailServerListFromAsync(store, failFrom, ct);
+
+        using var document = await OpenLinkAsync(store, path, "SQL1", "High CPU", anchor, ct);
+        var notes = NotesOf(document);
+
+        Assert.Single(notes, note => note == DarlingWebFailureLog.GenericMessage);
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, notes);
+        Assert.Single(store.Log.Lines, line => line.Contains("server list gate closed", StringComparison.Ordinal));
+        Assert.DoesNotContain("SQL10", document.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/api/triage")]
+    [InlineData("/api/alert-notebook")]
+    public async Task ServerListReadWorks_AndNothingMatches_TheNoteSaysNoServerMatched(string path)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, _) = await SeedRemovedSql1Async(store, ct);
+
+        using var document = await OpenLinkAsync(store, path, "SQL1", "High CPU", anchor, ct);
+
+        Assert.Contains(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(document));
+    }
+
+    [Fact]
+    public async Task RenamedServersOldName_WithNoRowOfTheMetric_KeepsThatServersPanelsOnBothPages()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "sql1-host", "SQL1 Prod", true, ct);
+        await FireAsync(store, anchor, Mine, "Old Name", "High CPU", ct);
+
+        using var document = await OpenNotebookAsync(store, "Old Name", "Blocking Detected", anchor, ct);
+        var root = document.RootElement;
+
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("alert").ValueKind);
+        Assert.Equal("sql1-host", root.GetProperty("scope_server").GetString());
+        var servers = root.GetProperty("definition").GetProperty("cells").EnumerateArray()
+            .Where(cell => cell.GetProperty("type").GetString() == "read")
+            .Select(cell => cell.GetProperty("params").GetProperty("server").GetString())
+            .Distinct();
+        Assert.Equal("sql1-host", Assert.Single(servers));
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(document));
+
+        using var triage = await OpenLinkAsync(store, "/api/triage", "Old Name", "Blocking Detected", anchor, ct);
+        Assert.NotEmpty(triage.RootElement.GetProperty("sections").EnumerateArray());
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(triage));
     }
 
     [Fact]
