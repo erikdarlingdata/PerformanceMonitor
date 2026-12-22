@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -224,18 +225,8 @@ SELECT
                         _duckDb.BumpArchiveViewGeneration();
                     }
 
-                    try
-                    {
-                        CopyStepForTests?.Invoke(ImportCopyStep.Begun);
-                        CopyIntoPlace(sourceFile, destPath);
-                    }
-                    finally
-                    {
-                        if (queryStore)
-                        {
-                            _duckDb.BumpArchiveViewGeneration();
-                        }
-                    }
+                    CopyStepForTests?.Invoke(ImportCopyStep.Begun);
+                    CopyIntoPlace(sourceFile, destPath, queryStore);
                 }
 
                 copied++;
@@ -251,9 +242,14 @@ SELECT
     }
 
     /* The name a file is copied under before it is moved into place: no archive view glob and no archive listing matches it, so a read never meets a half-written file (#12743). */
-    private const string StagedCopySuffix = ".importing";
+    internal const string StagedCopySuffix = ".importing";
 
-    /// <summary>The points of one file's copy at which a test can hold it (#12743): after the first generation move, with the file whole under its staged name, and with the file in place before the second move.</summary>
+    private static readonly ConcurrentDictionary<string, byte> s_staging = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True while an import copies or places the file staged at <paramref name="path"/> (#12743), so the archive sweep leaves it.</summary>
+    internal static bool IsStaging(string path) => s_staging.ContainsKey(Path.GetFullPath(path));
+
+    /// <summary>The points of one file's copy at which a test can hold it (#12743): after the first generation move, with the file whole under its staged name, and with the file in place after the second move.</summary>
     internal enum ImportCopyStep
     {
         Begun,
@@ -263,16 +259,33 @@ SELECT
 
     internal Action<ImportCopyStep>? CopyStepForTests { get; set; }
 
-    private void CopyIntoPlace(string sourceFile, string destPath)
+    private void CopyIntoPlace(string sourceFile, string destPath, bool queryStore)
     {
         var staged = destPath + StagedCopySuffix;
         var placed = false;
+        s_staging[Path.GetFullPath(staged)] = 0;
         try
         {
             File.Copy(sourceFile, staged, overwrite: true);
             CopyStepForTests?.Invoke(ImportCopyStep.Staged);
-            File.Move(staged, destPath, overwrite: true);
-            placed = true;
+
+            /* The move and the second generation move run under the write lock: a read that holds the read lock over several
+               statements sees the store before the file or after it, never both (#12743). The byte copy is outside it. */
+            using (_duckDb.AcquireWriteLock())
+            {
+                try
+                {
+                    File.Move(staged, destPath, overwrite: true);
+                    placed = true;
+                }
+                finally
+                {
+                    if (queryStore)
+                    {
+                        _duckDb.BumpArchiveViewGeneration();
+                    }
+                }
+            }
         }
         finally
         {
@@ -287,6 +300,8 @@ SELECT
                     AppLogger.Warn("DataImport", $"Could not remove {Path.GetFileName(staged)}: {ex.Message}");
                 }
             }
+
+            s_staging.TryRemove(Path.GetFullPath(staged), out _);
         }
 
         CopyStepForTests?.Invoke(ImportCopyStep.Placed);
