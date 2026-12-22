@@ -45,9 +45,9 @@ spec:
             - -c
             - pg_stat_statements.track_utility=off
             - -c
-            - timescaledb.max_background_workers=74
+            - timescaledb.max_background_workers=80
             - -c
-            - max_worker_processes=85
+            - max_worker_processes=91
             - -c
             - work_mem=16MB
             - -c

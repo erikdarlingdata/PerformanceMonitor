@@ -67,7 +67,7 @@ new_store() {
     -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_PASSWORD="${password}" \
     "${store_image}" \
     postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
-      -c timescaledb.max_background_workers=76 -c max_worker_processes=87 -c work_mem=16MB \
+      -c timescaledb.max_background_workers=96 -c max_worker_processes=107 -c work_mem=16MB \
       -c timescaledb.telemetry_level=off >/dev/null
   for _ in $(seq 1 60); do
     slog="$(docker logs "${store}" 2>&1)" || true
