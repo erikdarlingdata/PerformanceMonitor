@@ -227,6 +227,18 @@ public sealed class IncidentCooldown
         }
     }
 
+    /// <summary>
+    /// Forgets one incident's entry on one server, the fingerprinted key <see cref="EvaluateAsync"/> stamped, after that
+    /// incident was closed (#12629). The clear instant is recorded as <see cref="ClearMetric"/> records it, so the history
+    /// seed does not put the entry back. Every other incident of the metric keeps its window.
+    /// </summary>
+    public void ClearIncident(string serverId, string metricName, string dedupKey)
+    {
+        var key = $"{_keyPrefix}{serverId}:{metricName}:{dedupKey}";
+        _clearedAtUtc[key] = DateTime.UtcNow;
+        _cooldowns.TryRemove(key, out _);
+    }
+
     private string FallbackKey(string serverId, string metricName, string? scope) =>
         scope is null ? $"{_keyPrefix}{serverId}:{metricName}" : $"{_keyPrefix}{serverId}:{metricName}:{scope}";
 
