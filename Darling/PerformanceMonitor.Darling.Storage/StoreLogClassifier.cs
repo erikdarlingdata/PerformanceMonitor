@@ -15,34 +15,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Turns a slab of the managed store's OWN server log into a per-class census (#3021).
-///
-/// <para>High-volume classes are counted, not listed. About 1,100 <c>canceling statement due to user request</c> lines a
-/// day are client <c>CommandTimeout</c> cancels the service's own hourly sweep produces (see
-/// <see cref="StoreSelfMetrics.SweepTimeoutSeconds"/>). Listing them trains a reader to ignore the surface (the cry-wolf
-/// failure #1852's <c>target_has_user_databases</c> exists to prevent), so only the rate matters, and only classes whose
-/// individual instances are worth reading keep their text.</para>
-///
-/// <para>Nothing is dropped. Every entry lands in exactly one class, and an entry at WARNING or above that matches no rule
-/// becomes <see cref="UnclassifiedClass"/> and KEEPS its text, so a rule this file forgot costs one row, never a missed
-/// condition. An exclusion moves an entry into a named, COUNTED bucket, unlike #3014's defect (an exclusion that skipped a
-/// whole file).</para>
-///
-/// <para>Exclusions read a CONSTRUCT, not a phrase (#3014). A rule matches only when the entry's SEVERITY is one the rule
-/// names and its text sits at the position it names. The two EXCLUDING rules are also restricted to
-/// <see cref="MatchKind.StartsWith"/>, because an over-broad exclusion fails toward a MISSED shape (#3036).
-/// <see cref="MatchKind.Contains"/> is legal only on a RETAINED rule, and never claims a LOG line of statement logging, whose
-/// message is SQL (#3944). <see cref="EveryExcludingRuleIsAnchoredAndSeverityScoped"/> is pinned by
-/// <c>StoreLogClassifierTests</c>.</para>
-///
-/// <para>It reads neither the log's prefix nor its clock. The anchor is PostgreSQL's severity field: <c>elog.c</c> writes
-/// <c>"%s:  "</c> (severity, colon, TWO spaces) right after whatever <c>log_line_prefix</c> rendered, including the <c>%Q</c>
-/// form that puts a query id against the severity with no separator (<c>[1549] 322048460535975151ERROR:  ...</c>), the
-/// shape that cost #3030 six days of silent zero capture. <c>%m</c> renders in <c>log_timezone</c>, which
-/// <see cref="DarlingManagedPostgres"/> does not set (asserted by <c>DarlingManagedPostgresTests</c>), so the log stamps are
-/// in the HOST's zone. The census bins on the sweep's own UTC capture instant. The raw line of a retained class keeps
-/// PostgreSQL's stamp with only its SQL normalized (#3915, #3944). <c>PgDeadlockLogParser</c> needs the instant and so
-/// refuses a zone it cannot verify.</para>
+/// Classifies a slab of the store's own server log (#3021). High-volume classes are counted only (#1852). Nothing is
+/// dropped: an unmatched WARNING or above keeps its text as <see cref="UnclassifiedClass"/>.
+/// <para>Excluding rules name severities and anchor at the message start, since an over-broad one hides a shape (#3014,
+/// #3036). <see cref="MatchKind.Contains"/> is for retained rules only and never claims statement logging (#3944).</para>
+/// <para>It anchors on <c>elog.c</c>'s <c>"%s:  "</c> severity field, not the prefix or clock, because <c>%Q</c> can put a
+/// query id straight against the severity (#3030). Log stamps are in the host's zone.</para>
 /// </summary>
 public static class StoreLogClassifier
 {
@@ -60,16 +38,15 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// One classification rule. <paramref name="Severities"/> is exact, case-sensitive membership against what
-    /// <c>error_severity()</c> writes. <paramref name="Retained"/> decides whether the message and raw text are stored or
-    /// only counted.
+    /// One classification rule. <paramref name="Severities"/> is exact, case-sensitive membership against
+    /// <c>error_severity()</c>.
     /// </summary>
     /// <param name="EventClass">The stored class name, a consumer API, so add a class rather than redefining one.</param>
-    /// <param name="Severities">The severities this rule may match, exactly. Never empty.</param>
+    /// <param name="Severities">The severities this rule may match, never empty.</param>
     /// <param name="Match">Where <paramref name="Text"/> must sit.</param>
-    /// <param name="Text">The message text the rule looks for, empty for <see cref="MatchKind.SeverityOnly"/>.</param>
-    /// <param name="Retained">True to keep the message and the raw entry, false to count only.</param>
-    /// <param name="Why">Why this class exists, in one line. Carried on the rule so the surface can say it.</param>
+    /// <param name="Text">The message text, empty for <see cref="MatchKind.SeverityOnly"/>.</param>
+    /// <param name="Retained">Keep the message and raw entry, else count only.</param>
+    /// <param name="Why">Why this class exists, shown by the surface.</param>
     public readonly record struct Rule(
         string EventClass,
         string[] Severities,
@@ -87,17 +64,14 @@ public static class StoreLogClassifier
     public const string RoutineClass = "routine";
 
     /// <summary>
-    /// A statement that ran past the store's slow-statement line (#3899). Its message is the statement, so every run of one
-    /// slow query groups into one row, and its DETAIL lines (bind parameters) are dropped rather than masked
-    /// (<see cref="TrySanitizeSlowStatement"/>). The classifier reads no role, so an operator's store-wide
-    /// <c>log_min_duration_statement</c> lands here too.
+    /// A statement past the store's slow-statement line (#3899), grouped by statement with its DETAIL lines dropped
+    /// (<see cref="TrySanitizeSlowStatement"/>).
     /// </summary>
     public const string SlowStatementClass = "slow_statement";
 
     /// <summary>
-    /// An <c>auto_explain</c> plan, kept as redacted JSON (#5097). <see cref="TrySanitizePlan"/> decides the class AFTER the
-    /// <c>duration: </c> rule has matched, so it has no rule in <see cref="Rules"/>: a second <c>duration: </c> rule would move
-    /// first-match ordering for every other duration line. It is in <see cref="ClassNames"/> so a window that saw none names it.
+    /// An <c>auto_explain</c> plan kept as redacted JSON (#5097). It has no rule in <see cref="Rules"/>, since a second
+    /// <c>duration: </c> rule would change first-match order. <see cref="TrySanitizePlan"/> decides it.
     /// </summary>
     public const string SlowPlanClass = "slow_plan";
 
@@ -134,10 +108,8 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// The TOAST relation a stored entry's CONTEXT names (<c>darling.pg_toast.pg_toast_17428</c> from <c>automatic
-    /// vacuum of table "darling.pg_toast.pg_toast_17428"</c>), or null (#8814). PostgreSQL names it by number only, so the
-    /// reader resolves it to its owning table from the catalog in the database the log names. A CONTEXT with no database
-    /// keeps a null <see cref="ToastRelationRef.Database"/>.
+    /// The TOAST relation a CONTEXT names, or null (#8814). PostgreSQL gives only its number, so the reader resolves the
+    /// owner in the named database.
     /// </summary>
     public static ToastRelationRef? ToastRelationOf(string? sample)
     {
@@ -201,9 +173,8 @@ public static class StoreLogClassifier
     public const string WithheldLines = "<lines withheld: a line here opens no field this reader recognizes, as a translated lc_messages writes>";
 
     /// <summary>
-    /// How many DISTINCT retained messages one class may keep per capture before the rest fold into the class's count. A
-    /// bound is needed: ad-hoc SQL against the store produces one distinct <c>ERROR</c> per typo. Reported as
-    /// <c>groups_dropped</c> so the budget never evicts state silently.
+    /// Distinct retained messages per class per capture, since each ad-hoc typo is a new <c>ERROR</c>. The rest are counted
+    /// and reported as <c>groups_dropped</c>.
     /// </summary>
     public const int MaxRetainedGroupsPerClass = 20;
 
@@ -230,10 +201,8 @@ public static class StoreLogClassifier
     private static readonly string[] Panic = ["PANIC"];
 
     /// <summary>
-    /// The rule table, evaluated IN ORDER, first match wins. The severity-only <c>panic</c> rule sits BELOW
-    /// <c>data_integrity</c> and <c>crash_recovery</c>, so <c>PANIC:  could not write to file</c> files as a disk problem.
-    /// Both are retained, so order decides only the heading. The EXCLUDING rules cannot reach a PANIC: each names ERROR, FATAL
-    /// or LOG, which <see cref="EveryExcludingRuleIsAnchoredAndSeverityScoped"/> pins.
+    /// The rule table, first match wins. <c>panic</c> sits below <c>data_integrity</c> and <c>crash_recovery</c>, so a
+    /// PANIC on a disk write files as a disk problem.
     /// </summary>
     public static readonly Rule[] Rules =
     [
@@ -404,11 +373,9 @@ public static class StoreLogClassifier
     /// <summary>One classified entry, before grouping.</summary>
     /// <param name="EventClass">The matched class.</param>
     /// <param name="Severity">What <c>error_severity()</c> wrote.</param>
-    /// <param name="Message">For a retained class the grouping key (<see cref="GroupingKeyOf"/>, a slow statement's is its
-    /// normalized statement), capped. For a counted class the message itself, which nothing stores.</param>
-    /// <param name="RawText">The entry's own lines, continuations included, capped, with the SQL in them normalized
-    /// (<see cref="MaskEntry"/>, #3915, #3944): the viewer and mcp roles read the store log through <c>get_store_log</c> and an
-    /// ERROR's STATEMENT line carries whatever the failed statement carried, a password included.</param>
+    /// <param name="Message">The grouping key for a retained class (<see cref="GroupingKeyOf"/>), else the message, unstored.</param>
+    /// <param name="RawText">The entry's lines, capped, with SQL normalized (#3915, #3944), because the viewer and mcp roles
+    /// read it and a STATEMENT line can carry a password.</param>
     /// <param name="Retained">Whether the matched rule keeps text.</param>
     public readonly record struct Entry(
         string EventClass,
@@ -438,9 +405,8 @@ public static class StoreLogClassifier
         int GroupsDropped);
 
     /// <summary>
-    /// The retained-message budget of ONE capture of ONE file, carried across its slabs (#8904). Without it every slab would
-    /// restart the budget, keeping <see cref="MaxRetainedGroupsPerClass"/> messages a class per slab and counting a message
-    /// folded in two slabs twice. Holds only keys, never slab text.
+    /// The retained-message budget of one capture of one file, carried across slabs so a message folded in two slabs is
+    /// counted once (#8904).
     /// </summary>
     public sealed class CaptureBudget
     {
@@ -452,9 +418,7 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// The invariant behind every excluding rule: it names its severities explicitly and anchors its text at the START of
-    /// the message. Exported so the pin asserts the shipped table. An excluding rule added with
-    /// <see cref="MatchKind.Contains"/> is how a real shape becomes invisible.
+    /// Every excluding rule names its severities and anchors its text at the message start. Exported so a test checks the table.
     /// </summary>
     public static bool EveryExcludingRuleIsAnchoredAndSeverityScoped()
     {
@@ -475,13 +439,8 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// The second invariant, ORDER-INDEPENDENT: no excluding rule's text may be a prefix of a retained rule's text at a
-    /// severity they share. <c>admin_termination</c> excludes <c>terminating connection due to administrator command</c> and
-    /// <c>crash_recovery</c> retains <c>terminating connection because of crash of another server process</c>. Shortening the
-    /// excluding rule to <c>terminating connection</c> stays anchored and severity-scoped and classifies correctly only while
-    /// the retained rule sits above it, which a re-sort breaks. Returns the offending pair.
-    /// <para>It compares STARTS-WITH texts only. A retained <see cref="MatchKind.Contains"/> rule's population is not
-    /// decidable from two strings, and its mistakes add visibility rather than remove it.</para>
+    /// Returns excluding rules whose text prefixes a retained rule's text at a shared severity, which would classify
+    /// correctly only while the retained rule sorts first. Compares starts-with texts only.
     /// </summary>
     public static IReadOnlyList<string> ExcludingRulesThatCouldShadowARetainedRule()
     {
@@ -522,9 +481,7 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// Splits a slab of log text into entries, classifies each, and groups them for storage. Every line in
-    /// <paramref name="slab"/> is assumed COMPLETE: <see cref="StoreLogSlab"/> never advances a read marker past the slab's
-    /// last newline. A trailing line with no newline is still classified, because a fixture legitimately ends that way.
+    /// Splits a slab into entries, classifies and groups them. <see cref="StoreLogSlab"/> passes complete lines only.
     /// </summary>
     public static Census Classify(string? slab, bool detailInEnglish = true, CaptureBudget? budget = null, bool lastLineCut = false)
     {
@@ -866,9 +823,7 @@ public static class StoreLogClassifier
     private readonly record struct Field(FieldKind Kind, string Name, int MessageStart);
 
     /// <summary>
-    /// The field <see cref="FindField"/> reads on a line, for a reader that walks entries itself (#9439): whether it is a
-    /// primary severity (the line opens an entry), its name, where its label starts (the text before is the log prefix) and
-    /// where its message starts. False when the line opens no field this reader knows.
+    /// <see cref="FindField"/> for a reader that walks entries itself (#9439). False when the line opens no known field.
     /// </summary>
     internal static bool TryReadField(ReadOnlySpan<char> line, out bool primary, out string name, out int labelStart, out int messageStart)
     {
@@ -881,20 +836,10 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// The line's field: the label the line's FIRST label-shaped colon ends, when that label is a severity or continuation
-    /// field this reader knows, and where its message starts.
-    ///
-    /// <para>First, not any: a <c>STATEMENT:  </c> line echoing SQL that contains <c>ERROR:  </c> would otherwise read as an
-    /// error of its own. First label of any language, not the first this reader knows (#3996): under a translated
-    /// <c>lc_messages</c> the line's own label (<c>SENTENCIA:  </c>) is not in the lists, and the earliest KNOWN token was
-    /// <c>ERROR:  </c> inside the statement's literal. The field is decided at the first colon that ends a label in any
-    /// catalogue PostgreSQL 18 ships (<see cref="IsLabelColon"/>), and a line whose first label is none of these opens no
-    /// field, so <see cref="MaskEntry"/> withholds it (fail closed). The prefix's own colons are not label-shaped. The cost
-    /// is a prefix with a label-shaped colon ahead of the severity (an application_name ending <c>:  </c> under
-    /// <c>%a</c>): its lines open nothing, because they cannot be told from a translated label with SQL after it.</para>
-    ///
-    /// <para>The separator is exactly <c>":  "</c>, colon and TWO spaces, what <c>elog.c</c>'s <c>"%s:  "</c> writes. A role
-    /// literally named <c>ERROR</c> under <c>%u@%d</c> puts <c>ERROR@</c> in the line and cannot match.</para>
+    /// The field of the line's first label-shaped colon, when it is a known severity or continuation label.
+    /// <para>First in any language, not first known (#3996): under translated <c>lc_messages</c> the earliest known token can
+    /// sit inside the statement's literal. An unknown first label opens no field, so <see cref="MaskEntry"/> fails closed.</para>
+    /// <para>The separator is colon and two spaces, as <c>elog.c</c> writes it.</para>
     /// </summary>
     private static Field FindField(ReadOnlySpan<char> line)
     {
@@ -945,23 +890,9 @@ public static class StoreLogClassifier
         [.. PrimarySeverities, "DEBUG1", "DEBUG2", "DEBUG3", "DEBUG4", "DEBUG5", .. ContinuationFields];
 
     /// <summary>
-    /// Whether the label found at <paramref name="colon"/> (named <paramref name="name"/>, starting at
-    /// <paramref name="nameStart"/>) is a forgery ahead of the line's REAL label: a bounded refusal rule (#4501), narrowed by
-    /// the same-severity exception below.
-    ///
-    /// <para>Only <c>application_name</c>, the one client-chosen field between the pid and the severity in the Darling-managed
-    /// prefix (<c>'%m [%p] %a '</c>), can forge. A name that renders <c>&lt;LABEL&gt;:  </c> makes <see cref="FindField"/>
-    /// read it as the line's field. PostgreSQL bounds a name to <see cref="MaxApplicationNameBytes"/> bytes of printable
-    /// ASCII 0x20-0x7E (<c>pg_clean_ascii</c>), so a second known label within that many such characters, separated by the
-    /// prefix's own space, is ambiguous (it could be a genuine name ending in one) and is refused. A refused line ends the
-    /// open entry and its tab-continuation lines do not attach.</para>
-    ///
-    /// <para>When the two labels name the SAME severity (<c>psql ERROR:  ERROR:  x</c> from <c>RAISE EXCEPTION 'ERROR:  x'</c>)
-    /// the line reads the same either way, so it is kept with the first label's severity. Agreement is widened to the error
-    /// class: <c>ERROR</c>, <c>FATAL</c> and <c>PANIC</c> agree with each other because a server message can carry a libpq
-    /// error (<c>ERROR:  could not connect to the publisher: FATAL:  password authentication failed</c>). A companion field
-    /// (<c>DETAIL</c>, <c>STATEMENT</c>) as the second label never agrees, and an error-class label paired with a non-error
-    /// one (<c>LOG</c>, <c>WARNING</c>) is refused.</para>
+    /// Whether two labels on a line agree (#4501). Only <c>application_name</c> can forge a label ahead of the real one, so a
+    /// second known label close behind is refused, unless both name the same severity or both are errors (a server message
+    /// can carry a libpq <c>FATAL:</c>).
     /// </summary>
     private static bool LabelsAgree(string name1, string name2) =>
         string.Equals(name1, name2, StringComparison.Ordinal)
@@ -1040,18 +971,10 @@ public static class StoreLogClassifier
         && !ContinuesAnUpperCaseToken(line, colon - name.Length);
 
     /// <summary>
-    /// Whether the colon at <paramref name="at"/> ends a label as some catalogue of PostgreSQL 18's writes one (#3996). It is
-    /// one when followed by two spaces, or ends a label a catalogue writes without them
-    /// (<see cref="PgLogEntryAssembler.UnpaddedLabels"/>: Turkish <c>AYRINTI:</c>, <c>İPUCU:</c>, <c>SORGU:</c>, <c>ORTAM:</c>,
-    /// Korean <c>쿼리:</c>, French <c>PILE D'APPEL :</c>) whatever follows but a pid in brackets (the managed family's
-    /// <c>%d:[%p]</c>), or comes straight after a non-ASCII letter or three capitals and straight before text. A colon before a
-    /// digit, bracket, colon or space is a prefix's (a time, <c>%r</c>, <c>]:</c>), as is one after two capitals at most
-    /// (pgAdmin's <c>DB:postgres</c>).
-    ///
-    /// <para>The unpadded labels are named because the text after one need not start with a letter: PL/pgSQL's QUERY
-    /// companion is the function body, which opens with a space after <c>AS $$ BEGIN</c>. By the shape rule alone
-    /// <c>SORGU: BEGIN ... 'ERROR:  ...'</c> was no label, and the ERROR inside the body opened an entry whose kept prefix
-    /// carried the body's password (#3996).</para>
+    /// Whether the colon at <paramref name="at"/> ends a label as a PostgreSQL 18 catalogue writes one (#3996): two spaces
+    /// after, one of <see cref="PgLogEntryAssembler.UnpaddedLabels"/>, or non-ASCII or capitals straight before text.
+    /// <para>Unpadded labels are named because a PL/pgSQL QUERY body can start with a space, which would open a false entry
+    /// carrying its password.</para>
     /// </summary>
     private static bool IsLabelColon(ReadOnlySpan<char> line, int at)
     {
@@ -1083,19 +1006,9 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// Whether the field name found at <paramref name="at"/> is the tail of a longer ALL-CAPS token: <c>PG_CATALOG:  </c>
-    /// ends in <c>LOG:  </c>. The scan searches the WHOLE line, prefix included (so the classifier is indifferent to
-    /// <c>log_line_prefix</c>), and <c>%a</c>, <c>%u</c> or <c>%d</c> can render such a token ahead of the real severity.
-    /// Without this check the real entry's severity is replaced by the spurious token's and an ERROR becomes a <c>routine</c>
-    /// row, a MANUFACTURED line. With it such a line opens no field at all (#3996), a missed line instead.
-    ///
-    /// <para>Upper case and underscore ONLY. A digit before the name stays legal: <c>%Q</c> writes the query id with no
-    /// separator, so the real field arrives as <c>…322048460535975151ERROR:  </c> (refusing it reintroduces #3030). Lower case
-    /// stays legal for <c>%c</c>'s hex session id.</para>
-    ///
-    /// <para>Limit: a prefix that glues an upper-case-ending field directly onto the severity (an application_name of
-    /// <c>MYAPP</c> under <c>log_line_prefix = '%a'</c>) has its real field refused. No measured prefix does that, and a
-    /// missed line under one nobody writes beats a manufactured line under one somebody can.</para>
+    /// Whether the field name at <paramref name="at"/> is the tail of an ALL-CAPS token (<c>PG_CATALOG:  </c> ends in
+    /// <c>LOG:  </c>), which would manufacture a line from a prefix (#3996). Upper case and underscore only: <c>%Q</c> puts
+    /// digits straight against the severity (#3030) and <c>%c</c> writes lower-case hex.
     /// </summary>
     private static bool ContinuesAnUpperCaseToken(ReadOnlySpan<char> line, int at)
     {
@@ -1119,14 +1032,9 @@ public static class StoreLogClassifier
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     /// <summary>
-    /// A <see cref="SlowStatementClass"/> entry as KEPT (#3899). The statement is the text after the duration line's head plus
-    /// the tab-indented lines below it, up to the first field line. Everything from that field line on (a DETAIL with bind
-    /// parameters) is dropped. It is compacted and masked in one lexical pass
-    /// (<see cref="PgLogTextRedactor.RedactStoredStatement"/>) and withheld when it cannot be read to its end. The MESSAGE is the
-    /// head's kind and name plus the statement, with no duration, so one slow query is one row. The kept ENTRY is the first
-    /// line's prefix and duration plus the same statement. False, counted as routine, when the first line is not a
-    /// statement-bearing duration line (log_duration's bare one, auto_explain's plan): the decision reads the first line only,
-    /// so a read boundary cannot move it.
+    /// A <see cref="SlowStatementClass"/> entry as kept (#3899): the statement compacted and masked
+    /// (<see cref="PgLogTextRedactor.RedactStoredStatement"/>), everything from the first field line dropped. False for a
+    /// non-statement duration line, decided on the first line so a read boundary cannot change it.
     /// </summary>
     internal static bool TrySanitizeSlowStatement(string message, string rawText, out string sanitizedMessage, out string sanitizedRaw)
     {
@@ -1163,16 +1071,9 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// An <c>auto_explain</c> plan report as KEPT (#5097): <see cref="SlowPlanClass"/>. The plan is the tab-led lines under a
-    /// <c>duration: N ms  plan:</c> first line (<see cref="PgLogTextRedactor.IsPlanHead"/>). It is kept ONLY if it parses whole
-    /// as an <c>auto_explain</c> JSON plan through <see cref="PgPlanLogParser.FromBlock"/> (the redaction the monitored-target
-    /// plan route uses: <c>Query Text</c> and <c>Query Parameters</c> removed, literals and condition numbers masked). The
-    /// MESSAGE is <c>plan &lt;hash&gt; &lt;top node&gt; queryid=&lt;id or ?&gt;</c>, so one plan shape is one row. The kept
-    /// ENTRY is the first line plus the compact redacted JSON on one tab-led line. A plan that does not parse whole keeps only
-    /// its first line and <see cref="PgLogTextRedactor.WithheldPlan"/>. One that parses but whose entry would pass
-    /// <see cref="MaxSampleLength"/> keeps a <see cref="PlanTooLargeMarker"/> in place of the JSON. Raw plan text is never
-    /// kept, and lines under the plan that are not tab-led (CONTEXT) are dropped. Idempotent. False when the first line is not
-    /// a plan head.
+    /// An <c>auto_explain</c> plan as kept (#5097), only if the whole JSON parses through
+    /// <see cref="PgPlanLogParser.FromBlock"/> (query text and parameters removed, literals masked). Raw plan text is never
+    /// kept, nor non-tab-led lines under it. Idempotent. False when the first line is not a plan head.
     /// </summary>
     internal static bool TrySanitizePlan(string message, string rawText, out string sanitizedMessage, out string sanitizedRaw)
     {
@@ -1235,10 +1136,8 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// A retained entry as KEPT (#3915, #3944): <see cref="SlowStatementClass"/>'s own rewrite, or for every other retained
-    /// class the grouping key (<see cref="GroupingKeyOf"/>) and the entry through <see cref="MaskEntry"/>. A slow-statement
-    /// entry whose first line is a plan head becomes <see cref="SlowPlanClass"/> (<see cref="TrySanitizePlan"/>). One that names
-    /// no statement and no plan falls to <see cref="RoutineClass"/>, counted with no text.
+    /// A retained entry as kept (#3915, #3944): masked, or routed to <see cref="SlowPlanClass"/> or
+    /// <see cref="RoutineClass"/> for a slow statement entry.
     /// </summary>
     internal static (string EventClass, bool Retained, string Message, string RawText) MaskRetained(
         string eventClass, string message, string rawText, bool cut = false, bool detailInEnglish = true)
@@ -1282,12 +1181,8 @@ public static class StoreLogClassifier
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The GROUPING key a retained message is stored and counted under (#3944): every quoted run becomes <c>"?"</c> or
-    /// <c>'?'</c> and every number not glued to a name <c>?</c>, so <c>"abc"</c> and <c>"def"</c> are one message, as are
-    /// <c>block 12</c> and <c>block 99</c>. Coarse on purpose, so two missing relations do not each spend a place in
-    /// <see cref="MaxRetainedGroupsPerClass"/>. It decides only which entries are one row: the row still shows one entry as
-    /// PostgreSQL wrote it (<see cref="DisplayMessageOf"/>). NOT a privacy mechanism, the sample beside it keeps every value.
-    /// Idempotent.
+    /// The grouping key of a retained message (#3944): quoted runs and free numbers become <c>?</c>, so near-identical
+    /// messages share one row. Not a privacy mechanism. Idempotent.
     /// </summary>
     internal static string GroupingKeyOf(string message) =>
         s_groupingValue.Replace(message, m => m.Value[0] switch
@@ -1298,9 +1193,8 @@ public static class StoreLogClassifier
         });
 
     /// <summary>
-    /// The message a retained row SHOWS (#3944): its sample's own message as PostgreSQL wrote it, because the stored message is
-    /// the grouping key (<see cref="GroupingKeyOf"/>). A slow statement, and a row whose sample's first line carries no
-    /// message, show the key.
+    /// The message a retained row shows (#3944): the sample's own message, since the stored one is the grouping key. Slow
+    /// statements and plans show the key.
     /// </summary>
     public static string DisplayMessageOf(string eventClass, string? key, string? sample)
     {
@@ -1322,14 +1216,9 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// An entry's lines with the SQL in them normalized (#3915, #3944), field by field. A STATEMENT or QUERY field is SQL
-    /// (<see cref="PgLogTextRedactor.RedactStoredStatement"/>, one line, or <see cref="WithheldStatement"/> when it cannot be
-    /// read to its end). A DETAIL or CONTEXT keeps its prose with its SQL normalized
-    /// (<see cref="PgLogTextRedactor.RedactDetail"/>, <see cref="PgLogTextRedactor.RedactContext"/>, #3920). Every other line
-    /// (prefix, primary message, HINT, LOCATION) is kept as written, except an auto_explain plan's plan
-    /// (<see cref="PgLogTextRedactor.WithholdPlan"/>). Each field's tab-continuation lines go with it. Idempotent, so rows
-    /// stored by an earlier build go through the same function. <paramref name="cut"/> says the entry's end may be missing and
-    /// goes to <see cref="PgLogTextRedactor.RedactMessage"/>.
+    /// An entry with the SQL in it normalized, field by field (#3915, #3944, #3920). Prefix, primary message, HINT and
+    /// LOCATION stay as written. Idempotent, so already stored rows can go through it. <paramref name="cut"/> says the end
+    /// may be missing.
     /// </summary>
     internal static string MaskEntry(string rawText, bool cut = false, bool detailInEnglish = true)
     {
@@ -1443,9 +1332,8 @@ public static class StoreLogClassifier
     }
 
     /// <summary>
-    /// A DETAIL's row values withheld (#5452): the tuple in <c>Failing row contains (...)</c> and the value in
-    /// <c>Key (columns)=(value)</c> become <c>...</c>, so the text names the constraint and columns and holds no value.
-    /// Idempotent, like <see cref="MaskEntry"/>.
+    /// Replaces the row values in a DETAIL (<c>Failing row contains (...)</c>, <c>Key (columns)=(value)</c>) with <c>...</c>
+    /// (#5452). Idempotent.
     /// </summary>
     internal static string MaskRowValues(string detail)
     {
@@ -1495,14 +1383,9 @@ public static class StoreLogClassifier
         next == start + 1 ? lines[start][from..] : string.Join('\n', lines, start, next - start)[from..];
 
     /// <summary>
-    /// A row stored by <see cref="StoreLogSweep"/> brought to this build's rules (#3915, #3944). Earlier rows carry the entry as
-    /// the server wrote it, a failed statement's literals included, and a message that is the text rather than its grouping
-    /// key. This normalizes the sample's SQL and re-keys the message, computed from the stored SAMPLE (its first line carries
-    /// the message the row was grouped on). Idempotent, except that a sample the <see cref="MaxSampleLength"/> cap cut inside a
-    /// normalized token, or inside a syntax error's token (#4006), re-reads with that statement withheld and is written back
-    /// once. Four shapes keep no text: a slow-statement row whose first line names no statement, a row whose sample opens on a
-    /// tab-led line, a row whose first line opens no severity this reader knows, and a row of any other class whose sample is a
-    /// line of statement logging.
+    /// Brings a stored row under these rules (#3915, #3944), from its sample, because a stored row can hold a failed
+    /// statement's literals. Idempotent except for a sample cut inside a token (#4006), rewritten once. A sample that cannot
+    /// be read safely keeps no text.
     /// </summary>
     public static (string? Message, string? Sample) MaskStoredEvent(string eventClass, string? message, string? sample)
     {
