@@ -199,6 +199,13 @@ public sealed class WebTileTruthsTests
         Assert.Equal("96px", x.GetProperty("revisit").GetProperty("held").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("otherEngine").GetProperty("className").GetString());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("otherEngine").GetProperty("held").ValueKind);
+
+        // The page's own write: the card of a server remembered as PostgreSQL draws the note, and its measured height is stored under that engine and tab and held on the slot.
+        var written = x.GetProperty("written");
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("before").GetProperty("held").ValueKind);
+        Assert.Equal("84px", written.GetProperty("after").GetProperty("held").GetString());
+        Assert.Equal(84, written.GetProperty("stored").GetInt32());
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("otherEngine").ValueKind);
     }
 
     [Fact]
@@ -215,6 +222,13 @@ public sealed class WebTileTruthsTests
         Assert.Equal(JsonValueKind.Null, x.GetProperty("noNote").GetProperty("stored").ValueKind);
         Assert.Equal("subtabs-slot with-note", x.GetProperty("revisitNoNote").GetProperty("className").GetString());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("revisitNoNote").GetProperty("held").ValueKind);
+
+        // A server remembered as PostgreSQL whose card names SQL Server draws a tab with no note: the reserve held for the first frame is given up, the variable and the class.
+        var flipped = x.GetProperty("flipped");
+        Assert.Equal("subtabs-slot with-note", flipped.GetProperty("before").GetProperty("className").GetString());
+        Assert.Equal("84px", flipped.GetProperty("before").GetProperty("held").GetString());
+        Assert.Equal("subtabs-slot", flipped.GetProperty("after").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, flipped.GetProperty("after").GetProperty("held").ValueKind);
     }
 
     [Fact]

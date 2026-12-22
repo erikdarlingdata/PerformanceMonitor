@@ -28,12 +28,15 @@ class FakeNode {
     this.children = [];
     this.attrs = {};
     this.dataset = {};
-    this.style = { setProperty: (name, value) => { this.style[name] = value; } };
+    this.style = { setProperty: (name, value) => { this.style[name] = value; }, removeProperty: (name) => { delete this.style[name]; } };
     this.className = "";
     this.text = text == null ? null : String(text);
     this.listeners = {};
     this.classList = { add() {}, remove() {}, toggle() {}, contains: (name) => String(this.className || "").split(/\s+/).includes(name) };
   }
+  /* A height set on the node is its measure. The note slot the page creates for a tab reads the height the harness gives it in tabNoteSlotHeight. */
+  get offsetHeight() { return this.measured !== undefined ? this.measured : this.className === "tab-note-slot" ? tabNoteSlotHeight : undefined; }
+  set offsetHeight(px) { this.measured = px; }
   get firstChild() { return this.children[0] || null; }
   get parentNode() { return null; }
   appendChild(child) { this.children.push(child); return child; }
@@ -45,6 +48,7 @@ class FakeNode {
   get textContent() { return (this.text || "") + this.children.map((c) => c.textContent).join(""); }
 }
 
+let tabNoteSlotHeight;
 const scrolled = [];
 globalThis.Node = FakeNode;
 globalThis.location = { hash: "", pathname: "/", search: "", href: "http://localhost/", origin: "http://localhost" };
@@ -574,11 +578,50 @@ try {
       settle(drewNote(130), false, "io");
       const otherEngine = await firstFrame("srv-note-height-pg-io", "io");
 
-      return { firstVisit, drawn, revisit, changed, revisitChanged, notAHeight, noNote, revisitNoNote, otherEngine };
+      /* The page's own write: a card answers a page that reserved the note for a server remembered as PostgreSQL, the page draws the note slot the harness gives a measured
+         height, and the height is stored under that engine and tab and held on the page's slot. The fake classList drops nothing, so the slot tracks the page's class edits. */
+      const trackingClasses = (node) => {
+        node.classList.remove = (name) => { node.className = String(node.className).split(/\s+/).filter((c) => c && c !== name).join(" "); };
+        return node;
+      };
+      const startPage = (name, tabId) => {
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        const slot = trackingClasses(main.children[2]);
+        const state = () => ({ className: slot.className, held: slot.style["--tab-note-height"] ?? null });
+        return {
+          before: state(),
+          answer: async (answerCard) => {
+            fleetReply = { cards: [answerCard], worst_servers: [] };
+            release();
+            for (let i = 0; i < 1000 && findAll(slot, (n) => hasClass(n, "tab-note-slot")).length === 0; i++) await wait(5);
+            fleetGate = null;
+            return state();
+          },
+        };
+      };
+      const pgCard = { server_name: "srv-note-write", display_name: "srv-note-write", is_online: true, collector_count: 4, band: "green", status: "Healthy", is_postgres: true };
+      realLocal.rememberEngine("srv-note-write", true);
+      tabNoteSlotHeight = 84;
+      const writePage = startPage("srv-note-write", "activity");
+      const written = { before: writePage.before, after: await writePage.answer(pgCard) };
+      written.stored = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true));
+      written.otherEngine = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", false));
+
+      /* A server remembered as PostgreSQL whose card names SQL Server draws a tab with no note, so the reserve the first frame held is given up. */
+      const sqlCard = { server_name: "srv-note-flip", display_name: "srv-note-flip", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      realLocal.rememberEngine("srv-note-flip", true);
+      const flipPage = startPage("srv-note-flip", "activity");
+      const flipped = { before: flipPage.before, after: await flipPage.answer(sqlCard) };
+
+      return { firstVisit, drawn, revisit, changed, revisitChanged, notAHeight, noNote, revisitNoNote, otherEngine, written, flipped };
     } catch (e) {
       return { error: String((e && e.stack) || e) };
     } finally {
       fleetGate = null;
+      tabNoteSlotHeight = undefined;
     }
   })();
 
