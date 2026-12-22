@@ -20,6 +20,9 @@ P:Npgsql.NpgsqlConnection.SslClientAuthenticationOptionsCallback;A second callba
 M:PerformanceMonitor.Darling.Storage.RetentionTierRouter.Resolve(System.DateTime,System.DateTime);Pass coverage.For(...) to the five-argument Resolve (#1759)
 M:PerformanceMonitor.Darling.Storage.RetentionTierRouter.Resolve(System.DateTime,System.DateTime,System.Boolean,System.Boolean);Pass coverage.For(...) to the five-argument Resolve (#1759)
 P:PerformanceMonitor.Darling.Storage.TierCoverage.Unknown;Routing on no evidence is for tests only, pass coverage.For(...) (#1759)
+# #4766: a chart X is the UTC instant, and these plain time axes print ticks with no zone. PerformanceMonitor.Ui, which wraps them, does not include this list.
+M:ScottPlot.AxisManager.DateTimeTicksBottom;Use DateTimeTicksBottomUtc, which words the ticks in the display zone (#4766)
+M:PerformanceMonitor.Ui.AxesExtensions.DateTimeTicksBottomDateChange(ScottPlot.AxisManager);Use DateTimeTicksBottomUtc, which words the ticks in the display zone (#4766)
 # A timestamp parse names its culture.
 M:System.DateTime.Parse(System.String);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
 M:System.DateTime.TryParse(System.String,System.DateTime@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
