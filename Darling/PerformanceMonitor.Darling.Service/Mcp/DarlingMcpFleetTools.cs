@@ -81,7 +81,8 @@ public sealed class DarlingMcpFleetTools
         "(names) and pg_pending_restart_advisory (one line) for settings the newest snapshot marks pending_restart; " +
         "the count is null with no snapshot and 0 when none are pending, and the pending file value is not collected, " +
         "so get_pg_server_config shows each setting's running value. These fields are left out of a SQL Server " +
-        "card, they band nothing, and the analysis result CONFIG_PG_PENDING_RESTART carries the same settings. A PostgreSQL " +
+        "card, they band nothing, and the analysis result CONFIG_PG_PENDING_RESTART carries the same settings. pg_capacity " +
+        "(resource, name, date, days) is the soonest date in the daily capacity forecast, absent with none, and bands nothing. A PostgreSQL " +
         "target's deadlock_count IS measured: it is the server's own pg_stat_database.deadlocks counter, " +
         "differenced per database over the window (a statistics reset clamps to zero, never subtracts) and " +
         "summed, banded through the same deadlock_warn_per_hour / deadlock_critical_per_hour tiers as SQL " +

@@ -322,6 +322,27 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_top_functions: {
+    table: {
+      rowsKey: "functions",
+      emptyText: "No function activity in this window.",
+      noteKey: "truncation_note",
+      columns: [
+        { key: "database", label: "Database", name: true },
+        { key: "schema", label: "Schema" },
+        { key: "function", label: "Function" },
+        { key: "identity_arguments", label: "Arguments" },
+        { key: "language", label: "Language" },
+        { key: "calls", label: "Calls", format: "int" },
+        { key: "self_ms", label: "Self Time", format: "ms" },
+        { key: "self_share_pct", label: "Self Share %", format: "num1" },
+        { key: "total_ms", label: "Total Time", format: "ms" },
+        { key: "avg_self_ms", label: "Avg Self", format: "ms" },
+        { key: "avg_total_ms", label: "Avg Total", format: "ms" },
+        { key: "last_seen", label: "Last Seen", format: "time" },
+      ],
+    },
+  },
   get_pg_wraparound_risk: {
     table: {
       rowsKey: "databases",
@@ -477,6 +498,21 @@ export const READ_FIELDS = {
         { key: "wal_dir_bytes", label: "pg_wal Bytes" },
         { key: "temp_dir_bytes", label: "Temp Bytes" },
         { key: "log_dir_bytes", label: "Log Dir Bytes" },
+      ],
+    },
+  },
+  get_pg_capacity_forecast: {
+    table: {
+      rowsKey: "disk.volumes",
+      emptyText: "No volume has a forecast.",
+      columns: [
+        { key: "name", label: "Volume" },
+        { key: "date", label: "Runs Out" },
+        { key: "days_left", label: "Days Left", format: "num1" },
+        { key: "used", label: "Used", format: "bytes" },
+        { key: "limit", label: "Limit", format: "bytes" },
+        { key: "growth_per_day", label: "Growth per Day", format: "bytes" },
+        { key: "sentence", label: "What It Says" },
       ],
     },
   },

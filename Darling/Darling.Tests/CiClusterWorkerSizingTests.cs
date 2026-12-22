@@ -36,9 +36,10 @@ namespace Darling.Tests;
 /// collector is added. That is not hypothetical: <see cref="DarlingManagedPostgresTests"/> carried a hard "40"
 /// pin from the 27-hypertable era and it went stale exactly that way, which is why the product's own test
 /// derives instead. This reads the REAL workflow files (copied beside the test binary by the csproj, so there
-/// is no second copy to go stale) and requires both numbers to equal what
-/// <see cref="TimescaleSupport.HypertableCount"/> produces today. Add a collector and this fails on the pull
-/// request that adds it, naming the file and the number to change.</para>
+/// is no second copy to go stale) and requires both numbers to be at least what
+/// <see cref="TimescaleSupport.HypertableCount"/> produces today. They carry room for new hypertables, because an exact
+/// number made every pull request that adds a table edit the same lines (#12757). The pull request that uses up the
+/// room fails here, naming the file and the number to change.</para>
 ///
 /// <para><b>The guard is itself guarded.</b> <see cref="ParsedSettings_Comparison_FailsOnAnInjectedDrift"/>
 /// runs the identical parse over a mutated copy and asserts it reports the difference, so a regex that
@@ -87,13 +88,8 @@ public sealed class CiClusterWorkerSizingTests
             + "postgresql.conf. PostgreSQL's default of 8 cannot launch the per-hypertable policy jobs, so the "
             + "suite would silently go back to testing a configuration no customer runs (#1888).");
 
-        Assert.Equal(
-            ExpectedBackgroundWorkers.ToString(CultureInfo.InvariantCulture),
-            settings["timescaledb.max_background_workers"]);
-
-        Assert.Equal(
-            ExpectedWorkerProcesses.ToString(CultureInfo.InvariantCulture),
-            settings["max_worker_processes"]);
+        AssertAtLeast(workflowFileName, settings, "timescaledb.max_background_workers", ExpectedBackgroundWorkers);
+        AssertAtLeast(workflowFileName, settings, "max_worker_processes", ExpectedWorkerProcesses);
     }
 
     /// <summary>
@@ -106,16 +102,21 @@ public sealed class CiClusterWorkerSizingTests
         var real = ReadWorkflow("nightly.yml");
         var parsed = ParseConfAppends(real);
         Assert.NotEmpty(parsed);
-        Assert.Equal(ExpectedWorkerProcesses.ToString(CultureInfo.InvariantCulture), parsed["max_worker_processes"]);
+        AssertAtLeast("nightly.yml", parsed, "max_worker_processes", ExpectedWorkerProcesses);
 
         var mutated = real.Replace(
-            $@"-Value ""max_worker_processes = {ExpectedWorkerProcesses}""",
+            "-Value \"max_worker_processes = " + parsed["max_worker_processes"] + "\"",
             @"-Value ""max_worker_processes = 8""",
             StringComparison.Ordinal);
         Assert.NotEqual(real, mutated);
 
         Assert.Equal("8", ParseConfAppends(mutated)["max_worker_processes"]);
     }
+
+    private static void AssertAtLeast(string workflowFileName, Dictionary<string, string> settings, string setting, int floor) =>
+        Assert.True(int.Parse(settings[setting], CultureInfo.InvariantCulture) >= floor,
+            $"{workflowFileName} sets {setting} = {settings[setting]}, below the {floor} the product would provision for "
+            + $"{TimescaleSupport.HypertableCount} hypertables. Raise it in every workflow and script that starts a test cluster.");
 
     private static Dictionary<string, string> ParseConfAppends(string workflowText)
     {

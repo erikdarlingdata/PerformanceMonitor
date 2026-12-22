@@ -203,8 +203,8 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.Contains("    interval_length_minutes bigint,\n    query_capture_mode text,\n    wait_stats_capture_mode text\n);", v76, StringComparison.Ordinal);
 
         /* No table, no collector: the censuses did not move; the health payload grew by exactly two. */
-        Assert.Equal(74, TimescaleSupport.HypertableCount);
-        Assert.Equal(73, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(75, TimescaleSupport.HypertableCount);
+        Assert.Equal(74, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(12, QueryStoreHealthCollector.Instance.PayloadColumns.Count);
     }
 

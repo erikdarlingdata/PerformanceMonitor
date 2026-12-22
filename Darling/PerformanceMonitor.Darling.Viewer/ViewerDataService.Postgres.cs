@@ -16,6 +16,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -373,6 +374,15 @@ public sealed partial class ViewerDataService
     public Task<DarlingPgStatementReader.PgFingerprintGroupPage> GetPgTopFingerprintsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgStatementReader.GetPgTopFingerprintsPageAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
+    /// <summary>#12757: the Functions sub-tab, time per function ordered by self time, the read <c>get_pg_top_functions</c> serves.</summary>
+    public Task<DarlingPgFunctionStatsReader.PgFunctionPage> GetPgTopFunctionsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgFunctionStatsReader.GetTopFunctionsAsync(_dataSource, serverId, startUtc, endUtc, databaseName: null, orderByTotal: false, limit, cancellationToken);
+
+    /// <summary>#12757: the collected <c>track_functions</c> setting, which says why the Functions grid can be empty. Null when not collected.</summary>
+    public Task<string?> GetPgTrackFunctionsAsync(int serverId, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgFunctionStatsReader.GetTrackFunctionsAsync(_dataSource, serverId, endUtc, cancellationToken);
 
     /// <summary>Activity tab, panel 5 — per-database counters: temp-file spills, cache hits, deadlocks, commit split.</summary>
     public Task<List<DarlingPgDatabaseReader.PgDatabaseRow>> GetPgDatabaseStatsAsync(
@@ -749,6 +759,10 @@ LIMIT 1";
     public Task<List<DarlingPgPredicateStatsReader.PgPredicateStatRow>> GetPgPredicateStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgPredicateStatsReader.GetPgPredicateStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
+    /// <summary>The capacity forecast as of the window's end (#12770), computed from the stored series as <c>get_pg_capacity_forecast</c> does.</summary>
+    public async Task<PgCapacityForecastResult> GetPgCapacityForecastAsync(int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default) =>
+        PgCapacityForecast.Build(await DarlingPgCapacityForecastReader.ReadAsync(_dataSource, serverId, asOfUtc, cancellationToken), asOfUtc);
 
     /// <summary>
     /// How close each sequence and its key column are to the end of their range (#12052): the newest row per sequence in the window

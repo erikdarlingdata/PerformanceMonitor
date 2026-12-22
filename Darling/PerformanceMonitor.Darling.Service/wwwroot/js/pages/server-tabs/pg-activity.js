@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtMs, fmtInt, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
+import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
@@ -320,6 +320,92 @@ export const PG_PROGRESS_COLUMNS = [
   { key: "last_moved_at", label: "Last Moved", format: "time" },
 ];
 
+/* #12770: get_pg_capacity_forecast is nested, one section per resource. These make its grids' rows, one per thing forecast.
+   A date is the answer's own: a wraparound with days left and no date shows none. */
+const moreThanAYear = (s) => (s.reason === "more_than_a_year" ? "more than a year" : null);
+const leftOut = (resource, count, noun) => ({ resource, name: null, says: count + " more " + noun + (count === 1 ? " is" : "s are") + " not listed." });
+
+export function pgCapacityRows(data) {
+  const rows = [];
+  const add = (resource, unit, name, s) => rows.push({
+    resource, unit, name: name ?? null, runs_out: s.date ?? moreThanAYear(s), days_left: s.days_left ?? null,
+    used: s.used ?? null, limit: s.limit ?? null, growth_per_day: s.growth_per_day ?? null, says: s.sentence ?? null,
+  });
+  const disk = data.disk;
+  /* An answer with no sections has no rows, so the panel says it is empty. */
+  if (!disk) return rows;
+  if (disk.volumes.length) disk.volumes.forEach((v) => add("Disk", "bytes", v.name, v));
+  else add("Disk", "bytes", null, disk);
+  if (disk.volumes_left_out) rows.push(leftOut("Disk", disk.volumes_left_out, "volume"));
+  for (const [word, w] of [["Transaction IDs", data.transaction_ids], ["MultiXacts", data.multixacts]]) {
+    add(word, "ids", w.oldest_database, {
+      ...w, used: w.oldest_age, growth_per_day: w.burn_per_day,
+      limit: w.oldest_age == null || w.ids_remaining == null ? null : w.oldest_age + w.ids_remaining,
+    });
+  }
+  const sequences = data.sequences.sequences.filter((s) => s.date != null);
+  sequences.forEach((s) => add("Sequence", "pct", s.database + "." + s.schema + "." + s.sequence, {
+    ...s, used: s.percent_used, limit: 100,
+    sentence: s.reason === "at_limit" ? "At the limit." : "Runs out on " + s.date + " at the current rate.",
+  }));
+  if (!sequences.length) add("Sequence", "pct", null, data.sequences);
+  if (data.sequences.sequences_left_out) rows.push(leftOut("Sequence", data.sequences.sequences_left_out, "sequence"));
+  add("Connections", "count", null, data.connections);
+  return rows;
+}
+
+const PG_GROWTH_WORDS = {
+  no_limit: "Growing. A database has no limit of its own.",
+  not_growing: "Not growing.",
+  growth_uneven: "Growth is uneven, so there is no size in 90 days.",
+  too_little_history: "Too little history.",
+  stale: "No sample in the last 3 days.",
+};
+
+export function pgDatabaseGrowthRows(data) {
+  const section = data.databases;
+  if (!section) return [];
+  const rows = section.databases.map((d) => ({
+    database: d.database, size: d.size_bytes, growth_per_day: d.growth_bytes_per_day ?? null,
+    size_in_90_days: d.size_in_90_days_bytes ?? null, says: PG_GROWTH_WORDS[d.reason] || d.reason,
+  }));
+  if (!rows.length) rows.push({ database: null, says: section.sentence });
+  if (section.databases_left_out) rows.push({ database: null, says: leftOut("", section.databases_left_out, "database").says });
+  return rows;
+}
+
+/* The unit differs by resource, so each value is formatted by its row's. */
+function capacityAmount(key) {
+  return (row) => {
+    const v = row[key];
+    if (v == null) return "\u2014";
+    if (row.unit === "bytes") return fmtBytes(v);
+    if (row.unit === "pct") return fmtPct(v);
+    return Number.isInteger(v) ? fmtInt(v) : fmtNum(v, 2);
+  };
+}
+
+export const PG_CAPACITY_COLUMNS = [
+  { key: "resource", label: "Resource" },
+  { key: "name", label: "Name" },
+  { key: "runs_out", label: "Runs Out" },
+  { key: "days_left", label: "Days Left", format: "num1" },
+  { key: "used", label: "Used", display: capacityAmount("used"), sortValue: (row) => row.used },
+  { key: "limit", label: "Limit", display: capacityAmount("limit"), sortValue: (row) => row.limit },
+  { key: "growth_per_day", label: "Growth per Day", display: capacityAmount("growth_per_day"), sortValue: (row) => row.growth_per_day },
+  { key: "says", label: "What It Says", wrap: true },
+];
+
+const bytesCell = (key) => ({ display: (row) => (row[key] == null ? "\u2014" : fmtBytes(row[key])), sortValue: (row) => row[key] });
+
+export const PG_DATABASE_GROWTH_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "size", label: "Size", ...bytesCell("size") },
+  { key: "growth_per_day", label: "Growth per Day", ...bytesCell("growth_per_day") },
+  { key: "size_in_90_days", label: "Size in 90 Days", ...bytesCell("size_in_90_days") },
+  { key: "says", label: "What It Says", wrap: true },
+];
+
 export const PG_SEQUENCE_CAPACITY_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "sequence", label: "Sequence" },
@@ -546,6 +632,23 @@ export const PG_TOP_FINGERPRINT_COLUMNS = [
   { key: "fastest_database_mean_exec_time_ms", label: "Fastest Database Avg", format: "ms" },
   { key: "slowest_database_mean_exec_time_ms", label: "Slowest Database Avg", format: "ms" },
   { key: "slowest_to_fastest_x", label: "Slowest / Fastest", format: "num1" },
+];
+
+/* #12757: the Top Functions grid (get_pg_top_functions). One row per function and overload, so the name carries its arguments. */
+const pgFunctionName = (row) => (row.schema ? row.schema + "." : "") + row.function + "(" + (row.identity_arguments || "") + ")";
+
+export const PG_TOP_FUNCTION_COLUMNS = [
+  { key: "function", label: "Function", mono: true, wrap: true, render: pgFunctionName, sortValue: pgFunctionName, copyValue: pgFunctionName },
+  { key: "database", label: "Database" },
+  { key: "language", label: "Language" },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "self_ms", label: "Self Time", format: "ms", hint: "Time in the function's own code. It excludes time spent in the functions that it calls." },
+  { key: "self_share_pct", label: "Self Share %", format: "num1", hint: "Share of the self time of every captured function active in this range, listed or not." },
+  { key: "total_ms", label: "Total Time", format: "ms" },
+  { key: "avg_self_ms", label: "Avg Self", format: "ms" },
+  { key: "avg_total_ms", label: "Avg Total", format: "ms" },
+  { key: "last_seen", label: "Last Seen", format: "time" },
+  { key: "counter_reset", label: "Counters Restarted", format: "bool", hideWhenZero: true, hint: "A counter fell or the server restarted in this range, so some activity around it is not counted." },
 ];
 
 /* #12050: the pick, at MODULE scope so the 60 s rebuild of the tab (a new panel every time) keeps it. Off by default, so the grid is the per-query one. */

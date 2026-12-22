@@ -766,6 +766,7 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
 
         await LoadPgLockStatsAsync(startUtc, endUtc, timer);
+        await LoadPgFunctionStatsAsync(startUtc, endUtc, timer);
         await LoadPgKernelStatsAsync(startUtc, endUtc, timer);
         await LoadPgPlanCaptureAsync(startUtc, endUtc, timer);
         await LoadPgDeadlocksAsync(startUtc, endUtc, timer);
@@ -906,6 +907,37 @@ public partial class ViewerServerTab
                   + "first; messages are as PostgreSQL wrote them with the SQL in them normalized, and the "
                   + "statement text is never stored, only fingerprinted. Sightings counts how often the "
                   + "collector saw the SAME line while it stayed inside the log tail it re-reads.");
+    }
+
+    /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>
+    private async Task LoadPgFunctionStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_function_stats"))
+        {
+            PgFunctionStatsGrid.ItemsSource = null;
+            ShowNote(PgFunctionStatsNote, PanelNoteParts("pg_function_stats", 0, string.Empty, string.Empty));
+            PgFunctionStatsDataStartBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        using var readFanOut = ViewerReadFanOut.Of(3);
+        var dataStartTask = Timed(timer, "PostgreSQL function stats data start read", StartPgDataStartProbe("pg_function_stats", startUtc, endUtc));
+        var settingTask = Timed(timer, "PostgreSQL track_functions read", _dataService.GetPgTrackFunctionsAsync(_server.ServerId, endUtc));
+        var pageTask = Timed(timer, "PostgreSQL top functions read", _dataService.GetPgTopFunctionsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(pageTask, settingTask), dataStartTask, "PostgreSQL Functions");
+        var page = pageTask.Result;
+        readFanOut.Release();
+
+        ClientStep(timer, "PostgreSQL top functions grid build", () => PgFunctionStatsGrid.ItemsSource = PgDisplay.FunctionRows(page));
+        UpdateTruncationBanner(PgFunctionStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Functions"), startUtc);
+
+        var note = PanelNote("pg_function_stats", page.Rows.Count, PgDisplay.FunctionsEmptyNote(settingTask.Result));
+        if (page.Rows.Count > 0 && page.Rows.Count < page.ActiveFunctions)
+        {
+            note = $"Showing the top {page.Rows.Count} of {page.ActiveFunctions} functions by self time.";
+        }
+
+        PgFunctionStatsNote.Text = note;
     }
 
     /// <summary>
@@ -1845,6 +1877,7 @@ public partial class ViewerServerTab
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgIndexCandidatesAsync(startUtc, endUtc);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
+        await LoadPgCapacityForecastAsync(endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
         await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
         await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
@@ -1897,6 +1930,27 @@ public partial class ViewerServerTab
 
     /// <summary>The panel lists the busiest candidates only: the check takes ten, so a longer list is a scroll with nothing behind it.</summary>
     private const int PgIndexCandidateListLimit = 50;
+
+    /// <summary>
+    /// When the server runs out of disk, IDs, sequence values and connections, and how fast its databases grow (#12770), as of the window's end.
+    /// A failure shows its sentence on the panel and never breaks the tab.
+    /// </summary>
+    private async Task LoadPgCapacityForecastAsync(DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        try
+        {
+            var result = await Timed(timer, "PostgreSQL capacity forecast read", _dataService.GetPgCapacityForecastAsync(_server.ServerId, endUtc));
+            PgCapacityForecastGrid.ItemsSource = PgCapacityDisplay.Forecast(result);
+            PgDatabaseGrowthGrid.ItemsSource = PgCapacityDisplay.Growth(result);
+            ShowNote(PgCapacityForecastNote, new PanelNoteText("Computed from the stored history. A date is at most 365 days ahead.", null));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            PgCapacityForecastGrid.ItemsSource = null;
+            PgDatabaseGrowthGrid.ItemsSource = null;
+            ShowNote(PgCapacityForecastNote, new PanelNoteText($"The capacity forecast could not be read: {ex.Message}", null));
+        }
+    }
 
     /// <summary>
     /// Sequence and key column range headroom (#12052). The collector runs daily, so a shorter window may hold no row.

@@ -1216,6 +1216,7 @@
                                                         <RowDefinition Height="Auto"/>
                                                         <RowDefinition Height="Auto"/>
                                                         <RowDefinition Height="Auto"/>
+                                                        <RowDefinition Height="Auto"/>
                                                     </Grid.RowDefinitions>
 
                                                     <!-- CPU -->
@@ -1299,11 +1300,20 @@
                                                         <TextBlock DockPanel.Dock="Left" Text="{Binding DatabaseStateDisplay}" FontSize="11" Foreground="{Binding DatabaseStateBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
                                                         <TextBlock Text="{Binding DatabaseStateDetail}" ToolTip="{Binding DatabaseStateDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2"/>
                                                     </DockPanel>
-                                                    <TextBlock Grid.Row="10" Grid.Column="1" Text="Last Collect:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
+                                                    <!-- Capacity (#12770): the soonest stored date on a PostgreSQL card. Not a band. -->
+                                                    <Ellipse Grid.Row="10" Grid.Column="0" Width="9" Height="9" Fill="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" Margin="0,2,6,2"
+                                                             Visibility="{Binding HasPgCapacity, Converter={StaticResource BoolToVisibility}}"/>
+                                                    <DockPanel Grid.Row="10" Grid.Column="1" Grid.ColumnSpan="3" LastChildFill="True"
+                                                               Visibility="{Binding HasPgCapacity, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock DockPanel.Dock="Left" Text="Capacity:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
+                                                        <TextBlock DockPanel.Dock="Left" Text="{Binding PgCapacityDisplay}" FontSize="11" Foreground="{DynamicResource ForegroundBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
+                                                        <TextBlock Text="{Binding PgCapacityDetail}" ToolTip="{Binding PgCapacityDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,2"/>
+                                                    </DockPanel>
+                                                    <TextBlock Grid.Row="11" Grid.Column="1" Text="Last Collect:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
                                                     <!-- The value spans the value and detail columns and wraps: a dated stamp with its Server Time offset,
                                                          "2026-11-07 14:48:55 (UTC-05:00)", is wider than the room beside the label, and a span keeps it
                                                          from widening the value column every other row shares. -->
-                                                    <TextBlock Grid.Row="10" Grid.Column="2" Grid.ColumnSpan="2" Text="{Binding LastCollectionDisplay}" FontSize="11" Foreground="{DynamicResource ForegroundBrush}" FontWeight="SemiBold" Margin="0,2,8,2" TextWrapping="Wrap"/>
+                                                    <TextBlock Grid.Row="11" Grid.Column="2" Grid.ColumnSpan="2" Text="{Binding LastCollectionDisplay}" FontSize="11" Foreground="{DynamicResource ForegroundBrush}" FontWeight="SemiBold" Margin="0,2,8,2" TextWrapping="Wrap"/>
                                                 </Grid>
                                             </StackPanel>
                                             <!-- An offline card carries no overlay (#8304): the status line under the name already says Offline, the

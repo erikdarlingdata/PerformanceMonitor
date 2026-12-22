@@ -202,7 +202,7 @@ JOIN wanted AS w
     /// (#8784 part 2), parsing the stored text at read time. A statement that does not parse is counted and not searched. The covered
     /// days are <paramref name="executions"/>'. With <paramref name="phases"/> the time is split into statement open, execute, fetch
     /// and parse (#9885, #11909), the parse being the time inside <see cref="ObjectReferenceAggregator.Add"/>. A test passes its own
-    /// <paramref name="scanCache"/> to count the parses. A read with no sums takes only rows collected at or before <paramref name="throughUtc"/> (#12648).
+    /// <paramref name="scanCache"/> to count the parses. With <paramref name="throughUtc"/> it takes only raw rows collected at or before it (#12648, #12758).
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases = null,
@@ -300,8 +300,8 @@ JOIN wanted AS w
     /// <summary>
     /// Reads the module executions for one database over the window, from the stored Query Store rows. With <paramref name="phases"/>
     /// the time is split (#11909) into "executions execute" (ExecuteReaderAsync to its first ReadAsync), "executions fetch" (the rest
-    /// of that loop) and "executions" (the open, the span read and the capture mode read). A read with no sums takes only rows collected at
-    /// or before <paramref name="throughUtc"/>, the span included (#12648).
+    /// of that loop) and "executions" (the open, the span read and the capture mode read). With <paramref name="throughUtc"/> it takes only raw
+    /// rows collected at or before it, the span included (#12648, #12758).
     /// </summary>
     internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null, DateTime? throughUtc = null)
     {
@@ -320,7 +320,7 @@ JOIN wanted AS w
             int? daysWithData = null;
             using (var span = connection.CreateCommand())
             {
-                span.CommandText = ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, dayPlan.UsesSums ? null : throughUtc);
+                span.CommandText = ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, throughUtc);
                 span.Parameters.Add(new DuckDBParameter { Value = serverId });
                 span.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 span.Parameters.Add(new DuckDBParameter { Value = start });
