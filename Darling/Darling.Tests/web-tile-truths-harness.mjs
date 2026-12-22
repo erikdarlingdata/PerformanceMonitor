@@ -715,6 +715,66 @@ try {
     }
   })();
 
+  /* #12734: the page head holds the height it last drew until the card lands, so the badges and the database button wrapping the range control do not move the panels.
+     The page is the shipped server.js, loaded again for each visit the way a reloaded browser tab starts it (fresh page state, the same browser store), and the height goes
+     through the shipped viewer-local.js. The head's measure is set on the head node the page drew, the way a browser lays it out: a narrow page wraps the range control
+     (two lines), a wide one does not (one line). A report here is `error` so the tests that read it fail by their own assertion. */
+  const headHeight = await (async () => {
+    try {
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      const serverUrl = pathToFileURL(path.join(realScripts, "pages", "server.js")).href;
+      const otherCard = { server_name: "srv-other", display_name: "srv-other", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      let visits = 0;
+      const visit = async (name, measure, answer) => {
+        const page = await import(serverUrl + "?visit" + ++visits);
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        const main = new FakeNode("main");
+        page.renderServer(main, name, null, { poll: true });
+        const head = main.children[0];
+        const tabsSlot = main.children[2];
+        const frame = { held: head.style.minHeight ?? null, band: main.children[1].style.minHeight ?? null };
+        head.offsetHeight = measure;
+        const own = { server_name: name, display_name: name, is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+        fleetReply = { cards: [answer === "card" ? own : otherCard], worst_servers: [] };
+        const answered = answer === "card" ? () => head.children[2].children.length > 0 : () => tabsSlot.children.length === 1 && hasClass(tabsSlot.children[0], "error");
+        release();
+        for (let i = 0; i < 1000 && !answered(); i++) await wait(5);
+        fleetGate = null;
+        return { ...frame, after: head.style.minHeight ?? null };
+      };
+
+      /* The band's own remembered height is kept apart from the head's. */
+      realLocal.rememberHeaderHeight("srv-head-narrow", 141);
+      const narrowFirst = await visit("srv-head-narrow", 58, "card");
+      const narrowRevisit = await visit("srv-head-narrow", 58, "card");
+      const bandAfter = realLocal.rememberedHeaderHeight("srv-head-narrow");
+
+      /* A page width that no longer wraps draws one line: the revisit still holds the last height, and the next one holds the new. */
+      const widerRevisit = await visit("srv-head-narrow", 27, "card");
+      const widerNext = await visit("srv-head-narrow", 27, "card");
+
+      const wideFirst = await visit("srv-head-wide", 27, "card");
+      const wideRevisit = await visit("srv-head-wide", 27, "card");
+
+      /* A measure that is not a height (no layout, zero) is not remembered. */
+      const noLayoutFirst = await visit("srv-head-nolayout", 0, "card");
+      const noLayoutSecond = await visit("srv-head-nolayout", undefined, "card");
+      const noLayoutRevisit = await visit("srv-head-nolayout", 58, "card");
+
+      /* A fleet read that names no card for the route gives up the held height and forgets it. */
+      await visit("srv-head-gone", 58, "card");
+      const goneVisit = await visit("srv-head-gone", 58, "other");
+      const goneRevisit = await visit("srv-head-gone", 58, "other");
+
+      return { narrowFirst, narrowRevisit, bandAfter, widerRevisit, widerNext, wideFirst, wideRevisit, noLayoutFirst, noLayoutSecond, noLayoutRevisit, goneVisit, goneRevisit };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    } finally {
+      fleetGate = null;
+    }
+  })();
+
   let protectionRead = null;
   if (process.argv[3]) {
     const input = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
@@ -734,6 +794,7 @@ try {
     noteSlot,
     noteHeight,
     noteStore,
+    headHeight,
     alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),

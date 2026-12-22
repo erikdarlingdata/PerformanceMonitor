@@ -260,6 +260,48 @@ public sealed class WebTileTruthsTests
         Assert.Equal(JsonValueKind.Number, capped.GetProperty("newest").ValueKind);
     }
 
+    private static JsonElement HeadHeight()
+    {
+        var x = Run().GetProperty("headHeight");
+        Assert.False(x.TryGetProperty("error", out var error), "the page-head cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageHead_HoldsTheHeightItLastDrew_UntilTheCardArrives_AtANarrowAndAWidePageWidth()
+    {
+        // #12734: at a narrow page width the badges and the database button arrive with the card and wrap the range control onto a second line, which grows the head and moves
+        // every panel below it. The head holds the height it last drew for the server (two lines narrow, one line wide) from the first frame of a revisit, and the card releases it.
+        // A first visit holds nothing, and the band's own remembered height is a separate one.
+        var x = HeadHeight();
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("narrowFirst").GetProperty("held").ValueKind);
+        Assert.Equal("141px", x.GetProperty("narrowRevisit").GetProperty("band").GetString());
+        Assert.Equal("58px", x.GetProperty("narrowRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("narrowRevisit").GetProperty("after").GetString());
+        Assert.Equal(141, x.GetProperty("bandAfter").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("wideFirst").GetProperty("held").ValueKind);
+        Assert.Equal("27px", x.GetProperty("wideRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("wideRevisit").GetProperty("after").GetString());
+
+        // The head the card drew replaces the height remembered: the revisit that drew one line still held the last two, the next holds one.
+        Assert.Equal("58px", x.GetProperty("widerRevisit").GetProperty("held").GetString());
+        Assert.Equal("27px", x.GetProperty("widerNext").GetProperty("held").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageHead_GivesUpTheHeldHeight_WhenTheRouteNamesNoCard_AndRemembersNoMeasureThatIsNotAHeight()
+    {
+        // #12734: a fleet read that names no card for the route ends the wait, so the held minimum goes and the height is forgotten. A measure that is not a height (no layout)
+        // is not remembered, so the next visit holds nothing.
+        var x = HeadHeight();
+        Assert.Equal("58px", x.GetProperty("goneVisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("goneVisit").GetProperty("after").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("goneRevisit").GetProperty("held").ValueKind);
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("noLayoutFirst").GetProperty("held").ValueKind);
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("noLayoutSecond").GetProperty("held").ValueKind);
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("noLayoutRevisit").GetProperty("held").ValueKind);
+    }
+
     [Fact]
     public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
     {
