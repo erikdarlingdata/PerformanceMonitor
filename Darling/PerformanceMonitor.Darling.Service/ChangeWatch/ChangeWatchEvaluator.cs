@@ -287,11 +287,10 @@ HAVING sum(delta_execution_count) > 0";
     internal readonly record struct PlanRuntime(long Executions, double ElapsedUs);
 
     /// <summary>
-    /// #6555: the after-window's average duration, in microseconds, at the plan mix of <paramref name="reference"/>, so a
-    /// shift in which plan ran more does not read as a change in speed. A plan in both windows keeps its after-window average
-    /// but takes its share of the shared executions from the reference. A plan that ran only after (the plan change a watch
-    /// is about) keeps its own contribution, and one that ran only before is ignored. With no shared plan, or one plan in
-    /// each window, the result is the plain after-window average.
+    /// #6555: the after-window's average duration (microseconds) at the plan mix of <paramref name="reference"/>, so a change in which
+    /// plan ran more does not read as a change in speed. A shared plan keeps its after average and takes the reference's share of the
+    /// shared executions. An after-only plan keeps its own contribution, a reference-only one is ignored. With no shared plan, or one
+    /// plan in each window, the result is the plain after average.
     /// </summary>
     internal static double AdjustAfterToMix(IReadOnlyDictionary<string, PlanRuntime> reference, IReadOnlyDictionary<string, PlanRuntime> after)
     {
@@ -514,10 +513,9 @@ HAVING sum(delta_execution_count) > 0";
     }
 
     /// <summary>
-    /// #10246: the Query Store queries the engine acted on by itself (a plan automatic plan correction forced or unforced, or a
-    /// hint CE feedback set or cleared, <see cref="ChangeWatchChange.IsAutomatic"/>) in a watch that ALSO holds another kind
-    /// of change. Those moved because a plan regressed (#6550) or the engine retuned them, so the duration measure leaves them
-    /// out. A query a non-automatic change also names stays in. A watch of only automatic changes (closed as
+    /// #10246: the Query Store queries the engine acted on by itself (<see cref="ChangeWatchChange.IsAutomatic"/>) in a watch that
+    /// ALSO holds another kind of change. A regressed plan (#6550) or engine retune moved them, so the duration measure leaves them out.
+    /// A query a non-automatic change also names stays in. A watch of only automatic changes (closed as
     /// <see cref="ChangeWatchStore.ResultAutoPlanCorrection"/> when something moved) and a watch with none return none.
     /// </summary>
     internal static IReadOnlyList<(string Database, long QueryId)> AutoActedQueries(ChangeWatchRow watch)
@@ -814,12 +812,11 @@ HAVING sum(delta_execution_count) > 0";
     }
 
     /// <summary>
-    /// #10253: the instance events of the target that spoil a comparison, from the watch's own restart changes and the
-    /// <c>server_properties</c> snapshots. <c>InWindows</c> is the earliest restart after the before window's start and no
-    /// later than the after window's end (the two windows are on two instances, or one is split). <c>WeekEarlier</c> is the
-    /// earliest event that leaves the week-earlier window on another instance or capacity, or null: a restart inside that
-    /// window, or a resize after it began and no later than the hour before. A plain restart between that window and the hour
-    /// before, or an event at or before its start, leaves the comparison as it is.
+    /// #10253: the instance events that spoil a comparison, from the watch's restart changes and the <c>server_properties</c>
+    /// snapshots. <c>InWindows</c> is the earliest restart after the before window's start and no later than the after window's end.
+    /// <c>WeekEarlier</c> is the earliest event leaving the week-earlier window on another instance or capacity, or null: a restart
+    /// inside that window, or a resize after it began and no later than the hour before. A plain restart between that window and the
+    /// hour before, or an event at or before its start, changes nothing.
     /// </summary>
     internal async Task<(DateTime? InWindows, WeekEarlierBreak? WeekEarlier)> RestartsInComparedSpansAsync(
         NpgsqlConnection connection, ChangeWatchRow watch, DateTime weekStart, DateTime weekEnd, DateTime beforeStart, DateTime afterEnd,
@@ -971,18 +968,17 @@ HAVING sum(delta_execution_count) > 0";
     }
 
     /// <summary>
-    /// #10253: whether the instance's start time has been read since the watch's window ended. A restart late in the window
-    /// reaches <c>server_properties</c> only after a collector run sees the move and the next sweep snapshots, so judging at
-    /// the window's end could compare across an unrecorded restart. Waiting for a snapshot would stall every quiet server (it
-    /// recaptures daily), so a regular run is the evidence. Checked when (1) the server has no snapshot with a start time,
-    /// (2) a snapshot at or after the window's end exists, or (3) a successful run of a start-time collector STARTED at or
-    /// after the window's end and no run since the newest snapshot saw the start time move (<c>identity_epoch_changes=</c>),
-    /// as that run re-arms the snapshot. A later snapshot the SQL rule drops and the exact rule keeps (the repeated hour of a
-    /// fall-back, <see cref="ChangeWatchRestarts.PlausibleStartSql"/>) is such a move too. A watch that already holds a
-    /// restart in its windows is checked. Otherwise it waits until <see cref="StartTimeBoundAsync"/> has passed since the
-    /// window's end, then it is unchecked. A failed read is not caught and never reads as checked: the pass counts the
-    /// attempt (<see cref="ChangeWatchPass.EvaluateDueAsync"/>) and closes the watch as failed at
-    /// <see cref="ChangeWatchStore.MaxAttempts"/>. Run before the watch is claimed, so a wait is never an attempt.
+    /// #10253: whether the instance start time has been read since the watch's window ended. A late restart reaches
+    /// <c>server_properties</c> only after a later collector run and sweep, so judging at window end could compare across an
+    /// unrecorded restart. Snapshots recapture only daily, so a regular run is the evidence. Checked when (1) no snapshot has a start
+    /// time, (2) a snapshot at or after window end exists, or (3) a successful start-time collector run STARTED at or after window end
+    /// and no run since the newest snapshot saw the start time move (<c>identity_epoch_changes=</c>), as that run re-arms the snapshot.
+    /// A later snapshot the SQL rule drops and the exact rule keeps (the repeated hour of a fall-back,
+    /// <see cref="ChangeWatchRestarts.PlausibleStartSql"/>) is such a move too. A watch already holding a restart in its windows is
+    /// checked. Otherwise it waits until <see cref="StartTimeBoundAsync"/> has passed since window end, then it is unchecked.
+    /// A failed read is not caught and never reads as checked: the pass counts the attempt
+    /// (<see cref="ChangeWatchPass.EvaluateDueAsync"/>) and fails the watch at <see cref="ChangeWatchStore.MaxAttempts"/>.
+    /// Runs before the watch is claimed, so a wait is never an attempt.
     /// </summary>
     internal async Task<StartTimeCheck> CheckStartTimeAfterWindowAsync(ChangeWatchRow watch, DateTime nowUtc, CancellationToken cancellationToken = default)
     {

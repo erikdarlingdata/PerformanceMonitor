@@ -49,26 +49,19 @@ public sealed class TimeRangeParseResult
 }
 
 /// <summary>
-/// One line of text to a time range (#5562). The picker's text box, the web module and the shared fixture
-/// (<c>time-range-cases.json</c>) follow this grammar. The text is case-insensitive and commas, extra spaces and
-/// en or em dashes do not matter.
-///
+/// One line of text to a time range (#5562). The text box, web module and <c>time-range-cases.json</c> share this grammar.
+/// Case, commas, extra spaces and en or em dashes do not matter.
 /// <list type="bullet">
-///   <item><b>Relative</b>: <c>45m</c>, <c>12 hours</c>, <c>last 3 days</c>, <c>past 90 min</c>. Units m/min, h/hr, d/day, w/wk, mo/month
-///   (a month is 30 real days). Counts may have a decimal part.</item>
-///   <item><b>Calendar</b>: <c>today</c>, <c>yesterday</c>, <c>this week</c> (<c>wtd</c>), <c>last week</c>, <c>this month</c>
-///   (<c>mtd</c>), <c>last month</c>, <c>this year</c> (<c>ytd</c>), <c>last year</c>, and "previous" works for "last". Weeks start Monday.</item>
-///   <item><b>Fixed</b>: one point or two joined by <c>-</c>, <c>to</c> or <c>until</c>. A point is a date, a time, or both
-///   (<c>Oct 1</c>, <c>10/1/2026</c> month first, <c>2026-10-01</c>, <c>1:00 am</c>, <c>13:00:30</c>, <c>noon</c>, <c>midnight</c>).
-///   One date alone is the whole day, and a date alone as the end includes that whole day. A time alone takes the other end's date,
-///   or the latest day not in the future. A date without a year is the latest such date not in the future.</item>
-///   <item><b>Growing</b>: <c>since 10/1</c>, <c>Oct 2 12pm to now</c>. The end slides with now.</item>
-///   <item><b>Unix</b>: <c>1790852543 - 1791457343</c>; ten digits are seconds, thirteen are milliseconds.</item>
+///   <item>Relative: <c>45m</c>, <c>last 3 days</c>. A month is 30 days, decimals are allowed.</item>
+///   <item>Calendar: <c>today</c>, <c>yesterday</c>, <c>this/last week, month, year</c> (<c>wtd</c>, <c>mtd</c>, <c>ytd</c>,
+///   "previous" for "last"). Weeks start Monday.</item>
+///   <item>Fixed: one point or two joined by <c>-</c>, <c>to</c> or <c>until</c>. Dates are month first. A date alone is the whole
+///   day. A time alone takes the other end's date, else the latest day not in the future. A date without a year is the latest
+///   such date not in the future.</item>
+///   <item>Growing (<c>since 10/1</c>, <c>... to now</c>) and Unix (10 digits seconds, 13 milliseconds).</item>
 /// </list>
-///
-/// <para>Typed wall times resolve through <see cref="DisplayZone.ToUtcBound"/> (the start takes the earliest instant,
-/// the end the latest). Nothing shorter than <see cref="TimeRangeSpec.MinimumSpan"/> is accepted, and nothing is widened.
-/// Pure: the caller gives the now and the zone.</para>
+/// <para>Wall times resolve through <see cref="DisplayZone.ToUtcBound"/> (start earliest, end latest). Spans under
+/// <see cref="TimeRangeSpec.MinimumSpan"/> are refused, never widened.</para>
 /// </summary>
 public static class TimeRangeParser
 {

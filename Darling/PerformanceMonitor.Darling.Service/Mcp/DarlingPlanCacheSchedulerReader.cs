@@ -18,15 +18,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the plan-cache and CPU-scheduler snapshot MCP tools (<see cref="DarlingMcpPlanCacheSchedulerTools"/>): the
-/// same data as the Dashboard's <c>get_plan_cache_bloat</c> / <c>get_cpu_scheduler_pressure</c> and the viewer's
-/// <c>ViewerDataService.PlanCache</c> / <c>ViewerDataService.CpuScheduler</c>. Both are point-in-time snapshots, so each read is the
-/// LATEST: plan-cache is every (cacheobjtype, objtype) group at the newest collection in the window, cpu-scheduler the single newest
-/// row. Stored reads on <c>v_plan_cache_stats</c> / <c>v_cpu_scheduler_stats</c>.
-///
-/// <para>The Dashboard's <c>bloat_level</c> and <c>pressure_level</c> / <c>recommendation</c> are NOT stored columns: they are CASE
-/// derivations in <c>report.plan_cache_bloat</c> / <c>report.cpu_scheduler_pressure</c> (#1410), reproduced here as pure static
-/// helpers.</para>
+/// Stored reads for the plan-cache and CPU-scheduler MCP tools (<see cref="DarlingMcpPlanCacheSchedulerTools"/>), matching the Dashboard
+/// and viewer. Each read is the LATEST snapshot in the window. <c>bloat_level</c>, <c>pressure_level</c> and <c>recommendation</c> are not
+/// stored: the <c>report.plan_cache_bloat</c> / <c>report.cpu_scheduler_pressure</c> CASE logic (#1410) is reproduced here as pure helpers.
 /// </summary>
 internal static class DarlingPlanCacheSchedulerReader
 {
@@ -88,16 +82,10 @@ internal static class DarlingPlanCacheSchedulerReader
     /* ─────────────────────────── cpu scheduler (latest snapshot) ─────────────────────────── */
 
     /// <summary>
-    /// The single most recent CPU-scheduler snapshot for the server IN THE WINDOW (the Dashboard's <c>get_cpu_scheduler_pressure</c>
-    /// TOP 1), bounded as Lite's <c>GetCpuSchedulerSnapshotAsync</c> is (#3541 A10): an unbounded read let a server whose collector
-    /// died a week ago answer "NORMAL" from a week-old row. The window is a SEARCH bound for the newest snapshot, not an aggregate,
-    /// and the anchor makes "what did the scheduler look like at 03:00 Tuesday" answerable. $1 server_id, $2 window start,
-    /// $3 window end (naive UTC).
-    ///
-    /// <para>#5710: the newest <c>collection_time</c> is found first, then ALL of its rows are combined into one
-    /// (<see cref="CpuSchedulerCollectionSql"/>), because a collection can be split across several rows that each cover some
-    /// schedulers: the runnable total is their SUM and the per-scheduler average is that total over <c>scheduler_count</c>. With every
-    /// same-instant row folded, no physical row order can change the answer.</para>
+    /// The newest CPU-scheduler snapshot in the window, a search bound like Lite's <c>GetCpuSchedulerSnapshotAsync</c>, so a stopped
+    /// collector does not answer "NORMAL" from an old row (#3541). A collection can split across rows, so all rows of
+    /// the newest <c>collection_time</c> are
+    /// combined (<see cref="CpuSchedulerCollectionSql"/>, #5710). $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public static readonly string CpuSchedulerPressureSql = $"""
         WITH newest AS
@@ -154,11 +142,10 @@ internal static class DarlingPlanCacheSchedulerReader
     }
 
     /// <summary>
-    /// The CPU-scheduler pressure classification, <c>report.cpu_scheduler_pressure</c>'s CASE (#1410) reproduced: runnable-task queue
-    /// bands first, then the collector's warning flags. The worker-exhaustion flag means a task is waiting for a worker. The proc's
-    /// HIGH arm for workers above 90% of max worker threads is omitted (#8778): the pool keeps idle workers after a burst and system
-    /// task workers fall outside the max, so an idle server can sit above 100%. Same banding as
-    /// <c>CpuSchedulerMetrics.ClassifyCpuPressure</c>, which Lite and the Viewer use.
+    /// <c>report.cpu_scheduler_pressure</c>'s CASE (#1410), banded like <c>CpuSchedulerMetrics.ClassifyCpuPressure</c> (Lite and Viewer).
+    /// The
+    /// worker-exhaustion flag means a task waits for a worker. The proc's HIGH arm for workers above 90% of max is omitted (#8778): idle
+    /// pooled and system task workers can put an idle server above 100%.
     /// </summary>
     public static (string Level, string Recommendation) ClassifyCpuSchedulerPressure(
         int totalRunnableTasks, int totalQueuedRequests,

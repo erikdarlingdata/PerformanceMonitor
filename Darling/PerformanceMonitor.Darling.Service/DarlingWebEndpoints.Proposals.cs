@@ -64,12 +64,12 @@ public static partial class DarlingWebEndpoints
     internal const int ProposalsLimit = 200;
 
     /// <summary>
-    /// Who presses for this request (#7109), from the seat and never the request body: the person whose enabled web identity is the seat's
-    /// owner key (<see cref="PersonDirectoryCommands.WebIdentityOf"/>), else an administrator path. A seat with no owner key (the shared
-    /// token, an older cookie) and a signed-in admin whose key maps to no enabled person are administrator paths. A seat that cannot edit
-    /// (a viewer-role sign-in) presses only as the enabled person its key maps to, because a grant gives the approve power whatever the
-    /// sign-in's role. Null for the reads-only seat and for a viewer-role sign-in with no enabled person. The press API rechecks the
-    /// grant and both presses in its own transaction, so a stale mapping read here is caught there.
+    /// Who presses for this request (#7109), from the seat and never the request body: the person whose enabled web identity is
+    /// the seat's owner key (<see cref="PersonDirectoryCommands.WebIdentityOf"/>), else an administrator path. A seat with no owner
+    /// key (the shared token, an older cookie) and a signed-in admin mapping to no enabled person are administrator paths. A seat
+    /// that cannot edit (a viewer-role sign-in) presses only as the enabled person its key maps to, because a grant gives the
+    /// approve power whatever the role. Null for the reads-only seat and for a viewer-role sign-in with no enabled person. The
+    /// press API rechecks the grant and both presses in its own transaction, which catches a stale mapping.
     /// </summary>
     internal static async Task<(ProposalApprover Approver, PersonRow? Person)?> ProposalApproverForSeatAsync(HttpContext context, NpgsqlDataSource people,
         CancellationToken cancellationToken)
@@ -104,18 +104,18 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The proposal page routes (#7109). <c>GET /api/proposals</c> (newest first, <c>?state=</c> narrows) and <c>GET /api/proposals/{id}</c>
-    /// add the session's press fields: <c>can_press</c>, <c>presses_as</c> (<c>person</c>, <c>administrator</c> or null) and
-    /// <c>press_note</c>. The statement and every other text in a proposal go through <paramref name="dataDetail"/>'s masker: literals are
-    /// replaced under <c>maskLiterals</c>, the statement is withheld under <c>metadataOnly</c>.
-    /// <para><c>POST /api/proposals/{id}/first-press</c> and <c>.../confirm</c> call <see cref="ActionProposalPress"/> with the checks of
-    /// the other web writes, in order, before the store is touched: 415 without <c>application/json</c>, 400 for a body that is not an
-    /// object, 403 unless the session may edit or is a viewer-role sign-in mapped to an enabled person (the host's gate lets exactly
-    /// these two routes through, <see cref="DarlingWebSeat.IsProposalPressPath"/>), 403 when the login an admin write runs on cannot decide
-    /// (<see cref="AgentChangeUndo.CanDecideAsync"/>), 503 before the owner connection is published. The approver comes from the seat
-    /// (<see cref="ProposalApproverForSeatAsync"/>), never the body. The answer is the press result: 200 for <c>first_pressed</c> and
-    /// <c>run</c>, 404 for an unknown proposal, 409 for <c>superseded</c> and every refusal, 502 when the press could not read the
-    /// server or the write failed or lost its reply.</para>
+    /// The proposal page routes (#7109). <c>GET /api/proposals</c> (newest first, <c>?state=</c> narrows) and
+    /// <c>GET /api/proposals/{id}</c> add <c>can_press</c>, <c>presses_as</c> (<c>person</c>, <c>administrator</c> or null) and
+    /// <c>press_note</c>. Every text in a proposal goes through <paramref name="dataDetail"/>'s masker: literals are replaced
+    /// under <c>maskLiterals</c>, the statement is withheld under <c>metadataOnly</c>.
+    /// <para><c>POST /api/proposals/{id}/first-press</c> and <c>.../confirm</c> call <see cref="ActionProposalPress"/> after these
+    /// checks, in order, before the store is touched: 415 without <c>application/json</c>, 400 for a non-object body, 403 unless
+    /// the session may edit or is a viewer-role sign-in mapped to an enabled person (the host's gate lets exactly these two routes
+    /// through, <see cref="DarlingWebSeat.IsProposalPressPath"/>), 403 when the admin write login cannot decide
+    /// (<see cref="AgentChangeUndo.CanDecideAsync"/>), 503 before the owner connection is published. The approver comes from the
+    /// seat (<see cref="ProposalApproverForSeatAsync"/>), never the body. Results: 200 for <c>first_pressed</c> and <c>run</c>,
+    /// 404 for an unknown proposal, 409 for <c>superseded</c> and every refusal, 502 when the press could not read the server or
+    /// the write failed or lost its reply.</para>
     /// </summary>
     internal static void MapProposals(WebApplication app, NpgsqlDataSource postgres, AgentChangeUndo changes, ILogger logger, StoreOwnerSource? ownerSource,
         McpDataDetail dataDetail, bool managedStore = false, WebAdminArm? adminArm = null)

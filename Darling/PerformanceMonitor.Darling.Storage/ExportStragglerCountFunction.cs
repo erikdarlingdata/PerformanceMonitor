@@ -15,27 +15,20 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// <c>collect.export_straggler_count</c>: the count the export's straggler guard needs before it reads a window, the number of other
-/// sessions that still hold an open writing transaction which started before the window's cutoff.
-///
-/// <para>Why a function: the export reads as a login that is not a member of <c>pg_read_all_stats</c> and not the store owner. For
-/// another role's session PostgreSQL shows that login NULL in <c>state</c>, <c>backend_xid</c> and <c>xact_start</c>, so its own
-/// count is always 0 and the guard never waits. The collectors write as the store owner. This function is SECURITY DEFINER, owned
-/// by the role that creates it at service start, so <c>pg_stat_activity</c> shows it the collectors' sessions in full. It returns
-/// one number: no pid, query text or user name leaves it.</para>
-///
-/// <para>Created at service start, not in a versioned migration. Like <see cref="StoreJobRunsFunction"/>, the hourly pass reruns the
-/// <c>CREATE OR REPLACE</c>, so a dropped function returns within the hour. It keeps existing grants.</para>
-///
-/// <para>EXECUTE is revoked from PUBLIC and Darling grants it to no role: no Darling reader calls it and Darling does not know the
-/// export's login. The export's deployment grants it. The export probes for the function and its EXECUTE privilege, and counts from
+/// <c>collect.export_straggler_count</c>: the number of other sessions holding an open writing transaction started before the
+/// window's cutoff, for the export's straggler guard.
+/// <para>The export login is neither a member of <c>pg_read_all_stats</c> nor the store owner, so PostgreSQL shows it NULL in
+/// <c>state</c>, <c>backend_xid</c> and <c>xact_start</c> for the collectors' sessions (they write as the owner) and its own
+/// count is always 0. This function is SECURITY DEFINER, owned by the role that creates it at service start, so it sees them.
+/// It returns one number: no pid, query text or user name leaves it.</para>
+/// <para>Created at service start, not in a versioned migration. Like <see cref="StoreJobRunsFunction"/>, the hourly pass reruns
+/// the <c>CREATE OR REPLACE</c>, which restores a dropped function and keeps existing grants.</para>
+/// <para>EXECUTE is revoked from PUBLIC and Darling grants it to no role: no Darling reader calls it and Darling does not know
+/// the export's login. The export's deployment grants it. The export probes for the function and the privilege, and counts from
 /// <c>pg_stat_activity</c> itself when either is missing.</para>
-///
-/// <para>The search path is pinned to <c>pg_catalog, pg_temp</c>, every object is schema-qualified, and the function is STABLE. The
-/// predicate is the export's <c>StragglerGuard.Sql</c>: same database, not the caller's backend (<c>pg_backend_pid()</c>), a client
-/// backend, not idle, a transaction ID assigned, started before <c>p_collection_to</c>, application name other than
-/// <c>p_exclude_application_name</c>. The exporter cannot reference this assembly, so change this body and
-/// <c>StragglerGuard.Sql</c> together.</para>
+/// <para>The search path is pinned to <c>pg_catalog, pg_temp</c>, every object is schema-qualified, and the function is STABLE.
+/// The predicate mirrors the export's <c>StragglerGuard.Sql</c> and the exporter cannot reference this assembly, so change this
+/// body and <c>StragglerGuard.Sql</c> together.</para>
 /// </summary>
 public static class ExportStragglerCountFunction
 {

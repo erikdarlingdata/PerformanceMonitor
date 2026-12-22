@@ -49,29 +49,23 @@ public enum ExportGrain
 }
 
 /// <summary>
-/// Change-only settings. <paramref name="Key"/> is the identity columns and always includes <c>server_name</c>.
-/// <paramref name="Ignore"/> is carried in the emitted row but not compared: volatile gauges and ids Darling assigns afresh
-/// on every collection. <c>config_id</c> is one (a plain <c>bigint NOT NULL</c> with no identity or <c>nextval</c> default,
-/// so column discovery keeps it): compared, every Darling restart would emit each config as "changed".
-/// <paramref name="EmitOnce"/> emits a key the first time it is seen and never again.
-/// <paramref name="KeyOnly"/> names key columns that are read and hashed into the key but left out of the Parquet file,
-/// even when a column policy would not drop them from the read.
+/// Change-only settings. <paramref name="Key"/> always includes <c>server_name</c>. <paramref name="Ignore"/> is emitted but not
+/// compared: gauges and ids Darling reassigns, such as <c>config_id</c>. <paramref name="EmitOnce"/> emits a key once.
+/// <paramref name="KeyOnly"/> columns are hashed into the key but never written to Parquet.
 /// </summary>
 public sealed record ChangeSpec(IReadOnlyList<string> Key, IReadOnlyList<string> Ignore, bool EmitOnce = false, IReadOnlyList<string>? KeyOnly = null);
 
 /// <summary>
-/// One entry in the optional-tables registry. Immutable: a change of <see cref="Status"/> builds a new record.
+/// One entry in the optional-tables registry. A change of <see cref="Status"/> builds a new record.
 /// </summary>
-/// <param name="Name">The bare table name as it appears in <paramref name="Schema"/>, never qualified and never
-/// colliding with <see cref="ExportOptions.AllTables"/>.</param>
-/// <param name="Schema">The store schema the table lives in: <c>collect</c> or <c>config</c>.</param>
-/// <param name="TimeColumn">The column a window table is filtered on. Null for a snapshot table.</param>
-/// <param name="Kind">Window or snapshot (see <see cref="OptionalTableKind"/>).</param>
-/// <param name="KeyColumns">The dimension key columns of a dimension-kind entry. Empty for window and snapshot tables.</param>
-/// <param name="Group">The roadmap grouping: <c>7a</c> (plain SQL Server/Darling tables), <c>7b</c> (query_snapshots), or
-/// <c>7c</c> (the Postgres store's pg_* tables).</param>
-/// <param name="Status">Where the table sits in the offer pipeline (see <see cref="OptionalTableStatus"/>).</param>
-/// <param name="Note">A one-line note: why the table is here, or what makes it unusual.</param>
+/// <param name="Name">Bare table name, never colliding with <see cref="ExportOptions.AllTables"/>.</param>
+/// <param name="Schema"><c>collect</c> or <c>config</c>.</param>
+/// <param name="TimeColumn">A window table's filter column. Null for a snapshot.</param>
+/// <param name="Kind">See <see cref="OptionalTableKind"/>.</param>
+/// <param name="KeyColumns">A dimension entry's key columns, else empty.</param>
+/// <param name="Group">Roadmap group: <c>7a</c> (plain tables), <c>7b</c> (query_snapshots), <c>7c</c> (pg_*).</param>
+/// <param name="Status">See <see cref="OptionalTableStatus"/>.</param>
+/// <param name="Note">Why the table is here, or what makes it unusual.</param>
 public sealed record OptionalTable(
     string Name,
     string Schema,

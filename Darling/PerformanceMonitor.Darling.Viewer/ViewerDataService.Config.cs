@@ -15,11 +15,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Configuration tab's four latest-snapshot reads, ported from Lite's <c>LocalDataService.Config.cs</c>. Each pulls the
-/// newest capture for one server via <c>capture_time = (SELECT MAX(capture_time) ...)</c> against the config passthrough
-/// views (<c>v_server_config</c>, <c>v_database_config</c>, <c>v_database_scoped_config</c>, <c>v_trace_flags</c>). Column
-/// lists and the database-config reader's incrementing-ordinal mapping match Lite so the grid binds the same properties. Only
-/// <c>server_id</c> ($1) is a parameter, so no naive-UTC handling is needed here.
+/// The Configuration tab's latest-snapshot reads, ported from Lite's <c>LocalDataService.Config.cs</c>, each the newest
+/// capture per server. Column lists and reader ordinals match Lite so the grid binds the same properties.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -75,13 +72,11 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #3999: anchored on the trace_flags collector's newest successful run, not the newest row. A capture that finds every
-    /// flag off writes zero rows (<c>DBCC TRACESTATUS(-1)</c> lists only flags that are ON), so a plain
-    /// <c>capture_time = MAX(capture_time)</c> falls back to an older capture that still had a flag on. The second
-    /// <c>AND</c> decides on the row count of the newest SUCCESS in <c>v_collection_log</c>: 0 rows means every flag was off.
-    /// Timestamps cannot decide it because the service stamps collection_log at a run's end, after its capture rows. No
-    /// SUCCESS row, or a NULL count, falls back to the newest capture. <c>DarlingCurrentConfigReader.TraceFlagsSql</c> and
-    /// Lite's twin carry the same test.
+    /// #3999: anchored on the collector's newest successful run. A capture with every flag off writes zero rows
+    /// (<c>DBCC TRACESTATUS(-1)</c> lists only ON flags), so <c>MAX(capture_time)</c> alone would show an older capture. A
+    /// newest SUCCESS in <c>v_collection_log</c> with 0 rows means all off (timestamps can't decide: the log is stamped at
+    /// run end). No SUCCESS or a NULL count falls back to the newest capture.
+    /// <c>DarlingCurrentConfigReader.TraceFlagsSql</c> and Lite's twin carry the same test.
     /// </summary>
     public const string TraceFlagsSql = """
         SELECT trace_flag, status, is_global, is_session, capture_time
@@ -362,16 +357,11 @@ public class DatabaseConfigRow
 
 
 /// <summary>
-/// One database's Query Store health row (#2319): the latest collected sys.database_query_store_options snapshot.
-/// <see cref="StateDisplay"/> shows one state when actual and desired agree and both when they differ, because desired
-/// READ_WRITE with actual READ_ONLY is the condition this collector exists to surface. <see cref="ReadonlyReasonDisplay"/>
-/// decodes the common bitmask values and falls back to the raw number for unknown bits.
-/// <para>V137 (#3796) added the two capture modes. <see cref="QueryCaptureMode"/> names a plan-churn factory: <c>ALL</c>
-/// captures every compiled query, one-off ad hoc statements included, so the store fills toward its cap. <c>AUTO</c> (the
-/// default since 2019) skips insignificant queries, <c>CUSTOM</c> (2019+) is <c>AUTO</c> with operator thresholds, and
-/// <c>NONE</c> stops capturing. <see cref="WaitStatsCaptureMode"/> is whether per-plan wait statistics are recorded. Both are
-/// the DMV's <c>*_desc</c> spelling and nullable, because NULL is a real state (a row older than the rung, or wait stats on
-/// SQL Server 2016, where the column does not exist), and the <c>*Display</c> properties render it as the absence glyph.</para>
+/// One database's latest Query Store health row (#2319). <see cref="StateDisplay"/> shows both states when actual and
+/// desired differ, since desired READ_WRITE with actual READ_ONLY is what this surfaces.
+/// <see cref="ReadonlyReasonDisplay"/> decodes common bitmask values, else the raw number.
+/// <para>V137 (#3796) capture modes are the DMV's <c>*_desc</c> text. <c>ALL</c> capture is a plan-churn factory. NULL
+/// is a real state (an older row, or wait stats on SQL Server 2016) and displays as the absence glyph.</para>
 /// </summary>
 public class QueryStoreHealthRow
 {

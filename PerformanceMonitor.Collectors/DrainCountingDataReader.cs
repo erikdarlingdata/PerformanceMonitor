@@ -10,24 +10,13 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// A pass-through <see cref="DbDataReader"/> that counts what the drain delivered (#2864).
-///
-/// <para>A wrapper and not a counter in each collector, because dozens of collectors write their own
-/// <c>while (await reader.ReadAsync(...))</c> loop. Decorating the reader means a collector cannot opt out or drift. Nothing in
+/// <para>A wrapper, not a counter per collector, so no collector's own read loop can opt out or drift. Nothing in
 /// <c>PerformanceMonitor.Collectors</c> casts a reader to a provider type, so wrapping is transparent.</para>
-///
-/// <para>A cycle abandoned by the #2673 wall-clock budget stores <c>rows_collected = 0</c>, which is rows STORED. That cannot tell
-/// "the target never sent row 1" from "the target sent 149 rows and then stopped". The count answers that.</para>
-///
-/// <para><see cref="LastReadElapsedMs"/> is the diagnostic, because a row count alone cannot separate "streaming steadily but
-/// slowly" from "delivered everything then hung". Subtracting it from the drain time gives how long the reader sat with nothing
-/// arriving, and a stalled stream and a slow one want different fixes.</para>
-///
-/// <para><see cref="PayloadBytes"/> counts UTF-16 bytes returned by the string and binary getters only. It is NOT the wire size,
-/// which no <see cref="DbDataReader"/> exposes, and it excludes numeric columns and framing. The collectors this serves are
-/// dominated by one large text column (plan XML), so string bytes approximate the payload.</para>
-///
-/// <para>Cost: one increment and one <see cref="Stopwatch"/> read per row, plus a length add per string column. The stopwatch is
-/// the caller's, already running for the drain phase.</para>
+/// <para>A cycle abandoned by the #2673 wall-clock budget stores <c>rows_collected = 0</c> (rows STORED), so this count tells
+/// "never sent row 1" from "sent rows then stopped". Drain time minus <see cref="LastReadElapsedMs"/> shows how long nothing
+/// arrived: a stalled stream and a slow one want different fixes.</para>
+/// <para><see cref="PayloadBytes"/> counts UTF-16 bytes from the string and binary getters only: not wire size (no
+/// <see cref="DbDataReader"/> exposes it), excluding numeric columns and framing. Plan XML dominates, so it approximates payload.</para>
 /// </summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Design", "CA1010:Generic interface should also be implemented",

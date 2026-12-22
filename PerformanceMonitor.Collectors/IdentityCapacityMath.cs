@@ -31,18 +31,11 @@ public readonly record struct IdentityBand(string Band, string? Reason);
 public readonly record struct IdentityExhaustion(double StepsPerDay, double DaysLeft);
 
 /// <summary>
-/// The identity capacity arithmetic for #6875 (<c>identity_capacity</c>), pure so the collector's filter and the
-/// readers share one definition.
-///
-/// <para>A column issues values from its seed toward the end its increment moves to: the type's maximum for a positive
-/// increment, its minimum for a negative one. An <c>int</c> seeded at 1 has 2,147,483,647 values, one seeded at
-/// -2,147,483,648 has 4,294,967,296, and a <c>smallint</c> counting down from -1 has 32,768. The percent is against
-/// that and not the whole type range.</para>
-///
-/// <para><c>last_value</c> is NULL until the first insert: nothing is used, whatever the seed.</para>
-///
-/// <para><c>tinyint</c> is 0 to 255, <c>smallint</c>, <c>int</c> and <c>bigint</c> are their signed ranges, and
-/// <c>decimal(p,0)</c> and <c>numeric(p,0)</c> are -(10^p - 1) to 10^p - 1. Any other type returns null.</para>
+/// The identity capacity arithmetic for #6875 (<c>identity_capacity</c>), pure so the collector's filter and the readers share it.
+/// <para>The percent is of the values from the seed to the type's end in the increment's direction (maximum if positive,
+/// minimum if negative), not the whole type range. <c>last_value</c> is NULL until the first insert: nothing is used.</para>
+/// <para><c>tinyint</c> is 0 to 255, <c>smallint</c>, <c>int</c> and <c>bigint</c> are signed, <c>decimal(p,0)</c> and
+/// <c>numeric(p,0)</c> are -(10^p - 1) to 10^p - 1. Any other type returns null.</para>
 /// </summary>
 public static class IdentityCapacityMath
 {
@@ -84,11 +77,10 @@ public static class IdentityCapacityMath
     public const string ReasonDays = "days";
 
     /// <summary>
-    /// The band of a column from both grades, the worse one winning (#8818): the percent used against
-    /// <paramref name="warningPercent"/> and <paramref name="criticalPercent"/>, and the days left against
-    /// <see cref="WarningDays"/> and <see cref="CriticalDays"/>. A column filling fast is near the end whatever its
-    /// percent. A null <paramref name="daysLeft"/> (one sample, no movement, a reseed) grades the percent alone. The reason
-    /// is "percent" or "days" (percent when both set the band), and null when the band is ok.
+    /// A column's band, the worse of two grades (#8818): percent used against <paramref name="warningPercent"/> and
+    /// <paramref name="criticalPercent"/>, and days left against <see cref="WarningDays"/> and <see cref="CriticalDays"/>.
+    /// A null <paramref name="daysLeft"/> (one sample, no movement, a reseed) grades the percent alone. The reason is "percent" or
+    /// "days" (percent when both set the band), null when ok.
     /// </summary>
     public static IdentityBand Grade(double percentUsed, double? daysLeft, double warningPercent = WarningPercent, double criticalPercent = CriticalPercent)
     {
@@ -197,13 +189,11 @@ public static class IdentityCapacityMath
     }
 
     /// <summary>
-    /// Days until the column is full, from two samples of <c>last_value</c> (#6875). The rate is the values issued per day
-    /// toward the end the increment moves to, <c>(new - old) / |increment| / days</c>, and the days left are
-    /// <see cref="IdentityCapacity.Remaining"/> at the newer sample over that rate. The arithmetic is integer
-    /// (<see cref="BigInteger"/>, to the tick) until the final division, so a <c>decimal(38,0)</c> value is exact.
-    ///
-    /// <para>Null when there is nothing to divide: a missing sample, no time between samples, a value that did not move,
-    /// one that moved away from the end (a reseed, or the other increment sign), or a type with no capacity.</para>
+    /// Days until the column is full, from two samples of <c>last_value</c> (#6875): the values issued per day toward the end the
+    /// increment moves to, <c>(new - old) / |increment| / days</c>, divided into <see cref="IdentityCapacity.Remaining"/> at the newer
+    /// sample. Integer (<see cref="BigInteger"/>) until the final division, so a <c>decimal(38,0)</c> value is exact.
+    /// <para>Null for a missing sample, no time between samples, a value that did not move or moved away from the end (a reseed, or
+    /// the other increment sign), or a type with no capacity.</para>
     /// </summary>
     public static IdentityExhaustion? EstimateExhaustion(
         string? dataType, int precision, BigInteger seed, BigInteger increment,

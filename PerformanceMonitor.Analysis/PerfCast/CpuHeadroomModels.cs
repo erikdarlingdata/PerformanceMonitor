@@ -137,13 +137,12 @@ public sealed record CpuLevelStep(
     string Sentence);
 
 /// <summary>
-/// The per-server queries multiplier check (#10524): the hourly mean CPU fitted against Batch Requests/sec on the quieter 80% of hours
-/// by load, judged on the busiest 20%. <paramref name="Slope"/> moves the projected mean, which is held at or under the projected 95th
-/// percentile. <paramref name="P95Slope"/> moves the projected 95th percentile and its band: its own slope when its fit passes the same
-/// check (<paramref name="P95FitHolds"/>), else the larger of that slope and <paramref name="Slope"/>. With
-/// <paramref name="P95FitHolds"/> false there is no reach with growth, no date from growth and no quiet answer past today's queries,
-/// and below 1x the 95th percentile and its band do not move (#10796). <paramref name="P95FitFailure"/> names the failed part of that
-/// check (#10852), None when it holds or did not run.
+/// The queries multiplier check (#10524): hourly mean CPU fitted against Batch Requests/sec on the quieter hours, judged on the busiest.
+/// <paramref name="Slope"/> moves the projected mean, held at or under the projected 95th percentile. <paramref name="P95Slope"/> moves the
+/// 95th percentile and its band: its own fit's slope when that passes (<paramref name="P95FitHolds"/>), else the larger of it and
+/// <paramref name="Slope"/>. When false there is no reach or date from growth, no quiet answer past today's queries, and below 1x the 95th
+/// percentile and band do not move (#10796). <paramref name="P95FitFailure"/> names the failed part (#10852), None when it holds or did not
+/// run.
 /// </summary>
 public sealed record QueriesMultiplierCheck(
     bool Passed,
@@ -196,17 +195,16 @@ public static class P95FitFailureWords
 }
 
 /// <summary>
-/// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty apart from
-/// <paramref name="Summary"/> (state NoData), when the history holds no hour to project from. The summary's today's use is the highest
-/// hourly 95th percentile in the 24 hours before the as-of time, in percent of today's CPUs, null with a today_use assumption when those
-/// hours hold no counted hour. <paramref name="Hours"/> is empty on a quiet answer, which carries only its sentence.
-/// <paramref name="QueriesMultiplierApplied"/> is the requested multiplier clamped to the highest offered when the check passes, else 1.
-/// <paramref name="ProjectedWeeklyPeak"/> is the highest projected hourly 95th percentile over the lookahead at that multiplier, to 2
-/// places, the peak in the headroom sentence. <see cref="UnroundedPeakPercent"/> and <see cref="UnroundedTodayPeakPercent"/> are the
-/// same peak unrounded, at that multiplier and at today's queries. <paramref name="BandMeasured"/> is false when the history is too thin
-/// for a band: the band fields of <paramref name="Hours"/> then equal the projection and a consumer shows no band.
-/// <paramref name="CpuCountChanges"/> lists at most <see cref="CpuHeadroomEngine.MaxCpuCountChangesListed"/> changes, the first and the
-/// newest, and <see cref="CpuCountChangesLeftOut"/> counts the rest (#10640).
+/// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> set means no hour to project from, and only
+/// <paramref name="Summary"/> (state NoData) is filled. The summary's today's use is the highest hourly 95th percentile in the 24 hours
+/// before as-of, in percent of today's CPUs, null (with a today_use assumption) with no counted hour.
+/// <paramref name="Hours"/> is empty on a quiet answer. <paramref name="QueriesMultiplierApplied"/> is the request
+/// clamped to the highest offered when the check passes, else 1. <paramref name="ProjectedWeeklyPeak"/> is the highest
+/// projected hourly 95th percentile over the lookahead at that multiplier, rounded. <see cref="UnroundedPeakPercent"/>
+/// and <see cref="UnroundedTodayPeakPercent"/> are unrounded, at that multiplier and at today's queries. With
+/// <paramref name="BandMeasured"/> false (history too thin) the band fields of <paramref name="Hours"/> equal the
+/// projection and a consumer shows no band. <paramref name="CpuCountChanges"/> lists the first and newest changes, up
+/// to <see cref="CpuHeadroomEngine.MaxCpuCountChangesListed"/>, and <see cref="CpuCountChangesLeftOut"/> counts the rest (#10640).
 /// </summary>
 public sealed record CpuProjection(
     string? NoProjectionReason,

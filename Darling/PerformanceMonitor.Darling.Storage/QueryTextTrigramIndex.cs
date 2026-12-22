@@ -138,11 +138,10 @@ public sealed class QueryTextTrigramIndexTracker
     public int SampleBuildsStarted { get { lock (_gate) { return _sampleBuildsStarted; } } }
 
     /// <summary>
-    /// Sets whether the option is on, as resolved: the store's value when its column holds one, else <c>darling.json</c>'s (#8978). The pass
-    /// calls it at the start of every pass, and the worker calls it with <paramref name="optionSource"/> when it loads <c>darling.json</c>
-    /// (before it migrates the store) and each time it applies the store's config, so the health read carries the option from process start.
-    /// Once called, a later <see cref="ConfigureFromFile"/> is ignored. Until either is called the tracker is unconfigured and
-    /// <see cref="QueryTextTrigramIndex.Classify"/> reports <see cref="TrigramIndexStatus.Unconfigured"/>, never Off or DropPending.
+    /// Sets the resolved option: the store's value when set, else <c>darling.json</c>'s (#8978). Called at process start and
+    /// on each config apply, so health carries it early. A later <see cref="ConfigureFromFile"/> is ignored. Until either
+    /// is called, <see cref="QueryTextTrigramIndex.Classify"/> reports <see cref="TrigramIndexStatus.Unconfigured"/>, never
+    /// Off or DropPending.
     /// </summary>
     public void Configure(bool enabled, string? optionSource = null)
     {
@@ -263,16 +262,16 @@ public sealed class QueryTextTrigramIndexTracker
 }
 
 /// <summary>
-/// The opt-in trigram index on <c>collect.query_text_dim.query_text</c> (#7674). Off by default (3.1 GB and a 16.6 minute build on the
-/// largest field store), never built by a migration rung, and dropped when the option goes off.
-/// <para>The Query Store text has its own index, option and tracker (<see cref="QueryStoreTextTrigramIndex"/>).</para>
-/// <para><see cref="RunPassAsync"/> reads the catalog and acts once. It drops the index when the option is off or the index is INVALID, does
-/// nothing when it is valid or another backend is building, and otherwise creates <c>pg_trgm</c>
-/// (<see cref="TrigramIndexStatus.WaitingOnExtension"/> when the login cannot) and builds. A failed build drops its INVALID leftover
-/// (every write still maintains it) and waits <see cref="Backoff"/>.</para>
-/// <para>#7849: <see cref="SampleIndexName"/> on <c>collect.query_stats</c> is built after the trigram index is valid and dropped with it.
-/// A hypertable refuses CONCURRENTLY, so on TimescaleDB the build is <c>WITH (timescaledb.transaction_per_chunk)</c> and the drop is a
-/// plain <c>DROP INDEX</c>.</para>
+/// The opt-in trigram index on <c>collect.query_text_dim.query_text</c> (#7674): off by default, never built by a
+/// migration rung, dropped when the option goes off. Query Store text has its own index, option and tracker
+/// (<see cref="QueryStoreTextTrigramIndex"/>).
+/// <para><see cref="RunPassAsync"/> does nothing while another backend builds on the table. Otherwise it drops the
+/// index when the option is off and keeps a valid one. Else it creates <c>pg_trgm</c> (<see cref="TrigramIndexStatus.WaitingOnExtension"/>
+/// when the login cannot), drops an INVALID index and builds. A failed build drops its INVALID leftover (every write
+/// still maintains it) and waits <see cref="Backoff"/>.</para>
+/// <para>#7849: <see cref="SampleIndexName"/> on <c>collect.query_stats</c> is built after the trigram index is valid
+/// and dropped with it. A hypertable refuses CONCURRENTLY, so on TimescaleDB the build is
+/// <c>WITH (timescaledb.transaction_per_chunk)</c> and the drop is a plain <c>DROP INDEX</c>.</para>
 /// </summary>
 public static class QueryTextTrigramIndex
 {
@@ -576,11 +575,10 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
     }
 
     /// <summary>
-    /// #7849: the sample index on <see cref="SampleTableName"/>, once the trigram index is valid. Valid: nothing, and the tracker's failure
-    /// record is cleared so the health read says <c>Ready</c>. A build running in another backend, or inside the wait after a failed build:
-    /// nothing. An INVALID leftover (a per-chunk build that stopped part way, or an interrupted <c>CONCURRENTLY</c> build) is dropped first.
-    /// Then the build, in the form the table calls for (<see cref="CreateSampleIndexSql"/>). A failed build is recorded on the tracker with
-    /// the trigram build's backoff and its leftover is dropped at once.
+    /// #7849: the sample index on <see cref="SampleTableName"/>, once the trigram index is valid. A valid one clears the
+    /// tracker's failure record so health says <c>Ready</c>. Nothing happens while another backend builds or during the
+    /// backoff. An INVALID leftover is dropped before the build. A failed build shares the trigram build's backoff and its
+    /// leftover is dropped at once.
     /// </summary>
     private static async Task EnsureSampleIndexAsync(
         NpgsqlDataSource postgres, NpgsqlConnection connection, TrigramCatalogState state, QueryTextTrigramIndexTracker tracker, DateTime utcNow,

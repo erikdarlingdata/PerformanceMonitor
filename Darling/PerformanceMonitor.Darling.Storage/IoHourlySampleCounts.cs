@@ -11,27 +11,12 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V331 (#10226): the hourly sample-count hierarchical continuous aggregates over <c>collect.query_stats_io_hourly</c> and
-/// <c>collect.procedure_stats_io_hourly</c>, the io siblings of <see cref="IntervalHourlySampleCounts"/>, with the same
-/// columns and refresh. <see cref="IntervalRollupCountGuard"/> reads them when the middle hours read the io hourly. The io
-/// hourly is a separate materialization from the interval hourly, so neither parent's child says anything about the other.
-/// <para>Shaped like the interval children, with <c>timescaledb.materialized_only = true</c> and <c>WITH NO DATA</c>. The
-/// rung creates each child only where its parent is a continuous aggregate. A fresh TimescaleDB store reaches the rung before
-/// the service creates the parents, so the ensure sweep after the ladder creates the children
-/// (<see cref="TimescaleSupport.OffGridAggregates"/>), and the refresh policy (<see cref="AddQueryStatsRefreshPolicySql"/>)
-/// fills them.</para>
-/// <para>Each child refreshes after its parent's run can end by the recorded ceiling
-/// (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>). The procedure child refreshes at :11, the
-/// first minute after the grid's :05 to :10 that no grid refresh or compression policy takes, between the light band and the
-/// heaviest refresh at :14 (the frozen interval children that held :13 and :14,
-/// <see cref="TimescaleSupport.FrozenRollupAggregates"/>, refresh no more). The query child refreshes four minutes after its
-/// parent's <see cref="TimescaleSupport.QueryStatsIoHourlyRefreshMinute"/> (#11477,
-/// <see cref="QueryStatsRefreshMinute"/>), inside the window the compression grid already excludes. The two io children read
-/// and write different relations, so the grid need not keep them apart.</para>
-/// <para>The query child takes its parent's <see cref="TimescaleSupport.QueryStatsIoHourlyEndOffset"/> so an hour that lands
-/// in the parent lands in the child on its next run, and the guard reads the child for it. The procedure child keeps the
-/// one-hour offset. Retention is <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's, and each child is a
-/// leaf read only by the guard.</para>
+/// V331 (#10226): hourly sample-count continuous aggregates over the io hourly rollups, siblings of
+/// <see cref="IntervalHourlySampleCounts"/>, read by <see cref="IntervalRollupCountGuard"/>. Created only where the parent is a
+/// continuous aggregate (a fresh store gets them from the ensure sweep).
+/// <para>Each refreshes after its parent's run can end: the procedure child at a minute no grid refresh or compression uses, the
+/// query child after its parent's (#11477). The query child takes its parent's end offset so a landed hour reaches it on the next
+/// run.</para>
 /// </summary>
 public static class IoHourlySampleCounts
 {
