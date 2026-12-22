@@ -16,35 +16,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-query-shape execution statistics, the Postgres counterpart of <see cref="QueryStatsCollector"/>. On Aurora it reads
-/// <c>aurora_stat_statements(false)</c>, which is <c>pg_stat_statements</c> plus Aurora-only columns. On any other
-/// PostgreSQL it reads <c>pg_stat_statements(false)</c> and reports the Aurora-only columns as NULL (#2625). The function
-/// form is used because the view behind it is <c>pg_stat_statements(true)</c>, and showtext loads the whole query-text
-/// file (#7783).
-/// <para>Aurora splits <c>shared_blks_read</c> into <c>storage_blks_read</c> (the storage volume), <c>orcache_blks_hit</c>
-/// (the local NVMe Optimized Reads tier) and local, so a community-style cache-hit ratio is misleading there. It also
-/// reports peak memory per statement.</para>
-/// <para>NULL is load-bearing: the Aurora-only columns are NULL rather than zero on the vanilla path, because zero would
-/// claim Aurora measured no storage reads. Every consumer already tolerates NULL.</para>
-/// <para>A row with zero calls since the last cycle is not shipped, because <c>pg_stat_statements</c> has no server-side
-/// filter for "changed since I last looked" and rewriting every tracked shape each cycle grew the table without bound.
-/// The lever is row count, since most statements are idle in any given minute.</para>
-/// <para>The calls delta decides, computed in <see cref="ReadAsync"/> and not <c>WritePayload</c>, because the write loop
-/// starts the binary-import row before <c>WritePayload</c> runs (see <c>DarlingCollectorRunner</c>). A first sighting and a
-/// counter reset both report interval 0 beside delta 0 and both ship (see <see cref="CollectorDeltaCalculator"/>). Only
-/// delta 0 with interval &gt; 0 means the statement ran zero times, and calls alone decides it, because
-/// <c>pg_stat_statements</c> advances every other counter only when calls advances.</para>
-/// <para>The <c>total_exec_time</c> and <c>rows</c> deltas are still computed for every row, including skipped ones,
-/// because <see cref="CollectorDeltaCalculator"/> refreshes a series' timestamp only when it is called. Skipping the call
-/// would leave a stale baseline, and the next active cycle could exceed
-/// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> and report a false reset. Only the output is gated.</para>
-/// <para>No top-N cap is added: the measured growth driver was idle repeats, not a large active population.</para>
-/// <para>This is also the statements-epoch carrier (#3653). The query carries <c>pg_stat_statements_info.stats_reset</c> as
-/// its last column, and <see cref="ReadAsync"/> hands it to <see cref="ServerEpoch.ObserveStatements"/> off the first row,
-/// BEFORE that row's subtraction. <c>pg_stat_statements_reset()</c>, a crash that lost the saved statistics, or an endpoint
-/// that reaches another instance restart the counters without changing a key. An epoch forgets only this family's baselines
-/// on the pass that sees it, which covers rows whose counters rose past a stale baseline, records when the counters
-/// restarted, and adds a note to the run's collection_log row.</para>
+/// Per-query-shape statistics, the Postgres twin of <see cref="QueryStatsCollector"/>: <c>aurora_stat_statements(false)</c> on
+/// Aurora, else <c>pg_stat_statements(false)</c> (#2625). The function form avoids loading the query-text file (#7783).
+/// <para>Aurora splits <c>shared_blks_read</c> into storage and local-cache hits, so a community cache-hit ratio misleads.
+/// Aurora-only columns are NULL on vanilla: zero would claim Aurora measured none.</para>
+/// <para>A shape with zero calls since last cycle is not shipped. Only delta 0 with interval &gt; 0 means that: first sightings
+/// and resets report interval 0 and ship. Calls alone decides. It is computed in <see cref="ReadAsync"/>, because the write
+/// loop starts the import row before <c>WritePayload</c>.</para>
+/// <para>Deltas are still computed for skipped rows, since <see cref="CollectorDeltaCalculator"/> refreshes a series only when
+/// called, and a stale baseline reads as a false reset.</para>
+/// <para>Statements-epoch carrier (#3653): <see cref="ReadAsync"/> passes <c>stats_reset</c> to
+/// <see cref="ServerEpoch.ObserveStatements"/> off the first row BEFORE its subtraction. A reset, lost statistics or another
+/// instance restart counters without changing a key, and the epoch forgets only this family's baselines.</para>
 /// </summary>
 public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<PgStatementStatsCollector.Row>
 {
@@ -408,25 +391,18 @@ AND   queryid IS NOT NULL";
     public override string TargetTable => "pg_statement_stats";
 
     /// <summary>
-    /// Every PostgreSQL target (#2625). The source (Aurora's function or the vanilla view) is a <see cref="BuildQuery"/>
-    /// decision. <c>AppliesTo</c> means permanent incapability, and stock PostgreSQL can report per-statement statistics.
-    /// <para><c>pg_stat_statements</c> is not installed by default, so a target without it fails with SQLSTATE 42P01 and lands
-    /// in the ObjectMissing vocabulary, the actionable answer (CREATE EXTENSION), as <c>pg_wait_sampling</c> and
-    /// <c>pg_kernel_stats</c> do.</para>
+    /// Every PostgreSQL target (#2625): <c>AppliesTo</c> means permanent incapability. A target without
+    /// <c>pg_stat_statements</c> fails with 42P01 and lands in ObjectMissing (CREATE EXTENSION).
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// The view this reads is the extension's, and the module has to be preloaded before a <c>CREATE EXTENSION</c> for it
-    /// does anything.
-    /// <para><c>pg_stat_statements_info</c> is a COMPANION the extension gains at 1.9 (#3818), so a 42P01 naming it means the
-    /// extension is present below 1.9 (remedy <c>ALTER EXTENSION pg_stat_statements UPDATE</c>), not missing. The query reads
-    /// the companion in the select list and the base object in FROM, the order the declaration's inference depends on (see
-    /// <see cref="PgExtensionDependency.Companions"/>). The read is gated on the relation's existence and cannot raise
-    /// that 42P01, and the declaration stays for the stored sentence and the next companion.</para>
-    /// <para><c>AuroraNativeAlternative</c> (#3830): an Aurora target can have no <c>pg_extension</c> row for
-    /// <c>pg_stat_statements</c> and still be productive, because it reads <c>aurora_stat_statements()</c>, which needs no
-    /// extension. The missing row costs only the companion, so the remedy there is an optional <c>CREATE EXTENSION</c>.</para>
+    /// The extension must be preloaded before <c>CREATE EXTENSION</c> does anything.
+    /// <para><c>pg_stat_statements_info</c> arrives at 1.9 (#3818), so a 42P01 naming it means an older extension
+    /// (<c>ALTER EXTENSION ... UPDATE</c>). The query reads it in the select list and the base object in FROM, the order
+    /// <see cref="PgExtensionDependency.Companions"/> inference depends on. The read is gated on the relation's existence.</para>
+    /// <para><c>AuroraNativeAlternative</c> (#3830): Aurora reads <c>aurora_stat_statements()</c> without the extension, so only
+    /// the companion is missing and <c>CREATE EXTENSION</c> is optional.</para>
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]
     {

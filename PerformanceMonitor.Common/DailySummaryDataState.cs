@@ -12,21 +12,10 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Whether a daily-summary row's counts are a MEASUREMENT of that day or the shape retention left behind
-    /// (#3541 A9).
-    ///
-    /// <para><b>The defect this names.</b> The daily aggregate's day spine is a UNION over nine sources, and
-    /// each source is <c>LEFT JOIN</c>ed and <c>COALESCE</c>d to zero. The sources age out at DIFFERENT
-    /// horizons: the per-signal collector tables at their 30-day default, the collection log at twice that,
-    /// the alert log at ninety days. So for every day between the shortest horizon and the longest, the spine
-    /// still has the day (the collection log or an alert still holds a row for it) while every signal the
-    /// band reads — deadlocks, blocking, CPU, memory — has been purged, and the COALESCE renders each of them
-    /// as a measured zero. Measured zeros band Healthy. A 366-day range therefore painted the purged months
-    /// green, under a description that said a returned day meant collection happened and a quiet day was a
-    /// healthy one.</para>
-    ///
-    /// <para>Shared by both SKUs so the two products, and the MCP tools and the calendar within each, make
-    /// the SAME decision from the same two inputs: the day, and the store's retention horizon.</para>
+    /// Whether a daily-summary row's counts measure that day or are what retention left behind (#3541).
+    /// <para>The aggregate's sources are <c>LEFT JOIN</c>ed and <c>COALESCE</c>d to zero and age out at different horizons, so a
+    /// purged day still in the collection or alert log would read as measured zeros and band Healthy.</para>
+    /// <para>Shared by both SKUs and their MCP tools and calendars.</para>
     /// </summary>
     public enum DailySummaryDataState
     {
@@ -63,20 +52,14 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// The state of one returned day. Only the two past-horizon states withhold the band.
-        ///
-        /// <para>The horizon test comes first: the collection log outlives the signals, so <c>runs &gt; 0</c> alone
-        /// would call every purged day with a surviving run record collected.</para>
-        ///
-        /// <para>A day before the horizon that still has signal rows is <see cref="DailySummaryDataState.PastHorizon"/>,
-        /// not purged. The horizon is arithmetic and a purge is an event that may not have happened (daily sweep,
-        /// TimescaleDB chunk drops, the rollup-coverage gate holding a table's purge).</para>
+        /// <para>The horizon test comes first because the collection log outlives the signals. A day past the horizon with signal
+        /// rows is <see cref="DailySummaryDataState.PastHorizon"/>: the purge may not have run yet.</para>
         /// </summary>
         /// <param name="summaryDate">The day the row describes (UTC date).</param>
         /// <param name="collectionRuns">Collector runs of every status the collection log holds for the day.</param>
-        /// <param name="signalSourcesPresent">How many of the <see cref="SignalSourceCount"/> signal sources hold
-        /// at least one row for the day, the aggregate's <c>signal_sources_present</c> column.</param>
-        /// <param name="retentionHorizon">The oldest UTC day the shortest-lived signal source still holds, see
-        /// <see cref="HorizonFor"/>.</param>
+        /// <param name="signalSourcesPresent">How many of the <see cref="SignalSourceCount"/> signal sources hold a row for the
+        /// day.</param>
+        /// <param name="retentionHorizon">The oldest UTC day the shortest-lived source still holds, see <see cref="HorizonFor"/>.</param>
         public static DailySummaryDataState StateFor(DateTime summaryDate, long collectionRuns, int signalSourcesPresent, DateTime retentionHorizon)
         {
             if (summaryDate.Date < retentionHorizon.Date)
@@ -86,14 +69,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The oldest UTC day on which every signal the band reads is still present, from the shortest retention.
-        ///
-        /// <para>It is the DATE of the purge cutoff. Exact on the TimescaleDB path (a day's chunk drops only when its
-        /// end passes the cutoff), at most one partial day generous on the DELETE path, so a day with real rows is
-        /// never called purged.</para>
-        ///
-        /// <para>The clock is the reader's wall clock, never the caller's <c>as_of</c>: a purge is a wall-clock event,
-        /// and a backdated anchor must not un-purge a table.</para>
+        /// The oldest UTC day every signal the band reads is still present: the DATE of the shortest retention's cutoff, at most a
+        /// partial day generous on the DELETE path, so a day with rows is never called purged.
+        /// <para>The clock is the reader's wall clock, never <c>as_of</c>: a backdated anchor must not un-purge a table.</para>
         /// </summary>
         public static DateTime HorizonFor(DateTime utcNow, int shortestRetentionDays)
         {

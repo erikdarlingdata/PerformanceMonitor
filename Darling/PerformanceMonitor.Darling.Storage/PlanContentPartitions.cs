@@ -19,22 +19,14 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V362 (#11516): plan content is stored in <c>collect.plan_content</c>, partitioned by day, and each plan's stamp
-/// (<c>collect.query_plan_dim_seen</c>) records its day in <c>content_day</c>. A NULL <c>content_day</c> means the content is still in
-/// <c>collect.query_plan_dim</c>.
-///
-/// <para><b>The rung.</b> Catalog only: the nullable column, the empty partitioned parent with a unique index on (digest, day), a DEFAULT partition, the
-/// day partitions for yesterday through three days ahead (UTC), and the generated view <c>v_query_stats</c> re-emitted with the routed read
-/// (<see cref="PayloadDimensions.RoutedPlanContentJoins"/>). Every stamp keeps a NULL <c>content_day</c> until a writer routes it.</para>
-///
-/// <para><b>One row per (digest, day).</b> The unique index lets the planner remove the view's join to <c>plan_content</c> for a reader that selects no
-/// plan column. Every writer inserts with <c>ON CONFLICT (digest, day) DO NOTHING</c> and routes the stamp to the row there.</para>
-///
-/// <para><b>Partitions.</b> <c>plan_content_pYYYYMMDD</c> and <c>plan_content_default</c>, each with <see cref="PartitionOptions"/> from its CREATE: a
-/// partition is written once and never updated, so vacuum visits it for visibility and freezing only. The parent takes no storage parameters
-/// (PostgreSQL refuses them on a partitioned table).</para>
-///
-/// <para><b>An older build</b> reads and writes <c>query_plan_dim</c> and leaves <c>content_day</c> NULL. The rollback line is in <c>docs/darling/admin.md</c>.</para>
+/// V362 (#11516): plan content lives in <c>collect.plan_content</c>, partitioned by day, with each stamp's day in
+/// <c>collect.query_plan_dim_seen.content_day</c>. NULL means still in <c>collect.query_plan_dim</c>.
+/// <para>The rung is catalog only and adds the routed read to <c>v_query_stats</c>
+/// (<see cref="PayloadDimensions.RoutedPlanContentJoins"/>).</para>
+/// <para>The unique (digest, day) index lets the planner drop the view's join when no plan column is selected. Writers
+/// insert <c>ON CONFLICT (digest, day) DO NOTHING</c>.</para>
+/// <para>Partitions take <see cref="PartitionOptions"/> at CREATE. The partitioned parent cannot take storage parameters.</para>
+/// <para>An older build leaves <c>content_day</c> NULL. Rollback is in <c>docs/darling/admin.md</c>.</para>
 /// </summary>
 public static class PlanContentPartitions
 {
@@ -278,18 +270,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     }
 
     /// <summary>
-    /// Creates every missing day partition from today less <see cref="RungDaysBack"/> through today plus <see cref="RungDaysAhead"/> (UTC), each in its own
-    /// transaction under a 5 s <c>lock_timeout</c>. A 55P03 or deadlock leaves the rest for the next pass.
-    /// PostgreSQL refuses to create or attach a partition while DEFAULT holds rows in its range, so a day DEFAULT holds rows for is built as a standalone
-    /// table, DEFAULT's rows for that day are moved into it and it is attached, all in one transaction (#11516).
-    ///
-    /// <para><b>The walk.</b> The rung days come first, oldest first, then other days DEFAULT holds rows for (a backdated collection timestamp can land in
-    /// any day), at most <see cref="DrainDaysPerPass"/> a pass. A rung day DEFAULT holds rows for is read apart from that cap and always takes the drain
-    /// path, because the plain CREATE fails with 23514. A failure that is not lock contention is logged and the walk goes on, so one drain day that cannot
-    /// move never keeps the days ahead from being created. A lock timeout or deadlock ends the walk with <c>RetryLater</c>.</para>
-    ///
-    /// <para><b>A row that arrives after the scan (#11554).</b> A writer can commit a row into DEFAULT between the scan and the plain CREATE, which then fails
-    /// with 23514. The day is built again in the same pass through the move path. <paramref name="afterDefaultScan"/> is a test seam that runs after the scan.</para>
+    /// Creates the missing day partitions, each in its own transaction under a short <c>lock_timeout</c>. 55P03 or a deadlock
+    /// ends the walk with <c>RetryLater</c>. PostgreSQL refuses a partition while DEFAULT holds rows in its range, so such a
+    /// day is built standalone, filled from DEFAULT and attached in one transaction (#11516).
+    /// <para>Rung days go first, oldest first, then other days DEFAULT holds (<see cref="DrainDaysPerPass"/> a pass). Rung days
+    /// are outside that cap. Other failures are logged and the walk continues.</para>
+    /// <para>A row committed into DEFAULT after the scan fails the CREATE with 23514, and the day is rebuilt by the move path
+    /// (#11554). <paramref name="afterDefaultScan"/> is a test seam.</para>
     /// </summary>
     public static async Task<CreateAheadWalk> CreateAheadAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken, Func<Task>? afterDefaultScan = null)
@@ -483,18 +470,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     }
 
     /// <summary>
-    /// The gated expiry. Every attached day partition (never DEFAULT) whose upper bound is at or before <see cref="ExpiryEdge"/>, oldest first, is copied
-    /// forward to today's day (<see cref="CopyForwardAsync"/>, repeated until a run moves 0 rows), then dropped in its own transaction under
-    /// <c>SET LOCAL lock_timeout</c> (<paramref name="dropLockTimeout"/>). A lock timeout (55P03) or deadlock stops the pass with <c>RetryLater</c>, so
-    /// <see cref="ExpiryResult.Held"/> counts only the partitions walked before it. A partition that still moves rows after <see cref="MaxCopyRuns"/> runs is
-    /// kept and counted in <see cref="ExpiryResult.Unsettled"/>, not in <see cref="ExpiryResult.Held"/>.
-    ///
-    /// <para><b>The gate.</b> When the routed stamp GC did not finish this pass (<paramref name="routedGcFinished"/> false) every partition is kept and
-    /// counted in <see cref="ExpiryResult.Held"/>. A partition <see cref="HeldPassOverrideDays"/> or more days behind the edge expires anyway: the edge moves one
-    /// day a day, so it was held at least two daily passes, and the count survives a service restart where an in-memory count would not.</para>
-    ///
-    /// <para><b>Why the DROP is safe.</b> A stamp's <c>content_day</c> is only written as the insert's own day or a copy-forward's target, never an earlier
-    /// day, so once a run re-routes every stamp and a second run moves 0 rows, nothing routes to the day. <paramref name="beforeDrop"/> is a test seam.</para>
+    /// The gated expiry: each attached day partition (never DEFAULT) ending at or before <see cref="ExpiryEdge"/>, oldest
+    /// first, is copied forward to today (<see cref="CopyForwardAsync"/> until 0 rows move), then dropped under
+    /// <c>SET LOCAL lock_timeout</c>. A lock timeout or deadlock stops with <c>RetryLater</c>. One still moving after
+    /// <see cref="MaxCopyRuns"/> runs is kept as <see cref="ExpiryResult.Unsettled"/>.
+    /// <para><b>Gate.</b> If the routed stamp GC did not finish, keep all (<see cref="ExpiryResult.Held"/>), except partitions
+    /// <see cref="HeldPassOverrideDays"/> or more days past the edge (durable across restarts).</para>
+    /// <para><b>Why DROP is safe.</b> <c>content_day</c> is only ever the insert day or a copy-forward target, never earlier,
+    /// so once a second run moves 0 rows nothing routes to the day. <paramref name="beforeDrop"/> is a test seam.</para>
     /// </summary>
     public static async Task<ExpiryResult> ExpireAsync(
         NpgsqlConnection connection,

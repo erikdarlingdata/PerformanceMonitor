@@ -15,18 +15,16 @@ using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Database;
 
-/// <summary>One thing Lite's housekeeping did (or failed to do) to its own store (#8788).</summary>
+/// <summary>One thing Lite's housekeeping did, or failed to do, to its own store (#8788).</summary>
 /// <param name="TimeUtc">When the pass ended.</param>
-/// <param name="Kind">One of <see cref="StoreHousekeepingHistory.KindArchive"/>, <see cref="StoreHousekeepingHistory.KindSizeReset"/>,
-/// <see cref="StoreHousekeepingHistory.KindRetention"/>.</param>
-/// <param name="Outcome">One of <see cref="StoreHousekeepingHistory.OutcomeOk"/>, <see cref="StoreHousekeepingHistory.OutcomeIncomplete"/>,
-/// <see cref="StoreHousekeepingHistory.OutcomeFailed"/>.</param>
+/// <param name="Kind">A <see cref="StoreHousekeepingHistory"/> Kind constant.</param>
+/// <param name="Outcome">A <see cref="StoreHousekeepingHistory"/> Outcome constant.</param>
 /// <param name="Rows">Rows moved to the archive, when the pass moves rows.</param>
-/// <param name="Files">Archive files written (archive and size reset) or deleted (retention).</param>
-/// <param name="UsedMb">Data in the store when the pass started, in MB. Null when it could not be read.</param>
-/// <param name="Message">The error text of a failure, or a short note on an incomplete pass.</param>
-/// <param name="Count">How many identical passes this entry stands for (see <see cref="StoreHousekeepingHistory.Record"/>).</param>
-/// <param name="Compaction">What a Parquet compaction pass did (#9422). Set only on a <see cref="StoreHousekeepingHistory.KindCompaction"/> entry.</param>
+/// <param name="Files">Archive files written, or deleted by retention.</param>
+/// <param name="UsedMb">Store data at pass start, in MB. Null when unreadable.</param>
+/// <param name="Message">A failure's error text, or a note on an incomplete pass.</param>
+/// <param name="Count">Identical passes this entry stands for (<see cref="StoreHousekeepingHistory.Record"/>).</param>
+/// <param name="Compaction">Set only on a <see cref="StoreHousekeepingHistory.KindCompaction"/> entry (#9422).</param>
 public sealed record StoreHousekeepingEvent(
     DateTime TimeUtc,
     string Kind,
@@ -39,26 +37,27 @@ public sealed record StoreHousekeepingEvent(
     CompactionPassDetail? Compaction = null);
 
 /// <summary>
-/// One Parquet compaction pass that merged, re-cut or failed (#9422, #9424). Every figure is for that pass alone.
+/// One Parquet compaction pass that merged, re-cut or failed (#9422, #9424). Figures are for that pass alone.
 /// </summary>
-/// <param name="StartUtc">When the pass started. The entry's own time is when it ended.</param>
+/// <param name="StartUtc">When the pass started. The entry's time is when it ended.</param>
 /// <param name="Seconds">How long the pass ran.</param>
 /// <param name="GroupsMerged">Month or day groups whose merged files replaced their inputs.</param>
 /// <param name="FilesIn">Archive files the merges read and removed.</param>
 /// <param name="FilesOut">Archive files the merges wrote.</param>
 /// <param name="BytesIn">Bytes of the files read.</param>
 /// <param name="BytesOut">Bytes of the files written.</param>
-/// <param name="SortedAtSmallGroupBatches">Batches whose sorted merge ran out of memory at the large row-group size and were sorted again in smaller groups.</param>
+/// <param name="SortedAtSmallGroupBatches">Batches that ran out of memory sorting and were re-sorted in smaller row groups.</param>
 /// <param name="UnsortedFallbackBatches">Batches that ran out of memory even then and were written unsorted.</param>
 /// <param name="FilesRecut">Files the one-time re-cut rewrote sorted by server.</param>
-/// <param name="RecutSkippedLiveJournal">Files due for the re-cut whose swap journal was still live.</param>
-/// <param name="RecutSkippedTimeBudget">Files due for the re-cut that the time budget left for the next pass.</param>
-/// <param name="RecutSkips">Files the re-cut left alone, counted by reason name (the values of <c>ArchiveService.RecutSkipReason</c>). A reason with no file is absent.</param>
-/// <param name="ViewRebuildMs">Milliseconds spent rebuilding the archive views after the swaps.</param>
-/// <param name="ProcessPeakWorkingSetBytes">The highest working set of the whole Lite process while the pass ran. Collection and the UI share the process, so it can include their memory.</param>
-/// <param name="DuckDbPeakMemoryBytes">The highest memory DuckDB reported for the merge connections (duckdb_memory()). Null when no merge ran or nothing was sampled.</param>
+/// <param name="RecutSkippedLiveJournal">Re-cut files whose swap journal was still live.</param>
+/// <param name="RecutSkippedTimeBudget">Re-cut files left for the next pass by the time budget.</param>
+/// <param name="RecutSkips">Files the re-cut left alone, by <c>ArchiveService.RecutSkipReason</c> name. Zeros are absent.</param>
+/// <param name="ViewRebuildMs">Milliseconds rebuilding the archive views after the swaps.</param>
+/// <param name="ProcessPeakWorkingSetBytes">Peak working set of the whole Lite process, so collection and UI included.</param>
+/// <param name="DuckDbPeakMemoryBytes">Peak <c>duckdb_memory()</c> on the merge connections. Null when not sampled.</param>
 /// <param name="MemorySource">Where the two memory figures came from, in words.</param>
-/// <param name="RecutSkippedTimeBudgetIsLowerBound">True when counting <paramref name="RecutSkippedTimeBudget"/> stopped at its time cap, so the real number is at least that many.</param>
+/// <param name="RecutSkippedTimeBudgetIsLowerBound">True when counting <paramref name="RecutSkippedTimeBudget"/> hit its
+/// time cap, so it is a minimum.</param>
 public sealed record CompactionPassDetail(
     DateTime StartUtc,
     double Seconds,
@@ -80,17 +79,13 @@ public sealed record CompactionPassDetail(
     bool RecutSkippedTimeBudgetIsLowerBound = false);
 
 /// <summary>
-/// Lite's housekeeping history (#8788): the last <see cref="MaxEvents"/> timed archives, size resets and retention cleanups with their outcomes,
-/// in <c>store-health-history.json</c> at the data root.
-///
-/// <para>A file and not a table: the 512 MB size reset deletes <c>monitor.duckdb</c> and restores only a fixed list of tables
-/// (<c>ArchiveService.PreservedConfigTables</c>), and a failed pass could not be written to a store that is itself failing.</para>
-///
-/// <para>A pass that did nothing, and a failure that repeats with the same message, replace the newest entry of their kind and raise its
-/// <see cref="StoreHousekeepingEvent.Count"/>, so they cannot push every other entry out. A compaction pass that only merged folds the same way,
-/// keeping the newest pass's figures (#9448).</para>
-///
-/// <para>Best effort: a missing or damaged file is an empty history and a failed write is logged and dropped, since the history must never fail the pass it describes.</para>
+/// Lite's last <see cref="MaxEvents"/> archive, size reset and retention outcomes (#8788), in
+/// <c>store-health-history.json</c> at the data root.
+/// <para>A file, not a table: the size reset deletes <c>monitor.duckdb</c> and restores only
+/// <c>ArchiveService.PreservedConfigTables</c>, and a failing store could not record its own failure.</para>
+/// <para>No-op, repeated-failure and merge-only passes fold into the newest entry of their kind, raising
+/// <see cref="StoreHousekeepingEvent.Count"/> (#9448).</para>
+/// <para>Best effort: it must never fail the pass it describes.</para>
 /// </summary>
 public sealed class StoreHousekeepingHistory
 {

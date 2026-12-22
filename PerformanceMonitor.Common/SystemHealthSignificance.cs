@@ -14,13 +14,10 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The per-category "significant / warning" predicates applied after <see cref="SystemHealthParser"/> shreds the raw
-/// events, sp_HealthParser's per-category WHERE filtering in one place for the Lite and Darling viewers and the
-/// Darling MCP host. The Default Trace gate is the sibling <see cref="DefaultTraceEventSignificance"/>.
-/// <para>The predicates match sp_HealthParser at <c>@warnings_only = 1</c> and <c>@wait_duration_ms = 500</c>,
-/// the Dashboard collector's parameters (<c>install/28_collect_system_health_wrapper.sql</c>), so output matches the
-/// Dashboard's <c>report.HealthParser_*</c> tables. Memory-node-OOM is never gated and the wait predicate is always on.
-/// Each predicate cites the sp_HealthParser source line.</para>
+/// The per-category "significant / warning" predicates applied after <see cref="SystemHealthParser"/> shreds raw events,
+/// shared by the Lite and Darling viewers and the Darling MCP host (Default Trace: <see cref="DefaultTraceEventSignificance"/>).
+/// <para>They match sp_HealthParser at <c>@warnings_only = 1</c>, <c>@wait_duration_ms = 500</c>, the parameters of
+/// <c>install/28_collect_system_health_wrapper.sql</c>. Memory-node-OOM is never gated, the wait predicate is always on.</para>
 /// </summary>
 public static partial class SystemHealthSignificance
 {
@@ -119,21 +116,17 @@ public static partial class SystemHealthSignificance
         string.Equals(record.LastNotification, LowMemoryNotification, StringComparison.Ordinal);
 
     /// <summary>
-    /// A memory-broker ratio-change row is significant when its <c>notification</c> is SHRINK (#7466). The broker
-    /// event never carries RESOURCE_MEMPHYSICAL_LOW, so sp_HealthParser's test (line 3651) never passes for it.
-    /// A shrink is a lead to read next to the memory-conditions and node-OOM reads, not a diagnosis, because a broker
-    /// also lowers its target under ordinary workload shifts.
-    /// <c>sp_HealthParser</c>, in another repository, still has the unreachable predicate.
+    /// A memory-broker ratio-change row is significant when <c>notification</c> is SHRINK (#7466): the broker event never carries
+    /// RESOURCE_MEMPHYSICAL_LOW, so sp_HealthParser's test never passes for it. A shrink is a lead, not a diagnosis, because a
+    /// broker also lowers its target under ordinary workload shifts.
     /// </summary>
     public static bool IsSignificant(MemoryBrokerRecord record) =>
         string.Equals(record.Notification, BrokerShrinkNotification, StringComparison.Ordinal);
 
     /// <summary>
-    /// The significant memory-broker records of <paramref name="eventXmls"/>, in order. An event is shredded with
-    /// <paramref name="shred"/> (<see cref="SystemHealthParser.ParseMemoryBroker"/> by default) and kept when
-    /// <see cref="IsSignificant(MemoryBrokerRecord)"/> says so. An event that does not shred is skipped.
-    /// <para>An event that <see cref="CanBeAShrink"/> rules out is never shredded, because a window holds many STABLE
-    /// and GROW events per SHRINK and shredding is most of the read's cost (#8534). The rows are the same.</para>
+    /// The significant memory-broker records of <paramref name="eventXmls"/>, in order, shredded with <paramref name="shred"/>
+    /// (<see cref="SystemHealthParser.ParseMemoryBroker"/> by default). An unshreddable event is skipped, and one
+    /// <see cref="CanBeAShrink"/> rules out is never shredded, which is most of the read's cost (#8534).
     /// </summary>
     public static List<MemoryBrokerRecord> SignificantBrokerRecords(IEnumerable<string> eventXmls, Func<string, MemoryBrokerRecord?>? shred = null)
     {
@@ -152,11 +145,9 @@ public static partial class SystemHealthSignificance
     }
 
     /// <summary>
-    /// The record the memory-broker reads count and gate a stored event by (#11244): <see cref="SystemHealthParser.ParseMemoryBroker"/>
-    /// (or <paramref name="shred"/>) for an event that can be a SHRINK, and otherwise a record carrying only its notification,
-    /// because a STABLE or GROW event is counted and dropped by the gate. The notification is read without shredding only from
-    /// an event in the one shape SQL Server writes (<see cref="PlainBrokerEvent"/>). Any other event, and any with no
-    /// notification node, is shredded, so counts and rows match shredding every event.
+    /// The record the memory-broker reads count and gate a stored event by (#11244): a shred for an event that can be a SHRINK,
+    /// else a stub with only its notification. The notification is read unshredded only from a <see cref="PlainBrokerEvent"/>.
+    /// Any other event, or one with no notification node, is shredded, so counts and rows match shredding everything.
     /// <para>The stub is for counting and the gate only. Never show it: it has no event time or other field.</para>
     /// </summary>
     public static MemoryBrokerRecord? ShredBrokerForCounting(string xml, Func<string, MemoryBrokerRecord?>? shred = null)
@@ -169,11 +160,9 @@ public static partial class SystemHealthSignificance
     }
 
     /// <summary>
-    /// The one shape a stored broker event has: an <c>event</c> element, then <c>data</c> elements (name, optional type,
-    /// value, optional text), each a flat run of printable ASCII with no ampersand or angle bracket, so no reference, CDATA,
-    /// comment or markup and nothing the XML reader could refuse. An empty value or text may be the self-closing
-    /// <c>&lt;value/&gt;</c> or <c>&lt;text/&gt;</c>, as SQL Server writes the call_stack element (#11244).
-    /// A match is well formed whatever else the event holds.
+    /// The one shape a stored broker event has: <c>event</c>, then flat <c>data</c> elements of printable ASCII with no ampersand
+    /// or angle bracket, so no reference, CDATA, comment or markup the XML reader could refuse. An empty value or text may be
+    /// self-closing, as SQL Server writes call_stack (#11244). A match is well formed.
     /// </summary>
     public const string PlainBrokerEventPattern =
         "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
@@ -181,13 +170,10 @@ public static partial class SystemHealthSignificance
         + "</event>[ \\t\\r\\n]*\\z";
 
     /// <summary>
-    /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/>
-    /// reads it: the first value after the first notification node, past an optional type element. The one capture group
-    /// is the value. A store that counts events itself runs it as an RE2 pattern (Lite's DuckDB, #11244).
-    /// <para>The self-closing <c>&lt;value/&gt;</c> is an arm of the pattern (#11452), so the leftmost match is always the
-    /// first notification node and a later node is never read in its place. The group then does not take part: DuckDB's
-    /// <c>regexp_extract</c> returns an empty string, .NET an empty value and PostgreSQL's <c>substring</c> NULL, and each
-    /// reads as no notification value, as a full shred does.</para>
+    /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/> reads
+    /// it (one capture group). Lite's DuckDB runs it as an RE2 pattern (#11244).
+    /// <para>The <c>&lt;value/&gt;</c> arm (#11452) keeps the leftmost match on the first notification node. The group then does
+    /// not take part: DuckDB and .NET give empty, PostgreSQL NULL, each reading as no value.</para>
     /// </summary>
     public const string PlainBrokerNotificationPattern =
         "<data name=\"notification\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?(?:<value>([^<]*)</value>|<value/>)";
@@ -242,13 +228,10 @@ public static partial class SystemHealthSignificance
     private const string NotificationDataName = "notification";
 
     /// <summary>
-    /// Whether an event's XML can shred to the SHRINK notification. The shredded value is the text inside the notification's
-    /// value element with markup left out, so it reads SHRINK only when the XML holds the word, or spells it with an entity
-    /// reference (an ampersand), a CDATA section (<c>]]&gt;</c>) or markup between two letters (a letter straight before an
-    /// angle bracket). XML with none of the four cannot be a SHRINK.
-    /// <para>The split is looked for only from the first <c>notification</c> onward, because with no ampersand the node's
-    /// attribute word is literal and its value starts after it. An earlier value, such as a broker name ending in S, is not
-    /// a split notification.</para>
+    /// Whether an event's XML can shred to SHRINK. The value reads SHRINK only when the XML holds the word, an ampersand, a
+    /// CDATA end (<c>]]&gt;</c>), or a letter straight before an angle bracket (markup splitting the word).
+    /// <para>The split is looked for only from the first <c>notification</c> on: with no ampersand the node's attribute word is
+    /// literal, so an earlier value ending in S is not a split notification.</para>
     /// </summary>
     internal static bool CanBeAShrink(string eventXml)
     {
@@ -300,12 +283,10 @@ public static partial class SystemHealthSignificance
     public readonly record struct BrokerWindowAnswer(List<MemoryBrokerRecord> Shown, int SignificantCount, SortedDictionary<string, int> NotificationCounts, int RawEventCount, DateTime? EarliestSignificant);
 
     /// <summary>
-    /// Folds a store's broker read into the answer that shredding every event would give (#11244).
-    /// <paramref name="counted"/> counts the plain-shape events by notification, SHRINK included.
-    /// <paramref name="xmls"/> is the XML the store returned, newest first: every non-plain event (it may be a SHRINK, so
-    /// it is shredded) and the newest plain SHRINK events, flagged <c>IsPlainShrink</c>. A flagged event is already in
-    /// <paramref name="counted"/>, so it is shredded to be shown and not counted again. <paramref name="limit"/> caps the
-    /// rows shown (null shows all), and <c>SignificantCount</c> is every SHRINK row of the window whatever the cap.
+    /// Folds a store's broker read into the answer shredding every event would give (#11244). <paramref name="counted"/> counts
+    /// plain events by notification, SHRINK included. <paramref name="xmls"/> (newest first) is every non-plain event plus the
+    /// newest plain SHRINKs, flagged <c>IsPlainShrink</c>: already counted, so shredded to show and not counted again.
+    /// <paramref name="limit"/> caps rows shown (null shows all). <c>SignificantCount</c> ignores the cap.
     /// </summary>
     public static BrokerWindowAnswer FoldBrokerWindow(
         IReadOnlyList<(string Notification, int Events)> counted, IReadOnlyList<(string Xml, bool IsPlainShrink)> xmls, int? limit,
