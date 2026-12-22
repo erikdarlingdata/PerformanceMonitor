@@ -229,7 +229,11 @@ public partial class WebhookAlertService
                freeze a snapshot, included). With the flag off, or PagerDuty unset or not routed for the
                metric, every key is the one dev has always used. */
             var autoResolveFlag = delivery.PagerDutyAutoResolve;
-            var pagerDutyAutoResolve = autoResolveFlag && route.PagerDuty.Destination is not null;
+            /* #12592: an AG replica is one incident for every server (#12577), but its trigger went to the key of the server that
+               saw the disconnect, so the reconnect is resolved at every other key too, whether or not this server routes to
+               PagerDuty itself. Empty for every other alert. */
+            var otherResolveKeys = OtherPagerDutyResolveKeys(delivery, metricName, context, autoResolveFlag, route.PagerDuty.Destination);
+            var pagerDutyAutoResolve = autoResolveFlag && (route.PagerDuty.Destination is not null || otherResolveKeys.Count > 0);
 
             /* Each AG replica is its own incident, so its cooldown window is its own too (Teams, Slack and the
                generic webhook share it: one notice per server and replica per window).
@@ -411,7 +415,17 @@ public partial class WebhookAlertService
                 pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
             }
 
-            var sends = new List<Task>(4);
+            var otherResolves = new List<Task<bool>>(otherResolveKeys.Count);
+            if (otherResolveKeys.Count > 0)
+            {
+                var sharedDedupKey = DerivePagerDutyDedupKey(serverId, metricName, renderContext, autoResolveFlag);
+                foreach (var otherKey in otherResolveKeys)
+                {
+                    otherResolves.Add(TrySendPagerDutyBareResolveAsync(delivery, otherKey, sharedDedupKey, metricName, cancellationToken));
+                }
+            }
+
+            var sends = new List<Task>(otherResolves);
             foreach (var send in new[] { teamsSend, slackSend, genericSend, pagerDutySend })
             {
                 if (send is not null)
@@ -474,6 +488,15 @@ public partial class WebhookAlertService
                 {
                     _cooldown.ClearMetric(serverId, recoveryOfFiring, cooldownScope);
                 }
+            }
+
+            /* #12592: with no PagerDuty route of its own, the other keys carried the only resolves, so a delivered one re-arms
+               the next outage as the send above does. Their outcome touches nothing else. */
+            if (route.PagerDuty.Destination is null
+                && otherResolves.Any(resolve => resolve.Result)
+                && AlertFamily.RecoveryPairs.TryGetValue(metricName, out var closedElsewhere))
+            {
+                _cooldown.ClearMetric(serverId, closedElsewhere, cooldownScope);
             }
 
             if (sent)
