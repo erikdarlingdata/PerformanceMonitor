@@ -7,7 +7,6 @@
  */
 
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
@@ -94,12 +93,6 @@ public sealed class CommandPlaneCommandTimeoutTests
     /// </summary>
     private static string StatementSpan(string text, int index) =>
         CSharpSourceWalker.StatementSpanFrom(CSharpSourceWalker.StripCommentsAndStrings(text), index, statements: 2);
-
-
-
-
-
-
 
     /// <summary>
     /// The four regimes stay DISTINCT. Two of them landing on the same number would mean one of the four
@@ -221,55 +214,6 @@ public sealed class CommandPlaneCommandTimeoutTests
     }
 
     /// <summary>
-    /// The private-field reader, pinned for the same reason: it is what three band assertions' PREMISES are
-    /// read through, and a reader that matched nothing would make those assertions vacuous. It fails rather
-    /// than returning a default, so a renamed field is loud.
-    /// </summary>
-    [Fact]
-    public void ThePrivateTimeSpanReader_ReadsBothUnitFormsAndFailsOnAMiss()
-    {
-        const string Source =
-            "private static readonly TimeSpan s_five = TimeSpan.FromSeconds(5);\n"
-            + "private static readonly TimeSpan s_threeMinutes = TimeSpan.FromMinutes(3);\n";
-
-        Assert.Equal(5, SecondsOfTimeSpanIn(Source, "s_five"));
-        Assert.Equal(180, SecondsOfTimeSpanIn(Source, "s_threeMinutes"));
-        Assert.Null(SecondsOfTimeSpanIn(Source, "s_absent"));
-    }
-
-
-    /// <summary>Seconds of a <c>TimeSpan</c> field in a named source file, failing loudly on a miss.</summary>
-    private static int SecondsOfTimeSpanFile(string path, string field)
-    {
-        var text = RepoFile.ReadRepoFile(path);
-        var seconds = SecondsOfTimeSpanIn(CSharpSourceWalker.StripCommentsAndStrings(text), field);
-
-        Assert.True(
-            seconds is not null,
-            $"could not read {field} out of {path} — this pin's band assertions are derived from it, so a "
-            + "rename has to be noticed rather than silently making them vacuous");
-
-        return seconds!.Value;
-    }
-
-    /// <summary>Seconds of a <c>TimeSpan.FromSeconds</c>/<c>FromMinutes</c> field in the given text, or null.</summary>
-    private static int? SecondsOfTimeSpanIn(string text, string field)
-    {
-        var match = new Regex(
-            @"\b" + Regex.Escape(field) + @"\s*=\s*TimeSpan\.From(Seconds|Minutes)\s*\(\s*(\d+)\s*\)",
-            RegexOptions.CultureInvariant).Match(text);
-
-        if (!match.Success)
-        {
-            return null;
-        }
-
-        var value = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
-
-        return match.Groups[1].Value == "Minutes" ? value * 60 : value;
-    }
-
-    /// <summary>
     /// The text of one member's body, from its signature to the matching close brace. Brace-matched over
     /// <see cref="CSharpSourceWalker.StripCommentsAndStrings"/>'s output through
     /// <see cref="CSharpSourceWalker.BraceBalanced"/>, because a brace inside verbatim SQL or a comment
@@ -339,35 +283,5 @@ public sealed class CommandPlaneCommandTimeoutTests
         }
 
         return -1;
-    }
-
-
-    private static string ProjectPath(string project, string relative)
-    {
-        var path = Path.Combine(
-            RepoRoot(),
-            "Darling",
-            project,
-            relative.Replace('/', Path.DirectorySeparatorChar));
-
-        /* A moved or renamed source must fail loudly rather than silently shrinking the scan to the files
-           that still resolve — an empty sweep is how a guard starts reporting clean. */
-        Assert.True(File.Exists(path), $"command-plane source not found: {path}");
-
-        return path;
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(System.AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        Assert.True(directory is not null, "could not locate the repository root from the test output directory");
-
-        return directory!.FullName;
     }
 }
