@@ -579,17 +579,13 @@ try {
       const otherEngine = await firstFrame("srv-note-height-pg-io", "io");
 
       /* The page's own write: a card answers a page that reserved the note for a server remembered as PostgreSQL, the page draws the note slot the harness gives a measured
-         height, and the height is stored under that engine and tab and held on the page's slot. The fake classList drops nothing, so the slot tracks the page's class edits. */
-      const trackingClasses = (node) => {
-        node.classList.remove = (name) => { node.className = String(node.className).split(/\s+/).filter((c) => c && c !== name).join(" "); };
-        return node;
-      };
+         height, and the height is stored under that engine and tab and held on the page's slot. */
       const startPage = (name, tabId) => {
         let release;
         fleetGate = new Promise((r) => (release = r));
         const main = new FakeNode("main");
         serverPage.renderServer(main, name, tabId, { poll: true });
-        const slot = trackingClasses(main.children[2]);
+        const slot = main.children[2];
         const state = () => ({ className: slot.className, held: slot.style["--tab-note-height"] ?? null });
         return {
           before: state(),

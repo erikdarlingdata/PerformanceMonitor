@@ -637,7 +637,18 @@ export function noteHeightKey(tabId, postgres) {
 
 /** #12588: holds `px` as the height the slot reserves for the tab note. With no height held the slot reserves the one line its CSS names. */
 export function holdNoteHeight(slot, px) {
-  if (px) slot.style.setProperty("--tab-note-height", px + "px");
+  if (!px) return;
+  slot.style.setProperty("--tab-note-height", px + "px");
+  heldNoteSlots.add(slot);
+}
+
+/* The slots holding a note height now: a release touches the style of these only. */
+const heldNoteSlots = new WeakSet();
+
+/** #12588: gives up the slot's reserve for a note, the held height and the `with-note` class, so a tab that draws no note keeps no room for one. */
+function releaseNoteHeight(slot) {
+  if (heldNoteSlots.delete(slot)) slot.style.removeProperty("--tab-note-height");
+  slot.className = slot.className.replace(/\s*\bwith-note\b/, "");
 }
 
 /** #12588: remembers the height the tab's note drew and holds it in the slot, so the next visit reserves that height before the card arrives and a note that
@@ -646,10 +657,7 @@ export function settleNoteHeight(tabsSlot, noteSlot, tab, postgres) {
   const key = noteHeightKey(tab.id, postgres);
   if (!noteSlot.firstChild) {
     forgetNoteHeight(key);
-    if (tabsSlot) {
-      tabsSlot.style.removeProperty("--tab-note-height");
-      tabsSlot.classList.remove("with-note");
-    }
+    if (tabsSlot) releaseNoteHeight(tabsSlot);
     return;
   }
   const px = Math.round(noteSlot.offsetHeight);
