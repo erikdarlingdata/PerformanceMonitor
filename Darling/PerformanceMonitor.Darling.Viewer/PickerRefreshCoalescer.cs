@@ -13,14 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Defers and coalesces a picker list refresh out of the checkbox toggle event. The checkbox sits INSIDE the list its handler
-/// re-sorts, so rebuilding the ItemsSource in the event tears down the raising container mid tree walk ("Cannot modify the
-/// Visual children for this node because a tree walk is in progress"). <see cref="Request"/> posts ONE pending callback however
-/// many toggles arrive before it runs, and the guard clears when the callback starts. The refresh reads the checkbox state when
-/// it RUNS. The post delegate carries the dispatcher, keeping this type free of WPF.
-/// <para>The optional selection signature makes the callback apply only when it differs from the last applied one. A regenerated
-/// checkbox container can raise <c>Checked</c> when its binding first sets <c>IsChecked</c>, which would request another refresh
-/// that regenerates the containers again.</para>
+/// Defers a picker list refresh out of the checkbox toggle event and coalesces toggles into ONE pending callback. The checkbox
+/// sits inside the list it re-sorts, so rebuilding ItemsSource in the event throws mid tree walk. The refresh reads checkbox
+/// state when it runs. The post delegate carries the dispatcher, so this type has no WPF.
+/// <para>The optional selection signature applies only changes: regenerated containers can raise <c>Checked</c> and loop.</para>
 /// </summary>
 internal sealed class PickerRefreshCoalescer
 {

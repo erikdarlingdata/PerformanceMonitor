@@ -568,13 +568,13 @@ public class ServerConnection : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Applies the authentication-mode keywords to a connection-string builder. Shared by <see cref="BuildConnectionString"/>
-    /// and the Add/Edit dialog's Test-Connection builder so the two build sites never diverge.
+    /// Applies the authentication keywords. Shared by <see cref="BuildConnectionString"/> and the Add/Edit dialog's Test
+    /// Connection so they never diverge.
     /// </summary>
     /// <param name="builder">The builder to mutate.</param>
     /// <param name="authenticationType">One of the <see cref="AuthenticationTypes"/> constants.</param>
-    /// <param name="username">SQL username, Entra UPN, or SP client id (depending on mode).</param>
-    /// <param name="password">SQL password or SP client secret (depending on mode). Never logged.</param>
+    /// <param name="username">SQL username, Entra UPN, or SP client id (by mode).</param>
+    /// <param name="password">SQL password or SP client secret (by mode). Never logged.</param>
     /// <param name="azureClientId">SP client id fallback when <paramref name="username"/> is null.</param>
     /// <param name="managedIdentityClientId">User-assigned MI client id; blank = system-assigned.</param>
     internal static void ApplyAuthentication(

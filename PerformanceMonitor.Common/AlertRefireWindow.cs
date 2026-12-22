@@ -11,14 +11,10 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one definition of "has this standing condition gone unannounced long enough to say it again", the #1659 / #1674
-/// re-fire window shared by <see cref="ConnectionAlertPolicy"/> and <see cref="AgAlertPolicy"/> (#2426).
-///
-/// <para>A non-positive interval means off, not "every sweep". A NULL last-alert stamp means due now. That carries a
-/// standing outage across a restart, because an app that re-baselines on launch has no stamp for a condition already true.</para>
-///
-/// <para>Pure: the caller passes its clock and owns the stamp. The stamp belongs on delivery, never on the decision,
-/// so an alert a master switch or acknowledgement suppressed does not consume the window.</para>
+/// The one "standing condition gone unannounced long enough to say again" window (#1659, #1674), shared by
+/// <see cref="ConnectionAlertPolicy"/> and <see cref="AgAlertPolicy"/> (#2426). A non-positive interval means off. A NULL last-alert
+/// stamp means due now, so an outage survives a restart. Pure: stamp on delivery, never on decision, so a suppressed alert does
+/// not consume the window.
 /// </summary>
 public static class AlertRefireWindow
 {

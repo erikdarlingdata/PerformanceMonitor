@@ -21,15 +21,9 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Plan Viewer host, copied from Lite's <c>ServerTab.Plans.cs</c>: hosts the shared <see cref="PlanViewerControl"/> as
-/// closable sub-tabs in the "Plan Viewer" inner tab. The viewer never touches SQL Server, so it shows the plan text the
-/// service already stored in Postgres (<see cref="ViewerDataService.GetQueryStatsPlanXmlAsync"/> /
-/// <see cref="ViewerDataService.GetQueryStorePlanTextAsync"/>) where Lite fetches live. Lite's "Get Actual Plan" has no
-/// viewer equivalent.
-///
-/// <para><see cref="OpenPlanTab"/> is the shared entry point every "View Plan" surface calls (the keyed context menus, fetched
-/// on click by <see cref="ViewPlan_Click"/>, the FinOps menus, and the Active Queries, blocked-process and deadlock grids,
-/// which carry their plan XML in-row). It parses the plan off the UI thread, adds a closable sub-tab, and focuses the host.</para>
+/// The Plan Viewer host, copied from Lite's <c>ServerTab.Plans.cs</c>. The viewer never touches SQL Server, so it shows the plan
+/// text stored in Postgres where Lite fetches live, and has no "Get Actual Plan". <see cref="OpenPlanTab"/> is the shared entry
+/// point for every "View Plan" surface and parses off the UI thread.
 /// </summary>
 public partial class ViewerServerTab
 {

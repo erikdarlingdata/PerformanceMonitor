@@ -9,13 +9,11 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The watch-item lifecycle for the fleet sweep (#3466): pure transition arithmetic over the hysteresis
-/// counters <c>collect.fleet_sweep_watch_items</c> stores.
-/// <para>Hysteresis is the contract (#3466): a single elevated read cannot open an item and a single quiet
-/// read cannot close one. States: <c>pending</c> (below the entry bar, not reported as open), <c>open</c>
-/// (entry bar met this sweep), <c>carried</c> (open earlier, not yet closed), <c>closed</c> (exit bar met;
-/// a later sighting starts a fresh entry count).</para>
-/// <para>The two bars are constants, two consecutive sweeps each, so they scale with the sweep cadence.</para>
+/// The fleet sweep watch-item lifecycle (#3466): pure transitions over the hysteresis counters in
+/// <c>collect.fleet_sweep_watch_items</c>. One elevated read cannot open an item and one quiet read cannot close one.
+/// <para><c>pending</c> (below the entry bar, not reported open), <c>open</c> (bar met this sweep), <c>carried</c> (open
+/// earlier), <c>closed</c> (exit bar met, a later sighting restarts the entry count). Both bars are consecutive-sweep
+/// constants, so they scale with cadence.</para>
 /// </summary>
 public static class FleetSweepWatchStateMachine
 {

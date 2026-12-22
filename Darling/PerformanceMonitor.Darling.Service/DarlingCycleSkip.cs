@@ -6,15 +6,13 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>
-/// #5735: what Darling says about the collection slots one server's loop stepped over. The same text is the
-/// <c>error_message</c> of the server's <c>collection_cycle</c> row in <c>collection_log</c> (Lite's twin is
-/// <c>CollectionCycleSkip</c>, #5643).
-/// </summary>
-/// <param name="SlotsSkipped">Slots lost, summed across the server's collectors: the row's <c>fanout_item_count</c>.</param>
-/// <param name="DurationMs">The cause's length: the row's <c>duration_ms</c>. Null when no cause's length was measured (no cause at
-/// all, or only a lost daily run, which has no length): the column then stays NULL, not a measured 0 ms.</param>
-/// <param name="SlowestItem">The cause's name (a collector, <c>gate_wait</c>, <c>launch_guard_hold</c>): the row's <c>slowest_item</c>.</param>
+/// <summary>#5735: what Darling reports about the slots a server's loop stepped over, also the <c>error_message</c> of its
+/// <c>collection_cycle</c> row in <c>collection_log</c> (Lite's twin is <c>CollectionCycleSkip</c>, #5643).</summary>
+/// <param name="SlotsSkipped">Slots lost across all collectors: the row's <c>fanout_item_count</c>.</param>
+/// <param name="DurationMs">The cause's length, the row's <c>duration_ms</c>. Null (not 0) when none was measured: no cause, or only a lost
+/// daily run.</param>
+/// <param name="SlowestItem">The cause's name (a collector, <c>gate_wait</c>, <c>launch_guard_hold</c>): the row's
+/// <c>slowest_item</c>.</param>
 /// <param name="SlowestItemMs">The named cause's length: the row's <c>slowest_item_ms</c>.</param>
 /// <param name="Message">The row's <c>error_message</c>.</param>
 internal sealed record CycleSkipReport(int SlotsSkipped, int? DurationMs, string SlowestItem, int SlowestItemMs, string Message);
@@ -64,10 +62,8 @@ internal readonly record struct CycleSkipCauses(
 }
 
 /// <summary>
-/// #5735: the slots one server has lost since its last <c>collection_cycle</c> row, summed over its collectors. Slots are
-/// added where a loop steps over one (the grid advance and the run-time collector's lost day in <c>RunDueCollectorsAsync</c>,
-/// the daily run refused behind its own unfinished run in <c>RunOneAsync</c>, and <c>CountHeldSlots</c> while the memory launch
-/// guard holds bodies off). The next body writes one row from it, at most one per <see cref="DarlingCycleSkip.RowMinInterval"/>.
+/// #5735: the slots one server has lost since its last <c>collection_cycle</c> row, summed over its collectors. The next body
+/// writes one row, at most one per <see cref="DarlingCycleSkip.RowMinInterval"/>.
 /// Thread-safe: the sweep loop's thread and the body's thread both touch it.
 /// </summary>
 internal sealed class CycleSkipAccumulator
@@ -207,11 +203,9 @@ internal sealed class CycleSkipAccumulator
 }
 
 /// <summary>
-/// #5735: words the report for the slots a server's loop stepped over. Darling's unit is one scheduled run of one collector
-/// (Lite's is a whole collection cycle), so a row's <c>fanout_item_count</c> is slots summed across collectors. The cause is
-/// one of: the previous body still running, the wait for a fleet slot, the memory launch guard's hold, or a daily collector
-/// that lost its day. A slept host, a clock step and a pause write no row, because <see cref="SkipCreditFloor"/> leaves those
-/// slots out of every count (Lite records a wait overrun for a slept computer). Static and clockless, so a test drives it with stamps.
+/// #5735: words the report for stepped-over slots. Darling counts one scheduled run of one collector (Lite counts a whole cycle).
+/// A slept host, clock step or pause writes no row, as <see cref="SkipCreditFloor"/> leaves those slots out of every count
+/// (Lite records a wait overrun for a slept computer). Static and clockless, so a test drives it with stamps.
 /// </summary>
 internal static class DarlingCycleSkip
 {

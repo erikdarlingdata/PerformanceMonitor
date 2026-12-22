@@ -27,13 +27,9 @@ internal enum UsedDataReadFailure
 internal readonly record struct UsedDataRead(double? Mb, UsedDataReadFailure Failure);
 
 /// <summary>
-/// Tracks a run of failed data reads at the per-tick size check (#9250). Once the store file reaches the hot store reset
-/// point, each tick reads how much data the file holds, and a failed read falls back to the file ceiling. This writes a
-/// Warning on the first failure (file size, reset point and source, ceiling, reason), a Warning with the running count every
-/// <see cref="ReportEvery"/> failed reads, and one Information line with the count when a read works again.
-///
-/// <para>Only ticks that attempted the read are recorded. The maintenance loop is the only caller and runs one tick at a time,
-/// so the state needs no lock.</para>
+/// Tracks failed data reads at the per-tick size check (#9250), which falls back to the file ceiling. Warns on the first
+/// failure and every <see cref="ReportEvery"/> after with the count, then logs Information when a read works again.
+/// <para>Only attempted reads are recorded. The single maintenance loop is the only caller, so no lock.</para>
 /// </summary>
 internal sealed class UsedDataReadRunLog(ILogger? logger)
 {

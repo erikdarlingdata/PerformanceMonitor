@@ -19,15 +19,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's reads and writes of the Level 1 investigation tables (V184, #5632): requests an alert opened for the operator's agent,
-/// reports, the journal, notes and environment profiles. Public-const SQL with bound <c>$N</c> parameters. A 42501 on a read-only seat
-/// becomes <see cref="ViewerReadOnlyException"/> and a store below V184 becomes <see cref="ViewerSchemaSkewException"/>.
-///
-/// <para>The viewer writes what provisioning grants the <c>admin</c> role (DarlingManagedRoles section 10d): closing a request, journaling,
-/// notes and environment profiles. The <c>viewer</c> role holds SELECT only. Each write and its journal row run in one transaction.</para>
-///
-/// <para>The state shown is computed as the store's list does (<c>InvestigationRequestStore.ListSql</c>) without writing: a lapsed claim
-/// reads as open, and a request past its expiry or out of claims reads as expired before the sweep marks it.</para>
+/// The viewer's reads and writes of the Level 1 investigation tables (V184, #5632). A 42501 on a read-only seat becomes
+/// <see cref="ViewerReadOnlyException"/> and a store below V184 becomes <see cref="ViewerSchemaSkewException"/>.
+/// <para>Writes match what DarlingManagedRoles section 10d grants <c>admin</c> (<c>viewer</c> is SELECT only). Each write and its
+/// journal row run in one transaction.</para>
+/// <para>State is computed like <c>InvestigationRequestStore.ListSql</c> without writing: a lapsed claim reads as open, and a
+/// request past expiry or out of claims reads as expired before the sweep marks it.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -480,11 +477,10 @@ VALUES ($1, $2, $3, $4, $5)";
     }
 
     /// <summary>
-    /// Records the signed-in person's feedback on a report (#5913): their verdict, the corrected verdict if they disagree, the step the
-    /// agent missed and a comment. The author is <see cref="InvestigationFeedbackRules.AuthorFromIdentity"/> of the login, and a second
-    /// record by the same login replaces the first. A value the rules refuse is an <see cref="ArgumentException"/> and nothing is written.
-    /// An unknown request or one with no report comes back as the result's outcome. A read-only seat's 42501 is
-    /// <see cref="ViewerReadOnlyException"/>. No journal row, because the journal's event domain does not cover feedback.
+    /// Records the signed-in person's feedback on a report (#5913). The author comes from the login, and a second record by
+    /// the same login replaces the first. A refused value throws <see cref="ArgumentException"/> and writes nothing. An unknown
+    /// request or one with no report is an outcome. A read-only seat's 42501 is <see cref="ViewerReadOnlyException"/>.
+    /// No journal row: the journal's event domain does not cover feedback.
     /// </summary>
     public async Task<InvestigationFeedbackResult> RecordInvestigationFeedbackAsync(
         Guid requestId, string verdict, string? correctedVerdict, string? missedStep, string? comment, string login,

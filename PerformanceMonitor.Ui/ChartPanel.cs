@@ -14,14 +14,12 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8144: the card every chart sits in, as in the Darling Viewer and the web dashboard. It has a <see cref="Title"/>, an optional
-/// <see cref="Subtitle"/> (collapsed when empty) and a header slot (<see cref="HeaderContent"/>). While <see cref="IsEmpty"/> it
-/// shows <see cref="EmptyText"/> as one centered sentence in place of the plot. The look is the default style in Themes/Generic.xaml.
+/// #8144: the card every chart sits in, as in the Darling Viewer and web dashboard. While <see cref="IsEmpty"/> it shows
+/// <see cref="EmptyText"/> in place of the plot. The look is the default style in Themes/Generic.xaml.
 /// </summary>
 /// <remarks>
-/// The card adds 13 px (12 padding, 1 border) on each side of the plot, so a chart group with members outside a card gives
-/// the others that margin to keep the plots the same width. The plot is the logical child, so the logical tree and the chart
-/// group aligner (which walks the visual tree up from the plot) both find it.
+/// The card adds 13 px per side, so a chart group's members outside a card take that margin to keep plot widths equal. The plot
+/// is the logical child, so the logical tree and the chart group aligner (visual tree walk) both find it.
 /// </remarks>
 public sealed class ChartPanel : ContentControl
 {

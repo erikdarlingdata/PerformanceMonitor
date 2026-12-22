@@ -19,14 +19,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V341 (#10573): two facts the PerfCast edition limits read from <c>collect.server_properties</c>. <c>virtual_machine_type</c> is
-/// <c>sys.dm_os_sys_info.virtual_machine_type_desc</c> (NONE on a physical host), which says whether the edition core limit counts
-/// cores or logical processors. <c>database_name</c> is <c>DB_NAME()</c> of the connection the row is read in, the database an
-/// Azure SQL Database service objective describes.
-///
-/// <para>Both are written by a follow-up UPDATE onto the row the COPY just stored, not as payload columns, because
-/// <c>ServerPropertiesCollector.PayloadColumns</c> is shared with Lite's DuckDB schema and its positional appender, which have
-/// neither column. NULL means the row predates this rung or the engine did not say. Neither is backfilled.</para>
+/// V341 (#10573): two <c>collect.server_properties</c> facts for the PerfCast edition limits. <c>virtual_machine_type</c> (NONE
+/// on a physical host) says whether the core limit counts cores or logical processors. <c>database_name</c> is the row's
+/// connection database, which an Azure SQL Database service objective describes.
+/// <para>A follow-up UPDATE writes both, because <c>ServerPropertiesCollector.PayloadColumns</c> is shared with Lite's DuckDB
+/// schema and positional appender, which lack them. NULL: the row predates this rung or the engine did not say. No backfill.</para>
 /// </summary>
 public static class ServerPropertiesHostFacts
 {
