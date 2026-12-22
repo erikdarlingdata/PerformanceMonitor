@@ -85,6 +85,8 @@ public sealed class McpObjectUsageTools
         try
         {
             var database = database_name.Trim();
+            /* Before the cache lookup, so an answer from the cache counts as asked too (#12771). */
+            ObjectUsageDaySums.NoteAsked(dataService.Database, resolved.ServerId, nowUtc);
             var cacheKey = ObjectUsageEvidenceCache.Key([resolved.ServerId], database, days_back);
             var lookupStarted = Stopwatch.GetTimestamp();
             if (cache is null || !cache.TryGet(cacheKey, out var evidence))
