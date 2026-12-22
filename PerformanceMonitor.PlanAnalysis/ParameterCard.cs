@@ -151,7 +151,7 @@ public static partial class ParameterCard
     }
 
     /// <summary>The note for the variables <c>OPTIMIZE FOR</c> gives <c>UNKNOWN</c>. No names means the hint covers all.</summary>
-    private static ParameterCardAnnotation OptimizeForUnknownNote(IReadOnlyList<string> named)
+    private static ParameterCardAnnotation OptimizeForUnknownNote(List<string> named)
     {
         var on = named.Count == 0 ? "" : $" on {string.Join(", ", named)}";
         var sniffed = named.Count == 1 ? "a sniffed value" : "sniffed values";
