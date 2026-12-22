@@ -135,7 +135,7 @@ public sealed class ViewerFinOpsRecommendationsTests
     }
 
     [Fact]
-    public void EditionAudit_EnterprisePre2019_NoTde_PrimaryReplica_ConfidenceMedium_AndReviewFinding()
+    public void EditionAudit_EnterprisePre2019_NoTde_PrimaryReplica_ConfidenceLow_AndReviewFinding()
     {
         var recs = ViewerDataService.BuildEditionAuditRecommendations(
             "Enterprise Edition (64-bit)", majorVersion: 13, cpuCount: 8, Array.Empty<string>(), monthlyCost: 1000m,
@@ -143,7 +143,7 @@ public sealed class ViewerFinOpsRecommendationsTests
 
         var rec = Assert.Single(recs);
         Assert.Equal("High", rec.Severity);
-        Assert.Equal("Medium", rec.Confidence);              // downgraded from High by the AG signal
+        Assert.Equal("Low", rec.Confidence);              // downgraded from High by the AG signal
         Assert.Equal("Enterprise Edition: review Availability Group requirements before downgrading", rec.Finding);
         Assert.Equal(400m, rec.EstMonthlySavings);
         Assert.Contains("Basic Availability Groups", rec.Detail, StringComparison.Ordinal);

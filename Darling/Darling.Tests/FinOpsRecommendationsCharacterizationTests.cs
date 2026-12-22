@@ -39,8 +39,9 @@ public sealed class FinOpsRecommendationsCharacterizationTests
         "before considering a downgrade to Standard Edition.";
 
     private const string PreTdeDetail =
-        "No databases use Transparent Data Encryption (TDE), the only feature " +
-        "still restricted to Enterprise Edition since SQL Server 2016 SP1. " +
+        "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
+        "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
+        "can also need Enterprise Edition on this version. " +
         "Review whether Standard Edition would meet workload requirements for potential license savings.";
 
     private const string AgCaveat =
