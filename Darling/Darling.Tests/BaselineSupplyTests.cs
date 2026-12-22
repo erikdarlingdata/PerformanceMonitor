@@ -556,13 +556,14 @@ public class BaselineSupplyTests
            on, the baseline pair takes 2 and 4, the heaviest starts at :14 with a 21-minute window and the watch line
            is 1,050 s. */
         /* #12769: pg_connection_stats takes the hypertable count to 76, and the compression band is that count over three a
-           minute, so it is 26 minutes. The heaviest refresh's window gives the minute up (20 to 19) and the watch line is 950 s. The light band, the baseline pair and the heaviest start are not moved by it. */
+           minute, so it is 26 minutes. The light band keeps no position for the query_stats io hourly, so it has 10 positions, the heaviest starts at
+           :13, its window keeps its 20 minutes and the watch line is 1,000 s. The baseline pair is not moved. */
         Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Equal(2, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
         Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
-        Assert.Equal(14, TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
-        Assert.Equal(950, TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(13, TimescaleSupport.HeaviestRefreshStartMinute);
+        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        Assert.Equal(1000, TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>

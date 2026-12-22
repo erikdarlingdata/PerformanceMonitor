@@ -69,7 +69,7 @@ public sealed class CompressionPhaseAssignmentTests
             Assert.Equal(before[index - 1] + 1, before[index]);
         }
 
-        /* AFTER: slots 0, 8 and 16 of the same band, in the list's own order — longest run first, which is
+        /* AFTER: slots 0, 8 and 17 of the same band, in the list's own order — longest run first, which is
            the band's widest clearance first. */
         Assert.Equal(3, TimescaleSupport.HeaviestCompressionTables.Count);
         var after = TimescaleSupport.HeaviestCompressionTables
@@ -80,8 +80,8 @@ public sealed class CompressionPhaseAssignmentTests
             })
             .ToArray();
 
-        Assert.Equal(new[] { minutes[0], minutes[8], minutes[16] }, after);
-        Assert.Equal(new[] { 33, 41, 49 }, after);
+        Assert.Equal(new[] { minutes[0], minutes[8], minutes[17] }, after);
+        Assert.Equal(new[] { 33, 41, 50 }, after);
     }
 
     /// <summary>
@@ -241,7 +241,8 @@ public sealed class CompressionPhaseAssignmentTests
     public void TheGridDoesNotMove_TheAssignmentIsAPermutationOfTheSameMinutes()
     {
         /* #12769: pg_connection_stats takes the hypertable count to 76, and the band is that count over the 3-per-minute cap, rounded up: 26
-           minutes. The band starts at :33 and the heaviest refresh's window gives the minute up (20 -> 19). */
+           minutes. The band starts at :33. The light band keeps no position for the query_stats io hourly, so the heaviest refresh starts
+           at :13 and its window keeps its 20 minutes. */
         Assert.Equal(26, TimescaleSupport.CompressionPhaseBandMinutes);
         Assert.Equal(26, TimescaleSupport.CompressionPhaseMinutes.Count);
         /* #3653 (LC): back to 21 minutes now that the legacy trio froze off the refresh grid and their
@@ -252,8 +253,8 @@ public sealed class CompressionPhaseAssignmentTests
         /* #10226: 21 now that the freeze takes the query and procedure interval hourlies off the grid (11 light members, the window
            re-derives 19 -> 21; TimescaleSupportTests pins the derivation). The heaviest refresh starts 2 minutes earlier, so its window
            still ends at :34 and the band, its 24 minutes and the cap are unchanged. */
-        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
-        /* #8053: the heaviest refresh starts at :14 (#10226), so the last minute of its 19-minute window is :32. */
+        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        /* The heaviest refresh starts at :13, so the last minute of its 20-minute window is :32. */
         Assert.Equal(32, TimescaleSupport.AggregateCompressionBandMinute);
         Assert.Equal(3, TimescaleSupport.CompressionPhaseMaxPerMinute);
 

@@ -251,8 +251,8 @@ public sealed class TimescaleAggregateCompressionTests
         /* #5329: (35 - 17) * 60 = 1,080 s past the heaviest start (1,200 s at :15 before the two io hourlies),
            184 s over the 896 s ceiling (was 304 s). #8053: (34 - 16) * 60, the same 1,080 s. */
         /* #10226: (34 - 14) * 60 = 1,200 s past the heaviest start at :14, 304 s over the 896 s ceiling. */
-        /* #12769: the daily band's minute is :32, so (32 - 14) * 60 = 1,080 s, 184 s over the ceiling. */
-        Assert.Equal(1080, secondsPastHeaviest);
+        /* #12769: the daily band's minute is :32, and the heaviest refresh starts at :13, so (32 - 13) * 60 = 1,140 s, 244 s over the ceiling. */
+        Assert.Equal(1140, secondsPastHeaviest);
         Assert.True(
             secondsPastHeaviest > TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds,
             $"the daily band's minute is {secondsPastHeaviest}s past the heaviest refresh's start against a "

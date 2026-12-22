@@ -217,7 +217,8 @@ public sealed class TimescaleContinuousAggregateTests
            interval hourly) and takes the hour's tail rather than a light position, so thirteen are light. */
         Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Single(HourlyRefreshLineage.HierarchicalPairs());
-        Assert.Equal(11, TimescaleSupport.LightHourlyRefreshCount);
+        /* #12769: the query_stats io hourly has a minute of its own past the heaviest refresh's recorded run, so ten are light. */
+        Assert.Equal(10, TimescaleSupport.LightHourlyRefreshCount);
 
         var phases = TimescaleSupport.HourlyRefreshPhaseOrder
             .Select(TimescaleSupport.RefreshPhaseMinutesFor)
@@ -570,19 +571,18 @@ public sealed class TimescaleContinuousAggregateTests
             .Where(view => !HourlyRefreshLineage.IsHierarchical(view))
             .ToArray();
 
-        /* #11477: the query_stats io hourly refreshes after the heaviest refresh's recorded run, not in the band, so it leaves the band's
-           positions open (the hole) and is checked against the heaviest run below. */
+        /* #11477: the query_stats io hourly refreshes after the heaviest refresh's recorded run, not in the band, so it is checked
+           against the heaviest run below. */
         var lightViews = offHeaviestViews
             .Where(view => TimescaleSupport.RefreshPhaseMinutesFor(view) < TimescaleSupport.HeaviestRefreshStartMinute)
             .ToArray();
 
-        /* THE BAND DID NOT WIDEN: the light minutes are exactly the band's own positions less the hole, so nothing was
+        /* THE BAND DID NOT WIDEN: the light minutes are exactly the band's own positions, so nothing was
            taken from the guard or from the heaviest refresh's window to pay for the separation. */
         Assert.Equal(
             Enumerable
                 .Range(0, TimescaleSupport.LightHourlyRefreshCount)
                 .Select(index => index * TimescaleSupport.LightRefreshStepMinutes)
-                .Except(TimescaleSupport.LightBandHoleMinutes)
                 .ToArray(),
             lightViews.Select(TimescaleSupport.RefreshPhaseMinutesFor).OrderBy(minute => minute).ToArray());
 
@@ -663,11 +663,8 @@ public sealed class TimescaleContinuousAggregateTests
             count => !TimescaleSupport.LightBandHoldsUnboundedRefreshCount(count));
 
         /* AND THE DEGRADED CASE, which is what the map does instead of refusing. Reached through the
-           order-taking seam at the band's unbounded members ALONE: duplicating the whole registry
-           cannot reach it, because one light member in four is unbounded today and that is exactly the
-           density the separation admits — a doubled list doubles the positions as fast as the members. A
-           band that is all unbounded is the shape that does not fit, and it is the shape a run of heavy
-           registrations walks toward.
+           order-taking seam with a band too short for its unbounded member's separated position: the
+           band's unbounded members and ONE bounded view beside them.
 
            It degrades rather than throwing because CompressionPhaseMinutes is a static field whose
            initializer reaches this map, and a static initializer that throws costs the whole type for the
@@ -677,27 +674,27 @@ public sealed class TimescaleContinuousAggregateTests
         /* #11477: the band's unbounded members are the unbounded views the shipped map places in the band (lightViews). A view the map
            answers by identity past the band, the query_stats io hourly, is not one of them: handed to the order-taking seam it keeps
            its own minute whatever the band does, so it would be a member the degradation cannot move. */
-        var allUnbounded = lightViews
+        var shortBand = lightViews
             .Where(TimescaleSupport.IsUnboundedCardinalityRefresh)
+            .Append(lightViews.First(view => !TimescaleSupport.IsUnboundedCardinalityRefresh(view)))
             .ToArray();
 
         /* The condition, evaluated over THAT order's band rather than over the shipped one —
-           LightBandHoldsUnboundedRefreshCount's public overload reads the shipped registry and answers
-           true for three members, because the shipped band has twelve positions for them. A band of three
-           has three. */
+           LightBandHoldsUnboundedRefreshCount's public overload reads the shipped registry, whose band has
+           ten positions. */
         Assert.True(
-            TimescaleSupport.LightBandIndexForUnboundedRefresh(allUnbounded.Length - 1)
-                > allUnbounded.Length - 1,
-            "a band of nothing but today's unbounded members would still hold them all, so the degraded "
+            TimescaleSupport.LightBandIndexForUnboundedRefresh(shortBand.Length - 2)
+                > shortBand.Length - 1,
+            "the short band would still hold its unbounded members separated, so the degraded "
             + "case below cannot be reached and this half of the case proves nothing");
 
-        var degraded = allUnbounded
-            .Select(view => TimescaleSupport.RefreshPhaseMinutesFor(allUnbounded, view))
+        var degraded = shortBand
+            .Select(view => TimescaleSupport.RefreshPhaseMinutesFor(shortBand, view))
             .ToArray();
 
         Assert.Equal(
             Enumerable
-                .Range(0, allUnbounded.Length)
+                .Range(0, shortBand.Length)
                 .Select(index => index * TimescaleSupport.LightRefreshStepMinutes)
                 .ToArray(),
             degraded);
@@ -712,24 +709,23 @@ public sealed class TimescaleContinuousAggregateTests
            measures the smallest distance between two of a class's minutes on the shipped map and holds the
            member to it, so a layout change that stopped delivering the gap that member names is red here
            rather than reported against a figure the band never honoured. */
-        /* #11477: the band lays the query_stats io hourly out as one of its members and the map answers it past the band, so the position
-           it would have taken stays in the band as the hole. That position belongs to the io hourly's class and keeps the gap the band
-           gives that class, which is measured with the band's own members. */
-        var holeIsUnbounded = TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsIoHourlyView);
-
+        /* Measured round the hour over every member but the heaviest (#12769): the band holds one unbounded member, and the one before
+           it is the corrected Query Store hourly on the hour's tail, across the hour boundary (#8053). */
         foreach (var isUnbounded in new[] { true, false })
         {
-            var minutes = lightViews
+            var minutes = TimescaleSupport.HourlyRefreshPhaseOrder
+                .Where(view => !string.Equals(view, TimescaleSupport.HeaviestHourlyRefreshView, StringComparison.Ordinal))
                 .Where(view => TimescaleSupport.IsUnboundedCardinalityRefresh(view) == isUnbounded)
                 .Select(TimescaleSupport.RefreshPhaseMinutesFor)
-                .Concat(holeIsUnbounded == isUnbounded ? TimescaleSupport.LightBandHoleMinutes : Array.Empty<int>())
                 .OrderBy(minute => minute)
                 .ToArray();
 
             Assert.True(minutes.Length > 1, $"the {(isUnbounded ? "unbounded" : "bounded")} class has "
-                + "fewer than two members on the band, so it has no gap to measure and this claim is vacuous");
+                + "fewer than two members on the grid, so it has no gap to measure and this claim is vacuous");
 
-            var achieved = minutes.Zip(minutes.Skip(1), (earlier, later) => later - earlier).Min();
+            var achieved = minutes
+                .Zip(minutes.Skip(1).Append(minutes[0] + TimescaleSupport.MinutesInHourlyCadence), (earlier, later) => later - earlier)
+                .Min();
             var member = lightViews.First(view =>
                 TimescaleSupport.IsUnboundedCardinalityRefresh(view) == isUnbounded);
 
