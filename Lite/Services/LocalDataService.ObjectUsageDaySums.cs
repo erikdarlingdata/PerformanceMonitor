@@ -144,6 +144,7 @@ public partial class LocalDataService
     /// between them (#12566). A changed fingerprint of a summed day, a changed raw range start or archive view reruns the split read once,
     /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time of a finished Query Store run as their upper bound (#12648),
     /// and a write to the server's Query Store rows that is under way at the first look, or begins or ends meanwhile, counts as a changed plan (#12715).
+    /// A data import's Query Store copy under way at the first look or the last check counts as one in either plan (#12743).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
@@ -154,6 +155,7 @@ public partial class LocalDataService
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
         {
             var generation = _duckDb.ArchiveViewGeneration;
+            var importCopying = _duckDb.QueryStoreRuns.ImportCopying;
             var planned = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
             var plan = planned.Plan;
             if (afterPlan is not null)
@@ -178,7 +180,8 @@ public partial class LocalDataService
 
             /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal fingerprint means no day moved. */
             var again = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
-            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && (plan.UsesSums || _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes)))
+            if (!importCopying && SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && !_duckDb.QueryStoreRuns.ImportCopying
+                && (plan.UsesSums || _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes)))
             {
                 return (executions, references);
             }

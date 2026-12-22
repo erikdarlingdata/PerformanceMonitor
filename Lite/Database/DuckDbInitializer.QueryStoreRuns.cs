@@ -33,6 +33,7 @@ internal sealed class QueryStoreRunsInFlight
     private readonly Dictionary<int, long> _writes = [];
     private readonly Dictionary<int, int> _writing = [];
     private long _allServersWrites;
+    private int _importCopies;
 
     /// <summary>
     /// Records a run of <paramref name="serverId"/> stamped <paramref name="stamp"/> and counts it as a write: a run stamped at or below a reader's bound
@@ -96,6 +97,32 @@ internal sealed class QueryStoreRunsInFlight
     /// <summary>Counts a write under the write lock to the Query Store rows of every server.</summary>
     internal void NoteWriteToAllServers() => Interlocked.Increment(ref _allServersWrites);
 
+    /// <summary>
+    /// Marks a data import's copy of a Query Store file into the archive folder (#12743). The archive views' globs reach every server's files, so a reader
+    /// treats a copy under way as a changed plan. The import begins it before it moves the archive view generation and disposes the result after its second move.
+    /// </summary>
+    internal IDisposable BeginImportCopy()
+    {
+        lock (_gate)
+        {
+            _importCopies++;
+        }
+
+        return new ImportCopy(this);
+    }
+
+    /// <summary>True while a data import's copy of a Query Store file is under way (#12743).</summary>
+    internal bool ImportCopying
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _importCopies > 0;
+            }
+        }
+    }
+
     /// <summary>The count of writes to <paramref name="serverId"/>'s Query Store rows, and whether one is under way. Never reset in the process.</summary>
     internal QueryStoreWriteMark Mark(int serverId)
     {
@@ -135,6 +162,27 @@ internal sealed class QueryStoreRunsInFlight
         {
             CountWrite(serverId);
             _writing[serverId] = _writing.GetValueOrDefault(serverId) - 1;
+        }
+    }
+
+    private void EndImportCopy()
+    {
+        lock (_gate)
+        {
+            _importCopies--;
+        }
+    }
+
+    private sealed class ImportCopy(QueryStoreRunsInFlight owner) : IDisposable
+    {
+        private int _ended;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _ended, 1) == 0)
+            {
+                owner.EndImportCopy();
+            }
         }
     }
 

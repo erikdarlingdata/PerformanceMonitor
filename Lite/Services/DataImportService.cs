@@ -213,24 +213,28 @@ SELECT
                     fileName = $"imported_{fileName}";
                 }
 
-                /* A copied Query Store file is read through the archive views' globs at once, so the generation moves on both
-                   sides of the copy and a get_object_usage read that straddles it runs again (#12731). */
+                /* A copied Query Store file is read through the archive views' globs at once. The copy is marked under way and the
+                   generation moves on both sides of it, so a get_object_usage read that overlaps it runs again (#12731, #12743). */
                 var queryStore = fileName.Contains("_query_store_stats", StringComparison.OrdinalIgnoreCase);
-                if (queryStore)
-                {
-                    _duckDb.BumpArchiveViewGeneration();
-                }
-
                 var destPath = Path.Combine(_currentArchivePath, fileName);
-                try
-                {
-                    File.Copy(sourceFile, destPath, overwrite: true);
-                }
-                finally
+                using (queryStore ? _duckDb.QueryStoreRuns.BeginImportCopy() : null)
                 {
                     if (queryStore)
                     {
                         _duckDb.BumpArchiveViewGeneration();
+                    }
+
+                    try
+                    {
+                        CopyStepForTests?.Invoke(ImportCopyStep.Begun);
+                        CopyIntoPlace(sourceFile, destPath);
+                    }
+                    finally
+                    {
+                        if (queryStore)
+                        {
+                            _duckDb.BumpArchiveViewGeneration();
+                        }
                     }
                 }
 
@@ -244,6 +248,48 @@ SELECT
 
         AppLogger.Info("DataImport", $"Copied {copied} parquet files to current archive");
         return copied;
+    }
+
+    /* The name a file is copied under before it is moved into place: no archive view glob and no archive listing matches it, so a read never meets a half-written file (#12743). */
+    private const string StagedCopySuffix = ".importing";
+
+    /// <summary>The points of one file's copy at which a test can hold it (#12743): after the first generation move, with the file whole under its staged name, and with the file in place before the second move.</summary>
+    internal enum ImportCopyStep
+    {
+        Begun,
+        Staged,
+        Placed,
+    }
+
+    internal Action<ImportCopyStep>? CopyStepForTests { get; set; }
+
+    private void CopyIntoPlace(string sourceFile, string destPath)
+    {
+        var staged = destPath + StagedCopySuffix;
+        var placed = false;
+        try
+        {
+            File.Copy(sourceFile, staged, overwrite: true);
+            CopyStepForTests?.Invoke(ImportCopyStep.Staged);
+            File.Move(staged, destPath, overwrite: true);
+            placed = true;
+        }
+        finally
+        {
+            if (!placed)
+            {
+                try
+                {
+                    File.Delete(staged);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    AppLogger.Warn("DataImport", $"Could not remove {Path.GetFileName(staged)}: {ex.Message}");
+                }
+            }
+        }
+
+        CopyStepForTests?.Invoke(ImportCopyStep.Placed);
     }
 
     /// <summary>

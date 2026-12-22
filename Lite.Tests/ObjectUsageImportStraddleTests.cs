@@ -7,11 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -179,5 +181,174 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         Assert.Equal(2, fired);
         Assert.Equal(after.Executions, Canon(executions));
         Assert.Equal(after.References, Canon(references));
+    }
+
+    /// <summary>Holds one import's copy at its first and last steps, so a test decides what a read sees in between.</summary>
+    private sealed class HeldCopy : IDisposable
+    {
+        private static readonly TimeSpan Limit = TimeSpan.FromMinutes(2);
+        private readonly ManualResetEventSlim _begun = new(false);
+        private readonly ManualResetEventSlim _goPlace = new(false);
+        private readonly ManualResetEventSlim _placed = new(false);
+        private readonly ManualResetEventSlim _goEnd = new(false);
+
+        public void Step(DataImportService.ImportCopyStep step)
+        {
+            if (step == DataImportService.ImportCopyStep.Begun)
+            {
+                _begun.Set();
+                _goPlace.Wait(Limit);
+            }
+            else if (step == DataImportService.ImportCopyStep.Placed)
+            {
+                _placed.Set();
+                _goEnd.Wait(Limit);
+            }
+        }
+
+        public async Task WaitUntilBegunAsync() => Assert.True(await Task.Run(() => _begun.Wait(Limit), TestContext.Current.CancellationToken), "the copy never began");
+
+        public async Task LetItPlaceAsync()
+        {
+            _goPlace.Set();
+            Assert.True(await Task.Run(() => _placed.Wait(Limit), TestContext.Current.CancellationToken), "the copy never placed its file");
+        }
+
+        public void Release()
+        {
+            _goPlace.Set();
+            _goEnd.Set();
+        }
+
+        public void Dispose()
+        {
+            Release();
+            _begun.Dispose();
+            _goPlace.Dispose();
+            _placed.Dispose();
+            _goEnd.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A read whose first look comes before its file is copied and whose last check comes after, with the import still under way at both,
+    /// sees the same generation at both ends while its two halves read different files. It runs again and answers as the store stands
+    /// with the file in place, on a window that takes day sums and on one that scans every row (#12743).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACopyUnderWayAtTheFirstLookAndTheLastCheck_RunsTheReadAgain_AndTheReplyHoldsTheImportedRows(bool withSums)
+    {
+        var rawDay = _today.AddDays(-2);
+        var service = await OpenAsync(withSums, rawDay);
+        var start = _today.AddDays(-6).AddHours(12);
+        Assert.Equal(withSums, (await service.PlanObjectUsageDaysAsync(ServerId, start)).UsesSums);
+        var source = StageImportedFile(rawDay.AddHours(12));
+        var before = await ScannedReplyAsync(service, start);
+        using var held = new HeldCopy();
+        var import = new DataImportService(_store!, _store!.ArchivePath) { CopyStepForTests = held.Step };
+        var copying = Task.Run(() => import.CopyParquetFiles(source), TestContext.Current.CancellationToken);
+        var fired = 0;
+
+        try
+        {
+            await held.WaitUntilBegunAsync();
+            var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenReads: async () =>
+            {
+                if (fired++ == 0)
+                {
+                    await held.LetItPlaceAsync();
+                }
+            });
+
+            held.Release();
+            Assert.Equal(1, await copying);
+            var after = await ScannedReplyAsync(service, start);
+            Assert.NotEqual(before.Executions, after.Executions);
+            Assert.NotEqual(before.References, after.References);
+            Assert.True(fired > 1, "the read ran once and answered while the copy was under way");
+            Assert.Equal(after.Executions, Canon(executions));
+            Assert.Equal(after.References, Canon(references));
+        }
+        finally
+        {
+            held.Release();
+            await copying;
+        }
+    }
+
+    private HashSet<string> ArchiveParquetNames() =>
+        Directory.GetFiles(_store!.ArchivePath, "*.parquet").Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private long RowsOfTheImportedModule()
+    {
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM v_query_store_stats WHERE query_id = 62";
+            return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>
+    /// A file is copied under a name the archive views do not read and moved into place when it is whole: the folder's parquet files and the
+    /// view's rows are those of the store before the copy until the move, and the copy is marked under way from before the first generation
+    /// move until after the second (#12743).
+    /// </summary>
+    [Fact]
+    public async Task AnImportedFile_IsReadByTheArchiveViewsOnlyOnceItIsInPlace_AndTheCopyIsMarkedUnderWayUntilThen()
+    {
+        await OpenAsync(withSums: false, _today.AddDays(-2));
+        var source = StageImportedFile(_today.AddDays(-2).AddHours(12));
+        var original = ArchiveParquetNames();
+        var seen = new List<(DataImportService.ImportCopyStep Step, bool SameFiles, long Rows, bool Marked)>();
+        var import = new DataImportService(_store!, _store!.ArchivePath)
+        {
+            CopyStepForTests = step => seen.Add((step, ArchiveParquetNames().SetEquals(original), RowsOfTheImportedModule(), _store!.QueryStoreRuns.ImportCopying)),
+        };
+
+        Assert.Equal(1, import.CopyParquetFiles(source));
+
+        Assert.Equal(
+            new[] { DataImportService.ImportCopyStep.Begun, DataImportService.ImportCopyStep.Staged, DataImportService.ImportCopyStep.Placed },
+            seen.Select(s => s.Step));
+        Assert.All(seen, s => Assert.True(s.Marked));
+        Assert.All(seen.Where(s => s.Step != DataImportService.ImportCopyStep.Placed), s =>
+        {
+            Assert.True(s.SameFiles);
+            Assert.Equal(0L, s.Rows);
+        });
+        var placed = seen.Single(s => s.Step == DataImportService.ImportCopyStep.Placed);
+        Assert.False(placed.SameFiles);
+        Assert.Equal(1L, placed.Rows);
+        Assert.False(_store.QueryStoreRuns.ImportCopying);
+    }
+
+    /// <summary>A copy that fails before its file is in place leaves nothing in the archive folder and no copy marked under way (#12743).</summary>
+    [Fact]
+    public async Task ACopyThatFailsBeforeTheFileIsInPlace_LeavesTheArchiveFolderAsItWas_AndEndsTheCopyMark()
+    {
+        await OpenAsync(withSums: false, _today.AddDays(-2));
+        var source = StageImportedFile(_today.AddDays(-2).AddHours(12));
+        var original = Directory.GetFiles(_store!.ArchivePath).Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var import = new DataImportService(_store, _store.ArchivePath)
+        {
+            CopyStepForTests = step =>
+            {
+                if (step == DataImportService.ImportCopyStep.Staged)
+                {
+                    throw new IOException("the copy failed");
+                }
+            },
+        };
+
+        Assert.Equal(0, import.CopyParquetFiles(source));
+
+        var now = Directory.GetFiles(_store.ArchivePath).Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.True(original.SetEquals(now), "the archive folder holds a file the failed copy left");
+        Assert.False(_store.QueryStoreRuns.ImportCopying);
     }
 }
