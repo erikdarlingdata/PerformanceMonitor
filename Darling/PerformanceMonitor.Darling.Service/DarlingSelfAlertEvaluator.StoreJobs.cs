@@ -2236,7 +2236,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         catch (Exception ex)
         {
             _logger?.LogWarning("Could not read the open {Metric} incident for {Key} from alert history after {ElapsedMs} ms; an ended incident may stay open until the next pass: {Message}", metric, historyKey, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(null, "standing incident seed self-alert", readClock.ElapsedMilliseconds);
+            _readFailures?.RecordReadFailure(null, "standing incident close self-alert", readClock.ElapsedMilliseconds);
             return false;
         }
     }
