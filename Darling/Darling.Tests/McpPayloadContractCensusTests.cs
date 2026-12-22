@@ -448,41 +448,6 @@ public sealed class McpPayloadContractCensusTests
         Assert.Equal(McpHelpers.Refusal(parameter, message!), wire);
     }
 
-    /// <summary>A file's strings-blanked code and its comments-blanked, literals-kept text, walked once per file text
-    /// rather than once per tool the file declares: <see cref="ToolMethods"/> hands every tool of a file the same
-    /// source string, so the walk is keyed on that instance.</summary>
-    private static readonly ConditionalWeakTable<string, Tuple<string, string>> StrippedSources = new();
-
-    /// <summary>Comments blanked, code AND string literals kept, every offset unchanged: the strings-blanked
-    /// text from the walker with each literal's bytes written back at the offset the walker reports for it.
-    /// Built on the walker's two entry points rather than a regex of its own so a delimiter the walker
-    /// understands cannot desynchronise this from <paramref name="code"/>.</summary>
-    private static string StripCommentsPreservingLength(string span, string code)
-    {
-        var buffer = code.ToCharArray();
-        foreach (var (start, body) in CSharpSourceWalker.StringLiteralBodies(span))
-        {
-            /* The opening delimiter sits just before the body; the walker blanks delimiters with the text, so
-               restore from one before the body to one past it — clamped, because a raw literal's delimiter is
-               longer than one quote and this only needs the FIRST quote back for the StartsWith tests. */
-            for (var i = Math.Max(0, start - 2); i < start; i++)
-            {
-                if (span[i] is '"' or '$' or '@')
-                {
-                    buffer[i] = span[i];
-                }
-            }
-
-            var to = Math.Min(span.Length, start + body.Length + 1);
-            for (var i = start; i < to; i++)
-            {
-                buffer[i] = span[i];
-            }
-        }
-
-        return new string(buffer);
-    }
-
     /* ───────────────────────── rule: refuse what you cannot honor ───────────────────────── */
 
     /// <summary>The parameters whose values a tool can fail to honor: a span, a cap, an anchor.</summary>
