@@ -40,11 +40,16 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// </summary>
 public sealed class RdsCpuIngestor
 {
-    /// <summary>
-    /// How far back to ask Performance Insights when this server has no watermark yet or it is older than this. Bounded like
-    /// <see cref="RdsLogSource.FirstReadLines"/>: nothing needs a backfill deeper than a few missed cycles at the collector's 5-minute cadence.
-    /// </summary>
+    /// <summary>How far back to ask Performance Insights when this server has no watermark yet.</summary>
     private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
+
+    /// <summary>The furthest back a run reads from an old watermark, whatever the schedule or however long the service was stopped.</summary>
+    internal static readonly TimeSpan MaxReadWindow = TimeSpan.FromHours(24);
+
+    /// <summary>The run's note when the watermark is older than <see cref="MaxReadWindow"/>.</summary>
+    internal const string ReadGapNote =
+        "Performance Insights CPU was read for the last 24 hours only: the minutes between the last stored sample and that window "
+        + "were not read";
 
     /// <summary>Percent of the capacity CURRENTLY ALLOCATED that is not idle. Real, and not a saturation
     /// signal on a serverless instance class — see <see cref="PgCpuUtilizationCollector"/>.</summary>
@@ -238,6 +243,7 @@ public sealed class RdsCpuIngestor
         }
 
         List<PgCpuUtilizationCollector.Row> samples;
+        string? gapNote;
 
         /* #9523: the watermark read and the COPY are this cycle's store time. The AWS calls around them are not. */
         var store = new RdsStorePhase(StoreClock);
@@ -270,7 +276,7 @@ public sealed class RdsCpuIngestor
 
             try
             {
-                samples = await ReadInstanceSamplesAsync(rds, role, parsed.Region, instanceId, serverId, store, described, cancellationToken);
+                (samples, gapNote) = await ReadInstanceSamplesAsync(rds, role, parsed.Region, instanceId, serverId, store, described, cancellationToken);
             }
             catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
             {
@@ -347,12 +353,12 @@ public sealed class RdsCpuIngestor
             /* READ, and it held nothing new. PI answered — the caller's "no new Performance Insights CPU
                samples this cycle" is a true statement here, which is exactly why the not-reached branch
                above must not share it. */
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs, ReadGapNote = gapNote };
         }
 
         var written = await store.TimeAsync(() => WriteAsync(serverId, storageName, samples, cancellationToken));
 
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = gapNote };
     }
 
     /// <summary>
@@ -455,7 +461,7 @@ public sealed class RdsCpuIngestor
     /// The Performance Insights read of one instance: its resource id, the watermark, then the samples newer than
     /// it. The caller drops what is held for the instance when this throws (#9522).
     /// </summary>
-    private async Task<List<PgCpuUtilizationCollector.Row>> ReadInstanceSamplesAsync(
+    private async Task<(List<PgCpuUtilizationCollector.Row> Samples, string? GapNote)> ReadInstanceSamplesAsync(
         IAmazonRDS rds, AwsRoleKey? role, string region, string instanceId, int serverId, RdsStorePhase store,
         DescribedPerformanceInsights described, CancellationToken cancellationToken)
     {
@@ -467,9 +473,10 @@ public sealed class RdsCpuIngestor
 
         var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
         var now = DateTime.UtcNow;
-        var startTime = watermark.HasValue && watermark.Value > now - LookbackWindow
-            ? watermark.Value
-            : now - LookbackWindow;
+        var startTime = watermark is not { } last
+            ? now - LookbackWindow
+            : last > now - MaxReadWindow ? last : now - MaxReadWindow;
+        var gapNote = watermark.HasValue && watermark.Value <= now - MaxReadWindow ? ReadGapNote : null;
 
         using var pi = _piClientFactory(region, role);
 
@@ -477,20 +484,36 @@ public sealed class RdsCpuIngestor
            fix, HostMemoryMetrics for V136's five, and for why neither prefix can be paraphrased —
            degrading first to the pre-V136 four and then to the CPU metric alone if the service rejects
            the shape, per WithCapacityFallbackAsync. */
-        var response = await WithCapacityFallbackAsync(metrics =>
-            pi.GetResourceMetricsAsync(
-                new GetResourceMetricsRequest
-                {
-                    ServiceType = ServiceType.RDS,
-                    Identifier = dbiResourceId,
-                    MetricQueries = metrics
-                        .Select(metric => new Amazon.PI.Model.MetricQuery { Metric = metric })
-                        .ToList(),
-                    StartTime = startTime,
-                    EndTime = now,
-                    PeriodInSeconds = 60,
-                },
-                cancellationToken));
+        var metricList = await WithCapacityFallbackAsync(async metrics =>
+        {
+            /* A long window comes back in pages. */
+            var all = new List<MetricKeyDataPoints>();
+            string? nextToken = null;
+
+            do
+            {
+                var page = await pi.GetResourceMetricsAsync(
+                    new GetResourceMetricsRequest
+                    {
+                        ServiceType = ServiceType.RDS,
+                        Identifier = dbiResourceId,
+                        MetricQueries = metrics
+                            .Select(metric => new Amazon.PI.Model.MetricQuery { Metric = metric })
+                            .ToList(),
+                        StartTime = startTime,
+                        EndTime = now,
+                        PeriodInSeconds = 60,
+                        NextToken = nextToken,
+                    },
+                    cancellationToken);
+
+                all.AddRange(page.MetricList ?? []);
+                nextToken = page.NextToken;
+            }
+            while (!string.IsNullOrEmpty(nextToken));
+
+            return all;
+        });
 
         /* Absent and empty mean the same thing coming out of PI — no sample in this window — and the
            caller already names that outcome ("no new Performance Insights CPU samples this cycle"), so
@@ -499,7 +522,7 @@ public sealed class RdsCpuIngestor
            RdsLogSource.NewestLogFileAsync for why that branch raises instead. Both collections are null
            rather than empty when the service omits them, and LINQ over either raises
            ArgumentNullException whose whole message is "Value cannot be null. (Parameter 'source')". */
-        return BuildSamples(response.MetricList, watermark);
+        return (BuildSamples(metricList, watermark), gapNote);
     }
 
     /// <summary>Identical resolution to <see cref="RdsLogSource"/>'s own, kept as a separate copy because each RDS-API ingestor owns its AWS

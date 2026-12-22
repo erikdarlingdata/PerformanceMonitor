@@ -48,11 +48,12 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <param name="SlowStatementsDropped">#12049: slow-statement rows left out under <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/>
 /// (shared by the passes of one cycle, #12120), the twin of
 /// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. 0 for other ingestors.</param>
+/// <param name="ReadGapNote">The run's sentence for a stretch of time it could not read, or null. Only the CPU ingestor sets it.</param>
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
     int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0,
     bool ErrorVerbosityReread = false, int SlowStatementsDropped = 0, CsvDiscardCounts CsvDiscards = default,
-    int UnreadablePlans = 0)
+    string? ReadGapNote = null, int UnreadablePlans = 0)
 {
     /// <summary>
     /// The source was never asked — this target's host is not an RDS or Aurora endpoint, so this transport
@@ -90,5 +91,6 @@ public readonly record struct RdsIngestOutcome(
             ErrorVerbosityReread || next.ErrorVerbosityReread,
             SlowStatementsDropped + next.SlowStatementsDropped,
             CsvDiscards.Plus(next.CsvDiscards),
+            ReadGapNote ?? next.ReadGapNote,
             UnreadablePlans + next.UnreadablePlans);
 }

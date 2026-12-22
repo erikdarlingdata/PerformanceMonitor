@@ -429,18 +429,27 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>
-    /// A poll clock that never times out: a writer asks again only when its wake is raised, as the builder's yield raises it. Once the
-    /// builder has yielded, <paramref name="onYield"/> runs before the writer's next ask, so that ask finds the lock free.
+    /// A poll clock that never times out: a writer asks again when the builder's yield raises its wake, or at once when the yield is already
+    /// counted (a raise before the writer took its wake is not seen by the wait). <paramref name="asked"/> shows the writer queued after a
+    /// failed ask, and <paramref name="onYield"/> runs once, before the writer's next ask, so that ask finds the lock free.
     /// </summary>
-    private sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop) : IWritePollClock
+    private sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop, Action asked) : IWritePollClock
     {
+        private bool _released;
+
         public long NowTicks() => 0;
 
         public void WaitForWakeOrTime(Task wake, TimeSpan duration)
         {
-            Task.WaitAny(new[] { wake, stop }, TimeSpan.FromSeconds(30));
-            if (wake.IsCompleted && yielded())
+            asked();
+            if (_released || !yielded())
             {
+                Task.WaitAny(new[] { wake, stop }, TimeSpan.FromSeconds(30));
+            }
+
+            if (!_released && yielded())
+            {
+                _released = true;
                 onYield();
             }
         }
@@ -450,6 +459,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     private sealed class PollingWriterRig(DuckDbInitializer store)
     {
         private static readonly TimeSpan Hang = TimeSpan.FromSeconds(30);
+        private readonly ManualResetEventSlim _writerAsked = new(false);
         private readonly ManualResetEventSlim _otherHeld = new(false);
         private readonly ManualResetEventSlim _otherRelease = new(false);
         private readonly ManualResetEventSlim _writerHeld = new(false);
@@ -492,8 +502,14 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
                 }
             }) { IsBackground = true };
             _writer.Start();
-            TestWait.WaitUntil(() => store.PollingWriterCountForTests > 0, Hang, TimeSpan.FromMilliseconds(1), "the writer polling for the lock");
+            if (!_writerAsked.Wait(Hang))
+            {
+                throw new TimeoutException("the writer never asked for the lock");
+            }
         }
+
+        /// <summary>Raised by the poll clock when the writer's ask has failed and it is about to wait.</summary>
+        internal void WriterAsked() => _writerAsked.Set();
 
         internal bool WriterHoldsTheLock() => _writerHeld.Wait(Hang);
 
@@ -530,7 +546,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         store.NotesNoMeasuredReadHoldForTests = true;
         var rig = new PollingWriterRig(store);
-        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 0, rig.ReleaseOtherReader, rig.Stop);
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 0, rig.ReleaseOtherReader, rig.Stop, rig.WriterAsked);
         var yields = -1;
         var heldBeforeNextStep = false;
         try
@@ -670,6 +686,293 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             var plan = await AssertSameReplyAsync(service, database, start);
             Assert.Equal(expectedAfterSecondPass, plan.SummedDays.OrderBy(d => d).ToArray());
         }
+    }
+
+    /// <summary>What a build that catalogs a day unusable does: the day's sums go, and its catalog row says it is not usable.</summary>
+    private void MakeDayUnusable(DateTime day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            foreach (var table in new[] { "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
+            {
+                Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+            }
+
+            Run(c, "UPDATE object_usage_day_catalog SET usable = false WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+        }
+    }
+
+    /// <summary>
+    /// True when another thread takes the store's write lock. A read lock held across the caller refuses it until the wait ends, so the
+    /// caller's thread stays blocked here and a read held by the caller is released on the thread that took it.
+    /// </summary>
+    private bool WriteLockIsFree()
+        => Task.Run(() =>
+        {
+            try
+            {
+                using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(2)))
+                {
+                    return true;
+                }
+            }
+            catch (StoreLockTimeoutException)
+            {
+                return false;
+            }
+        }).GetAwaiter().GetResult();
+
+    private async Task<(string Executions, string References)> ScannedReplyAsync(LocalDataService service, string database, DateTime start)
+    {
+        var executions = await service.GetObjectExecutionsAsync(ServerId, database, start, null, ObjectUsageDayPlan.None);
+        var references = await service.GetObjectReferencesAsync(ServerId, database, start, executions, null, null, ObjectUsageDayPlan.None);
+        return (Canon(executions), Canon(references));
+    }
+
+    [Fact]
+    public async Task BetweenThePlanAndTheReads_NoReadLockIsHeld_SoAWriterGetsIn()
+    {
+        var service = await OpenAsync();
+        var taken = false;
+
+        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), afterPlan: () =>
+        {
+            taken = WriteLockIsFree();
+            return Task.CompletedTask;
+        });
+
+        Assert.True(taken);
+    }
+
+    [Fact]
+    public async Task BetweenTheExecutionsAndReferencesReads_NoReadLockIsHeld_SoAWriterGetsIn()
+    {
+        var service = await OpenAsync();
+        var taken = false;
+
+        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), betweenReads: () =>
+        {
+            taken = WriteLockIsFree();
+            return Task.CompletedTask;
+        });
+
+        Assert.True(taken);
+    }
+
+    [Fact]
+    public async Task ASumsChangeBetweenThePlanAndTheReads_RunsTheSplitReadAgain_AndTheReplyIsTheScans()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            fired++;
+            MakeDayUnusable(_today.AddDays(-3));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(2, fired);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    [Fact]
+    public async Task AnArchiveViewChangeBetweenThePlanAndTheReads_RunsTheSplitReadAgain_AndTheReplyIsTheScans()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            if (fired++ == 0)
+            {
+                _store!.BumpArchiveViewGeneration();
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(2, fired);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    [Fact]
+    public async Task APlanThatKeepsChanging_EndsOnTheOneTransactionRead_AndTheReplyIsTheScans()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        var pruned = new[] { -3, -2, -1 };
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            /* Every try's plan is changed by the time its reads end: two split tries, then the one-transaction read. */
+            MakeDayUnusable(_today.AddDays(pruned[fired++]));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(3, fired);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    /// <summary>What a build's first slice does to a day: its catalog row and its sums go.</summary>
+    private void ClearDay(DateTime day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            foreach (var table in new[] { "object_usage_day_catalog", "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
+            {
+                Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A summed day is cleared after the plan and rebuilt between the two reads, with a late snapshot of one of its intervals collected after
+    /// midnight. The re-plan sees the day summed again, with the same raw ranges and a new fingerprint, so only the fingerprint tells the
+    /// executions read took none of its modules.
+    /// </summary>
+    [Fact]
+    public async Task ASummedDayRebuiltBetweenTheReads_RunsTheSplitReadAgain_AndTheReplyKeepsItsExecutions()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var day = _today.AddDays(-3);
+        var fired = 0;
+        var rebuilt = false;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(
+            ServerId, "Sales", start,
+            afterPlan: () =>
+            {
+                if (fired++ == 0)
+                {
+                    using (_store!.AcquireReadLock())
+                    using (var c = _store.CreateConnection())
+                    {
+                        c.Open();
+                        Snapshot(c, _today.AddHours(1), day.AddHours(3), "Sales", 1, 303, 40, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+                    }
+
+                    ClearDay(day);
+                }
+
+                return Task.CompletedTask;
+            },
+            betweenReads: async () =>
+            {
+                if (!rebuilt)
+                {
+                    rebuilt = true;
+                    await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+                }
+            });
+
+        Assert.Equal(2, fired);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    /// <summary>
+    /// A collection that lands during the read, with rows past every raw range (a day with no rows before, or a day whose newest row is the
+    /// range's upper bound), is outside both reads' raw predicate, so the read does not run again and the reply is the one before it landed.
+    /// Only the covered-to end and the count of days with data move, since both read every stored row from the window start. The rows sit
+    /// ticks after the day's midnight, so they are never ahead of the clock at any hour.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACollectionLandingPastTheRawRangesDuringTheRead_DoesNotRunTheReadAgain(bool todayHasRows)
+    {
+        var service = await OpenAsync(c =>
+        {
+            if (todayHasRows)
+            {
+                Snapshot(c, _today.AddTicks(10), _today.AddTicks(10), "Sales", 61, 6100, 3, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
+            }
+        });
+        var start = _today.AddDays(-6).AddHours(12);
+        var beforeExecutions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+        var beforeReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, beforeExecutions, null, null, ObjectUsageDayPlan.None);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            fired++;
+            using (_store!.AcquireReadLock())
+            using (var c = _store.CreateConnection())
+            {
+                c.Open();
+                Snapshot(c, _today.AddTicks(20), _today.AddTicks(20), "Sales", 61, 6100 + fired, 4, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(1, fired);
+        Assert.True(executions.CoveredToUtc > beforeExecutions.CoveredToUtc, "the landed collection was not in the read's window");
+        var daysWithData = beforeExecutions.DaysWithData + (todayHasRows ? 0 : 1);
+        Assert.Equal(Canon(beforeExecutions with { CoveredToUtc = executions.CoveredToUtc, DaysWithData = daysWithData }), Canon(executions));
+        Assert.Equal(Canon(beforeReferences with { CoveredToUtc = references.CoveredToUtc, DaysWithData = daysWithData }), Canon(references));
+    }
+
+    /// <summary>
+    /// A budgeted writer queued behind another reader when the executions read starts stays queued through the first yield and takes the
+    /// lock at the yield after that read, so it holds the lock before the references read opens. The writer's wake frees it only then.
+    /// </summary>
+    [Fact]
+    public async Task AWriterQueuedDuringTheExecutionsRead_HoldsTheLockBeforeTheReferencesReadOpens()
+    {
+        var service = await OpenAsync();
+        var store = _store!;
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        store.NotesNoMeasuredReadHoldForTests = true;
+        var rig = new PollingWriterRig(store);
+        /* Yields counted before the read (a parallel class's polling writer during the open's build) are not this read's. */
+        var baseline = store.PollingWriterYieldCountForTests;
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > baseline + 1, rig.ReleaseOtherReader, rig.Stop, rig.WriterAsked);
+        var queued = false;
+        var heldBeforeReferences = false;
+        try
+        {
+            await service.ReadObjectUsageStatementsAsync(
+                ServerId, "Sales", _today.AddDays(-6).AddHours(12),
+                afterPlan: () =>
+                {
+                    if (!queued)
+                    {
+                        rig.StartWriterBehindAnotherReader();
+                        queued = true;
+                    }
+
+                    return Task.CompletedTask;
+                },
+                betweenReads: () =>
+                {
+                    heldBeforeReferences = rig.WriterHoldsTheLock();
+                    return Task.CompletedTask;
+                });
+        }
+        finally
+        {
+            rig.Finish();
+        }
+
+        Assert.Null(rig.WriterFailure);
+        Assert.True(heldBeforeReferences, "the writer did not hold the lock before the references read opened");
     }
 
     private long CatalogRowsOf(DateTime day)

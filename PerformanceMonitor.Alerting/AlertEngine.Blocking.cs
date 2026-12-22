@@ -165,6 +165,7 @@ public sealed partial class AlertEngine
         if (blockingDecision.Fire)                                                  /* :155 */
         {
             var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = BlockingWatermarkMetric }; /* :157 */
+            muteCtx.Events = AlertContextBuilders.BlockingMuteEvents(blockingRows, excludedDatabases);
             var mute = JudgeMute(muteCtx);                                  /* :158 */
             _lastBlockingAlert[key] = now;                                          /* :159 */
 
@@ -414,6 +415,7 @@ public sealed partial class AlertEngine
             if (!suppressed && CooldownElapsed(_lastBlockingWaitAlert, key, now, alertCooldown))
             {
                 var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = BlockingWaitPersistenceMetric };
+                muteCtx.Events = AlertContextBuilders.BlockingMuteEvents(blockingRows, excludedDatabases);
                 var mute = JudgeMute(muteCtx);
                 _lastBlockingWaitAlert[key] = now;                                  /* stamped even when muted */
 
@@ -585,6 +587,7 @@ public sealed partial class AlertEngine
         if (deadlockDecision.Fire)                                                  /* :232 */
         {
             var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = DeadlockWatermarkMetric }; /* :234 */
+            muteCtx.Events = AlertContextBuilders.DeadlockMuteEvents(deadlockRows, excludedDatabases);
             var mute = JudgeMute(muteCtx);                                  /* :235 */
             _lastDeadlockAlert[key] = now;                                          /* :236 */
             var priorDeadlockTier = _deadlockEscalation.Highest(key);
@@ -714,6 +717,7 @@ public sealed partial class AlertEngine
                     /* :288-293 — mute keys on the worst (highest severity, then most accumulated wait)
                        firing wait type; same documented limitation as Lite. */
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Poison Wait", WaitType = worst.WaitType };
+                    muteCtx.Events = findings.ConvertAll(f => new AlertMuteEvent(WaitType: f.WaitType)); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastPoisonWaitAlert[key] = now;                                /* :294 */
                     _lastPoisonWaitCollectionTime[key] = newestCollectionTime;

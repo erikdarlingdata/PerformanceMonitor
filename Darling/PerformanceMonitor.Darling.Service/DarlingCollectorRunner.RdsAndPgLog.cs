@@ -467,7 +467,7 @@ LIMIT 1";
         {
             var provider = TargetProviders.For(server.Target);
             await using var connection = provider.CreateConnection(server.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             var setting = await ReadLogTimezoneSettingAsync(connection, cancellationToken);
             var isUtc = PgDeadlockLogParser.IsUtcLogTimezoneSetting(setting);
 
@@ -551,7 +551,7 @@ LIMIT 1";
         {
             var provider = TargetProviders.For(server.Target);
             await using var connection = provider.CreateConnection(server.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             return await PgLogNamedZone.ResolveAsync(connection, setting, pairs, CommandTimeoutSeconds, cancellationToken);
         };
 
@@ -758,7 +758,7 @@ LIMIT 1";
         {
             var provider = TargetProviders.For(server.Target);
             await using var connection = provider.CreateConnection(server.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
 
@@ -844,7 +844,9 @@ LIMIT 1";
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
-            RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote));
+            outcome.ReadGapNote is { } gap
+                ? EnumeratedCollectorDriver.MergeNotes(RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote), gap)
+                : RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote));
     }
 
     /// <summary>
