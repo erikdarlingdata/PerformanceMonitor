@@ -428,10 +428,12 @@ LIMIT 25";
     }
 
     /// <summary>
-    /// The databases whose session counters moved in the window (#12769). $1 server_id, $2/$3 window (UTC). Only these are differenced.
+    /// The databases whose session counters moved in the window, and whether the abandoned, fatal or killed ones did (#12769).
+    /// $1 server_id, $2/$3 window (UTC). Only these are differenced.
     /// </summary>
     public const string PgTargetSessionCounterDatabasesSql = @"
-SELECT database_name
+SELECT database_name,
+       coalesce(max(sessions_abandoned + sessions_fatal + sessions_killed) <> min(sessions_abandoned + sessions_fatal + sessions_killed), false) AS has_drops
 FROM pg_database_stats
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -512,7 +514,7 @@ UNION ALL
     {
         try
         {
-            var databases = new List<string?>();
+            var databases = new List<(string? Name, bool HasDrops)>();
             await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken))
             {
                 using var cmd = new NpgsqlCommand(PgTargetSessionCounterDatabasesSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
@@ -521,14 +523,23 @@ UNION ALL
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
                 using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
                 while (await reader.ReadAsync(context.CancellationToken))
-                    databases.Add(reader.IsDBNull(0) ? null : reader.GetString(0));
+                    databases.Add((reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1)));
             }
 
             /* One bucket wider than the window: at most two points per database, and they are summed. */
             var bucketMinutes = (int)Math.Ceiling((context.TimeRangeEnd - context.TimeRangeStart).TotalMinutes) + 1;
             var perDatabase = new List<(string? Database, long Sessions, long Abandoned, long Fatal, long Killed)>();
-            foreach (var database in databases)
+            var countedDrops = false;
+            foreach (var (database, hasDrops) in databases.OrderByDescending(d => d.HasDrops))
             {
+                /* The databases with drops come first. Below the minimum, the others' sessions can't change the answer and aren't read. */
+                if (!hasDrops && !countedDrops)
+                {
+                    if (perDatabase.Sum(d => d.Abandoned + d.Fatal + d.Killed) < PgTargetScorer.DroppedSessionsMinimum)
+                        return;
+                    countedDrops = true;
+                }
+
                 var points = await DarlingPgTrendReader.GetDatabaseTrendAsync(
                     _postgres, context.ServerId, database, context.TimeRangeStart, context.TimeRangeEnd, bucketMinutes, context.CancellationToken);
                 perDatabase.Add((database,
