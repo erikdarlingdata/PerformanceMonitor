@@ -335,7 +335,7 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
                 seen.Add((step, ArchiveParquetNames().SetEquals(original), RowsOfTheImportedModule(), _store!.QueryStoreRuns.ImportCopying));
                 if (step == DataImportService.ImportCopyStep.Staged)
                 {
-                    staged = Directory.GetFiles(_store.ArchivePath, "*" + DataImportService.StagedCopySuffix).Single();
+                    staged = Directory.GetFiles(_store!.ArchivePath, "*" + DataImportService.StagedCopySuffix).Single();
                     Assert.True(DataImportService.IsStaging(staged), "the staged file is not marked as one an import is copying");
                 }
             },
