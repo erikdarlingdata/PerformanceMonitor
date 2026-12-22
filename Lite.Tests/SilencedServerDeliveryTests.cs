@@ -33,15 +33,18 @@ public class SilencedServerDeliveryTests
         var storeId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         Assert.NotEqual(server.Id, storeId.ToString());
 
-        var state = new AlertStateService();
+        /* A file of its own: other test classes save the default one, which would drop this silence before the reload. */
+        var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), server.Id + ".json");
+        var state = new AlertStateService(file);
         state.SilenceServer(server.Id);
         Assert.True(state.IsDeliverySilenced(server));
 
         state.RemoveAcknowledgement(server.Id);
-        Assert.True(new AlertStateService().IsDeliverySilenced(server));
+        Assert.True(new AlertStateService(file).IsDeliverySilenced(server));
 
         state.RemoveServerState(server.Id);
         Assert.False(state.IsDeliverySilenced(server));
+        System.IO.File.Delete(file);
     }
 
     [Fact]

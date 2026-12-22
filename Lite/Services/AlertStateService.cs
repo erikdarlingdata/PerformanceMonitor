@@ -32,9 +32,9 @@ namespace PerformanceMonitorLite.Services
 
         public event EventHandler? SuppressionStateChanged;
 
-        public AlertStateService()
+        public AlertStateService(string? stateFilePath = null)
         {
-            _stateFilePath = Path.Combine(App.DataDirectory, "alert_state.json");
+            _stateFilePath = stateFilePath ?? Path.Combine(App.DataDirectory, "alert_state.json");
             _silencedServers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             _acknowledgedAlerts = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
             Load();
