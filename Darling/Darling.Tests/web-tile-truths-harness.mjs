@@ -548,6 +548,7 @@ try {
         unknownActivity: slotClass("srv-note-unseen", "activity"),
         unknownQueries: slotClass("srv-note-unseen", "queries"),
       };
+      // Lets the reads these renders start park on the held fleet read before the finally clears the gate.
       await wait(20);
       return result;
     } catch (e) {

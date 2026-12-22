@@ -151,7 +151,7 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageTabSlot_ReservesTheNoteLine_ForAServerRememberedAsPostgres_BeforeTheCardArrives()
     {
-        // #12568: the PostgreSQL Activity and I/O tabs carry a note and the SQL Server ones do not, so the slot held only the bar and grew by the note's line when the card arrived.
+        // #12568: the PostgreSQL Activity and I/O tabs carry a note and the SQL Server ones do not, so the rule over both registries reserves no line for them.
         // A server this browser remembers as PostgreSQL reserves the line from the PostgreSQL registry alone, so the slot holds the bar and the note from the first frame.
         var x = NoteSlot();
         Assert.Equal("subtabs-slot with-note", x.GetProperty("pgActivity").GetString());
