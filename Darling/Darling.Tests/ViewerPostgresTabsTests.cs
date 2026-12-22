@@ -1054,7 +1054,6 @@ public sealed class ViewerPostgresTabsTests
             ["PgIoRow.ExtendBytes"] = "not shown: Extends carries the count, and extend VOLUME has no reading the other two do not already give",
             ["PgIoRow.ByteCountersTracked"] = "ReadVolume / WriteVolume — they read '(est.)' or 'not measured' rather than passing an estimate off as a measurement",
 
-            ["PgSlotRow.Decoding"] = "not shown yet: the replication panel gets these columns in the second part of #12755",
             ["PgSlotRow.FirstRetainedWalBytes"] = "RetainedWalTrend — the window's start, as a signed delta",
             ["PgSlotRow.FirstSeenAt"] = "RetainedWalTrend — the delta's other end; the window is the toolbar's",
             ["PgSlotRow.IsActive"] = "ActiveText, and the inactive row highlight",

@@ -128,6 +128,37 @@ public sealed class PgSlotDecodingLivePostgresTests
     }
 
     [Fact]
+    public async Task ASlotRecreatedUnderItsOldName_IsTakenWholeForEveryCounter()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live slot decoding test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var end = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Unspecified);
+        async Task Plant(int minutesBack, long spill, long total) =>
+            await ExecAsync(connection, ct,
+                "INSERT INTO collect.pg_replication_slot_stats (collection_id, collection_time, server_id, server_name, slot_name, slot_type, is_active, retained_wal_bytes, conflicting, "
+                + "spill_txns, spill_count, spill_bytes, stream_txns, stream_count, stream_bytes, total_txns, total_bytes) "
+                + "VALUES ($1, $2, 1, 'pg', 'cdc', 'logical', true, 1000, false, 0, 0, $3, 0, 0, 0, 0, $4)",
+                CollectionIdGenerator.Next(), end.AddMinutes(-minutesBack), spill, total);
+
+        /* The new slot's total has passed the old one's, so only its spill reads as fallen. */
+        await Plant(5, 3000, 5000);
+        await Plant(0, 2000, 10000);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var decoding = Assert.Single(await DarlingPgSlotReader.GetPgSlotsAsync(postgres, 1, end.AddHours(-1), end, cancellationToken: ct)).Decoding!;
+        Assert.Equal(2000, decoding.SpillBytes);
+        Assert.Equal(10000, decoding.TotalBytes);
+        Assert.Equal(1, decoding.CounterResets);
+    }
+
+    [Fact]
     public async Task ARealSpillIsCollected_AndAPhysicalSlotReadsNull()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

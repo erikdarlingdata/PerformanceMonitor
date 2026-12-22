@@ -65,7 +65,8 @@ public static class DarlingPgSlotReader
 
     /// <summary>
     /// The window's per-slot change in the decoding counters, as the CTE <c>decoding</c>. $1 server_id, $2/$3 window (naive UTC).
-    /// A moved <c>stats_reset</c> or a fallen counter is a new start: the interval takes the new value whole, so no figure is negative.
+    /// A moved <c>stats_reset</c> or any fallen counter is a new start: the interval takes every counter's new value whole, so no figure
+    /// is negative and one share never mixes a whole value with a difference.
     /// The first sample of a series is history and adds nothing.
     /// </summary>
     private static string DecodingCtes() => $"""
@@ -85,14 +86,18 @@ public static class DarlingPgSlotReader
             AND   total_bytes IS NOT NULL
             WINDOW series AS (PARTITION BY slot_name ORDER BY collection_time)
         ),
+        decoding_marked AS (
+            SELECT *, has_previous AND (reset_here OR {string.Join(" OR ", s_decodingCounters.Select(c => $"raw_{c} < 0"))}) AS restarted
+            FROM decoding_sampled
+        ),
         decoding AS (
             SELECT
                 slot_name,
                 COUNT(*) FILTER (WHERE has_previous) AS intervals,
-                COUNT(*) FILTER (WHERE has_previous AND (reset_here OR {string.Join(" OR ", s_decodingCounters.Select(c => $"raw_{c} < 0"))})) AS counter_resets,
-                {string.Join(", ", s_decodingCounters.Select(c => $"SUM(CASE WHEN NOT has_previous THEN NULL WHEN reset_here OR raw_{c} < 0 THEN {c} ELSE raw_{c} END)::bigint AS {c}"))},
+                COUNT(*) FILTER (WHERE restarted) AS counter_resets,
+                {string.Join(", ", s_decodingCounters.Select(c => $"SUM(CASE WHEN NOT has_previous THEN NULL WHEN restarted THEN {c} ELSE raw_{c} END)::bigint AS {c}"))},
                 (array_agg(stats_reset ORDER BY collection_time DESC))[1] AS stats_reset
-            FROM decoding_sampled
+            FROM decoding_marked
             GROUP BY slot_name
         )
         """;
@@ -104,6 +109,32 @@ public static class DarlingPgSlotReader
         FROM decoding
         ORDER BY spill_bytes DESC NULLS LAST, slot_name
         """;
+
+    /// <summary>Spilled over decoded. A transaction still open has spilled but is not yet counted as decoded, so the larger of the two is the whole.</summary>
+    public static double? SpilledShare(long? spilled, long? decoded)
+    {
+        var whole = Math.Max(spilled ?? 0, decoded ?? 0);
+        return spilled is null || whole == 0 ? null : (double)spilled.Value / whole;
+    }
+
+    /// <summary>Why a logical slot has no decoding figures, in the words every surface shows. Null for a slot with figures and for a physical slot.</summary>
+    public static string? DecodingNote(string? slotType, PgSlotDecoding? decoding)
+    {
+        if (!string.Equals(slotType, "logical", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (decoding is null)
+        {
+            return "No decoding counters in the window: PostgreSQL 13 and older do not report them, and samples stored before this collection have none.";
+        }
+
+        return decoding.Intervals == 0 ? "Only one sample with decoding counters in the window, so no change can be measured yet." : null;
+    }
+
+    /// <summary>The note for a list of slots with no logical one in it.</summary>
+    public const string NoLogicalSlotNote = "No logical slot, so there is no decoding cost to report. Physical slots send WAL without decoding it.";
 
     /// <summary>Reads one <see cref="PgSlotDecoding"/> from the columns that start at <paramref name="first"/>.</summary>
     public static PgSlotDecoding ReadDecoding(NpgsqlDataReader reader, int first)
