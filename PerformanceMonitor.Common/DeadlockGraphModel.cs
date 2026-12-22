@@ -12,11 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// A rendered, app-agnostic view of one deadlock as the <b>waits-for cycle among processes</b>: process nodes plus
-    /// waiter -&gt; owner edges carrying the contended resource and lock modes. Built by <see cref="DeadlockGraphParser"/>,
-    /// laid out by <see cref="DeadlockGraphLayout"/>. Not a process|resource bipartite graph: deadlocks are often a bundle
-    /// of independent small cycles, and in a single-app workload every process shares login/host/app/db, so the statement
-    /// and the contended resource differentiate the nodes. WPF-free, shared by the Dashboard and Lite viewers.
+    /// One deadlock as the <b>waits-for cycle among processes</b>: process nodes and waiter -&gt; owner edges. Not a
+    /// bipartite graph, since processes often share login and app, and statements and resources tell them apart.
+    /// Built by <see cref="DeadlockGraphParser"/>, laid out by <see cref="DeadlockGraphLayout"/>, WPF-free.
     /// </summary>
     public sealed class DeadlockGraphModel
     {
@@ -138,16 +136,9 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// A directed "waits for" edge: <see cref="WaiterProcessId"/> waits for a resource that <see cref="OwnerProcessId"/>
-    /// holds. Emitted once per (waiter, owner) pair sharing a lock element, so N owners x M waiters give the cross
-    /// product, which is how &gt;2-process cycles form. A parallel <c>exchangeEvent</c> can make waiter and owner the
-    /// same process, a self-edge the layout draws as a self-loop.
-    /// </summary>
-    /// <summary>
-    /// One execution-stack frame with a usable <c>sqlhandle</c> (#6205). A handle covers a whole batch or procedure,
-    /// so it names the statement only with its <c>stmtstart</c> and <c>stmtend</c> byte offsets (a missing start reads
-    /// as 0 and a missing end as -1, "to the end of the batch", as sp_HumanEventsBlockViewer reads them).
-    /// <see cref="Position"/> is the 1-based place in the whole stack: 1 is the running statement, higher are callers.
+    /// One execution-stack frame with a usable <c>sqlhandle</c> (#6205). A handle covers a whole batch, so
+    /// <c>stmtstart</c>/<c>stmtend</c> name the statement (missing start 0, missing end -1 = end of batch).
+    /// <see cref="Position"/> is 1-based in the whole stack: 1 is the running statement.
     /// </summary>
     public sealed record DeadlockStackFrame(
         int Position, string SqlHandle, int StmtStart, int StmtEnd, string ProcName = "", int? Line = null)
@@ -172,6 +163,10 @@ namespace PerformanceMonitor.Common
         public string Describe() => $"process (own handle)  {SqlHandle}  stmtstart {StmtStart}, stmtend {StmtEnd}";
     }
 
+    /// <summary>
+    /// A directed "waits for" edge from waiter to owner, one per pair sharing a lock element. A parallel
+    /// <c>exchangeEvent</c> can make both the same process, drawn as a self-loop.
+    /// </summary>
     public sealed class DeadlockWaitEdge
     {
         public string WaiterProcessId { get; init; } = string.Empty;
