@@ -373,7 +373,7 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         Assert.True(
             reads.Count >= MinimumExpectedReads,
             $"only {reads.Count} shipped PostgreSQL reads were discovered (ratchet {MinimumExpectedReads}); "
-            + "the reflection filter has stopped matching, so this test is no longer checking anything");
+            + $"the reflection filter has stopped matching the readers in {ReaderFiles}, so this test is no longer checking anything");
 
         var ct = TestContext.Current.CancellationToken;
         using var connection = new NpgsqlConnection(cs);
