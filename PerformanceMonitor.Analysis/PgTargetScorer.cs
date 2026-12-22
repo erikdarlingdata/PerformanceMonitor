@@ -107,7 +107,7 @@ public static partial class PgTargetScorer
             PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow => TempAmplifiers(key),
             /* v2 (#3691): one arm per new family, each to its own partial's stub. */
             PgTargetFactKeys.IoReadLatencyMs or PgTargetFactKeys.IoWriteLatencyMs => IoAmplifiers(key),
-            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin => ReplicationAmplifiers(key),
+            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin or PgTargetFactKeys.SlotDecodingSpill => ReplicationAmplifiers(key),
             PgTargetFactKeys.BloatTrend or PgTargetFactKeys.IndexBloatTrend => BloatAmplifiers(key),
             /* wave 3 (#3691, between waves): the blocking family's three measured keys. PgTargetSharedSwitchRoutingTests'
                routing census reads this switch by reflection — a declared measured key with no arm here fails there. */

@@ -363,6 +363,11 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Each slot's retained WAL, activity and safe_wal_size"),
             new("get_pg_server_config", "max_slot_wal_keep_size and wal_keep_size as configured"),
         ],
+        [PgTargetFactKeys.SlotDecodingSpill] =
+        [
+            new("get_pg_replication_slots", "Bytes each logical slot decoded, spilled and streamed in the window"),
+            new("get_pg_server_config", "logical_decoding_work_mem as configured"),
+        ],
         [PgTargetFactKeys.SlotXmin] =
         [
             new("get_pg_replication_slots", "Each slot's xmin and catalog_xmin, and whether it is active"),
