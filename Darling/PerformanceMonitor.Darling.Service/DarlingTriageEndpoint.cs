@@ -807,6 +807,7 @@ internal static class DarlingTriageEndpoint
             int? serverId = null;
             string? serverName = serverQuery;
             var unresolvedLink = false;
+            var registryFaultReported = false;
             if (!fleetLevelStore && !string.IsNullOrWhiteSpace(serverQuery))
             {
                 var resolveStopwatch = Stopwatch.StartNew();
@@ -828,6 +829,7 @@ internal static class DarlingTriageEndpoint
                             ? DarlingWebFailureLog.TimeoutMessage
                             : DarlingWebFailureLog.GenericMessage));
                         unresolvedLink = true;
+                        registryFaultReported = true;
                     }
                     else
                     {
@@ -938,14 +940,16 @@ internal static class DarlingTriageEndpoint
             /* An unresolved link's sections read the registry name of the server its rows belong to, or are left out: the link's
                own text would match part of another server's name, and no server at all picks the only one there is. */
             var sectionServer = serverName;
+            var sectionReadFailed = false;
             if (unresolvedLink)
             {
-                var (registry, _) = await DarlingServerResolver.LoadEnabledOrFaultAsync(postgres, context.RequestAborted);
-                sectionServer = registry.FirstOrDefault(s => s.ServerId == serverId)?.ServerName;
+                (sectionServer, sectionReadFailed) = await AlertNotebookEndpoint.ResolveScopeServerAsync(
+                    postgres, null, serverQuery, serverId, notes, logger, "/api/triage:scope-server",
+                    registryFaultReported, context.RequestAborted);
             }
 
             var leaveOutServerSections = unresolvedLink && sectionServer is null;
-            if (leaveOutServerSections)
+            if (leaveOutServerSections && !sectionReadFailed)
             {
                 notes.Add((JsonNode)AlertNotebookEndpoint.ServerCellsLeftOutNote);
             }
