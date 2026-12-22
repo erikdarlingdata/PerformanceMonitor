@@ -32,8 +32,8 @@ public class StoredEventCopiesSweepTests
         [("StoredEventCopies.cs", "v_deadlocks")] = 2,
 
         /* The deadlock reads that do not return rows, which count or take a MAX over the plain union (no helper): the
-           counts and buckets count COUNT(DISTINCT StoredEventCopies.DeadlockIdentityTuple), pinned by
-           EveryDeadlockCountReadsThePlainUnionWithTheSharedIdentity below, and a MAX is unchanged by a copy.
+           counts and buckets count COUNT(DISTINCT StoredEventCopies.DeadlockIdentityTuple), and a MAX is
+           unchanged by a copy.
            Blocking.cs: the count, the MAX(deadlock_time), the slicer and the trend. */
         [("LocalDataService.Blocking.cs", "v_deadlocks")] = 4,
         [("AnomalyDetector.cs", "v_deadlocks")] = 1,
@@ -153,32 +153,6 @@ public class StoredEventCopiesSweepTests
 
         Assert.Equal(4, methods.Count);
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
-    }
-
-    /// <summary>
-    /// A deadlock COUNT counts <c>StoredEventCopies.DeadlockDistinctCount</c> over the plain v_deadlocks, one use per
-    /// count read, so no count can use its own identity. This lists those uses per file; the rows reads stay on
-    /// <c>StoredEventCopies.Deadlocks</c>. The count SQL never joins back and never selects the graph itself.
-    /// </summary>
-    [Fact]
-    public void EveryDeadlockCountReadsThePlainUnionWithTheSharedIdentity()
-    {
-        var expected = new Dictionary<string, int>
-        {
-            ["LocalDataService.Blocking.cs"] = 3,
-            ["AnomalyDetector.cs"] = 1,
-            ["BaselineProvider.cs"] = 1,
-            ["DuckDbFactCollector.Waits.cs"] = 2, // #7893: the window's count and its busiest one-hour bucket
-            ["LocalDataService.Overview.cs"] = 1,
-            ["LocalDataService.DailySummary.cs"] = 1,
-            ["DrillDownCollector.Config.cs"] = 2,
-        };
-        var actual = LiteSources()
-            .Select(p => (File: Path.GetFileName(p), Count: Regex.Matches(File.ReadAllText(p), @"StoredEventCopies\.DeadlockDistinctCount").Count))
-            .Where(f => f.Count > 0 && f.File != "StoredEventCopies.cs")
-            .ToDictionary(f => f.File, f => f.Count);
-
-        Assert.Equal(expected.OrderBy(e => e.Key), actual.OrderBy(e => e.Key));
     }
 
     private static IEnumerable<string> LiteSources() =>

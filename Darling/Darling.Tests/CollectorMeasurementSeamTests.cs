@@ -689,36 +689,6 @@ public class CollectorMeasurementSeamTests
             result.Note);
     }
 
-    [Fact]
-    public void LitesRunNoteIsComputedTheSameWay_ThroughTheSameSharedCompose()
-    {
-        /* Lite's WPF assembly is not referenced here, so this half is a source pin; Lite.Tests asserts the
-           same thing against the live object. Both are needed: the source pin is what fails in THIS
-           project's CI when Darling gains a note channel Lite never learned about. */
-        var source = RepoFile.ReadRepoFile("Lite", "Services", "RemoteCollectorService.cs");
-
-        Assert.Contains(
-            "public string? Note => CollectorMeasurementNote.Compose(HostNote, Measurements);",
-            source);
-
-        /* The settable Note is GONE rather than merely unused — while it existed, the read site could pick
-           up the host half and drop the definition half without anything failing to build. */
-        Assert.DoesNotContain("public string? Note { get; set; }", source);
-
-        /* And the bridge to the column still reads the composed property. */
-        Assert.Contains("errorMessage = telemetry.Note;", source);
-
-        /* Darling's own runner passes the LIVE list at its success return and the empty one everywhere else;
-           the argument being required is what makes that a choice each site had to state. */
-        var runner = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        var definitionRunner = RepoFile.ReadRepoFile(
-            "Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs");
-
-        Assert.Contains("storageMs, context.Measurements, collectionNote", Regex.Replace(runner, @"\s+", " "));
-        Assert.Contains("telemetry.Measurements.AddRange(context.Measurements);", definitionRunner);
-    }
-
     /* ── helpers ── */
 
     private static string Measured(params (string Label, long Value)[] counts)

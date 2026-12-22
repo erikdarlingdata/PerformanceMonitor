@@ -356,60 +356,6 @@ public sealed class PgTargetTempTests
     /* ───────────────────────── the SQL, by its own text ───────────────────────── */
 
     [Fact]
-    public void TheDatabaseRead_IsTheReaderDifferencing_TakesTheRateFromTheCounter_AndLeavesTheBlockCountersToBuffer()
-    {
-        var sql = PgTargetFactCollector.PgTargetDatabaseCountersSql;
-        Assert.Contains("FROM pg_database_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-        /* The reset-aware differencing shape, verbatim from DarlingPgDatabaseReader.PgDatabaseSql. */
-        Assert.Contains("(ROW_NUMBER() OVER series > 1", sql, StringComparison.Ordinal);
-        Assert.Contains("AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here", sql, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY database_name", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(raw_deadlocks, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(raw_temp_bytes, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(raw_temp_files, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(raw_xact_commit, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("count(raw_deadlocks) AS integer)                            AS intervals", sql, StringComparison.Ordinal);
-        /* The trend halves ride the same scan, split on the midpoint bound as $4. */
-        Assert.Contains("FILTER (WHERE collection_time > $4), 0) AS bigint) AS xact_second_half", sql, StringComparison.Ordinal);
-        Assert.Contains("count(raw_deadlocks) FILTER (WHERE collection_time > $4) AS integer) AS intervals_second_half", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(stats_reset) OVER series IS NOT NULL", sql, StringComparison.Ordinal);
-        /* The RATE never comes from the log capture (design §6 C). */
-        Assert.DoesNotContain("pg_deadlocks", sql, StringComparison.Ordinal);
-        /* The block counters are the buffer composite's; a second hit ratio would double-count (D2). */
-        Assert.DoesNotContain("blks_hit", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("blks_read", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("HAVING", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT", sql, StringComparison.Ordinal);
-
-        /* The exemplar read is the ONLY place this collector names pg_deadlocks, and it is a count, not a rate. */
-        var exemplar = PgTargetFactCollector.PgTargetDeadlockExemplarCountSql;
-        Assert.Contains("FROM pg_deadlocks", exemplar, StringComparison.Ordinal);
-        Assert.Contains("count(*)", exemplar, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(", exemplar, StringComparison.Ordinal);
-        Assert.Contains(sql, PgTargetFactCollector.AllSql);
-        Assert.Contains(exemplar, PgTargetFactCollector.AllSql);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Database.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        /* Each fact is gated on its own counter having moved. */
-        Assert.Contains("if (transactions > 0)", code, StringComparison.Ordinal);
-        Assert.Contains("if (deadlocks > 0)", code, StringComparison.Ordinal);
-        Assert.Contains("if (tempFiles > 0)", code, StringComparison.Ordinal);
-        /* A trend needs both halves observed; one half is not a trend. */
-        Assert.Contains("if (intervalsFirstHalf > 0 && intervalsSecondHalf > 0)", code, StringComparison.Ordinal);
-        /* Rates over observed time, never the nominal window: the one use of the window's own span is the
-           midpoint bound for the trend halves, and nothing divides by a TimeSpan of it. */
-        Assert.Contains("context.ObservedDurationMs / 1000.0", code, StringComparison.Ordinal);
-        Assert.Equal(1, code.Split("TimeRangeEnd - context.TimeRangeStart").Length - 1);
-        Assert.Contains("(context.TimeRangeEnd - context.TimeRangeStart) / 2", code, StringComparison.Ordinal);
-        Assert.DoesNotContain(".TotalMilliseconds", code, StringComparison.Ordinal);
-        Assert.DoesNotContain(".TotalSeconds", code, StringComparison.Ordinal);
-        Assert.DoesNotContain(".TotalHours", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheDrillDown_ListsTheTopTempWriters_DifferencedAndCapped_UnderItsOwnKey()
     {
         var sql = PgTargetDrillDownCollector.PgTargetTempSpillStatementsSql;

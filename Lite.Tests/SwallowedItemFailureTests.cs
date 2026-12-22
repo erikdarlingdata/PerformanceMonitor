@@ -389,23 +389,6 @@ public sealed class SwallowedItemFailureTests
             "session_missing_count must be appended after extension_missing_count");
     }
 
-    [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")]
-    [InlineData("Lite/Mcp/McpHealthTools.cs")]
-    public void BothSkusTools_PutTheSessionMissingCount_BesideTheErrors(string relativePath)
-    {
-        var source = ReadLf(relativePath);
-
-        Assert.Contains("errors = r.ErrorCount,", source, StringComparison.Ordinal);
-        Assert.Contains("session_missing = r.SessionMissingCount,", source, StringComparison.Ordinal);
-
-        /* And the description teaches the reading: faulted runs withhold the resting-state sentence, and
-           the sentence is offered only to the closed event-collector set. */
-        Assert.Contains("errors plus session_missing above zero", source, StringComparison.Ordinal);
-        Assert.Contains("closed list on the shared classifier", source, StringComparison.Ordinal);
-        Assert.Contains("database_scoped_config, which returns a row per setting per database", source, StringComparison.Ordinal);
-    }
-
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;

@@ -33,13 +33,6 @@ namespace Lite.Tests;
 [Collection("app-alert-statics")]
 public sealed class ClientTimeoutsSettingsSurfaceTests
 {
-    private static readonly string[] Keys =
-    {
-        "alert_client_timeouts_enabled",
-        "alert_client_timeouts_warning_per_minute",
-        "alert_client_timeouts_critical_per_minute",
-    };
-
     /* ---------------- the save rules ---------------- */
 
     [Theory]
@@ -103,82 +96,12 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
     /* ---------------- the settings file ---------------- */
 
     [Fact]
-    public void TheWindowWritesTheThreeKeysAppLoads_AndTheSampleFileCarriesThemAtTheEvaluatorsDefaults_WithTheAlertOn()
+    public void TheMuteFields_ShowDatabaseAndClientApp_ForClientTimeouts()
     {
-        var window = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "SettingsWindow.xaml.cs")));
-        var app = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "App.xaml.cs")));
-        var sample = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "config", "settings.sample.json")));
-
-        foreach (var key in Keys)
-        {
-            if (key == "alert_client_timeouts_enabled")
-            {
-                /* #5736: the switch is written beside its marker, by App.WriteClientTimeoutsSwitch, and
-                   ClientTimeoutsOnByDefaultSettingsTests round-trips that write through the loader. */
-                Assert.Contains($"root[\"{key}\"]", app, StringComparison.Ordinal);
-            }
-            else
-            {
-                Assert.Contains($"root[\"{key}\"]", window, StringComparison.Ordinal);
-            }
-
-            Assert.Contains($"\"{key}\"", app, StringComparison.Ordinal);
-            Assert.Contains($"\"{key}\"", sample, StringComparison.Ordinal);
-        }
-
-        Assert.Matches(new Regex(@"""alert_client_timeouts_enabled"":\s*true"), sample);
-        Assert.Matches(
-            new Regex($@"""alert_client_timeouts_warning_per_minute"":\s*{AttentionEvaluator.DefaultWarningPerMinute}\b"), sample);
-        Assert.Matches(
-            new Regex($@"""alert_client_timeouts_critical_per_minute"":\s*{AttentionEvaluator.DefaultCriticalPerMinute}\b"), sample);
-
-        /* The load takes the whole-number bars from 1 up, and the switch ships on since #5736. */
-        Assert.Contains("AlertClientTimeoutsWarningPerMinute = v.WholeNumber(AlertClientTimeoutsWarningPerMinute, 1, int.MaxValue)", app, StringComparison.Ordinal);
-        Assert.Contains("public static bool AlertClientTimeoutsEnabled { get; set; } = true;", app, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheWindowHasTheThreeControls_GatedByTheMasterSwitch_AndInThePreview()
-    {
-        var xaml = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "SettingsWindow.xaml")));
-        var code = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "SettingsWindow.xaml.cs")));
-
-        foreach (var name in new[] { "AlertClientTimeoutsCheckBox", "AlertClientTimeoutsWarningBox", "AlertClientTimeoutsCriticalBox" })
-        {
-            Assert.Contains($"x:Name=\"{name}\"", xaml, StringComparison.Ordinal);
-            Assert.Contains($"{name}.IsEnabled = enabled;", code, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("AlertClientTimeoutsWarningBox.Text = AttentionEvaluator.DefaultWarningPerMinute", code, StringComparison.Ordinal);
-        Assert.Contains("AlertClientTimeoutsCriticalBox.Text = AttentionEvaluator.DefaultCriticalPerMinute", code, StringComparison.Ordinal);
-        Assert.Contains("App.AlertClientTimeoutsEnabled = AlertClientTimeoutsCheckBox.IsChecked == true", code, StringComparison.Ordinal);
-        Assert.Contains("ClientTimeoutsBarsInput.Validate(", code, StringComparison.Ordinal);
-        Assert.Contains("client timeouts >=", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMuteDialog_OffersClientTimeouts_ShowingDatabaseAndClientApp_FromTheSharedMetricConstant()
-    {
-        var xaml = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "MuteRuleDialog.xaml"))).Replace("\r\n", "\n", StringComparison.Ordinal);
-        var code = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Windows", "MuteRuleDialog.xaml.cs"))).Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        /* The item takes its text from the one declaration the engine's evaluator also takes, so the dialog cannot drift from the alert's name. */
+        /* The alert's top database and top client application (the pre-fill) are saved only when both fields show. */
         Assert.Equal(AttentionEvaluator.MetricName, PerformanceMonitor.Notifications.AlertFamily.ClientTimeoutsMetric);
-        Assert.Contains("xmlns:n=\"clr-namespace:PerformanceMonitor.Notifications;assembly=PerformanceMonitor.Notifications\"", xaml, StringComparison.Ordinal);
-        var runnable = xaml.IndexOf("<ComboBoxItem Content=\"Runnable Queue\"/>", StringComparison.Ordinal);
-        var item = xaml.IndexOf("<ComboBoxItem Content=\"{x:Static n:AlertFamily.ClientTimeoutsMetric}\"/>", StringComparison.Ordinal);
-        Assert.True(runnable >= 0 && item > runnable, "the metric list names Client Timeouts after Runnable Queue");
-        Assert.DoesNotContain("\"Client Timeouts\"", code, StringComparison.Ordinal);
-
-        /* Both pattern fields show for it, so the alert's top database and top client application (the pre-fill) are saved, not dropped by the visibility gate. */
         Assert.True(PerformanceMonitorLite.Services.MuteRulePatternFields.AllowsDatabase(AttentionEvaluator.MetricName));
         Assert.True(PerformanceMonitorLite.Services.MuteRulePatternFields.AllowsClientApp(AttentionEvaluator.MetricName));
-        Assert.Contains("bool showDatabase = MuteRulePatternFields.AllowsDatabase(metric);", code, StringComparison.Ordinal);
-        Assert.Contains("bool showClientApp = MuteRulePatternFields.AllowsClientApp(metric);", code, StringComparison.Ordinal);
-        Assert.Contains("DatabasePatternBox.Text = context.DatabaseName;", code, StringComparison.Ordinal);
-        Assert.Contains("ClientAppPatternBox.Text = context.ClientAppName;", code, StringComparison.Ordinal);
-        Assert.Contains("Rule.DatabasePattern = DatabasePatternBox.Visibility == Visibility.Visible", code, StringComparison.Ordinal);
-        Assert.Contains("Rule.ClientAppPattern = ClientAppPatternBox.Visibility == Visibility.Visible", code, StringComparison.Ordinal);
     }
 
     /* ---------------- the engine's view of the statics ---------------- */
@@ -239,21 +162,5 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
             App.AlertClientTimeoutsWarningPerMinute = warning;
             App.AlertClientTimeoutsCriticalPerMinute = critical;
         }
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
     }
 }

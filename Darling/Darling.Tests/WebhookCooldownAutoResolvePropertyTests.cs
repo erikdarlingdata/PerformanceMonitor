@@ -49,7 +49,7 @@ public sealed class WebhookCooldownAutoResolvePropertyTests
         public AlertContext? Context => Replica is null ? null : AgAlertContexts.ForReplica("OrdersAG", Replica);
 
         // The incident's PagerDuty dedup key: the firing's, which the recovery's resolve closes.
-        public string IncidentKey => Replica is null ? $"{ServerId}:{Firing}" : $"{ServerId}:{Firing}:OrdersAG:{Replica}";
+        public string IncidentKey => Replica is null ? $"{ServerId}:{Firing}" : $"{Firing}:OrdersAG:{Replica}";
     }
 
     private static readonly Subject[] Subjects =

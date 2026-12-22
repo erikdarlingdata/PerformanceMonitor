@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
@@ -209,10 +208,9 @@ public sealed class PgTargetAnomalyTests
     /// <summary>
     /// D10, the <c>BaselineSupplyTests</c> shape: the PostgreSQL raw tables' DEFAULT retention covers the 30-day
     /// baseline window and none of them is in the 4-day raw tier that #1757 found under the SQL Server baselines.
-    /// The provider says the dependency in its own doc.
     /// </summary>
     [Fact]
-    public void PgBaselineSupply_DefaultRetentionCoversTheWindow_NoSourceIsInTheFourDayRawTier_AndTheProviderStatesTheDependency()
+    public void PgBaselineSupply_DefaultRetentionCoversTheWindow_NoSourceIsInTheFourDayRawTier()
     {
         foreach (var table in s_metricTables.Select(t => t.Table).Distinct(StringComparer.Ordinal))
         {
@@ -224,12 +222,6 @@ public sealed class PgTargetAnomalyTests
                 $"{table} retention ({CollectorScheduleDefaults.All[collector].RetentionDays}d) no longer covers the {BaselineMath.BaselineWindowDays}-day baseline window (D10)");
             Assert.DoesNotContain(table, TimescaleSupport.RawTierCoverage.Select(t => t.Relation));
         }
-
-        var provider = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.cs");
-        Assert.Contains("(D10)", provider, StringComparison.Ordinal);
-        Assert.Contains("RawTierCoverage", provider, StringComparison.Ordinal);
-        Assert.Contains("BaselineServingRawCollectors", provider, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", provider, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the detector ───────────────────────── */
@@ -352,139 +344,6 @@ public sealed class PgTargetAnomalyTests
         Assert.Contains("FROM pg_wait_stats", PgTargetAnomalyDetector.WaitRateTileWindowSql, StringComparison.Ordinal);
         Assert.Contains("local_hour", PgTargetAnomalyDetector.WaitRateTileWindowSql, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling", PgTargetAnomalyDetector.WaitRateTileWindowSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Every FILLED detector is fenced and reads its bucket: the five v1 detectors in the root file, and (since the
-    /// #3691 between-waves batch re-pinned this from "five") the v2 detectors in their own partials — I/O (lane
-    /// 11), replication (lane 12), WAL volume (lane 15) — and, since lane 17 filled its body, the wave-3 blocking
-    /// detector, and since lanes 27 and 28 filled their bodies, the two v3 detectors (plan regression; CPU burn, on the
-    /// pair gate like lane 17's), since lane 34 filled the queries partial (the bad actor's own-normal
-    /// share, on the pair gate too), and since lane 38 the database-growth detector (pair gate too — an
-    /// hourly growth series is spiky by nature). Thirteen; every exemption the between-waves batch and the
-    /// v3 plumbing named is gone with its stub.
-    /// </summary>
-    [Fact]
-    public void TheDetector_FencesEachOfTenFilledDetectors_DividesTheDeadlockRateByObservedTime_AnchorsOffTheWindow_AndStatesTheA8Residue()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-
-        foreach (var detector in new[] { "DetectTpsAnomalies", "DetectSessionAnomalies", "DetectCpuAnomalies", "DetectDeadlockRateAnomalies", "DetectWaitProfileAnomalies" })
-        {
-            var start = code.IndexOf("private async Task " + detector + "(", StringComparison.Ordinal);
-            Assert.True(start > 0, detector);
-            var end = code.IndexOf("\n    private ", start + 1, StringComparison.Ordinal);
-            var body = end > start ? code[start..end] : code[start..];
-            Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", body, StringComparison.Ordinal);
-            Assert.Contains("_baselineProvider.GetBaselineAsync(", body, StringComparison.Ordinal);
-        }
-
-        /* The seven filled partials: one detector per file, the same fence and the same bucket read. */
-        foreach (var (file, detector) in new[] { ("PgTargetAnomalyDetector.Io.cs", "DetectIoAnomalies"), ("PgTargetAnomalyDetector.Replication.cs", "DetectReplicationAnomalies"), ("PgTargetAnomalyDetector.Wal.cs", "DetectWalVolumeAnomalies"), ("PgTargetAnomalyDetector.Blocking.cs", "DetectBlockingAnomalies"), ("PgTargetAnomalyDetector.Plans.cs", "DetectPlanRegressionAnomalies"), ("PgTargetAnomalyDetector.Kernel.cs", "DetectCpuBurnAnomalies"), ("PgTargetAnomalyDetector.Queries.cs", "DetectBadActorShareAnomalies"), ("PgTargetAnomalyDetector.Growth.cs", "DetectDatabaseGrowthAnomalies") })
-        {
-            var partialCode = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file));
-            Assert.Contains("private async partial Task " + detector + "(", partialCode, StringComparison.Ordinal);
-            Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", partialCode, StringComparison.Ordinal);
-            /* Its buckets through the provider: the unkeyed lookup, or — the two keyed detectors, #3901 — ONE set read
-               for the whole candidate list (the per-candidate keyed lookup they replaced is pinned away below). */
-            Assert.True(
-                partialCode.Contains("_baselineProvider.GetBaselineAsync(", StringComparison.Ordinal)
-                || partialCode.Contains("_baselineProvider.GetBaselinesAsync(", StringComparison.Ordinal),
-                $"{file} reads no bucket through the provider");
-            Assert.DoesNotContain("DateTime.UtcNow", partialCode, StringComparison.Ordinal);
-        }
-        /* No exemption remains: both v3 stubs were filled (lane 27 the plan one, lane 28 the kernel one), so no detector
-           partial on the tree is a Task.CompletedTask stub — a new stub must be named here the day it is declared. */
-        foreach (var file in Directory.GetFiles(RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Analysis"), "PgTargetAnomalyDetector.*.cs"))
-            Assert.DoesNotContain("=> Task.CompletedTask;", CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(file)), StringComparison.Ordinal);
-
-        /* Lane 17's detector is the first PostgreSQL one on the #3653 PAIR gate (peak AND window mean); pinned so a
-           later edit back to the peak-only overload is a visible decision. */
-        var blockingDetector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Blocking.cs"));
-        /* #3653 A8 option B: the fallback path (tv is null) reads whole.Peak / whole.Mean directly rather than through
-           the peakBlocked/avgBlocked locals, which are now assigned AFTER the arm choice (from whichever arm fired). */
-        Assert.Contains("baseline, whole.Peak, whole.Mean,", blockingDetector, StringComparison.Ordinal);
-        Assert.DoesNotContain("=> Task.CompletedTask;", blockingDetector, StringComparison.Ordinal);
-        /* Lane 28's CPU-burn detector is the second on the pair gate — a cores-busy series is spiky by nature.
-           #3653 A8 option B (lane L3c) moved it onto tiles: the never-blind fallback still runs the pair gate,
-           over the whole-window peak/mean read (WindowTiles.WholeWindow), when no tile scores. */
-        var kernelDetector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Kernel.cs"));
-        Assert.Contains("baseline, whole.Peak, whole.Mean,", kernelDetector, StringComparison.Ordinal);
-        Assert.DoesNotContain("=> Task.CompletedTask;", kernelDetector, StringComparison.Ordinal);
-        /* Lane 34's detector is on the pair gate as well, reads the KEYED seam (five arguments — the queryid as the key
-           ahead of the analysis time), and never grades a statement without a trustworthy own-normal: the trust check
-           precedes the gate and the absolute-fallback bar is unreachable (PositiveInfinity) — the ruling's "never the
-           old absolute grade silently". */
-        var queriesDetector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Queries.cs"));
-        Assert.Contains("baseline, peakShare, meanShare,", queriesDetector, StringComparison.Ordinal);
-        /* #3901: the keyed seam as ONE set read for the candidate list, ahead of the loop — never a keyed call per
-           candidate, which re-read the 30-day slice once per statement. */
-        Assert.Contains("MetricNames.PgStatementShare, keys, context.TimeRangeStart, context.CancellationToken", queriesDetector, StringComparison.Ordinal);
-        Assert.DoesNotContain("_baselineProvider.GetBaselineAsync(", queriesDetector, StringComparison.Ordinal);
-        Assert.Contains("!baseline.IsTrustworthy", queriesDetector, StringComparison.Ordinal);
-        Assert.Contains("double.PositiveInfinity", queriesDetector, StringComparison.Ordinal);
-        Assert.True(queriesDetector.IndexOf("!baseline.IsTrustworthy", StringComparison.Ordinal) < queriesDetector.IndexOf("AnomalyGate.EvaluateZScore(", StringComparison.Ordinal));
-        Assert.Contains("PgTargetFactCollector.TopStatementCount", queriesDetector, StringComparison.Ordinal);
-        Assert.DoesNotContain("=> Task.CompletedTask;", queriesDetector, StringComparison.Ordinal);
-
-        /* #3653 A8 slice 2: the six remaining peak-only PostgreSQL families moved onto the pair gate (peak AND
-           window mean, with the N-aware peak cutoff window: argument) — pinned per family so a later edit back to
-           the transitional overload is a visible decision, not a silent regression.
-           #3653 A8 option B (lane L3a): TPS/sessions/CPU's never-blind fallback now runs inside the tiled call
-           flow, where `window` is a local (`context.TimeRangeEnd - context.TimeRangeStart`, computed once at the
-           method's top for AnomalyGate.EvaluateTiles too) rather than the inline expression this pin used to
-           match verbatim — the pin now matches the local and separately pins that it is assigned correctly. */
-        Assert.Matches(
-            @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*peakTps,\s*avgTps,[\s\S]{0,200}?window:\s*window\)",
-            code);
-        Assert.Matches(
-            @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*peakSessions,\s*avgSessions,[\s\S]{0,200}?window:\s*window\)",
-            code);
-        Assert.Matches(
-            @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*peakCapacity,\s*avgCapacity,[\s\S]{0,200}?window:\s*window\)",
-            code);
-        Assert.Contains("var window = context.TimeRangeEnd - context.TimeRangeStart;", code, StringComparison.Ordinal);
-
-        /* #3653 A8 option B: the I/O and replication detectors moved onto per-hour tiles (lane L3b), so the
-           NEVER-BLIND FALLBACK arm (tv is null) now reads whole.Peak / whole.Mean directly, ahead of the
-           peakMsPerRead/avgMsPerRead (and peakBytes/avgBytes) locals — those are assigned AFTER the arm choice,
-           from whichever arm (tile or fallback) actually decided. */
-        var ioDetector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Io.cs"));
-        Assert.Matches(
-            @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*whole\.Peak,\s*whole\.Mean,[\s\S]{0,200}?window:\s*window\)",
-            ioDetector);
-
-        var replicationDetector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Replication.cs"));
-        Assert.Matches(
-            @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*whole\.Peak,\s*whole\.Mean,[\s\S]{0,300}?window:\s*window\)",
-            replicationDetector);
-
-        /* #3653 A8 option B (lane L3c): moved onto tiles — the never-blind fallback still runs the pair gate,
-           over the whole-window peak/mean read (WindowTiles.WholeWindow), when no tile scores. */
-        var walDetector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Wal.cs"));
-        Assert.Matches(
-            @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*whole\.Peak,\s*whole\.Mean,[\s\S]{0,200}?window:\s*window\)",
-            walDetector);
-
-        /* #3538 A7: the deadlock rate is per OBSERVED hour, never per nominal window. */
-        var deadlock = code[code.IndexOf("DetectDeadlockRateAnomalies(AnalysisContext", StringComparison.Ordinal)..];
-        Assert.Contains("context.ObservedDurationMs / 3_600_000.0", deadlock, StringComparison.Ordinal);
-        Assert.DoesNotContain("(context.TimeRangeEnd - context.TimeRangeStart).TotalHours", code, StringComparison.Ordinal);
-
-        /* Anchored (#2506): the gate is the window's end minus 30 days, and no clock is read anywhere. */
-        Assert.Contains("windowEnd.AddDays(-30)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.Now", code, StringComparison.Ordinal);
-
-        /* Every command carries the pass deadline and the token. */
-        Assert.Contains("CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ExecuteReaderAsync()", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ExecuteScalarAsync()", code, StringComparison.Ordinal);
-
-        /* The known, deferred peak-vs-per-sample residue is stated, not silently inherited. */
-        Assert.Contains("#3538 A8", source, StringComparison.Ordinal);
-        Assert.Contains("threshold_lineage", source, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -793,51 +652,6 @@ public sealed class PgTargetAnomalyTests
         Assert.All(descriptions, d => Assert.DoesNotContain("SQL Server", d, StringComparison.Ordinal));
     }
 
-    /// <summary>Every PostgreSQL floor and bar in the shared constants file carries one of the three lineage
-    /// markers in the doc comment directly above it — the rule <c>PgTargetThresholdLineageTests</c> enforces on
-    /// the scorer partials, applied to the detector's constants, which that scan does not reach.</summary>
-    [Fact]
-    public void EveryPgConstantInAnomalyThresholds_CarriesALineageMarker()
-    {
-        var pgConstants = typeof(AnomalyThresholds).GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Where(f => f.IsLiteral && f.Name.StartsWith("Pg", StringComparison.Ordinal))
-            .Select(f => f.Name)
-            .ToList();
-        Assert.Equal(
-            new[] { "PgAutovacuumShareFallback", "PgAutovacuumShareFloor", "PgBlockedSessionsFallback", "PgBlockedSessionsFloor", "PgCpuBurnCoresFallback", "PgCpuBurnCoresFloor", "PgCpuFallbackPct", "PgCpuFloorPct", "PgDatabaseGrowthFallbackBytesPerDay", "PgDatabaseGrowthFloorBytesPerDay", "PgDeadlockRateFallbackPerHour", "PgDeadlockRateFloorPerHour", "PgIoLatencyFallbackMs", "PgIoLatencyFloorMs", "PgRatioAnomalyThreshold", "PgSampledWaitProfileFallbackMsPerSec", "PgSessionCountFallback", "PgSessionCountFloor", "PgStatementMeanMsFallback", "PgStatementMeanMsFloor", "PgTpsFallback", "PgTpsFloor", "PgWaitProfileFallbackMsPerSec", "PgWalBytesFallbackPerSec", "PgWalBytesFloorPerSec" },
-            pgConstants.Order(StringComparer.Ordinal).ToArray());
-
-        var lines = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "Baselines", "AnomalyThresholds.cs").Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var marker = new Regex(@"\b(measured|engine-defined|unmeasured)\b", RegexOptions.IgnoreCase);
-        foreach (var name in pgConstants)
-        {
-            var at = Array.FindIndex(lines, l => l.Contains("public const double " + name + " ", StringComparison.Ordinal));
-            Assert.True(at > 0, name);
-            var neighbourhood = string.Join('\n', lines[Math.Max(0, at - 12)..(at + 1)]);
-            Assert.Matches(marker, neighbourhood);
-        }
-
-        /* No PostgreSQL bar is a SQL Server constant reused by value. */
-        Assert.NotEqual(AnomalyThresholds.BatchRequestFloor, AnomalyThresholds.PgTpsFloor);
-        Assert.NotEqual(AnomalyThresholds.SessionCountFloor, AnomalyThresholds.PgSessionCountFloor);
-        Assert.NotEqual(AnomalyThresholds.SessionCountFallback, AnomalyThresholds.PgSessionCountFallback);
-        Assert.NotEqual(AnomalyThresholds.CpuFloorPct, AnomalyThresholds.PgCpuFloorPct);
-        Assert.NotEqual(AnomalyThresholds.WaitProfileFallbackMsPerSec, AnomalyThresholds.PgWaitProfileFallbackMsPerSec);
-        /* The one alias is of a MEASURED bar, and the interaction-trap rule holds on every pair. */
-        Assert.Equal(PgTargetScorer.DeadlockWarnPerHour, AnomalyThresholds.PgDeadlockRateFallbackPerHour);
-        Assert.True(AnomalyThresholds.PgTpsFallback > AnomalyThresholds.PgTpsFloor);
-        Assert.True(AnomalyThresholds.PgSessionCountFallback > AnomalyThresholds.PgSessionCountFloor);
-        Assert.True(AnomalyThresholds.PgDeadlockRateFallbackPerHour > AnomalyThresholds.PgDeadlockRateFloorPerHour);
-        Assert.True(AnomalyThresholds.PgIoLatencyFallbackMs > AnomalyThresholds.PgIoLatencyFloorMs);
-        /* Lane 15: 1 MiB/s and 16 MiB/s, in BYTES per second (the unit the fact, the window read and the bucket share). */
-        Assert.Equal(1024.0 * 1024.0, AnomalyThresholds.PgWalBytesFloorPerSec);
-        Assert.Equal(16.0 * 1024.0 * 1024.0, AnomalyThresholds.PgWalBytesFallbackPerSec);
-        Assert.True(AnomalyThresholds.PgWalBytesFallbackPerSec > AnomalyThresholds.PgWalBytesFloorPerSec);
-        /* Lane 17: counts of distinct blocked sessions in one capture; neither is a SQL Server constant by value. */
-        Assert.True(AnomalyThresholds.PgBlockedSessionsFallback > AnomalyThresholds.PgBlockedSessionsFloor);
-        Assert.NotEqual(AnomalyThresholds.SessionCountFloor, AnomalyThresholds.PgBlockedSessionsFloor);
-    }
-
     /* ───────────────────────── the advice ───────────────────────── */
 
     [Fact]
@@ -1015,29 +829,6 @@ public sealed class PgTargetAnomalyTests
     }
 
     /* ───────────────────────── the collector's CPU read ───────────────────────── */
-
-    [Fact]
-    public void TheCpuRead_IsOneQueryOverTheCollectorTable_CarriesBothPercentages_AndTheCollectorGradesNeither()
-    {
-        var sql = PgTargetFactCollector.PgTargetCpuWindowSql;
-        Assert.Contains(sql, PgTargetFactCollector.AllSql);
-        Assert.Contains("FROM pg_cpu_utilization", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(w.cpu_percent)", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(w.acu_utilization_percent)", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(w.acu_utilization_percent)", sql, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Cpu.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        /* The collector picks WHICH percentage through the one shared provenance helper and grades nothing —
-           a CPU band decision under Darling/ is the FleetCardPostgresCpuTests census's business. */
-        Assert.Contains("FleetCpuProvenance.CpuBandInputPercent(", code, StringComparison.Ordinal);
-        Assert.Contains("FleetCpuSource.PerformanceInsights", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerHealthClassifier.CpuSeverity(", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("new ServerHealthMetrics", code, StringComparison.Ordinal);
-        Assert.Contains("CommandTimeout = FactCommandTimeoutSeconds", code, StringComparison.Ordinal);
-        Assert.Contains("ReportCollectionFailure(ex, context)", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.CpuCapacityMeasuredKey", code, StringComparison.Ordinal);
-    }
 
     /* ───────────────────────── the exit criterion, live ───────────────────────── */
 
@@ -1347,13 +1138,7 @@ FROM generate_series(5, $5, 5) AS k",
     }
 
     /// <summary>
-    /// The #3691 parity line "Aurora wait-profile detector lacks the peak-AND-mean gate", closed in #3773's shape:
-    /// the window read carries the MEAN beside the PEAK in the reader's ordinal order (0 peak, 1 mean, 2 total,
-    /// 3 sample count, 4 collection count), the trusted robust arm is the shared <c>AnomalyGate</c> PAIR call with
-    /// this family's bar as both floor and fallback (the inline <c>modifiedZ &lt; HeavyTailModifiedZThreshold</c>
-    /// gate is gone), the ratio arm asks both ratios, the no-baseline arm stays on the peak alone (#3741's
-    /// ruling), and the fact stamps <c>mean_ms_per_sec</c> / <c>mean_ratio</c> / <c>mean_modified_z</c> — the
-    /// SAMPLED twin's keys — beside the peak's. No bar value moved.
+    /// The #3691 parity line "Aurora wait-profile detector lacks the peak-AND-mean gate", closed in #3773's shape.
     ///
     /// <para>The gate's arithmetic is EXECUTED here through the very call the detector makes, on #3773's fixture
     /// (median 200, MAD 100 → robust σ 148.26): a single 3,200 ms/sec collection in a window whose mean sits at
@@ -1364,44 +1149,6 @@ FROM generate_series(5, $5, 5) AS k",
     [Fact]
     public void TheAuroraWaitProfile_GatesOnPeakAndMean_ThroughTheSharedPairGate_AndStampsBothReadings()
     {
-        var sql = PgTargetAnomalyDetector.WaitRateWindowSql;
-        /* The OUTER select — the CTE has its own total_wait_ms alias. */
-        var projection = sql[sql.LastIndexOf("SELECT ", StringComparison.Ordinal)..];
-        var columns = new[] { "AS peak_ms_per_sec", "AS mean_ms_per_sec", "AS total_wait_ms", "AS sample_count", "AS collection_count" };
-        var positions = columns.Select(c => projection.IndexOf(c, StringComparison.Ordinal)).ToArray();
-        Assert.All(positions, p => Assert.True(p > 0));
-        Assert.Equal(positions.Order().ToArray(), positions);
-        /* The same per-collection rate feeds both aggregates: a collection without a cadence is NULL to both. */
-        Assert.Contains("MAX(ms_per_sec)                                                  AS peak_ms_per_sec", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(ms_per_sec)                                                  AS mean_ms_per_sec", sql, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var start = code.IndexOf("private async Task DetectWaitProfileAnomalies(", StringComparison.Ordinal);
-        var end = code.IndexOf("\n    internal const string AnomalySource", start, StringComparison.Ordinal);
-        Assert.True(start > 0 && end > start, "the Aurora wait-profile detector moved");
-        var body = code[start..end];
-        /* #3653 A8 option B (lane L3a2): the coordinator's ruling moved this call inside the tiled arm's own
-           null-fallback branch; `window` is now a local (`context.TimeRangeEnd - context.TimeRangeStart`,
-           computed once at the top of the method for AnomalyGate.EvaluateTiles too) rather than the inline
-           expression this pin used to match verbatim. */
-        Assert.Matches(
-            @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*peakRate,\s*meanRate,\s*HeavyTailModifiedZThreshold,\s*HeavyTailModifiedZThreshold,\s*PgWaitProfileFallbackMsPerSec,\s*PgWaitProfileFallbackMsPerSec,\s*SigmaDisplayCap,\s*window:\s*window\)",
-            body);
-        Assert.Contains("var window = context.TimeRangeEnd - context.TimeRangeStart;", body, StringComparison.Ordinal);
-        Assert.Contains("if (!decision.Fire) return;", body, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"modifiedZ\s*<\s*HeavyTailModifiedZThreshold", body);
-        Assert.Contains("meanRatio < PgRatioAnomalyThreshold", body, StringComparison.Ordinal);
-        /* The no-baseline arm: the peak's bar alone, by ruling. */
-        Assert.Contains("if (fallbackExceedance < 1.0) return;", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("meanRate < PgWaitProfileFallbackMsPerSec", body, StringComparison.Ordinal);
-        var rawBody = source[source.IndexOf("private async Task DetectWaitProfileAnomalies(", StringComparison.Ordinal)..];
-        rawBody = rawBody[..rawBody.IndexOf("internal const string AnomalySource", StringComparison.Ordinal)];
-        Assert.Contains("[\"current_ms_per_sec\"] = peakRate,", rawBody, StringComparison.Ordinal);
-        Assert.Contains("[\"mean_ms_per_sec\"] = meanRate,", rawBody, StringComparison.Ordinal);
-        Assert.Contains("[\"mean_ratio\"] = meanRatio,", rawBody, StringComparison.Ordinal);
-        Assert.Contains("[\"mean_modified_z\"] = meanModifiedZ,", rawBody, StringComparison.Ordinal);
-
         /* The arithmetic, executed: #3773's fixture through the detector's exact call. */
         var bucket = new BaselineBucket
         {

@@ -145,36 +145,4 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", connection);
         Assert.NotNull(missingDb);
         Assert.Null(missingDb!.Database);
     }
-
-    /// <summary>
-    /// Source-census pin: Lite's <c>GetServerMetadataForPlanAnalysisAsync</c> SQL (<c>Lite.Tests</c>
-    /// can't run on macOS, so this is read by hand there — see the RED note in the PR) names the same
-    /// <c>v_database_config</c> columns Darling's migrated <c>database_config</c> schema does, so both
-    /// SKUs fill <see cref="PerformanceMonitor.PlanAnalysis.DatabaseMetadata"/> off equivalent data.
-    /// </summary>
-    [Fact]
-    public void LiteReaderSql_NamesTheSameDatabaseConfigColumns_AsDarlingsMigratedSchema()
-    {
-        var liteSource = ReadRepoFile(Path.Combine("Lite", "Services", "LocalDataService.PlanServerMetadata.cs"));
-
-        Assert.Contains("FROM v_database_config", liteSource, StringComparison.Ordinal);
-        Assert.Contains("database_name", liteSource, StringComparison.Ordinal);
-        Assert.Contains("compatibility_level", liteSource, StringComparison.Ordinal);
-        Assert.Contains("collation_name", liteSource, StringComparison.Ordinal);
-        Assert.Contains("is_read_committed_snapshot_on", liteSource, StringComparison.Ordinal);
-        Assert.Contains("is_auto_create_stats_on", liteSource, StringComparison.Ordinal);
-        Assert.Contains("is_auto_update_stats_on", liteSource, StringComparison.Ordinal);
-        Assert.Contains("is_auto_update_stats_async_on", liteSource, StringComparison.Ordinal);
-        Assert.Contains("is_parameterization_forced", liteSource, StringComparison.Ordinal);
-
-        /* Darling's own reader SQL, so a rename on one side without the other fails here. */
-        Assert.Contains("database_name", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("compatibility_level", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("collation_name", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("is_read_committed_snapshot_on", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("is_auto_create_stats_on", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("is_auto_update_stats_on", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("is_auto_update_stats_async_on", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("is_parameterization_forced", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-    }
 }

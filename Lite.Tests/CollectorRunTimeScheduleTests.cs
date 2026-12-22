@@ -776,8 +776,10 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
 
         /* The editor saves a server's override from its own copy of the list; a copy that dropped RunAt would erase a
            hand-set run time on the first save. */
-        var editor = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Windows", "CollectorScheduleEditorWindow.xaml.cs"));
-        Assert.Contains("RunAt = s.RunAt", editor, StringComparison.Ordinal);
+        var clone = typeof(PerformanceMonitorLite.Windows.CollectorScheduleEditorWindow)
+            .GetMethod("CloneScheduleList", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var copy = (List<CollectorSchedule>)clone.Invoke(null, [manager.GetSchedulesForServer("no-override")])!;
+        Assert.Equal("02:00", copy.First(s => s.Name == "index_object_stats").RunAt);
     }
 
     // ── the startup seed of the scheduler's state ───────────────────────────────
@@ -838,9 +840,6 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
 
         return count;
     }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 
 
     private sealed class CapturingLog : ILogger<ScheduleManager>

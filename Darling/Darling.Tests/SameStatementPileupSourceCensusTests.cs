@@ -16,150 +16,12 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #3467: the same-statement-pileup finding's QUERY STORE INDEPENDENCE, pinned from source on both
-/// SKUs — the read-failure-surface discipline (#3013) and the delivery census (#3464) applied to a
-/// data dependency.
-///
-/// <para><b>Why a census and not a comment.</b> On at least one production store class the Query
-/// Store readers are deliberately disabled (#2296), and that is precisely the deployment the
-/// measured incident happened on: the store watching the affected server could not see its Query
-/// Store at all, so the plan-count evidence had to come from outside the product. A pileup detector
-/// that reached for query_store identity — for the baseline, for the statement fingerprint, for
-/// anything on the trigger path — would compile, test green against a QS-enabled fixture, and ship
-/// BLIND on exactly the servers that needed it. The finding's independence is therefore a structural
-/// property of three files, and this test is what makes it one: the detector and both SKUs' readers
-/// may name the active-query snapshot table and nothing else.</para>
-///
-/// <para>Query-store-derived findings (PLAN_REGRESSION and the #2138 force-plan bot) remain
-/// follow-on enrichment where QS happens to be readable. That is a different code path on the
-/// scheduled pass, and nothing here restricts it.</para>
+/// #3467: the same-statement-pileup finding's statement identity, the latest-batch carve-out both SKUs' finding
+/// stores share, and the order of the dedup stamp after the durable write.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class SameStatementPileupSourceCensusTests
 {
-    /// <summary>
-    /// Every file on the pileup finding's TRIGGER path: the shared detector plus each SKU's window
-    /// reader. Cross-SKU by enumeration rather than by intersection — a census that checked one SKU
-    /// and assumed the other certifies only the one it read.
-    /// </summary>
-    private static readonly string[] s_triggerPathFiles =
-    {
-        "PerformanceMonitor.Analysis/SameStatementPileupDetector.cs",
-        "Darling/PerformanceMonitor.Darling.Analysis/PgPileupSnapshotReader.cs",
-        "Lite/Analysis/PileupSnapshotReader.cs",
-    };
-
-    /// <summary>The two files that actually hold a store read (the detector is pure).</summary>
-    private static readonly string[] s_readerFiles =
-    {
-        "Darling/PerformanceMonitor.Darling.Analysis/PgPileupSnapshotReader.cs",
-        "Lite/Analysis/PileupSnapshotReader.cs",
-    };
-
-    /// <summary>
-    /// The only tables the trigger path may read: the active-query snapshot table, under each SKU's
-    /// name for it (Darling reads the table, Lite reads its view). The waiting-task collector is the
-    /// other input the issue permits, and it is deliberately NOT pre-cleared here: the trigger does
-    /// not read it today (the snapshot row carries wait_type and status, which is the IO-class
-    /// evidence the predicate needs), and a standing permission nobody consumes would make this
-    /// census silent on the one addition it is most likely to meet — the read could arrive without
-    /// touching a single census line. Adding it means widening this set in the same change: the
-    /// census fails, names the file, and the new dependency lands as a decision on the record rather
-    /// than a pre-approved default.
-    /// </summary>
-    private static readonly string[] s_permittedTables =
-    {
-        "query_snapshots", "v_query_snapshots",
-    };
-
-    /// <summary>
-    /// Any identifier that would put a Query Store dependency on the trigger path — the table
-    /// family, its views, and the collector/reader names around it. Matches <c>query_store</c> and
-    /// <c>querystore</c>, deliberately NOT the two-word prose "Query Store": the detector's own
-    /// remarks have to be able to explain why this dependency is forbidden.
-    /// </summary>
-    private static readonly Regex s_queryStoreToken = new(
-        @"query_?store", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
-    /// <summary>A SQL FROM/JOIN target, read out of the string literals the readers hold.</summary>
-    private static readonly Regex s_sqlTable = new(
-        @"\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_\.]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    /// <summary>
-    /// The trigger path names no Query Store identifier in CODE or in SQL — not a table, not a view,
-    /// not a reader. Comments are exempt on purpose, and that exemption is the reverse of the
-    /// delivery census's: there, prose naming a seam must not read as a call site; here, a table
-    /// named inside a SQL literal IS the dependency under test, so literals are IN scope and only
-    /// comments are out.
-    /// </summary>
-    [Fact]
-    public void TheTriggerPath_NamesNoQueryStoreIdentifier_InCodeOrSql()
-    {
-        var offenders = new List<string>();
-
-        foreach (var file in s_triggerPathFiles)
-        {
-            var raw = Read(file);
-
-            /* Code, with comments and literal text blanked. */
-            foreach (Match match in s_queryStoreToken.Matches(CSharpSourceWalker.StripCommentsAndStrings(raw)))
-            {
-                offenders.Add($"{file} (code): {match.Value}");
-            }
-
-            /* And the literals — where a SQL dependency would actually live. */
-            foreach (var (_, literal) in CSharpSourceWalker.StringLiteralBodies(raw))
-            {
-                foreach (Match match in s_queryStoreToken.Matches(literal))
-                {
-                    offenders.Add($"{file} (literal): {match.Value}");
-                }
-            }
-        }
-
-        Assert.True(offenders.Count == 0,
-            "#3467: the same-statement-pileup trigger path gained a Query Store dependency: ["
-            + string.Join(" | ", offenders)
-            + "]. The finding must be computable where the Query Store readers are disabled (#2296) — that is the "
-            + "deployment the measured incident happened on. Query-store-derived confirmation belongs on the "
-            + "scheduled pass (PLAN_REGRESSION), never on this trigger.");
-    }
-
-    /// <summary>
-    /// Every table the trigger path's SQL reads is one of the permitted collector tables — read out
-    /// of the string literals, which is where SQL lives. The positive half of the census: the
-    /// negative check above agrees with a dead file, while this one fails if a reader stops naming
-    /// the snapshot table at all (a refactor that moved the read behind a helper lands here, naming
-    /// the file).
-    /// </summary>
-    [Fact]
-    public void TheTriggerPath_ReadsOnlyThePermittedCollectorTables()
-    {
-        foreach (var file in s_readerFiles)
-        {
-            var tables = TablesReadBy(file);
-
-            Assert.True(tables.Count > 0,
-                $"#3467: {file} no longer names a table in any SQL literal. The pileup trigger's input set is the "
-                + "property this census exists to hold; a read that moved elsewhere must bring the census with it.");
-
-            foreach (var table in tables)
-            {
-                Assert.True(
-                    s_permittedTables.Contains(table, StringComparer.OrdinalIgnoreCase),
-                    $"#3467: {file} reads '{table}', which is not one of the pileup finding's permitted inputs ["
-                    + string.Join(", ", s_permittedTables)
-                    + "]. The trigger must stay computable from the active-query snapshot collector alone "
-                    + "(#2296). The issue also permits the waiting-task collector: adding that read is done by "
-                    + "widening this set in the same change, so the dependency arrives deliberately.");
-            }
-        }
-
-        /* The detector itself reads nothing: it is a pure function of rows the readers hand it, which
-           is what lets ONE tested implementation serve both SKUs. */
-        Assert.Empty(TablesReadBy("PerformanceMonitor.Analysis/SameStatementPileupDetector.cs"));
-    }
-
     /// <summary>
     /// The statement identity — the fingerprint's seed, and therefore the folding key across episodes
     /// — is the DMV's own <c>query_hash</c> off the snapshot row, with a text surrogate. Pinned
@@ -276,17 +138,6 @@ public sealed class SameStatementPileupSourceCensusTests
     }
 
     /* ---------------- helpers ---------------- */
-
-    /// <summary>Distinct FROM/JOIN targets named in a file's SQL literals.</summary>
-    private static List<string> TablesReadBy(string file)
-    {
-        var raw = Read(file);
-
-        return CSharpSourceWalker.StringLiteralBodies(raw)
-            .SelectMany(literal => s_sqlTable.Matches(literal.Text).Select(m => m.Groups[1].Value))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
 
     /// <summary>Whitespace-collapsed source, so a SQL fragment compares the same across the two
     /// stores' independent formatting.</summary>

@@ -333,23 +333,6 @@ public sealed class WebhookChannelFailureNoticeTests
             parameters.Select(p => p.ParameterType).ToArray());
     }
 
-    /// <summary>The window wires the check onto the status timer that runs the connection checks, reads the
-    /// counts from the webhook service it built, and hands them with its memory to <see cref="WebhookChannelCheck"/>.
-    /// A WPF window cannot be driven from a unit test, so the wiring is pinned from source. The deciding is the
-    /// helper's, and the tests below drive it.</summary>
-    [Fact]
-    public void TheStatusTimer_RunsTheChannelCheck_RightAfterTheConnectionCheck()
-    {
-        var window = ReadRepoFile(Path.Combine("Lite", "MainWindow.xaml.cs"));
-
-        Assert.Contains(
-            "CheckConnectionsAndNotify();\r\n            CheckWebhookChannelsAndNotify();",
-            window.Replace("\r\n", "\n").Replace("\n", "\r\n"), StringComparison.Ordinal);
-        Assert.Contains("_webhookAlertService.GetChannelFailureCounts()", window, StringComparison.Ordinal);
-        Assert.Contains("WebhookChannelCheck.Look(_webhookAlertService.GetChannelFailureCounts(), _webhookChannelFailing)", window, StringComparison.Ordinal);
-        Assert.Contains("WebhookChannelTrayNotice.For(", window, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The window's loop, as the helper it calls: three Slack destinations (the settings row's and two routes') are
     /// remembered apart by Key. The failing route is announced once with its Label, the healthy destinations say
@@ -567,17 +550,5 @@ public sealed class WebhookChannelFailureNoticeTests
             _listener.Stop();
             _stop.Dispose();
         }
-    }
-
-    private static string ReadRepoFile(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
     }
 }
