@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Amazon.RDS.Model;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
 
