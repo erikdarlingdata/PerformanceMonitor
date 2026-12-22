@@ -440,6 +440,24 @@ public sealed class QueryStoreClutterTests
     }
 
     [Fact]
+    public void TheFleetMedian_LeavesOutAServerWhoseWaitRateIsUnknown()
+    {
+        var at = new DateTime(2026, 9, 20);
+        var waits = new[]
+        {
+            new DarlingQueryStoreClutterReader.QdsWaitRow(1, "QDS_LOADDB", 3600, 10, 3600, 3600, 60, 0, 0, at, at),
+            /* one sample with no interval: no rate can be formed */
+            new DarlingQueryStoreClutterReader.QdsWaitRow(2, "QDS_LOADDB", 500, 1, 0, 0, 1, 0, 1, at, at),
+        };
+
+        var median = QueryStoreClutter.ComputeFleetMedian(
+            [1, 2], [], Array.Empty<DarlingQueryStoreClutterReader.PlanChurnRow>(), [], waits);
+
+        Assert.Equal(3600.0, median.QdsWaitMsPerHour);
+        Assert.Equal(1, median.ServersInWaitMedian);
+    }
+
+    [Fact]
     public void Recommendations_NameTheKnobs_AndTheCaptureModeTheRowActuallyCarries()
     {
         var row = QueryStoreClutter.Compose(

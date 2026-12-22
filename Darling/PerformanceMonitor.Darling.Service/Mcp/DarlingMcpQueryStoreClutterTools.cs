@@ -549,9 +549,7 @@ public sealed class DarlingMcpQueryStoreClutterTools
                         }),
                         included_count = includedWaits.Count,
                         total_wait_ms = includedWaits.Sum(w => w.WaitMsTotal),
-                        total_wait_ms_per_hour = includedWaits.Count == 0
-                            ? null
-                            : Round(includedWaits.Sum(w => QueryStoreClutter.WaitMsPerHour(w.RatedWaitMs, w.MeasuredSeconds) ?? 0), 1),
+                        total_wait_ms_per_hour = Round(QueryStoreClutter.TotalWaitMsPerHour(includedWaits), 1),
                         excluded_wait_types = QueryStoreClutter.ExcludedQdsWaitTypes,
                         excluded_wait_types_present_in_store = excludedPresent,
                         excluded_note = "The excluded types are sleep waits (Query Store's background tasks idling) dropped at collection by IgnoredWaitDefaults on both SKUs, and dropped again here by name if a row ever carried one. The proxy is the NON-sleep QDS_* waits (QDS_LOADDB, QDS_BLOCKING_TASK, QDS_DYN_VECTOR, ...) plus the memory clerk, and it is a proxy, not the whole of Query Store's cost.",

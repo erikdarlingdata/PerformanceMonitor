@@ -438,6 +438,34 @@ VALUES (990000001, @at, @server_id, 'late', 'dbA', 7777, 77770, '0xQ', '0xP', 'S
         Assert.Equal(whole, Lines(await ReadAsync(store, fleet, w, ct)));
     }
 
+    /// <summary>
+    /// #12644: a server with no raw row left has no oldest row to compare a day with. A day older than raw keeps is not whole, so a rebuild
+    /// keeps the clutter rows its previous build took.
+    /// </summary>
+    [Fact]
+    public async Task AMarkedDayOfAServerWithNoRawRowLeft_KeepsItsClutterWhenItIsBuiltAgain()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedServerAsync(store, A, E.AddDays(-10), 10, 4, 30, true, ct);
+        await QueryStoreClosedDayRollupLiveTests.TickAsync(store, Retention, ct);
+        var dayKey = DateOnly.FromDateTime(E.AddDays(-9));
+        const string ClutterSql = "SELECT count(*) FROM collect.query_store_clutter_plan_daily WHERE server_id = @server_id AND day_utc = @day";
+        var clutterRows = await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(store.Connection, ClutterSql, ct, ("server_id", A), ("day", dayKey));
+        Assert.True(clutterRows > 0, "the day has no clutter rows to keep");
+
+        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection,
+            "DELETE FROM collect.query_store_stats WHERE server_id = @server_id", ct, ("server_id", A));
+        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection,
+            "UPDATE collect.query_store_closed_day_built SET rebuild_needed = true WHERE server_id = @server_id AND day_utc = @day", ct, ("server_id", A), ("day", dayKey));
+
+        var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, Retention, ct);
+
+        Assert.Equal(1, tick.Built);
+        Assert.Equal(clutterRows, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(store.Connection, ClutterSql, ct, ("server_id", A), ("day", dayKey)));
+    }
+
     [Fact]
     public async Task ARawDayThatRetentionDropped_IsStillServedFromTheRollupAsCollected_WhetherRawNowStartsAtMidnightOrInsideADay()
     {
