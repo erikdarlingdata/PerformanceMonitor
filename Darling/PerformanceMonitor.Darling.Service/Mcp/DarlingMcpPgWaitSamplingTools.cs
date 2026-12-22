@@ -353,7 +353,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 _ => "No collection cycle has recorded which arm fed these rows (a store written before the "
                      + "service sampler existed, or a collector that has not completed a cycle since). Read "
                      + "estimated_wait_ms with that in mind: it is samples multiplied by the period the collector "
-                     + "recorded for each row (10 ms under the extension's default, 1000 ms under the service "
+                     + "recorded for each row (10 ms under the extension's default, 1,000 ms under the service "
                      + "sampler), and the rows do not carry the period itself.",
             },
             /* The WINDOW's samples, across every series — the denominator of every pct_of_samples above.
