@@ -1251,7 +1251,7 @@ export function pgUptimeText(seconds) {
 function pgUptimeChip(c) {
   if (c.is_postgres !== true) return [];
   if (c.pg_uptime_seconds == null) return [chip("Uptime", "n/a", "Unknown", "no recent postmaster start time")];
-  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown", "since the postmaster started")];
+  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown", "since the server started")];
 }
 
 function pgPendingRestartChip(c) {
