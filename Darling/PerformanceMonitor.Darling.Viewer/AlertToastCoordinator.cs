@@ -15,27 +15,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Decides which polled alert-history rows become in-app tray toasts. The viewer has no alert engine: alerts fire
-/// SERVICE-side (written to <c>config_alert_log</c> and delivered by email/Teams/Slack), so the MainWindow re-reads recent
-/// history on a timer and this coordinator turns it into non-duplicated, non-spammy toasts. Pure and clock-injected so the
-/// watermark and the cooldown gate are testable without WPF, Postgres or a real clock.
+/// Decides which polled alert-history rows become tray toasts. Alerts fire service-side, so the MainWindow re-reads recent
+/// history on a timer. Pure and clock-injected for testing.
 ///
-/// <para>Two-stage gate, per polled row:</para>
-/// <list type="number">
-/// <item><b>Seen-once watermark.</b> A row is identified by the triple the dismiss path keys on (alert_time, server_id,
-/// metric_name), so a row already offered or present at startup (<see cref="Prime"/>) is never re-toasted although the poll
-/// re-reads an overlapping window.</item>
-/// <item><b>Per-condition cooldown.</b> A new row toasts only if the same condition (server_id, metric_name) has not
-/// toasted within the cooldown window, so a condition the service logs every cycle nudges once per cooldown.</item>
-/// </list>
-/// <para>Muted rows never toast. Bookkeeping is pruned each call so neither map grows without bound.</para>
+/// <para>Two gates: a seen-once watermark on (alert_time, server_id, metric_name), with startup rows primed by
+/// <see cref="Prime"/>, then a per-condition cooldown on (server_id, metric_name). Muted rows never toast.</para>
 ///
-/// <para>The tray is the VIEWER's channel and the viewer honors mute rules for it itself (#3570). The service's
-/// <c>muted</c> flag records its decision about its own channels against an in-memory rule cache that only a
-/// control-plane reload refreshes, so a Snooze from a toast suppressed the next toast only after that chain completed.
-/// <see cref="SelectToasts"/> takes the viewer's own read of the active rules and skips any row one covers, judged with
-/// <see cref="MuteRule.MatchesAt"/> over <see cref="ViewerAlertRow.ToMuteContext"/>, so a rule the snooze just wrote
-/// stops toasts on the next poll. The service's <c>muted</c> flag is still honored, and the two are ORed.</para>
+/// <para>The viewer applies mute rules itself (#3570) since the service's <c>muted</c> flag comes from a cache that only a
+/// control-plane reload refreshes, so a Snooze takes effect on the next poll. Either flag or rule suppresses.</para>
 /// </summary>
 public sealed class AlertToastCoordinator
 {
@@ -92,22 +79,17 @@ public sealed class AlertToastCoordinator
     }
 
     /// <summary>
-    /// Filters a freshly polled batch to the rows that should toast now, updating the seen-set and cooldown state. Rows are
-    /// considered oldest-first so the EARLIEST row of a burst sharing a condition wins the cooldown slot. A row is emitted only
-    /// when it is new, not muted (by the service's flag or a rule in <paramref name="muteRules"/>), and its condition is outside
-    /// the cooldown window. Every processed row is marked seen, so it is considered exactly once.
+    /// Filters a polled batch to the rows to toast now, updating seen and cooldown state. Oldest first, so the earliest row
+    /// of a burst wins the cooldown slot. Every processed row is marked seen.
     /// </summary>
     /// <param name="polledRows">The latest read of recent, non-dismissed alert rows (any order).</param>
     /// <param name="nowUtc">The current time (injected for testability).</param>
     /// <param name="cooldown">
-    /// The per-condition cooldown window (the "Tray notification cooldown" setting). <see cref="TimeSpan.Zero"/>
-    /// or negative disables the cooldown so every new, unmuted row toasts.
+    /// The per-condition cooldown (the "Tray notification cooldown" setting). Zero or negative disables it.
     /// </param>
     /// <param name="muteRules">
-    /// The mute rules as this viewer knows them (#3570): its latest read of <c>config_mute_rules</c> plus any rule it just
-    /// wrote (a tray Snooze, a server Silence). A row covered by a rule enabled and unexpired at <paramref name="nowUtc"/> is
-    /// marked seen and never toasted, so a rule that later expires does not replay the rows it covered. Null or empty means
-    /// the service's flag alone.
+    /// The mute rules this viewer knows (#3570), including any it just wrote. A row covered by an enabled, unexpired rule is
+    /// marked seen and never toasted, so it does not replay when the rule expires. Null or empty means the service's flag only.
     /// </param>
     public IReadOnlyList<ViewerAlertRow> SelectToasts(
         IEnumerable<ViewerAlertRow> polledRows, DateTime nowUtc, TimeSpan cooldown,

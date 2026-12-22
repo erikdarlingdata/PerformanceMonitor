@@ -93,12 +93,10 @@ internal static partial class DarlingDataReader
         RawWindowFloor.GetAsync(postgres, RawWindowFloor.Table.ProcedureStats, serverId, startUtc, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>
-    /// Top Query Store groups over the window, a projection of the viewer's <c>QueryStoreTopSql</c>: group by (database, query_id,
-    /// plan_id, query_hash, execution_type_desc, replica_role), average the per-interval metrics weighted by execution count (#7169,
-    /// <see cref="QueryStoreWeightedAverage"/>), rank by <c>SUM(avg_duration_us * execution_count)</c>, over-fetch by 5 for the WAITFOR
-    /// trim. The avg columns are bigint, cast to double precision first. Reads base <c>query_store_stats</c>. $1 server_id, $2/$3
-    /// window (naive UTC), $4 top, $5 database (NULL = all), $6 execution outcome (NULL = all), $7 module_name (NULL = all, applied
-    /// before the ranking and cap). <see cref="QueryStoreTopRawPrefix"/> + <see cref="QueryStoreTopSuffix"/> (#3953).
+    /// Top Query Store groups over the window, the viewer's <c>QueryStoreTopSql</c> projected. Averages are weighted by
+    /// execution count (#7169), rank is <c>SUM(avg_duration_us * execution_count)</c>, and it over-fetches by 5 for the
+    /// WAITFOR trim. $1 server_id, $2/$3 window (naive UTC), $4 top, $5 database (NULL = all), $6 execution outcome
+    /// (NULL = all), $7 module_name (NULL = all, applied before ranking and cap) (#3953).
     /// </summary>
     public const string QueryStoreTopSql = QueryStoreTopRawPrefix + QueryStoreTopSuffix;
 
@@ -150,10 +148,9 @@ internal static partial class DarlingDataReader
 
     /// <summary>
     /// The raw read's window, collection-time and database predicates, shared by <see cref="QueryStoreTopRawPrefix"/> and
-    /// <see cref="QueryStoreWindowProbeRawRowsSql"/> so the existence probe reads the rows the top read ranks. Each line carries the
-    /// indentation it renders with. $2/$3 window (naive UTC, half-open <c>[$2, $3)</c> by the interval's start), $5 databases (NULL =
-    /// all). #10959: the collection-time floor is an hour of slack plus the skew <see cref="QueryStoreClockAhead.ApplyAsync"/> set, so
-    /// a monitored server whose clock runs ahead keeps rows collected before their interval started.
+    /// <see cref="QueryStoreWindowProbeRawRowsSql"/> so the probe reads the rows the top read ranks. $2/$3 window (naive UTC,
+    /// half-open by interval start), $5 databases (NULL = all). #10959: the collection-time floor is an hour of slack plus
+    /// <see cref="QueryStoreClockAhead.ApplyAsync"/>'s skew, keeping rows from a server clock that runs ahead.
     /// </summary>
     private const string QueryStoreTopRawWindowSql = $$"""
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
@@ -401,18 +398,15 @@ internal static partial class DarlingDataReader
     }
 
     /// <summary>
-    /// The ranking of <see cref="QueryStoreTopDailyTableSql"/> in two steps over <c>parts</c> (#10102). <c>top_keys</c> groups every
-    /// part row by the read's keys with the duration sum alone and keeps the candidate limit ($10) of keys in rank order. <c>ranked</c>
-    /// then computes the answer's columns for those keys only. The duration sum is the same exact <c>numeric</c> sum in both steps, so
-    /// the result equals a single aggregate over every key.
-    /// <para>Filters: the module test ($7) is a row test (<c>module_name</c> is not a key), so both steps carry it. The monitor's own
-    /// statements (<see cref="QueryStoreSelfStatement.RankedPartsSlot"/>) and the tag filter test key columns, so a key passes or fails
-    /// whole and the slots stand in <c>top_keys</c> alone.</para>
-    /// <para>Key match: a key column can be NULL and two NULLs are one group, so the match is <c>IS NOT DISTINCT FROM</c>. That cannot
-    /// hash, so the first test repeats the query id match as a hashable equality the query id's own test implies.</para>
-    /// <para><c>parts</c> is <c>NOT MATERIALIZED</c> because materializing writes every part row to a work file before step one. A call
-    /// with a module is the exception (#10416, <see cref="QueryStoreTopModuleParts"/>): its rows are few, so <c>parts</c> is
-    /// materialized filtered to them. <c>ranked</c> holds at most the limit's keys, so the tail orders them.</para>
+    /// <see cref="QueryStoreTopDailyTableSql"/>'s ranking in two steps over <c>parts</c> (#10102): <c>top_keys</c> picks the
+    /// limit ($10) of keys by duration sum, <c>ranked</c> computes the other columns for those only. The sum is exact
+    /// <c>numeric</c> in both, so the result equals one aggregate over every key.
+    /// <para>The module test ($7) is a row test, so both steps carry it. Self-statement and tag filters test key columns,
+    /// so <c>top_keys</c> alone carries them.</para>
+    /// <para>NULL key columns group together, so the match is <c>IS NOT DISTINCT FROM</c>. That cannot hash, so a hashable
+    /// query id equality is tested first.</para>
+    /// <para><c>parts</c> is <c>NOT MATERIALIZED</c> to avoid writing every part row to a work file. A module call
+    /// materializes it filtered to the module (#10416).</para>
     /// </summary>
     internal const string QueryStoreTopDailyRankedSql = """
         top_keys AS (
@@ -565,9 +559,10 @@ internal static partial class DarlingDataReader
     /// <param name="Rows">The top rows.</param>
     /// <param name="Table">The read's <see cref="QueryStoreIntervalWide.WideReadPlan"/>, null when the raw tier served.</param>
     /// <param name="DailyDaysUsed">Whole UTC days read from <c>collect.query_store_top_daily</c>, 0 when none.</param>
-    /// <param name="DailySpan">The days <c>[Start, EndExclusive)</c> read from the summary, null when <see cref="DailyDaysUsed"/> is 0.</param>
-    /// <param name="ClockAhead">#10959: how far the server's clock runs ahead of the store's when that sent the read to the split
-    /// statement, null otherwise.</param>
+    /// <param name="DailySpan">The days <c>[Start, EndExclusive)</c> read from the summary, null when <see cref="DailyDaysUsed"/> is
+    /// 0.</param>
+    /// <param name="ClockAhead">#10959: the server clock's lead over the store's when it sent the read to the split
+    /// statement, else null.</param>
     public readonly record struct QueryStoreTopRead(
         List<QueryStoreRow> Rows,
         QueryStoreIntervalWide.WideReadPlan? Table,
@@ -995,12 +990,11 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The statement <see cref="QueryStoreWindowHasRowsAsync"/> runs over one tier's rows (<paramref name="rowsSql"/>, a SELECT of
-    /// <c>database_name, query_id</c>): TRUE when any statement passes <see cref="QueryStoreWindowProbeTextTestSql"/> and, when
-    /// <paramref name="selfKeysReady"/>, the key-table test of <see cref="QueryStoreSelfStatement.NotSelfOfKey"/> that runs first.
-    /// <para>One CASE stops at its first true WHEN: (1) test a sample of the first <c>$4</c>
-    /// (<see cref="QueryStoreWindowProbeSampleRows"/>) rows, (2) a smaller sample holds every row, so FALSE with no second read,
-    /// (3) else test each DISTINCT statement key once.</para>
+    /// The statement <see cref="QueryStoreWindowHasRowsAsync"/> runs over one tier's <paramref name="rowsSql"/>: TRUE when
+    /// any statement passes <see cref="QueryStoreWindowProbeTextTestSql"/>, after the key-table self test when
+    /// <paramref name="selfKeysReady"/>.
+    /// <para>One CASE stops at its first true WHEN: a sample of the first <c>$4</c> rows, then each DISTINCT statement key
+    /// only if the sample did not hold every row.</para>
     /// </summary>
     internal static string QueryStoreWindowProbeSql(string rowsSql, bool selfKeysReady)
     {
@@ -1016,14 +1010,10 @@ internal static partial class DarlingDataReader
     }
 
     /// <summary>
-    /// Whether the window holds any row <c>get_query_store_top</c> can show, with no ranking cut. It answers for the tier the top read
-    /// serves (<see cref="QueryStoreTopMayReadTableFor"/>, then <see cref="QueryStoreIntervalWide.ResolveReadAsync"/> in one read-only
-    /// REPEATABLE READ transaction, raw on a raw verdict or a table fault) with the same bounds, edge margin, database list and
-    /// exclusions (the monitor's own statements, by the key table once <see cref="QueryStoreSelfKeys.ReadyAsync"/> says it is filled
-    /// and by the text marker always, and WAITFOR text).
-    /// <para>True exactly when the top read returns a row at an unlimited candidate limit. The top read trims to
-    /// <see cref="TopFill.FinalCandidates"/> after ranking, so when more WAITFOR or own-statement groups than that outrank the rest it
-    /// returns an empty page while this answers true. No outcome, module or tag filter.</para>
+    /// Whether the window holds any row <c>get_query_store_top</c> can show, ignoring the ranking cut. It reads the tier the
+    /// top read serves with the same bounds, edge margin, database list and exclusions. No outcome, module or tag filter.
+    /// <para>It matches the top read at an unlimited limit. The top read trims after ranking, so it can return an empty page
+    /// while this is true, when WAITFOR or own-statement groups outrank the rest.</para>
     /// </summary>
     public static async Task<bool> QueryStoreWindowHasRowsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases,

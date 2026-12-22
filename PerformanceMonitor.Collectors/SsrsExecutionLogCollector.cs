@@ -17,35 +17,29 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The report executions of SQL Server Reporting Services and Power BI Report Server (#1119), read from the documented view
-/// <c>dbo.ExecutionLog3</c> in each report server catalog database on the monitored instance. One row per execution, written when
-/// the execution ends. The status is a code (<c>rsSuccess</c>, <c>rsProcessingAborted</c>, ...). The error text is only in the
-/// report server's trace log files and is not collected.
+/// Report executions of SSRS and Power BI Report Server (#1119), from the documented view <c>dbo.ExecutionLog3</c> in each
+/// report server catalog. One row per execution, written when it ends. Status is a code; error text is only in the server's
+/// trace logs.
 ///
-/// <para>Databases: the operator's list, else every online database whose name starts with <c>ReportServer</c> and does not end in
-/// <c>TempDB</c>. A candidate without <c>dbo.ExecutionLog3</c> writes nothing. A catalog the login cannot enter is named in the
-/// run's note. A server with no catalog collects nothing and succeeds.</para>
+/// <para>Databases: the operator's list, else online databases named <c>ReportServer%</c> not ending in <c>TempDB</c>.
+/// Candidates without the view write nothing; inaccessible catalogs are named in the run's note.</para>
 ///
-/// <para>Incremental on <c>TimeEnd</c>, because the row is written when the execution ends and a <c>TimeStart</c> cursor would lose
-/// every report that started before the watermark and finished after it (#10162). The read is bounded below on <c>TimeStart</c> by
-/// <see cref="LongestExecutionHours"/> so the storage table's <c>(TimeStart, LogEntryId)</c> index seeks, and above by
-/// <see cref="CommitLagSeconds"/> so a row still committing is read on the next pass.</para>
+/// <para>Incremental on <c>TimeEnd</c>: a <c>TimeStart</c> cursor would lose reports that finish after the watermark
+/// (#10162). The read is bounded below on <c>TimeStart</c> by <see cref="LongestExecutionHours"/> so the
+/// <c>(TimeStart, LogEntryId)</c> index seeks, and above by <see cref="CommitLagSeconds"/> for rows still committing.</para>
 ///
-/// <para>One watermark per catalog (<see cref="PerDatabaseWatermarkColumn"/>): each has its own clock, row cap and failure, and one
-/// server-wide value would pass a catalog's rows whenever another catalog's newest row is later. The host hands it over unclamped
-/// because the catch-up clamp compares against UTC collection time, the wrong frame for these local stamps.</para>
+/// <para>One watermark per catalog (<see cref="PerDatabaseWatermarkColumn"/>): a shared one would skip a catalog's rows.
+/// The host passes it unclamped because the catch-up clamp compares UTC to these local stamps.</para>
 ///
-/// <para>Time frame: <c>TimeStart</c> and <c>TimeEnd</c> are the report server machine's local time, stored as read, with the
-/// instance's UTC offset beside them in <c>utc_offset_minutes</c>. Daylight saving is not handled: when the clock goes back, an
-/// execution ending in the repeated hour is below the watermark and not collected, and going forward, a failure from the minutes
-/// before the change can read as older than the alert's lookback. The offset is the SQL Server host's, the report server's only when
-/// they share a time zone. A report that ran longer than <see cref="LongestExecutionHours"/> is not collected.</para>
+/// <para>Times are the report server's local time, stored as read with the SQL host's offset in
+/// <c>utc_offset_minutes</c> (right only if they share a zone). Daylight saving is not handled: executions ending in a
+/// repeated hour are missed, and spring-forward can age a failure past the alert lookback. Reports longer than
+/// <see cref="LongestExecutionHours"/> are not collected.</para>
 ///
-/// <para>Parameters: <c>parameters</c> and <c>additional_info</c> are the two wide columns and are stored only for executions that
-/// did not succeed. Each parameter pair is judged by the statement filter on its own, and a named pair keeps its name with its value
-/// replaced by <see cref="WithheldValue"/>. A parameter whose name says credential (<see cref="IsSensitiveParameterName"/>) is
-/// withheld without asking the filter, which reads SQL text. <c>additional_info</c> is judged whole because it can carry a data
-/// source's connection details.</para>
+/// <para><c>parameters</c> and <c>additional_info</c> are stored only for executions that did not succeed. Each parameter
+/// pair is judged by the statement filter, a named pair keeping its name with value <see cref="WithheldValue"/>. A
+/// credential name (<see cref="IsSensitiveParameterName"/>) is withheld without asking. <c>additional_info</c> is judged
+/// whole since it can carry connection details.</para>
 /// </summary>
 public sealed class SsrsExecutionLogCollector : CollectorDefinitionBase<SsrsExecutionLogCollector.Row>
 {
@@ -359,10 +353,9 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
     }
 
     /// <summary>
-    /// The execution's parameters with every pair the statement filter names withheld (#1119). The log keeps them as a URL-encoded
-    /// query string (<c>Region=North&amp;DateFrom:isnull=true</c>). Each pair is decoded and judged on its own: a named pair keeps
-    /// its name and its value becomes <see cref="WithheldValue"/> (a pair with no <c>=</c> becomes it as a whole). Pairs stay in
-    /// order and encoded form. A pair that cannot be decoded is judged as it stands. Null and empty stay as they are.
+    /// The parameters with every pair the statement filter names withheld (#1119). They are a URL-encoded query string; each
+    /// pair is decoded and judged alone, a named pair keeping its name with value <see cref="WithheldValue"/> (the whole pair
+    /// if it has no <c>=</c>). Order and encoding are kept. An undecodable pair is judged as is.
     /// </summary>
     /// <param name="judge">The filter: returns its input when the text is clean, anything else when it names it.</param>
     public static string? ScrubParameters(string? raw, Func<string?, string?> judge)
@@ -420,12 +413,10 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
     }
 
     /// <summary>
-    /// Whether a report parameter's name says its value is a credential (#1119): the name, ignoring case and the separators
-    /// <c>_</c>, <c>-</c>, <c>.</c> and space, contains <c>pass</c>, <c>pwd</c>, <c>secret</c>, <c>token</c>, <c>credential</c>,
-    /// <c>connectionstring</c>, <c>connstr</c>, <c>apikey</c>, <c>accesskey</c>, <c>privatekey</c>, <c>signingkey</c> or
-    /// <c>encryptionkey</c>, or is exactly <c>key</c> (matched whole, so <c>ProductKey</c> and <c>Monkey</c> stay visible). The
-    /// statement filter does not know <c>UserPassword=x</c> as a credential, so the name decides. An accidental match
-    /// (<c>Bypass</c>) withholds the value, the safe side. The <c>:isnull</c> flag is a state and is never withheld.
+    /// Whether a parameter's name marks a credential (#1119), ignoring case and the separators <c>_ - .</c> and space: it
+    /// contains a credential word such as pass, pwd, secret or token, or is exactly <c>key</c> (so
+    /// <c>Monkey</c> stays visible). The statement filter does not know <c>UserPassword=x</c>, so the name decides. A false
+    /// match (<c>Bypass</c>) withholds, the safe side. The <c>:isnull</c> flag is never withheld.
     /// </summary>
     public static bool IsSensitiveParameterName(string? name)
     {
