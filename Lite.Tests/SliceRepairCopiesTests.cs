@@ -163,14 +163,13 @@ public sealed class SliceRepairCopiesTests : IClassFixture<SharedDuckDbFixture>,
 
         Assert.Equal(8L, await ScalarAsync("SELECT COUNT(*) FROM query_store_stats"));
 
-        int removed;
-        using (_duckDb.AcquireReadLock())
-        {
-            using var connection = _duckDb.CreateConnection();
-            await connection.OpenAsync();
-            removed = RemoteCollectorService.RemoveStoredBackfillCopies(connection, ServerId, "DB", stamp);
-        }
+        /* The slice removes its copies inside its marked write, so the server's write count moves with it. */
+        var service = new RemoteCollectorService(_duckDb, new ServerManager(_archivePath), new ScheduleManager(_archivePath), NullLogger<RemoteCollectorService>.Instance);
+        var before = _duckDb.QueryStoreRuns.Mark(ServerId);
+        var removed = await service.WriteBackfillSliceAsync(
+            ServerId, connection => RemoteCollectorService.RemoveStoredBackfillCopies(connection, ServerId, "DB", stamp), TestContext.Current.CancellationToken);
 
+        Assert.False(_duckDb.QueryStoreRuns.NoWriteSince(ServerId, before));
         Assert.Equal(2, removed);
         Assert.Equal(6L, await ScalarAsync("SELECT COUNT(*) FROM query_store_stats"));
         Assert.Equal(1L, await ScalarAsync("SELECT COUNT(*) FROM query_store_stats WHERE query_id = 1"));

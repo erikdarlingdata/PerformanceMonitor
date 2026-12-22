@@ -201,11 +201,19 @@ export function applySourceWording(desc, data, panel) {
    above lands (the Queries tab has 18). The class is by the kind of viz: CSS sets the `min-height` (app.css `.loading-line` and the
    others). It is dropped by mountLoaded the moment the panel draws its data, its empty line or its error, so an empty panel shrinks once,
    as it always has. A panel with its own `render` function has no known height and gets no class. */
-const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist" };
+/* #12569: "strips" holds the height of the Overview timeline's five stacked strips (app.css `.loading-strips`). */
+const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist", grid: "loading-grid", heatmap: "loading-heatmap", strips: "loading-strips" };
 
-/** The class a loading panel body carries for the height its viz will take: a viz name from the table above, else "" (nothing reserved). */
+/** The class a loading panel body carries for the height its viz will take: a viz name from the table above, else "" (nothing reserved).
+ *  #11930: a line chart whose answer draws the "what a point covers" note under it (`noteKind`) also holds that note's line, so the
+ *  loaded chart is not taller than the box that held its place. */
 export function loadingClass(desc) {
-  return typeof desc.render === "function" ? "" : LOADING_CLASS[desc.viz] || "";
+  /* #11981: `loadingViz` names the height a panel holds while it loads when that is not its `viz`: "grid" for a table that fills the
+     scroll area of a ranked grid, "heatmap" for the Query Heatmap, whose own `render` function would otherwise reserve nothing. */
+  if (!desc.loadingViz && typeof desc.render === "function") return "";
+  const viz = desc.loadingViz || desc.viz;
+  const kind = LOADING_CLASS[viz] || "";
+  return kind && viz === "line" && desc.noteKind ? kind + " loading-note" : kind;
 }
 
 /** The `class` of a panel body while it loads: "panel-body", plus the height class for its viz. */
@@ -214,19 +222,65 @@ export function loadingBodyClass(desc) {
   return kind ? "panel-body " + kind : "panel-body";
 }
 
-/** mount() for a panel body that has finished loading: the reserved loading height goes first, in the same step as the new content. */
-function mountLoaded(body, content) {
-  body.className = "panel-body";
+/** The `class` of a panel body that ended empty or failed and keeps the height it reserved (#11930): "panel-body hold-*" for a descriptor with
+ *  `holdHeight`, else plain "panel-body". app.css gives `hold-*` the same min-height as the loading class it replaces, with no loading strip needed. */
+export function holdBodyClass(desc) {
+  const held = desc && desc.holdHeight === true ? loadingClass(desc).replace(/loading-/g, "hold-") : "";
+  return held ? "panel-body " + held : "panel-body";
+}
+
+/** The `class` of a panel body that drew its rows (#12019): a ranked grid keeps the height it held while it loaded, `max(18rem, 70vh)`, as a ceiling
+ *  (app.css `.filled-grid`), so the notes, the picker and the "Showing N of M" line of a grid that fills its scroll area sit inside that box and the
+ *  rows scroll in what is left. A grid with few rows is as tall as it is, and shrinks once. Every other panel is a plain body. */
+export function filledBodyClass(desc) {
+  return desc && loadingClass(desc) === "loading-grid" ? "panel-body filled-grid" : "panel-body";
+}
+
+/** Whether a drawn picture is the panel's own empty line (a line chart with no points answers with one as data). */
+export function isEmptyLine(node) {
+  return !!node && typeof node.className === "string" && node.className.split(" ").includes("empty");
+}
+
+/** mount() for a panel body that has finished loading: the reserved loading height goes first, in the same step as the new content.
+ *  #11930: a panel that opts in with `holdHeight` keeps that height when it ends empty or failed (`empty`), so its note sits inside the box
+ *  and the panels below do not move up. It still drops the class when it draws data. */
+function mountLoaded(body, content, desc = null, empty = false) {
+  body.className = empty ? holdBodyClass(desc) : filledBodyClass(desc);
   return mount(body, content);
 }
 
+/* #12569: a loading stat panel draws a blank tile for each tile its answer draws, in the same grid columns (balanceTiles). When the answer decides the
+   tile count (a sentence, a drop-when-empty stat, or hideWhen/showWhen with no `placeholderData` to resolve them against) it keeps the loading strip. */
+const PLACEHOLDER_VALUE = "\u00a0";
+
+/** The stats a loading stat panel draws a tile for, or null when the answer decides the count. `known` is what the page already knows of the answer (the engine edition of its remembered card). */
+export function placeholderStats(stats, known = null) {
+  const list = Array.isArray(stats) ? stats : [];
+  if (list.some((s) => s.sentence || s.hideWhenEmpty || s.hideWhenDisplayEmpty || ((s.hideWhen || s.showWhen) && !known))) return null;
+  return visibleStats(list, known).filter((s) => !s.pageCut);
+}
+
+/** The loading body of a stat panel: its tile grid with a blank tile per stat, or null when the descriptor has no stat list to draw from. */
+function loadingTiles(desc) {
+  if (loadingClass(desc) !== LOADING_CLASS.stat) return null;
+  const stats = placeholderStats(desc.stats, desc.placeholderData);
+  if (!stats || !stats.length) return null;
+  const tiles = stats.map((s) => el("div", { class: "stat" }, [
+    el("div", { class: "value" + (s.small ? " small" : ""), text: PLACEHOLDER_VALUE }),
+    el("div", { class: "label", text: s.label }),
+  ]));
+  const grid = el("div", { class: "stats loading", role: "status", "aria-label": "Loading" }, tiles);
+  balanceTiles(grid, tiles.length);
+  return grid;
+}
+
 /**
- * Build a panel node. It returns immediately with a loading strip and fills itself once the fetch resolves,
+ * Build a panel node. It returns immediately with a loading strip (a stat panel: its blank tiles) and fills itself once the fetch resolves,
  * mapping the API response kinds (data / empty envelope / error / aborted / auth) to the right UI.
  */
 export function renderPanel(desc, onSettled, gate = null) {
   const signal = panelSignal;
-  const body = el("div", { class: loadingBodyClass(desc) }, [gate ? waitingStrip() : loadingStrip()]);
+  const body = el("div", { class: loadingBodyClass(desc) }, [gate ? waitingStrip() : loadingTiles(desc) || loadingStrip()]);
   /* #5701: `data-panel` (the read) and `data-title` are the hooks the web UI smoke check finds a panel by. */
   const panel = el("div", { class: "panel card" + (desc.span === 2 ? " span-2" : ""), "data-panel": desc.read || desc.title, "data-title": desc.title }, [
     /* The database-scope chip (#5245): while the page's database filter is active it says whether this panel's read took it
@@ -299,7 +353,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     /* #7257: the "pick a shorter range" notice gets no Retry button, since the same range gives the same notice. */
     /* #8323: the engine's own text, when the answer put a plain sentence in front of it, sits behind "More detail". */
     const detail = res.detail ? disclosure("More detail", res.detail, { title: "What the store said, in full" }) : null;
-    mountLoaded(body, onRetry && !isWindowTooWide(res.message) ? [readErrorStrip(res.message), detail, retryButton(onRetry)] : [readErrorStrip(res.message), detail]);
+    mountLoaded(body, onRetry && !isWindowTooWide(res.message) ? [readErrorStrip(res.message), detail, retryButton(onRetry)] : [readErrorStrip(res.message), detail], desc, true);
     return;
   }
   const kept = keptWindowStrip(res);
@@ -312,7 +366,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
   }
   /* A panel on a PostgreSQL FinOps target that does not apply says one short line (`notCollectedLine`) instead of the server's gate paragraph. */
   if (res.kind === "empty" && res.status === "not_collected" && desc.notCollectedLine) {
-    mountLoaded(body, emptyStrip(desc.notCollectedLine));
+    mountLoaded(body, emptyStrip(desc.notCollectedLine), desc, true);
     return;
   }
   if (res.kind === "empty") {
@@ -328,12 +382,12 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
         await share.holder.settled;
         const said = share.holder.said;
         if (said && said.message === res.message) {
-          mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), emptyStrip("Empty for the same reason as " + said.title + ".")]);
+          mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), emptyStrip("Empty for the same reason as " + said.title + ".")], desc, true);
           return;
         }
       }
     }
-    mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);
+    mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);
     return;
   }
 
@@ -383,7 +437,7 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
       typeof note === "string" && note.trim() ? noteStrip(desc, note, res.data) : null,
       ...moreNotes.map((n) => (typeof n === "string" && n.trim() ? noteStrip(desc.noteQuiet === true ? { noteQuiet: true } : null, n) : null)),
       rendered,
-    ]);
+    ], desc, isEmptyLine(rendered));
   } catch (e) {
     mountLoaded(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
   }
@@ -421,6 +475,11 @@ const NO_FIELDS_MSG = "No fields configured — edit this view and run Auto-dete
    on a column it opts that column out. A column's `sortValue(row)` supplies the sort value when the cell is a custom
    render over a derived value. */
 function vizTable(data, desc) {
+  /* #12179 review: `columnsFrom(data)` picks the columns by the answer (get_pg_wait_sampling's Performance Insights rows have other fields than the sampler's); null keeps `columns`. */
+  if (typeof desc.columnsFrom === "function") {
+    const picked = desc.columnsFrom(data);
+    if (Array.isArray(picked) && picked.length) desc = { ...desc, columns: picked };
+  }
   if (!(Array.isArray(desc.columns) && desc.columns.length)) return emptyStrip(NO_FIELDS_MSG);
   /* rowsKey "." is a read whose payload is one object, drawn as one row. */
   const read = desc.rowsKey === "." ? (data ? [data] : []) : getPath(data, desc.rowsKey) || [];
@@ -1692,7 +1751,8 @@ export function groupedPoints(rows, xKey, groupKey, valueField) {
 function vizLine(data, desc) {
   const baseSeriesCfg = Array.isArray(desc.series) ? desc.series : [];
   if (!baseSeriesCfg.length) return emptyStrip(NO_FIELDS_MSG);
-  const rawPoints = getPath(data, desc.rowsKey) || [];
+  /* `pointsFrom(data)` builds the points from the whole answer, for a line that comes from a top-level field. */
+  const rawPoints = (typeof desc.pointsFrom === "function" ? desc.pointsFrom(data) : getPath(data, desc.rowsKey)) || [];
   const grouped = desc.groupKey && Array.isArray(rawPoints) ? groupedPoints(rawPoints, desc.xKey, desc.groupKey, baseSeriesCfg[0].key) : null;
   const points = grouped ? grouped.points : rawPoints;
   const allSeriesCfg = grouped ? grouped.series : baseSeriesCfg;

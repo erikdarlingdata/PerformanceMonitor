@@ -19,17 +19,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Postgres-backed <see cref="IAlertStateStore"/> over the V3 <c>config_edge_trigger_watermarks</c>
-/// table — the Darling twin of Lite's <c>DuckDbAlertHistoryStore</c> watermark methods, with
-/// DuckDB's <c>INSERT OR REPLACE</c> upsert expressed as <c>INSERT ... ON CONFLICT ... DO UPDATE</c>
-/// on the same (server_id, metric_name) primary key. Count metrics (blocking/deadlock) live in
-/// the INTEGER <c>watermark</c> column with <c>watermark_time</c> NULL; the failed-job metric
-/// reserves the 'Failed Agent Job' row, keeps <c>watermark</c> at 0 (the column is NOT NULL) and
-/// stores the SERVER-LOCAL run time in <c>watermark_time</c> — Lite's exact row shapes, so a
-/// future cross-store viewer reads both identically. All methods are failure-isolated like Lite's
-/// (a broken store logs and degrades: loads return null, saves drop the write — the in-memory
-/// watermark still gates the current process). <c>serverKey</c> is the storage-name hash string,
-/// parsed to the <c>server_id</c> int (the DarlingAlertReadAdapter convention).
+/// PostgreSQL <see cref="IAlertStateStore"/> over <c>config_edge_trigger_watermarks</c>, twin of Lite's
+/// <c>DuckDbAlertHistoryStore</c> watermarks (same (server_id, metric_name) key and row shapes). Blocking and deadlock counts use
+/// <c>watermark</c> with <c>watermark_time</c> NULL. The 'Failed Agent Job' row keeps <c>watermark</c> 0 (NOT NULL) and the
+/// server-local run time in <c>watermark_time</c>. Failure-isolated: loads return null, saves drop the write, and the in-memory
+/// watermark still gates the process. <c>serverKey</c> is the storage-name hash, parsed to <c>server_id</c>.
 /// </summary>
 public sealed class PgAlertStateStore : IAlertStateStore
 {
@@ -37,11 +31,10 @@ public sealed class PgAlertStateStore : IAlertStateStore
     private const string FailedJobWatermarkMetric = "Failed Agent Job";
 
     /// <summary>
-    /// How far behind a stored <c>config_edge_trigger_watermarks.updated_at</c> may lag an unchanged row before the row is written again, in
-    /// seconds. A write of values the row already holds still adds a row version, WAL and a page image, so each statement below filters in the
-    /// SELECT that feeds its INSERT (a <c>WHERE</c> on <c>DO UPDATE</c> still locks and WAL-logs the row it skips) and writes only a row that is
-    /// absent, whose values differ, or whose stamp is older than this. Nothing reads the stamp: the loads read <c>watermark</c> and
-    /// <c>watermark_time</c> only. One hour is above the store's checkpoint interval.
+    /// How far behind a stored <c>config_edge_trigger_watermarks.updated_at</c> may lag an unchanged row before it is written again, in seconds.
+    /// A write of values the row already holds still adds a row version, WAL and a page image, so each statement filters in the SELECT that feeds its
+    /// INSERT (a <c>WHERE</c> on <c>DO UPDATE</c> still locks and WAL-logs the row it skips) and writes only a row that is absent, differs, or has an
+    /// older stamp. Nothing reads the stamp. One hour is above the store's checkpoint interval.
     /// </summary>
     internal const int StampRefreshSeconds = 3600;
 
@@ -115,10 +108,8 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
     }
 
     /// <summary>
-    /// The saved count watermark, or null when the store was read and has no row (#7295). A store that cannot be read throws,
-    /// and the caller logs it: null for both meant a failed read was taken for an empty store, the server was marked seeded,
-    /// and counts a page had already carried were paged again once the cooldown ran out. Unlike the pairs read next to it,
-    /// which answers null for a failure, nothing here may be read as "no saved watermark" by mistake.
+    /// The saved count watermark, or null when the store was read and has no row (#7295). A store that cannot be read throws and the caller logs it:
+    /// returning null for both took a failed read for an empty store, marked the server seeded, and paged counts again after the cooldown.
     /// </summary>
     public async Task<int?> LoadEdgeTriggerWatermarkAsync(string serverKey, string metricName)
     {
@@ -163,16 +154,12 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
     }
 
     /// <summary>
-    /// #7295: the metric_name prefix of the rows that hold the PostgreSQL deadlock statement pairs that were new when counted
-    /// and have not been announced by a page yet. One row per pair in <c>config_edge_trigger_watermarks</c> (the pair key is
-    /// <c>pg:</c> and 16 hex digits), <c>watermark</c> 1 and <c>watermark_time</c> NULL. A prefixed name never equals an
-    /// exact metric name, so <see cref="LoadEdgeTriggerWatermarkAsync"/> cannot read one. No new table: the set is deleted
-    /// whole when a page carries it, and a pair leaves it when its reports leave the hour (<see cref="ReplaceUnannouncedPairsAsync"/>).
-    /// <para>This departs from the V60 remark in <c>PgMigrations</c>, which rejected a compound key carried in
-    /// <c>metric_name</c> because the column "feeds alert history and mute matching". Nothing reads these rows as a metric.
-    /// The only C# reader of this table is this class, and its exact-name read (<see cref="LoadEdgeTriggerWatermarkAsync"/>)
-    /// cannot match a prefixed name. The stored value is a <c>pg:</c> hash with 16 hex digits, so the name holds no query text
-    /// or other sensitive text for a reader of the table to see.</para>
+    /// #7295: metric_name prefix of the rows holding PostgreSQL deadlock statement pairs that were new when counted and are not yet
+    /// announced, one per pair (key <c>pg:</c> and 16 hex digits, <c>watermark</c> 1, <c>watermark_time</c> NULL). A prefixed name never
+    /// equals a metric name, so <see cref="LoadEdgeTriggerWatermarkAsync"/> cannot read one. The set is deleted whole when a page
+    /// carries it, and a pair leaves it when its reports leave the hour (<see cref="ReplaceUnannouncedPairsAsync"/>).
+    /// <para>The V60 remark in <c>PgMigrations</c> rejects compound <c>metric_name</c> keys because <c>metric_name</c> feeds history and mute matching.
+    /// Nothing reads these rows as a metric, this class is the table's only C# reader, and the value is a hash, so no query text is exposed.</para>
     /// </summary>
     internal const string UnannouncedPairMetricPrefix = "Deadlocks Detected new pair: ";
 
@@ -208,11 +195,10 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
     }
 
     /// <summary>
-    /// Makes the stored set of unannounced pairs exactly <paramref name="pairs"/> (#7295, #7188): a pair that is not in it any
-    /// more, because its reports left the hour, is forgotten, and an empty set clears them all. Without that, a restart would
-    /// put a dropped pair back and lower the count watermark for a pair nothing can announce. The new rows are written first,
-    /// so a stop between the two statements can leave an extra pair but never lose a waiting one. A name that is in
-    /// <paramref name="pairs"/> more than once is one pair.
+    /// Makes the stored set of unannounced pairs exactly <paramref name="pairs"/> (#7295, #7188): a pair absent from it, because its reports left the
+    /// hour, is forgotten, and an empty set clears them all. Otherwise a restart would put a dropped pair back and lower the count watermark for a pair
+    /// nothing can announce. The new rows are written first, so a stop between the two statements can leave an extra pair but never lose a waiting one.
+    /// A name in <paramref name="pairs"/> more than once is one pair.
     /// </summary>
     public async Task ReplaceUnannouncedPairsAsync(string serverKey, IReadOnlyCollection<string> pairs)
     {
@@ -339,20 +325,12 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
     }
 
     /// <summary>
-    /// #2166: stamps the alerted state onto the database's row in <c>config.database_state_expected</c>,
-    /// the table that already holds this alert's per-database config.
-    ///
-    /// <para>UPDATE, never upsert. An INSERT here would have to supply <c>expected_state</c> (NOT NULL), and
-    /// the only value available is the state being alerted ON — so a database first observed SUSPECT would
-    /// get SUSPECT written as its accepted baseline. It would then stop deviating, drop out of the deviation
-    /// query, be read as RECOVERED (firing a false "resolved" on a still-corrupt database), and never alert
-    /// again. The seed logic refuses to baseline any of <see cref="DatabaseStateTokens.NeverBaselinedSqlList"/>
-    /// for exactly this reason; this write must not do behind its back what it declines to do in front.</para>
-    ///
-    /// <para>Nothing is lost by skipping the no-row case: a database with no baseline row was first observed
-    /// in an integrity state, and those states are never edge-suppressed (RepeatsAreNoise is false for them),
-    /// so the memory this writes is never consulted for them. The parked-database case that NEEDS the memory
-    /// always has a row — it was baselined when the database was still healthy.</para>
+    /// #2166: stamps the alerted state onto the database's row in <c>config.database_state_expected</c>.
+    /// <para>UPDATE, never upsert: an INSERT needs <c>expected_state</c>, and the only value is the state being alerted ON, so a SUSPECT
+    /// database would be baselined SUSPECT, read as RECOVERED (a false "resolved" on a corrupt database) and never alert again. The seed
+    /// logic refuses to baseline any of <see cref="DatabaseStateTokens.NeverBaselinedSqlList"/> for the same reason.</para>
+    /// <para>Skipping the no-row case loses nothing: such a database was first seen in an integrity state, which is never edge-suppressed
+    /// (RepeatsAreNoise is false). A parked database that needs this memory was baselined healthy.</para>
     /// </summary>
     public async Task SaveDatabaseStateAlertedAsync(string serverKey, string databaseName, string effectiveState)
     {
@@ -379,11 +357,9 @@ AND   database_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapte
     }
 
     /// <summary>
-    /// #2166: forgets the alerted state when a database returns to its expected one, so the NEXT episode is
-    /// a fresh transition. Without this the memory is permanent: park a database OFFLINE (alerts), bring it
-    /// back (resolves), park it OFFLINE again weeks later — the stale <c>last_alerted_state</c> still reads
-    /// OFFLINE, the repeat is judged already-announced, and the second parking never alerts at all. Edge
-    /// triggering has to reset on the falling edge or it only ever fires once per database, forever.
+    /// #2166: forgets the alerted state when a database returns to its expected one, so the next episode is a fresh transition. Otherwise the stale
+    /// <c>last_alerted_state</c> would judge a second OFFLINE parking weeks later as already announced and never alert. Edge triggering must reset on
+    /// the falling edge.
     /// </summary>
     public async Task ClearDatabaseStateAlertedAsync(string serverKey, string databaseName)
     {
@@ -410,14 +386,9 @@ AND   database_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapte
     }
 
     /// <summary>
-    /// #2216: loads the per-fingerprint occurrence accounting for one server/metric from the V61
-    /// <c>config.incident_occurrences</c> table.
-    ///
-    /// <para>Returns an EMPTY map on any failure rather than the rows it managed to read. A partial map is
-    /// the worst of the three outcomes: the fingerprints that made it keep accumulating while the ones that
-    /// did not silently restart their totals mid-incident, so the same alert reports some counters
-    /// continuing and others reset with a fresh start time. Empty is at least uniform — every fingerprint
-    /// reads as new, totals equal the window counts, which is the documented degradation.</para>
+    /// #2216: loads the per-fingerprint occurrence accounting for one server/metric from the V61 <c>config.incident_occurrences</c> table.
+    /// <para>Returns an EMPTY map on any failure, not the rows it managed to read. A partial map is worse: fingerprints that made it keep accumulating while
+    /// the others silently restart their totals mid-incident. Empty is uniform: every fingerprint reads as new and totals equal the window counts.</para>
     /// </summary>
     public async Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(
         string serverKey, string metricName)
@@ -460,14 +431,10 @@ AND   metric_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapter.
     }
 
     /// <summary>
-    /// #2216: REPLACES the persisted occurrence set for one server/metric — upserts every row in
-    /// <paramref name="states"/> and deletes the (server, metric)'s rows that are not in it. An empty map
-    /// clears the metric, which is how the falling edge is recorded.
-    ///
-    /// <para>ONE transaction, because the delete and the upsert are two halves of one replacement: a delete
-    /// that commits without its upsert would zero live counters, and an upsert without its delete strands
-    /// finished fingerprints for the accumulator's staleness horizon to clean up later. The horizon exists
-    /// for crashes, not as cover for a half-applied write.</para>
+    /// #2216: REPLACES the persisted occurrence set for one server/metric: upserts every row in <paramref name="states"/> and deletes the rows not in it.
+    /// An empty map clears the metric, which records the falling edge.
+    /// <para>One transaction, because a delete without its upsert would zero live counters, and an upsert without its delete strands finished
+    /// fingerprints until the accumulator's staleness horizon, which exists for crashes, not for a half-applied write.</para>
     /// </summary>
     public async Task SaveIncidentOccurrencesAsync(
         string serverKey, string metricName, IReadOnlyDictionary<string, IncidentOccurrenceState> states)
@@ -555,12 +522,10 @@ ON CONFLICT (server_id, metric_name, dedup_key) DO UPDATE SET
     }
 
     /// <summary>
-    /// #3282: loads one subject's built-in persistence-gate record from the V118
-    /// <c>config.alert_persistence_state</c> table.
-    ///
+    /// #3282: loads one subject's built-in persistence-gate record from the V118 <c>config.alert_persistence_state</c> table.
     /// <para>Returns null when the store was read and has no row, which the engine reads as "no memory" and arms the gate from zero.
-    /// #7295: a store that cannot be read throws, and the caller logs it. Null for both lost an open incident's <c>firing</c> bit and
-    /// its streak, so the gate refilled from zero, announced the incident again, and a page that was due came late.</para>
+    /// #7295: a store that cannot be read throws, and the caller logs it. Null for both lost an open incident's <c>firing</c> bit and streak, so the gate
+    /// refilled from zero, announced the incident again, and a due page came late.</para>
     /// </summary>
     public async Task<AlertPersistenceRecord?> LoadAlertPersistenceAsync(string serverKey, string metricName)
     {
@@ -590,9 +555,8 @@ AND   metric_name = $2", connection) { CommandTimeout = DarlingAlertReadAdapter.
     }
 
     /// <summary>
-    /// #3282: upserts one subject's persistence-gate record. Same posture as the watermark writes — a
-    /// dropped write costs the streak across a restart, never an alert, because the gate has already
-    /// decided this observation from the engine's in-memory record.
+    /// #3282: upserts one subject's persistence-gate record. A dropped write costs the streak across a restart, never an alert, because the gate has
+    /// already decided this observation from the engine's in-memory record.
     /// </summary>
     public async Task SaveAlertPersistenceAsync(string serverKey, string metricName, AlertPersistenceRecord record)
     {
@@ -639,10 +603,8 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
         DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// Kind-stripped for a `timestamp` bind. Npgsql does NOT reject Kind=Utc on this version — it infers
-    /// timestamptz and PostgreSQL casts into the SERVER's zone, silently storing a value offset from every
-    /// other naive-UTC timestamp in the store (see the failed-job write's remarks; that quiet zone-shift
-    /// misled two reviewers in one night).
+    /// Kind-stripped for a `timestamp` bind. Npgsql does not reject Kind=Utc on this version: it infers timestamptz and PostgreSQL casts into the
+    /// server's zone, silently storing a value offset from every other naive-UTC timestamp in the store.
     /// </summary>
     private static DateTime Naive(DateTime value) =>
         DateTime.SpecifyKind(value, DateTimeKind.Unspecified);

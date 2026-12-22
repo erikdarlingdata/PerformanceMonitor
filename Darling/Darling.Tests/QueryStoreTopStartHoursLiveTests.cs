@@ -833,8 +833,38 @@ WHERE server_id = 3;";
         {
             Assert.Null(await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
             await ExecAsync(connection, SkewedServerRawSql, ct);
-            Assert.Equal(TimeSpan.FromMinutes(100), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
+            Assert.Equal(TimeSpan.FromMinutes(110), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
         }, SkewedServerSql);
+    }
+
+    /// <summary>
+    /// #12690: a clock 90 minutes ahead with 60 minute intervals. Query 778 is in the interval starting 14:00 and was collected 50 minutes into
+    /// it (13:20 on the store's clock), so its interval starts only 40 minutes after its collection, though it last ran 89 minutes after it.
+    /// </summary>
+    private const string LateInIntervalSkewSql = @"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
+ avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+VALUES
+(TIMESTAMP '2026-01-13 10:35:00', 3, 'db1', 777, 777, 'Regular', TIMESTAMP '2026-01-13 12:01:00', TIMESTAMP '2026-01-13 12:04:00',
+ NULL, 'h777', 50, 90000000, 10, 100, 1, 1, 1, 'ph0', NULL, 777100000, TIMESTAMP '2026-01-13 12:00:00'),
+(TIMESTAMP '2026-01-13 13:20:00', 3, 'db1', 778, 778, 'Regular', TIMESTAMP '2026-01-13 14:01:00', TIMESTAMP '2026-01-13 14:49:00',
+ NULL, 'h778', 50, 90000000, 10, 100, 1, 1, 1, 'ph0', NULL, 778100000, TIMESTAMP '2026-01-13 14:00:00');";
+
+    [Fact]
+    public async Task AClock90MinutesAhead_ProbedLateInA60MinuteInterval_KeepsTheWindowsFirstRows()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, SkewedServerRawSql, ct);
+            using var document = await RawToolAsync(source, "srv3", "2026-01-13T13:00:00Z", ct);
+            var root = document.RootElement;
+            Assert.Contains(777L, QueryIds(root));
+            Assert.True(root.TryGetProperty("clock_ahead_note", out _), "the answer names the server whose clock runs ahead");
+            Assert.Equal(TimeSpan.FromMinutes(89), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
+            Assert.Equal(TimeSpan.FromMinutes(89), await QueryStoreClockAhead.ReadAsync(connection, null!, 3, QueryStoreIntervalWide.PurgeEdgeMargin, 30, ct));
+        }, LateInIntervalSkewSql);
     }
 
     /// <summary>#10959: the Viewer's grid read of the same window takes the raw table too, and moves its floor by the same skew.</summary>

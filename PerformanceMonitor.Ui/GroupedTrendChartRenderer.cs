@@ -14,18 +14,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared renderer for a "top-N grouped per-second trend" chart — the shape behind the Latches &amp;
-/// Spinlocks tab's two charts (latch wait ms/sec per latch class, spinlock collisions/sec per spinlock).
-/// The ScottPlot body was byte-identical across Lite's <c>ServerTab.LatchSpinlock.cs</c> and Darling's
-/// <c>ViewerServerTab.LatchSpinlock.cs</c> — and, within each app, between the latch and spinlock render —
-/// apart from the chart control, the group-key / value properties, the empty-state legend text, the Y-axis
-/// label, and the display-time projection. Those vary via <see cref="Func{T, TResult}"/> accessors rather
-/// than an interface, because the two trend point types name their properties differently
-/// (<c>LatchClass</c>/<c>WaitTimeMsPerSecond</c> vs <c>SpinlockName</c>/<c>CollisionsPerSecond</c>) and
-/// stay per-app. Each app constructs one with its own projection (Lite adds its UTC offset; Darling uses
-/// <c>ViewerTimeHelper.ForDisplay</c>) and hands the chart + hover + accessors + pre-computed window
-/// bounds; the store-specific trend read stays per-app. INTERNAL because it takes the internal
-/// <see cref="ChartHoverHelper"/> (both apps reach it via Ui's InternalsVisibleTo).
+/// Shared renderer for a "top-N grouped per-second trend" chart, behind the Latches &amp; Spinlocks tab's two charts.
+/// The chart control, group-key and value accessors, empty-state legend text, Y-axis label and display-time projection
+/// vary per app. INTERNAL because it takes the internal <see cref="ChartHoverHelper"/> (apps reach it via InternalsVisibleTo).
 /// </summary>
 internal sealed class GroupedTrendChartRenderer
 {
@@ -38,12 +29,11 @@ internal sealed class GroupedTrendChartRenderer
     /// <param name="chartHelper">The app's chart clear/legend helper.</param>
     /// <param name="project">Turns a stored UTC sample time into the app's plotted X.</param>
     /// <param name="displayZone">
-    /// Set by an app whose chart X is the UTC instant (#4766): every sample is then plotted at its own UTC time
-    /// (<paramref name="project"/> is not applied) and the bottom axis prints whole wall-clock times of the zone
-    /// (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>). Omitted, the renderer plots <paramref name="project"/>'s
-    /// value and draws the axis exactly as it always has.
+    /// Set by an app whose chart X is the UTC instant (#4766): samples are plotted at their own UTC time
+    /// (<paramref name="project"/> is not applied) and the bottom axis prints wall-clock times of the zone
+    /// (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>).
     /// </param>
-    internal GroupedTrendChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone = null)
+    internal GroupedTrendChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone)
     {
         _chartHelper = chartHelper;
         _project = project;
@@ -54,12 +44,9 @@ internal sealed class GroupedTrendChartRenderer
     private double PlotX(DateTime sampleUtc) => _displayZone is null ? _project(sampleUtc).ToOADate() : sampleUtc.ToOADate();
 
     /// <summary>
-    /// Renders one grouped per-second trend: when the window has no data, a flat labelled zero-line across
-    /// [xMin,xMax]; otherwise one scatter series per group (ordered by total value descending so the
-    /// heaviest contender takes the first palette color), each point's time projected to display space,
-    /// legend clipped via <see cref="TruncateName"/>, tracked in the hover. <paramref name="xMin"/> /
-    /// <paramref name="xMax"/> are the display-space window bounds as OADate doubles (the caller already
-    /// projected them); only the per-point times get re-projected here.
+    /// Renders one grouped per-second trend: a labelled zero-line across [xMin,xMax] when the window has no data, else one
+    /// scatter series per group (heaviest total first, so it takes the first palette color). <paramref name="xMin"/> and
+    /// <paramref name="xMax"/> are display-space OADate bounds the caller already projected. Only per-point times are re-projected here.
     /// </summary>
     internal void Render<T>(
         ScottPlot.WPF.WpfPlot chart,
@@ -136,10 +123,9 @@ internal sealed class GroupedTrendChartRenderer
     private const int LegendTailLength = 16;
 
     /// <summary>
-    /// #8186: the legend text for each series name. Latch class and spinlock names share long prefixes (ACCESS_METHODS_HOBT_COUNT,
-    /// ACCESS_METHODS_HOBT_VIRTUAL_ROOT and ACCESS_METHODS_HOBT_FACTORY), so a name over <see cref="LegendNameLength"/> is cut in the
-    /// middle and keeps its head and its tail, and two names that still clip to the same text are both kept whole. No two series in one
-    /// legend read the same; the hover shows the full name.
+    /// #8186: the legend text for each series name. Names share long prefixes (ACCESS_METHODS_HOBT_COUNT,
+    /// ACCESS_METHODS_HOBT_VIRTUAL_ROOT), so a name over <see cref="LegendNameLength"/> is cut in the middle, and names that
+    /// still clip to the same text are kept whole. The hover shows the full name.
     /// </summary>
     internal static IReadOnlyDictionary<string, string> LegendNames(IEnumerable<string> names)
     {

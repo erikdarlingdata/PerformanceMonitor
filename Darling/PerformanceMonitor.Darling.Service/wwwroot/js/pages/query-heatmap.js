@@ -12,9 +12,9 @@
    the same chart-menu mechanism the line charts use (openServerTabAt). "Show as table" keeps the old table of the same cells, for a
    screen reader (the grid is a picture) and for a phone. The read is get_query_heatmap and has not changed. */
 
-import { el, mount, axisTime, localTime } from "../util.js";
+import { el, mount, axisTime, localTime, readTool, readErrorStrip, loadingStrip } from "../util.js";
 import { renderPanel, gridTable, getPanelSignal, setPanelSignal } from "../panels.js";
-import { HEATMAP_METRICS, HEATMAP_SHADES, heatmapBinMinutes, HEATMAP_CELL_LIMIT, buildHeatmap, heatmapDrillMs, heatmapCellText } from "./query-heatmap-model.js";
+import { HEATMAP_METRICS, HEATMAP_SHADES, heatmapBinMinutes, HEATMAP_CELL_LIMIT, buildHeatmap, heatmapDrillMs, heatmapCellText, heatmapTimeMs } from "./query-heatmap-model.js";
 
 /* The picks, at module scope so the 60 s rebuild of the tab (a new card every time) keeps them. `view` is null until the reader chooses;
    until then a phone-width window opens on the table. */
@@ -26,25 +26,79 @@ function narrowScreen() {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 600px)").matches;
 }
 
+/** Whether the card opens on its table: the reader's pick, or a phone-width window before any pick. */
+function opensOnTable() {
+  return pick.view === "table" || (pick.view == null && narrowScreen());
+}
+
 function oneLine(text, max) {
   const flat = String(text || "").replace(/\s+/g, " ").trim();
   return flat.length > max ? flat.slice(0, max) + "..." : flat;
 }
+
+/* #12018: the first read leaves out the whole-text lookup (`texts_on_demand`), and a cell that still needs it comes back with an empty text and
+   `top_query_text_pending`. The grid paints from that read. The hover and selection line fills a pending cell's text from a read of the one hour
+   that holds it (every pending cell of that hour is filled by it, so an hour is read once), and "Show as table" reads the full form once. */
+const HOVER_DELAY_MS = 150;
+const HOUR_MS = 3600000;
+const cellKey = (c) => heatmapTimeMs(c.time_bucket) + "|" + c.bucket_index + "|" + c.top_query_hash;
+
+/** The window of the small read that holds the text of a cell starting at `ms`: the hour that holds it when bins divide the hour, else the cell's own bin. */
+export function heatmapTextWindow(data, ms) {
+  const binMinutes = Number(data.bucket_minutes) > 0 ? Number(data.bucket_minutes) : 5;
+  const winEnd = heatmapTimeMs(data.window_end);
+  const cap = (end) => (Number.isFinite(winEnd) ? Math.min(end, winEnd) : end);
+  if (binMinutes <= 60 && 60 % binMinutes === 0) {
+    const hourEnd = (Math.floor(ms / HOUR_MS) + 1) * HOUR_MS;
+    return { key: "h" + hourEnd, hours: 1, asOfMs: cap(hourEnd) };
+  }
+  const binEnd = ms + binMinutes * 60000;
+  return { key: "b" + ms, hours: Math.ceil(binMinutes / 60), asOfMs: cap(binEnd) };
+}
+
+let drawCount = 0;
 
 /**
  * The grid, its legend, the hover/selection detail line and the table, for one answer of get_query_heatmap.
  * `opts` is { server, columns, desc }: the table's columns and descriptor (`desc` is what renderPanel passed).
  */
 export function renderHeatmapBody(data, opts) {
+  const mine = ++drawCount;
+  const stale = () => mine !== drawCount || (opts.signal && opts.signal.aborted);
   const grid = buildHeatmap(data);
   const metric = HEATMAP_METRICS.find((m) => m.value === data.metric) || HEATMAP_METRICS[0];
   const metricWord = metric.label.replace(/ \(ms\)$/, "");
   const spansDays = grid.empty ? false : grid.columns * grid.binMs > 20 * 3600000;
   const whenOf = (ms) => localTime(new Date(ms).toISOString());
 
-  const tableView = el("div", { class: "qh-table" }, [
-    gridTable(data.cells || [], { ...(opts.desc || {}), id: "qh:" + opts.server, columns: opts.columns, emptyText: (opts.desc && opts.desc.emptyText) || "No cells." }),
-  ]);
+  const hasPending = (data.cells || []).some((c) => c && c.top_query_text_pending);
+  const readParams = (extra) => ({ server: opts.server, metric: data.metric, limit: HEATMAP_CELL_LIMIT, bucket_minutes: data.bucket_minutes, ...extra });
+  const tableOf = (cells) => gridTable(cells, { ...(opts.desc || {}), id: "qh:" + opts.server, columns: opts.columns, emptyText: (opts.desc && opts.desc.emptyText) || "No cells." });
+  const tableView = el("div", { class: "qh-table" }, hasPending ? [] : [tableOf(data.cells || [])]);
+  /* Show as table with pending cells: one read of the painted grid's own window and as_of, in the full form, then the table of the painted cells with their texts. */
+  let tableLoad = null;
+  let tableBuilt = !hasPending;
+  const ensureTable = () => {
+    if (tableBuilt || tableLoad) return;
+    mount(tableView, [loadingStrip()]);
+    const load = readTool("get_query_heatmap", readParams({ hours: data.hours_back, as_of: data.window_end }), opts.signal).then((res) => {
+      tableLoad = null;
+      if (stale() || res.kind === "aborted" || res.kind === "auth") return;
+      if (res.kind === "error") {
+        mount(tableView, [readErrorStrip(res.message)]);
+        return;
+      }
+      const full = new Map(((res.data && res.data.cells) || []).map((c) => [cellKey(c), c]));
+      const cells = data.cells.map((c) => {
+        if (!c.top_query_text_pending) return c;
+        const f = full.get(cellKey(c));
+        return { ...c, top_query_text: f ? f.top_query_text : "", top_query_text_truncated: f ? f.top_query_text_truncated : false, top_query_text_pending: false };
+      });
+      tableBuilt = true;
+      mount(tableView, [tableOf(cells)]);
+    });
+    tableLoad = load;
+  };
 
   const detailText = el("span", { class: "qh-detail-text", text: "Hover a cell for its values; click one to open Active Queries at that time." });
   const openButton = el("button", { type: "button", class: "btn qh-open", text: AT_QUERIES_LABEL });
@@ -55,9 +109,42 @@ export function renderHeatmapBody(data, opts) {
   if (!grid.empty) {
     let selected = null;
     let selectedTd = null;
+    /* The texts the small reads gave, by cell (bin, bucket, hash), and the reads made, by window: an hour is read once. */
+    const texts = new Map();
+    const reads = new Map();
+    const topOf = (g) => {
+      if (!g.cell.top_query_text_pending) return oneLine(g.cell.top_query_text, 120);
+      const got = texts.get(cellKey(g.cell));
+      return got != null ? oneLine(got, 120) : g.cell.top_query_hash ? "Query hash " + g.cell.top_query_hash : "";
+    };
     const textOf = (g, r) => {
-      const top = oneLine(g.cell.top_query_text, 120);
+      const top = topOf(g);
       return heatmapCellText(whenOf(g.ms), grid.labels[r] || g.cell.bucket_label || "bucket " + r, g.count, metricWord) + (top ? "\n" + top : "");
+    };
+    const loadTexts = (g) => {
+      const win = heatmapTextWindow(data, g.ms);
+      if (!reads.has(win.key)) {
+        const params = readParams({ hours: win.hours, as_of: new Date(win.asOfMs).toISOString() });
+        reads.set(win.key, readTool("get_query_heatmap", params, opts.signal).then((res) => {
+          if (res.kind === "data") {
+            for (const c of (res.data && res.data.cells) || []) if (c.top_query_text) texts.set(cellKey(c), c.top_query_text);
+          } else {
+            /* Not kept: the next hover asks again. The hash stays on the line. */
+            reads.delete(win.key);
+          }
+        }));
+      }
+      return reads.get(win.key);
+    };
+    let hovered = null;
+    const fillText = (g, r, td) => {
+      if (!g.cell.top_query_text_pending || texts.has(cellKey(g.cell))) return;
+      void loadTexts(g).then(() => {
+        if (stale() || !texts.has(cellKey(g.cell))) return;
+        td.title = textOf(g, r);
+        if (hovered && hovered.g === g) detailText.textContent = textOf(g, r);
+        else if (!hovered && selected && selected.g === g) showSelected();
+      });
     };
     const showSelected = () => {
       detailText.textContent = selected ? textOf(selected.g, selected.r) : "Hover a cell for its values; click one to open Active Queries at that time.";
@@ -102,16 +189,25 @@ export function renderHeatmapBody(data, opts) {
           continue;
         }
         const td = el("td", { class: "qh-cell qh-band-" + g.shade, "data-shade": String(g.shade), title: textOf(g, r) });
+        let hoverTimer = null;
         td.addEventListener("mouseenter", () => {
+          hovered = { g };
           detailText.textContent = textOf(g, r);
+          if (g.cell.top_query_text_pending) hoverTimer = setTimeout(() => fillText(g, r, td), HOVER_DELAY_MS);
         });
-        td.addEventListener("mouseleave", showSelected);
+        td.addEventListener("mouseleave", () => {
+          if (hoverTimer) clearTimeout(hoverTimer);
+          hoverTimer = null;
+          hovered = null;
+          showSelected();
+        });
         td.addEventListener("click", () => {
           if (selectedTd) selectedTd.className = selectedTd.className.replace(" qh-selected", "");
           selected = { g, r };
           selectedTd = td;
           td.className += " qh-selected";
           showSelected();
+          fillText(g, r, td);
         });
         tr.appendChild(td);
       }
@@ -129,9 +225,10 @@ export function renderHeatmapBody(data, opts) {
     gridView = el("div", { class: "qh-grid-view" }, [legend, el("div", { class: "qh-wrap" }, [table]), detail]);
   }
 
-  const showTable = pick.view === "table" || (pick.view == null && narrowScreen()) || grid.empty;
+  const showTable = opensOnTable() || grid.empty;
   if (gridView) gridView.hidden = showTable;
   tableView.hidden = !showTable;
+  if (showTable) ensureTable();
   const toggle = el("button", { type: "button", class: "btn qh-toggle", text: "Show as table", "aria-pressed": showTable ? "true" : "false" });
   toggle.addEventListener("click", () => {
     const toTable = toggle.getAttribute("aria-pressed") !== "true";
@@ -139,6 +236,7 @@ export function renderHeatmapBody(data, opts) {
     toggle.setAttribute("aria-pressed", toTable ? "true" : "false");
     if (gridView) gridView.hidden = toTable;
     tableView.hidden = !toTable;
+    if (toTable) ensureTable();
   });
   const truncatedNote = data.truncated
     ? el("p", { class: "muted", text: "The read returned only the most recent bins (" + data.cell_count + " cells); the oldest are cut. Pick a shorter range to see them." })
@@ -174,6 +272,8 @@ export function queryHeatmapCard({ server, hours, label, columns, emptyText, emp
     const bin = heatmapBinMinutes(hours);
     /* Defaults are left out so the plain request is the one the table always sent: 5 minute bins, the duration metric. */
     const params = { server, hours, limit: HEATMAP_CELL_LIMIT };
+    /* #12018: a card that opens on its table prints every text, so it asks for the full form at once and a refresh keeps the drawn table until the answer. */
+    if (!opensOnTable()) params.texts_on_demand = true;
     if (bin !== 5) params.bucket_minutes = bin;
     if (pick.metric !== "duration") params.metric = pick.metric;
     const control = el("div", { class: "picker-row" }, [
@@ -192,7 +292,10 @@ export function queryHeatmapCard({ server, hours, label, columns, emptyText, emp
       viz: "table",
       /* #9116: the cut-window strip says where the heat map starts, from effective_start to the window's end. */
       floorSpan: { subject: "The heat map", endKey: "window_end" },
-      render: (data, desc) => renderHeatmapBody(data, { server, columns, desc }),
+      render: (data, desc) => renderHeatmapBody(data, { server, columns, desc, signal: mine.signal }),
+      /* #11981: while it loads, and when it ends empty or failed, the body holds the height of the grid it draws (app.css `.loading-heatmap`). */
+      loadingViz: "heatmap",
+      holdHeight: true,
       emptyText,
       emptyLine,
       span: 2,

@@ -44,18 +44,19 @@ public enum RollupRuleKind
     ArgMaxBy,
 }
 
-/// <summary>One rollup rule: a kind plus the column(s) it applies to. For <see
-/// cref="RollupRuleKind.CountFalse"/> and <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be
-/// `"column=alias"` to pin an output name that doesn't follow the `<column>_<suffix>`
-/// convention; <see cref="RollupRuleKind.ArgMaxBy"/>'s first entry is the order column instead
-/// of a `column=alias` pair.</summary>
-public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns);
+/// <summary>One rollup rule: a kind plus the column(s) it applies to. For <see cref="RollupRuleKind.CountFalse"/> and
+/// <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be `"column=alias"` to pin an output name that does not follow the
+/// `<column>_<suffix>` convention. The first entry of <see cref="RollupRuleKind.ArgMaxBy"/> is the order column instead of a
+/// `column=alias` pair.
+/// <paramref name="AbsentColumnType"/> marks a late-added rule (#12053): its columns are not required of the store's shape.
+/// <see cref="HourlyRollupExporter"/> adds the ones a store lacks to `raw` as NULL columns of this DuckDB type, so a store
+/// that has not reached the schema version that added them still exports the table with those columns NULL.</summary>
+public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns, string? AbsentColumnType = null);
 
 /// <summary>
-/// One hourly rollup: the output table name, the source table it reads (informational --
-/// <see cref="RollupSql.Build"/> always reads from a table named `raw`), the time column, the
-/// group key beyond `server_name`/`hour` (which <see cref="RollupSql.Build"/> always adds), and
-/// the rules that turn source columns into rollup columns.
+/// One hourly rollup: the output table name, the source table (informational: <see cref="RollupSql.Build"/> always reads a
+/// table named `raw`), the time column, the group key beyond `server_name`/`hour` (which <see cref="RollupSql.Build"/> always
+/// adds), and the rules that turn source columns into rollup columns.
 /// </summary>
 public sealed record RollupSpec(
     string Name,
@@ -72,12 +73,10 @@ public sealed record RollupSpec(
 }
 
 /// <summary>
-/// Pure SQL generation for the H (hourly rollup) grain. <see cref="Build"/> turns a <see cref="RollupSpec"/> into a
-/// single DuckDB SELECT over a table named `raw`; it has no I/O and no dependency on how `raw` gets populated.
-/// `source_store` is emitted as a typed NULL placeholder; the exporters (<c>HourlyRollupExporter</c>,
-/// <c>ChangeOnlyExporter</c>) run `UPDATE rolled SET source_store = '&lt;store&gt;'` right after `CREATE TABLE rolled
-/// AS...`, so the store name lives in exactly one place (the exporter's `store` argument). Anything that writes this
-/// SQL's output without that step writes NULL source_store and per-store views downstream miss it.
+/// Pure SQL generation for the hourly rollup grain. <see cref="Build"/> turns a <see cref="RollupSpec"/> into one DuckDB SELECT
+/// over a table named `raw`, with no I/O. `source_store` is a typed NULL placeholder: the exporters (<c>HourlyRollupExporter</c>,
+/// <c>ChangeOnlyExporter</c>) run `UPDATE rolled SET source_store = '&lt;store&gt;'` right after `CREATE TABLE rolled AS...`, so
+/// the store name lives in one place. Output written without that step has a NULL source_store and per-store views miss it.
 /// </summary>
 public static class RollupSql
 {
@@ -85,14 +84,20 @@ public static class RollupSql
 
     /// <summary>
     /// The value of <paramref name="target"/> at the row with the largest <paramref name="order"/>, NULL included. A plain
-    /// `arg_max(target, order)` skips rows where target is NULL, so when the last sample of the hour is NULL it returns the
-    /// last non-NULL one instead (measured on DuckDB: a NULL last sample came back as the earlier value). Packing the
-    /// value in a struct makes the row, not the value, decide.
+    /// `arg_max(target, order)` skips NULL targets and returns the last non-NULL value, so a struct makes the row decide.
     /// </summary>
     private static string ArgMax(string target, string order) => $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)})).v";
 
-    /// <summary>As <see cref="ArgMax"/>, for the row with the smallest <paramref name="order"/>.</summary>
-    private static string ArgMin(string target, string order) => $"(arg_min(struct_pack(v := {Q(target)}), {Q(order)})).v";
+    /// <summary>
+    /// As <see cref="ArgMax"/>, over the rows where <paramref name="target"/> is not NULL. A counter filled on one capture in
+    /// several (#12053) is NULL on most rows, so the hour's last row would give a NULL `_last` most hours.
+    /// </summary>
+    private static string ArgMaxNonNull(string target, string order) =>
+        $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
+
+    /// <summary>As <see cref="ArgMaxNonNull"/>, for the earliest row that has a value.</summary>
+    private static string ArgMinNonNull(string target, string order) =>
+        $"(arg_min(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
 
     /// <summary>Splits a `"column=alias"` entry. If there is no `=`, the column is its own alias.</summary>
     private static (string Column, string Alias) SplitAlias(string entry)
@@ -116,11 +121,9 @@ public static class RollupSql
     }
 
     /// <summary>
-    /// Builds the DuckDB SQL for a spec directly, over a table called `raw`. With <paramref name="windowFrom"/> set and
-    /// a spec that has Counter rules, rows of `raw` before it are bridge samples: each key's last sample before the
-    /// window. They feed only the counters' `_delta_hour_bridged` (the step from that sample into the window's first
-    /// hour); every other aggregate, `_delta_in_hour` included, sees the window's own rows alone, and a bridge sample is
-    /// never counted. Without <paramref name="windowFrom"/> every row of `raw` is a window row.
+    /// Builds the DuckDB SQL for a spec over a table called `raw`. With <paramref name="windowFrom"/> set, rows of `raw` before it
+    /// are bridge samples (each key's last sample before the window). They feed only the counters' `_delta_hour_bridged`.
+    /// Every other aggregate sees the window's own rows alone.
     /// </summary>
     public static string Build(RollupSpec spec, DateTime? windowFrom = null)
     {
@@ -154,11 +157,13 @@ public static class RollupSql
             foreach (var c in counterColumns)
             {
                 // _db_: the step from the key's previous sample, on whichever side of the window start it lies.
-                extras.Add($"{Q(c)} - lag({Q(c)}) {over} AS {Q("_db_" + c)}");
+                // IGNORE NULLS (#12053): a counter a collector fills on only some captures has NULL between them, and the step is
+                // from the previous sample that carried it. For a counter that is never NULL it is the plain previous row.
+                extras.Add($"{Q(c)} - lag({Q(c)} IGNORE NULLS) {over} AS {Q("_db_" + c)}");
                 // _d_: the step counted inside the hour, only when the previous sample is a window row too.
                 extras.Add(inWindow is null
-                    ? $"{Q(c)} - lag({Q(c)}) {over} AS {Q("_d_" + c)}"
-                    : $"CASE WHEN lag({inWindow}) {over} THEN {Q(c)} - lag({Q(c)}) {over} END AS {Q("_d_" + c)}");
+                    ? $"{Q(c)} - lag({Q(c)} IGNORE NULLS) {over} AS {Q("_d_" + c)}"
+                    : $"CASE WHEN lag(CASE WHEN {Q(c)} IS NOT NULL THEN {inWindow} END IGNORE NULLS) {over} THEN {Q(c)} - lag({Q(c)} IGNORE NULLS) {over} END AS {Q("_d_" + c)}");
             }
 
             source = $"(SELECT *, {string.Join(", ", extras)} FROM raw)";
@@ -211,8 +216,8 @@ public static class RollupSql
 
         RollupRuleKind.Counter => rule.Columns.SelectMany(c => new[]
         {
-            $"{ArgMin(c, timeColumn)} AS {Q(c + "_first")}",
-            $"{ArgMax(c, timeColumn)} AS {Q(c + "_last")}",
+            $"{ArgMinNonNull(c, timeColumn)} AS {Q(c + "_first")}",
+            $"{ArgMaxNonNull(c, timeColumn)} AS {Q(c + "_last")}",
             // a drop (_d_c < 0) is a reset: count the post-reset value (c) instead of the negative step.
             $"sum(CASE WHEN {Q("_d_" + c)} >= 0 THEN {Q("_d_" + c)} WHEN {Q("_d_" + c)} < 0 THEN {Q(c)} END) AS {Q(c + "_delta_in_hour")}",
             // the same sum with the step from the previous hour's last sample into this hour counted too.
@@ -309,11 +314,14 @@ public static class RollupSql
                 Rules:
                 [
                     new(RollupRuleKind.DeltaSum, ["delta_calls", "delta_total_exec_time_ms", "delta_rows"]),
-                    new(RollupRuleKind.Counter, ["calls", "total_exec_time_ms", "rows_returned", "shared_blks_hit", "shared_blks_read", "shared_blks_dirtied", "shared_blks_written", "temp_blks_read", "temp_blks_written", "blk_read_time_ms", "blk_write_time_ms", "storage_blks_read", "orcache_blks_hit", "storage_blk_read_time_ms", "orcache_blk_read_time_ms", "wal_records", "wal_fpi", "wal_bytes", "total_exec_peakmem_bytes"]),
+                    new(RollupRuleKind.Counter, ["calls", "total_exec_time_ms", "rows_returned", "shared_blks_hit", "shared_blks_read", "shared_blks_dirtied", "shared_blks_written", "temp_blks_read", "temp_blks_written", "blk_read_time_ms", "blk_write_time_ms", "storage_blks_read", "orcache_blks_hit", "storage_blk_read_time_ms", "orcache_blk_read_time_ms", "wal_records", "wal_fpi", "wal_bytes", "total_exec_peakmem_bytes", "jit_functions", "jit_time_ms"]),
                     new(RollupRuleKind.Max, ["max_exec_time_ms", "max_exec_peakmem_bytes"]),
                     new(RollupRuleKind.Min, ["min_exec_time_ms"]),
                     // database_id -> database_name is 1:1, so this is an attribute of the key, not a key part.
                     new(RollupRuleKind.Last, ["database_name"]),
+                    // #12054: a standard deviation does not sum or difference, so it is not a Counter. It is the extension's own figure since the entry's counters
+                    // began, and the hour carries the newest value of it (the same value a reader of the store takes), never a sum or a mean of hourly ones.
+                    new(RollupRuleKind.Last, ["stddev_exec_time_ms"]),
                     // mean_exec_time_ms is dropped: it's derivable from the counter columns (listed in StoreColumnCoverageTests.DroppedStoreColumns).
                 ],
                 HasSampleInterval: true),
@@ -324,6 +332,14 @@ public static class RollupSql
                 Rules:
                 [
                     new(RollupRuleKind.Counter, ["xact_commit", "xact_rollback", "blks_read", "blks_hit", "temp_files", "temp_bytes", "deadlocks"]),
+                    // #12053 (V367): the collector fills these on one capture in fifteen minutes and writes NULL on the others, so each step
+                    // is taken between the key's filled samples (Build's lag skips NULLs), and a pre-14 server's session group stays NULL.
+                    // A store below that rung lacks them, and the export must still run there: AbsentColumnType makes them NULL columns.
+                    new(RollupRuleKind.Counter, ["conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted"], AbsentColumnType: "BIGINT"),
+                    new(RollupRuleKind.Counter, ["session_time", "active_time", "idle_in_transaction_time"], AbsentColumnType: "DOUBLE"),
+                    new(RollupRuleKind.Counter, ["sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed"], AbsentColumnType: "BIGINT"),
+                    // #12134 (V386): the PostgreSQL 18 parallel worker counters, filled on the same capture as the V367 group and NULL below 18.
+                    new(RollupRuleKind.Counter, ["parallel_workers_to_launch", "parallel_workers_launched"], AbsentColumnType: "BIGINT"),
                     new(RollupRuleKind.Gauge, ["numbackends"]),
                     new(RollupRuleKind.Last, ["stats_reset"]),
                 ]),
@@ -357,6 +373,8 @@ public static class RollupSql
                 [
                     new(RollupRuleKind.Gauge, ["cpu_percent", "acu_utilization_percent", "serverless_capacity_acu", "memory_active_bytes", "memory_cached_bytes", "memory_buffers_bytes"]),
                     new(RollupRuleKind.GaugeMin, ["memory_free_bytes"]),
+                    // #12299 (V390): the Azure flexible server memory percent, NULL on every other row. A store below V390 lacks the column, so it is a NULL column there.
+                    new(RollupRuleKind.Gauge, ["memory_percent"], AbsentColumnType: "DOUBLE"),
                     new(RollupRuleKind.Last, ["max_configured_acu", "memory_total_bytes", "configured_memory_bytes"]),
                     // The metric source's own timestamp of the sample; collection_time is when the store collected it, minutes later.
                     new(RollupRuleKind.Last, ["sample_time"]),
@@ -388,6 +406,9 @@ public static class RollupSql
                     new(RollupRuleKind.Max, ["retained_wal_bytes", "xmin_age", "catalog_xmin_age"]),
                     new(RollupRuleKind.GaugeMin, ["safe_wal_size_bytes"]),
                     new(RollupRuleKind.Last, ["retained_wal_bytes", "xmin_age", "catalog_xmin_age", "slot_type", "plugin", "database_name", "is_active", "wal_status", "invalidation_reason", "conflicting", "inactive_since", "active_pid", "is_temporary", "two_phase"]),
+                    // #12755 (V397): the decoding counters, NULL for a physical slot and below PostgreSQL 14. A store below V397 lacks them, so they are NULL columns there.
+                    new(RollupRuleKind.Counter, ["spill_txns", "spill_count", "spill_bytes", "stream_txns", "stream_count", "stream_bytes", "total_txns", "total_bytes"], AbsentColumnType: "BIGINT"),
+                    new(RollupRuleKind.Last, ["stats_reset"], AbsentColumnType: "TIMESTAMP"),
                     new(RollupRuleKind.CountFalse, ["is_active=inactive_samples"]),
                 ]),
 

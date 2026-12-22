@@ -2795,6 +2795,56 @@ public static class DarlingScmPreshutdown
     return $true
 }
 
+# #12009: whether the service already has recovery actions of any kind, read from its FailureActions registry value, the bytes SCM
+# keeps: a 20-byte header (reset period, reboot message, command, action count, offset of the actions), then a type and a delay for
+# each action, type 0 being no action. Not read from the text of sc.exe qfailure, which is translated. The read is a parameter so a
+# test can stand in for the machine. Kept byte-identical in install-darling.ps1 and upgrade-darling.ps1.
+function Test-DarlingServiceHasRecoveryActions([string]$name, [scriptblock]$ReadBytes = $null) {
+    if (-not $ReadBytes) {
+        $ReadBytes = { param($n) (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name FailureActions -ErrorAction SilentlyContinue).FailureActions }
+    }
+    $bytes = [byte[]]@(& $ReadBytes $name)
+    if ($bytes.Length -lt 28) { return $false }
+    $count = [BitConverter]::ToInt32($bytes, 12)
+    $offset = [BitConverter]::ToInt32($bytes, 16)
+    for ($i = 0; $i -lt $count; $i++) {
+        $at = $offset + (8 * $i)
+        if ($at + 8 -gt $bytes.Length) { break }
+        if ([BitConverter]::ToInt32($bytes, $at) -ne 0) { return $true }
+    }
+    return $false
+}
+
+# #12009: the service restarts itself after its process dies without reporting a stop (killed, crashed): restart after 60 seconds on
+# the first, second and every later failure, the failure count reset after one day (86400 seconds). sc.exe failure sets the actions
+# only: the flag that would also run them when the service stops with an error it reported itself is left off, so a normal stop, or
+# a start the service refuses on purpose, never loops. A service that already has recovery actions (an administrator's own, or these
+# from an earlier run) is left as it is. A failure to set them is a warning, never a failed install. Returns $true when the service
+# ends with recovery actions. The check and the sc.exe call are parameters so a test can stand in for the machine. Kept
+# byte-identical in install-darling.ps1 and upgrade-darling.ps1.
+function Set-DarlingServiceRecovery([string]$name, [scriptblock]$HasActions = $null, [scriptblock]$RunSc = $null) {
+    try {
+        if (-not $HasActions) { $HasActions = { param($n) Test-DarlingServiceHasRecoveryActions $n } }
+        if (-not $RunSc) { $RunSc = { param($scArgs) $null = & "$env:SystemRoot\System32\sc.exe" $scArgs 2>&1; $LASTEXITCODE } }
+        if (& $HasActions $name) {
+            Write-Host "Left the recovery actions of '$name' as they are: it already has some."
+            return $true
+        }
+        $scArgs = @('failure', $name, 'reset=', '86400', 'actions=', 'restart/60000/restart/60000/restart/60000')
+        $exitCode = @(& $RunSc $scArgs)[-1]
+        if ($exitCode -ne 0) {
+            Write-Host "WARNING: could not set the recovery actions of '$name' (sc.exe exit $exitCode), so Windows will not restart the service if its process dies. To set them: sc.exe failure `"$name`" reset= 86400 actions= restart/60000/restart/60000/restart/60000" -ForegroundColor Yellow
+            return $false
+        }
+        Write-Host "Set the recovery actions of '$name': Windows restarts the service 60 seconds after its process dies without a stop (the count resets after one day). A normal stop does not restart it."
+        return $true
+    }
+    catch {
+        Write-Host "WARNING: could not set the recovery actions of '$name' ($($_.Exception.Message)), so Windows will not restart the service if its process dies." -ForegroundColor Yellow
+        return $false
+    }
+}
+
 if ($MsiPhase) {
     # The package created the service (its ServiceInstall row) and starts and stops it; this script never touches the service itself (#6480).
     Write-Host "Service '$serviceName' is managed by the MSI package - not created, stopped or started here."
@@ -2825,6 +2875,13 @@ if ($MsiPhase -ne 'PostStart') {
     if (Set-DarlingPreshutdownTimeout $serviceName $preshutdownTimeoutMilliseconds) {
         Write-Host "Set the preshutdown time-out of '$serviceName' to $preshutdownTimeoutMilliseconds ms (SCM waits that long for the store to stop at a Windows shutdown)."
     }
+}
+
+# #12009: the service restarts after its process dies without a stop. Every path above leaves the service registered, and the MSI's
+# own recovery settings are in place by the PreStart phase, so the once-per-install rule of the time-out above applies here too. A
+# failure is a warning, and a service that already has recovery actions keeps them.
+if ($MsiPhase -ne 'PostStart') {
+    $null = Set-DarlingServiceRecovery $serviceName
 }
 
 # The account the service ACTUALLY logs on as - NOT assumed to be the virtual account. Operators using
@@ -3866,7 +3923,8 @@ else {
     $startupRemedy = Get-DarlingStartupRemedy $ready.State $problemLines.Count $serviceName
     Write-Host ''
 }
-Write-Host "Primary log: $serviceLogDirectory\darling-service_yyyyMMdd.log"
+# #12001: the service names its log file with the host's local date, so print today's file name, not the pattern.
+Write-Host ("Primary log: $serviceLogDirectory\darling-service_{0}.log" -f (Get-Date).ToString('yyyyMMdd'))
 
 # -- 5a. Re-reconcile the firewall on an UPGRADE (#2436) -------------------------------------------
 # The 4c call ran with the service stopped, which on a managed install means the store was down too - it is

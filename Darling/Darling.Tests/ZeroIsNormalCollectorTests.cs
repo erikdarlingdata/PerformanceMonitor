@@ -82,12 +82,34 @@ public sealed class ZeroIsNormalCollectorTests
             Assert.False(CollectorHealthClassifier.IsEventCollector(name), name);
         }
 
-        foreach (var described in new[] { "trace_flags", "running_jobs" })
+        /* #12396: the empty-without-feature list is real too, is not on the zero-is-normal list (a stopped-producing read stays judged), and is no event capture. */
+        Assert.NotEmpty(CollectorHealthClassifier.EmptyWithoutFeatureCollectorNamesForPinning);
+        foreach (var name in CollectorHealthClassifier.EmptyWithoutFeatureCollectorNamesForPinning)
+        {
+            Assert.Contains(name, catalog);
+            Assert.True(CollectorHealthClassifier.IsEmptyWithoutFeatureCollector(name), name);
+            Assert.True(CollectorHealthClassifier.IsZeroAnswerNormal(name), name);
+            Assert.False(CollectorHealthClassifier.IsZeroNormalCollector(name), name);
+            Assert.False(CollectorHealthClassifier.IsEventCollector(name), name);
+            Assert.True(CollectorHealthClassifier.CanProduceThenStop(name), name);
+        }
+
+        foreach (var described in new[] { "trace_flags", "running_jobs", "pg_subscription_stats" })
         {
             Assert.True(CollectorHealthClassifier.IsZeroNormalCollector(described), described);
         }
 
         Assert.False(CollectorHealthClassifier.IsZeroNormalCollector("wait_stats"));
         Assert.False(CollectorHealthClassifier.IsZeroNormalCollector(null));
+    }
+
+    [Fact]
+    public void AQuietPgSlruStatsTarget_LoggingZeroRowRunsBetweenRows_DoesNotReadAsAProducedThenStoppedCollector()
+    {
+        /* #12302: a cache's row is stored on change, so a quiet target logs about 71 successful zero-row five-minute runs between rows. */
+        var now = new DateTime(2026, 9, 18, 12, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_slru_stats", 71, now.AddHours(-6), now, 5));
+        Assert.False(CollectorHealthClassifier.CanProduceThenStop("pg_slru_stats"));
     }
 }

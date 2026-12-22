@@ -12,26 +12,31 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Freeze headroom for one database. <paramref name="AutovacuumFreezeMaxAge"/> travels with the row
-/// because the threshold that matters is the SERVER's own setting, not a constant: a cluster tuned to
-/// 1.5 billion is in a very different place at an age of 400 million than a stock one at 200 million.
+/// #12133: the relation that holds a database's wraparound floor, as the newest <c>pg_wraparound_tables</c> capture ranked it by the counter the alert is about
+/// (the XID age or the MultiXact age, not the older of the two raw ages). <paramref name="OwnerSchema"/> and <paramref name="OwnerTable"/> name the table a TOAST relation belongs to.
 /// </summary>
-/// <param name="DatabaseName">The database this headroom belongs to.</param>
-/// <param name="XidAge">Age of the oldest unfrozen XID (datfrozenxid).</param>
-/// <param name="MultiXactAge">Age of the oldest unfrozen MultiXact (datminmxid).</param>
-/// <param name="AutovacuumFreezeMaxAge">The server's autovacuum_freeze_max_age — the age at which
-/// autovacuum force-starts a wraparound-prevention vacuum whether or not the table is otherwise due.</param>
-/// <param name="WindowPeakXidAge">The highest XID age observed in the same freshness window this reading
-/// came from. 0 means no window data was supplied, which <see cref="XidFreezingIsKeepingUp"/> treats
-/// conservatively as "not recovering" rather than silently assuming health (see #2689).</param>
+public sealed record PostgresWraparoundTopTable(
+    string? SchemaName,
+    string RelationName,
+    long? XidAge,
+    long? MultiXactAge,
+    bool IsTemp,
+    string? OwnerSchema,
+    string? OwnerTable,
+    DateTime CapturedAtUtc);
+
+/// <summary>Freeze headroom for one database. The server's own setting travels with the row as the threshold.</summary>
+/// <param name="DatabaseName">The database.</param>
+/// <param name="XidAge">Age of datfrozenxid.</param>
+/// <param name="MultiXactAge">Age of datminmxid.</param>
+/// <param name="AutovacuumFreezeMaxAge">Age at which autovacuum force-starts a wraparound vacuum.</param>
+/// <param name="WindowPeakXidAge">Window's highest XID age. 0 means no data, read as not recovering (#2689).</param>
 /// <param name="WindowPeakMultiXactAge">The same for MultiXact age.</param>
-/// <param name="NewestSampleUtc">#5642: the collection time (UTC) of the row this reading came from, so the alert
-/// can say how old its evidence was when it fired. Null when the reader did not supply one.</param>
-/// <param name="XidOverLineSinceUtc">When the XID counter's current run at or over its setting began: the
-/// collection time of the first sample over the line after the last sample under it, or the window's first sample
-/// when every sample in the window is over the line. Null means no run (the counter is under the line, or the
-/// reader supplied none), which never counts as sustained.</param>
-/// <param name="MultiXactOverLineSinceUtc">The same for the MultiXact counter.</param>
+/// <param name="NewestSampleUtc">Row collection time (UTC), or null (#5642).</param>
+/// <param name="XidOverLineSinceUtc">Start of the XID's current over-setting run. Null never counts as sustained.</param>
+/// <param name="MultiXactOverLineSinceUtc">The same for MultiXact.</param>
+/// <param name="TopTable">Relation with the oldest unfrozen id of <c>WorstCounter</c>, or null. Never changes whether
+/// the alert fires (#12133).</param>
 public sealed record PostgresWraparoundAlertInfo(
     string DatabaseName,
     long XidAge,
@@ -42,7 +47,8 @@ public sealed record PostgresWraparoundAlertInfo(
     long WindowPeakMultiXactAge = 0,
     DateTime? NewestSampleUtc = null,
     DateTime? XidOverLineSinceUtc = null,
-    DateTime? MultiXactOverLineSinceUtc = null)
+    DateTime? MultiXactOverLineSinceUtc = null,
+    PostgresWraparoundTopTable? TopTable = null)
 {
     /* WorstAge/WorstCounter used to pick by raw age and the evaluator graded the winner against
        autovacuum_freeze_max_age whichever counter it was. That is wrong: the two counters have DIFFERENT
@@ -114,31 +120,18 @@ public sealed record PostgresWraparoundAlertInfo(
         since is { } start && NewestSampleUtc is { } newest && newest >= start ? newest - start : null;
 }
 
-/// <summary>
-/// The current xmin-horizon holder, with how persistent it has been.
-/// </summary>
-/// <param name="Source">Which of the four causes wins — session, replication_slot,
-/// replication_slot_catalog, standby_feedback or prepared_transaction. They are indistinguishable by
-/// symptom and need completely different fixes, so the alert must name it.</param>
-/// <param name="Identifier">The specific holder (pid, slot name, gid, replica).</param>
-/// <param name="XminAge">How far behind the horizon this holder is holding, in transactions.</param>
-/// <param name="ObservationsHeld">How many collections in the window showed this source winning — the
-/// chronic-versus-transient discriminator.</param>
-/// <param name="ObservationsTotal">Collections in the window that recorded ANY holder — the identity
-/// fraction's denominator. The collector emits no rows when the horizon is unheld, so this counts
-/// holder-bearing collections only, which is what makes held/total mean "of the times something held it,
-/// how often was it this one" — and also why it cannot serve as "collections in the window" for the
-/// horizon arm (#3537).</param>
-/// <param name="Detail">Free-text state the collector captured (e.g. "state=idle in transaction").</param>
-/// <param name="ObservationsAboveThreshold">#3537: collections in the window whose WINNING xmin_age sat at
-/// or above the evaluator's warning threshold, holder identity ignored — the horizon arm's numerator. 0
-/// (the default) means no window data was supplied and keeps that arm quiet, the conservative
-/// fail-direction <see cref="PostgresWraparoundAlertInfo.WindowPeakXidAge"/> already established.</param>
-/// <param name="CapturesInWindow">#3537: how many times the collector actually captured in the window —
-/// the horizon arm's denominator, sourced from the collection log rather than from the holder table, so
-/// quiet (zero-row, healthy) captures count. 0 (the default) reads as "no capture count supplied" and
-/// floors the horizon arm out rather than firing.</param>
-/// <param name="NewestSampleUtc">#5642: the collection time (UTC) of the winning row this reading came from.</param>
+/// <summary>The current xmin-horizon holder and how persistent it has been.</summary>
+/// <param name="Source">Winning cause: session, replication_slot, replication_slot_catalog, standby_feedback or
+/// prepared_transaction.</param>
+/// <param name="Identifier">The holder (pid, slot name, gid, replica).</param>
+/// <param name="XminAge">How far behind this holder holds the horizon, in transactions.</param>
+/// <param name="ObservationsHeld">Collections in the window where this source won.</param>
+/// <param name="ObservationsTotal">Collections that recorded ANY holder. An unheld horizon emits no row (#3537).</param>
+/// <param name="Detail">Free-text state.</param>
+/// <param name="ObservationsAboveThreshold">Collections at or above the warning threshold. 0 is quiet (#3537).</param>
+/// <param name="CapturesInWindow">Collector runs from the collection log, zero-row ones included. 0 floors the arm
+/// out (#3537).</param>
+/// <param name="NewestSampleUtc">Collection time (UTC) of the winning row (#5642).</param>
 public sealed record PostgresXminHorizonAlertInfo(
     string Source,
     string? Identifier,
@@ -150,29 +143,14 @@ public sealed record PostgresXminHorizonAlertInfo(
     int CapturesInWindow = 0,
     DateTime? NewestSampleUtc = null);
 
-/// <summary>
-/// Accumulated pressure for one poison wait event over the alert's evaluation window (#2711).
-/// <para>Deltas rather than levels, unlike the three Tier 0 records above: the question this alert asks is
-/// "how much wait time did this event accrue recently", which only the summed per-interval deltas can
-/// answer — the cumulative counters never reset and a level read of them means "since instance start".</para>
-/// </summary>
-/// <param name="WaitType">The wait class as the collector stored it (e.g. "IPC") — kept for display in the
-/// server's own casing, which differs between Aurora majors.</param>
-/// <param name="WaitEvent">The wait event within that class (e.g. "BtreePage").</param>
-/// <param name="AccumulatedWaitMs">Total wait time accrued across the window, from summed
-/// <c>delta_wait_time_us</c>. Safe against instance restarts and counter resets:
-/// <c>CollectorDeltaCalculator</c> returns 0 for first sightings, resets and gap re-baselines, so this sum
-/// can undercount after a disruption but can never spike from one.</param>
-/// <param name="AccumulatedWaits">Total completed waits across the window — context for the message, not a
-/// threshold input; the per-wait average is exactly the number this alert must NOT judge by.</param>
-/// <param name="NewestCollectionTime">The newest contributing store row's own collection_time — the
-/// collector's clock, not the alert sweep's, so the host can refuse to re-fire on a row it has already
-/// reported (the #2704 unrefreshed-source-row guard).</param>
-/// <param name="PriorWindowAccumulatedWaitMs">The same accumulation over the window BEFORE this one (the
-/// ten minutes ending where this window starts), #7082. A Warning pages only when this one also averages at
-/// least the Warning bar, so an episode has to hold for two back-to-back windows (20 minutes) on the
-/// collector's own clock. It rides on the read, so it needs no memory in the host and a service restart cannot
-/// reset it. 0 when nothing was stored in that window, which never confirms a Warning.</param>
+/// <summary>One poison wait event over the window, summed from interval deltas (#2711).</summary>
+/// <param name="WaitType">Wait class in the server's casing (e.g. "IPC").</param>
+/// <param name="WaitEvent">Wait event in that class (e.g. "BtreePage").</param>
+/// <param name="AccumulatedWaitMs">Sum of <c>delta_wait_time_us</c>. First sightings and resets give 0.</param>
+/// <param name="AccumulatedWaits">Completed waits. Context only.</param>
+/// <param name="NewestCollectionTime">Newest contributing row, so the host does not re-fire on it (#2704).</param>
+/// <param name="PriorWindowAccumulatedWaitMs">The ten minutes before this window. A Warning pages only if it also
+/// averages at least the bar. 0 never confirms (#7082).</param>
 public sealed record PostgresPoisonWaitAlertInfo(
     string WaitType,
     string WaitEvent,
@@ -185,9 +163,8 @@ public sealed record PostgresPoisonWaitAlertInfo(
 public sealed record PostgresPoisonWaitTopEvent(string WaitType, string WaitEvent, double AvgWaiters);
 
 /// <summary>
-/// One statement seen waiting on the alerting event in the window (#7082). <paramref name="QueryText"/> is
-/// ALREADY at the <c>mcp.dataDetail</c> level: the statement as stored, with literals replaced, or null when the
-/// level withholds statements or the store has no text for the id.
+/// One statement seen waiting on the alerting event (#7082). <paramref name="QueryText"/> is already at the
+/// <c>mcp.dataDetail</c> level, so it may be null.
 /// </summary>
 /// <param name="Source">Where the count came from: <c>pg_wait_sampling</c> (samples) or
 /// <c>pg_session_states</c> (captures).</param>
@@ -199,33 +176,12 @@ public sealed record PostgresPoisonWaitDetail(
     IReadOnlyList<PostgresPoisonWaitStatement> Statements);
 
 /// <summary>
-/// What the poison-wait read hands the PostgreSQL host: the per-event accumulations over the window, AND
-/// whether the window was OBSERVED at all — the SQL Server engine's #3593 distinction (unwatched is not
-/// quiet), carried on the PostgreSQL side by a witness the rows themselves cannot supply (#3653).
-/// <para><b>Why the rows are not their own witness here.</b> On SQL Server an empty poison read is
-/// collector silence by construction: <c>wait_stats</c> lands a THREADPOOL row every cycle on any server
-/// old enough to fire the alert, so <c>AlertEngine.CheckPoisonWaitsAsync</c> can hold on "zero rows" and
-/// clear on "rows, all under the bar". <c>pg_wait_stats</c> does not work that way: since #2694 the
-/// collector SKIPS a wait event whose waits delta is zero over a real interval — an idle event writes no
-/// row — so a poison event that genuinely went quiet for ten minutes and a collector that stopped
-/// delivering both read as "no rows for that subject". Holding on that would never clear a finished storm;
-/// clearing on it (the pre-#3653 host) announced "Cleared" on collector silence. The witness has to come
-/// from somewhere that records a cycle whether or not it stored a row.</para>
-/// <para><b>The witness is the collector's own <c>collection_log</c> SUCCESS rows inside the window</b>
-/// (<paramref name="CapturesInWindow"/>) — the same source and the same reasoning the xmin-horizon read
-/// took for its denominator in #3537: the log gets a row per run INCLUDING a zero-row run, so a cycle that
-/// looked and stored nothing still counts as a look. A run that could not look (ERROR / ABANDONED /
-/// PERMISSIONS / YIELDED) is not evidence the event was quiet and is not counted. The log write is
-/// failure-isolated and can skip a row, so the count may UNDERCOUNT — which can only turn a clear into a
-/// hold for one more sweep, the conservative direction — and any accumulation row is itself proof the
-/// collector ran, so <see cref="Observed"/> accepts either.</para>
+/// Poison waits plus a witness that the window was observed (#3593, #3653). The collector skips zero deltas (#2694),
+/// so quiet and stopped look alike. An undercounted witness only holds a clear once more.
 /// </summary>
-/// <param name="Waits">One accumulation per poison event that wrote at least one row inside the window.
-/// Empty is the normal healthy read on any target (and the only possible read on a non-Aurora target,
-/// whose engine never populates the source).</param>
-/// <param name="CapturesInWindow">How many times the <c>pg_wait_stats</c> collector logged a SUCCESS run
-/// inside the window. 0 with no rows is an UNOBSERVED window: the host holds every standing poison alert
-/// where it is rather than announcing a recovery nobody measured.</param>
+/// <param name="Waits">One per poison event with a row. Empty is healthy, and the only read off Aurora.</param>
+/// <param name="CapturesInWindow">SUCCESS runs of <c>pg_wait_stats</c>. 0 with no rows is unobserved, so standing
+/// alerts hold.</param>
 public sealed record PostgresPoisonWaitWindow(
     IReadOnlyList<PostgresPoisonWaitAlertInfo> Waits,
     int CapturesInWindow)
@@ -234,25 +190,20 @@ public sealed record PostgresPoisonWaitWindow(
     public static PostgresPoisonWaitWindow Unobserved { get; } = new(Array.Empty<PostgresPoisonWaitAlertInfo>(), 0);
 
     /// <summary>
-    /// True when the collector demonstrably ran inside the window — it logged a run, or it stored a row —
-    /// so a subject with no row over the bar can honestly be called quiet. False is collector silence: the
-    /// host's clear arm must not fire on it (the #3282 rule for a CPU reading that stops arriving; the
-    /// SQL Server engine's <c>accumulated.Count > 0</c> arm since #3593).
+    /// True when the collector demonstrably ran inside the window (it logged a run or stored a row). False is
+    /// collector silence, which must not fire the clear arm (#3282, #3593).
     /// </summary>
     public bool Observed => CapturesInWindow > 0 || Waits.Count > 0;
 }
 
-/// <summary>
-/// One replication slot's retention risk.
-/// </summary>
+/// <summary>One replication slot's retention risk.</summary>
 /// <param name="SlotName">The slot.</param>
-/// <param name="WalStatus">reserved / extended / unreserved / lost — the single most diagnostic column.</param>
-/// <param name="IsActive">Whether anything is currently consuming it.</param>
+/// <param name="WalStatus">reserved / extended / unreserved / lost.</param>
+/// <param name="IsActive">Whether anything is consuming it.</param>
 /// <param name="RetainedWalBytes">WAL held because of this slot.</param>
-/// <param name="RetainedWalGrowthBytes">Change across the window. Growth is what turns a large figure into
-/// an emergency; a flat figure is a consumer that is behind but keeping pace.</param>
-/// <param name="InactiveSince">When it went quiet, when the server reports it (PG17+).</param>
-/// <param name="NewestSampleUtc">#5642: the collection time (UTC) of this slot's latest row.</param>
+/// <param name="RetainedWalGrowthBytes">Change across the window.</param>
+/// <param name="InactiveSince">When it went quiet, if reported (PG17+).</param>
+/// <param name="NewestSampleUtc">Collection time (UTC) of the latest row (#5642).</param>
 public sealed record PostgresSlotAlertInfo(
     string SlotName,
     string? WalStatus,
@@ -261,3 +212,192 @@ public sealed record PostgresSlotAlertInfo(
     long RetainedWalGrowthBytes,
     DateTime? InactiveSince,
     DateTime? NewestSampleUtc = null);
+
+/// <summary>A sequence graded by the headroom bands. Cycling, unreadable or unbounded ones have no band (#12052).</summary>
+/// <param name="DatabaseName">The database.</param>
+/// <param name="SchemaName">The schema.</param>
+/// <param name="SequenceName">The sequence.</param>
+/// <param name="OwnerTable">Schema-qualified table it feeds, or null if unowned.</param>
+/// <param name="OwnerColumn">Owning column, or null.</param>
+/// <param name="Band"><c>warning</c> or <c>critical</c>, from <c>PgSequenceHeadroom.Evaluate</c>.</param>
+/// <param name="PercentUsed">Percent used against the nearer end of the sequence and column type.</param>
+/// <param name="DaysToExhaustion">Days left at the recent rate, or null.</param>
+/// <param name="LimitedBy"><c>sequence</c> or <c>column</c>.</param>
+/// <param name="NewestSampleUtc">Collection time (UTC) of the capture judged.</param>
+public sealed record PostgresSequenceAlertInfo(
+    string DatabaseName,
+    string SchemaName,
+    string SequenceName,
+    string? OwnerTable,
+    string? OwnerColumn,
+    string Band,
+    double PercentUsed,
+    double? DaysToExhaustion,
+    string? LimitedBy,
+    DateTime? NewestSampleUtc = null);
+
+/// <summary>A pg_cron job with a failed run in the lookback. Job ids are unique only per cron database (#12103).</summary>
+/// <param name="JobId"><c>cron.job.jobid</c>.</param>
+/// <param name="DatabaseName">The cron database the job is scheduled in.</param>
+/// <param name="JobName">Null if unnamed or pg_cron is older than 1.3.</param>
+/// <param name="Failures">Failed runs ending inside the lookback.</param>
+/// <param name="LastFailureEndUtc">Newest failure end (UTC). A page is keyed on a newer one.</param>
+/// <param name="LastMessage">First line of the newest return message.</param>
+public sealed record PostgresCronFailureAlertInfo(
+    long JobId,
+    string? DatabaseName,
+    string? JobName,
+    long Failures,
+    DateTime LastFailureEndUtc,
+    string? LastMessage)
+{
+    /// <summary>The job as the alert names it: the database and the job id (unique together), with the name when it has one. Also the alert's dedup subject and the key the host finds the sample time by.</summary>
+    public string Subject => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{DatabaseName ?? "cron"} job {JobId}{(string.IsNullOrEmpty(JobName) ? "" : $" ({JobName})")}");
+
+    /// <summary>The time the host ages the sample from. Same value as <see cref="LastFailureEndUtc"/>, as the nullable the other Tier 0 infos carry.</summary>
+    public DateTime? NewestSampleUtc => LastFailureEndUtc;
+}
+
+/// <summary>The WAL archiver when <c>archive_mode</c> is on or always, from the newest two snapshots (#12096).</summary>
+/// <param name="FailuresSinceLast"><c>failed_count</c> delta, zero after a reset or with no earlier snapshot.</param>
+/// <param name="ReadyFiles">Waiting <c>.ready</c> files, null if the login cannot list <c>archive_status</c>.</param>
+/// <param name="LastFailedWal">Segment the archiver last failed on.</param>
+/// <param name="LastFailedTime">When that failure was recorded (UTC).</param>
+/// <param name="LastArchivedTime">Last success (UTC), null if none since the statistics reset.</param>
+/// <param name="NewestSampleUtc">Collection time (UTC) of the snapshot judged.</param>
+/// <param name="PreviousReadyFiles">Previous <c>.ready</c> count or null. A backlog pages only if both are at the
+/// line.</param>
+public sealed record PostgresArchiverAlertInfo(
+    long FailuresSinceLast,
+    long? ReadyFiles,
+    string? LastFailedWal,
+    DateTime? LastFailedTime,
+    DateTime? LastArchivedTime,
+    DateTime? NewestSampleUtc = null,
+    long? PreviousReadyFiles = null);
+
+/// <summary>
+/// #12274: whether a stored read answered. Only <see cref="Ok"/> can fire or clear an alert. <see cref="NoSample"/> means
+/// nothing was stored inside the freshness window, so a standing alert stays standing (#3653).
+/// </summary>
+public enum PostgresReadStatus
+{
+    Ok,
+    NoSample,
+
+    /// <summary>#12274: the source the read needs is not set up on the monitored server (the <c>system_stats</c> extension is not created, or its grant is missing), so the collector stores nothing and cannot say the server is healthy. Frozen like <see cref="NoSample"/>.</summary>
+    Precondition,
+}
+
+/// <summary>Connections against the usable ceiling at the newest sample, not the window peak (#12274).</summary>
+/// <param name="Status">Whether the read answered.</param>
+/// <param name="NewestSampleUtc">The <c>pg_database_stats</c> instant summed (UTC).</param>
+/// <param name="Backends">Sum of <c>numbackends</c> at that instant.</param>
+/// <param name="UsableCeiling"><c>max_connections</c> less <c>superuser_reserved_connections</c> and (PG16+)
+/// <c>reserved_connections</c>.</param>
+/// <param name="Percent">Backends over the usable ceiling, as a percent.</param>
+/// <param name="CeilingSource">Which settings were subtracted.</param>
+public sealed record PostgresConnectionSaturationRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc = null,
+    long Backends = 0,
+    long UsableCeiling = 0,
+    double Percent = 0,
+    string CeilingSource = "");
+
+/// <summary>A database's idle-in-transaction sessions holding back the vacuum horizon, named by the worst (#12274).</summary>
+/// <param name="Database">The alert's subject.</param>
+/// <param name="Pid">Worst holder's backend pid.</param>
+/// <param name="User">Its login.</param>
+/// <param name="App">Its application name.</param>
+/// <param name="IdleMinutes">How long it has been idle in its transaction.</param>
+/// <param name="HorizonAge">Its horizon age in transactions, always positive (-1 holds nothing).</param>
+/// <param name="HolderCount">Sessions past the line that hold back the horizon.</param>
+public sealed record PostgresIdleInTransactionHolder(
+    string Database,
+    int Pid,
+    string? User,
+    string? App,
+    long IdleMinutes,
+    long HorizonAge,
+    int HolderCount);
+
+/// <summary>
+/// #12274: the newest <c>pg_session_states</c> capture's idle-in-transaction holders, worst database first. An empty list on an <see cref="PostgresReadStatus.Ok"/> read is the
+/// healthy case: the capture was looked at and nothing held the horizon.
+/// </summary>
+public sealed record PostgresIdleInTransactionRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    IReadOnlyList<PostgresIdleInTransactionHolder> Holders);
+
+/// <summary>One standby's lag at the newest sample. <c>AlertPersistenceGate</c> counts samples so a blip does not
+/// page (#12274).</summary>
+/// <param name="Standby"><c>application_name</c> (with address), CloudWatch instance id, or standby name.</param>
+/// <param name="Bytes">WAL bytes behind, or null. No bytes never fires (an idle primary produces age alone), except
+/// Aurora (#12303).</param>
+/// <param name="Seconds">Replay age in seconds, or null.</param>
+/// <param name="Source"><see cref="PostgresReplicationLagSources"/>: <c>primary</c>, <c>standby</c>, <c>cloudwatch</c>, <c>aurora</c> or
+/// <c>aurora-cluster</c>.</param>
+/// <param name="Missing">Seen in the lookback but absent from the newest samples.</param>
+/// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c>, added to the age bar.</param>
+public sealed record PostgresReplicationLagStandby(
+    string Standby,
+    long? Bytes,
+    double? Seconds,
+    string Source,
+    bool Missing = false,
+    double ApplyDelaySeconds = 0);
+
+/// <summary>#12274: the source names of <see cref="PostgresReplicationLagStandby.Source"/>.</summary>
+public static class PostgresReplicationLagSources
+{
+    public const string Primary = "primary";
+    public const string Standby = "standby";
+    public const string CloudWatch = "cloudwatch";
+
+    /// <summary>#12303: an Aurora reader's own <c>AuroraReplicaLag</c>, judged on its age alone (<see cref="PostgresAlertEvaluator.AuroraReplicaLagSeconds"/>).</summary>
+    public const string Aurora = "aurora";
+
+    /// <summary>#12303: an Aurora cluster's <c>AuroraReplicaLagMaximum</c>, the lag of its most-lagged reader, judged on its age alone like <see cref="Aurora"/>.</summary>
+    public const string AuroraCluster = "aurora-cluster";
+}
+
+/// <summary>#12274: the replication lag read. An empty <see cref="Standbys"/> on an <see cref="PostgresReadStatus.Ok"/> read is the healthy case.</summary>
+public sealed record PostgresReplicationLagRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    IReadOnlyList<PostgresReplicationLagStandby> Standbys);
+
+/// <summary>One volume of the storage alert. Total and percent are null when no honest percent exists: RDS
+/// autoscaling or no allocated size, and Aurora local storage (#12274).</summary>
+/// <param name="Volume">Mount point, <c>RDS storage</c> or <c>Aurora local storage</c>.</param>
+/// <param name="FreeBytes">Free bytes at the newest sample.</param>
+/// <param name="TotalBytes">Volume size, or null when not fixed.</param>
+/// <param name="FreePercent">Percent free of <paramref name="TotalBytes"/>, or null with it.</param>
+/// <param name="Source"><see cref="PostgresStorageSources"/>.</param>
+public sealed record PostgresStorageVolume(string Volume, long FreeBytes, long? TotalBytes, double? FreePercent, string Source);
+
+/// <summary>#12274: the source names of <see cref="PostgresStorageVolume.Source"/>.</summary>
+public static class PostgresStorageSources
+{
+    /// <summary>A mount of a self-hosted server, from <c>pg_host_stats</c> (the <c>system_stats</c> extension).</summary>
+    public const string HostStats = "host";
+
+    /// <summary>A plain RDS instance's <c>FreeStorageSpace</c>.</summary>
+    public const string Rds = "rds";
+
+    /// <summary>An Aurora instance's <c>FreeLocalStorage</c>: its local temp space, not the cluster volume, which grows by itself.</summary>
+    public const string AuroraLocal = "aurora-local";
+}
+
+/// <summary>#12274: the storage read. It answers <see cref="PostgresReadStatus.Ok"/> only when at least one volume was read inside the freshness window, so its volumes are never empty.</summary>
+public sealed record PostgresStorageRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    IReadOnlyList<PostgresStorageVolume> Volumes);
+
+/// <summary>#12274: the Low Disk bars the storage alert judges against: the shared knobs (<c>lowDiskThresholdPercent</c>, <c>lowDiskThresholdGb</c>, <c>diskCriticalFreePercent</c>, <c>diskCriticalFreeGb</c>) as resolved for the server, and the shared excluded-volumes list.</summary>
+public sealed record PostgresStorageBars(
+    int WarningPercent, int WarningGb, int CriticalPercent, int CriticalGb, IReadOnlyList<string>? ExcludedVolumes);

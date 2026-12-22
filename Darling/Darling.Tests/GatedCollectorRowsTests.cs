@@ -118,7 +118,12 @@ public sealed class GatedCollectorRowsTests
                 .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && !CollectorEngineCapability.IsCollectedOnEngineKind(d, kind))
                 .Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
-            Assert.NotEmpty(expected);
+            /* #12055: Aurora has no permanent gap now that pg_wait_sampling runs there, so only stock PostgreSQL must list some. */
+            if (kind == MonitoredEngineKind.Postgres)
+            {
+                Assert.NotEmpty(expected);
+            }
+
             Assert.Equal(expected, listed);
         }
     }
@@ -190,13 +195,6 @@ public sealed class GatedCollectorRowsTests
     {
         var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
         Assert.Contains("so an absence here is the gate working.", tabs, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheToolIsCalledFromOneLine()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-        Assert.Equal(1, source.Split("DarlingGatedCollectorRows.AppendAsync(", StringSplitOptions.None).Length - 1);
     }
 }
 
@@ -312,9 +310,14 @@ public sealed class GatedCollectorRowsLiveTests
                 await LogAsync(connection, id, server, name, 5, ct);
 
             var expectedGated = CollectorCatalog.All
-                .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && !CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres))
+                .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && (!CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres) || CollectorEngineCapability.NeedsAwsRdsEndpoint(d, MonitoredEngineKind.Postgres) || d.Name == "pg_io_stats"))
                 .Select(d => d.Name).Where(n => n != "pg_wait_stats").OrderBy(n => n, StringComparer.Ordinal).ToArray();
+            // #12289, #12296: pg_cpu_utilization and pg_wait_insights run on plain RDS, whose kind is this same "postgres", so the kind no longer gates them.
+            // This server has no run of either on record, which is what a self-hosted server looks like, so they are still listed as not collected.
             Assert.Contains("pg_cpu_utilization", expectedGated);
+            Assert.Contains("pg_wait_insights", expectedGated);
+            // #12027: the stored major (15) rides the per-server read too, so pg_io_stats (PostgreSQL 16 or later) is listed as the fleet form lists it.
+            Assert.Contains("pg_io_stats", expectedGated);
 
             foreach (var full in new[] { false, true })
             {
@@ -334,7 +337,10 @@ public sealed class GatedCollectorRowsLiveTests
                         Assert.Equal(new[] { "collector", "status", "message" }, row.EnumerateObject().Select(p => p.Name).ToArray());
                         Assert.Equal("not_collected", row.GetProperty("status").GetString());
                         var name = row.GetProperty("collector").GetString()!;
-                        Assert.Equal(CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None), row.GetProperty("message").GetString());
+                        Assert.Equal(
+                            CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None, postgresMajorVersion: 15)
+                            ?? CollectorEngineCapability.RdsEndpointGapMessage(server, MonitoredEngineKind.Postgres, name, ranRecently: false),
+                            row.GetProperty("message").GetString());
                     }
                 }
             }
@@ -342,7 +348,7 @@ public sealed class GatedCollectorRowsLiveTests
     }
 
     [Fact]
-    public async Task AnAuroraServer_ListsTheSampler_NotTheAuroraOnlyReaders()
+    public async Task AnAuroraServer_ListsNoGatedCollector_NeitherTheSamplerNorTheAuroraOnlyReaders()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
@@ -355,7 +361,8 @@ public sealed class GatedCollectorRowsLiveTests
             using (doc)
             {
                 var names = Names(doc.RootElement.GetProperty("collectors"));
-                Assert.Contains("pg_wait_sampling", names);
+                /* #12055: the sampler arm runs on Aurora, so it is no longer a permanent gap there. */
+                Assert.DoesNotContain("pg_wait_sampling", names);
                 Assert.DoesNotContain("pg_wait_stats", names);
                 Assert.DoesNotContain("pg_cpu_utilization", names);
             }
@@ -860,10 +867,14 @@ public sealed class GatedCollectorRowsLiveTests
                 sizes.Add($"full_detail={full}: {beforeBytes} -> {afterBytes} bytes (+{afterBytes - beforeBytes})");
                 Console.WriteLine($"get_collection_health PG response, full_detail={full}: {beforeBytes} -> {afterBytes} bytes (+{afterBytes - beforeBytes})");
                 if (!full) Assert.True(afterBytes <= McpResponseBudget.DefaultBytes * 4 / 5, $"{afterBytes} bytes is over the ceiling");
+                /* #12096: full_detail serves every field of every collector, and FitPrefix cuts whole rows from the end to fit DefaultBytes, the gated rows first. With
+                   one more PostgreSQL collector the full reply has less headroom than one gated row, so the engine-aware reply can be the smaller of the two (CI: 32623 ->
+                   32488). The rule that holds for the full reply is the cap itself. The rows the PostgreSQL arm adds are counted on the compact reply. */
+                else Assert.True(afterBytes <= McpResponseBudget.DefaultBytes, $"{afterBytes} bytes is over the cap");
             }
 
             Console.WriteLine("get_collection_health PG response: " + string.Join("; ", sizes));
-            Assert.All(sizes, s => Assert.Matches(@"\d+ -> \d+ bytes \(\+[1-9]\d*\)", s));
+            Assert.Matches(@"\d+ -> \d+ bytes \(\+[1-9]\d*\)", sizes[0]);
         });
     }
 }

@@ -22,23 +22,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The layered store-connection self-test behind the Viewer's connect-failure "Run self-test"
-/// (#1954 bullet 3; bullets 1–2 — path provenance and the non-secret parse summary — shipped in
-/// #1966). A failed <c>NpgsqlConnection.Open</c> collapses five distinct failure layers into one
-/// generic error; this walks them separately — config parse, DNS, TCP, TLS + authentication,
-/// schema-version gate — and reports exactly which layer failed, so "firewall problem" is
-/// diagnosable by elimination (DNS passed, TCP did not) from the Viewer's own seat. The
-/// service-side <c>--test-connection</c> is the shape precedent; this is its store-facing twin.
+/// The layered store-connection self-test behind the Viewer's connect-failure "Run self-test" (#1954). A failed
+/// <c>NpgsqlConnection.Open</c> collapses five failure layers into one error. This walks them separately (config parse, DNS, TCP,
+/// TLS plus authentication, schema-version gate) and reports which one failed.
 ///
-/// <para>TLS and authentication share one network exchange (Npgsql negotiates SSL and then
-/// authenticates inside a single Open), so they are probed by one Open and attributed by
-/// exception shape — see <see cref="ClassifyOpenFailure"/>, which is pure and pinned by tests.
-/// Every layer failure is a RESULT, never a throw; layers after a failure report NotReached.</para>
+/// <para>TLS and authentication share one network exchange, so one Open probes both and <see cref="ClassifyOpenFailure"/>
+/// attributes the failure by exception shape. Every layer failure is a RESULT, never a throw. Layers after a failure report NotReached.</para>
 ///
-/// <para>Read-only by construction: the schema layer runs the same
-/// <c>SELECT COALESCE(MAX(version), 0) FROM darling_schema_version</c> read the migration applier
-/// uses (after the same session-scoped <c>SET search_path</c>), and never creates the version
-/// table or takes the migration advisory lock.</para>
+/// <para>Read-only: the schema layer runs the migration applier's <c>SELECT COALESCE(MAX(version), 0) FROM darling_schema_version</c>
+/// after the same session-scoped <c>SET search_path</c>, and never creates the version table or takes the migration advisory lock.</para>
 /// </summary>
 public static class StoreConnectionSelfTest
 {
@@ -77,11 +69,9 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// Runs the full ladder against <paramref name="connectionString"/>. Never converts a failure
-    /// into a throw (a malformed string is the config layer's failure); always returns all six
-    /// layers in probe order. The one exception is GENUINE caller cancellation, which propagates
-    /// as <see cref="OperationCanceledException"/> instead of being fabricated into a layer
-    /// verdict like "refused/unreachable" — cancelling the probe is not a network finding.
+    /// Runs the full ladder against <paramref name="connectionString"/> and returns all six layers in probe order. A failure is never a
+    /// throw (a malformed string is the config layer's failure). GENUINE caller cancellation propagates as
+    /// <see cref="OperationCanceledException"/>, because cancelling the probe is not a network finding.
     /// </summary>
     public static async Task<IReadOnlyList<LayerResult>> RunAsync(
         string connectionString, CancellationToken cancellationToken = default)
@@ -106,9 +96,7 @@ public static class StoreConnectionSelfTest
             return results;
         }
 
-        var host = builder.Host;
-        var port = builder.Port;
-        if (string.IsNullOrWhiteSpace(host))
+        if (string.IsNullOrWhiteSpace(builder.Host))
         {
             results.Add(new LayerResult(ConfigLayer, LayerOutcome.Failed,
                 "connection string parsed but names no Host", stopwatch.Elapsed));
@@ -133,36 +121,40 @@ public static class StoreConnectionSelfTest
             return results;
         }
 
+        var endpoints = SplitEndpoints(builder.Host, builder.Port);
+        var endpointText = string.Join(", ", endpoints.Select(e => $"{e.Host}:{e.Port.ToString(CultureInfo.InvariantCulture)}"));
         var sslDisabled = builder.SslMode == SslMode.Disable;
         results.Add(new LayerResult(ConfigLayer, LayerOutcome.Passed,
-            $"parsed; endpoint {host}:{port.ToString(CultureInfo.InvariantCulture)}, ssl mode {builder.SslMode}", stopwatch.Elapsed));
+            $"parsed; {(endpoints.Count == 1 ? "endpoint" : "endpoints")} {endpointText}, ssl mode {builder.SslMode}", stopwatch.Elapsed));
 
-        /* ---- dns: IP literals need no lookup; otherwise resolve and name what we got. */
-        IPAddress[] addresses;
+        /* ---- dns: IP literals need no lookup. Every host of a list is looked up, and one that resolves is enough. */
+        var targets = new List<(IPAddress Address, int Port)>();
+        var resolved = new List<string>();
+        var unresolved = new List<string>();
+        var lookups = 0;
         stopwatch.Restart();
-        if (IPAddress.TryParse(host, out var literal))
+        foreach (var (host, port) in endpoints)
         {
-            addresses = new[] { literal };
-            results.Add(new LayerResult(DnsLayer, LayerOutcome.Skipped,
-                "host is an IP literal; no DNS lookup needed", stopwatch.Elapsed));
-        }
-        else
-        {
+            if (IPAddress.TryParse(host, out var literal))
+            {
+                targets.Add((literal, port));
+                continue;
+            }
+
+            lookups++;
             try
             {
                 using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 dnsCts.CancelAfter(NetworkProbeTimeout);
-                addresses = await Dns.GetHostAddressesAsync(host, dnsCts.Token);
+                var addresses = await Dns.GetHostAddressesAsync(host, dnsCts.Token);
                 if (addresses.Length == 0)
                 {
-                    results.Add(new LayerResult(DnsLayer, LayerOutcome.Failed,
-                        $"'{host}' resolved to no addresses", stopwatch.Elapsed));
-                    AddNotReached(results, TcpLayer, TlsLayer, AuthLayer, SchemaLayer);
-                    return results;
+                    unresolved.Add($"'{host}' resolved to no addresses");
+                    continue;
                 }
 
-                results.Add(new LayerResult(DnsLayer, LayerOutcome.Passed,
-                    $"'{host}' → {string.Join(", ", addresses.Select(a => a.ToString()))}", stopwatch.Elapsed));
+                targets.AddRange(addresses.Select(a => (a, port)));
+                resolved.Add($"'{host}' → {string.Join(", ", addresses.Select(a => a.ToString()))}");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -170,11 +162,25 @@ public static class StoreConnectionSelfTest
             }
             catch (Exception ex)
             {
-                results.Add(new LayerResult(DnsLayer, LayerOutcome.Failed,
-                    $"could not resolve '{host}': {Trim(ex)}", stopwatch.Elapsed));
-                AddNotReached(results, TcpLayer, TlsLayer, AuthLayer, SchemaLayer);
-                return results;
+                unresolved.Add($"could not resolve '{host}': {Trim(ex)}");
             }
+        }
+
+        if (lookups == 0)
+        {
+            results.Add(new LayerResult(DnsLayer, LayerOutcome.Skipped,
+                "host is an IP literal; no DNS lookup needed", stopwatch.Elapsed));
+        }
+        else if (targets.Count == 0)
+        {
+            results.Add(new LayerResult(DnsLayer, LayerOutcome.Failed, string.Join("; ", unresolved), stopwatch.Elapsed));
+            AddNotReached(results, TcpLayer, TlsLayer, AuthLayer, SchemaLayer);
+            return results;
+        }
+        else
+        {
+            results.Add(new LayerResult(DnsLayer, LayerOutcome.Passed,
+                string.Join("; ", resolved.Concat(unresolved)), stopwatch.Elapsed));
         }
 
         /* ---- tcp: reach the port on any resolved address. DNS passing while TCP fails is the
@@ -182,7 +188,7 @@ public static class StoreConnectionSelfTest
         stopwatch.Restart();
         string? tcpFailure = null;
         var connected = false;
-        foreach (var address in addresses)
+        foreach (var (address, port) in targets)
         {
             try
             {
@@ -274,15 +280,21 @@ public static class StoreConnectionSelfTest
                     await setPath.ExecuteNonQueryAsync(cancellationToken);
                 }
 
-                int storeVersion;
-                using (var readVersion = new NpgsqlCommand(
-                    "SELECT COALESCE(MAX(version), 0) FROM darling_schema_version", connection) { CommandTimeout = (int)NetworkProbeTimeout.TotalSeconds })
+                /* #12180: the set of stamped ids, not their maximum: from V376 on a store can hold an id above this build's top and lack one below it. */
+                var stamped = new List<int>();
+                using (var readVersions = new NpgsqlCommand(
+                    "SELECT version FROM darling_schema_version", connection) { CommandTimeout = (int)NetworkProbeTimeout.TotalSeconds })
+                using (var versionReader = await readVersions.ExecuteReaderAsync(cancellationToken))
                 {
-                    storeVersion = Convert.ToInt32(
-                        await readVersion.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+                    while (await versionReader.ReadAsync(cancellationToken))
+                    {
+                        stamped.Add(versionReader.GetInt32(0));
+                    }
                 }
 
-                var (outcome, detail) = EvaluateSchemaGate(storeVersion, StorageVersion.SchemaVersion);
+                var storeVersion = stamped.Count == 0 ? 0 : PgMigrations.EffectiveStoreVersion(stamped);
+                var (outcome, detail) = EvaluateSchemaGate(
+                    storeVersion, StorageVersion.SchemaVersion, storeHasUnknownRungs: PgMigrations.UnknownRungIds(stamped).Count > 0);
                 results.Add(new LayerResult(SchemaLayer, outcome, detail, stopwatch.Elapsed));
             }
         }
@@ -312,11 +324,37 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The schema layer's fallback when <c>darling_schema_version</c> is unreadable: report whether
-    /// this is a Darling store at all (via information_schema, readable by every role), and be honest
-    /// about what could not be checked. A viewer-role connection lands here by DESIGN (the version
-    /// table is owner-only), so "store detected, exact version unreadable by this role" is a Skipped,
-    /// not a Failed — the Viewer's startup shape-probe gate still covers real skew.
+    /// Splits a Host value as Npgsql does when it builds a data source: a comma separates hosts, and each may end in ":port"
+    /// (a bare IPv6 address has none, a bracketed one may). The builder's own <c>Host</c> and <c>Port</c> stay unsplit (#12708).
+    /// </summary>
+    private static List<(string Host, int Port)> SplitEndpoints(string hostList, int defaultPort)
+    {
+        var endpoints = new List<(string Host, int Port)>();
+        foreach (var entry in hostList.Split(','))
+        {
+            var host = entry.Trim();
+            var separator = host.LastIndexOf(':');
+            if (separator >= 0)
+            {
+                var otherColon = host.AsSpan(0, separator).LastIndexOf(':');
+                var bracket = host.LastIndexOf(']');
+                if (otherColon < 0 || (separator > bracket && otherColon < bracket))
+                {
+                    endpoints.Add((host[..separator], int.Parse(host.AsSpan(separator + 1), NumberStyles.Integer, CultureInfo.InvariantCulture)));
+                    continue;
+                }
+            }
+
+            endpoints.Add((host, defaultPort));
+        }
+
+        return endpoints;
+    }
+
+    /// <summary>
+    /// The schema layer's fallback when <c>darling_schema_version</c> is unreadable: report whether this is a Darling store at all
+    /// (via information_schema, readable by every role). A viewer-role connection lands here by design (the version table is
+    /// owner-only), so "store detected, exact version unreadable by this role" is Skipped, not Failed.
     /// </summary>
     private static async Task<LayerResult> ProbeStoreShapeAsync(
         string connectionString, string sqlState, Stopwatch stopwatch, CancellationToken cancellationToken)
@@ -364,14 +402,10 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// Attributes a failed <c>Open</c> to the TLS or the auth layer — pure so the table is pinned
-    /// by unit tests. Auth-layer shapes: the PostgreSQL authentication/authorization SQLSTATEs
-    /// (28P01 invalid password, 28000 invalid authorization, 3D000 unknown database — the server
-    /// only says so AFTER a successful handshake+auth exchange reaches it). TLS-layer shapes:
-    /// <see cref="AuthenticationException"/> anywhere in the chain (certificate validation,
-    /// protocol mismatch), or an Npgsql failure whose message names SSL/TLS/certificate. Anything
-    /// else unrecognized defaults to the TLS layer with the raw message, because it happened
-    /// between TCP (already proven) and authentication (never reported).
+    /// Attributes a failed <c>Open</c> to the TLS or the auth layer. Pure, so unit tests pin the table. Auth shapes: SQLSTATEs 28P01
+    /// (invalid password), 28000 (invalid authorization) and 3D000 (unknown database), which the server only sends after a successful
+    /// handshake, and Npgsql's own refusal when the server asks for a password it does not have (#12708). TLS shapes: <see cref="AuthenticationException"/> anywhere in the chain, or an Npgsql failure whose message names
+    /// SSL, TLS or certificate. Anything else defaults to TLS with the raw message, because it happened after TCP and before authentication.
     /// </summary>
     public static (string Layer, string Detail) ClassifyOpenFailure(Exception ex)
     {
@@ -389,12 +423,14 @@ public static class StoreConnectionSelfTest
             };
         }
 
-        for (Exception? walk = ex; walk is not null; walk = walk.InnerException)
+        if (Chain(ex).Any(e => e is NpgsqlException && e.Message.StartsWith("No password has been provided", StringComparison.Ordinal)))
         {
-            if (walk is AuthenticationException)
-            {
-                return (TlsLayer, $"TLS handshake failed: {walk.Message} — wrong/expired certificate, hostname mismatch, or the server does not speak TLS on this port");
-            }
+            return (AuthLayer, "the server asks for a password and the connection string has none");
+        }
+
+        if (Chain(ex).OfType<AuthenticationException>().FirstOrDefault() is { } handshake)
+        {
+            return (TlsLayer, $"TLS handshake failed: {handshake.Message} — wrong/expired certificate, hostname mismatch, or the server does not speak TLS on this port");
         }
 
         var message = Trim(ex);
@@ -409,12 +445,17 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The schema-gate verdict — pure. Equal versions pass; an older store says the SERVICE must
-    /// upgrade it (the viewer never migrates); a newer store says this viewer is the old half; and
-    /// 0 rows means the version table exists but has never been stamped.
+    /// The schema-gate verdict, pure. Equal versions pass, an older store says the SERVICE must upgrade it (the viewer never migrates),
+    /// a newer store says this viewer is the old half, and 0 rows means the version table was never stamped.
     /// </summary>
-    public static (LayerOutcome Outcome, string Detail) EvaluateSchemaGate(int storeVersion, int viewerVersion)
+    public static (LayerOutcome Outcome, string Detail) EvaluateSchemaGate(int storeVersion, int viewerVersion, bool storeHasUnknownRungs = false)
     {
+        if (storeVersion == viewerVersion && storeHasUnknownRungs)
+        {
+            return (LayerOutcome.Failed,
+                $"store schema v{storeVersion.ToString(CultureInfo.InvariantCulture)} holds rungs this viewer does not know — upgrade the viewer to match");
+        }
+
         if (storeVersion == viewerVersion)
         {
             return (LayerOutcome.Passed, $"store schema v{storeVersion.ToString(CultureInfo.InvariantCulture)} matches this viewer");
@@ -434,9 +475,8 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The operator-facing report: one line per layer plus a verdict line naming the first failed
-    /// layer (or "all layers passed"). Pure — the Viewer appends this to the failure overlay and
-    /// the log; tests pin it.
+    /// The operator-facing report: one line per layer plus a verdict line naming the first failed layer (or "all layers passed").
+    /// Pure. The Viewer appends it to the failure overlay and the log.
     /// </summary>
     public static string FormatReport(IReadOnlyList<LayerResult> results)
     {
@@ -465,11 +505,8 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The TLS layer's result when Open SUCCEEDED (directly or by reaching authentication).
-    /// Honest about the negotiated modes: under Prefer/Allow a successful Open does not prove a
-    /// handshake happened — the server may simply not offer TLS — so those report Skipped with the
-    /// caveat rather than a hollow Passed. Require/VerifyCA/VerifyFull cannot succeed without the
-    /// handshake, so only those earn a Passed.
+    /// The TLS layer's result when Open SUCCEEDED. Under Prefer/Allow a successful Open does not prove a handshake happened (the server
+    /// may not offer TLS), so those report Skipped with the caveat. Only Require/VerifyCA/VerifyFull earn a Passed.
     /// </summary>
     private static LayerResult TlsPassResult(NpgsqlConnectionStringBuilder builder, bool sslDisabled, TimeSpan elapsed)
     {
@@ -500,17 +537,22 @@ public static class StoreConnectionSelfTest
         }
     }
 
-    private static PostgresException? FindPostgres(Exception ex)
+    private static PostgresException? FindPostgres(Exception ex) => Chain(ex).OfType<PostgresException>().FirstOrDefault();
+
+    /// <summary>The exception and everything inside it. A failed list of hosts wraps one exception per host in an aggregate.</summary>
+    private static IEnumerable<Exception> Chain(Exception ex)
     {
-        for (Exception? walk = ex; walk is not null; walk = walk.InnerException)
+        yield return ex;
+        IEnumerable<Exception> inners = ex is AggregateException aggregate ? aggregate.InnerExceptions
+            : ex.InnerException is { } single ? new[] { single }
+            : Array.Empty<Exception>();
+        foreach (var inner in inners)
         {
-            if (walk is PostgresException pg)
+            foreach (var nested in Chain(inner))
             {
-                return pg;
+                yield return nested;
             }
         }
-
-        return null;
     }
 
     /// <summary>Innermost message — the outer Npgsql wrapper usually just repeats "an exception occurred".</summary>

@@ -150,6 +150,7 @@ public sealed class PgSessionStatesHorizonAgeFloorTests
             IdleInTransactionSamples: idleInTransactionSamples,
             HorizonHolderSamples: horizonHolderSamples,
             PeakStateDurationMs: peakStateDurationMs,
+            PeakIdleInTransactionDurationMs: idleInTransactionSamples > 0 ? peakStateDurationMs : -1,
             PeakXactDurationMs: peakStateDurationMs,
             PeakQueryDurationMs: peakStateDurationMs,
             PeakBackendDurationMs: peakStateDurationMs + 1_000,

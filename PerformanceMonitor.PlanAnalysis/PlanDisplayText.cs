@@ -7,25 +7,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// One row of the runtime summary card: a label, a display value, and an optional theme brush
-/// resource key ("ErrorBrush"/"WarningBrush"), where null means the card's default value color.
-/// <c>Nested</c> marks a row that is a detail of the row above it (the early abort reason under
-/// Optimization): the card indents its label, and its value stays in the same column as every other.
+/// One row of the runtime summary card. <c>ColorKey</c> is a theme brush key (null = default color).
+/// <c>Nested</c> marks a detail of the row above it (the early abort reason under Optimization).
 /// </summary>
 public readonly record struct RuntimeSummaryRow(string Label, string Value, string? ColorKey = null, bool Nested = false);
 
 /// <summary>
-/// Small, pure display-text helpers shared by every plan-analysis surface (viewer, MCP, drill-down),
-/// kept here so a unit test can pin the exact wording without needing WPF (<c>PerformanceMonitor.Ui</c>
-/// is net10.0-windows-only and cannot run on non-Windows test hosts).
+/// Pure display-text helpers shared by every plan-analysis surface. No WPF here, so tests run on
+/// non-Windows hosts (<c>PerformanceMonitor.Ui</c> is net10.0-windows-only).
 /// </summary>
 public static class PlanDisplayText
 {
-    /// <summary>
-    /// The message a plan viewer shows in place of its empty state when <see cref="ParsedPlan.ParseError"/>
-    /// is set. Returns null when the plan parsed without error, so a caller can treat null as "show the
-    /// normal empty/rendered state instead".
-    /// </summary>
+    /// <summary>The message shown in place of the empty state when <see cref="ParsedPlan.ParseError"/> is set, else null.</summary>
     public static string? ParseErrorMessage(ParsedPlan plan) =>
         plan.ParseError == null ? null : $"This plan couldn't be parsed: {plan.ParseError}";
 
@@ -43,10 +36,8 @@ public static class PlanDisplayText
         waitCount > 0 ? string.Create(CultureInfo.InvariantCulture, $"{totalWaitMs:N0} ms of waits across {CountText.Plural(waitCount, "wait type")}") : null;
 
     /// <summary>
-    /// The CPU:Elapsed ratio shown in the runtime summary, matching
-    /// erikdarlingdata/PerformanceStudio@28d4c74's row: CPU time with external-wait time
-    /// (<see cref="BenefitScorer.IsExternalWait"/>) subtracted, divided by elapsed time.
-    /// Returns null when elapsed time is not positive, in which case the row isn't shown.
+    /// CPU time minus external-wait time (<see cref="BenefitScorer.IsExternalWait"/>) over elapsed time,
+    /// as in erikdarlingdata/PerformanceStudio@28d4c74. Null when elapsed time is not positive.
     /// </summary>
     public static double? CpuElapsedRatio(PlanStatement statement)
     {
@@ -64,18 +55,11 @@ public static class PlanDisplayText
     }
 
     /// <summary>
-    /// The text "Copy Query Text" hands back for <paramref name="statement"/>: the plan's own copy
-    /// normally, or the query the plan was captured from when the plan's copy hit SQL Server's
-    /// 4,000-character showplan cap (<see cref="PlanStatement.IsTextTruncated"/>) -- matching
-    /// erikdarlingdata/PerformanceStudio@35249e2, corrected by @fdd3d22.
-    ///
-    /// <para>Single-statement plans only, counted the same way the Statements grid counts them
-    /// (<paramref name="statementCount"/> is the caller's already-flattened count, descending into
-    /// stored procedure and UDF bodies -- NOT <c>Batches.Sum</c>, which stops at the outer batch and
-    /// would call a plan captured around <c>EXEC dbo.SomeProc</c> single-statement). The captured text
-    /// is the whole batch and showplan records no statement offsets, so for more than one statement
-    /// there is no way to tell which slice belongs to the row the user picked -- handing back a
-    /// confidently wrong statement is worse than handing back a short one.</para>
+    /// The text "Copy Query Text" returns: the plan's own copy, or the captured query when the plan's copy
+    /// hit the 4,000-character showplan cap (<see cref="PlanStatement.IsTextTruncated"/>).
+    /// Single-statement plans only: showplan records no statement offsets, so with more than one statement
+    /// the captured batch cannot be sliced to the picked row. <paramref name="statementCount"/> descends
+    /// into procedure and UDF bodies (not <c>Batches.Sum</c>, which would call <c>EXEC dbo.SomeProc</c> single).
     /// </summary>
     public static string CopyQueryText(PlanStatement statement, int statementCount, string? capturedQueryText) =>
         statement.IsTextTruncated && statementCount == 1 && !string.IsNullOrEmpty(capturedQueryText)
@@ -83,20 +67,15 @@ public static class PlanDisplayText
             : statement.StatementText;
 
     /// <summary>
-    /// The runtime summary card's title, matching erikdarlingdata/PerformanceStudio@40ade29 (E7):
-    /// "Plan properties" when the statement has no <see cref="PlanStatement.QueryTimeStats"/>
-    /// (an estimated-plan-only statement), "Runtime Summary" otherwise. #6653: PerformanceStudio@40ade29
-    /// titled the estimated card "Predicted Runtime", but it holds compile facts (compile time, memory, cached size),
-    /// not a predicted runtime, so the title is "Plan properties" here.
+    /// "Plan properties" when the statement has no <see cref="PlanStatement.QueryTimeStats"/>, else
+    /// "Runtime Summary". An estimated plan holds compile facts, not a predicted runtime (#6653).
     /// </summary>
     public static string RuntimeSummaryTitle(PlanStatement statement) =>
         statement.QueryTimeStats == null ? "Plan properties" : "Runtime Summary";
 
     /// <summary>
-    /// Walks a plan's node tree looking for any warning whose type ends in " Spill" (Sort Spill,
-    /// Hash Spill, Exchange Spill — see <see cref="ShowPlanParser"/>'s warning builders), matching
-    /// erikdarlingdata/PerformanceStudio@40ade29 (E9/E10)'s <c>HasSpillInPlanTree</c>. A plan-wide spill
-    /// forces the memory grant row to at best its warning tier, regardless of utilization.
+    /// True when any node warning type ends in " Spill" (PerformanceStudio@40ade29 <c>HasSpillInPlanTree</c>).
+    /// A plan-wide spill forces the memory grant row to at best its warning tier.
     /// </summary>
     public static bool HasSpillInPlanTree(PlanNode? node)
     {
@@ -115,20 +94,15 @@ public static class PlanDisplayText
     }
 
     /// <summary>
-    /// The theme brush resource key for a utilization percentage (DOP efficiency, thread
-    /// utilization), matching erikdarlingdata/PerformanceStudio@5731ae9 (C1)'s <c>EfficiencyColor</c>
-    /// thresholds: &gt;= 40% is the card's default value color (returned as null), 20-39% is the
-    /// warning tier, and below 20% is the error tier.
+    /// Theme brush key for a utilization percentage (PerformanceStudio@5731ae9 <c>EfficiencyColor</c>):
+    /// 40% and up is the default (null), 20-39% warning, below 20% error.
     /// </summary>
     public static string? EfficiencyColorKey(double pct) =>
         pct >= 40 ? null : pct >= 20 ? "WarningBrush" : "ErrorBrush";
 
     /// <summary>
-    /// The theme brush resource key for the memory grant row, matching
-    /// erikdarlingdata/PerformanceStudio@40ade29 (E8/E9)'s <c>MemoryGrantBrushKey</c>: an over-used
-    /// grant (&gt; 100%) is always the error tier; any spill anywhere in the plan forces at best the
-    /// warning tier regardless of utilization; otherwise the tier follows <see cref="EfficiencyColorKey"/>'s
-    /// same 40%/20% thresholds.
+    /// Brush key for the memory grant row (PerformanceStudio@40ade29 <c>MemoryGrantBrushKey</c>): over 100% is
+    /// error, any spill in the plan is at best warning, else <see cref="EfficiencyColorKey"/>'s thresholds.
     /// </summary>
     public static string? MemoryGrantColorKey(double pctUsed, bool hasSpill)
     {
@@ -153,14 +127,10 @@ public static class PlanDisplayText
     }
 
     /// <summary>
-    /// Builds the runtime summary card's rows in erikdarlingdata/PerformanceStudio@40ade29 (E11)'s
-    /// order: Elapsed, CPU:Elapsed, DOP (or Serial reason), CPU, UDF CPU, UDF elapsed, Compile,
-    /// Cached plan size, Memory grant, Branches, Threads, then, as erikdarlingdata/PerformanceStudio#613
-    /// and #614 reordered them, CE model, Optimization, Early abort. The early abort reason is part
-    /// of the optimization result rather than a fact of its own, so its row sits under Optimization
-    /// and is <see cref="RuntimeSummaryRow.Nested"/> when the Optimization row is present; with no
-    /// optimization level there is nothing to nest under and it is a plain row. A row is omitted
-    /// entirely when its underlying value isn't present, matching the WPF card's own omission rules.
+    /// Builds the runtime summary card's rows in PerformanceStudio@40ade29's order, with CE model,
+    /// Optimization and Early abort last (PerformanceStudio#613, #614). Early abort is
+    /// <see cref="RuntimeSummaryRow.Nested"/> under Optimization when that row exists. A row is omitted
+    /// when its value is absent.
     /// </summary>
     public static IReadOnlyList<RuntimeSummaryRow> BuildRuntimeSummaryRows(
         PlanStatement statement)

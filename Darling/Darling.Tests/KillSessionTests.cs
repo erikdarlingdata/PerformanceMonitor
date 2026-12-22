@@ -8,6 +8,7 @@
 
 using System;
 using System.Text.Json.Nodes;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Remediation;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Common;
@@ -168,6 +169,17 @@ public sealed class KillSessionTests
         Assert.Equal("KILL 57;", (string?)json["statement"]);
         Assert.Equal("app_login", (string?)json["session"]!["login_name"]);
         Assert.True((bool?)json["dry_run"]);
+    }
+
+    /// <summary>#11922: the session's UTC times end in Z, as <c>get_blocking</c> writes them. The server-local one carries no zone.</summary>
+    [Fact]
+    public void TheSessionsUtcTimes_EndInZ_AndTheServerLocalOneDoesNot()
+    {
+        var image = DarlingMcpPlanForceTools.KillSessionImage(Facts(), ServerClock.FixedOffset(-240));
+        var json = JsonNode.Parse(DarlingMcpPlanForceTools.KillDryRunAnswer(SqlServerRemediationExecutor.KillAnswer(Name, true, 57, "dry_ok", Facts(), null, null), image, null))!["session"]!;
+        Assert.Equal("2026-10-19T12:00:00.0000000Z", (string?)json["login_time"]);
+        Assert.Equal("2026-10-19T12:05:00.0000000Z", (string?)json["last_request_end_time"]);
+        Assert.Equal("2026-10-19T08:05:00.0000000", (string?)json["last_request_end_time_server_local"]);
     }
 
     /// <summary>#5632: a missing grant on an Azure SQL Database names the database-scoped grant, not the SQL Server one.</summary>

@@ -12,18 +12,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #5320: statement text in an analysis answer is judged WHOLE, then cut. The readers used to cut it in SQL
-/// (<c>LEFT(query_text, 500)</c>) and judge only what was left, so a value that sat early in a batch with the
-/// text that names it past the cut (a URI's <c>user:secret@</c> trigger is its closing at-sign) read clean.
-/// A reader now returns the whole text and calls <see cref="Preview"/> on it.
+/// #5320: statement text in an analysis answer is judged whole, then cut, because the text that names a sensitive value
+/// can sit past the cut (a URI's <c>user:secret@</c> triggers on its closing at-sign). Readers return the whole text
+/// and call <see cref="Preview"/>.
 /// </summary>
 internal static class AnalysisStatementText
 {
     /// <summary>
-    /// <paramref name="raw"/> judged by <see cref="SensitiveStatements.Text"/>, then cut to at most
-    /// <paramref name="maxCodePoints"/> characters. PostgreSQL's <c>LEFT(text, n)</c> counts code points, so the
-    /// cut does too, and a kept statement reads exactly as the SQL cut left it. A statement the filter names is its
-    /// placeholder, so no cut text can hold half of one. Null stays null.
+    /// <paramref name="raw"/> judged by <see cref="SensitiveStatements.Text"/>, then cut to at most <paramref name="maxCodePoints"/>
+    /// code points, as PostgreSQL's <c>LEFT(text, n)</c> counts. A statement the filter names is its placeholder, so no cut
+    /// text holds half of one. Null stays null.
     /// </summary>
     public static string? Preview(string? raw, int maxCodePoints)
     {

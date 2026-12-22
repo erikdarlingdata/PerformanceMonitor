@@ -25,12 +25,8 @@ public partial class LocalDataService
     // FinOps Recommendations Engine
     // ============================================
 
-    /// <summary>
-    /// Returns the Availability Group role of the connected instance: "Primary",
-    /// "Secondary", or "Standalone". "Standalone" is also returned for non-AG
-    /// instances and any platform where the AG state DMVs are unavailable
-    /// (e.g. Azure SQL Database), so callers can treat it as "not a secondary".
-    /// </summary>
+    /// <summary>Returns the Availability Group role of the connected instance: "Primary", "Secondary", or "Standalone". "Standalone" also
+    /// covers non-AG instances and platforms without the AG state DMVs (e.g. Azure SQL Database), so callers can treat it as "not a secondary".</summary>
     private static async Task<string> GetAgReplicaRoleAsync(SqlConnection connection)
     {
         /* The DMV is referenced only inside dynamic SQL guarded by an OBJECT_ID
@@ -66,12 +62,8 @@ SELECT @role;";
         }
     }
 
-    /// <summary>
-    /// Returns the number of Always On Availability Groups hosted on this instance that
-    /// use advanced features (i.e. are NOT Basic Availability Groups). Advanced AGs are
-    /// Enterprise-only; Basic AGs run on Standard Edition. Returns 0 for non-AG instances
-    /// or any platform where the AG catalog views are unavailable.
-    /// </summary>
+    /// <summary>Returns the number of Availability Groups hosted on this instance that use advanced features (NOT Basic AGs, which run on
+    /// Standard Edition). Returns 0 for non-AG instances or platforms without the AG catalog views.</summary>
     private static async Task<int> GetAdvancedAgCountAsync(SqlConnection connection)
     {
         /* sys.availability_groups returns one row per AG the local instance hosts a
@@ -105,10 +97,9 @@ SELECT @count;";
     }
 
     /// <summary>
-    /// True for an edition that is paid for as Enterprise, the only editions the licensing advice ("Enterprise may not be
-    /// required", the downgrade savings) can apply to. A Developer or Evaluation edition (including "Enterprise Developer Edition"
-    /// and "Enterprise Evaluation Edition") has no license fee to save, so neither gets licensing advice. Express needs no clause of
-    /// its own: no Express edition string contains "Enterprise", so the first test already leaves it out.
+    /// True for an edition paid for as Enterprise, the only editions the licensing advice ("Enterprise may not be required", the downgrade
+    /// savings) applies to. Developer and Evaluation editions (including "Enterprise Developer Edition") have no license fee to save. Express
+    /// needs no clause: no Express edition string contains "Enterprise".
     /// </summary>
     internal static bool EditionNeedsLicensingAdvice(string? edition) =>
         !string.IsNullOrEmpty(edition)
@@ -124,16 +115,12 @@ SELECT @count;";
         (await GetRecommendationsWithNoteAsync(serverId, connectionString, utilityConnectionString, monthlyCost)).Rows;
 
     /// <summary>
-    /// The recommendations plus the note for databases the per-database rules skipped (#5558). A database this node holds only as a
-    /// secondary copy in an Availability Group is judged on the primary: its settings and contents replicate, so each node would raise
-    /// the same idle, dev/test, TDE and compression finding for it. The set comes from the stored Availability Group snapshots and fails
-    /// open (no rows, stale rows, NULL or RESOLVING roles, a standalone server, Azure SQL Database: nothing is skipped). The low IO
-    /// latency rule keeps every database, because each replica's own storage is that replica's own cost. Live SQL results are filtered here
-    /// in C#, so no Availability Group query is added.
-    /// <para>Instance-level role: the Enterprise edition note still keys on <c>GetAgReplicaRoleAsync</c>, because an edition is one
-    /// decision for the whole group and is not a finding about any single database. The per-database set replaces it only for the
-    /// TDE blocker list, where an instance that is primary for one group and secondary for another still lists the databases it
-    /// holds as primary.</para>
+    /// The recommendations plus the note for databases the per-database rules skipped (#5558). An AG secondary copy is judged on the
+    /// primary, or every node would repeat the same findings. The AG snapshots fail open. The low IO latency rule keeps every
+    /// database, since each replica's storage is its own cost.
+    /// <para>The Enterprise edition note keys on <c>GetAgReplicaRoleAsync</c>, because edition is one decision for the whole group. Its
+    /// TDE blocker list alone uses the per-database set, so an instance primary for one group and secondary for another still lists the
+    /// databases it holds as primary.</para>
     /// </summary>
     public async Task<(List<RecommendationRow> Rows, string? SkippedNote)> GetRecommendationsWithNoteAsync(
         int serverId, string connectionString, string utilityConnectionString, decimal monthlyCost)
@@ -229,9 +216,8 @@ SELECT @count;";
                 else
                 {
                     /*
-                    Pre-2019: TDE is the only commonly-used feature still restricted
-                    to Enterprise Edition since 2016 SP1. Use dm_db_persisted_sku_features
-                    to detect it — the DMV correctly reports TDE on these versions.
+                    Pre-2019: only TDE is checked (dm_db_persisted_sku_features reports
+                    it on these versions), so the confidence stays down.
                     */
                     using var featCmd = new SqlCommand(@"
 DECLARE
@@ -276,12 +262,13 @@ END;", sqlConn);
                         {
                             Category = "Licensing",
                             Severity = "High",
-                            Confidence = advancedAgCount > 0 ? "Medium" : "High",
+                            Confidence = advancedAgCount > 0 ? "Low" : "Medium",
                             Finding = advancedAgCount > 0
                                 ? "Enterprise Edition: review Availability Group requirements before downgrading"
-                                : "Enterprise Edition with no Enterprise-only features detected",
-                            Detail = "No databases use Transparent Data Encryption (TDE), the only feature " +
-                                     "still restricted to Enterprise Edition since SQL Server 2016 SP1. " +
+                                : "Enterprise Edition: no database uses TDE (only TDE was checked)",
+                            Detail = "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
+                                     "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
+                                     "can also need Enterprise Edition on this version. " +
                                      "Review whether Standard Edition would meet workload requirements for potential license savings." +
                                      agDowngradeCaveat,
                             EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
@@ -338,6 +325,8 @@ END;", sqlConn);
         var cpuWindowCoversDay = CpuWindowCoversEnough(await GetOldestCpuSampleAgeAsync(serverId, TimeSpan.FromHours(24)));
         RecommendationRow? computeCpuRow = null;
         var computeCpuTarget = 0;
+        RecommendationRow? computeMemoryRow = null;
+        int? computeMemoryTarget = null;
 
         /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
            its own try block, so a failed read still reports under all three rule labels. */
@@ -427,11 +416,12 @@ AND   collection_time >= $2";
                 if (sampleCount >= 16)
                 {
                     var memRatio = (decimal)p95Mb / util.PhysicalMemoryMb;
-                    var targetMb = Math.Max(8192, p95Mb * 2);
+                    var targetMb = MemoryRightSizingTargetMb(p95Mb);
                     // Compared in the whole GB the text prints, so the advice never reads "of 8GB RAM ... reducing to ~8GB".
                     if (memRatio < 0.50m && targetMb / 1024 < util.PhysicalMemoryMb / 1024)
                     {
-                        recommendations.Add(new RecommendationRow
+                        computeMemoryTarget = targetMb;
+                        recommendations.Add(computeMemoryRow = new RecommendationRow
                         {
                             Category = "Memory",
                             Severity = memRatio < 0.30m ? "High" : "Medium",
@@ -773,31 +763,25 @@ AND   collection_time >= $2";
                     }
                 }
 
-                // Memory prescription: needs >= 4 GB physical and a handful of samples
-                if (physMb >= 4096 && physMb > 0 && memSampleCount >= 16)
+                // Memory prescription. One memory row per server, by the CPU pair's rule.
+                if (VmMemoryTargetMb(physMb, p95MemMb, memSampleCount) is int targetMb
+                    && PrescriptiveMemoryRowWins(computeMemoryTarget, targetMb))
                 {
                     var memRatio = (decimal)p95MemMb / physMb;
-                    int targetMb = 0;
-                    if (memRatio < 0.25m)
-                        targetMb = Math.Max(4096, physMb / 4);
-                    else if (memRatio < 0.40m)
-                        targetMb = Math.Max(4096, physMb / 2);
-
-                    if (targetMb > 0 && targetMb / 1024 < physMb / 1024)
+                    if (computeMemoryRow != null)
+                        recommendations.Remove(computeMemoryRow);
+                    recommendations.Add(new RecommendationRow
                     {
-                        recommendations.Add(new RecommendationRow
-                        {
-                            Category = "Hardware",
-                            Severity = "Medium",
-                            Confidence = "Medium",
-                            Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
-                            Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
-                                     $"Reducing to {targetMb / 1024}GB would still leave headroom.",
-                            EstMonthlySavings = monthlyCost > 0
-                                ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
-                                : null
-                        });
-                    }
+                        Category = "Hardware",
+                        Severity = "Medium",
+                        Confidence = "Medium",
+                        Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
+                        Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
+                                 $"Reducing to {targetMb / 1024}GB would still leave headroom.",
+                        EstMonthlySavings = monthlyCost > 0
+                            ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
+                            : null
+                    });
                 }
             }
         }
@@ -942,6 +926,23 @@ HAVING COUNT(*) >= 24";
     internal static bool PrescriptiveCpuRowWins(int? computeTargetCores, int prescriptiveTargetCores) =>
         computeTargetCores is not int compute || prescriptiveTargetCores > compute;
 
+    /// <summary>The memory the compute row advises keeping, and the floor of the prescriptive row.</summary>
+    internal static int MemoryRightSizingTargetMb(int p95Mb) => Math.Max(8192, p95Mb * 2);
+
+    /// <summary>The memory the prescriptive row advises keeping, or null when it advises nothing.</summary>
+    internal static int? VmMemoryTargetMb(int physMb, int p95MemMb, long memSampleCount)
+    {
+        if (physMb < 4096 || memSampleCount < 16) return null;
+        var memRatio = (decimal)p95MemMb / physMb;
+        if (memRatio >= 0.40m) return null;
+        var targetMb = Math.Max(memRatio < 0.25m ? physMb / 4 : physMb / 2, MemoryRightSizingTargetMb(p95MemMb));
+        return targetMb / 1024 < physMb / 1024 ? targetMb : null;
+    }
+
+    /// <summary>The memory twin of <see cref="PrescriptiveCpuRowWins"/>: more memory kept wins, and a tie keeps the compute row.</summary>
+    internal static bool PrescriptiveMemoryRowWins(int? computeTargetMb, int prescriptiveTargetMb) =>
+        computeTargetMb is not int compute || prescriptiveTargetMb > compute;
+
     /// <summary>How long ago the oldest CPU sample inside the last <paramref name="window"/> was taken (rule 2 reads the last 24 hours): zero when there is none or the read fails.</summary>
     private async Task<TimeSpan> GetOldestCpuSampleAgeAsync(int serverId, TimeSpan window)
     {
@@ -974,10 +975,9 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
     internal const int IdleCoverageDays = 7;
 
     /// <summary>
-    /// The bounds of the idle-coverage check at <paramref name="nowUtc"/>: the first UTC day that must hold a sample (seven days
-    /// back), the start of today (exclusive end: today is not required, so coverage does not vanish from 00:00 UTC until the first
-    /// sample of the day), and the instant the oldest query-stats sample must be at or before (now minus seven days). The per-server
-    /// check and the fleet read share it.
+    /// The bounds of the idle-coverage check at <paramref name="nowUtc"/>: the first UTC day that must hold a sample, the start of today
+    /// (exclusive end, so coverage does not vanish from 00:00 UTC until the day's first sample), and the instant the oldest query-stats sample
+    /// must be at or before. The per-server check and the fleet read share it.
     /// </summary>
     internal static (DateTime StartDay, DateTime EndDay, DateTime OldestCutoff) IdleCoverageBounds(DateTime nowUtc) =>
         (nowUtc.Date.AddDays(-IdleCoverageDays), nowUtc.Date, nowUtc.AddDays(-IdleCoverageDays));
@@ -990,33 +990,19 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
         : "Idle databases cannot be judged yet: query stats do not cover each of the last 7 days.";
 
     /// <summary>
-    /// True when the server's query stats cover a full 7 days: BOTH the oldest sample is at or before now minus 7 days, AND each of
-    /// the 7 complete UTC days before today holds at least one sample. The advice text claims "no query activity in 7 days", so all
-    /// 7 days must have been watched. The oldest sample alone is not enough: after a collection gap (the app was closed for nine
-    /// days) the oldest sample is old, yet the days since hold no sample, and every database reads as idle because nothing was
-    /// watching. The per-day check alone is not enough either: seven dates can all hold a sample after only six days and a few
-    /// minutes of history. Today is not required, so a covered server stays covered just after 00:00 UTC. Without the coverage there
-    /// is no idle row at all.
+    /// True when query stats cover 7 days: the oldest sample is at or before now minus 7 days AND each of the 7 complete UTC days
+    /// before today holds a sample. The advice claims "no query activity in 7 days". The oldest sample alone fails after a collection
+    /// gap (every database reads as idle), and the per-day check alone fails because seven dates can follow six days of history. Today
+    /// is not required, so coverage holds just after 00:00 UTC. Without coverage there is no idle row at all.
     /// </summary>
     internal async Task<bool> HasQueryStatsCoverageAsync(int serverId) =>
         (await IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId)).Contains(serverId);
 
     /// <summary>
-    /// The servers (all of them, or just <paramref name="serverId"/>) whose query stats meet the idle-coverage rule at
-    /// <paramref name="nowUtc"/>, the one place the per-server check and the fleet read take it from so they cannot drift (#7014). The rule
-    /// is two conditions, and each reads only what it needs:
-    /// <list type="number">
-    /// <item>Each of the 7 complete UTC days holds a sample: a count over a WHERE range, so the archive side reads only the Parquet row
-    /// groups whose <c>collection_time</c> statistics overlap that window and not every archived day.</item>
-    /// <item>The oldest sample is at or before now minus 7 days: an existence question, not a MIN. The hot <c>query_stats</c> table
-    /// answers it for a server that has a row at or before the cutoff (the default 7 hot days put the cutoff at the edge of the hot
-    /// table, so a long-running server is often decided there). For the rest, one probe per server over the archive that stops at
-    /// the first matching row, so a server whose oldest sample is archived is decided without reading the whole archive.</item>
-    /// </list>
-    /// The statements run in turn. The hot <c>query_stats</c> read and the windowed day count share one connection, and the bounded
-    /// probes over the archive run on a second one; the profile reports only the last statement per connection, which is harmless for
-    /// the hot read because it touches no Parquet and so has nothing to miss. The answer for a
-    /// server is the old MIN and COUNT(DISTINCT) over the whole view, unchanged.
+    /// The servers meeting the idle-coverage rule at <paramref name="nowUtc"/>, shared by the per-server check and the fleet read
+    /// (#7014): each of the 7 complete UTC days holds a sample (a range count, so Parquet row groups prune), and the oldest sample is
+    /// at or before now minus 7 days (an existence probe, not a MIN). The hot read and day count share one connection and the archive
+    /// probes use a second. The profile reports only the last statement per connection, harmless for the hot read (no Parquet).
     /// </summary>
     internal async Task<HashSet<int>> IdleCoveredServerIdsAsync(DateTime nowUtc, int? serverId)
     {

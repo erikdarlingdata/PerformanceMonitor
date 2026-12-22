@@ -39,10 +39,10 @@
  * touches innerHTML.
  */
 
-import { el, makeActivatable, captionStrip, daysText } from "../util.js";
-import { worstFirst, emptyShare } from "../panels.js";
+import { el, makeActivatable, captionStrip, daysText, activeRangeEnd } from "../util.js";
+import { worstFirst, emptyShare, VIZ } from "../panels.js";
+import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
-import { evictionNoteShort } from "../pg-grid-text.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
 import { pgPlanColumn } from "./pg-plan-viewer.js";
@@ -55,15 +55,17 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { PG_EVICTION_STATS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_COLUMN_STATS_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_TOP_QUERY_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
-import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS } from "./server-tabs/pg-overview.js";
-import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS } from "./server-tabs/pg-replication.js";
-import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS } from "./server-tabs/pg-storage.js";
-import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_WRAPAROUND_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
-import { pgWaitTrendSpecs, pgWaitSamplingBackendsNote, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
-import { fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
+import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
+import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
+import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS, PG_INDEX_GAPS_COLUMNS } from "./server-tabs/pg-storage.js";
+import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_VACUUM_ADVICE_COLUMNS, pgVacuumAdviceBelow, PG_WRAPAROUND_COLUMNS, PG_WRAPAROUND_TABLE_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
+import { pgWaitTrendSpecs, pgWaitLoadTrendSpecs, pgWaitSamplingBackendsNote, pgWaitSamplingColumnsFor, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
+import { withPgQueryLinks, fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
 import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMNS, JOB_COLUMNS, JOB_HISTORY_COLUMNS, INDEX_COLUMNS } from "./server-tabs/sql-activity.js";
 import { slicedPanel, DEADLOCKS_EMPTY_TEXT, COUNT_SERIES, BLOCKING_REPORT_SERIES, BLOCKING_BY_SOURCE, LOCK_WAIT_SERIES, WAITING_TASK_SERIES, BLOCKED_SESSION_SERIES, BLOCKING_SEVERITY_SERIES, DEADLOCK_SEVERITY_SERIES, BLOCKING_GROUPS, BLOCKING_COLUMNS, DEADLOCK_COLUMNS, deadlockGraphsPanel, BPR_COLUMNS, OBJECT_LOCK_COLUMNS } from "./server-tabs/sql-blocking.js";
 import { SERVER_CHANGE_COLUMNS, DB_CHANGE_COLUMNS, TRACE_FLAG_CHANGE_COLUMNS } from "./server-tabs/sql-changes.js";
@@ -93,6 +95,15 @@ let longQueriesIncludeMonitor = false;
  * The tab registry, in the order the desktop viewer presents them. `build(server, ctx)` returns the tab's nodes;
  * `ctx` is `{ hours, label }` — the page's time range and its human label.
  */
+/* #11930: the "what a point covers" note under the Queries tab's trend charts. The lazy placeholder of each trend and the panel it becomes
+   both take it from here, so the box that holds the place is as tall as the one that replaces it. */
+const QUERIES_TREND_NOTE = "summed";
+/* #11930: "grid" is a loading height kind (panels.js LOADING_CLASS, the ranked grid's scroll area), not a viz a descriptor or a stored view can name,
+   so it is not in the shipped vocabulary. Top Queries' placeholder and the card it becomes (sql-queries.js topQueriesCard) both hold it.
+   #11981: so do the Query Store clutter, Long Query Completions and Plan Corrections tables, which fill the same scroll area on a busy server,
+   and the Query Heatmap holds "heatmap" (app.css `.loading-heatmap`). A table that ends empty or failed drops the height. */
+const GRID_LOADING_VIZ = "grid";
+const HEATMAP_LOADING_VIZ = "heatmap";
 /* #7410: the two Index Bloat panels read one tool whose note is a long paragraph (population counts, accuracy figures, the exact-measurement
    command). The page says one sentence and keeps the tool's own text one click away. Its empty reply is not shortened: it warns that the
    daily collector may not have run in a short window, and the page does not drop that. */
@@ -111,7 +122,7 @@ export const SERVER_TABS = [
       const dailySummary = dailySummaryPanels(server);
       return [
       stat("Overview", "get_server_summary", { server }, OVERVIEW_STATS, SNAPSHOT, 2),
-      stat("Server Properties", "get_server_properties", { server }, PROPERTY_STATS, SNAPSHOT, 2),
+      stat("Server Properties", "get_server_properties", { server }, PROPERTY_STATS, SNAPSHOT, 2, undefined, { placeholderData: ctx.placeholderData || {} }), // no known edition: the loading tiles are the SQL Server set (#12569)
       /* #6291: the desktop Overview's five stacked strips on one time axis and one crosshair. The CPU, Memory, Blocked process
          report and Deadlocks charts that sat here live on the CPU, Memory, Blocking and Deadlocks tabs (and the File I/O tab
          keeps both latency charts), so nothing is unreachable; the strips replace the four separate Overview charts and the File I/O panel. */
@@ -119,7 +130,8 @@ export const SERVER_TABS = [
       findingsPanel(
         server,
         ctx,
-        "No findings in this window. Findings are written by the analysis pass, which needs at least 24 hours of collected history."
+        "No findings in this window. Findings are written by the analysis pass, which needs at least 24 hours of collected history.",
+        "grid"
       ),
       /* #2484: today's tile and the month range behind the desktop viewer's Performance Calendar. #3905: both
          from ONE fetch of get_daily_summary_range, today's tile being the range's anchor-day row, where they
@@ -585,12 +597,12 @@ export const SERVER_TABS = [
     note: "Plan analysis, cached-plan retrieval and actual-plan re-execution are in the desktop viewer, not on this page.",
     noteInfo: "They need a plan renderer and a connection back to the monitored server. Apart from the Active Queries live read (Run live now, for accounts that can edit; otherwise use the viewer's Current Active Queries), this page only shows collected data.",
     build: (server, ctx) => [
-      lazyPanel({ title: "Active Queries", viz: "table" }, () => activeQueriesPanel(server, ctx)),
+      lazyPanel({ title: "Active Queries", viz: "table", pickerReserve: true }, () => activeQueriesPanel(server, ctx)),
       /* #2484: the viewer's Performance Trends tab is four charts over three reads. Duration and the
          execution rate come from ONE payload -- via fanout, not two linePanel() calls, because the tab must not
          fetch the same read twice. They get separate charts rather than separate series because ms/sec and
          executions/sec are two units, and one y-domain cannot hold both honestly. */
-      ...lazyPanels([{ title: "Query Duration Trend", viz: "line" }, { title: "Executions per Second", viz: "line" }], () => fanout("get_query_duration_trend", { server, hours: ctx.hours }, [
+      ...lazyPanels([{ title: "Query Duration Trend", viz: "line", noteKind: QUERIES_TREND_NOTE }, { title: "Executions per Second", viz: "line", noteKind: QUERIES_TREND_NOTE }], () => fanout("get_query_duration_trend", { server, hours: ctx.hours }, [
         {
           title: "Query Duration Trend",
           subtitle: ctx.label,
@@ -602,8 +614,10 @@ export const SERVER_TABS = [
           span: 2,
           /* #7692: rows exist only where queries ran, so the gap rule needs the reply's bucket. */
           bucketKey: "bucket_minutes",
-          noteKind: "summed",
+          noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query duration samples in this window.",
+          /* #11930: an empty trend keeps the chart's reserved height, so the panels below do not move up when one of these ends empty. */
+          holdHeight: true,
         },
         {
           title: "Executions per Second",
@@ -614,11 +628,12 @@ export const SERVER_TABS = [
           series: EXECUTION_RATE_SERIES,
           span: 2,
           bucketKey: "bucket_minutes",
-          noteKind: "summed",
+          noteKind: QUERIES_TREND_NOTE,
           emptyText: "No query executions recorded in this window.",
+          holdHeight: true,
         },
       ])),
-      lazyPanel({ title: "Procedure Duration Trend", viz: "line" }, () => linePanel(
+      lazyPanel({ title: "Procedure Duration Trend", viz: "line", noteKind: QUERIES_TREND_NOTE }, () => linePanel(
         "Procedure Duration Trend",
         "get_procedure_duration_trend",
         { server, hours: ctx.hours },
@@ -630,9 +645,10 @@ export const SERVER_TABS = [
           format: "ms",
           span: 2,
           bucketKey: "bucket_minutes",
-          noteKind: "summed",
+          noteKind: QUERIES_TREND_NOTE,
           emptyText:
             "No stored-procedure activity in this window. A server that runs no stored procedures shows nothing here.",
+          holdHeight: true,
         }
       )),
       lazyPanel({ title: "Query Store Duration Trend", viz: "line" }, () => linePanel(
@@ -650,14 +666,15 @@ export const SERVER_TABS = [
           seamCaption: queryStoreSeamCaption,
           emptyText:
             "No Query Store activity in this window.",
+          holdHeight: true,
         }
       )),
       /* #2520: the same table this tab always had, now with the drill-down attached. The CPU tab keeps the
          plain table — the drill-down belongs where the second question gets asked, and two of these would
          mean two fetches of get_top_queries_by_cpu for one page's worth of the same twenty rows. */
-      lazyPanel({ title: "Top Queries", viz: "table" }, () => topQueriesPanel(server, ctx)),
+      lazyPanel({ title: "Top Queries", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => topQueriesPanel(server, ctx)),
       /* #4231: same `truncation_note` disclosure as the CPU tab's plain tables. */
-      lazyPanel({ title: "Top Procedures", viz: "table" }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
+      lazyPanel({ title: "Top Procedures", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => rankedCard("procedures", (ranking, picker, w, onRow) =>
         tablePanel(
           "Top Procedures by " + topRankingLabel(ranking),
           "get_top_procedures_by_cpu",
@@ -674,13 +691,15 @@ export const SERVER_TABS = [
           null,
           null,
           false,
-          onRow
+          onRow,
+          false,
+          { loadingViz: GRID_LOADING_VIZ }
         ),
         { server, ctx }
       )),
       /* #6301: under the time slicer. The grid reads the slicer's window (`w`), the History button on a row reads that same window, and a row pick
          overlays that query's history on the strip. */
-      lazyPanel({ title: "Query Store", viz: "table" }, () => slicedTagCard(
+      lazyPanel({ title: "Query Store", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => slicedTagCard(
         "querystore",
         { server, ctx },
         (picker, w, onRow) =>
@@ -702,7 +721,9 @@ export const SERVER_TABS = [
             null,
             null,
             false,
-            onRow
+            onRow,
+            false,
+            { loadingViz: GRID_LOADING_VIZ }
           ),
         true
       )),
@@ -710,7 +731,7 @@ export const SERVER_TABS = [
          unreachable from a browser rather than merely reduced. Built with tablePanel(), not an object literal:
          mount() stringifies anything it cannot consume, so a literal renders as [object Object] and never
          fetches the read at all. */
-      lazyPanel({ title: "Query Store Regressions", viz: "table" }, () => tablePanel(
+      lazyPanel({ title: "Query Store Regressions", viz: GRID_LOADING_VIZ }, () => tablePanel(
         "Query Store Regressions",
         "get_query_store_regressions",
         { server, hours: ctx.hours, limit: 50 },
@@ -726,7 +747,7 @@ export const SERVER_TABS = [
         QUERY_STORE_REGRESSION_GROUPS,
         null, null, null, false, null, false,
         /* #7729: severity first, then the duration added. */
-        { orderRows: orderRegressionRows }
+        { orderRows: orderRegressionRows, loadingViz: GRID_LOADING_VIZ }
       )),
       /* #3797: the clutter view. ONE fetch, three panels — the per-database rows, the per-server QDS wait
          block and the per-server memory clerk — because the read composes four arms over two raw hypertables
@@ -742,11 +763,12 @@ export const SERVER_TABS = [
          database. Each shows the payload's own note as its notice — the wait block because the proxy is the
          NON-sleep QDS types only and a reader who takes it for the whole of Query Store's cost is reading it
          wrong, the clerk because its absence is a RANK (outside the collector's top 25) and not a zero. */
-      ...lazyPanels([{ title: "Query Store Clutter", viz: "table" }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
+      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Query Store Clutter",
           subtitle: ctx.label + ", per database, worst first",
           viz: "table",
+          loadingViz: GRID_LOADING_VIZ,
           rowsKey: "databases",
           floorKey: "window",
           /* #9382: the window block carries a span per arm. This panel's plan churn is the arm that can be cut here, so a cut wait arm draws nothing. */
@@ -793,7 +815,7 @@ export const SERVER_TABS = [
       /* #2484, #6293: the Query Heatmap, drawn as the Viewer draws it: a colour grid of query counts by time and
          magnitude bucket, with a metric picker and a "Show as table" switch to the table of the same cells (the
          earlier #2484 design kept the plot desktop-only; that is overruled). The card is in pages/query-heatmap.js. */
-      lazyPanel({ title: "Query Heatmap", viz: "table" }, () => queryHeatmapCard({
+      lazyPanel({ title: "Query Heatmap", viz: HEATMAP_LOADING_VIZ, pickerReserve: true }, () => queryHeatmapCard({
         server,
         hours: ctx.hours,
         label: ctx.label,
@@ -803,7 +825,7 @@ export const SERVER_TABS = [
         emptyText:
           "No query ran in this window. A quiet server looks like this, and so does a database filter that matches nothing.",
       })),
-      lazyPanel({ title: "Long Query Completions", viz: "table" }, () => tagFilteredCard("longqueries", (picker, redraw) => {
+      lazyPanel({ title: "Long Query Completions", viz: GRID_LOADING_VIZ, pickerReserve: true }, () => tagFilteredCard("longqueries", (picker, redraw) => {
         /* #7416 item 11: the monitor's own statements are left out by default (on an idle server every long completion is
            the monitor's). This switch sends include_monitor so a slow collector run can still be looked at. The pick lives
            at module scope so the 60 s rebuild keeps it. */
@@ -830,17 +852,24 @@ export const SERVER_TABS = [
           null,
           null,
           LONG_QUERY_GROUPS,
-          picker
+          picker,
+          null,
+          null,
+          false,
+          null,
+          false,
+          { loadingViz: GRID_LOADING_VIZ }
         );
       })),
       /* One read, two panels. get_plan_corrections returns both arrays, and automatic_tuning comes from an
          unconditional latest-snapshot query that ignores hours/limit entirely — so the second fetch was paying
          for the recommendations work twice to render a slice that never varied with the window. */
-      ...lazyPanels([{ title: "Plan Corrections", viz: "table" }, { title: "Automatic Tuning", viz: "table", span: 1 }], () => fanout("get_plan_corrections", { server, hours: ctx.hours, limit: 50 }, [
+      ...lazyPanels([{ title: "Plan Corrections", viz: GRID_LOADING_VIZ }, { title: "Automatic Tuning", viz: "table", span: 1 }], () => fanout("get_plan_corrections", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Plan Corrections",
           subtitle: ctx.label,
           viz: "table",
+          loadingViz: GRID_LOADING_VIZ,
           rowsKey: "recommendations",
           columns: PLAN_CORRECTION_COLUMNS,
           groups: PLAN_CORRECTION_GROUPS.groups,
@@ -1260,7 +1289,7 @@ export const POSTGRES_TABS = [
         1,
         "No freeze-headroom samples in this window."
       ),
-      /* #2719: Aurora only. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
+      /* #2719, #12289: Aurora and plain Amazon RDS. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
          over the RDS/PI API, which self-hosted PostgreSQL has no route to at all — not gated by major version
          or by an extension the way the rest of this tab's panels are, but by the target being Amazon Aurora in
          the first place. On a stock PostgreSQL target the panel is permanently empty and says so in its own
@@ -1273,15 +1302,44 @@ export const POSTGRES_TABS = [
         "sample_time",
         PG_CPU_SERIES,
         {
-          subtitle: ctx.label + ", Amazon Aurora only (AWS Performance Insights)",
+          subtitle: ctx.label + ", Amazon Aurora and RDS (AWS Performance Insights)",
           format: "pct",
           unit: "%",
-          emptyText: "No CPU samples in this window. This is an Amazon Aurora feature. On a stock PostgreSQL target this panel is permanently empty.",
-          /* Click-through 3: on a server that is not Aurora the read answers "not collected", and the panel is not drawn. */
+          emptyText: "No CPU samples in this window. This reads AWS Performance Insights, so it needs an Amazon Aurora or RDS target with Performance Insights on. On a self-hosted PostgreSQL target this panel is permanently empty.",
+          /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
           atTime: false,
         }
       ),
+      /* #12100: the host's own CPU, memory, load and data-directory free space for a self-hosted server, through the optional system_stats
+         extension. Where the extension is not installed the read answers precondition and its message names CREATE EXTENSION system_stats, which the
+         panel shows. An Aurora target answers not collected (the platform does not allow the extension) and the two panels are not drawn. */
+      ...fanout("get_pg_host_stats", { server, hours: ctx.hours }, [
+        {
+          title: "Host",
+          subtitle: ctx.label + ", self-hosted PostgreSQL through the system_stats extension",
+          viz: "stat",
+          stats: PG_HOST_STATS,
+          span: 2,
+          emptyText:
+            "No host snapshot in this window. The pg_host_stats collector reads the system_stats extension: run CREATE EXTENSION system_stats in the database the collector connects to, then GRANT monitor_system_stats TO the monitoring login. An Aurora cluster does not allow the extension.",
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Host CPU and Memory",
+          subtitle: ctx.label + ", CPU is a short sample at each collection, not an average",
+          viz: "line",
+          rowsKey: "series",
+          xKey: "at",
+          series: PG_HOST_SERIES,
+          format: "pct",
+          unit: "%",
+          span: 2,
+          emptyText: "No host snapshot in this window. This needs the system_stats extension: run CREATE EXTENSION system_stats.",
+          hideWhenNotCollected: true,
+          atTime: false,
+        },
+      ]),
       momentStat(
         "xmin Horizon",
         "get_pg_xmin_horizon",
@@ -1406,16 +1464,14 @@ export const POSTGRES_TABS = [
     id: "activity",
     label: "Activity",
 
-    /* HALF of this tab is Aurora-only, and only half. get_pg_blocking runs everywhere — including on
-       standbys, where a recovery conflict is blocking that happens nowhere else — while get_pg_top_queries
-       is fed by pg_statement_stats, whose AppliesTo gate is target.IsAurora, so it reads
-       aurora_stat_statements() and has no core-PostgreSQL equivalent in any version. Same treatment as the
-       Waits tab, for the same reason: the panel self-explains via not_collected, and the note says so before
-       the reader clicks. Saying it here rather than only in the panel matters more on THIS tab than on
-       Waits, because the rest of the tab does fill, so a reader could reasonably read one empty grid among
-       three as a fault. */
+    /* #12278: nothing on this tab is Aurora-only. get_pg_blocking runs everywhere — including on
+       standbys, where a recovery conflict is blocking that happens nowhere else — and get_pg_top_queries
+       is fed by pg_statement_stats, which since #2625 reads aurora_stat_statements() on Aurora and the core
+       pg_stat_statements function elsewhere (AppliesTo is true for every target). It fills wherever the
+       extension is installed, and the panel says so when it is not. The note says it before the reader
+       clicks, because one empty grid among three could be read as a fault. */
     note: "The blocking panels cover every PostgreSQL target. Top Query Shapes needs the pg_stat_statements extension (Amazon Aurora uses aurora_stat_statements() instead).",
-    noteInfo: "Top Query Shapes fills wherever pg_stat_statements is installed, and the panel says so when it is not. Amazon Aurora adds I/O source, peak memory and WAL columns that are blank elsewhere. The blocking panels work everywhere, standbys included.",
+    noteInfo: "Top Query Shapes fills wherever pg_stat_statements is installed, and the panel says so when it is not. Amazon Aurora adds I/O source and peak memory columns that are blank elsewhere. The WAL columns are filled wherever pg_stat_statements is 1.8 or later (PostgreSQL 13 and later) and blank on PostgreSQL 12 and older. The blocking panels work everywhere, standbys included.",
     build: (server, ctx) => [
       /* One read, three panels, and the FIRST of them is the denominator. get_pg_blocking is a periodic SAMPLE,
          not an event log: PostgreSQL records nothing unless asked, so "no chains" is ambiguous between a quiet
@@ -1434,7 +1490,7 @@ export const POSTGRES_TABS = [
           subtitle: ctx.label + ", root blocker attributed",
           viz: "table",
           rowsKey: "chains",
-          columns: PG_BLOCKING_CHAIN_COLUMNS,
+          columns: pgBlockingChainColumns(server, "get_pg_blocking_tree"),
           emptyText:
             "No blocking chain was sampled in this window. Read that against the capture count above: with captures and no chains, nobody was blocked at any moment the collector looked.",
         },
@@ -1443,7 +1499,7 @@ export const POSTGRES_TABS = [
           subtitle: ctx.label + ", mutual waits with no root",
           viz: "table",
           rowsKey: "cycles",
-          columns: PG_BLOCKING_CYCLE_COLUMNS,
+          columns: pgBlockingCycleColumns(server),
           emptyText:
             "No lock cycle was sampled in this window.",
         },
@@ -1451,27 +1507,19 @@ export const POSTGRES_TABS = [
       /* One fetch, two panels: the eviction pass count and the statement cap in a tile (the figures the desktop
          viewer's note names), then the grid. #4677: the caveat the read builds (null when the counter was read and
          no pass happened, the unknown sentence when it was never observed) renders above the rows. */
-      ...fanout("get_pg_top_queries", { server, hours: ctx.hours, limit: 20 }, [
-        {
-          title: "Statement Evictions",
-          emptyLine: "No query statistics were stored for this server in this window.",
-          subtitle: ctx.label + ", pg_stat_statements passes",
-          viz: "stat",
-          stats: PG_EVICTION_STATS,
-          span: 1,
-          emptyText: "No eviction figures: the extension's eviction counter was not read in this window.",
-        },
-        {
-          title: "Top Query Shapes",
-          subtitle: ctx.label + ", by total execution time",
-          viz: "table",
-          rowsKey: "queries",
-          columns: PG_TOP_QUERY_COLUMNS,
-          emptyText: "No query statistics in this window.",
-          noteKey: "evictions.note",
-          noteShort: evictionNoteShort,
-        },
-      ]),
+      ...pgTopQueryPanels("get_pg_top_queries", server, ctx),
+      /* #12757: a track_functions = none server answers precondition, and the panel shows the read's own message naming the setting. */
+      tablePanel(
+        "Top Functions",
+        "get_pg_top_functions",
+        { server, hours: ctx.hours, limit: 20 },
+        "functions",
+        PG_TOP_FUNCTION_COLUMNS,
+        ctx.label + ", by self time (time excluding the functions each one calls)",
+        "No function activity in this window.",
+        2,
+        "truncation_note"
+      ),
       /* Directly under the query shapes, joined on queryid: a plan only means something beside the
          statement it belongs to. The plan JSON is REDACTED at collection - query text dropped, literals
          replaced - so nothing customer-specific reaches this grid, and the empty text names the usual
@@ -1482,7 +1530,7 @@ export const POSTGRES_TABS = [
         "get_pg_plans",
         { server, hours: ctx.hours, limit: 10 },
         "plans",
-        [...PG_PLAN_COLUMNS, pgPlanColumn(server)],
+        [...withPgQueryLinks(PG_PLAN_COLUMNS, server), pgPlanColumn(server)],
         ctx.label + ", grouped by plan shape - plans are redacted at collection",
         "No captured plans. Usually auto_explain is not loaded, or the monitoring login cannot read the server log; on Aurora and RDS there is no log file to read at all."
       ),
@@ -1515,6 +1563,9 @@ export const POSTGRES_TABS = [
         "newest configuration snapshot, one row per setting",
         "No configuration snapshot to audit yet. The configuration collector runs hourly, so a server added in the last hour has none, and that says nothing about its logging."
       ),
+      /* #12769: who holds the connections, and how the count moves. */
+      ...fanout("get_pg_connection_trend", { server, hours: ctx.hours }, pgConnectionTrendSpecs(ctx)),
+      pgConnectionBreakdownPanel("get_pg_connections", server, ctx),
       /* Directly UNDER the query shapes, because that is the question it answers (#2539). A statement whose
          time makes no sense from its row count usually spilled, and pg_stat_database's temp counters are the
          only evidence of that we collect — the statement stats themselves cannot see it. The deadlock and
@@ -1539,6 +1590,14 @@ export const POSTGRES_TABS = [
           columns: PG_DATABASE_COLUMNS,
           emptyText:
             "No databases to list.",
+        },
+        {
+          title: "Session Endings by Database",
+          subtitle: ctx.label + ", the databases in By Database; PostgreSQL 14 and later count these",
+          viz: "table",
+          rowsKey: "databases",
+          columns: PG_SESSION_ENDING_COLUMNS,
+          emptyText: "No databases to list.",
         },
       ]),
       /* #2663 the same counters over TIME, directly under the window they summarise. This is where the
@@ -1568,7 +1627,7 @@ export const POSTGRES_TABS = [
         "get_pg_predicate_stats",
         { server, hours: ctx.hours, limit: 25 },
         "predicates",
-        PG_PREDICATE_COLUMNS,
+        withPgQueryLinks(PG_PREDICATE_COLUMNS, server),
         ctx.label + ", sampled counts - scale by 1/sample rate and treat the product as an estimate",
         "No predicate statistics in this window. pg_qualstats samples executions and needs a restart to load, so an empty panel here usually means it is not loaded."
       ),
@@ -1580,6 +1639,55 @@ export const POSTGRES_TABS = [
         PG_COLUMN_STATS_COLUMNS,
         ctx.label + ", the numbers the planner turns into row estimates; n_distinct is a ratio when negative",
         "No column statistics in this window. They are collected once a day, for tables above a size floor and only where the monitoring login can read the table."
+      ),
+      tablePanel(
+        "Disk Usage and WAL Archiving",
+        "get_pg_disk_usage",
+        { server, hours: ctx.hours },
+        "snapshots",
+        PG_DISK_USAGE_COLUMNS,
+        ctx.label + ", what PostgreSQL itself uses on disk and the WAL archiver's counters (every 5 minutes). Free space on the volume is not available from core PostgreSQL",
+        "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
+      ),
+      ...fanout("get_pg_capacity_forecast", { server, as_of: activeRangeEnd(server) }, [
+        {
+          title: "Capacity Forecast",
+          subtitle: "when disk, transaction IDs, MultiXacts, sequences and connections run out, computed from the stored history",
+          viz: "table",
+          rowsKey: "capacity",
+          rowsFrom: pgCapacityRows,
+          columns: PG_CAPACITY_COLUMNS,
+          span: 2,
+          emptyText: "No capacity forecast.",
+        },
+        {
+          title: "Database Growth",
+          subtitle: "size and growth per database, fastest growing first",
+          viz: "table",
+          rowsKey: "growth",
+          rowsFrom: pgDatabaseGrowthRows,
+          columns: PG_DATABASE_GROWTH_COLUMNS,
+          span: 2,
+          emptyText: "No database size samples.",
+        },
+      ]),
+      tablePanel(
+        "Sequence Capacity",
+        "get_pg_sequence_capacity",
+        { server, hours: ctx.hours, limit: 50 },
+        "sequences",
+        PG_SEQUENCE_CAPACITY_COLUMNS,
+        ctx.label + ", the fullest sequences and the key columns they feed (daily capture)",
+        "No sequence is at or above 10 percent used in this window. Captures are daily, so a window under a day can be empty. A sequence the monitoring login cannot read is listed under not_readable in the MCP read."
+      ),
+      tablePanel(
+        "pg_cron Jobs",
+        "get_pg_cron_jobs",
+        { server, hours: ctx.hours, limit: 50 },
+        "jobs",
+        PG_CRON_JOB_COLUMNS,
+        ctx.label + ", failing jobs first, with the outcome of the runs that finished in the window (every 5 minutes)",
+        "No pg_cron job or finished run in this window. pg_cron not being installed, or the monitoring login lacking GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, is explained by the MCP read."
       ),
       /* #2661 deadlocks, on Activity beside blocking because they are the same subject at its limit: a
          blocking chain that resolved, and one the server had to break by cancelling somebody. Below
@@ -1611,6 +1719,57 @@ export const POSTGRES_TABS = [
         ctx.label + ", newest 50 across every family, statements never stored",
         "No log event in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ),
+      /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
+         maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
+         has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */
+      /* One read, two panels: the events, then the CloudWatch signals the same read carries (the newest datapoint of each metric,
+         with its own time and age). The signals are what shows low local storage on an instance that has had no event, so a quiet
+         event list still answers with them. Only the events panel says why a stock PostgreSQL target has no control plane: the
+         signals panel is not drawn there, as Instance CPU is not on the Overview tab. */
+      ...fanout("get_pg_instance_events", { server, hours: ctx.hours, limit: 50 }, [
+        {
+          title: "Instance Events",
+          emptyLine: true,
+          subtitle: ctx.label + ", newest 50 across every kind, from the AWS control plane",
+          viz: "table",
+          rowsKey: "events",
+          columns: PG_INSTANCE_EVENT_COLUMNS,
+          emptyText: "No control-plane event in this window.",
+        },
+        {
+          title: "Instance Signals",
+          subtitle: ctx.label + ", newest CloudWatch reading of each metric",
+          viz: "table",
+          rowsKey: "instance_signals",
+          columns: PG_INSTANCE_SIGNAL_COLUMNS,
+          emptyText: "No CloudWatch signal was stored in this window.",
+          noteKey: "signals_note",
+          noteShort: pgInstanceSignalsNoteShort,
+          hideWhenNotCollected: true,
+        },
+        /* The cluster shape and the queued maintenance (their own collector, so a refusal of rds:DescribePendingMaintenanceActions reads in
+           pending_note while the members still show). Not drawn on a target with no control plane, as the signals panel is not. */
+        {
+          title: "Cluster Members",
+          subtitle: ctx.label + ", the newest snapshot: each instance with its role and whether a parameter change waits for a reboot",
+          viz: "table",
+          rowsKey: "cluster_members",
+          columns: PG_INSTANCE_MEMBER_COLUMNS,
+          emptyText: "No cluster snapshot was stored in this window.",
+          noteKey: "cluster_note",
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Pending Maintenance",
+          subtitle: ctx.label + ", the maintenance AWS has queued, in the newest snapshot",
+          viz: "table",
+          rowsKey: "pending_maintenance",
+          columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
+          emptyText: "AWS reports no pending maintenance.",
+          noteKey: "pending_note",
+          hideWhenNotCollected: true,
+        },
+      ]),
       /* #2663 the regression read: what ONE execution of the busiest statement cost, interval by interval.
          The statement grid above ranks by total time across the window, which hides a step change - a query
          that doubled halfway through still ranks where its average puts it. */
@@ -1712,6 +1871,20 @@ export const POSTGRES_TABS = [
           emptyText:
             "No tables to list.",
         },
+        {
+          /* #12362 part C: the advice half of the same read. Advice only, so the heading says it, and the basis is the read's own note. */
+          title: "Recommendations",
+          subtitle: ctx.label + ", advice only: nothing here is run by the product",
+          viz: "table",
+          /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note does not apply (#12374). */
+          windowNote: false,
+          rowsKey: "recommendations.items",
+          columns: PG_VACUUM_ADVICE_COLUMNS,
+          noteKey: "recommendations.basis",
+          noteBelowFrom: pgVacuumAdviceBelow,
+          emptyText:
+            "No vacuum recommendations for this window.",
+        },
       ]),
       ...fanout("get_pg_wraparound_risk", { server, hours: ctx.hours }, [
         {
@@ -1743,6 +1916,36 @@ export const POSTGRES_TABS = [
             "No per-database freeze headroom in this window.",
         },
       ]),
+      /* #12133: which relation holds each database's floor. The headroom above says how close a database is, this says what to vacuum. */
+      tablePanel(
+        "Freeze Floor Tables",
+        "get_pg_wraparound_tables",
+        { server, hours: ctx.hours, limit: 20 },
+        "relations",
+        PG_WRAPAROUND_TABLE_COLUMNS,
+        ctx.label + ", the 20 oldest tables across all databases, oldest unfrozen id first, from the newest hourly capture",
+        "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty, and a temporary or TOAST relation is named in the MCP read."
+      ),
+      /* #12219: the workers sit with the Freeze Floor tables and the Viewer's Vacuum tab, not on the Overview. */
+      tablePanel(
+        "Autovacuum Workers",
+        "get_pg_autovacuum_workers",
+        { server, hours: ctx.hours },
+        "active",
+        PG_AUTOVACUUM_WORKER_COLUMNS,
+        ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
+        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
+      ),
+      /* #12756 */
+      tablePanel(
+        "Operation Progress",
+        "get_pg_progress",
+        { server, hours: ctx.hours },
+        "operations",
+        PG_PROGRESS_COLUMNS,
+        ctx.label + ", index builds, ANALYZE, CLUSTER, base backups and COPY, at most 50 with the running ones first. Percent is of the current phase only. Finished means only that the collector no longer sees the operation: it does not tell a finish from a failure or a cancel.",
+        "No index build, ANALYZE, CLUSTER, base backup or COPY was seen in this window."
+      ),
     ],
   },
 
@@ -1758,8 +1961,8 @@ export const POSTGRES_TABS = [
        were. Hiding it would buy a tidier stock-PostgreSQL page at the price of a tab set that changes shape
        between two PostgreSQL servers in one fleet, and of making the one Aurora-specific capability we have
        invisible to the operator best placed to want it. */
-    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on any other PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
-    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora the Sampled Waits panel does not apply and is left off; Wait Trend is drawn there from the engine's cumulative counters.",
+    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it comes from AWS Performance Insights when that collector has rows in the window and from the sampler otherwise. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
+    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view, from AWS Performance Insights when that collector has rows in the window (its own columns, source performance_insights) and from the service sampler otherwise, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
     build: (server, ctx) => [
       tablePanel(
         "Wait Events",
@@ -1774,8 +1977,8 @@ export const POSTGRES_TABS = [
         true
       ),
       /* #2629: the same tab carries the stock-PostgreSQL answer, so the two are read TOGETHER rather than
-         one being a consolation for the other's blank. Exactly one of them fills on any given target — the
-         Aurora grid above on Aurora, this one wherever pg_wait_sampling is loaded — and each explains its
+         one being a consolation for the other's blank. The grid above is server-level and Aurora only; this one answers by
+         statement on every target, Aurora included since #12055 (Performance Insights when it has rows, else its sampler arm), and each explains its
          own emptiness in its own words, which is what makes a permanently-empty panel informative rather
          than a defect. */
       tablePanel(
@@ -1783,14 +1986,16 @@ export const POSTGRES_TABS = [
         "get_pg_wait_sampling",
         { server, hours: ctx.hours, limit: 20 },
         "waits",
-        PG_WAIT_SAMPLING_COLUMNS,
+        withPgQueryLinks(PG_WAIT_SAMPLING_COLUMNS, server),
         ctx.label + ", sample counts from a periodic profiler; event type CPU means running, not waiting",
         "No sampled waits in this window.",
         2, null, null, null, null, null, null, false, null,
-        /* #7409: Amazon Aurora has its own instrument and answers "not collected" here, so the panel is not drawn there. */
+        /* #7409: not drawn on a target that answers "not collected" (none today: since #12055 Aurora answers from Performance Insights when that collector has rows and from the sampler otherwise). */
         true,
         /* #7428: what Backends Seen counts differs by instrument, and the answer says which instrument fed it. */
         { noteFrom: pgWaitSamplingBackendsNote, noteQuiet: true,
+          /* #12179 review: Aurora answers from Performance Insights when that collector has rows (source "performance_insights"), which has its own columns. */
+          columnsFrom: (data) => { const columns = pgWaitSamplingColumnsFor(data); return columns ? withPgQueryLinks(columns, server) : null; },
           /* #7684 item 4: a true negative says one plain sentence; the tool's long text (instrument names, the sampler's floor) is behind "More detail". */
           emptyLine: true }
       ),
@@ -1799,7 +2004,7 @@ export const POSTGRES_TABS = [
         "get_pg_kernel_stats",
         { server, hours: ctx.hours, limit: 20 },
         "queries",
-        PG_KERNEL_COLUMNS,
+        withPgQueryLinks(PG_KERNEL_COLUMNS, server),
         ctx.label + ", CPU measured by the operating system; device bytes are not logical I/O",
         "No per-query OS resource usage in this window.",
         2,
@@ -1814,6 +2019,8 @@ export const POSTGRES_TABS = [
          on; this follows ONE of them over time, which is the question they cannot answer. Parameterised by
          event, so it needs one chosen - the toolbar default is the event that dominates the window. */
       ...fanout("get_pg_wait_trend", { server, hours: ctx.hours }, pgWaitTrendSpecs(ctx)),
+      /* #12276: the server's wait load by class, drawn as the classes' total. */
+      ...fanout("get_pg_wait_load_trend", { server, hours: ctx.hours }, pgWaitLoadTrendSpecs(ctx)),
     ],
   },
 
@@ -1860,7 +2067,7 @@ export const POSTGRES_TABS = [
         "get_pg_write_stats",
         { server, hours: ctx.hours },
         PG_WRITE_STATS,
-        ctx.label + ", requested checkpoints mean write volume filled max_wal_size before the interval elapsed",
+        ctx.label + ", checkpoints, buffer writes and WAL",
         2,
         "No checkpoint or WAL activity differenced yet. These are differenced across snapshots, so a single collection has nothing to difference against and the window fills on the second.",
         /* #7428: says why a tile is blank, from the reply's own fields. */
@@ -1897,6 +2104,8 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "slots",
           columns: PG_SLOT_COLUMNS,
+          /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
+          noteKey: "decoding_note",
           emptyText:
             "No slots to list.",
         },
@@ -1904,6 +2113,16 @@ export const POSTGRES_TABS = [
       /* #2629: the connected replicas, beside the slots. Two different questions and the DANGEROUS case is
          the disagreement — a slot that persists after its replica stops connecting retains WAL forever,
          and neither panel alone shows that. Slots first because that is the one that fills a disk. */
+      /* #12101: the other end of logical replication. A subscription with no apply worker is the one that makes its publisher's slot retain WAL. */
+      tablePanel(
+        "Logical Subscriptions",
+        "get_pg_subscriptions",
+        { server, hours: ctx.hours, limit: 25 },
+        "subscriptions",
+        PG_SUBSCRIPTION_COLUMNS,
+        ctx.label + ", stalled first; no_worker is an enabled subscription with nothing applying",
+        "No logical replication subscription on this server. That is expected unless this server subscribes to a publisher."
+      ),
       tablePanel(
         "Connected Replicas",
         "get_pg_replication_stats",
@@ -1918,6 +2137,16 @@ export const POSTGRES_TABS = [
         /* #7410: on this tab the message would send a reader to "the Slots section of the Replication tab", so the page says the one sentence and the message is behind "More detail".
            #9117: on an Aurora writer there is no such sentence: the read's own Aurora answer is the visible line, because the Slots advice does not apply there. */
         ctx.aurora === true ? {} : { emptyLine: "No replica was connected in this window. That is expected on a server with no replicas. If one should be attached, look at the Slots panel above, because a slot with nothing connected to it keeps WAL." }
+      ),
+      /* #12099: this server's own receiver and replay state, which the primary-side panels above cannot show. One object, so a stat panel, not a table. */
+      stat(
+        "Standby Replay",
+        "get_pg_standby_stats",
+        { server, hours: ctx.hours },
+        PG_STANDBY_STATS,
+        ctx.label + ", what this standby reports about itself: a paused replay leaves the receiver streaming, so the primary's view still reads healthy",
+        2,
+        "No standby sample in this window. This panel fills only on a standby (a server in recovery): the collector runs every minute there and does not run on a primary or on Aurora."
       ),
     ],
   },
@@ -2032,6 +2261,29 @@ export const POSTGRES_TABS = [
         "note", null, null, null, null, null, false, null,
         false, { ...INDEX_BLOAT_PLAIN, emptyShare: { holder: bloatEmpty, leads: false } }
       ),
+      /* #12137: duplicate and overlapping indexes, and foreign keys with no supporting index. They change only with DDL, so the read is the newest daily capture. */
+      tablePanel(
+        "Index Gaps",
+        "get_pg_index_gaps",
+        { server, hours: ctx.hours, limit: 50 },
+        "findings",
+        PG_INDEX_GAPS_COLUMNS,
+        ctx.label + ", duplicate indexes first, then overlapping indexes, then foreign keys with no supporting index (daily capture)",
+        "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run."
+      ),
+      /* #12277: ranked index suggestions from stored data (sampled predicates and foreign keys with no index). Read-only: the planner check runs SQL on the monitored server, so it stays in the Viewer, and the note under the grid says so. */
+      tablePanel(
+        "Index Candidates",
+        "get_pg_index_candidates",
+        { server, hours: ctx.hours, limit: 50 },
+        "candidates",
+        PG_INDEX_CANDIDATE_COLUMNS,
+        ctx.label + ", best candidate first (sampled predicates and foreign keys with no index, none checked against the planner)",
+        "No index candidate in this window. The sources are the pg_qualstats predicate samples and the daily foreign key capture.",
+        2,
+        null, null, null, null, null, null, false, null,
+        false, { orderRows: candidateRows, noteFrom: sourceNotesText, render: indexCandidatesRender(VIZ.table), loadingViz: "table" }
+      ),
       ];
     },
   },
@@ -2077,6 +2329,30 @@ export const POSTGRES_TABS = [
       ),
     ],
   },
+
+  /* #12276 part 4: the server's story on one time axis, with the events that explain it under the strips. The reads are named here, in
+     the registry, and drawn by pg-timeline.js. A brush over the strips asks get_pg_top_queries for exactly that range. The alerts row is
+     get_alert_history for this server (#12339). */
+  {
+    id: "timeline",
+    label: "Timeline",
+    build: (server, ctx) => [
+      pgTimelinePanel(server, ctx, {
+        waits: "get_pg_wait_load_trend",
+        cpu: "get_pg_cpu_utilization",
+        server: "get_pg_server_trend",
+        checkpoints: "get_pg_checkpoint_trend",
+        blocking: "get_pg_blocking",
+        deadlocks: "get_pg_deadlocks",
+        config: "get_pg_server_config_changes",
+        logs: "get_pg_log_events",
+        vacuum: "get_pg_autovacuum_health",
+        events: "get_pg_instance_events",
+        alerts: "get_alert_history",
+        top: "get_pg_top_queries",
+      }),
+    ],
+  },
 ];
 
 /* Each tab's `reachReads` and `collector`, from server-tab-reach.js (#5562 r3): kept apart so a pin that counts a tab's fetches or
@@ -2098,6 +2374,15 @@ withTabReach(POSTGRES_TABS, POSTGRES_TAB_REACH);
  */
 export function serverTabsFor(card) {
   return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS;
+}
+
+/** #11930: whether every tab with this id, in the SQL Server and the PostgreSQL registries, carries a note. The server page reserves the note's line under
+ *  the tab bar from this, before the card says which registry applies. An id no registry has, or one that is noteless in either, reserves nothing.
+ *  #12568: `postgres` is true for a server this browser has seen as PostgreSQL, whose card will choose that registry, so it alone decides. */
+export function tabAlwaysHasNote(id, postgres = false) {
+  const registries = postgres ? [POSTGRES_TABS] : [SERVER_TABS, POSTGRES_TABS];
+  const found = registries.map((registry) => registry.find((t) => t.id === id)).filter(Boolean);
+  return found.length > 0 && found.every((t) => !!t.note);
 }
 
 /** True only for a POSITIVE PostgreSQL claim on the card, the same test serverTabsFor makes (#5245: the server page's database

@@ -92,11 +92,9 @@ public sealed class NotificationRouteDraft
 }
 
 /// <summary>
-/// The one copy of the notification-route write (#3598, #5366, #5998, #6036, #6231): the SQL, the validation said in words, the
-/// sealing of the webhook values and the signing-key guard. The Viewer's route window and the MCP
-/// <c>create_notification_route</c> / <c>update_notification_route</c> tools both call this, so a route stored either way is the
-/// same row and refused with the same sentences. The V131 trigger bumps <c>config_version</c> on every statement, so the running
-/// service re-reads the routes on its next sweep.
+/// The one copy of the notification-route write (#3598, #5366, #5998, #6036, #6231): the SQL, the validation said in words, the sealing of the webhook
+/// values and the signing-key guard. The Viewer's route window and the MCP <c>create_notification_route</c> / <c>update_notification_route</c> tools call it.
+/// The V131 trigger bumps <c>config_version</c> on every statement, so the running service re-reads the routes on its next sweep.
 /// </summary>
 public static class NotificationRouteWriter
 {
@@ -145,11 +143,10 @@ WHERE route_id = $1";
 
     public const string DeleteSql = "DELETE FROM config_notification_routes WHERE route_id = $1";
 
-    /// <summary>Clears every other route's fallback reference to the route, then deletes it, in one transaction (#6036; #6264: the one
-    /// copy the Viewer and the web page share). False when the route is gone. A store error (SQLSTATE 42501 for a login with no write
-    /// grant) propagates. #6274: when <paramref name="login"/> names the person deleting and the route had an agent level (an Off route
-    /// stops the lookup, so deleting it can hand its servers to a broader agent route), a <c>route_agent_changed</c> journal row is
-    /// written in the same transaction.</summary>
+    /// <summary>Clears every other route's fallback reference to the route, then deletes it, in one transaction (#6036, #6264). False when the route is gone.
+    /// A store error (SQLSTATE 42501 for a login with no write grant) propagates. #6274: when <paramref name="login"/> names the person deleting and the route
+    /// had an agent level (an Off route stops the lookup, so deleting it can hand its servers to a broader agent route), a <c>route_agent_changed</c>
+    /// journal row is written in the same transaction.</summary>
     public static async Task<bool> DeleteAsync(
         NpgsqlDataSource dataSource, int routeId, int timeoutSeconds, CancellationToken cancellationToken, string? login = null)
     {
@@ -256,9 +253,9 @@ WHERE route_id = $1";
         "Passwords cannot be saved: the Darling service has not published a password key for this store yet. Start the service, then try again.";
 
     /// <summary>
-    /// The write-side validation the edit dialog also runs, so a row the dialog accepts is a row the store accepts: a non-blank
-    /// match (the V131 CHECK's twin), at least one destination or the agent channel, no route scoped to both a server and a tag, no
-    /// every-metric match without a scope (V181 CHECKs), no route as its own fallback, and the agent channel's bounds (V184).
+    /// The write-side validation the edit dialog also runs, so a row the dialog accepts is a row the store accepts: a non-blank match (the V131 CHECK's twin),
+    /// a destination or the agent channel, no route scoped to both a server and a tag, no every-metric match without a scope (V181 CHECKs),
+    /// no route as its own fallback, and the agent channel's bounds (V184).
     /// </summary>
     public static string? Validate(NotificationRouteDraft row)
     {
@@ -328,21 +325,19 @@ WHERE route_id = $1";
     public const int MaxRecipients = EmailSendCore.MaxRecipients;
 
     /// <summary>
-    /// The refusal for a recipient list, or null when it is fine or blank (#6231). The list is comma separated, as the email send
-    /// splits it, and each entry must be one plain address (no display name, no group). One copy for the Viewer's route window and
-    /// the MCP route tools. The text never carries an address.
+    /// The refusal for a recipient list, or null when fine or blank (#6231). Comma separated as the email send splits it, each entry one plain address
+    /// (no display name, no group). The text never carries an address.
     /// </summary>
     public static string? RecipientsRefusal(string? recipients) => EmailSendCore.RecipientsRefusal(recipients);
 
     /// <summary>
-    /// Stores sealed destinations through <c>config.set_notification_route_destinations</c> on the caller's transaction (#6231): the
-    /// function the <c>mcp</c> login writes a route's destinations through. <paramref name="values"/> holds the teams, slack, generic,
-    /// PagerDuty and recipients values in that order (a webhook value sealed for the route's own row, or empty), and
-    /// <paramref name="columns"/> names the ones to change. Returns, in the same order, whether a value was saved before for each column named (null for one not named; never a stored value, so a
-    /// webhook value, sealed or not, never leaves the function). A database refusal propagates as a <see cref="PostgresException"/>.
+    /// Stores sealed destinations through <c>config.set_notification_route_destinations</c> (#6231), which <c>mcp</c> writes
+    /// through, on the caller's transaction. <paramref name="values"/> is teams, slack, generic, PagerDuty, recipients (webhook
+    /// sealed for the route's own row, or empty), <paramref name="columns"/> names those to change. Returns per column whether a
+    /// value was saved before (null if not named), never a stored value. Refusals propagate as <see cref="PostgresException"/>.
+    /// <para>#6542: <paramref name="actor"/> is the operator MCP token's journal actor (<c>operator:</c> name) or null. An agent
+    /// route's destinations change only for an operator actor.</para>
     /// </summary>
-    /// <para>#6542 part 2: <paramref name="actor"/> is the operator-class MCP token's journal actor (<c>operator:</c> and its name), or null.
-    /// The function changes an agent route's destinations only for an operator actor.</para>
     public static async Task<bool?[]> SetRouteDestinationsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int routeId, string? actor, IReadOnlyList<string> columns, IReadOnlyList<string> values,
         int timeoutSeconds, CancellationToken cancellationToken)
@@ -471,9 +466,9 @@ WHERE route_id = $1";
     }
 
     /// <summary>
-    /// Replaces the webhook destinations on a route with what is stored: kept sealed text, a new sealed value, or empty. A route has
-    /// no proxy of its own: each value is bound to its channel's proxy on the settings row. <paramref name="seal"/> seals a typed
-    /// value for a binding and throws <see cref="NotificationRouteRefusedException"/> (kind Value) when it cannot.
+    /// Replaces the webhook destinations on a route with what is stored: kept sealed text, a new sealed value, or empty. A route has no proxy of its own:
+    /// each value is bound to its channel's proxy on the settings row. <paramref name="seal"/> seals a typed value and throws
+    /// <see cref="NotificationRouteRefusedException"/> (kind Value) when it cannot.
     /// </summary>
     public static void ResolveRoute(
         NotificationRouteDraft row, NotificationRouteDraft? stored, WebhookProxies parent, int routeId,
@@ -490,8 +485,8 @@ WHERE route_id = $1";
     }
 
     /// <summary>
-    /// Shapes and seals one NEW webhook value for a route's own row (#6231): the URL shape and address refusal for a URL slot, then the seal bound to
-    /// <c>route:&lt;id&gt;</c> and the channel's proxy. The MCP route tools use it per field, because they hold no stored value to keep.
+    /// Shapes and seals one NEW webhook value for a route's own row (#6231): URL shape and address refusal for a URL slot, then the seal bound to
+    /// <c>route:&lt;id&gt;</c> and the channel's proxy. The MCP route tools use it per field because they hold no stored value.
     /// <paramref name="slot"/> is teams, slack, generic or pagerduty. Throws <see cref="NotificationRouteRefusedException"/>.
     /// </summary>
     public static string SealNewRouteValue(
@@ -502,9 +497,8 @@ WHERE route_id = $1";
 
     /// <summary>
     /// Seals a new webhook value for the SETTINGS row (#6392): the Teams, Slack or generic URL, the PagerDuty routing key
-    /// (<paramref name="slot"/> teams, slack, generic or pagerduty) or the generic headers (<c>generic_headers</c>, bound to
-    /// <paramref name="boundUrl"/>, the generic URL text as stored). The shape rule and the refusal words are the ones the route values use.
-    /// Throws <see cref="NotificationRouteRefusedException"/>.
+    /// (<paramref name="slot"/> teams, slack, generic or pagerduty), or the generic headers (<c>generic_headers</c>, bound to <paramref name="boundUrl"/>,
+    /// the generic URL as stored). Same shape rule and refusal words as the route values. Throws <see cref="NotificationRouteRefusedException"/>.
     /// </summary>
     public static string SealNewSettingsValue(
         string slot, string plaintext, string? proxy, string? boundUrl, string label, Func<string, PasswordBinding, string>? seal, string? refusal)
@@ -581,9 +575,8 @@ WHERE route_id = $1";
     private static readonly System.Text.UTF8Encoding s_strictUtf8 = new(false, true);
 
     /// <summary>
-    /// Seals one webhook value (a URL, a routing key) for a webhook binding with <paramref name="seal"/>, the key's seal. The one copy
-    /// of the sentences a value that cannot be stored is refused with: the Viewer's sealer and the MCP route tools both call it.
-    /// Throws <see cref="NotificationRouteRefusedException"/> (kind Value); the text never carries the value.
+    /// Seals one webhook value (a URL, a routing key) for a webhook binding with <paramref name="seal"/>. The one copy of the refusal sentences,
+    /// used by the Viewer's sealer and the MCP route tools. Throws <see cref="NotificationRouteRefusedException"/> (kind Value). The text never carries the value.
     /// </summary>
     public static string SealValue(string plaintext, PasswordBinding binding, Func<string, PasswordBinding, string> seal)
     {
@@ -687,16 +680,14 @@ WHERE route_id = $1";
     }
 
     /// <summary>
-    /// Saves a route with its webhook destinations sealed (#5366) and returns its <c>route_id</c>. A new route is inserted with
-    /// every destination empty to get its id, because a sealed value is bound to the row it is stored in, then updated with the
-    /// sealed values, in one transaction: a refusal rolls the insert back. <paramref name="stored"/> is the row as read, for the
-    /// values a blank box keeps; <paramref name="parent"/> holds each channel's proxy. Throws
-    /// <see cref="NotificationRouteRefusedException"/> for every refusal; a store error propagates.
-    /// <para>#6274: an edit locks the route row first and refuses it as <see cref="NotificationRouteRefusalKind.Conflict"/> when the
-    /// row is gone or <paramref name="stored"/> carries a <see cref="NotificationRouteDraft.ModifiedAtUtc"/> that is not the row's
-    /// (a change made elsewhere since the screen loaded is not overwritten). When <paramref name="login"/> names the person saving,
-    /// a change to the route's agent level, limits, scope or match writes a <c>route_agent_changed</c> journal row, in the same
-    /// transaction, with the values before and after and the store's time.</para>
+    /// Saves a route with webhook destinations sealed (#5366) and returns <c>route_id</c>. A new route is inserted with empty
+    /// destinations to get its id, as a sealed value is bound to its row, then updated, in one transaction.
+    /// <paramref name="stored"/> is the row as read (for blank boxes), <paramref name="parent"/> holds each channel's proxy.
+    /// Every refusal throws <see cref="NotificationRouteRefusedException"/>, store errors propagate.
+    /// <para>#6274: an edit locks the row first and refuses as <see cref="NotificationRouteRefusalKind.Conflict"/> if it is gone or
+    /// <paramref name="stored"/>'s <see cref="NotificationRouteDraft.ModifiedAtUtc"/> differs, so another change is not
+    /// overwritten. With <paramref name="login"/>, a change to agent level, limits, scope or match journals
+    /// <c>route_agent_changed</c> in the same transaction.</para>
     /// </summary>
     public static async Task<int> SaveAsync(
         NpgsqlDataSource dataSource, NotificationRouteDraft typed, NotificationRouteDraft? stored, WebhookProxies parent,

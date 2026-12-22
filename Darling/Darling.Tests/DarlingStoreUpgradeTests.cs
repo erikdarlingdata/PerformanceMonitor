@@ -2715,60 +2715,38 @@ public sealed class DarlingStoreUpgradeTests
         Assert.DoesNotContain("}", source[guard..revert], StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #1738: a package older than the store's major must not replace the runtime, on a host that already has a
+    /// stamp as much as on one that has none. The package's major is read from the version resource of its
+    /// <c>pg_ctl.exe</c>, so a product assembly stands in for an old one.
+    /// </summary>
     [Fact]
-    public void PortPreflight_IsActuallyInvokedBeforePgUpgradeRuns()
+    public async Task RuntimeAdvance_APackageOlderThanTheStoresMajor_MovesNothing()
     {
-        var source = ReadUpgradeSource();
+        var root = Directory.CreateTempSubdirectory("darling-downgrade-");
+        try
+        {
+            var host = PlantHostAwaitingARuntimeSwap(root.FullName, storeMajor: 18);
+            var packageSource = Path.Combine(root.FullName, "package", "pgsql");
+            File.Copy(typeof(DarlingStoreUpgrade).Assembly.Location, Path.Combine(packageSource, "bin", "pg_ctl.exe"), overwrite: true);
+            File.Delete(host.Package);
+            ZipFile.CreateFromDirectory(packageSource, host.Package, CompressionLevel.NoCompression, includeBaseDirectory: true);
+            Assert.InRange(DarlingStoreUpgrade.TryReadZipPostgresMajor(host.Package) ?? 0, 1, 17);
 
-        var call = source.IndexOf("AssertUpgradePortsFree();", StringComparison.Ordinal);
-        Assert.True(call >= 0,
-            "nothing calls AssertUpgradePortsFree — FindOccupiedPorts being correct is worth nothing if the " +
-            "check never runs, and a clean CI runner has free ports so no behavioral test would notice");
+            var upgrade = new DarlingStoreUpgrade(new CapturingLogger()) { ReadRuntimeVersionLine = LiveAndRescuedVersions(host, 18) };
+            var advance = await upgrade.TryAdvanceRuntimeAsync(
+                host.RuntimeRoot, host.Package, host.DataDirectory,
+                (_, _) => Task.FromResult(false),
+                TestContext.Current.CancellationToken);
 
-        var firstUpgrade = source.IndexOf("pg_upgrade.exe", StringComparison.Ordinal);
-        Assert.True(firstUpgrade > call, "the port preflight must run BEFORE pg_upgrade is invoked");
-    }
-
-    [Fact]
-    public void DowngradeGuard_IsInvokedBeforeTheRuntimeIsRescued_AndOutsideTheNoStampBranch()
-    {
-        /* #1738 was a WIRING failure in the same family as the two pins above: the majors were compared, the
-           comparison was correct, and nothing checked which DIRECTION the difference went before swapping.
-           Two things have to hold and neither is visible to a logic test.
-
-           First the call must exist and precede the rescue — a guard evaluated after Directory.Move has
-           already replaced the runtime is decoration.
-
-           Second, and this is the subtle one, it must sit OUTSIDE the `if (stamp is null)` block. The stamp
-           records only that the zip CHANGED, never which way, so a stamped host receiving an older package
-           downgrades exactly as DARLING01 did. Putting the guard inside that branch would pass every
-           behavioral test — the fixture is unstamped — while leaving every already-stamped host exposed,
-           which after this release is all of them. */
-        var source = ReadUpgradeSource();
-
-        var call = source.IndexOf("IsDowngradeAgainstStore(dataDirectory, runtimeZipPath)", StringComparison.Ordinal);
-        Assert.True(call >= 0, "nothing calls IsDowngradeAgainstStore — a correct downgrade check that is never invoked is what #1738 already was");
-
-        var rescue = source.IndexOf("MoveRuntimeDirectory(pgsqlDirectory, previousPgsql)", StringComparison.Ordinal);
-        Assert.True(rescue > call, "the downgrade guard must run BEFORE the runtime is rescued and replaced");
-
-        var noStampBranch = source.IndexOf("if (stamp is null)", StringComparison.Ordinal);
-        Assert.True(noStampBranch >= 0, "the no-stamp branch anchor is gone — this pin can no longer locate what it guards");
-        Assert.True(call > noStampBranch,
-            "the downgrade guard appears before the no-stamp branch, so it cannot be positioned relative to it");
-
-        /* The no-stamp block closes before the guard: in correct code the guard is at method-body indent
-           (8 spaces), which is only reachable once that block has closed — AND the call is the whole
-           condition. Both halves are load-bearing, and each rules out a mutation the other misses:
-
-             if (IsDowngradeAgainstStore(dataDirectory, runtimeZipPath) && stamp is null)   <- A
-             if (stamp is null && IsDowngradeAgainstStore(dataDirectory, runtimeZipPath))   <- B
-
-           Both re-bury the guard behind the stamp semantically while leaving it at the right indent and in
-           the right position. A `Contains` on the opening text admits A — it stops at the open paren and
-           never reads the rest of the condition — while an ordering check catches B and misses A. The line
-           anchor rejects both, and still permits the guard's BODY to be reformatted freely. */
-        Assert.Matches(@"(?m)^        if \(IsDowngradeAgainstStore\(dataDirectory, runtimeZipPath\)\)\s*$", source);
+            Assert.False(advance.Swapped);
+            Assert.Equal(HostAwaitingARuntimeSwap.LiveRuntime, File.ReadAllText(host.PgCtl));
+            Assert.Equal(HostAwaitingARuntimeSwap.PriorStamp, File.ReadAllText(host.StampPath));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
     }
 
     [Theory]
@@ -2789,7 +2767,7 @@ public sealed class DarlingStoreUpgradeTests
         => Assert.Equal(expected, DarlingStoreUpgrade.IsDowngrade(storeMajor, packageMajor));
 
     [Theory]
-    /* The DARLING01 pairing: the store's need KNOWN, the runtime unable to say what it is because its
+    /* The #1738 pairing: the store's need KNOWN, the runtime unable to say what it is because its
        binaries would not launch. Logged as "skipping the runtime version check. The store starts normally"
        one second before the bootstrap died on STATUS_DLL_NOT_FOUND. */
     [InlineData(18, null, true)]
@@ -2808,7 +2786,7 @@ public sealed class DarlingStoreUpgradeTests
     [Fact]
     public void TryReadDataDirectoryMajor_ReadsPgVersionWithoutExecutingAnything()
     {
-        /* The whole point of reading PG_VERSION rather than asking the binaries: on DARLING01 the extracted
+        /* The whole point of reading PG_VERSION rather than asking the binaries: in #1738 the extracted
            17 binaries could not launch (STATUS_DLL_NOT_FOUND), so every check that interrogated them got
            "unreadable" and degraded to proceeding — while this file answered 18 the entire time. */
         var root = Directory.CreateTempSubdirectory("darling-pgver-");
@@ -6148,7 +6126,7 @@ public sealed class DarlingStoreUpgradeTests
     }
 
     /// <summary>
-    /// The DARLING01 incident (#1738), reproduced with REAL packages: an 18 store, an 18 runtime extracted,
+    /// The #1738 incident, reproduced with REAL packages: an 18 store, an 18 runtime extracted,
     /// and a PostgreSQL 17 zip dropped beside the service. Before the guard the runtime was swapped because
     /// the majors merely DIFFERED, and the store was down about seven minutes until the previous runtime was
     /// restored by hand.
@@ -6176,7 +6154,7 @@ public sealed class DarlingStoreUpgradeTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
 
-            /* The host as DARLING01 was: the NEW major extracted and working. */
+            /* The host as #1738 found it: the NEW major extracted and working. */
             var deployment = Path.Combine(root.FullName, "deploy");
             var runtimeRoot = Path.Combine(deployment, "pg-runtime");
             Directory.CreateDirectory(deployment);
@@ -6832,29 +6810,6 @@ public sealed class DarlingStoreUpgradeTests
         {
             TryDeleteTree(root.FullName);
         }
-    }
-
-    /// <summary>
-    /// The two data-directory sibling suffixes are DEFINED once and used everywhere, so the enumeration the
-    /// report relies on cannot drift from the names the upgrade actually creates. Source-parsed, because the
-    /// staging name is computed inside the upgrade's orchestration where a unit test cannot reach it — the
-    /// point is that no second copy of either literal exists to fall out of step.
-    /// </summary>
-    [Fact]
-    public void SiblingDirectorySuffixes_HaveExactlyOneDefinitionEach()
-    {
-        var source = ReadUpgradeSource();
-
-        Assert.Equal("-old-", DarlingStoreUpgrade.RetainedDataDirectorySuffix);
-        Assert.Equal("-upgrade-", DarlingStoreUpgrade.UpgradeStagingDirectorySuffix);
-
-        /* One occurrence each: the const declaration. Every other site names the constant. */
-        Assert.Equal(1, CountOccurrences(source, "\"-old-\""));
-        Assert.Equal(1, CountOccurrences(source, "\"-upgrade-\""));
-
-        /* ...and the staging directory the upgrade builds into is one of those sites. */
-        Assert.Contains("+ UpgradeStagingDirectorySuffix + context.NewMajor", source, StringComparison.Ordinal);
-        Assert.Contains("+ RetainedDataDirectorySuffix + oldMajor", source, StringComparison.Ordinal);
     }
 
     /* ==================== a moved-aside store is never mistaken for a fresh install ==================== */

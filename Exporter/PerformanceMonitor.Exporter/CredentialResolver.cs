@@ -5,16 +5,14 @@ using System.Text;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Resolves the PostgreSQL password for the store connection. Never logs, prints or returns
-/// the password embedded in any other string (callers must build the connection string
-/// themselves and never pass it to a logger).
+/// Resolves the PostgreSQL password for the store connection. Never logs or prints the password or embeds it in another string
+/// (callers build the connection string themselves and never pass it to a logger).
 /// </summary>
 public static class CredentialResolver
 {
     /// <summary>
-    /// Darling's own DPAPI entropy string for this credential family. Must match what
-    /// Darling used to encrypt the blob, or Unprotect fails. The README's "The dpapi_file password file" section
-    /// documents it, with a PowerShell snippet that writes a file this resolver accepts.
+    /// Darling's DPAPI entropy string for this credential family. Must match the entropy Darling encrypts the blob with, or Unprotect
+    /// fails. The README's "The dpapi_file password file" section has a PowerShell snippet that writes a file this resolver accepts.
     /// </summary>
     private const string DpapiEntropy = "PerformanceMonitor.Darling.v1";
 
@@ -28,9 +26,8 @@ public static class CredentialResolver
         Resolve(credentialFilePath ?? ExportOptions.DefaultCredentialFile, PasswordEnvVar);
 
     /// <summary>
-    /// Resolves a credential named by a config file (`store.password` or `store.connection_string_env`). One source, no
-    /// fallback: a missing env var, a missing or empty file, or an unusable DPAPI file throws a
-    /// <see cref="CredentialException"/> (exit 2). It never tries another source or another login.
+    /// Resolves a credential named by a config file (`store.password` or `store.connection_string_env`). One source, no fallback: a
+    /// missing env var, a missing or empty file, or an unusable DPAPI file throws a <see cref="CredentialException"/> (exit 2).
     /// </summary>
     public static string Resolve(CredentialSpec spec, TextWriter? warnings = null)
     {

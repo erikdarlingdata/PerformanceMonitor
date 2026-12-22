@@ -17,18 +17,13 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The standalone Plan Viewer surface for the Darling viewer's top tab strip (<c>MainTabs</c>), ported
-/// from Lite's <c>MainWindow.PlanViewer.cs</c>: a hidden-until-used, closable "Plan Viewer" aggregate tab
-/// (<c>MainWindowPlanViewerTab</c>) that hosts the SHARED <see cref="PlanViewerControl"/> as closable
-/// sub-tabs. Unlike the per-server Plan Viewer (<see cref="ViewerServerTab"/>'s <c>OpenPlanTab</c>, which
-/// fetches a STORED plan from Postgres), this surface reads no store data and needs no server connection --
-/// the user supplies the plan by opening a .sqlplan / plan-XML file, pasting plan XML, or dragging a file
-/// in. Opened / focused from the sidebar's "Open Plan Viewer" button.
+/// The standalone Plan Viewer surface for the top tab strip (<c>MainTabs</c>), ported from Lite's
+/// <c>MainWindow.PlanViewer.cs</c>: a hidden-until-used, closable "Plan Viewer" tab (<c>MainWindowPlanViewerTab</c>) hosting
+/// the shared <see cref="PlanViewerControl"/> as closable sub-tabs. It reads no store data and needs no server connection:
+/// the user opens a .sqlplan or plan-XML file, pastes XML or drags a file in.
 ///
-/// The tab management itself (empty "New Plan" sub-tabs, open/paste/drag-drop, plan rendering, unique
-/// labelling, teardown) is the shared <see cref="StandalonePlanViewerController"/> -- this file keeps only
-/// the app-specific outer-container reveal/close (<c>MainTabs</c> vs the no-servers empty state) and forwards
-/// the XAML-wired drag-over / drop / key-down handlers.
+/// Tab management is the shared <see cref="StandalonePlanViewerController"/>. This file keeps the outer-container
+/// reveal and close (<c>MainTabs</c> vs the no-servers empty state) and forwards the XAML-wired drag, drop and key handlers.
 /// </summary>
 public partial class MainWindow
 {
@@ -60,11 +55,9 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Opens a STORED plan in the standalone Plan Viewer surface -- the destination for a "View Plan" click on
-    /// the FinOps aggregate tab's High Impact / Expensive Queries grids (raised via <c>FinOpsTab.PlanRequested</c>).
-    /// That aggregate tab has no per-server plan host, so it feeds the plan XML it already holds here: reveal the
-    /// Plan Viewer aggregate tab and render the plan in a fresh sub-tab. Unlike <see cref="OpenPlanViewerButton_Click"/>
-    /// (which opens an empty sub-tab for the user to paste/open into), this loads a plan the caller supplies.
+    /// Opens a stored plan in the standalone Plan Viewer: the destination for "View Plan" on the FinOps High Impact and
+    /// Expensive Queries grids (<c>FinOpsTab.PlanRequested</c>), which have no per-server plan host. Reveals the Plan Viewer tab
+    /// and renders the supplied plan in a fresh sub-tab (<see cref="OpenPlanViewerButton_Click"/> opens an empty one).
     /// </summary>
     private void OpenStoredPlanInPlanViewer(string planXml, string label, string? queryText)
     {

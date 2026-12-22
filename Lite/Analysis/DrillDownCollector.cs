@@ -15,12 +15,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Enriches findings with drill-down data from DuckDB.
-/// Runs after graph traversal, only for findings above severity threshold.
-/// Each drill-down query is limited to top N results with truncated text.
-///
-/// This makes analyze_server self-sufficient — instead of returning a list
-/// of "next tools to call," findings include the actual supporting data.
+/// Enriches findings above the severity threshold with drill-down data from DuckDB, each query limited to top N results with truncated text,
+/// so analyze_server returns the supporting data and not a list of tools to call.
 /// </summary>
 public partial class DrillDownCollector
 {
@@ -34,10 +30,8 @@ public partial class DrillDownCollector
     private readonly Func<int, string, int?>? _collectorFrequencyMinutes;
 
     /// <summary>
-    /// Sees the statement text the <c>top_cpu_queries</c> and <c>bad_actor_query</c> reads hand DuckDB, keyed by the
-    /// drill-down each fills, at the moment it runs: after the archive plan's rewrite, before the reader opens. The text
-    /// both reads run is <see cref="DrillDownSql"/>, shared with Darling, and a test observes here that it stays so.
-    /// Null outside those tests.
+    /// Sees the statement text the <c>top_cpu_queries</c> and <c>bad_actor_query</c> reads hand DuckDB, keyed by drill-down, after the archive
+    /// plan's rewrite and before the reader opens, so a test can check both run <see cref="DrillDownSql"/>. Null outside those tests.
     /// </summary>
     internal Action<string, string>? StatementObserver { get; init; }
 
@@ -88,9 +82,8 @@ public partial class DrillDownCollector
     internal Func<AnalysisFinding, AnalysisContext, Task>? FindingEnrichmentForTests { get; set; }
 
     /// <summary>
-    /// Runs <see cref="EnrichFindingAsync"/> for each finding, <paramref name="width"/> at a time. Every finding runs to its end
-    /// before this returns, so no read is still running when the pass ends on one finding's abandonment. When findings end in an
-    /// exception (the pass's own cancellation), the first in the findings' order is thrown, as the serial pass would throw it.
+    /// Runs <see cref="EnrichFindingAsync"/> for each finding, <paramref name="width"/> at a time. Every finding runs to its end before this
+    /// returns, so no read is still running when one finding's abandonment ends the pass. Of several exceptions, the first in findings order is thrown.
     /// </summary>
     private async Task EnrichFindingsBesideEachOtherAsync(List<AnalysisFinding> findings, AnalysisContext context, DrillDownPassTimer timer, int width)
     {

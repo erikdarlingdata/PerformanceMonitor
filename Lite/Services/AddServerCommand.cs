@@ -15,8 +15,10 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Windows;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -30,23 +32,14 @@ internal sealed record AddServerFlags(
 }
 
 /// <summary>
-/// #9237: <c>PerformanceMonitorLite.exe --add-server</c> (also <c>--add-servers</c>) adds monitored servers without the window,
-/// like Darling's verb of the same name. A headless Lite runs as a user nobody signs in as, so there was no window to add a
-/// server or store its password in. The verb runs as that user: it writes the shared servers.json, stores the password in that
-/// user's Credential Manager (target <c>PerformanceMonitorLite_</c> plus the server id) and records that user's host confirmation.
+/// #9237: <c>--add-server</c> / <c>--add-servers</c> adds servers to a headless Lite without the window, like Darling's verb.
+/// It writes the shared servers.json, the running user's Credential Manager (<c>PerformanceMonitorLite_</c> plus server id) and
+/// that user's host confirmation. Input is JSON on stdin (#9582) or flags for one server.
 ///
-/// <para>The servers come from a JSON array on standard input (fields <c>host</c>, <c>display_name</c>, <c>auth</c>,
-/// <c>username</c>, <c>password</c>, <c>database</c>, <c>encrypt_mode</c>, <c>trust_server_certificate</c>,
-/// <c>read_only_intent</c> and <c>multi_subnet_failover</c>, as Darling's; #9582) or from flags for one server. A password is only ever read
-/// from standard input, one line when flags name the server: never an argument, never echoed, never logged. There is no hidden
-/// password prompt, because Lite is a GUI-subsystem exe and a shell does not wait for one, so the shell and the exe would both read
-/// the keyboard.</para>
-///
-/// <para>Every entry is checked (host rule, credential rule, id rule, connection test) before anything is written, and every refused
-/// entry is reported with its number and host (#9746). A run with any refused entry exits with code 1 and no change: the entries that passed
-/// their checks are not added either, and the last line says so. A server already listed (same address, database and read-only intent) is
-/// updated in place, with the new password, and gets no second entry. A running Lite keeps the server list in memory and writes
-/// it back, so the verb refuses to run beside one: <c>--stop</c> first. The new server is collected from the next start.</para>
+/// <para>A password is read only from stdin: never an argument, never echoed, never logged, and no prompt (a shell does not wait
+/// for a GUI-subsystem exe). Every entry is checked before any write. Each refusal is reported with number and host (#9746),
+/// and any refusal exits 1 with no change. A listed server (address, database, read-only intent) is updated in place with the new
+/// password. A running Lite writes its server list back, so the verb refuses beside one: <c>--stop</c> first.</para>
 /// </summary>
 internal static class AddServerCommand
 {
@@ -62,15 +55,18 @@ internal static class AddServerCommand
     internal sealed record Entry(
         string Host, string? DisplayName, string AuthenticationType, string? Username, string? Password, string? Database,
         string? EncryptMode = null, bool? TrustServerCertificate = null, bool? ReadOnlyIntent = null, bool? MultiSubnetFailover = null,
-        IReadOnlyList<UnreadServerKey>? UnreadKeys = null);
+        IReadOnlyList<UnreadServerKey>? UnreadKeys = null,
+        bool? IsEnabled = null, IReadOnlyList<string>? ExcludedDatabases = null, string? ManagedIdentityClientId = null,
+        string? AzureTenantId = null, string? QueryStoreReplica = null, decimal? MonthlyCostUsd = null);
 
     /// <summary>Every key <see cref="ReadEntries"/> reads from a JSON entry, matched in any letter case. A key the parse starts to read is added here,
-    /// or the answer names it as unread (#9780). Darling's port, aws_role_arn, aws_external_id, query_store_replica, capture_plans and
+    /// or the answer names it as unread (#9780). Darling's port, aws_role_arn, aws_external_id, capture_plans and
     /// alert_delivery_mode_override are not read here, so an entry that carries one is told so.</summary>
     internal static readonly string[] ReadKeys =
     [
         "host", "display_name", "database", "engine", "auth", "username", "password",
         "encrypt_mode", "trust_server_certificate", "read_only_intent", "multi_subnet_failover",
+        "is_enabled", "excluded_databases", "managed_identity_client_id", "azure_tenant_id", "query_store_replica", "monthly_cost_usd",
     ];
 
     private static readonly AddServerEntryKeys s_entryKeys = new(ReadKeys, StringComparer.OrdinalIgnoreCase);
@@ -126,9 +122,8 @@ internal static class AddServerCommand
     /// <summary>
     /// Parses the arguments after the verb: <c>--host</c>, <c>--name</c>, <c>--auth</c>, <c>--username</c> (or <c>--login</c>),
     /// <c>--database</c> and <c>--encrypt-mode</c>, each as <c>--flag value</c> or <c>--flag=value</c>, and the switches
-    /// <c>--trust-server-certificate</c>, <c>--read-only-intent</c> and <c>--multi-subnet-failover</c> (#9582), each alone (true) or
-    /// with <c>true</c> or <c>false</c> as its value. A password flag is refused with the reason, and so is
-    /// anything else.
+    /// <c>--trust-server-certificate</c>, <c>--read-only-intent</c> and <c>--multi-subnet-failover</c> (#9582), alone (true) or
+    /// with <c>true</c> or <c>false</c>. A password flag is refused with the reason, and so is anything else.
     /// </summary>
     internal static bool TryParseArgs(IEnumerable<string> args, out AddServerFlags flags, out string? errorMessage)
     {
@@ -226,9 +221,8 @@ internal static class AddServerCommand
     }
 
     /// <summary>
-    /// The most bytes of a piped password the strict reader holds (#9753): the characters Credential Manager stores
-    /// (<see cref="CredentialStore.MaxSecretLength"/>, UTF-16 units) at their longest in UTF-8, three bytes each. A longer password is
-    /// refused before it is read in full, and one between the store's own limit and this one is refused by the save with its length.
+    /// The most bytes of a piped password the strict reader holds (#9753): <see cref="CredentialStore.MaxSecretLength"/>
+    /// UTF-16 units at three UTF-8 bytes each. A longer one is refused before it is read in full.
     /// </summary>
     internal const int MaxPipedPasswordBytes = CredentialStore.MaxSecretLength * 3;
 
@@ -357,8 +351,8 @@ internal static class AddServerCommand
                     return Refused($"Entry {number}: {EncryptRefusal(encryptText)}");
             }
 
-            var switches = new bool?[3];
-            var switchNames = new[] { "trust_server_certificate", "read_only_intent", "multi_subnet_failover" };
+            var switches = new bool?[4];
+            var switchNames = new[] { "trust_server_certificate", "read_only_intent", "multi_subnet_failover", "is_enabled" };
             for (var f = 0; f < switchNames.Length; f++)
             {
                 var kind = ValueKind(item, switchNames[f]);
@@ -369,8 +363,51 @@ internal static class AddServerCommand
                 switches[f] = kind == JsonValueKind.True;
             }
 
+            /* #12595: the settings remove_server's undo carries back. A JSON null or a blank is not given, as above. */
+            foreach (var textName in new[] { "managed_identity_client_id", "azure_tenant_id", "query_store_replica" })
+            {
+                if (ValueKind(item, textName) is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String))
+                    return Refused($"Entry {number}: {textName} must be text.");
+            }
+
+            var managedIdentity = NullIfBlank(Field("managed_identity_client_id"));
+            if (managedIdentity is not null && auth != AuthenticationTypes.ManagedIdentity)
+                return Refused($"Entry {number}: managed_identity_client_id applies to ManagedIdentity authentication only.");
+            var tenant = NullIfBlank(Field("azure_tenant_id"));
+            if (tenant is not null && auth != AuthenticationTypes.ServicePrincipal)
+                return Refused($"Entry {number}: azure_tenant_id applies to ServicePrincipal authentication only.");
+
+            List<string>? excluded = null;
+            decimal? cost = null;
+            foreach (var property in item.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.Null)
+                    continue;
+
+                if (property.Name.Equals("excluded_databases", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Array
+                        || property.Value.EnumerateArray().Any(n => n.ValueKind != JsonValueKind.String))
+                        return Refused($"Entry {number}: excluded_databases must be an array of database names.");
+                    var names = property.Value.EnumerateArray().Select(n => n.GetString()!).ToArray();
+                    if (ExcludedDatabaseNames.Refusal(names, "excluded_databases") is { } excludedRefusal)
+                        return Refused($"Entry {number}: {excludedRefusal}");
+                    excluded = names.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                }
+                else if (property.Name.Equals("monthly_cost_usd", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Number)
+                        return Refused($"Entry {number}: monthly_cost_usd must be a number, zero or more.");
+                    var (parsed, costError) = AddServerDialog.ParseMonthlyCostText(property.Value.GetRawText());
+                    if (costError is not null)
+                        return Refused($"Entry {number}: {costError}");
+                    cost = parsed;
+                }
+            }
+
             entries.Add(new Entry(host, NullIfBlank(Field("display_name")), auth, NullIfBlank(Field("username")), Field("password"), NullIfBlank(Field("database")),
-                encrypt, switches[0], switches[1], switches[2], unread.Count == 0 ? null : unread));
+                encrypt, switches[0], switches[1], switches[2], unread.Count == 0 ? null : unread,
+                switches[3], excluded, managedIdentity, tenant, NullIfBlank(Field("query_store_replica")), cost));
         }
 
         return entries.Count == 0 ? (null, "The array is empty, so no server was added.") : (entries, null);
@@ -483,9 +520,9 @@ internal static class AddServerCommand
 
     /// <summary>
     /// The check and the save of <paramref name="entries"/>, the part of <see cref="RunAsync"/> after the input is read (#9640: the MCP
-    /// <c>add_servers</c> tool runs it over the running Lite's own server manager). Every entry is checked before anything is written, and every
-    /// refused entry is reported on <paramref name="error"/> (#9746). Any refused entry ends the run with <see cref="ExitRefused"/> and no change. The servers added or
-    /// updated are appended to <paramref name="saved"/>.
+    /// <c>add_servers</c> tool runs it over the running Lite's own server manager). Each refused entry is reported on
+    /// <paramref name="error"/> (#9746), any refusal ends the run with <see cref="ExitRefused"/> and no change, and the servers
+    /// added or updated are appended to <paramref name="saved"/>.
     /// </summary>
     internal static async Task<int> SaveEntriesAsync(List<Entry> entries, TextWriter error, Machine env, SaveLog saved)
     {
@@ -575,6 +612,14 @@ internal static class AddServerCommand
                 continue;
             }
 
+            /* #12595: the Edit Server window's replica rule, before anything connects. A replica the listed entry already has is kept. */
+            if (ServerManager.ReplicaRefusal(entry.QueryStoreReplica, existing is null ? null : existing.QueryStoreReplica ?? "") is { } replicaRefusal)
+            {
+                error.WriteLine($"{label}: {replicaRefusal}");
+                refused++;
+                continue;
+            }
+
             if (existing is not null)
             {
                 /* The storage name joins the host and the database, so a host such as "tcp:sql01" matches an entry for host "tcp" and
@@ -609,8 +654,10 @@ internal static class AddServerCommand
 
                 /* The entry's own settings are in a file any local account can change. The connection test below and the stored password
                    would use them, so one this Windows account has not confirmed is refused here, before anything connects. */
-                var unconfirmed = UnconfirmedSettings(existing, manager.HostChangeIfSaved(existing), keepsManagedIdentityClientId: entry.AuthenticationType == AuthenticationTypes.ManagedIdentity,
-                    replacesEncryption: entry.EncryptMode is not null, replacesCertificate: entry.TrustServerCertificate is not null);
+                var unconfirmed = UnconfirmedSettings(existing, manager.HostChangeIfSaved(existing),
+                    keepsManagedIdentityClientId: entry.AuthenticationType == AuthenticationTypes.ManagedIdentity && entry.ManagedIdentityClientId is null,
+                    replacesEncryption: entry.EncryptMode is not null, replacesCertificate: entry.TrustServerCertificate is not null,
+                    replacesReplica: entry.QueryStoreReplica is not null);
                 if (unconfirmed.Count > 0)
                 {
                     error.WriteLine($"{label}: the listed entry for this server holds {string.Join(", ", unconfirmed)} that this Windows account has not confirmed, so nothing was changed. "
@@ -642,6 +689,18 @@ internal static class AddServerCommand
             server.AzureClientId = entry.AuthenticationType == AuthenticationTypes.ServicePrincipal ? entry.Username : null;
             if (entry.AuthenticationType != AuthenticationTypes.ManagedIdentity)
                 server.ManagedIdentityClientId = null;
+            if (entry.ManagedIdentityClientId is not null)
+                server.ManagedIdentityClientId = entry.ManagedIdentityClientId;
+            if (entry.AzureTenantId is not null)
+                server.AzureTenantId = entry.AzureTenantId;
+            if (entry.QueryStoreReplica is not null)
+                server.QueryStoreReplica = entry.QueryStoreReplica;
+            if (entry.IsEnabled is not null)
+                server.IsEnabled = entry.IsEnabled.Value;
+            if (entry.MonthlyCostUsd is not null)
+                server.MonthlyCostUsd = entry.MonthlyCostUsd.Value;
+            if (entry.ExcludedDatabases is not null)
+                server.ExcludedDatabases = entry.ExcludedDatabases.ToList();
 
             var failure = await env.TestConnection(server, entry.Username, entry.Password);
             if (failure is not null)
@@ -710,12 +769,9 @@ internal static class AddServerCommand
     }
 
     /// <summary>
-    /// Puts back what a failed run wrote. The verb runs with no Lite open, so the files and credentials go back as they were. Inside a running
-    /// Lite (#9640) the server manager holds the list in memory and writes it back on its own changes, so putting the file back would only make
-    /// the file and the list disagree. The entry that failed changes nothing: a new one is removed from the list, and an updated one is put
-    /// back as it was (<paramref name="failedUpdateListed"/>, the instance the list held, and its saved login). The entries saved before it
-    /// stay saved, and the message says which. When <paramref name="everyEntrySaved"/> is set (only the host record write failed) no entry failed
-    /// and the message says every entry stays saved.
+    /// Undoes a failed run. With no Lite open, files and credentials go back as they were. Inside a running Lite (#9640) the manager
+    /// writes the list, so only the failed entry is undone (new removed, updated put back with its login) and saved entries stay,
+    /// named in the message. With <paramref name="everyEntrySaved"/> (only the host record write failed) all stay.
     /// </summary>
     private static void UndoWrites(TextWriter error, Machine env, ServerManager manager, WriteUndo undo, int reached, SaveLog saved, ServerConnection? failedNew, ServerConnection? failedUpdateListed, bool everyEntrySaved = false)
     {
@@ -756,16 +812,13 @@ internal static class AddServerCommand
     }
 
     /// <summary>
-    /// The settings a listed entry holds that this Windows account's host record does not confirm, which the Add Server window would ask
-    /// about: a Query Store replica, a utility database, a certificate trusted without a check, and encryption that is Optional (or
-    /// weaker than the confirmed one), and a managed identity client id the run keeps (<paramref name="keepsManagedIdentityClientId"/>).
-    /// Every setting counts as unconfirmed when the record is not for this host. Empty when <paramref name="change"/> is null (the
-    /// record confirms the entry). #9582: a run that gives the encryption mode or the certificate trust replaces the listed value and
-    /// confirms it, so <paramref name="replacesEncryption"/> and <paramref name="replacesCertificate"/> leave that setting out.
+    /// The listed entry's settings this account's host record does not confirm, which the Add Server window would ask about. All are
+    /// unconfirmed when the record is for another host. Empty when <paramref name="change"/> is null. #9582: a run that gives the
+    /// encryption mode or certificate trust confirms it (<paramref name="replacesEncryption"/>, <paramref name="replacesCertificate"/>).
     /// </summary>
     internal static List<string> UnconfirmedSettings(
         ServerConnection server, ServerHostChange? change, bool keepsManagedIdentityClientId,
-        bool replacesEncryption = false, bool replacesCertificate = false)
+        bool replacesEncryption = false, bool replacesCertificate = false, bool replacesReplica = false)
     {
         var names = new List<string>();
         if (change is null)
@@ -775,7 +828,7 @@ internal static class AddServerCommand
         var neverConfirmed = change.HostChanged;
         bool Asked(string setting) => change.Settings.Any(s => s.Name == setting);
 
-        if (change.ReplicaChanged || (neverConfirmed && !string.IsNullOrWhiteSpace(server.QueryStoreReplica)))
+        if (!replacesReplica && (change.ReplicaChanged || (neverConfirmed && !string.IsNullOrWhiteSpace(server.QueryStoreReplica))))
             names.Add("a Query Store replica");
         if (!string.IsNullOrWhiteSpace(server.UtilityDatabase) && (neverConfirmed || Asked(ServerHostBindings.UtilityDatabaseSetting)))
             names.Add("a utility database");

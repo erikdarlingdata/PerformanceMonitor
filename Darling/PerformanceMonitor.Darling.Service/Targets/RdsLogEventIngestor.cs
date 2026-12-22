@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -18,33 +20,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores classified log events fetched from the RDS log API into <c>collect.pg_log_events</c> (#3601) —
-/// the managed-PostgreSQL half of the log-event pipeline, and <see cref="RdsDeadlockIngestor"/>'s sibling
-/// in every structural respect.
-///
-/// <para><b>Its own <see cref="RdsLogSource"/>, not a shared one</b>, for the deadlock ingestor's reason:
-/// the source keeps an in-memory resume marker per (instance, file), consumed on every read, so sharing
-/// one with the plan or deadlock ingestor would starve whichever ran second. Three ingestors, three
-/// markers, one API. Unifying them onto one read of the chunk and one classifier pass — which is what the
-/// pipeline makes possible for the first time — is the follow-up the classifier's header names; tonight
-/// the two existing ingestors are untouched and this one arrives beside them.</para>
-///
-/// <para><b>What it deliberately does NOT duplicate.</b> Assembly, classification, redaction and hashing
-/// are <see cref="PgLogEventClassifier"/>'s, the same parsers the <c>pg_read_file</c> route's
-/// <see cref="PgLogEventsCollector"/> runs, keyed with the same store key (#4004); this type hands it the chunk's
-/// text and gets rows. The WRITE
-/// goes through <c>PgCollectorRowWriter</c> and the collector's own definition, so column order and the
-/// COPY command are the collector's. The marker moves after the write and nowhere else (#3008).</para>
+/// Stores classified log events fetched from the RDS log API into <c>collect.pg_log_events</c> (#3601), the sibling of
+/// <see cref="RdsDeadlockIngestor"/>. It owns its <see cref="RdsLogSource"/> for the same reason (a shared resume marker
+/// would starve the ingestor that runs second). Assembly, classification, redaction and hashing are
+/// <see cref="PgLogEventClassifier"/>'s, keyed with the same store key as <see cref="PgLogEventsCollector"/> (#4004), and the
+/// write goes through <c>PgCollectorRowWriter</c>. The marker moves after the write and nowhere else (#3008).
 /// </summary>
 public sealed class RdsLogEventIngestor
 {
     /// <summary>
-    /// The <c>log_line_prefix</c> every RDS and Aurora PostgreSQL instance runs under: the engine's default
-    /// parameter group sets it, and unlike almost every other setting the RDS/Aurora documentation lists it
-    /// as NOT modifiable — there is no parameter to change it to anything else (#4501 round 2). That is what
-    /// makes passing it here safe: <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> already reads its
-    /// client fields as sitting BEFORE the pid, not after, so it returns "no check" for this exact string —
-    /// the correct answer, since there is no forgery surface to guard on this transport.
+    /// The <c>log_line_prefix</c> every RDS and Aurora PostgreSQL instance runs under. RDS documents it as NOT modifiable
+    /// (#4501), so <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> returns "no check" for it: its client fields sit before
+    /// the pid, and there is no forgery surface on this transport.
     /// </summary>
     internal const string DefaultLogLinePrefix = "%t:%r:%u@%d:[%p]:";
 
@@ -57,17 +44,12 @@ public sealed class RdsLogEventIngestor
     /// them in memory only (a test that does not need a store).</summary>
     private readonly RdsResumeStore? _resume;
 
-    /// <summary>
-    /// The csvlog partial-record carry (#4053 part c1), extracted (#4053 part c2) into
-    /// <see cref="RdsCsvlogCarryBook"/> at its original behaviour — this ingestor's own book, never shared
-    /// with another, for the reason <see cref="RdsLogSource"/>'s own marker remark gives.
-    /// </summary>
+    /// <summary>The csvlog partial-record carry (#4053 part c1, c2). This ingestor's own book, never shared (see <see cref="RdsLogSource"/>).</summary>
     private readonly RdsCsvlogCarryBook _csvCarry = new();
 
     /// <summary>
     /// The last stderr entry of a portion that RDS said had more pending, held for the next portion (#7186). The portion
-    /// call is consume-once, so an entry cut between its primary line and its DETAIL or STATEMENT line was stored without
-    /// them and the orphaned lines in the next portion were dropped. One book per ingestor, like the csvlog one.
+    /// call is consume-once, so an entry cut before its DETAIL or STATEMENT line would be stored without it.
     /// </summary>
     private readonly RdsDeadlockCarryBook _entryCarry = new();
 
@@ -95,16 +77,16 @@ public sealed class RdsLogEventIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means this transport does not apply
-    /// — it uses the <c>pg_read_file</c> route — and the outcome says so rather than reporting an empty log
-    /// (#3017).</param>
+    /// (the <c>pg_read_file</c> route is used) and the outcome says so rather than reporting an empty log (#3017).</param>
     /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone (#2993).
-    /// Propagated so the runner names the setting; the marker is not committed, so the window comes back
+    /// Propagated so the runner names the setting. The marker is not committed, so the window comes back
     /// once the setting is fixed.</exception>
-    /// <param name="pgLogUsesCsvlog">#4053 part c1: whether the target's <c>log_destination</c> includes
-    /// <c>csvlog</c>, read by the caller through <see cref="PgLogFormatCapability"/> on its own connection —
-    /// this ingestor reaches the log through the AWS API, not SQL, so it has no connection of its own to probe
-    /// with. True reads the newest <c>.csv</c> file through <see cref="PgServerLogCsvParser"/> instead of the
-    /// stderr file; false is today's stderr route, unchanged.</param>
+    /// <param name="pgLogUsesCsvlog">#4053 part c1: whether the target's <c>log_destination</c> includes <c>csvlog</c>,
+    /// read by the caller through <see cref="PgLogFormatCapability"/> because this ingestor has no SQL connection.
+    /// True reads the newest <c>.csv</c> file through <see cref="PgServerLogCsvParser"/> instead of the stderr file.</param>
+    /// <param name="logErrorVerbosity">#12075: the target's server-wide <c>log_error_verbosity</c>, read by the caller through
+    /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/>. The stderr route reads a message's SQLSTATE front by it.
+    /// Unknown (the default) keeps the reader's own rule.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
@@ -114,6 +96,7 @@ public sealed class RdsLogEventIngestor
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
         PgLogZoneCheck? zoneCheck = null,
+        PgLogErrorVerbosity logErrorVerbosity = PgLogErrorVerbosity.Unknown,
         CancellationToken cancellationToken = default)
     {
         /* #4708: what the last process saved for this server is loaded once, before its first read, so a
@@ -127,8 +110,12 @@ public sealed class RdsLogEventIngestor
 
         /* #4708: a rotated file is finished and the newest file opened in the SAME cycle (bounded), rather than
            the old file on one cycle and the new one on the next. */
+        /* #12120: the slow-statement allowance is the cycle's, not each pass's. Every pass spends from this one balance, so the
+           cycle's passes together store at most PgSlowStatementCap.MaxRowsPerCycle, as the self-hosted route's single read does. */
+        var slowAllowance = new StrongBox<int>(PgSlowStatementCap.MaxRowsPerCycle);
+
         var outcome = await RdsLogSource.RunPassesAsync(
-            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, loginConnectionString, role, zoneCheck, store, cancellationToken));
+            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, loginConnectionString, role, zoneCheck, store, slowAllowance, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out
            with the outcome, so the runner books it as storage time and the AWS calls and the parse as the fetch. */
@@ -146,10 +133,12 @@ public sealed class RdsLogEventIngestor
         string host,
         bool logTimezoneIsUtc,
         bool pgLogUsesCsvlog,
+        PgLogErrorVerbosity logErrorVerbosity,
         string? loginConnectionString,
         AwsRoleKey? role,
         PgLogZoneCheck? zoneCheck,
         RdsStorePhase store,
+        StrongBox<int> slowAllowance,
         CancellationToken cancellationToken)
     {
         RdsLogSource.LogChunk? chunk;
@@ -224,9 +213,9 @@ public sealed class RdsLogEventIngestor
                 storageName, entryFileName);
         }
 
-        var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry) = await StoreAsync(
-            serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog,
-            carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, store, cancellationToken);
+        var (written, foreignZoneLines, portionDiscards, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
+            serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
+            carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, MonitoringLoginOf(loginConnectionString), store, slowAllowance, cancellationToken);
 
         /* THE MARKER MOVES HERE AND NOWHERE ELSE (#3008), and the csvlog carry moves alongside it for the
            same reason: DownloadDBLogFilePortion is consume-once, so a store failure must leave both the
@@ -234,19 +223,23 @@ public sealed class RdsLogEventIngestor
            between here and the next read loses at most the one record this carry holds. */
         _logs.CommitResume(chunk.Value.Resume);
 
-        /* #4053 review round 1 (item 3): the carry advances ONLY when the marker actually did —
-           CommitResume is a no-op on an empty/null marker (a replay), and gluing this portion's carry onto
-           itself in that case would apply the same bytes' tail twice. */
+        /* #4053 review round 1 (item 3): the carry advances only when the marker did, or when the position moved to the next
+           file (#12520). CommitResume is a no-op on an empty/null marker (a replay), and gluing this portion's carry onto
+           itself in that case would apply the same bytes' tail twice. A chunk that moved the position is never read again. */
         var resumeAdvanced = !string.IsNullOrEmpty(chunk.Value.Resume.Marker);
 
-        if (carryKey is not null && resumeAdvanced)
+        var csvDiscards = default(CsvDiscardCounts);
+
+        /* The portion's discards and the rotation drop count only when the carry commits (#12603): a read that left the position where
+           it was is read again, and would count the same bytes again. */
+        if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvRecordsDiscarded += _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation);
+            csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
         }
 
         /* The held stderr entry moves with the marker and only when it advanced, as the csvlog carry does. The position is
            saved past it all the same (below): a restart between here and the next read loses the one entry held. */
-        if (entryKey is not null && resumeAdvanced)
+        if (entryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             _entryCarry.Commit(entryKey, entryFileName, nextEntry);
         }
@@ -259,40 +252,52 @@ public sealed class RdsLogEventIngestor
             await store.TimeAsync(() => _resume.SaveAsync(serverId, kind, chunk.Value.Resume, cancellationToken));
         }
 
-        return (RdsIngestOutcome.Read(written, foreignZoneLines, csvRecordsDiscarded,
-            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing), chunk.Value.ReadAgain);
+        return (RdsIngestOutcome.Read(written, foreignZoneLines, csvDiscards.Total,
+            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing,
+            errorVerbosityReread: errorVerbosityReread, slowStatementsDropped: slowDropped, csvDiscards: csvDiscards), chunk.Value.ReadAgain);
     }
 
-    private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry)> StoreAsync(
+    /// <summary>
+    /// The login the service monitors the target as, read from the connection string the run was given (#12086), so the wait sampler's
+    /// own sleep statements that login ran are left out of the slow-statement family. Null when no connection string came with the call.
+    /// </summary>
+    internal static string? MonitoringLoginOf(string? connectionString)
+        => string.IsNullOrEmpty(connectionString) ? null : new NpgsqlConnectionStringBuilder(connectionString).Username;
+
+    private async Task<(int Written, int ForeignZoneLines, CsvDiscardCounts CsvDiscards, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry, bool ErrorVerbosityReread, int SlowDropped)> StoreAsync(
         int serverId,
         string storageName,
         string text,
         bool logTimezoneIsUtc,
         bool pgLogUsesCsvlog,
+        PgLogErrorVerbosity logErrorVerbosity,
         RdsCsvlogCarry.CsvCarry carry,
         bool additionalDataPending,
         string heldEntry,
         string abandonedEntry,
         PgLogZoneCheck? zoneCheck,
+        string? monitoringLogin,
         RdsStorePhase store,
+        StrongBox<int> slowAllowance,
         CancellationToken cancellationToken)
     {
         List<PgLogEvent> events;
         int foreignZoneLines;
-        var csvRecordsDiscarded = 0;
+        var csvDiscards = default(CsvDiscardCounts);
         var nextCarry = RdsCsvlogCarry.CsvCarry.Empty;
         var nextEntry = string.Empty;
+        var errorVerbosityReread = false;
 
         if (pgLogUsesCsvlog)
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(carry.Partial))
             {
-                return (0, 0, 0, carry, nextEntry);
+                return (0, 0, default, carry, nextEntry, false, 0);
             }
 
             var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
             var entries = portion.Entries;
-            csvRecordsDiscarded = portion.RecordsDiscarded;
+            csvDiscards = portion.Discards;
             nextCarry = portion.Next;
 
             /* The SAME foreign-zone rule the stderr path applies below, via PgLogEventClassifier's own
@@ -303,13 +308,13 @@ public sealed class RdsLogEventIngestor
             var (kept, keptForeignZoneLines) = await PgLogNamedZone.FilterEntriesAsync(
                 entries, logTimezoneIsUtc, zoneCheck?.Setting, zoneCheck?.Resolver, cancellationToken);
             foreignZoneLines = keptForeignZoneLines;
-            events = _classifier.Classify(kept);
+            events = _classifier.Classify(kept, monitoringLogin);
         }
         else
         {
             if (string.IsNullOrEmpty(text) && heldEntry.Length == 0 && abandonedEntry.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry);
+                return (0, 0, default, nextCarry, nextEntry, false, 0);
             }
 
             /* #7186: the last entry of a portion RDS said had more pending may be cut before its DETAIL or STATEMENT
@@ -328,7 +333,7 @@ public sealed class RdsLogEventIngestor
 
             if (text.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry);
+                return (0, 0, default, nextCarry, nextEntry, false, 0);
             }
 
             /* Outside IngestAsync's tolerant catch, which covers the AWS FETCH: a zone refusal is a statement
@@ -341,15 +346,28 @@ public sealed class RdsLogEventIngestor
                (`statement: SELECT 'ERROR:  x'`) that the no-separator fallback would otherwise refuse. */
             var zones = await PgLogNamedZone.ResolveBodyAsync(
                 text, logTimezoneIsUtc, zoneCheck?.Setting, zoneCheck?.Resolver, cancellationToken);
-            events = _classifier.Classify(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, out foreignZoneLines);
+
+            /* #12078: a read whose entries are in the other format than logErrorVerbosity names is reported, so the
+               runner asks the target for the setting again; the setting still decides how these entries are read. */
+            var entries = PgLogEntryAssembler.Assemble(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, logErrorVerbosity, out foreignZoneLines);
+            errorVerbosityReread = PgLogEntryAssembler.SawTheOtherFormat(entries, logErrorVerbosity);
+            events = _classifier.Classify(entries, monitoringLogin);
         }
+
+        /* #12049: the slowest slow-statement rows of this read, up to the cycle's remaining allowance, are stored; the count left out reaches
+           the run's collection-log row under PgLogEventsCollector.SlowStatementsDroppedMeasurement, as on the self-hosted route. */
+        var slowDropped = PgSlowStatementCap.Apply(events, slowAllowance.Value);
+
+        /* #12120: what this pass keeps comes off the cycle's balance, so a later pass of the same cycle starts with the rest (and
+           with none once the cap is spent, when every slow row it reads is counted as left out). */
+        slowAllowance.Value -= events.Count(e => string.Equals(e.Family, PgLogFamilies.SlowStatement, StringComparison.Ordinal));
 
         if (events.Count == 0)
         {
-            return (0, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry);
+            return (0, foreignZoneLines, csvDiscards, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
         }
 
-        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry);
+        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvDiscards, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
     }
 
     /// <summary>

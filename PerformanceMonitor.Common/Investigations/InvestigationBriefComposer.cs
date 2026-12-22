@@ -9,23 +9,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Composes a Level 1 investigation brief (#5632 Phase A, plan sections 5 and 7, ruling R3): the request, its alerts with
-/// their context, the latest analysis findings with each remediation as a verdict and blockers (never a script), the tool
-/// calls to make next, the operator's notes and environment profile, earlier reports for the same server and family
-/// (labeled <c>unreviewed</c> and <c>self_attributed</c>), and recent monitoring-side changes.
+/// Composes a Level 1 investigation brief (#5632). Findings carry verdicts and blockers, never a remediation script.
+/// Earlier reports are labeled <c>unreviewed</c> and <c>self_attributed</c>.
 ///
-/// <para><b>Masking.</b> Every field passes <see cref="McpDataDetailMasker"/> at the configured <c>mcp.dataDetail</c>
-/// level before it is measured, through ONE masker per brief (<see cref="McpDataDetailMasker.ForAnswer"/>), so a login
-/// or host carries one number across the whole brief: alert context by its label, send errors as error text, every
-/// structured field by its key (so the kept fields stay: categories, times, names, verdicts, hashes, counts), and only
-/// the text an agent or a person wrote or engine prose that can quote collected text (an earlier report's root cause and
-/// summary, a note, the profile, a change's text, a finding's story) as free text. Under <c>full</c> nothing changes.
-/// The brief names the level it was composed under.</para>
+/// <para><b>Masking.</b> Every field passes <see cref="McpDataDetailMasker"/> at <c>mcp.dataDetail</c> through ONE masker
+/// per brief, so a login or host keeps one number. Structured fields are masked by key. Only text an agent or person
+/// wrote, or engine prose that can quote collected text, is masked as free text. <c>full</c> changes nothing.</para>
 ///
-/// <para><b>Budget.</b> At most <see cref="TotalCharCap"/> characters (about 6,000 tokens). Each string is cut at
-/// <see cref="FieldCharCap"/>; each section has its own cap; sections are filled in priority order (alerts, findings,
-/// next calls, notes, profile, earlier reports, recent changes), and each section is cut from its tail, so the oldest and
-/// lowest-value items go first. <c>truncated</c> names each cut and the tool that fetches what was cut.</para>
+/// <para><b>Budget.</b> At most <see cref="TotalCharCap"/> characters, strings cut at <see cref="FieldCharCap"/>,
+/// sections filled in priority order. <c>truncated</c> names each cut and the tool that fetches it.</para>
 /// </summary>
 public sealed class InvestigationBriefComposer
 {
@@ -612,12 +604,9 @@ public sealed class InvestigationBriefComposer
     }
 
     /// <summary>
-    /// #6007: the cross-family hints, from the request's frozen evidence alone. On a High CPU request (it has a
-    /// <c>top_statements</c> section), a query whose newer plan used at least <see cref="PlanHintFactor"/> times the CPU per
-    /// execution of an earlier plan of the same query points at the plan change. On a plan regression request (it has a
-    /// <c>regression_targets</c> section), a target whose bad plan used at least that much more than its good plan points at the
-    /// High CPU side. Evidence captured before the <c>plans</c> list existed, or a section that is not <c>ready</c> or does not
-    /// parse, gives no hint. The hints hold hashes, names and numbers the engine wrote, never collected text.
+    /// #6007: cross-family hints from the request's frozen evidence alone, on a <see cref="PlanHintFactor"/> times CPU per
+    /// execution gap between plans: High CPU points at the plan change, plan regression at High CPU. A section that is not
+    /// <c>ready</c>, does not parse or lacks <c>plans</c> gives none. Hints hold no collected text.
     /// </summary>
     internal static IReadOnlyList<PlanHint> PlanHints(InvestigationBriefRequest request, IReadOnlyList<InvestigationBriefEvidence>? evidence)
     {
@@ -717,9 +706,8 @@ public sealed class InvestigationBriefComposer
     }
 
     /// <summary>
-    /// One frozen evidence section as <c>get_investigation_evidence</c> serves it (#6033): the brief's own
-    /// <see cref="EvidenceNode"/> through the brief's masker and cut at <paramref name="mode"/>, with the section's state named
-    /// <c>status</c>. A <c>pending</c> section carries no content, whatever is stored.
+    /// One frozen evidence section as <c>get_investigation_evidence</c> serves it (#6033): the <see cref="EvidenceNode"/> through the
+    /// brief's masker and cut at <paramref name="mode"/>. A <c>pending</c> section carries no content, whatever is stored.
     /// </summary>
     internal static JsonObject EvidenceSection(InvestigationBriefEvidence evidence, McpDataDetail mode, PseudonymKey? key = null)
     {
@@ -783,10 +771,9 @@ public sealed class InvestigationBriefComposer
     }
 
     /// <summary>
-    /// Cuts the long strings of one alert node until it fits <paramref name="budget"/> (#6547): the detail text first, then the
-    /// send error and the context strings, then context items from the tail, and last the detail text itself. The metric, times,
-    /// value, threshold and muted flag are never touched. Counts each cut in <paramref name="cut"/>. False when even the bare
-    /// alert does not fit.
+    /// Cuts the long strings of one alert node until it fits <paramref name="budget"/> (#6547): detail text first, then the send
+    /// error and context strings, then context items from the tail, last the detail text itself. The metric, times, value,
+    /// threshold and muted flag are never touched. False when even the bare alert does not fit.
     /// </summary>
     private static bool ShrinkAlertToBudget(JsonObject node, int budget, CutCounter cut)
     {
@@ -1004,13 +991,9 @@ public sealed class InvestigationBriefComposer
         }, masker, cut, ("text", change.Text));
 
     /// <summary>
-    /// Masks <paramref name="node"/>'s structured fields by key through the field table (#5632 R3), so the kept fields
-    /// stay at every level: category, times, database and object names, verdicts, hashes, counts. Only
-    /// <paramref name="freeText"/>, the text a person or an agent wrote or engine prose that can quote collected text,
-    /// is masked as free text (<see cref="McpDataDetailMasker.FreeText"/>) and set in place of its <c>null</c>
-    /// placeholder, through <see cref="InvestigationFieldMasking.Mask"/>, the rule <c>get_investigation_reports</c> shares
-    /// (#5632 review round 2, M1). Then each string is cut at <see cref="FieldCharCap"/>. Under <c>full</c> only the cut
-    /// applies.
+    /// Masks structured fields by key (#5632) and <paramref name="freeText"/> as free text, through
+    /// <see cref="InvestigationFieldMasking.Mask"/>, which <c>get_investigation_reports</c> shares. Then strings are cut at
+    /// <see cref="FieldCharCap"/>. Under <c>full</c> only the cut applies.
     /// </summary>
     private static JsonObject Masked(
         JsonObject node, McpDataDetailMasker masker, CutCounter cut, params (string Key, string? Text)[] freeText)

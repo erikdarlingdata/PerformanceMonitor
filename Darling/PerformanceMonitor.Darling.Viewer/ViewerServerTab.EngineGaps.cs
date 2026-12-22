@@ -16,34 +16,27 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The "not collected here" note for a surface whose collector does not collect for this server. Two cases give it. The
-/// collector cannot run on the server's engine (an Azure SQL Database has no SQL Server Agent, no default trace, no
-/// sys.configurations list and so on). Or the collector has never run for the server, as on AWS RDS, where the collector's
-/// AppliesTo rule skips it without writing a row. A grid or chart fed by such a collector is empty for good, not for lack of
-/// activity, so it says so in the same words the Default Trace grid, the PostgreSQL panels and the MCP tools' not_collected
-/// answer already use.
+/// The "not collected here" note for a surface whose collector does not collect for this server, because it cannot run on
+/// the engine (an Azure SQL Database has no SQL Server Agent or default trace) or has never run (AWS RDS, where the
+/// collector's AppliesTo rule skips it without a row). The wording matches the Default Trace grid, the PostgreSQL panels
+/// and the MCP tools' not_collected answer.
 /// </summary>
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// The note a surface shows where <paramref name="collectorName"/> cannot run on this server's engine: the sentence
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> gives. Null anywhere the collector can run, including a
-    /// server whose engine has not been read yet, where the surface keeps its own empty-state text. <paramref name="awsRdsKind"/> is
-    /// <see cref="DarlingServer.AwsRdsKind"/> (#6894): on Amazon RDS the Agent collectors are closed by their own gate and never run,
-    /// so the note names RDS, as the MCP tools do, instead of the "possible cause" text that implies a setup step could fix it.
+    /// The note where <paramref name="collectorName"/> cannot run on this server's engine, from
+    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/>. Null where it can run or the engine has not been read yet.
+    /// <paramref name="awsRdsKind"/> (#6894): on Amazon RDS the Agent collectors never run, so the note names RDS as the MCP tools do.
     /// </summary>
     internal static string? EngineGapNote(
         string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind, int sqlMajorVersion = 0) =>
         CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion);
 
     /// <summary>
-    /// The text <see cref="CollectorRuntimePrecondition.GatedOffMessage"/> needs for this collector, or null for a collector
-    /// that does not use it. Only running_jobs does, with <see cref="CollectorRuntimePrecondition.RunningJobsPossibleCauses"/>:
-    /// the text the Darling MCP service's get_running_jobs answer passes, so both say the same thing about AWS RDS.
-    /// agent_status has the same AppliesTo rule, but its one viewer surface is the
-    /// Job History header chip, which has no empty-state text to hold a note. A collector that runs once at load (server_config,
-    /// trace_flags) must never use it: its "no longer invoked" arm compares the collector's last run with the server's last
-    /// collection, so a load-time collector would read as switched off a day after it ran.
+    /// The text <see cref="CollectorRuntimePrecondition.GatedOffMessage"/> needs for this collector, or null. Only running_jobs
+    /// and agent_alerts use it, so both say the same as the MCP tools about AWS RDS. A collector that runs once at load
+    /// (server_config, trace_flags) must never use it: its not-invoked arm compares the collector's last run with the
+    /// server's last collection, so a load-time collector would read as switched off a day after it ran.
     /// </summary>
     internal static string? SwitchedOffReasonsFor(string collectorName) =>
         string.Equals(collectorName, "running_jobs", StringComparison.Ordinal) ? CollectorRuntimePrecondition.RunningJobsPossibleCauses
@@ -52,21 +45,17 @@ public partial class ViewerServerTab
         : null;
 
     /// <summary>
-    /// The sentence for a collector that has no <c>collection_log</c> row for this server in all retained history, on a server
-    /// that has rows from other collectors. It is the one sentence every collector but running_jobs uses once its first-run
-    /// grace is over (see <see cref="EngineGapStateFromRuns"/>).
+    /// The sentence for a collector with no <c>collection_log</c> row for this server in all retained history, on a server
+    /// that has rows from other collectors, once its first-run grace is over (see <see cref="EngineGapStateFromRuns"/>).
     /// </summary>
     internal static string NeverRanNote(string serverName, string collectorName) =>
         $"The {collectorName} collector has not run for {serverName}, so this data is not collected for this server.";
 
     /// <summary>
-    /// What a surface's message element shows once its data is bound: the note text, and whether it is visible. The note shows
-    /// only when the surface has no rows and either the collector cannot run on this server's engine (the sentence from
-    /// <see cref="EngineGapNote"/>, which wins) or the collector has no run for it (<paramref name="collectorNeverRan"/>, with
-    /// <paramref name="neverRanNote"/> or <see cref="NeverRanNote"/> as the sentence; <see cref="EngineGapStateFromRuns"/> passes
-    /// the not-yet sentence there inside the first-run grace). A grid that has rows never shows it, because
-    /// rows prove the collector ran. On every other server (a collector that ran, or an engine not read yet) the element stays
-    /// collapsed, so nothing changes there.
+    /// The text and visibility of a surface's message element once its data is bound. The note shows only when the surface
+    /// has no rows and either the engine cannot run the collector (<see cref="EngineGapNote"/>, which wins) or the collector never ran
+    /// (<paramref name="collectorNeverRan"/>, with <paramref name="neverRanNote"/> or <see cref="NeverRanNote"/>). Rows prove the
+    /// collector ran, so a grid with rows never shows it.
     /// </summary>
     internal static (string Text, Visibility Visibility) EngineGapState(
         string serverName, int engineEdition, string? engineKind, string collectorName, int rowCount,
@@ -87,17 +76,14 @@ public partial class ViewerServerTab
         rowCount == 0 && EngineGapNote(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion) is null;
 
     /// <summary>
-    /// <see cref="EngineGapState"/> from the facts the viewer reads from <c>collection_log</c>: when the collector last ran
-    /// for this server, and when the server last and first collected anything. All null mean no read was made or the read
-    /// failed.
-    /// <para>running_jobs asks <see cref="CollectorRuntimePrecondition.GatedOffReaderMessage"/>, so its note is the MCP service's
-    /// answer for the same facts worded for a reader (#6764), first-run grace included. Every other collector shows a note only when it has no row
-    /// at all and the server has one: inside the collector's first-run grace the shared not-yet sentence
-    /// (<see cref="CollectorRuntimePrecondition.NotYetRunMessage"/>), and after it <see cref="NeverRanNote"/>. A row of any age
-    /// means the collector ran, so a collector that runs once at load never reads as switched off. The first collection has no
-    /// default, so a caller cannot drop the grace by leaving it out.</para>
-    /// <para><paramref name="outcomeNote"/> is <see cref="CollectorOutcomeNote"/> for the collector's latest run, or null. When it is
-    /// set it replaces the never-ran sentences, because a collector with a latest run has run (#6861).</para>
+    /// <see cref="EngineGapState"/> from <c>collection_log</c> facts. All null mean no read was made or it failed.
+    /// <para>running_jobs asks <see cref="CollectorRuntimePrecondition.GatedOffReaderMessage"/> (#6764), first-run grace included.
+    /// Other collectors show a note only with no row at all while the server has one:
+    /// <see cref="CollectorRuntimePrecondition.NotYetRunMessage"/>
+    /// inside the grace, <see cref="NeverRanNote"/> after. A row of any age means it ran. The first collection has no default,
+    /// so a caller cannot drop the grace.</para>
+    /// <para><paramref name="outcomeNote"/> (<see cref="CollectorOutcomeNote"/> of the latest run, or null) replaces the
+    /// never-ran sentences, since that collector has run (#6861).</para>
     /// </summary>
     internal static (string Text, Visibility Visibility) EngineGapStateFromRuns(
         string serverName, int engineEdition, string? engineKind, string collectorName, int rowCount,
@@ -128,12 +114,12 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// <see cref="EngineGapStateFromRuns"/> for one server, reading <c>collection_log</c> only when
-    /// <see cref="NeedsCollectorRunRead"/> says so, and not at all for a collector in <paramref name="collectorsSeenToRun"/>.
-    /// A read that fails leaves the surface on its own empty state: this note is a diagnostic, and it must not turn an empty
-    /// grid into a failed tab load. A read that sees the collector run adds it to <paramref name="collectorsSeenToRun"/> when
-    /// <see cref="RunSettlesNeverRanRule"/> says one run settles it, so a later refresh of the same empty surface makes no
-    /// read. <paramref name="readLastRun"/> is <see cref="ViewerDataService.GetCollectorLastRunAsync"/> on the live path, and <paramref name="readLatestOutcome"/> is <see cref="ViewerDataService.GetLatestCollectorOutcomeAsync"/> (#6861). It has no default, so a caller cannot leave a named skip unexplained by omitting it.
+    /// <see cref="EngineGapStateFromRuns"/> for one server. It reads <c>collection_log</c> only when
+    /// <see cref="NeedsCollectorRunRead"/> says, and not for a collector in <paramref name="collectorsSeenToRun"/>, to which it
+    /// adds when <see cref="RunSettlesNeverRanRule"/> allows. A failed read keeps the surface's empty state.
+    /// <paramref name="readLastRun"/> is <see cref="ViewerDataService.GetCollectorLastRunAsync"/> live.
+    /// <paramref name="readLatestOutcome"/> (#6861, <see cref="ViewerDataService.GetLatestCollectorOutcomeAsync"/>) has no default,
+    /// so a caller cannot leave a named skip unexplained.
     /// </summary>
     internal static async Task<(string Text, Visibility Visibility)> ReadEngineGapStateAsync(
         CollectorLastRunReader readLastRun, ISet<string>? collectorsSeenToRun, int serverId, string serverName,
@@ -205,10 +191,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The sentence for a collector whose latest run was a named skip such as PERMISSIONS: the MCP tools' <c>precondition</c>
-    /// answer (<see cref="CollectorRuntimePrecondition.CollectionOutcomeMessage"/>) worded for a reader, without its closing
-    /// paragraph for an MCP client (<see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>, #6861). The web
-    /// dashboard cuts the MCP answer at the same paragraph. Null for every other status, and for a run with none.
+    /// The sentence for a collector whose latest run was a named skip such as PERMISSIONS: the MCP <c>precondition</c> answer
+    /// (<see cref="CollectorRuntimePrecondition.CollectionOutcomeMessage"/>) without its closing paragraph for an MCP client
+    /// (<see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>, #6861). Null for every other status.
     /// </summary>
     internal static string? CollectorOutcomeNote(
         string serverName, string collectorName, string? status, string? errorMessage, DateTime? observedUtc) =>
@@ -217,9 +202,8 @@ public partial class ViewerServerTab
             : null;
 
     /// <summary>
-    /// What the tempdb file latency chart's note shows (#6861): the Azure SQL Database sentence from
-    /// <see cref="CollectorEngineCapability.TempDbFileIoNotCollectedMessage"/> while the chart has no points, and nothing on any
-    /// other engine or once points exist.
+    /// The tempdb file latency chart's note (#6861): the Azure SQL Database sentence from
+    /// <see cref="CollectorEngineCapability.TempDbFileIoNotCollectedMessage"/> while the chart has no points, else nothing.
     /// </summary>
     internal static (string Text, Visibility Visibility) TempDbFileIoGapState(string serverName, int engineEdition, int pointCount)
     {
@@ -237,8 +221,7 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// The read of when one collector last ran for one server and when that server last and first collected anything:
-    /// <see cref="ViewerDataService.GetCollectorLastRunAsync"/> on the live path, and a counting stand-in in a test, which is how
-    /// a test sees whether a read was made at all.
+    /// <see cref="ViewerDataService.GetCollectorLastRunAsync"/> on the live path, and a counting stand-in in a test.
     /// </summary>
     internal delegate Task<(DateTime? CollectorLastRunUtc, DateTime? ServerLastCollectedUtc, DateTime? ServerFirstCollectedUtc)> CollectorLastRunReader(
         int serverId, string collectorName);
@@ -251,9 +234,8 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Whether one read that saw <paramref name="collectorName"/> run settles the never-ran rule for good. <c>collection_log</c>
-    /// only gains rows, so a collector that has run stays "ran". Not so for a collector with a
-    /// <see cref="SwitchedOffReasonsFor"/> text (running_jobs): its "no longer invoked" arm compares its last run with the
-    /// server's last collection, so it needs a fresh read every time.
+    /// only gains rows, except for a collector with a <see cref="SwitchedOffReasonsFor"/> text (running_jobs): its not-invoked
+    /// arm compares its last run with the server's last collection, so it needs a fresh read every time.
     /// </summary>
     internal static bool RunSettlesNeverRanRule(string collectorName) => SwitchedOffReasonsFor(collectorName) is null;
 
@@ -268,10 +250,9 @@ public partial class ViewerServerTab
             () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0);
 
     /// <summary>
-    /// Fills a surface's message element once its data is bound, with what <see cref="EngineGapStateFromRuns"/> says for this
-    /// server.
+    /// Fills a surface's message element once its data is bound, with what <see cref="EngineGapStateFromRuns"/> says.
     /// </summary>
-    /// <param name="keepsOwnEmptyText">Whether the element has its own words to show when the surface is empty and no note applies
+    /// <param name="keepsOwnEmptyText">Whether the element has its own words for an empty surface with no note
     /// (the Trace Flags grid: "No trace flags are enabled"). The note's sentence replaces them where it applies.</param>
     private async Task ShowEngineGapAsync(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false)
     {

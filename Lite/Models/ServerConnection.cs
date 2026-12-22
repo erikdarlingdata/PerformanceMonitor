@@ -24,11 +24,7 @@ public class ServerConnection : INotifyPropertyChanged
     public string ServerName { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     
-    /// <summary>
-    /// Backward compatibility property for old servers.json files.
-    /// Returns true if authentication type is Windows.
-    /// Setter updates AuthenticationType for migration from old configs.
-    /// </summary>
+    /// <summary>Legacy servers.json flag. The setter maps old configs onto AuthenticationType.</summary>
     public bool UseWindowsAuth 
     { 
         get => AuthenticationType == AuthenticationTypes.Windows;
@@ -50,17 +46,11 @@ public class ServerConnection : INotifyPropertyChanged
     /// </summary>
     public string AuthenticationType { get; set; } = AuthenticationTypes.Windows;
 
-    /// <summary>
-    /// Service-principal application/client id (used as UserID for ServicePrincipal auth).
-    /// Non-secret; safe to persist in servers.json. The SP secret is NEVER stored here —
-    /// it lives only in Windows Credential Manager (DPAPI) via CredentialService.
-    /// </summary>
+    /// <summary>Service-principal client id. Non-secret. The secret lives only in Windows Credential Manager.</summary>
     public string? AzureClientId { get; set; }
 
     /// <summary>
-    /// Optional Microsoft Entra tenant id. Stored for display/future use only.
-    /// MDS resolves the tenant from the target server's AAD authority during the handshake,
-    /// so this is NOT injected into the connection string (no first-class SP tenant keyword).
+    /// Display-only. MDS resolves the tenant from the server's AAD authority, so it is not put in the connection string.
     /// </summary>
     public string? AzureTenantId { get; set; }
 
@@ -71,10 +61,8 @@ public class ServerConnection : INotifyPropertyChanged
     public string? ManagedIdentityClientId { get; set; }
 
     /// <summary>
-    /// Optional id of a <see cref="CredentialProfile"/> this server uses instead of inline per-server
-    /// credentials. When set, the profile supplies the auth type + credentials (the server keeps its own
-    /// connection facts: ServerName, DatabaseName, Encrypt, intent, etc.). null = today's per-server
-    /// behavior, unchanged and backward-compatible (old servers.json simply omits this field → null).
+    /// Id of a <see cref="CredentialProfile"/> that supplies the auth type and credentials instead of the inline fields.
+    /// Null = inline per-server auth.
     /// </summary>
     public string? CredentialProfileId { get; set; }
 
@@ -82,19 +70,15 @@ public class ServerConnection : INotifyPropertyChanged
     public DateTime CreatedDate { get; set; } = DateTime.Now;
 
     /// <summary>
-    /// <see cref="CreatedDate"/> in UTC: when this server was added, which is the first moment Lite could have
-    /// collected from it (#3967). It is what tells a server whose whole history has aged out of the archive
-    /// (Offline) from one that has never collected. The stored value is the adding machine's local clock, so
-    /// it is converted here once rather than at each reader. Not persisted.
+    /// <see cref="CreatedDate"/> in UTC, converted once from the adding machine's local clock. It is the first moment Lite
+    /// could have collected from this server (#3967), which separates Offline from never collected. Not persisted.
     /// </summary>
     [JsonIgnore]
     public DateTime RegisteredAtUtc => CreatedDate.ToUniversalTime();
 
     /// <summary>
-    /// When Lite last connected to this server, or null for "never" (#9761). A hand-edited servers.json can carry
-    /// <c>"LastConnected": null</c>, which reads as null instead of failing the whole file
-    /// (<see cref="LastConnectedJsonConverter"/>). Readers order by it (null sorts last when newest comes first) and the
-    /// Manage Servers grid shows null as blank.
+    /// Last connection, or null for "never" (#9761). A hand-edited servers.json may carry <c>"LastConnected": null</c>
+    /// (<see cref="LastConnectedJsonConverter"/>). Null sorts last when newest comes first.
     /// </summary>
     [JsonConverter(typeof(LastConnectedJsonConverter))]
     public DateTime? LastConnected { get; set; } = DateTime.Now;
@@ -120,17 +104,14 @@ public class ServerConnection : INotifyPropertyChanged
     public decimal MonthlyCostUsd { get; set; } = 0m;
 
     /// <summary>
-    /// #1236: per-server override for the alert delivery mode (deadlock/blocking notifications).
-    /// null = inherit the global AlertDeliveryMode setting; Summary/PerEvent forces that mode for
-    /// this server regardless of the global default (e.g. Per-event for one noisy prod box, Summary
-    /// everywhere else). Resolved via <see cref="PerformanceMonitor.Notifications.AlertDeliveryModeResolver"/>.
+    /// #1236: per-server alert delivery mode. Null inherits the global setting.
+    /// Resolved via <see cref="PerformanceMonitor.Notifications.AlertDeliveryModeResolver"/>.
     /// </summary>
     public AlertNotificationMode? AlertDeliveryModeOverride { get; set; }
 
     /// <summary>
-    /// Optional database name for the initial connection.
-    /// Required for Azure SQL Database (which doesn't allow connecting to master).
-    /// Leave empty for on-premises SQL Server (defaults to master).
+    /// Database for the initial connection. Required for Azure SQL Database (no connecting to master).
+    /// Empty on-premises defaults to master.
     /// </summary>
     public string? DatabaseName { get; set; }
 
@@ -141,9 +122,8 @@ public class ServerConnection : INotifyPropertyChanged
     public string? UtilityDatabase { get; set; }
 
     /// <summary>
-    /// When true, sets ApplicationIntent=ReadOnly on the connection string.
-    /// Required for connecting to AG listener read-only replicas and
-    /// Azure SQL Business Critical / Managed Instance built-in read replicas.
+    /// Sets ApplicationIntent=ReadOnly. Required for AG listener read-only replicas and Azure SQL
+    /// Business Critical / Managed Instance built-in read replicas.
     /// </summary>
     public bool ReadOnlyIntent { get; set; } = false;
 
@@ -154,38 +134,28 @@ public class ServerConnection : INotifyPropertyChanged
     public bool MultiSubnetFailover { get; set; } = false;
 
     /// <summary>
-    /// #6254: a readable replica (host[,port] or an AG listener name) to read Query Store from, so the heavy Query Store
-    /// reads spare the primary. Null or blank = off, and the server reads Query Store from its own connection as before.
-    /// Saved in servers.json with the rest of the server; an older file without the field loads it as null. The replica is
-    /// reached with this server's own login, password, encryption and timeouts (see
+    /// #6254: readable replica (host[,port] or AG listener name) to read Query Store from, sparing the primary. Null or blank = off.
+    /// Reached with this server's own login, password, encryption and timeouts (see
     /// <see cref="ResolveQueryStoreReplicaConnectionString"/>), so it must accept the same login.
     /// </summary>
     public string? QueryStoreReplica { get; set; }
 
     /// <summary>
-    /// User databases to skip in per-database collectors (query_store, file_io_stats, etc.).
-    /// System databases (master/tempdb/model/msdb) and the connection database itself are always
-    /// excluded by the collectors and aren't represented here.
+    /// User databases skipped by per-database collectors. System databases and the connection database
+    /// are always excluded and not listed here.
     /// </summary>
     public System.Collections.Generic.List<string> ExcludedDatabases { get; set; } = new();
 
     /// <summary>
-    /// #7639: on Azure SQL Database, the databases that get Extended Events sessions (deadlock, blocked process, client
-    /// timeout, long query completions), each a database-scoped session that Azure caps per pool. Empty = every database,
-    /// which is how it worked before this setting. When set, only these get a session; <see cref="ExcludedDatabases"/> still
-    /// applies and wins. A server-scoped session on a box SQL Server covers every database and ignores this. A session this
-    /// install made in a database left off the list is left in place, never dropped. The ownerless legacy long-query session
-    /// is dropped in every database. Saved in servers.json; an older file
-    /// without the field loads it as empty.
+    /// #7639: on Azure SQL Database, the databases that get database-scoped Extended Events sessions (Azure caps them per pool).
+    /// Empty = every database. <see cref="ExcludedDatabases"/> still applies and wins. A session in a database left off the list
+    /// is kept, except the ownerless legacy long-query session, which is dropped everywhere. Ignored on box SQL Server.
     /// </summary>
     public System.Collections.Generic.List<string> XeSessionDatabases { get; set; } = new();
 
     /// <summary>
-    /// #1319: the per-server global database FILTER (display-only). When non-empty, database-scoped
-    /// views (query grids, blocking, per-DB config, trends/slicers/heatmap) show only these databases;
-    /// empty = "All" (today's behavior). Distinct from <see cref="ExcludedDatabases"/>, which is
-    /// collector-side ("don't COLLECT these") — this changes nothing about what is collected, only what
-    /// the viewer displays. Persisted in servers.json so a chosen subset stays sticky per server.
+    /// #1319: per-server display-only database filter. Empty = All. Unlike <see cref="ExcludedDatabases"/>
+    /// it changes nothing about what is collected.
     /// </summary>
     public System.Collections.Generic.List<string> ViewFilterDatabases { get; set; } = new();
 
@@ -222,9 +192,8 @@ public class ServerConnection : INotifyPropertyChanged
     public string AuthenticationDisplay => AuthenticationDisplayFor(AuthenticationType);
 
     /// <summary>
-    /// The same label for a mode this class does not have an instance of — the bulk-add belt names
-    /// the mode it is refusing, and building a throwaway <see cref="ServerConnection"/> to ask would
-    /// be the second copy of this switch that the two-build-site comments keep warning about.
+    /// The same label for a mode with no instance, so the bulk-add belt can name the mode it refuses
+    /// without a second copy of this switch.
     /// </summary>
     /// <param name="authenticationType">One of the <see cref="AuthenticationTypes"/> constants.</param>
     public static string AuthenticationDisplayFor(string? authenticationType) => authenticationType switch
@@ -269,25 +238,17 @@ public class ServerConnection : INotifyPropertyChanged
     public string? UnreachableReason { get; set; }
 
     /// <summary>
-    /// The sentence saying this server's host is not the one the current Windows user confirmed for it (see
-    /// <c>ServerHostBindings</c>), shown first in the sidebar tooltip; null when the host is confirmed. Never saved:
-    /// servers.json is shared, and the answer differs per user.
+    /// Sentence saying this server's host is not the one the current Windows user confirmed (see <c>ServerHostBindings</c>).
+    /// Null when confirmed. Never saved: servers.json is shared and the answer differs per user.
     /// </summary>
     [JsonIgnore]
     public string? HostChangeNotice { get; set; }
 
     /// <summary>
-    /// The sidebar row's status, as a VALUE — the same <see cref="ServerCardStatus"/> the Overview card
-    /// renders (#2458). This row used to derive its own copy of the four-word ladder from this same flag
-    /// pair, on a different type, on a different surface: the sidebar and the card could therefore say
-    /// different things about one server and nothing would notice. Both now read
-    /// <see cref="ServerCardStatusRules.Classify"/>, which is the collapse #2429 argued for — with one
-    /// discriminant there is no flag combination left for the renderings to disagree about.
-    ///
-    /// <para><c>HasCollectorErrors</c> is <c>bool?</c> here and <c>bool</c> on the card, so "not yet
-    /// determined" folds to false. That is the string ladder's own reading, kept deliberately rather than
-    /// inherited by accident: a server whose collector health nobody has established yet is not a server
-    /// reporting failing collectors, and painting it amber would say it was.</para>
+    /// Sidebar status, the same <see cref="ServerCardStatus"/> the Overview card shows (#2458), both from
+    /// <see cref="ServerCardStatusRules.Classify"/> (#2429).
+    /// <para><c>HasCollectorErrors</c> is <c>bool?</c> here and <c>bool</c> on the card: "not yet determined" reads as false,
+    /// because unestablished collector health is not failing collectors.</para>
     /// </summary>
     [JsonIgnore]
     public ServerCardStatus CardStatus => ServerCardStatusRules.Classify(IsOnline, HasCollectorErrors == true, IsEnabled);
@@ -300,18 +261,8 @@ public class ServerConnection : INotifyPropertyChanged
     public string DotStatus => CardStatus.Word();
 
     /// <summary>
-    /// What the dot means, for the ToolTip the sidebar Ellipse carries (#2458, answering #2422 one surface
-    /// over). The dot is the thing a reader points at first, and until now it was a coloured circle with no
-    /// way to ask what it meant — the same complaint #2429 answered on the viewer's card and #2451 on Lite's.
-    /// The first line is <see cref="ServerCardStatusRules.Headline"/>, so it is word-for-word what the
-    /// Overview card says for that state.
-    ///
-    /// <para>The middle line is the one this surface specifically needs. #2457 deliberately kept collection
-    /// freshness OUT of the status word and gave it its own banded row on the card; the sidebar has no such
-    /// row and <see cref="ServerConnection"/> carries no last-collection time to build one from, so a green
-    /// dot here is a connection answer being read in a place that offers no freshness answer at all. Saying
-    /// so — and naming where the freshness answer lives — is what stops the reader inferring one from the
-    /// other, which is the #2429/#2422 conflation in miniature.</para>
+    /// ToolTip for the sidebar dot (#2458). The first line is <see cref="ServerCardStatusRules.Headline"/>, word for word the card's.
+    /// The middle line says the dot is a connection answer, not freshness, which the card carries in its own banded row (#2457).
     /// </summary>
     [JsonIgnore]
     public string DotTooltip => string.Join("\n",
@@ -340,9 +291,7 @@ public class ServerConnection : INotifyPropertyChanged
     private string? _installedVersion;
 
     /// <summary>
-    /// PerformanceMonitor Lite app version monitoring this server (e.g., "2.10.0").
-    /// Populated by the Manage Servers window. Not persisted — runtime-only display field.
-    /// Same value for every row since one Lite process monitors all servers.
+    /// Lite version monitoring this server (e.g., "2.10.0"). Runtime-only, not persisted.
     /// </summary>
     [JsonIgnore]
     public string? InstalledVersion
@@ -359,9 +308,7 @@ public class ServerConnection : INotifyPropertyChanged
     private bool _isSilenced;
 
     /// <summary>
-    /// True when a whole-server alert silence is active for this server (#2031). Runtime-only (not persisted);
-    /// drives the sidebar row's muted-bell glyph so a silenced server does not look healthy-quiet. Set by the
-    /// status poll from <c>AlertStateService</c> and flipped immediately by the Silence/Unsilence handlers.
+    /// A whole-server alert silence is active (#2031). Runtime-only. Drives the sidebar muted-bell glyph.
     /// </summary>
     [JsonIgnore]
     public bool IsSilenced => _isSilenced;
@@ -378,11 +325,8 @@ public class ServerConnection : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>
-    /// The immutable, atomic resolution tuple fed to <see cref="ApplyAuthentication"/>. It is sourced
-    /// ENTIRELY from one place — either entirely from a credential profile or entirely from this
-    /// server's own inline fields — never mixed field-by-field. This atomic shape is what structurally
-    /// prevents a wrong-identity build (e.g. a profile secret combined with the server's stale
-    /// AzureClientId). See <see cref="ResolveAuth"/>.
+    /// The atomic tuple fed to <see cref="ApplyAuthentication"/>, taken entirely from a credential profile or entirely from
+    /// this server's inline fields, never mixed, so a profile secret cannot pair with a stale AzureClientId. See <see cref="ResolveAuth"/>.
     /// </summary>
     private readonly record struct ResolvedAuth(
         string AuthType,
@@ -392,16 +336,8 @@ public class ServerConnection : INotifyPropertyChanged
         string? ManagedIdentityClientId);
 
     /// <summary>
-    /// Resolves the single auth tuple for this server, fail-closed (§2, B-2/B-3).
-    /// <list type="bullet">
-    /// <item>No profile (<see cref="CredentialProfileId"/> == null) → tuple sourced entirely from this
-    /// server's own inline fields (today's behavior, regression-identical).</item>
-    /// <item>Profile in effect, profile FOUND → tuple sourced entirely from the profile (its AuthType,
-    /// its non-secret fields, secret from <c>profile_{id}</c>). NEVER reads any <c>this.*</c> auth field.</item>
-    /// <item>Profile in effect, profile MISSING → THROWS "credential profile '{id}' not found". A closed
-    /// branch with NO fall-through to the server-self path — a dangling profile must never silently
-    /// connect under the server's own stale inline auth.</item>
-    /// </list>
+    /// Resolves the auth tuple, fail-closed. No profile: this server's inline fields. Profile found: the profile only, never a
+    /// <c>this.*</c> auth field. Profile missing: throws "credential profile '{id}' not found", with no fall-through to inline auth.
     /// </summary>
     private ResolvedAuth ResolveAuth(CredentialService credentialService, IProfileLookup? profileLookup)
     {
@@ -441,6 +377,12 @@ public class ServerConnection : INotifyPropertyChanged
                         ServerCredentialIds.WarnPasswordMissing(Id, DisplayName);
                     }
                 }
+            }
+            else if (AuthenticationType == AuthenticationTypes.EntraMFA && ServerCredentialIds.Allows(Id, DisplayName)
+                && credentialService.TryReadCredential(Id, out var saved, out _) == CredentialReadOutcome.Found && saved.HasValue)
+            {
+                /* #12595: the saved user name is the sign-in window's account hint. Entra MFA saves no password, and none is read. */
+                username = saved.Value.Username;
             }
             // ManagedIdentity fetches no credential (no secret).
 
@@ -490,10 +432,8 @@ public class ServerConnection : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Builds the connection string for this server, resolving credentials from a profile (when
-    /// <see cref="CredentialProfileId"/> is set) or from this server's own inline fields otherwise.
-    /// This is the single resolution entry point; the removed instance overloads used to expose a
-    /// <see cref="CredentialService"/>-only path that could silently bypass a profile.
+    /// Builds the connection string from the credential profile when <see cref="CredentialProfileId"/> is set, else from the
+    /// inline fields. The single resolution entry point, so no path bypasses a profile.
     /// </summary>
     internal static string ResolveConnectionString(
         ServerConnection server,
@@ -505,10 +445,8 @@ public class ServerConnection : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// #6254: the connection string for the Query Store replica: this server's own resolved string with the host replaced by
-    /// <see cref="QueryStoreReplica"/> and <c>ApplicationIntent=ReadOnly</c>. Login, password, encryption, certificate trust,
-    /// database and timeouts are the server's own, so a replica that takes the same login needs nothing more. Null when the
-    /// setting is empty: the caller then reads from the primary and opens nothing. Builds a string only; it opens no connection.
+    /// #6254: this server's resolved connection string with the host replaced by <see cref="QueryStoreReplica"/> and
+    /// <c>ApplicationIntent=ReadOnly</c>. Null when the setting is empty. Builds a string only, opens no connection.
     /// </summary>
     internal static string? ResolveQueryStoreReplicaConnectionString(
         ServerConnection server,
@@ -564,13 +502,9 @@ public class ServerConnection : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Like <see cref="ResolveConnectionString"/> but targets an explicitly named database (#2407).
-    ///
-    /// <para>Separate from <see cref="ResolveUtilityConnectionString"/> because it answers a different
-    /// question. That one asks "where is the community proc installed" and is a per-server setting; this one
-    /// asks "which database must the connection be opened in for the read to be legal", which on Azure SQL
-    /// Database is always the database being read — it has no cross-database execution, so a proc taking a
-    /// @database_name parameter can only ever be handed its own.</para>
+    /// Like <see cref="ResolveConnectionString"/> but targets an explicitly named database (#2407). Azure SQL Database has no
+    /// cross-database execution, so a proc taking @database_name can only be handed its own database, which
+    /// <see cref="ResolveUtilityConnectionString"/> (a per-server setting) does not guarantee.
     /// </summary>
     internal static string ResolveConnectionStringForDatabase(
         ServerConnection server,
@@ -591,17 +525,15 @@ public class ServerConnection : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Builds the connection string with the given credentials.
-    /// Used by tests for the server-self shape; production paths go through
-    /// <see cref="ResolveConnectionString"/>, which supplies the resolved tuple.
+    /// Builds the connection string with the given credentials, for tests of the server-self shape.
+    /// Production goes through <see cref="ResolveConnectionString"/>.
     /// </summary>
     internal string BuildConnectionString(string? username, string? password)
         => BuildConnectionString(new ResolvedAuth(AuthenticationType, username, password, AzureClientId, ManagedIdentityClientId));
 
     /// <summary>
-    /// The encryption option a stored mode builds. The one mapping, used here and by the Add Server window and <c>--add-server</c>
-    /// (through <c>ServerEntryRules</c>). Fail closed: an unknown or blank mode (legacy or hand-edited servers.json) must not
-    /// silently drop to an unencrypted, cert-unvalidated connection, so it is Mandatory, the same default the UI uses.
+    /// The encryption option a stored mode builds, shared with the Add Server window and <c>--add-server</c> (through <c>ServerEntryRules</c>).
+    /// Fails closed: an unknown or blank mode (legacy or hand-edited servers.json) is Mandatory, never unencrypted.
     /// </summary>
     internal static SqlConnectionEncryptOption EncryptOptionFor(string? encryptMode) => encryptMode switch
     {
@@ -636,9 +568,8 @@ public class ServerConnection : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Applies the authentication-mode keywords (IntegratedSecurity / Authentication / UserID /
-    /// Password) to a connection-string builder. Shared by <see cref="BuildConnectionString"/> and
-    /// the Add/Edit dialog's Test-Connection builder so the two build sites never diverge.
+    /// Applies the authentication-mode keywords to a connection-string builder. Shared by <see cref="BuildConnectionString"/>
+    /// and the Add/Edit dialog's Test-Connection builder so the two build sites never diverge.
     /// </summary>
     /// <param name="builder">The builder to mutate.</param>
     /// <param name="authenticationType">One of the <see cref="AuthenticationTypes"/> constants.</param>
@@ -759,10 +690,8 @@ public class ServerConnection : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Checks if credentials are available for this server (profile-aware, N-1).
-    /// When a profile is referenced, reflects the profile's stored-secret state (SP/SQL → the
-    /// <c>profile_{id}</c> key; MI → true); a dangling profile reference reports false. Otherwise
-    /// reflects the per-server <c>this.Id</c> key, matching the legacy behavior.
+    /// Whether credentials are available for this server. With a profile it reflects the profile's stored secret
+    /// (SP/SQL: the <c>profile_{id}</c> key, MI: true), and a dangling profile reports false. Otherwise it reflects the <c>this.Id</c> key.
     /// </summary>
     public static bool HasStoredCredentials(
         ServerConnection server,
@@ -783,12 +712,8 @@ public class ServerConnection : INotifyPropertyChanged
             return credentialService.CredentialExists(ProfileManager.ProfileCredentialId(profile.Id));
         }
 
-        // Zero-touch auth modes need no stored secret. EntraDefaultCredential belongs here for a
-        // reason unlike the other three: its credential exists, but it lives outside this app
-        // entirely (an az login session, the environment, a managed identity), so there is nothing
-        // for Credential Manager to hold and nothing for this check to look for. EntraDeviceCode is
-        // a fifth reason again: its credential does not exist until the user creates it, in a
-        // browser, per sign-in - there is nothing to store even in principle.
+        // Zero-touch modes need no stored secret. EntraDefaultCredential's credential lives outside this app (az login,
+        // the environment, a managed identity). EntraDeviceCode's does not exist until the user signs in through a browser.
         if (server.AuthenticationType == AuthenticationTypes.Windows ||
             server.AuthenticationType == AuthenticationTypes.EntraMFA ||
             server.AuthenticationType == AuthenticationTypes.ManagedIdentity ||
@@ -804,10 +729,9 @@ public class ServerConnection : INotifyPropertyChanged
 }
 
 /// <summary>
-/// #9761: reads <see cref="ServerConnection.LastConnected"/> so that a JSON null (or the earliest date) means "never" and costs
-/// only that field: a null the reader refused would reject the whole servers.json and send Lite to the backup's list.
-/// "Never" is written back as the earliest date, an ordinary value that every build reads, so a file saved here still loads
-/// in an older build and in a reader whose field is not nullable.
+/// #9761: reads <see cref="ServerConnection.LastConnected"/> so a JSON null (or the earliest date) means "never" and costs only that
+/// field, where a refused null would reject the whole servers.json. "Never" is written as the earliest date so older builds and
+/// non-nullable readers still load the file.
 /// </summary>
 internal sealed class LastConnectedJsonConverter : JsonConverter<DateTime?>
 {

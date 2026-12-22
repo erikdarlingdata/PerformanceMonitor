@@ -49,11 +49,11 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, rememberEngine, rememberedServerId, rememberServerId } from "../viewer-local.js";
-import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
+import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberHeaderHeightAt, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedHeaderHeightAt, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
-import { serverTabsFor, isPostgresTarget, findServerTab, tabNote } from "./server-tabs.js";
-import { metricBands } from "./fleet.js";
+import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
+import { metricBands, metricBandsPending } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
 import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
@@ -188,6 +188,15 @@ export function serverIsOffline(server) {
 export function serverIsAurora(server) {
   const remembered = lastCard.get(server);
   return !!remembered && !!remembered.card && remembered.card.is_aurora === true;
+}
+
+/** The fields a loading stat panel resolves its hideWhen/showWhen tiles against (#12569): the remembered card's engine edition, else the one this browser
+ *  remembers for the server, else null. */
+export function serverPlaceholderData(server) {
+  const remembered = lastCard.get(server);
+  const fromCard = remembered && remembered.card ? remembered.card.engine_edition : null;
+  const edition = isEngineEdition(fromCard) ? fromCard : rememberedEngineEdition(server);
+  return edition === null ? null : { engine_edition: edition };
 }
 
 /** True when a remembered card is too old for a tab click to reuse; a card with no stamp is stale. */
@@ -354,7 +363,18 @@ export function renderServer(main, server, tabId, opts) {
   const title = el("h2", { text: server });
   const badgeSlot = el("span", { class: "server-band" });
   const engineSlot = el("span", { class: "server-engine" });
-  const whySlot = el("div", { class: "server-why" });
+  /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
+     no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
+  /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
+     named it PostgreSQL, or left an id for a server that is not (SQL Server). The sidebar's fleet read names the PostgreSQL ones (sidebar.js).
+     The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
+  const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
+  /* #12527: with no remembered height the placeholder holds the engine's usual extra chip too, and an engine nothing has named holds SQL Server's. */
+  const height = rememberedHeaderHeight(server);
+  const pendingEngine = height === null ? knownEngine || "sqlserver" : knownEngine;
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(pendingEngine, isRememberedReason(server), height === null)]);
+  /* #12486: a tile detail that wraps makes the band taller than its tile count, so the slot's minimum is the height the server's last band drew. */
+  if (!lastCard.has(server)) holdHeaderHeight(whySlot, height);
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -369,7 +389,13 @@ export function renderServer(main, server, tabId, opts) {
   ]);
 
   /* The bar and the note share one slot because both are decided by the same card. */
-  const tabsSlot = el("div", { class: "subtabs-slot" }, [loadingStrip()]);
+  /* #11930: the slot holds the tab bar's height (and the tab note's, for a tab that always has one) while the card that names the tabs is awaited.
+     #12568: a server remembered as PostgreSQL reserves the note its own registry gives the tab.
+     #12588: the note's reserve is the height it last drew for the tab and engine, and one line on a first visit. */
+  const rememberedPg = isRememberedPostgres(server);
+  const noteLine = tabAlwaysHasNote(tabId, rememberedPg);
+  const tabsSlot = el("div", { class: "subtabs-slot" + (noteLine ? " with-note" : "") }, [loadingStrip()]);
+  if (noteLine) holdNoteHeight(tabsSlot, rememberedNoteHeight(noteHeightKey(tabId, rememberedPg)));
   /* The notice for a carried-over range this tab reads only part of (reachNoteText), between the tab bar and the panels. */
   reachSlot = el("div", { class: "reach-note-slot" });
   if (!keep && !inPlace) {
@@ -384,6 +410,9 @@ export function renderServer(main, server, tabId, opts) {
     mount(main, [head, whySlot, tabsSlot, reachSlot, gridNode]);
   }
   shellNodes = [head, whySlot, tabsSlot, reachSlot];
+  /* #12734: the badges and the database button land with the card and can wrap the range control onto a second line, so the head holds the height it last drew
+     at this viewport width (a width it never drew at holds nothing). Unlike the head's own width, it does not change when the page gains a vertical scrollbar. */
+  if (!lastCard.has(server)) holdHeaderHeight(head, rememberedHeaderHeightAt(headHeightKey(server), pageWidth()));
 
   /* Seen this server before? Then its engine is already known and the page paints now — no loading strip, and
      the tab's panels start fetching in this tick, which is what keeps the 60s poll and a sub-tab click feeling
@@ -392,7 +421,7 @@ export function renderServer(main, server, tabId, opts) {
   let painted = null;
   /* The offline state the painted panels were built with (ctx.offline), so a fresh card that flips it repaints them. */
   let paintedOffline = false;
-  /* #8554: true while the panels on screen were started before the card arrived and the tab bar is not drawn yet. */
+  /* #8554: true while the panels and the tab bar on screen are the default set's, drawn before the card arrived (#11969). */
   let beforeCard = false;
   if (remembered) {
     fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, remembered.card, remembered.reason);
@@ -403,7 +432,7 @@ export function renderServer(main, server, tabId, opts) {
     /* The fleet roll-up of a big store takes a second or more, and the panels' reads need only the route's server. The card says
        which tab set the server has, so the reads start on the SQL Server tabs, the set an unclaimed server has always had, and the
        card's arrival below keeps those panels when it agrees, or draws the right set when it does not. */
-    painted = startPanelsBeforeCard(server, tabId);
+    painted = startPanelsBeforeCard(server, tabId, tabsSlot);
     beforeCard = true;
   }
 
@@ -419,10 +448,23 @@ export function renderServer(main, server, tabId, opts) {
       /* A newer render has started since this fetch went out — everything below writes module state or mounts
          into nodes this render no longer owns, so the only correct thing to do with a stale answer is drop it. */
       if (generation !== renderGeneration) return;
+      holdHeaderHeight(head, null);
+
+      /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay.
+         #12486: only a route that names no server forgets the stored height. A failed read says nothing about this server, so the height stays for the next visit. */
+      if (!card) {
+        const held = whySlot.firstChild;
+        if (held && held.classList && held.classList.contains("pending")) {
+          mount(whySlot, []);
+          if (found && (found.kind === "none" || found.kind === "ambiguous")) dropHeaderHeight(whySlot, server);
+          else holdHeaderHeight(whySlot, null);
+        }
+      }
 
       /* #8741: the fleet answered, and no one server answers to the route's name. The read API refuses or guesses on such a name,
          so the page says so and reads nothing, rather than drawing panels under a header it cannot fill. */
       if (found && (found.kind === "none" || found.kind === "ambiguous")) {
+        forgetHeaderHeight(headHeightKey(server));
         lastCard.delete(server);
         showUnknownServer(tabsSlot, gridNode, dot, unknownServerText(server, found));
         beforeCard = false;
@@ -437,7 +479,9 @@ export function renderServer(main, server, tabId, opts) {
         if (exactName && exactName !== server) {
           lastCard.set(exactName, { card, reason, at: Date.now() });
           rememberEngine(exactName, isPostgresTarget(card));
+          rememberReason(exactName, !!reason);
           rememberServerId(exactName, card.server_id);
+          rememberEngineEdition(exactName, card.engine_edition);
           const next = storeHash("#/server/" + encodeURIComponent(exactName)) + (tabId ? "/" + encodeURIComponent(tabId) : "");
           if (typeof history !== "undefined" && history.replaceState) history.replaceState(null, "", next);
           /* #9220: the panels started on the route's partial name read the same one server the exact name does (the read API resolves a name by
@@ -471,10 +515,14 @@ export function renderServer(main, server, tabId, opts) {
       if (card) {
         lastCard.set(server, { card, reason, at: Date.now() });
         rememberEngine(server, isPostgresTarget(card));
+        rememberReason(server, !!reason);
         rememberServerId(server, card.server_id);
+        rememberEngineEdition(server, card.engine_edition);
       }
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
+      if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
+      if (card && !isDatabaseFilterOpen()) rememberHeaderHeightAt(headHeightKey(server), head.offsetHeight, pageWidth());
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
          the two registries are module constants, so that comparison is exact — or when it flips the server's online
@@ -486,7 +534,7 @@ export function renderServer(main, server, tabId, opts) {
         painted = paintTabsKeeping(keep && !painted, tabsSlot, server, tabId, card, inPlace);
         paintedOffline = serverIsOffline(server);
       } else if (beforeCard) {
-        /* The card agrees with the set the panels were started on (#8554): draw the tab bar and notes around them, and read nothing again.
+        /* The card agrees with the set the panels were started on (#8554): draw the tab bar and notes again for the card, and read nothing again.
            #9220: a card that says the server is offline agrees too, unless the tab words something by it (readsOffline), so a stale server's
            first visit no longer aborts the reads in flight and sends each of them again. */
         painted = paintTabsKeeping(true, tabsSlot, server, tabId, card, inPlace);
@@ -533,17 +581,11 @@ function mayStartBeforeCard(server, tabId) {
   return !tabId || serverTabsFor(null).some((t) => t.id === tabId);
 }
 
-/** Start the tab's panels on the default tab set for a server with no card yet. The tab bar and its notes wait for the card, which
- *  says whether this is the set to show. Returns the registry the panels were built from, as paintTabs does. */
-function startPanelsBeforeCard(server, tabId) {
-  const tabs = serverTabsFor(null);
-  const tab = findServerTab(tabId, tabs);
-  current = { server, tab };
-  gridKey = server + "|" + (tabId || "");
-  /* The previous server's note slot is gone from the page: the notes draw with the tab bar, once the card is in. */
-  tabNoteSlot = null;
-  redrawPanels();
-  return tabs;
+/** Draw the tab bar, its note and the tab's panels on the default tab set for a server with no card yet (#8554, #11969). A card that
+ *  agrees changes nothing on screen, and one that does not swaps the bar and the panels together. Returns the registry the panels
+ *  were built from. */
+function startPanelsBeforeCard(server, tabId, tabsSlot) {
+  return paintTabs(tabsSlot, server, tabId, null);
 }
 
 /* paintTabs, leaving the panels the previous render drew in place when `keep`. The flag is raised only for this one
@@ -573,14 +615,79 @@ function paintTabs(tabsSlot, server, tabId, card) {
   const tab = findServerTab(tabId, tabs);
   current = { server, tab };
   gridKey = server + "|" + (tabId || "");
-  tabNoteSlot = el("div", { class: "tab-note-slot" }, [tabNote(tab, tabReach())]);
+  /* #11981: the card's arrival paints the tab bar again over the one drawn before it. The note slot, and the note in it, stay the same nodes
+     when the note's text is unchanged (showTabNote), so the grid under them does not move. */
+  if (!tabNoteSlot || tabNoteSlot.parentNode !== tabsSlot) {
+    tabNoteSlot = el("div", { class: "tab-note-slot" });
+    tabNoteKey = null;
+  }
+  showTabNote(tabNoteSlot, tab, tabReach());
   mount(tabsSlot, [subtabBar(server, tab, tabs), tabNoteSlot]);
+  tabNotePostgres = isPostgresTarget(card);
+  settleNoteHeight(tabsSlot, tabNoteSlot, tab, tabNotePostgres);
+  /* A card whose registry draws no note for a tab it does not mark as always noted gives up the room the slot held for one before the card arrived. */
+  if (card && !tabNoteSlot.firstChild && !tabAlwaysHasNote(tab.id, tabNotePostgres)) releaseNoteHeight(tabsSlot);
   redrawPanels();
   return tabs;
 }
 
 /* The two slots the tab's reach decides: its note (which names how far back the page shows) and the carried-over-range notice. */
 let tabNoteSlot = null;
+/* What the note in tabNoteSlot says (its text and the hover text behind its info mark), so the same note is not drawn again. */
+let tabNoteKey = null;
+
+/** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). True when the note was drawn again. */
+function showTabNote(slot, tab, reach) {
+  const note = tabNote(tab, reach);
+  const key = note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "";
+  if (key === tabNoteKey) return false;
+  tabNoteKey = key;
+  mount(slot, [note]);
+  return true;
+}
+
+/* The engine of the registry that drew the tab on screen, which keys its note's remembered height. */
+let tabNotePostgres = false;
+
+/** #12588: the key the height of a tab's note is remembered under, by the engine of the registry that draws the tab. */
+export function noteHeightKey(tabId, postgres) {
+  return (postgres ? "postgres/" : "sqlserver/") + tabId;
+}
+
+/** #12588: holds `px` as the height the slot reserves for the tab note. With no height held the slot reserves the one line its CSS names. */
+export function holdNoteHeight(slot, px) {
+  if (!px) return;
+  slot.style.setProperty("--tab-note-height", px + "px");
+  heldNoteSlots.add(slot);
+}
+
+/* The slots holding a note height now: a release touches the style of these only. */
+const heldNoteSlots = new WeakSet();
+
+/** #12588: gives up the slot's reserve for a note, the held height and the `with-note` class, so a tab that draws no note keeps no room for one. */
+function releaseNoteHeight(slot) {
+  dropHeldNoteHeight(slot);
+  slot.className = slot.className.replace(/\s*\bwith-note\b/, "");
+}
+
+/** #12588: drops the height the slot held for the note, so the drawn note's own content sets the slot's height and a resize that rewraps it leaves no gap. */
+function dropHeldNoteHeight(slot) {
+  if (slot && heldNoteSlots.delete(slot)) slot.style.removeProperty("--tab-note-height");
+}
+
+/** #12588: remembers the height the tab's note drew, so the next visit reserves that height before the card arrives and a note that drew differently replaces
+ *  it, and drops the slot's held height. A tab that drew no note forgets its height. A height that is not one (no layout, past the cap) is not remembered. */
+export function settleNoteHeight(tabsSlot, noteSlot, tab, postgres) {
+  dropHeldNoteHeight(tabsSlot);
+  const key = noteHeightKey(tab.id, postgres);
+  if (!noteSlot.firstChild) {
+    forgetNoteHeight(key);
+    return;
+  }
+  const px = Math.round(noteSlot.offsetHeight);
+  if (isNoteHeight(px)) rememberNoteHeight(key, px);
+}
+
 let reachSlot = null;
 
 /** Show the reach the catalog gave the tab on screen: the picker's longest choice, the tab note's number and the carried-over-range
@@ -593,7 +700,7 @@ function applyTabReach() {
     rangePicker.setReach(reach);
     offerReach(rangePicker);
   }
-  if (tabNoteSlot) mount(tabNoteSlot, [tabNote(tab, reach)]);
+  if (tabNoteSlot && showTabNote(tabNoteSlot, tab, reach)) settleNoteHeight(tabNoteSlot.parentNode, tabNoteSlot, tab, tabNotePostgres);
   if (reachSlot) {
     const note = reachNoteText();
     mount(reachSlot, note ? [noticeStrip(note)] : []);
@@ -653,7 +760,7 @@ function redrawPanels() {
   applyDatabaseFilter();
   /* #6793: the batch's signal rides in the tab's ctx too, for the tab files that read `ctx.signal` (the memory-grant charts, the overview strips,
      the recommendations list, the clerk and named trend draws). Without it each of them read on no signal on this page. */
-  const nodes = current.tab.build(current.server, { ...rangeContext(), offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), signal: panelAbort.signal });
+  const nodes = current.tab.build(current.server, { ...rangeContext(), offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal });
   /* #11848: a tab drawn from placeholders (lazy-panels.js) starts a panel's read when the panel comes within a screen height of the viewport.
      The first draw of the grid, and a range, filter or tab change, start the ones near at once and the rest as they come near. */
   if (hasLazyPanels(nodes)) {
@@ -883,4 +990,40 @@ export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card,
     /* current.server is the server this render drew (set at the top of renderServer), so a redraw of the same server keeps its open tiles. */
     clampTileDetails(metricBands(card), undefined, openTilesFor(current.server)),
   ]);
+  holdHeaderHeight(whySlot, null);
+}
+
+/* The header slots holding a height now: a release touches only these. */
+const heldHeaderSlots = new WeakSet();
+
+/** #12486, #12734: holds `px` as the slot's minimum height while the card loads, or releases the hold for null. The band's hold ends when fillServerHead
+ *  draws the band. The page head's ends when the fleet read answers, whatever it says: the answer callback releases it before anything else. */
+export function holdHeaderHeight(slot, px) {
+  if (px) {
+    slot.style.minHeight = px + "px";
+    heldHeaderSlots.add(slot);
+  } else if (heldHeaderSlots.delete(slot)) {
+    slot.style.minHeight = "";
+  }
+}
+
+/** #12486: ends the hold for a route that names no server and forgets the height, so the next visit holds none. */
+function dropHeaderHeight(slot, server) {
+  holdHeaderHeight(slot, null);
+  forgetHeaderHeight(server);
+}
+
+/** #12486: remembers the height the band drew, except while a tile is open: its list makes the band taller than the next load draws it. */
+export function rememberBandHeight(slot, server) {
+  if (openTilesFor(server).size === 0) rememberHeaderHeight(server, slot.offsetHeight);
+}
+
+/** #12734: the name the page head's height is remembered under, kept apart from the band's height of the same server. */
+export function headHeightKey(server) {
+  return "page-head|" + server;
+}
+
+/** #12734: the viewport width in whole pixels (0 with no window), the width the page head's remembered height is keyed on. */
+function pageWidth() {
+  return typeof window !== "undefined" ? window.innerWidth : 0;
 }

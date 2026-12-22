@@ -19,9 +19,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The custom-alert rule teardown (#3305): force-resolve a rule's open incidents, then delete the rule; and the name
-/// sanitizing its recovery rows use. In Storage so the Viewer's delete runs the web's own logic (#6390 S2b-B); the
-/// Service's <c>CustomAlertEvaluator</c> keeps forwarders for its many callers. Every deadline is a parameter.
+/// The custom-alert rule teardown (#3305): force-resolve a rule's open incidents, then delete the rule, and the name sanitizing its
+/// recovery rows use. In Storage so the Viewer's delete runs the web's logic (#6390 S2b-B). Every deadline is a parameter.
 /// </summary>
 public static class CustomAlertTeardown
 {
@@ -32,16 +31,12 @@ public static class CustomAlertTeardown
     public const string ReasonDeleted = "the rule was deleted";
 
     /// <summary>
-    /// Makes a user-authored rule name/description safe to render in a notification title and to write into
-    /// the <c>detail_text</c> that the viewer's mute-from-history pre-fill
-    /// (<see cref="AlertMuteContext.PopulateFromDetailText"/>) later parses. That parser splits
-    /// <c>detail_text</c> on <c>'\n'</c> and reads any line beginning with a <c>"Database: "</c> /
-    /// <c>"Query: "</c> / <c>"Wait Type: "</c> / <c>"Job Name: "</c> label into a mute pattern, so a crafted
-    /// name carrying <c>"\nDatabase: master"</c> could forge a mute-context field and spoof the pre-fill.
-    /// Collapsing every line break and control character (CR/LF/TAB/NEL and the Unicode line/paragraph
-    /// separators) to a single space guarantees the value stays one line that cannot begin a forged label
-    /// line, and the length cap bounds the other half of the problem. Runs of whitespace collapse and the
-    /// result is trimmed; returns "" for null/blank input so a render site falls back to the metric name.
+    /// Makes a user-authored rule name or description safe to render in a notification title and to write into the <c>detail_text</c> that
+    /// <see cref="AlertMuteContext.PopulateFromDetailText"/> parses. That parser reads any line beginning with a <c>"Database: "</c>,
+    /// <c>"Query: "</c>, <c>"Wait Type: "</c> or <c>"Job Name: "</c> label as a mute pattern, so a name carrying
+    /// <c>"\nDatabase: master"</c> could spoof the pre-fill. Every line break and control character (CR/LF/TAB/NEL and the Unicode
+    /// separators) collapses to a space, whitespace runs collapse, the result is trimmed and capped at the length. Returns "" for
+    /// null/blank input so a render site falls back to the metric name.
     /// </summary>
     public static string SanitizeDisplayText(string? value, int maxLength)
     {
@@ -96,11 +91,9 @@ public static class CustomAlertTeardown
         return builder.ToString();
     }
 
-    /// <summary>Every code point of the Unicode Format category (the bidirectional controls U+202A-202E and U+2066-2069,
-    /// the Arabic letter mark U+061C, the zero-width and mark characters U+200B-200F, U+2060-2064, U+FEFF, the tag
-    /// characters U+E0001 and U+E0020-E007F, and the rest), except the zero-width non-joiner U+200C and joiner U+200D,
-    /// which the spelling of Persian, Indic and emoji sequences needs; and the C1 controls (U+0080-009F except U+0085,
-    /// which the sanitizer already treats as a line break).</summary>
+    /// <summary>Every code point of the Unicode Format category (bidirectional controls, zero-width and mark characters, tag characters,
+    /// and the rest) except the zero-width non-joiner U+200C and joiner U+200D, which Persian, Indic and emoji sequences need, and the C1
+    /// controls (U+0080-009F except U+0085, which the sanitizer treats as a line break).</summary>
     public static bool IsInvisibleOrReordering(Rune rune)
     {
         var code = rune.Value;
@@ -118,22 +111,17 @@ public static class CustomAlertTeardown
     }
 
     /// <summary>
-    /// A rule's operator-typed name, judged by the statement filter (#5320, L4 of #5360). The name rides a resolution
-    /// row's title (the history row's metric_name) and, on the teardown row, its message; both rows go out to the
-    /// history store, so the name is judged there like the display name of a fired alert. The local log line and the
-    /// server name stay as they are (the log never leaves the machine; the server name is a routing key). The
-    /// " Resolved" suffix is added after the judgment, so a withheld name still reads as a resolution.
+    /// A rule's operator-typed name, judged by the statement filter (#5320, L4 of #5360). The name rides a resolution row's title and, on the
+    /// teardown row, its message, both of which go to the history store, so it is judged like a fired alert's display name. The " Resolved"
+    /// suffix is added after the judgment, so a withheld name still reads as a resolution.
     /// </summary>
     public static string JudgedRuleName(string safeName) => SensitiveStatements.Text(safeName) ?? safeName;
 
     /// <summary>
-    /// Writes ONE recovery/resolution row for a teardown (#3305) — the SAME resolve idiom
-    /// <see cref="DeliverResolveAsync"/> uses (<c>BuildResolutionRecord</c> + <c>AlertFiringLog.Resolved</c>),
-    /// but keyed off an already-known (rule, server) rather than a live evaluation, and stating WHY (deleted /
-    /// disabled / out of scope) rather than a threshold recovery. Static so both the delete path and the sweep
-    /// reconcile can call it. The rule name is newline-stripped + length-capped before it reaches
-    /// <c>detail_text</c>, so a crafted name cannot re-open the mute-from-history spoof on the recovery row.
-    /// Failure-isolated: an audit-row write must never break a delete or a sweep.
+    /// Writes one recovery row for a teardown (#3305), the resolve idiom <see cref="DeliverResolveAsync"/> uses
+    /// (<c>BuildResolutionRecord</c> + <c>AlertFiringLog.Resolved</c>), keyed off a known (rule, server) and stating why (deleted,
+    /// disabled, out of scope). The rule name is sanitized before it reaches <c>detail_text</c>, so a crafted name cannot re-open the
+    /// mute-from-history spoof. Failure-isolated: an audit-row write must never break a delete or a sweep.
     /// </summary>
     public static async Task WriteTeardownResolutionAsync(
         PgAlertHistoryStore historyStore, ILogger? logger,
@@ -147,14 +135,10 @@ public static class CustomAlertTeardown
 
         try
         {
-            // #3334: route the recovery-row write through the SECURITY DEFINER config.record_custom_alert_resolution
-            // (owner-privileged, EXECUTE-granted to viewer/mcp) so it succeeds on the least-privilege delete pools
-            // (mcp delete tool / viewer web DELETE), which may not INSERT config_alert_log directly -- the gap that
-            // silently dropped this row (#3305). The row maps the same way the DeliverResolveAsync/BuildResolutionRecord
-            // resolve does (title -> metric_name, message -> detail_text, zeroed values, unmuted), but is pinned to a
-            // NO-CHANNEL row (alert_sent false, notification_type 'none') -- UNLIKE the natural-clear resolve's 'tray':
-            // a teardown surfaces no operator notification, and the definer function must never let a grantee write a
-            // row claiming a delivery. That divergence is intentional; nothing pairs open/resolved on those columns.
+            // #3334: the recovery row goes through the SECURITY DEFINER config.record_custom_alert_resolution, so it succeeds on the
+            // least-privilege delete pools that may not INSERT config_alert_log (#3305). The row is pinned to a no-channel row
+            // (alert_sent false, notification_type 'none'), unlike the natural-clear resolve's 'tray': a teardown notifies nobody, and the
+            // definer function must never let a grantee write a row claiming a delivery. Nothing pairs open and resolved on those columns.
             await historyStore.RecordCustomAlertResolutionAsync(serverId, serverName, title, message);
         }
         catch (Exception ex)
@@ -165,15 +149,11 @@ public static class CustomAlertTeardown
     }
 
     /// <summary>
-    /// Force-resolves any OPEN incident of a rule and then deletes the rule (#3305). Reads the rule (for its
-    /// name) and its firing subjects and writes a recovery row for each BEFORE calling
-    /// <see cref="CustomAlertRuleStore.DeleteAsync"/> — because that delete's FK cascade drops the
-    /// <c>custom_alert_state</c> rows that say which (rule, server) pairs were firing, so the resolve must read
-    /// them first. Static (the MCP delete tool holds only the owner pool, not the singleton evaluator); the
-    /// evaluator's in-memory no-data map is pruned lazily on its next cache refresh. The resolve is best-effort
-    /// (its own failure isolation) so a resolve blip never blocks the delete the operator asked for.
-    /// <paramref name="commandTimeoutSeconds"/> is the deadline of the rule and state reads and the delete;
-    /// <paramref name="historyCommandTimeoutSeconds"/> that of the recovery-row writes.
+    /// Force-resolves any OPEN incident of a rule and then deletes the rule (#3305). The recovery rows are written BEFORE
+    /// <see cref="CustomAlertRuleStore.DeleteAsync"/> because its FK cascade drops the <c>custom_alert_state</c> rows that say which
+    /// (rule, server) pairs were firing. Static, since the MCP delete tool holds only the owner pool. The resolve is best-effort, so a
+    /// resolve blip never blocks the delete. <paramref name="commandTimeoutSeconds"/> is the deadline of the rule and state reads and
+    /// the delete, <paramref name="historyCommandTimeoutSeconds"/> that of the recovery-row writes.
     /// </summary>
     public static Task<CustomAlertRuleResult> ResolveAndDeleteRuleAsync(
         NpgsqlDataSource postgres, long ruleId, ILogger? logger,
@@ -183,9 +163,9 @@ public static class CustomAlertTeardown
             commandTimeoutSeconds, historyCommandTimeoutSeconds, cancellationToken);
 
     /// <summary>
-    /// The same resolve-then-delete over <paramref name="ruleStore"/> (#5915): a Level 2 agent delete passes a store bound to
-    /// the gate's transaction, so the delete commits with the journal row. The resolution rows are written on their own
-    /// connections before the delete, as they always were, so they stand if that transaction is later abandoned.
+    /// The same resolve-then-delete over <paramref name="ruleStore"/> (#5915): a Level 2 agent delete passes a store bound to the gate's
+    /// transaction, so the delete commits with the journal row. The resolution rows are written on their own connections before the
+    /// delete, so they stand if that transaction is abandoned.
     /// </summary>
     public static async Task<CustomAlertRuleResult> ResolveAndDeleteRuleAsync(
         NpgsqlDataSource postgres, CustomAlertRuleStore ruleStore, long ruleId, ILogger? logger,
@@ -195,14 +175,22 @@ public static class CustomAlertTeardown
         if (current is CustomAlertRuleResult.Ok ok && ok.Rule is not null)
         {
             var stateStore = new CustomAlertStateStore(postgres, commandTimeoutSeconds);
-            var firing = await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken);
-            if (firing.Count > 0)
+            try
             {
-                var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
-                foreach (var (serverId, serverName) in firing)
+                var firing = await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken);
+                if (firing.Count > 0)
                 {
-                    await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, ReasonDeleted);
+                    var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
+                    foreach (var (serverId, serverName) in firing)
+                    {
+                        await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, ReasonDeleted);
+                    }
                 }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning("Could not read the firing servers of custom alert rule {Rule}, deleting it without recovery rows: {Message}",
+                    ruleId, ex.Message);
             }
         }
 

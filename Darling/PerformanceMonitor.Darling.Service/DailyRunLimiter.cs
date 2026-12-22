@@ -16,14 +16,12 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// #4938, #4999: the limit on how many detached daily runs go at once, with a cap that can move while runs hold
-/// permits. A <see cref="SemaphoreSlim"/> cannot be resized, and the cap is derived from the store's connection
-/// pool and the sweep width (<see cref="DarlingWorker.DailyRunCapFor"/>), both of which an operator can change
-/// while the service is running.
+/// permits. A <see cref="SemaphoreSlim"/> cannot be resized, and the cap derives from the store's connection
+/// pool and the sweep width (<see cref="DarlingWorker.DailyRunCapFor"/>), which an operator can change at runtime.
 ///
-/// <para>Widening hands the new permits to the runs that are waiting, oldest first. Narrowing never takes a permit
-/// back from a run that holds one: the runs already going finish, and no run starts until fewer than the new cap
-/// are going. A waiting run is never dropped, and one that is cancelled while it waits leaves the queue and
-/// takes no permit. Waiters are served in the order they arrived.</para>
+/// <para>Widening hands the new permits to waiting runs, oldest first. Narrowing never takes a permit back from a
+/// run that holds one, and no run starts until fewer than the new cap are going. A cancelled waiter leaves the queue
+/// and takes no permit.</para>
 /// </summary>
 internal sealed class DailyRunLimiter
 {
@@ -87,8 +85,7 @@ internal sealed class DailyRunLimiter
 
     /// <summary>
     /// When the run that has waited longest started waiting, or null when none is waiting. With <see cref="Waiting"/>,
-    /// the size and the age of the permit backlog: on a fleet whose daily runs need more permit time than a day holds,
-    /// this is the cause a lost daily run names (<see cref="DescribeBacklog"/>).
+    /// it sizes the permit backlog for <see cref="DescribeBacklog"/>.
     /// </summary>
     internal DateTime? OldestWaitUtc
     {
@@ -102,10 +99,9 @@ internal sealed class DailyRunLimiter
     }
 
     /// <summary>
-    /// The permit backlog in words, for the line a refused daily run logs: how many runs are waiting for one of
-    /// <paramref name="cap"/> permits and how long the oldest has waited. It states the fleet's queue beside the skip and
-    /// does not name it as the cause: the limiter cannot say whether the refused collector's own previous run is one of the
-    /// waiters or is still executing.
+    /// The permit backlog in words, for the line a refused daily run logs: how many runs wait for one of
+    /// <paramref name="cap"/> permits and how long the oldest has waited. It does not name the queue as the cause, since the limiter
+    /// cannot say whether the refused collector's own previous run is a waiter or still executing.
     /// </summary>
     internal static string DescribeBacklog(int waiting, int cap, DateTime? oldestWaitUtc, DateTime nowUtc)
     {
@@ -169,10 +165,9 @@ internal sealed class DailyRunLimiter
     }
 
     /// <summary>
-    /// Takes a permit, waiting for one when all are in use. Ends with an <see cref="OperationCanceledException"/>
-    /// when <paramref name="cancellationToken"/> is cancelled while the run waits, and the run then holds
-    /// nothing. A run that is handed a permit at the moment of the cancel keeps it, as a semaphore does, and
-    /// must call <see cref="Release"/> once.
+    /// Takes a permit, waiting when all are in use. Throws <see cref="OperationCanceledException"/> when
+    /// <paramref name="cancellationToken"/> is cancelled while waiting, and the run then holds nothing. A run handed a permit
+    /// at the moment of the cancel keeps it, as a semaphore does, and must call <see cref="Release"/> once.
     /// </summary>
     internal async Task AcquireAsync(CancellationToken cancellationToken)
     {

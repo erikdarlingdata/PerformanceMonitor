@@ -22,13 +22,12 @@ public sealed partial class PgFactCollector
     /* #3896: $2 is the LOOKBACK start (AnalysisContext.LatestValueStartFor), not the window start. Without it
        the oldest snapshot is the oldest one the server has retained, and a dropped database's files
        stay in the sum until retention ages them out. */
-    /* #9049: the newest row per file among three snapshots of the lookback: the newest, the one just before it, and
-       the oldest. A file takes its row from the newest of the three that holds it. No index leads with the file key,
-       so the newest row per file over the whole lookback is a sort of every row in it: 6.4 million rows and 230,000
-       blocks for a server with 4,471 files sampled each minute, 2.6 seconds with four parallel workers and 6.5
-       without. The three times are scalar subqueries in an IN list, which is an index condition on
-       (server_id, collection_time) in an uncompressed chunk and a filter on the batch ranges of a compressed one, so
-       the read is 527 blocks and 13 ms at that size. Lite's DuckDbFactCollector carries the same statement. */
+    /* #9049: the newest row per file among three snapshots of the lookback: the newest, the one just before it, and the oldest. A file
+       takes its row from the newest of the three that holds it. No index leads with the file key, so the newest row per file over the whole
+       lookback sorts every row in it (6.4 million rows and 230,000 blocks for 4,471 files sampled each minute, 2.6 seconds with four
+       workers and 6.5 without). The three times are scalar subqueries in an IN list, an index condition on (server_id, collection_time) in an
+       uncompressed chunk and a filter on the batch ranges of a compressed one: 527 blocks and 13 ms at that size. Lite's DuckDbFactCollector
+       carries the same statement. */
     public const string DatabaseSizeSql = @"
 WITH newest AS (
     SELECT collection_time
@@ -76,37 +75,30 @@ SELECT SUM(size_mb) AS total_size_mb
 FROM latest
 WHERE rn = 1";
 
-    /* #5516: the cheap path for the sum DatabaseSizeSql computes. This reads only the newest snapshot
-       (the (server_id, collection_time) index serves MAX backward, then the rows by equality) and sums its
-       files.
+    /* #5516: the cheap path for the sum DatabaseSizeSql computes. It reads only the newest snapshot (the (server_id, collection_time) index
+       serves MAX backward) and sums its files.
 
-       DatabaseSizeSql also answers with a file's OLDER row when the newest snapshot lacks that file (a database
-       dropped or taken offline inside the lookback, or a per-database read that failed in the newest Azure SQL
-       Database sweep). No index leads with the file key, so no cheap read can find such a file's last row; this
-       read probes instead. It lists the files of the snapshot just before the newest and of the oldest one in the
-       lookback, and reports whether either has a file the newest snapshot lacks. The caller then runs
-       DatabaseSizeSql, which takes that file's row from the same two snapshots. A file that appears and vanishes
-       strictly between those two snapshots, and is in neither of them, is in no answer; a read of every row in the
-       lookback carries it for up to 24 hours as a ghost, and #3896 exists to age ghosts out. Columns: total_size_mb
-       (NULL with no qualifying row), dropped_out (true when DatabaseSizeSql must decide). */
-    /* #8570: EXCEPT, not NOT EXISTS over cur. The planner took the correlated form as a nested loop anti join of the
-       probed snapshots' files against the CTE's rows, one comparison per pair: 16 million of them, 2.1 seconds, on a
-       store holding 4,000 files for the server (a busy primary with 2,000 databases), growing with the square of
-       the file count. EXCEPT hashes the newest snapshot's keys once. The answer is the same for every file the
-       collector writes (both columns are always set). The one difference is a file with a NULL name: NOT EXISTS
-       never matched it, so it forced DatabaseSizeSql, while EXCEPT matches it with the newest snapshot's row of the
-       same NULL name and leaves the sum to this read. */
-    /* #8980, #9049: every file_io_stats reference here and in DatabaseSizeSql carries both ends of the lookback,
-       the ones whose snapshot time comes from a scalar subquery included. The planner excludes no chunk on a value
-       it does not have yet, so a reference without them plans every file_io_stats chunk the server has (121
-       six-hour chunks over 30 days: 96 ms of planning, against 3), and its cost grows with the table's retention,
-       not the lookback. Every snapshot time lies inside the lookback, so the bounds change no answer. */
-    /* #9049: the arm matches the two edge times with an IN list of scalar subqueries, not a join to a CTE of them.
-       A join leaves the planner a choice between a nested loop into the index and a hash join over every row of the
-       lookback, and only the hash join when a chunk of the lookback is compressed (a window that ends in the past)
-       or the plan is generic: 0.96 seconds and 85,000 blocks for 6.4 million rows, against 8 ms and 402 blocks. The
-       IN list is an index condition in an uncompressed chunk and a filter on the batch ranges of a compressed one,
-       under either plan. A snapshot time that does not exist is NULL and matches no row. */
+       DatabaseSizeSql also answers with a file's OLDER row when the newest snapshot lacks that file (a database dropped or taken offline
+       inside the lookback, or a per-database read that failed in the newest Azure SQL Database sweep). No index leads with the file key, so
+       no cheap read finds such a file's last row. This read probes instead: it lists the files of the snapshot just before the newest and of
+       the oldest in the lookback, and reports whether either has a file the newest lacks. The caller then runs DatabaseSizeSql, which takes
+       that file's row from the same two snapshots. A file that appears and vanishes strictly between those two is in no answer, where a read
+       of every row would carry it for up to 24 hours as a ghost (#3896 ages ghosts out). Columns: total_size_mb (NULL with no qualifying
+       row), dropped_out (true when DatabaseSizeSql must decide). */
+    /* #8570: EXCEPT, not NOT EXISTS over cur. The planner took the correlated form as a nested loop anti join of the probed snapshots' files
+       against the CTE's rows: 16 million comparisons, 2.1 seconds, on a store holding 4,000 files for the server, growing with the square of
+       the file count. EXCEPT hashes the newest snapshot's keys once. The answer is the same for every file the collector writes (both
+       columns are always set). A file with a NULL name differs: NOT EXISTS never matched it and forced DatabaseSizeSql, while EXCEPT matches it
+       with the newest snapshot's row of the same NULL name and leaves the sum to this read. */
+    /* #8980, #9049: every file_io_stats reference here and in DatabaseSizeSql carries both ends of the lookback, scalar-subquery snapshot
+       times included. The planner excludes no chunk on a value it does not have yet, so a reference without them plans every chunk the
+       server has (121 six-hour chunks over 30 days: 96 ms of planning, against 3), growing with retention. Every snapshot time lies inside
+       the lookback, so the bounds change no answer. */
+    /* #9049: the arm matches the two edge times with an IN list of scalar subqueries, not a join to a CTE of them. A join leaves the planner a
+       choice between a nested loop into the index and a hash join over every row of the lookback, and only the hash join when a chunk is
+       compressed (a window that ends in the past) or the plan is generic: 0.96 seconds and 85,000 blocks for 6.4 million rows, against 8 ms and
+       402 blocks. The IN list is an index condition in an uncompressed chunk and a filter on the batch ranges of a compressed one. A snapshot
+       time that does not exist is NULL and matches no row. */
     public const string DatabaseSizeNewestSql = @"
 WITH newest AS (
     SELECT collection_time
@@ -166,18 +158,14 @@ SELECT
     ) AS dropped_out";
 
     /// <summary>
-    /// Collects total database data size from file_io_stats.
-    /// Sums the latest size_mb across the database files seen within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see>
-    /// of the window's end (#3896) — a file not seen in that span belongs to a database that no longer exists.
-    /// The sum comes from the newest snapshot alone (#5516); when a file in the probed older snapshots is
-    /// missing from it, <see cref="DatabaseSizeSql"/> decides, and takes that file's size from the probed snapshot
-    /// that holds it: the one just before the newest, else the oldest in the lookback (#9049). Two differences from
-    /// a read of every row in the lookback are accepted. A file seen only in snapshots strictly between the two
-    /// probed ones is not carried as a ghost, where such a read carries it for up to 24 hours; that answer can also
-    /// reappear when the lookback's oldest snapshot later falls inside the file's life. And a dropped file whose
-    /// last sighting falls between the oldest snapshot and the one just before the newest counts at the oldest
-    /// snapshot's size, not at its last one. The total has no scoring weight, and #3896 treats such a ghost as not a
-    /// database anyway.
+    /// Collects total database data size from file_io_stats: the sum of the latest size_mb across the files seen within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896). A file not seen in that
+    /// span belongs to a database that no longer exists. The sum comes from the newest snapshot alone (#5516). When a file in the probed
+    /// older snapshots is missing from it, <see cref="DatabaseSizeSql"/> decides and takes that file's size from the probed snapshot that
+    /// holds it: the one just before the newest, else the oldest in the lookback (#9049). Two differences from a read of every row are
+    /// accepted: a file seen only strictly between the two probed snapshots is not carried as a ghost (and can reappear when the oldest
+    /// snapshot later falls inside its life), and a dropped file last seen between the oldest snapshot and the one before the newest counts
+    /// at the oldest snapshot's size. The total has no scoring weight, and #3896 treats such a ghost as not a database anyway.
     /// </summary>
     private async Task CollectDatabaseSizeFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -413,12 +401,11 @@ AND   collection_time <= $3";
 
             if (maxReserved > 0)
             {
-                /* #2515: against the CEILING where tempdb has one, against the current allocation where it does
-                   not (-1 unlimited, or 0 for a window collected before the ceiling was captured). reserved +
-                   unallocated is the files AS ALLOCATED, so on its own this fraction measures distance to the
-                   next autogrow — which reads as 96% full on an Azure SQL Database target holding one temp
-                   table. TempDbSpaceInfo.CapacityMb is the alert's twin of this, and the two must agree or
-                   analyze_server and the pager describe the same server differently. */
+                /* #2515: against the CEILING where tempdb has one, against the current allocation where it does not (-1 unlimited, or 0 for a
+                   window collected before the ceiling was captured). reserved + unallocated is the files AS ALLOCATED, so alone it measures
+                   distance to the next autogrow and reads 96% full on an Azure SQL Database target holding one temp table.
+                   TempDbSpaceInfo.CapacityMb is the alert's twin of this, and the two must agree or analyze_server and the pager describe the
+                   same server differently. */
                 var allocatedMb = maxReserved + minUnallocated;
                 var totalSpace = maxSizeMb > 0 ? Math.Max(maxSizeMb, allocatedMb) : allocatedMb;
                 var usageFraction = totalSpace > 0 ? maxReserved / totalSpace : 0;
@@ -498,13 +485,11 @@ AND   database_name NOT IN ('master', 'msdb', 'model', 'tempdb')
 /*SEC*/";
 
     /// <summary>
-    /// Collects the percent-autogrowth-on-large-files config fact (WS3): data/log files set
-    /// to grow in PERCENTAGE steps that are also large (>= 10 GB), where a single growth is a
-    /// huge, stalling allocation. Reads the latest snapshot per file from database_size_stats
-    /// within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896),
-    /// excludes system databases, and emits ONE aggregate FILE_AUTOGROWTH_PERCENT fact carrying
-    /// the offending-file/database counts (the per-file detail + copy-paste fix is attached
-    /// later by the drill-down collector).
+    /// Collects the percent-autogrowth-on-large-files config fact (WS3): data/log files set to grow in PERCENTAGE steps that are also large
+    /// (>= 10 GB), where one growth is a huge, stalling allocation. Reads the latest snapshot per file from database_size_stats within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896), excludes system
+    /// databases, and emits ONE aggregate FILE_AUTOGROWTH_PERCENT fact with the offending-file/database counts. The drill-down collector
+    /// attaches the per-file detail and fix.
     /// </summary>
     private async Task CollectFileAutogrowthFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -550,10 +535,9 @@ AND   database_name NOT IN ('master', 'msdb', 'model', 'tempdb')
     }
 
     /// <summary>
-    /// #8883: the TEMPDB_FILE_SETUP fact, built from tempdb's files in the newest database_size_stats collection and the newest
-    /// visible online scheduler count. One fact whose value is the number of file-setup checks the server fails; none when it fails
-    /// none, and none for a server with no tempdb rows (an Azure SQL Database). Advisory: it adds no alert. The checks are
-    /// <see cref="TempDbFileSetup"/>, shared with Lite.
+    /// #8883: the TEMPDB_FILE_SETUP fact, built from tempdb's files in the newest database_size_stats collection and the newest visible
+    /// online scheduler count. Its value is the number of file-setup checks the server fails. None when it fails none, or for a server with
+    /// no tempdb rows (an Azure SQL Database). Advisory: it adds no alert. The checks are <see cref="TempDbFileSetup"/>, shared with Lite.
     /// </summary>
     private async Task CollectTempDbFileSetupFactsAsync(AnalysisContext context, List<Fact> facts)
     {

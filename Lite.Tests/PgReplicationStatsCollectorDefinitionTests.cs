@@ -78,8 +78,8 @@ public class PgReplicationStatsCollectorDefinitionTests
     {
         var sql = Regex.Replace(Sql(), @"/\*.*?\*/", " ", RegexOptions.Singleline);
 
-        /* Every pg_wal_lsn_diff must take pg_current_wal_lsn() as its FIRST argument. */
-        var diffs = Regex.Matches(sql, @"pg_wal_lsn_diff\(\s*([^,]+),").Cast<Match>().ToArray();
+        /* Every pg_wal_lsn_diff must take pg_current_wal_lsn() on a primary as its FIRST argument (#12642). */
+        var diffs = Regex.Matches(sql, @"pg_wal_lsn_diff\(\s*(.+?),\s*r\.").Cast<Match>().ToArray();
 
         Assert.NotEmpty(diffs);
         Assert.All(diffs, m => Assert.Contains("pg_current_wal_lsn()", m.Groups[1].Value, StringComparison.Ordinal));

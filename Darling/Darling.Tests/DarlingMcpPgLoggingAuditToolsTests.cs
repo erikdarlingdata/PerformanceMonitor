@@ -701,33 +701,49 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
     }
 
     /// <summary>
-    /// <b>Every consumer says PLANNED or SHIPPED, honestly, and this pin is meant to go red when that
-    /// changes.</b> The issue's sequencing note says the audit earns its keep once #3601's pipeline and its
-    /// parser families (#3602, #3603) consume the lines. The two parser families have landed, so their two
-    /// facets say SHIPPED and name the read; every other facet still says PLANNED beside the read that
-    /// exists today — including #3601's own three families, whose re-wording is the pipeline's follow-up and
-    /// is what this pin will go red for next. The assertion is what makes each flip a deliberate edit
-    /// rather than stale prose an agent plans against.
+    /// <b>A facet whose log family <c>get_pg_log_events</c> serves says SHIPPED and names that read (#12057).</b>
+    /// The setting-to-family map below is the one the read's own empty-result message gives (log_lock_waits for
+    /// lock_wait, log_checkpoints for checkpoint, log_connections and log_disconnections for connection, and
+    /// so on). Every setting in it must report SHIPPED with <c>family &lt;name&gt;</c>, and the families the
+    /// map covers must be every family the read lets a caller ask for, bar <c>error</c> (no setting gates it),
+    /// so a new family added without a facet fails here. <c>log_min_duration_statement</c> maps to the
+    /// slow_statement family (#12049), so no facet is PLANNED.
     /// </summary>
     [Fact]
-    public void EveryConsumer_IsHonestlyPlanned_UntilTheLogPipelineShips()
+    public void EveryFacetWhoseFamilyTheLogReadServes_SaysShipped()
     {
         var audit = DarlingPgLoggingAudit.Audit(AllOff());
 
-        var shipped = new[] { "log_temp_files", "log_autovacuum_min_duration" };
-        Assert.All(audit.Facets, f => Assert.StartsWith(
-            shipped.Contains(f.Setting, StringComparer.Ordinal) ? "SHIPPED" : "PLANNED", f.Consumer, StringComparison.Ordinal));
-        Assert.Contains("get_pg_log_events", FacetOf(audit, "log_temp_files").Consumer, StringComparison.Ordinal);
-        Assert.Contains("family temp_file", FacetOf(audit, "log_temp_files").Consumer, StringComparison.Ordinal);
-        Assert.Contains("recent_runs", FacetOf(audit, "log_autovacuum_min_duration").Consumer, StringComparison.Ordinal);
+        var familyOf = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["log_lock_waits"] = PgLogFamilies.LockWait,
+            ["log_temp_files"] = PgLogFamilies.TempFile,
+            ["log_autovacuum_min_duration"] = PgLogFamilies.Autovacuum,
+            ["log_checkpoints"] = PgLogFamilies.Checkpoint,
+            ["log_connections"] = PgLogFamilies.Connection,
+            ["log_disconnections"] = PgLogFamilies.Connection,
+            ["log_min_duration_statement"] = PgLogFamilies.SlowStatement,
+        };
 
-        /* And each names the planned pipeline or the read that exists today (no tracker numbers in served text), so "planned" is a pointer and not a shrug. */
-        Assert.Contains("the planned log pipeline", FacetOf(audit, "log_min_duration_statement").Consumer, StringComparison.Ordinal);
+        var askable = PgLogFamilies.All.Where(PgLogFamilies.IsKnown).Where(f => f != PgLogFamilies.Error && f != PgLogFamilies.Lifecycle && f != PgLogFamilies.Corruption /* #12130: the server writes these whatever it is set to log; #12098 */ /* #12098: the server writes these lines whatever it is set to log, so no audit facet gates them */);
+        Assert.Equal(askable.OrderBy(f => f, StringComparer.Ordinal), familyOf.Values.Distinct().OrderBy(f => f, StringComparer.Ordinal));
+
+        foreach (var (setting, family) in familyOf)
+        {
+            var consumer = FacetOf(audit, setting).Consumer;
+            Assert.StartsWith("SHIPPED", consumer, StringComparison.Ordinal);
+            Assert.Contains("get_pg_log_events with family " + family, consumer, StringComparison.Ordinal);
+        }
+
+        /* Every facet is SHIPPED now that slow statements have a family (#12049), and the statement facet keeps
+           naming get_pg_top_queries, the sampled read that rides beside the log read. */
+        Assert.All(audit.Facets, f => Assert.StartsWith("SHIPPED", f.Consumer, StringComparison.Ordinal));
         Assert.Contains("get_pg_top_queries", FacetOf(audit, "log_min_duration_statement").Consumer, StringComparison.Ordinal);
-        Assert.Contains("the log pipeline", FacetOf(audit, "log_lock_waits").Consumer, StringComparison.Ordinal);
+
+        /* The sampled and counter reads still ride beside the log read, so the SHIPPED line does not hide what they give. */
         Assert.Contains("get_pg_blocking", FacetOf(audit, "log_lock_waits").Consumer, StringComparison.Ordinal);
-        Assert.Contains("get_pg_autovacuum_health", FacetOf(audit, "log_autovacuum_min_duration").Consumer, StringComparison.Ordinal);
         Assert.Contains("get_pg_write_stats", FacetOf(audit, "log_checkpoints").Consumer, StringComparison.Ordinal);
+        Assert.Contains("recent_runs", FacetOf(audit, "log_autovacuum_min_duration").Consumer, StringComparison.Ordinal);
     }
 
     /// <summary>An empty snapshot is the tool's <c>empty</c>/<c>not_collected</c> path, never an audit of nothing.</summary>

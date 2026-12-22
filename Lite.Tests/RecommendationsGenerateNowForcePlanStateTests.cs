@@ -145,6 +145,30 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
         Assert.False(Forces(runnable, 202, 12), "plan 12 is apc_withdrew_it in the store, and the Generate now card must not give a runnable force statement for it");
     }
 
+    /// <summary>
+    /// #11994: a load that fails has no answer, so the tab ends the spinner on its failed notice and never shows the all-clear. The
+    /// store here is a file nothing created the tables in, so the findings read throws.
+    /// </summary>
+    [Fact]
+    public void AFailedLoad_ShowsTheFailedNotice_NotTheAllClear()
+    {
+        using var emptyStore = new DuckDbInitializer(Path.Combine(_tempDir, "no-tables.duckdb"));
+
+        var (failed, allClear) = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new RecommendationsTab();
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                tab.Initialize(emptyStore, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                PumpUntilLoaded(tab, "the tab's load");
+            });
+            return (((UIElement)tab.FindName("FailedMessage"))?.Visibility, tab.EmptyMessage.Visibility);
+        }));
+
+        Assert.Equal(Visibility.Collapsed, allClear);
+        Assert.Equal(Visibility.Visible, failed);
+    }
+
     private static bool Forces(IEnumerable<string> runnableLines, long queryId, long planId) =>
         runnableLines.Any(line =>
             line.Contains("sp_query_store_force_plan", StringComparison.Ordinal) &&

@@ -20,38 +20,21 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// What the PLAN_REGRESSION cost statement reads in place of <c>v_query_store_stats</c> (#9994 part 2): the newest row of every Query
-/// Store interval, plus the raw rows of the intervals the window cuts through, so the statement does not read and group every raw row of
-/// its window. It is built per hold of the read lock, in one read transaction on the hold's connection (<see cref="RunAsync{T}"/>:
-/// BEGIN, the pre-queries here, the hold's statements, COMMIT), so the pre-queries and the statements see one snapshot.
+/// What the PLAN_REGRESSION cost statement reads in place of <c>v_query_store_stats</c> (#9994): the newest row of every Query Store
+/// interval, plus raw rows of intervals the window cuts. Built per read-lock hold in one read transaction (<see cref="RunAsync{T}"/>),
+/// so all statements see one snapshot. It reads the hot table and archives itself, so history survives the database reset.
 ///
-/// <para><b>One rule for the hot store and for every archive file</b> (<see cref="QueryStoreIntervalNewestSql"/>). Each newest row carries
-/// bounds over its interval's rows. For a window (S, E) an interval is exact when every row passes the statement's filter
-/// (<c>min_let &gt;= S AND newest collection_time &lt;= E</c>) or none does (<c>max_let &lt; S OR first_ct &gt; E</c>); any other interval
-/// straddles the window. The source is every newest row (the hot table's, the pending rows not yet merged into it, and the derived
-/// files' of the archive), plus the raw rows of the straddling intervals. All of them are real rows, so the statement's own filter and its
-/// newest-row aggregate give the answer the full read gives, and a row held twice is harmless (the aggregate is a max).</para>
+/// <para>For a window (S, E) an interval is exact when every row passes the filter (<c>min_let &gt;= S AND newest collection_time &lt;=
+/// E</c>) or none does (<c>max_let &lt; S OR first_ct &gt; E</c>), else it straddles. A duplicate row is harmless (the
+/// aggregate is a max). A store that is not ready, or an archive file without a current derived file, is read raw: that
+/// costs time, never rows.</para>
 ///
-/// <para>It lives in Database, not Analysis, because it reads storage the way the <c>v_</c> views do: the hot table and every archive
-/// source itself, so history survives the 512 MB reset.</para>
+/// <para><b>Regressions</b> (<see cref="Kind.Regressions"/>, #11245) keeps the newest snapshot per interval and type inside the window,
+/// so a derived row stands for its file only if it is in the window or no row of the key is. A key whose newest row is after the end,
+/// with an earlier one at or before it, reads raw. The hot part is the raw table, as the newest table holds Regular rows only.</para>
 ///
-/// <para>A store that is not ready reads its hot part raw. An archive file with no derived file that matches its
-/// current length and write time is read raw. Both cost time, never rows.</para>
-///
-/// <para><b>The regressions read (<see cref="Kind.Regressions"/>, #11245)</b> takes the same source for its own statement, which ranks the
-/// snapshots of every execution type by <c>collection_time</c> inside the window <c>[Start, End]</c> and keeps the newest of each
-/// interval and type. A derived file's row is the newest of its file, so it stands in for its file's rows of that key and type when it
-/// is in the window (it is then the newest of them in the window too) or when no row of the key is (it is before the window, or the
-/// key's earliest row is after it). The key is cut by the window's end only when its newest row is after the end and an earlier row is
-/// at or before it: the raw rows of that key and type are read, and the statement's own filter and rank give the full read's answer.
-/// The hot part is the raw table, whatever the type, because the newest table holds Regular rows only.</para>
-///
-/// <para><b>The failures read (<see cref="Kind.Failures"/>, #11734)</b> takes the cost read's filter and its test of a straddling key
-/// (<see cref="Straddles"/>), over the keys that are not Regular, because its statement reads the rows that are not Regular. The bounds are
-/// the ones over every row of a file, the regressions read's (a file with no row that passes a window holds no non-Regular row that
-/// passes it, and the straddle test over the bounds of every row only reads more files than the keys alone would). Its hot part is the
-/// raw table. Its windows are one or two, and a statement over it may be one slice of the read's collection times: the rows it holds
-/// are the same whatever slice reads them, because a slice only filters them.</para>
+/// <para><b>Failures</b> (<see cref="Kind.Failures"/>, #11734) applies the cost read's <see cref="Straddles"/> test to non-Regular keys,
+/// with the regressions read's bounds. The hot part is the raw table. Slicing by collection time is safe: a slice only filters.</para>
 /// </summary>
 internal sealed class QueryStoreReducedSource
 {
@@ -102,15 +85,15 @@ internal sealed class QueryStoreReducedSource
     private readonly Kind _kind;
 
     /// <summary>
-    /// Whether a statement over this source reads archive files whole, with no derived file in their place (#10330): every hold that
-    /// builds the source decodes those files again, so a hold over it carries the raw archive's fixed cost
+    /// Whether a statement over this source reads archive files whole, with no derived file in their place (#10330): every hold
+    /// that builds the source decodes those files again, so a hold carries the raw archive's fixed cost
     /// (<see cref="PerformanceMonitorLite.Analysis.DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost"/>).
     /// </summary>
     internal bool ReadsRawArchiveFiles => _rawUnmatched.Count > 0;
 
     /// <summary>
-    /// Whether every archive file a statement over this source reads is read whole, with no derived file among them (#10330): a hold
-    /// over it carries the raw archive's fixed cost and no less
+    /// Whether every archive file a statement over this source reads is read whole, with no derived file among them (#10330): a
+    /// hold carries the raw archive's fixed cost and no less
     /// (<see cref="PerformanceMonitorLite.Analysis.DuckDbFactCollector.LowestHoldFixedCost"/>).
     /// </summary>
     internal bool ReadsOnlyRawArchiveFiles => _rawUnmatched.Count > 0 && _derived.Count == 0;
@@ -143,11 +126,9 @@ internal sealed class QueryStoreReducedSource
     internal const string Marker = "/*QSS*/v_query_store_stats";
 
     /// <summary>
-    /// A test seam, per async flow: what the sources built on the flow cost. <see cref="Builds"/> is the sources built,
-    /// <see cref="KeyReads"/> the builds that read the keys of the derived files a window may cut through, and
-    /// <see cref="DerivedFileReads"/> the reads of every derived file: one for each place a statement reads a source that holds
-    /// derived files, and <see cref="OutsideFilesSkipped"/> the archive files a statement would have read, each counted for each
-    /// statement that reads the source, that lie wholly outside every window and so are not read.
+    /// Test seam, per async flow. <see cref="Builds"/> is sources built, <see cref="KeyReads"/> builds that read derived-file keys,
+    /// <see cref="DerivedFileReads"/> derived-file reads per place in a statement, and <see cref="OutsideFilesSkipped"/> the files
+    /// outside every window that a statement skips.
     /// </summary>
     internal sealed class ReadTally
     {
@@ -161,6 +142,9 @@ internal sealed class QueryStoreReducedSource
 
         /// <summary>The bounds aggregates run over a derived file (#11245): one for each file and kind whose bounds were not kept.</summary>
         internal int BoundsReads;
+
+        /// <summary>The derived files a source's statements open (#11484): the files the source lists, each counted for each statement that reads it. A hold of the compare's read by day lists only the files that hold its days.</summary>
+        internal int DerivedFilesRead;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -176,9 +160,9 @@ internal sealed class QueryStoreReducedSource
     private static readonly AsyncLocal<TimeSpan?> s_buildDelay = new();
 
     /// <summary>
-    /// A test seam, per async flow: each source build on the flow takes at least <paramref name="delay"/> longer, by the stopwatch
-    /// the reads time their holds with, so a test can give a hold a slow setup. The wait blocks its thread and does not yield, because
-    /// the build runs under the store's thread-affine read lock (#11148). Null for none, as in production.
+    /// A test seam, per async flow: each source build takes at least <paramref name="delay"/> longer, by the stopwatch the reads
+    /// time their holds with, so a test can give a hold a slow setup. The wait blocks its thread and does not yield, because the
+    /// build runs under the store's thread-affine read lock (#11148). Null for none, as in production.
     /// </summary>
     internal static void SetBuildDelayForTests(TimeSpan? delay) => s_buildDelay.Value = delay;
 
@@ -188,7 +172,8 @@ internal sealed class QueryStoreReducedSource
     /// </summary>
     internal static async Task<T> RunAsync<T>(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows,
-        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken, Kind kind = Kind.PlanRegressionCost)
+        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken, Kind kind = Kind.PlanRegressionCost,
+        Func<string, bool>? derivedFileFilter = null)
     {
         await ExecuteAsync(connection, "BEGIN TRANSACTION", cancellationToken);
         try
@@ -204,7 +189,7 @@ internal sealed class QueryStoreReducedSource
                     Thread.Sleep(1);
                 }
             }
-            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, kind, cancellationToken);
+            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, kind, cancellationToken, derivedFileFilter);
             var result = await run(source);
             await ExecuteAsync(connection, "COMMIT", cancellationToken);
             return result;
@@ -225,8 +210,8 @@ internal sealed class QueryStoreReducedSource
     }
 
     /// <summary>
-    /// The test of the window <paramref name="start"/> and <paramref name="end"/> parameters for an interval that is not exact. Written
-    /// so a NULL bound counts as "not known exact": <c>min_let</c> is NULL when any row's <c>last_execution_time</c> is, and that
+    /// The test of the window <paramref name="start"/> and <paramref name="end"/> parameters for an interval that is not exact.
+    /// A NULL bound counts as "not known exact": <c>min_let</c> is NULL when any row's <c>last_execution_time</c> is, and that
     /// interval's raw rows are read.
     /// </summary>
     private static string Straddles(string start, string end) =>
@@ -239,17 +224,16 @@ internal sealed class QueryStoreReducedSource
     private static string RegressionsStraddles(string end) => $"(collection_time > {end} AND first_ct <= {end})";
 
     /// <summary>
-    /// The recent-plan pick's test of a key and type that its window cuts on either side (#11245). A derived row stands for its key's rows
-    /// with its <c>max_let</c> as their latest <c>last_execution_time</c>, which is exact only when every row of the key and type is
-    /// collected inside the window or none is: a key whose earliest row is before the start and whose newest is at or after it, or whose
-    /// newest is after the end and whose earliest is at or before it, has its raw rows read instead.
+    /// The recent-plan pick's test of a key and type that its window cuts on either side (#11245). A derived row stands for its
+    /// key's rows with its <c>max_let</c> as their latest <c>last_execution_time</c>, exact only when every row of the key and
+    /// type is collected inside the window or none is. Otherwise the raw rows are read.
     /// </summary>
     private static string RecentStraddles(string start, string end) =>
         $"((first_ct < {start} AND collection_time >= {start}) OR (collection_time > {end} AND first_ct <= {end}))";
 
     private static async Task<QueryStoreReducedSource> BuildAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId,
-        IReadOnlyList<Window> windows, Kind kind, CancellationToken cancellationToken)
+        IReadOnlyList<Window> windows, Kind kind, CancellationToken cancellationToken, Func<string, bool>? derivedFileFilter = null)
     {
         /* #11245: the newest table holds Regular rows only, so the regressions read takes its hot part raw. */
         var ready = kind == Kind.PlanRegressionCost && await IsReadyAsync(connection, cancellationToken);
@@ -296,6 +280,9 @@ internal sealed class QueryStoreReducedSource
                 var derivedPath = name is null ? null : Path.Combine(folder, name);
                 if (derivedPath is not null && File.Exists(derivedPath))
                 {
+                    /* #11484: the by-day read names the derived files that hold its days. A file it leaves out is not unmatched: it holds none of
+                       the hold's rows, so no source is read in its place. The filter is asked here, in the hold, of the files this hold lists. */
+                    if (derivedFileFilter is not null && !derivedFileFilter(derivedPath)) continue;
                     derived.Add(Slashed(derivedPath));
                     bySource[Slashed(Path.GetFullPath(derivedPath))] = Slashed(source);
                 }
@@ -402,19 +389,16 @@ internal sealed class QueryStoreReducedSource
 
     /// <summary>
     /// The bounds of one derived file over every key it holds, every server's: the lowest <c>first_ct</c>, the highest newest
-    /// <c>collection_time</c>, the lowest and highest <c>min_let</c> and <c>max_let</c>, and whether any key has a NULL <c>min_let</c>
-    /// or <c>max_let</c>. A file whose bounds fail <see cref="MayStraddle"/> holds no straddling key for that window.
+    /// <c>collection_time</c>, the lowest and highest <c>min_let</c> and <c>max_let</c>, and whether any key has a NULL
+    /// <c>min_let</c> or <c>max_let</c>. A file whose bounds fail <see cref="MayStraddle"/> holds no straddling key for that window.
     /// </summary>
     internal readonly record struct DerivedBounds(
         DateTime? MinFirstCt, DateTime? MaxCollectionTime, DateTime? MinMinLet, bool AnyNullMinLet, DateTime? MaxMaxLet, bool AnyNullMaxLet)
     {
         /// <summary>
-        /// False only when no key inside these bounds can straddle <paramref name="window"/>. A key straddles when it is neither exact in
-        /// (<c>min_let &gt;= S AND collection_time &lt;= E</c>) nor exact out (<c>max_let &lt; S OR first_ct &gt; E</c>), so it needs
-        /// <c>first_ct &lt;= E</c>, a <c>max_let</c> that is NULL or at least S, and a <c>min_let</c> that is NULL or below S or a
-        /// <c>collection_time</c> after E. Each of those holds for some key only if it holds for the file's bounds. The start is compared as
-        /// the statement's parameter is, cut to the microsecond (<see cref="Micro"/>): a <c>max_let</c> equal to the cut start passes the
-        /// statement's <c>max_let &lt; S</c> test, so a start with sub-microsecond ticks must not rule that file out.
+        /// False only when no key inside these bounds can straddle <paramref name="window"/> (neither wholly in nor wholly out).
+        /// The start is cut to the microsecond (<see cref="Micro"/>) as the statement's parameter is, so sub-microsecond ticks cannot
+        /// rule out a file whose <c>max_let</c> equals the cut start.
         /// </summary>
         internal bool MayStraddle(Window window) =>
             MinFirstCt is { } firstCt && firstCt <= window.End
@@ -492,11 +476,9 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
     }
 
     /// <summary>
-    /// #11245: reads the bounds of the derived file at <paramref name="path"/> for both kinds, the Regular rows (the cost read) and every
-    /// row (the regressions and recent-plan reads), in one aggregate, and keeps them under the file's current length and write time, so
-    /// the first read after a build or after a start finds them and runs no aggregate.
-    /// The values are the ones <see cref="BoundsAsync"/> reads. <paramref name="readPath"/> is the file to read when it is not yet at
-    /// <paramref name="path"/> (a build reads its temp file before it moves it into place, and a move keeps the length and write time).
+    /// #11245: reads both kinds' bounds of the derived file at <paramref name="path"/> in one aggregate and keeps them under its length and
+    /// write time. <paramref name="readPath"/> is the file to read when it is not yet at <paramref name="path"/> (a build's temp file,
+    /// and a move keeps length and write time).
     /// </summary>
     internal static void KeepBoundsOf(DuckDBConnection connection, string path, string? readPath = null)
     {
@@ -513,6 +495,15 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         var regular = ReadBoundsRow(reader, 6);
         KeepBounds(BoundsKey(Slashed(path), Kind.Regressions), length, written, all);
         KeepBounds(BoundsKey(Slashed(path), Kind.PlanRegressionCost), length, written, regular);
+    }
+
+    /// <summary>The bounds kept for <paramref name="path"/> and <paramref name="kind"/> at the file's current length and write time, or null when none are kept (#11484).</summary>
+    internal static DerivedBounds? KeptBoundsOf(string path, Kind kind)
+    {
+        var info = new FileInfo(path);
+        return s_bounds.TryGetValue(BoundsKey(Slashed(path), kind), out var kept) && kept.Length == info.Length && kept.Written == info.LastWriteTimeUtc
+            ? kept.Bounds
+            : null;
     }
 
     /// <summary>The bounds kept for <paramref name="path"/> and <paramref name="kind"/>, whatever the file's length and write time (a test seam).</summary>
@@ -546,9 +537,8 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         $"(SELECT {Columns} FROM query_store_stats WHERE false UNION ALL BY NAME SELECT * FROM read_parquet({List(files)}, union_by_name=true))";
 
     /// <summary>
-    /// <paramref name="at"/> as a TIMESTAMP literal to the microsecond, the precision DuckDB keeps (a DateTime parameter is cut to it
-    /// the same way). In the cost statement DuckDB pushes a literal bound into the scan of a table or a Parquet file, where zone maps and
-    /// row group statistics skip the rows outside it.
+    /// <paramref name="at"/> as a TIMESTAMP literal to the microsecond, the precision DuckDB keeps. In the cost statement DuckDB
+    /// pushes a literal bound into the scan, where zone maps and row group statistics skip the rows outside it.
     /// </summary>
     private static string Literal(DateTime at) =>
         "TIMESTAMP '" + at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";
@@ -557,11 +547,9 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         string.Join(" AND ", QueryStoreIntervalNewestSql.KeyColumns.Select(c => $"{left}.{c} IS NOT DISTINCT FROM {right}.{c}"));
 
     /// <summary>
-    /// <paramref name="sql"/> with every <see cref="Marker"/> replaced by this source, its parameters added to <paramref name="cmd"/>
-    /// after the ones already there. The statement keeps its own filters, so they apply to every row of the source. The straddling
-    /// keys' subqueries carry the statement's <c>/*DB*/</c> marker, which the caller replaces after this, so a batch of databases reads
-    /// only its own databases' keys. The raw rows of the straddling keys are bounded by literal collection times, from the earliest
-    /// straddling key's <c>first_ct</c> to the window's end, so their scans skip the rest of the table and of each file.
+    /// <paramref name="sql"/> with every <see cref="Marker"/> replaced by this source, its parameters appended to <paramref name="cmd"/>.
+    /// Straddling-key subqueries carry the statement's <c>/*DB*/</c> marker, which the caller must replace after this.
+    /// Their raw rows are bounded by literal collection times so the scans skip the rest of the table and files.
     /// </summary>
     internal string Apply(DuckDBCommand cmd, string sql)
     {
@@ -649,6 +637,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         if (s_tally.Value is { } tally && !_hotOnly && _derived.Count > 0)
         {
             Interlocked.Add(ref tally.DerivedFileReads, StatementsOf(sql));
+            Interlocked.Add(ref tally.DerivedFilesRead, _derived.Count * StatementsOf(sql));
         }
 
         var source = "(\n" + string.Join("\nUNION ALL BY NAME\n", branches) + "\n)";
@@ -656,10 +645,10 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
     }
 
     /// <summary>
-    /// <see cref="Apply"/> for the regressions read (#11245): every row of the hot table, the derived rows of the archive files that have one,
-    /// every row of the files that have none, and the raw rows of the keys and types the window's end cuts. The statement's own filter
-    /// (<c>collection_time</c> in the window) and its rank apply to all of them. The raw rows of a cut key are bounded by literal collection
-    /// times, from the later of the window's start and the earliest cut key's first row to the window's end, so their scans skip the rest of each file.
+    /// <see cref="Apply"/> for the regressions read (#11245): every row of the hot table, the derived rows of the archive files
+    /// that have one, every row of the files that have none, and the raw rows of the keys and types the window's end cuts. The
+    /// statement's own filter and rank apply to all of them. The raw rows of a cut key are bounded by literal collection times,
+    /// from the later of the window's start and the earliest cut key's first row to the window's end.
     /// </summary>
     private string ApplyRegressions(DuckDBCommand cmd, string sql)
     {
@@ -706,14 +695,8 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
     }
 
     /// <summary>
-    /// <see cref="Apply"/> for the failures read (#11734): the hot table's rows that are not Regular (the newest table holds Regular rows
-    /// only), the derived rows of the archive files that have one, every row of the files that have none, and, for each window, the raw
-    /// rows of the keys and types the cost read's test (<see cref="Straddles"/>) calls cut by it. The statement's own filter
-    /// (<c>last_execution_time &gt;= Start AND collection_time &lt;= End</c>, then each window's) and its rank apply to all of them. A
-    /// derived row stands for its file's rows of its key and type when every one of them passes a window's filter (it is then the
-    /// newest and it passes) or none does (it does not pass either). Only the keys that are not Regular count: the statement drops the
-    /// Regular rows. The raw rows of a cut key are bounded by literal collection times, from the earliest cut key's first row to the
-    /// window's end, so their scans skip the rest of each file.
+    /// <see cref="Apply"/> for the failures read (#11734): hot non-Regular rows, derived rows, files without a derived file raw, and raw
+    /// rows of keys the <see cref="Straddles"/> test calls cut. Only non-Regular keys count, as the statement drops Regular rows.
     /// </summary>
     private string ApplyFailures(DuckDBCommand cmd, string sql)
     {
@@ -775,10 +758,10 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
     }
 
     /// <summary>
-    /// <see cref="Apply"/> for the recent-plan pick (#11245): the hot table's rows, the derived rows of the archive files that have one (each
-    /// standing for its key and type with its <c>max_let</c> as <c>last_execution_time</c>), every row of the files that have none, and the
-    /// raw rows of the keys and types the window cuts (<see cref="RecentStraddles"/>), whose derived rows are left out because their
-    /// <c>max_let</c> may come from a row outside the window. The statement's own filters apply to all of them.
+    /// <see cref="Apply"/> for the recent-plan pick (#11245): the hot table's rows, the derived rows of the archive files that
+    /// have one (each standing for its key and type with its <c>max_let</c> as <c>last_execution_time</c>), every row of the
+    /// files that have none, and the raw rows of the keys and types the window cuts (<see cref="RecentStraddles"/>). Their
+    /// derived rows are left out because <c>max_let</c> may come from a row outside the window.
     /// </summary>
     private string ApplyRecentPlans(DuckDBCommand cmd, string sql)
     {

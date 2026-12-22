@@ -16,14 +16,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9374: keeps <c>collect.store_relation_sizes_latest</c> (<see cref="StoreRelationSizesStore"/>) in step with the store, so the Viewer's
-/// Store Health tab opens on the last measured sizes. The worker's own <see cref="DarlingStoreTableHealthCache"/> takes the pass (the cache stays the one place a
-/// pass happens) and its <see cref="DarlingStoreTableHealthCache.OnSizesMeasured"/> writes it. This loop only asks the cache for a pass when it holds
-/// none newer than the cadence (<see cref="DarlingConfig.StoreHealthSizesIntervalMinutes"/>): once soon after the store is ready, then once each cadence.
-/// A pass any other read takes through the same cache is written too. Never throws.
-/// <para>#10112: the Viewer's first open sizes nothing live when this measurement is under two hours old, so the cadence (60 minutes by default)
-/// keeps it so. A check that finds a store retention pass or a store policy job (retention, compression, continuous aggregate refresh) running
-/// (<see cref="StoreMaintenanceBusy"/>) takes no pass and looks again a minute later, for at most <see cref="MaxDeferral"/>.</para>
+/// #9374: keeps <c>collect.store_relation_sizes_latest</c> (<see cref="StoreRelationSizesStore"/>) in step with the store so the Viewer's
+/// Store Health tab opens on the last measured sizes. Asks <see cref="DarlingStoreTableHealthCache"/> for a pass when none is newer than
+/// <see cref="DarlingConfig.StoreHealthSizesIntervalMinutes"/>, and its <see cref="DarlingStoreTableHealthCache.OnSizesMeasured"/> writes it. Never throws.
+/// <para>#10112: a store retention pass or policy job running (<see cref="StoreMaintenanceBusy"/>) defers the pass a minute at a time, for at most <see cref="MaxDeferral"/>.</para>
 /// </summary>
 internal static class StoreRelationSizesWriter
 {
@@ -69,14 +65,10 @@ internal static class StoreRelationSizesWriter
             MaxDeferral, FirstPassDelay, CheckInterval, logger, stoppingToken, TimeProvider.System).ConfigureAwait(false);
     }
 
-    /// <summary>The loop over <paramref name="runDuePass"/> (a test hands in a pass it counts and the delays it needs). One pass at a time: each
-    /// is awaited before the next check. #10112: a check that finds <paramref name="busy"/> (a store retention pass or a store policy job is running)
-    /// takes no pass and looks again a check later, so the measurement never sizes every relation beside one. A busy streak that has lasted
-    /// <paramref name="maxDeferral"/> lets the pass through, and the loop logs that once. A busy check that throws is logged once until it answers
-    /// again and counts as not busy, so a store that cannot answer it still gets its measurement. <paramref name="isDue"/> is the in-memory
-    /// held-read against cadence comparison: <paramref name="busy"/> (a store round-trip) is asked only on a check where a pass is due, and a
-    /// check where none is due ends the busy streak, so the 30-minute cap counts from the first busy check of a due pass. The cap is measured on
-    /// <paramref name="time"/> (a test hands in a clock it moves; <see langword="null"/> is the real one), never on a delay of the test's own.</summary>
+    /// <summary>The loop over <paramref name="runDuePass"/>, one pass at a time. #10112: a check that finds <paramref name="busy"/> takes no pass and
+    /// looks again a check later. A busy streak of <paramref name="maxDeferral"/> lets the pass through and logs once. A busy check that throws is logged
+    /// once and counts as not busy. <paramref name="isDue"/> is the in-memory test, so <paramref name="busy"/> (a store round-trip) is asked only when a
+    /// pass is due, and a check where none is due ends the streak. The cap is measured on <paramref name="time"/> (<see langword="null"/> is the real clock).</summary>
     internal static async Task RunLoopAsync(
         Func<bool> isDue, Func<CancellationToken, Task<bool>> runDuePass, Func<CancellationToken, Task<bool>> busy, TimeSpan maxDeferral,
         TimeSpan firstPassDelay, TimeSpan checkInterval, ILogger logger, CancellationToken stoppingToken, TimeProvider? time = null)

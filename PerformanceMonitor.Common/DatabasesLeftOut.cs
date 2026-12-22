@@ -14,11 +14,10 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #5633 review (finding D): what a ranking read tells its reader when its database narrowing left databases out. With no
-/// <c>database_name</c>, <c>get_top_procedures_by_cpu</c> leaves out the databases the server dropped since an earlier
-/// <c>database_states</c> snapshot (#5633 item 4). That is right for the ranking, but an empty page then must not read as
-/// "the collector recorded nothing": the omitted databases may be the only place a procedure ran. The names and the one note
-/// below travel in the envelope of every answer, empty or not, in the same words on both products.
+/// What a ranking read tells its reader when its database narrowing left databases out (#5633). Without
+/// <c>database_name</c>, <c>get_top_procedures_by_cpu</c> leaves out databases the server dropped since an earlier
+/// <c>database_states</c> snapshot, so an empty page must not read as "the collector recorded nothing". The names and
+/// the note travel in the envelope of every answer, in the same words on both products.
 /// </summary>
 public static class DatabasesLeftOut
 {
@@ -57,7 +56,7 @@ public static class DatabasesLeftOut
     public static int? Count(IReadOnlyList<string>? all) => all is null || all.Count == 0 ? null : all.Count;
 
     /// <summary>#7726 item 4: "was" for one database, "were" for any other count, for the sentences that say how many databases were left out.</summary>
-    public static string WasOrWere(int count) => count == 1 ? "was" : "were";
+    public static string WasOrWere(int count) => CountText.WasOrWere(count);
 
     /// <summary>The one note beside the names, or null when none were left out.</summary>
     public static string? Note(IReadOnlyList<string>? all)
@@ -75,9 +74,9 @@ public static class DatabasesLeftOut
     }
 
     /// <summary>
-    /// #7538, #7651: the sentence a person's window shows for a read that left databases out, the same words as the web page
-    /// (util.js leftOutNoteText): the count once, the reason, and the names, at most <see cref="MaxNamed"/> with the rest counted. It does
-    /// not tell the reader to name a database in <c>database_name</c>, an argument a window does not have. Null when none were left out.
+    /// #7538, #7651: the sentence a window shows for a read that left databases out, the same words as the web page
+    /// (util.js leftOutNoteText): the count, the reason, and at most <see cref="MaxNamed"/> names with the rest counted.
+    /// It does not tell the reader to pass <c>database_name</c>, which a window lacks. Null when none were left out.
     /// </summary>
     public static string? PageSentence(IReadOnlyList<string>? all)
     {
@@ -96,10 +95,9 @@ public static class DatabasesLeftOut
     }
 
     /// <summary>
-    /// #6651: the banner text for a Top Procedures read that left databases out, or null when it left none. It states the count once, with the
-    /// names (<see cref="PageSentence"/>). On an empty page the shared empty-page sentence
-    /// (<see cref="CollectorRunFacts.ProcedureStatsEmpty"/>, so the wording matches the web page and the MCP tool) comes first, so the banner
-    /// says why nothing ranked as well. Shared by the Darling Viewer and Lite (#6667), so the two cannot drift.
+    /// #6651, #6667: the banner for a Top Procedures read that left databases out, null when none. On an empty page the
+    /// shared sentence (<see cref="CollectorRunFacts.ProcedureStatsEmpty"/>) comes first. Shared by the Viewer and Lite
+    /// so the two cannot drift.
     /// </summary>
     public static string? ProcedureBanner(IReadOnlyList<string>? leftOut, int rowCount, CollectorRunFacts? facts, int hoursBack)
     {

@@ -24,35 +24,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Times every <c>tools/call</c> and records it into the shared <see cref="ReadLatencyAccumulator"/> under
-/// <see cref="ReadSurface.Mcp"/> (#4442 scope 2), the same accumulator the <c>/api/read/*</c> dispatch loop and
-/// <c>RunComposedPanelAsync</c> already feed. Registered ONCE (<c>DarlingMcpHostService.ConfigureMcpServices</c>),
-/// beside the unknown-argument guard and the GCF filter, so it covers every tool with no per-tool change,
-/// including a <c>/core</c> call: a call-tool filter runs from inside the MCP transport for every path the
-/// server maps, before AND after <c>ConfigureSessionOptions</c> narrows <c>/core</c>'s <c>ToolCollection</c> —
-/// the narrowing only changes WHICH names dispatch, never whether a dispatched call passes through the
-/// registered filters. Darling registers no fallback <c>CallToolHandler</c>, so a <c>/core</c> call for a name
-/// outside the closure never reaches <paramref name="next"/> at all (the SDK's own "unknown tool" answer, from
-/// <c>tools/list</c>'s narrowed set) and records nothing here — which is correct: no tool ran, so there is
-/// nothing to time.
-///
-/// <para><b>run_custom_view_panel is skipped.</b> That tool's body calls <c>RunComposedPanelAsync</c>, the ONE
-/// runner shared with the web composer, which already records one <c>Compose</c> sample per call. Recording
-/// here too would double-count every MCP custom-view run as both <c>Compose</c> and <c>Mcp</c>.</para>
-///
-/// <para><b>The tools in <see cref="UntimedTools"/> pass straight through</b>, each for the reason it lists there.</para>
-///
-/// <para><b>Outcome.</b> A thrown exception (a binding-layer throw the tool's own try/catch did not
-/// catch) classifies through <see cref="ReadOutcomeClassifier.Classify"/>, the same as the web loop's
-/// backstop arm. A normal return classifies its result: <see cref="CallToolResult.IsError"/> set true, or a
-/// lone text block carrying the tool's own caught-and-formatted error sentence (<c>McpHelpers.FormatError</c>'s
-/// envelope — the shape every tool catch returns), classifies through
-/// <see cref="ReadOutcomeClassifier.ClassifySentence"/> so a 57014 statement-timeout envelope counts as
-/// <see cref="ReadOutcome.Timeout"/> exactly as it would on the web surface; anything else is
-/// <see cref="ReadOutcome.Ok"/>.</para>
-///
-/// <para>Recording never throws into the call: swallowed and logged at Debug, the same posture
-/// <c>RecordWebReadLatency</c>/<c>RecordComposeLatency</c> already take.</para>
+/// Times every <c>tools/call</c>, including <c>/core</c>, into <see cref="ReadLatencyAccumulator"/> under
+/// <see cref="ReadSurface.Mcp"/> (#4442). run_custom_view_panel is skipped because <c>RunComposedPanelAsync</c> records it, and
+/// <see cref="UntimedTools"/> pass through.
+/// <para>Caught-error envelopes and <see cref="CallToolResult.IsError"/> classify through
+/// <see cref="ReadOutcomeClassifier.ClassifySentence"/>, so a 57014 is a <see cref="ReadOutcome.Timeout"/>. Recording never
+/// throws into the call.</para>
 /// </summary>
 public sealed class McpToolLatencyFilter
 {
@@ -62,8 +39,7 @@ public sealed class McpToolLatencyFilter
 
     /// <summary>
     /// The tools this filter passes straight through: not timed, not admitted, no read scope (so no slow-read record), each
-    /// with why (#5822; #5856 review round 1 made the exemption a roster). Not <see cref="ReadAdmission.SkippedRoutes"/>:
-    /// that roster holds health reads, which are still timed, and this tool must not be timed at all.
+    /// with why (#5822). Not <see cref="ReadAdmission.SkippedRoutes"/>, which holds health reads that are still timed.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> UntimedTools = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -188,10 +164,10 @@ public sealed class McpToolLatencyFilter
     private void LogWriteCall(string toolName, string outcome) =>
         _logger?.LogInformation("MCP write tool {Tool} called by {Caller}: {Outcome}", toolName, ReadCaller.WriteIdentity(), outcome);
 
-    /// <summary>The outcome word a write call logs, read from the answer the way <see cref="ClassifyResult"/> reads a read's: a write
-    /// tool answers a refusal and a caught error as text, never as a thrown exception, so the error flag alone would call every one
-    /// of them completed. A <c>refused</c> or <c>invalid</c> status is <c>refused</c> (nothing was changed because the request as
-    /// given cannot be served), the caught-error envelope or an error flag is <c>failed</c>, anything else is <c>completed</c>.
+    /// <summary>The outcome word a write call logs, read from the answer as <see cref="ClassifyResult"/> reads a read's. A
+    /// write tool answers a refusal or a caught error as text, never a thrown exception, so the error flag alone would call
+    /// every one completed. A <c>refused</c> or <c>invalid</c> status is <c>refused</c> (the request cannot be served and
+    /// nothing changed), the caught-error envelope or an error flag is <c>failed</c>, anything else is <c>completed</c>.
     /// Internal so a unit test can call it without a running server.</summary>
     internal static string WriteOutcomeOf(CallToolResult result)
     {
@@ -337,11 +313,10 @@ public sealed class McpToolLatencyFilter
     }
 
     /// <summary>
-    /// #5506 part 3: a heavy read through the read cache. A stored answer is returned at once and records
-    /// <c>cache_hit</c>. Otherwise the caller joins the identical read running now, or starts it (D6): the caller that
-    /// starts it records the read's real outcome through <see cref="RunReadAsync"/>; a caller that joined records only its
-    /// own outcome with its own elapsed time (round 2, M1: <see cref="ReadResultCache.JoinedOutcome"/>), so one read counts
-    /// once. Neither a hit nor a joined caller counts as a read in flight (round 2, L3).
+    /// #5506: a heavy read through the read cache. A stored answer returns at once and records <c>cache_hit</c>. Otherwise the caller
+    /// joins the identical running read or starts it. The starter records the real outcome through <see cref="RunReadAsync"/>, and a
+    /// joiner only its own (<see cref="ReadResultCache.JoinedOutcome"/>), so one read counts once. Neither a hit nor a joiner counts
+    /// as a read in flight.
     /// </summary>
     private async Task<CallToolResult> ServeCachedAsync(ReadAdmission admission, McpRequestHandler<CallToolRequestParams, CallToolResult> next,
         RequestContext<CallToolRequestParams> request, string toolName, string windowBand, bool fleetRead, string? view, bool serverHeld,
@@ -524,13 +499,11 @@ public sealed class McpToolLatencyFilter
         }
     }
 
-    /// <summary>Classifies a tool's normal (non-throwing) return: an explicit <see cref="CallToolResult.IsError"/>
-    /// or a lone text block carrying the caught-error envelope (<c>McpHelpers.FormatError</c>'s shape) goes
-    /// through <see cref="ReadOutcomeClassifier.ClassifySentence"/>, so a 57014 statement-timeout sentence
-    /// classifies as <see cref="ReadOutcome.Timeout"/> exactly as the web surface's twin arm does. #11776: a lone status
-    /// answer whose status is <c>timed_out</c> (the word a read answers with when its deadline stopped it) is
-    /// <see cref="ReadOutcome.Timeout"/> too. Everything else is <see cref="ReadOutcome.Ok"/>. Internal (not private) so a unit
-    /// test can pin the mapping directly, without a running server.</summary>
+    /// <summary>Classifies a tool's normal return: an explicit <see cref="CallToolResult.IsError"/> or a lone text block
+    /// holding the caught-error envelope (<c>McpHelpers.FormatError</c>) goes through
+    /// <see cref="ReadOutcomeClassifier.ClassifySentence"/>, so a 57014 sentence is <see cref="ReadOutcome.Timeout"/> as on
+    /// the web surface. #11776: a lone status answer whose status is <c>timed_out</c> is <see cref="ReadOutcome.Timeout"/>
+    /// too. Everything else is <see cref="ReadOutcome.Ok"/>. Internal so a unit test can pin the mapping.</summary>
     internal static ReadOutcome ClassifyResult(CallToolResult result, System.Threading.CancellationToken cancellationToken)
     {
         var text = LoneEnvelopeText(result);
@@ -632,11 +605,11 @@ public sealed class McpToolLatencyFilter
     }
 
     /// <summary>The window band of a call to <paramref name="toolName"/>. An argument the caller left out takes the default
-    /// the tool method declares, read from <paramref name="types"/> (which <c>McpSchemaCompat.WithGeminiCompatibleTools</c>
-    /// fills from the method as it creates each tool), never from the served input schema: that schema has every
-    /// <c>default</c> keyword stripped for Gemini, so a band read from it would be <c>none</c> for the commonest call, the
-    /// one that leaves <c>hours_back</c> out. A tool whose window is fixed in code takes its <see cref="ReadWindowBand.FixedHours"/>
-    /// band (#5814). Internal so a test can pin it against a really registered tool.</summary>
+    /// the tool method declares, read from <paramref name="types"/> (filled by
+    /// <c>McpSchemaCompat.WithGeminiCompatibleTools</c> as it creates each tool), never from the served input schema: that
+    /// schema has every <c>default</c> keyword stripped for Gemini, so the commonest call, one that leaves
+    /// <c>hours_back</c> out, would band as <c>none</c>. A tool whose window is fixed in code takes its
+    /// <see cref="ReadWindowBand.FixedHours"/> band (#5814). Internal so a test can pin it against a registered tool.</summary>
     internal static string WindowBandOf(string? toolName, System.Collections.Generic.IDictionary<string, System.Text.Json.JsonElement>? arguments, McpToolParameterTypes? types) =>
         ReadWindowBand.OrFixed(ReadWindowBand.Of(WindowHoursOf(toolName, arguments, types)), toolName);
 

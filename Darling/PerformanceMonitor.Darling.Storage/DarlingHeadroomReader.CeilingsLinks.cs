@@ -42,10 +42,10 @@ public enum OlderPlanEnd
 
 /// <summary>The missing_index links of the listed query hashes (#11159), keyed by hash, and how many listed hashes have no stored plan in
 /// the window, so an absent link is not read as a plan that asks for nothing. <paramref name="NotSearched"/> counts the listed hashes with at
-/// least one pair the read did not finish (#11191, #11385): the older-plan statement failed or ran past the read's bound, or the parse
-/// stopped at the bound before reaching a plan of theirs. Such a hash can still show a link from a sibling database. They are not in
-/// <paramref name="WithoutPlan"/>, which counts only a hash whose whole window was searched. <paramref name="NotSearchedEnd"/> says why, and
-/// <paramref name="OlderPlanFailure"/> is the exception of a failed older-plan statement, for the caller to log.</summary>
+/// least one pair the read did not finish (#11191, #11385): the older-plan statement failed or ran past the bound, or the parse stopped
+/// at the bound. Such a hash can still show a link from a sibling database. They are not in <paramref name="WithoutPlan"/>.
+/// <paramref name="NotSearchedEnd"/> says why, and <paramref name="OlderPlanFailure"/> is the failed older-plan statement's exception,
+/// for the caller to log.</summary>
 public sealed record CeilingsMissingIndexRead(
     IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, int WithoutPlan, int NotSearched = 0,
     OlderPlanEnd NotSearchedEnd = OlderPlanEnd.None, Exception? OlderPlanFailure = null);
@@ -66,10 +66,9 @@ public static partial class DarlingHeadroomReader
     public const string SpillLinkSource = "spill";
 
     /// <summary>
-    /// #10536: the change class <c>record_perfcast_applied_change</c> takes for acting on a link of <paramref name="source"/>, so a link
-    /// says which class to record, and the ceilings section ranks a consumer by its links' classes. A forced plan and an automatic tuning
-    /// recommendation (FORCE_LAST_GOOD_PLAN) are plan forces. A spill's direct fix is a memory grant hint or a rewrite, a query change. A
-    /// missing index request's fix is an index (#11159). Any other source has no class and never ranks a consumer.
+    /// #10536: the change class <c>record_perfcast_applied_change</c> takes for acting on a link of <paramref name="source"/>. A forced
+    /// plan and an automatic tuning recommendation are plan forces, a spill's fix is a query change, a missing index request's is an
+    /// index (#11159). Any other source has no class and never ranks a consumer.
     /// </summary>
     public static string? ChangeClassOfLinkSource(string source) => source switch
     {
@@ -81,13 +80,11 @@ public static partial class DarlingHeadroomReader
     };
 
     /// <summary>
-    /// The findings of the query hashes in $2 inside [$3, $4). Forced plans and automatic tuning recommendations are keyed by
-    /// (database, query_id), so each reaches a hash through collect.query_store_text, whose query_hash the Query Store collector fills in
-    /// the same CONVERT(varchar(64), ..., 1) form query_stats keys its query_hash by. A text row whose hash is NULL is not filled yet and
-    /// names no consumer. Spills read collect.query_stats by its own query_hash. One row per source, database and query id, newest
-    /// sighting first: forced plans and plan corrections each give one link per query id, since their tools take one, and spills one per
-    /// database. A plan correction row without a recommendation name is a database state row get_plan_corrections does not list, so it
-    /// links nothing. A row without a database names no tool argument and is left out.
+    /// The findings of the query hashes in $2 inside [$3, $4). Forced plans and tuning recommendations are keyed by
+    /// (database, query_id) and reach a hash through <c>collect.query_store_text</c> (same CONVERT form as query_stats).
+    /// spills read <c>collect.query_stats</c>. One row per source, database and query id (spills per database), newest
+    /// first. A plan correction row without a recommendation name is a database state row and links nothing, as does a row
+    /// without a database.
     /// </summary>
     internal const string CeilingsLinksSql = @"
 SELECT t.query_hash, 'forced_plan' AS source, f.database_name, f.query_id, max(f.collection_time) AS seen
@@ -129,8 +126,7 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
 
     /// <summary>
     /// Reads the findings the store holds for <paramref name="queryHashes"/> on one server inside [<paramref name="start"/>,
-    /// <paramref name="end"/>), in one statement with the hashes as an array parameter. Each listed hash maps to its links, newest sighting
-    /// first, and a hash with none maps to an empty list.
+    /// <paramref name="end"/>) in one statement. A hash with none maps to an empty list.
     /// </summary>
     public static async Task<IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>> ReadCeilingsLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
@@ -172,18 +168,12 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
     }
 
     /// <summary>
-    /// #11159: the newest stored plan of each query hash in $2 and each database inside [$3, $4). A row holds a plan in its own column or
-    /// through its digest in collect.query_plan_dim, as text or as gzip bytes (#2069), so both forms are projected and the C# side resolves
-    /// text-else-gz (<see cref="PayloadDimensions.ResolveContent"/>). The newest row whose plan content resolves decides, so a recompiled
-    /// plan without a request ends the link, and a row whose digest names a pruned dimension row gives way to the next-older row in the
-    /// window, as analyze_query_plan falls back past it. That tool's oversized-plan backlog fallback is not read here. The rows are first
-    /// grouped by hash, database, digest and whether the row holds its own text, and only each group's newest row is probed: inside one
-    /// group every row resolves or none does (a row's own text always resolves, and a digest-only row resolves exactly when its dimension
-    /// row holds text or gz), so the newest resolving group row per hash and database is the newest resolving row. The probe reads only
-    /// the dimension's null flags, and only the deciding row's plan is joined. This raw read runs wherever the measured rollup coverage
-    /// gives no hourly plan: a coverage that is not measured (a store without TimescaleDB, a failed probe), and a measured rollup that
-    /// serves no whole hour of the window. Where the measured coverage gives one, <see cref="CeilingsNewestPlansRoutedSql"/> and
-    /// <see cref="CeilingsOlderPlansSql"/> run in its place (#11191).
+    /// #11159: the newest stored plan per query hash in $2 and database inside [$3, $4). A plan is in the row or in
+    /// <c>collect.query_plan_dim</c> by digest, as text or gzip (#2069), so both are projected and C# resolves them
+    /// (<see cref="PayloadDimensions.ResolveContent"/>). The newest row whose content resolves decides, and a pruned digest
+    /// gives way to the next-older row, as analyze_query_plan does. Only each (hash, database, digest, own-text) group's
+    /// newest row is probed. Used when rollup coverage gives no hourly plan, else
+    /// <see cref="CeilingsNewestPlansRoutedSql"/> and <see cref="CeilingsOlderPlansSql"/> (#11191).
     /// </summary>
     internal static readonly string CeilingsNewestPlansSql = $@"
 SELECT n.query_hash, n.database_name, n.collection_time,
@@ -216,9 +206,8 @@ ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
            OR {PlanContentExists("s.query_plan_digest")})";
 
     /// <summary>
-    /// A plan's content exists where its stamp routes it (#11516): an EXISTS over the routed read
-    /// (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>) for the digest <paramref name="digestExpr"/> that holds text or gz, so a
-    /// dimension row holding neither does not count. A digest with no stamp reads its <c>query_plan_dim</c> row.
+    /// A plan's content exists where its stamp routes it (#11516): an EXISTS over <see cref="PayloadDimensions.RoutedPlanContentLateral"/>
+    /// for the digest <paramref name="digestExpr"/> that holds text or gz, so a dimension row holding neither does not count.
     /// </summary>
     private static string PlanContentExists(string digestExpr) =>
         "EXISTS (SELECT 1 FROM (SELECT 1 AS one) AS o"
@@ -226,21 +215,14 @@ ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
         + "\n WHERE (pec.query_plan_xml IS NOT NULL OR pec.query_plan_gz IS NOT NULL))";
 
     /// <summary>
-    /// #11191: the first of the two statements that answer <see cref="CeilingsNewestPlansSql"/>'s rows through the measured hourly rollup, for
-    /// a coverage whose hourly plan (<see cref="PerfCastConsumerReader.PlanHourly"/>) gives a relation (<see cref="CeilingsRollupPlaceholder"/>,
-    /// alias f) and the whole hours [$5, $6) it serves. It runs only there, so the rollup is read only below its measured refresh ceiling, and
-    /// the raw read runs everywhere else, a coverage that is not measured included. Each (hash, database) pair of the hashes in $2 and its
-    /// newest hour come from that relation's buckets in [$7, $6) ($7 is the rollup's first whole hour $5, or the measured oldest raw row's
-    /// hour when that is later) and from the raw query_stats rows below and above the rollup's hours, [$3, $5) and [$6, $4), every raw row
-    /// counted, a zero sample interval included. Plans live only in raw rows, so a bucket below the oldest raw row holds no plan to find and
-    /// is not read. Each pair then reads one hour of raw rows: its newest row in [newest, newest + 1 hour) inside [$3, $4) whose plan
-    /// resolves, newest first (w1). Every pair is returned, in hash and database order, with its newest hour as the sixth column. A pair
-    /// whose newest hour holds no resolving plan has a null collection time, and <see cref="CeilingsOlderPlansSql"/> reads the older plans of
-    /// those pairs. The first five output columns and their order are <see cref="CeilingsNewestPlansSql"/>'s. The interval and io hourlies
-    /// leave zero-interval (restart baseline) rows out, so two cases answer differently from the raw read: a database whose only rows for a
-    /// hash in the rollup's hours are zero-interval rows has no pair, so no plan, and a pair whose newest resolving plan is on a
-    /// zero-interval row in a rollup hour later than its newest hour with counted rows reads that newest counted hour, and shows its plan
-    /// where that hour holds one.
+    /// #11191: the first statement answering <see cref="CeilingsNewestPlansSql"/> through the hourly rollup
+    /// (<see cref="CeilingsRollupPlaceholder"/>, alias f) over whole hours [$5, $6). Each pair's newest hour comes from
+    /// buckets in [$7, $6) ($7 is $5, or the oldest raw row's hour when later) and raw rows outside the rollup's hours. Plans
+    /// live only in raw rows. It then reads one hour of raw rows for the newest resolving plan.
+    /// <para>Every pair is returned with its newest hour as column six. A null collection time means
+    /// <see cref="CeilingsOlderPlansSql"/> reads older plans. The interval and io hourlies omit zero-interval (restart
+    /// baseline) rows, so a database with only those has no pair, and a resolving plan on one gives way to a counted
+    /// hour's.</para>
     /// </summary>
     internal static readonly string CeilingsNewestPlansRoutedSql = $@"
 WITH seen AS
@@ -304,14 +286,10 @@ FROM a{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN a.query_plan_
 ORDER BY a.query_hash, a.database_name";
 
     /// <summary>
-    /// #11191: the second statement of the routed read, for the pairs <see cref="CeilingsNewestPlansRoutedSql"/> returned with a null collection
-    /// time: their hashes ($2), databases ($3) and newest hours ($4) as parallel arrays, over the window [$5, $6). It reads their older plans
-    /// together in two passes (w2), grouped by hash, database, digest and whether the row holds its own text as the raw read groups them: the
-    /// first pass reads the 6 hours below the oldest newest hour, up to the window's end, with its floor clamped at the window's start ($5,
-    /// #11315), and the second reads the rest of the window, down to $5, for the pairs the first pass left unanswered, so a pair still finds
-    /// its next-older resolving row and the server's raw batches are read once for all of them, not once for each. Its five output columns
-    /// and their order are <see cref="CeilingsNewestPlansSql"/>'s. It runs only when the first statement returned such a pair, in the
-    /// transaction <see cref="PrefetchingScanRead"/> opens: the pairs' rows are read in full, which is mostly disk reads.
+    /// #11191: the second routed statement, for pairs returned with a null collection time (hashes $2, databases $3, newest
+    /// hours $4) over [$5, $6). First the 6 hours below the oldest newest hour, floor clamped at $5 (#11315), then the rest
+    /// of the window for pairs still unanswered. Runs only when needed, inside <see cref="PrefetchingScanRead"/>'s
+    /// transaction, because the rows are read mostly from disk.
     /// </summary>
     internal static readonly string CeilingsOlderPlansSql = $@"
 WITH missed AS MATERIALIZED
@@ -394,25 +372,16 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     internal readonly record struct CeilingsNewestPlan(string Hash, string Database, DateTime SeenUtc, string Xml);
 
     /// <summary>
-    /// Reads the newest stored plan of each of <paramref name="queryHashes"/> and each database on one server inside
-    /// [<paramref name="start"/>, <paramref name="end"/>) in one statement (two on the routed read), and parses each with the shared parser
-    /// (<see cref="PerformanceMonitor.PlanAnalysis.ShowPlanParser"/>). A plan that holds a missing-index request gives one
-    /// <see cref="MissingIndexLinkSource"/> link for that hash and database: the costliest request by impact, and the count of distinct
-    /// requests (keyed on table and request, as <see cref="PerformanceMonitor.PlanAnalysis.PlanAdvisoryAggregator"/> keys them). A plan
-    /// that does not parse links nothing. WithoutPlan counts the listed hashes with no stored plan in any database of the window. The
-    /// plans are read on the store's measured rollup coverage (#11191): where it gives an hourly plan, the pairs and their newest hours
-    /// come from the rollup's hours and the raw rows around them (<see cref="CeilingsNewestPlansRoutedSql"/>), and a database whose only
-    /// rows for a hash in the rollup's hours are zero-interval rows shows no link, and a newest plan on a zero-interval row in a later
-    /// rollup hour than the pair's newest counted hour gives way to that hour's plan. The older plans of the pairs whose newest hour holds
-    /// none are read by a second statement (<see cref="CeilingsOlderPlansSql"/>), under the same <paramref name="commandTimeoutSeconds"/>.
-    /// When it fails or runs past that bound, the first statement's links stand, and the hashes of the pairs it did not answer are counted in
-    /// NotSearched, not in WithoutPlan, with the reason in NotSearchedEnd (a failure's exception in OlderPlanFailure). <paramref name="bound"/>
-    /// is the time the whole read has for its statements, and the read abandons a statement that has not answered by then (null: only
-    /// <paramref name="cancellationToken"/> stops it). The plan parse has the same seconds from its own start, parses no plan after them,
-    /// and counts the hash of a plan it did not parse in NotSearched. A first statement that runs past the bound or past <paramref name="cancellationToken"/> (the section's deadline)
-    /// throws. During the older-plan statement or the parse, only the caller's own request (the internal overload's <c>requestToken</c>,
-    /// default <paramref name="cancellationToken"/>) propagates, and the section's deadline ending there is a bound end. Everywhere else, a
-    /// coverage that is not measured included, the raw read (<see cref="CeilingsNewestPlansSql"/>) runs.
+    /// Reads and parses (<see cref="PerformanceMonitor.PlanAnalysis.ShowPlanParser"/>) the newest stored plan of each of
+    /// <paramref name="queryHashes"/> per database inside [<paramref name="start"/>, <paramref name="end"/>). A plan with a
+    /// missing-index request gives one <see cref="MissingIndexLinkSource"/> link (costliest request and distinct count, keyed
+    /// as <see cref="PerformanceMonitor.PlanAnalysis.PlanAdvisoryAggregator"/> does). An unparsable plan links nothing.
+    /// WithoutPlan counts hashes with no stored plan.
+    /// <para>Routed through the rollup where coverage allows (#11191), else raw (<see cref="CeilingsNewestPlansSql"/>). A
+    /// failed or late second statement keeps the first's links and counts unanswered hashes in NotSearched (NotSearchedEnd,
+    /// OlderPlanFailure). <paramref name="bound"/> covers all statements. The parse gets the same seconds from its own
+    /// start. A first statement past the bound or cancelled throws. During the second statement or parse only the caller's
+    /// <c>requestToken</c> (internal overload) propagates.</para>
     /// </summary>
     public static Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
@@ -538,14 +507,10 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     internal static readonly AsyncLocal<Action<int>?> TestOnlyOlderPlansCommandTimeout = new();
 
     /// <summary>
-    /// #11191: the newest resolving plan of each hash in <paramref name="hashes"/> and each database inside [<paramref name="start"/>,
-    /// <paramref name="end"/>), and the hourly relation the read took (null for the raw read). The routed read runs only on a measured
-    /// coverage: <see cref="PerfCastConsumerReader.PlanHourly"/> over the query_stats hourlies gives the relation and the whole hours it
-    /// serves, below the rollup's measured refresh ceiling, and <see cref="CeilingsNewestPlansRoutedSql"/> reads them, then
-    /// <see cref="CeilingsOlderPlansSql"/> the older plans of the pairs it left unanswered (<see cref="ReadRoutedNewestPlansAsync"/>). A null plan (a
-    /// coverage that is not measured, or a measured rollup that serves no whole hour of the window) runs <see cref="CeilingsNewestPlansSql"/>,
-    /// so an unmeasured io hourly, filled only to its last refresh, is never trusted to hold a pair. The rollup's buckets start no lower than
-    /// the hour of the oldest raw query_stats row the coverage measured, and where it measured none they start at the plan's first hour.
+    /// #11191: the newest resolving plan of each hash and database inside [<paramref name="start"/>,
+    /// <paramref name="end"/>), and the hourly relation used (null for raw). Routed only on measured coverage where
+    /// <see cref="PerfCastConsumerReader.PlanHourly"/> gives whole hours below the rollup's refresh ceiling, because an
+    /// unmeasured io hourly is never trusted to hold a pair. Buckets start no lower than the oldest raw row's hour.
     /// </summary>
     internal static async Task<CeilingsPlansRead> ReadCeilingsNewestPlansAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
@@ -606,17 +571,12 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeOlderPlansRead = new();
 
     /// <summary>
-    /// #11191: the routed read's two statements. <see cref="CeilingsNewestPlansRoutedSql"/> returns every pair, and
-    /// <see cref="CeilingsOlderPlansSql"/> then reads the older plans of the pairs it returned with no plan, only when there is one, in the
-    /// transaction <see cref="PrefetchingScanRead"/> opens. The second statement's command timeout is what the first left of
-    /// <paramref name="commandTimeoutSeconds"/>, measured on <paramref name="clock"/>, and <paramref name="boundToken"/> abandons a statement
-    /// that is still running when the read's bound ends. A second statement that fails or runs past the bound, with no time left for it,
-    /// or cut short by the section's deadline leaves the first one's plans standing, and the hashes of the pairs it did not answer are
-    /// returned as not searched, with the end (the bound, or a failure and its exception). Only a cancellation of
-    /// <paramref name="cancellationToken"/>, the caller's request, propagates. A failure of the first statement, or the bound ending
-    /// during it, propagates.
-    /// The rows come back in <see cref="CeilingsNewestPlansSql"/>'s order, hash, newest first, database, with the hash and database order
-    /// taken from the first statement's, so the store's collation decides it as it does there.
+    /// #11191: the routed read's two statements. The second runs only for pairs with no plan, in
+    /// <see cref="PrefetchingScanRead"/>'s transaction, with what the first left of
+    /// <paramref name="commandTimeoutSeconds"/> on <paramref name="clock"/>. <paramref name="boundToken"/> abandons it.
+    /// <para>A failed or late second statement keeps the first's plans and returns unanswered hashes as not searched. Only
+    /// the caller's <paramref name="cancellationToken"/>, or a failure or bound end in the first statement, propagates. Rows
+    /// keep <see cref="CeilingsNewestPlansSql"/>'s order, taken from the first statement so the store's collation decides.</para>
     /// </summary>
     private static async Task<(IReadOnlyList<CeilingsNewestPlan> Plans, IReadOnlyList<string> NotSearched, OlderPlanEnd End, Exception? Failure)> ReadRoutedNewestPlansAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
@@ -843,13 +803,11 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     }
 
     /// <summary>
-    /// The oldest instant the spill source reaches on this store when that is after <paramref name="start"/>, else null (#10533). Spills read
-    /// raw <c>collect.query_stats</c> only, and no rollup keeps <c>delta_spills</c>. The reach is decided the way the Custom Views retention
-    /// notice decides a raw route's (<see cref="ComposeStoreAvailability.BuildRetentionNotice"/>): a store with no rollups (plain PostgreSQL)
-    /// never drops raw by age, so it reaches the whole lookback. On a store with rollups the oldest raw row the coverage probe measured decides,
-    /// and where it measured none, the raw tier's retention (<see cref="TimescaleSupport.RawRetentionSpan"/>) back from <paramref name="nowUtc"/>,
-    /// since retention drops rows by age. It is never older than the oldest window start get_query_trend still serves from raw
-    /// (<see cref="DurationTrendRouting.ShouldUseRawTier"/>), since its hourly tier carries no spills.
+    /// The oldest instant the spill source reaches, when after <paramref name="start"/>, else null (#10533). Spills read raw
+    /// <c>collect.query_stats</c> only, since no rollup keeps <c>delta_spills</c>. Decided as
+    /// <see cref="ComposeStoreAvailability.BuildRetentionNotice"/>: no rollups means raw never ages out. Else the measured
+    /// oldest raw row, else <see cref="TimescaleSupport.RawRetentionSpan"/> back from <paramref name="nowUtc"/>. Never older
+    /// than what get_query_trend still serves from raw (<see cref="DurationTrendRouting.ShouldUseRawTier"/>).
     /// </summary>
     public static async Task<DateTime?> ReadSpillReachFloorAsync(
         NpgsqlDataSource postgres, DateTime start, DateTime nowUtc,

@@ -18,16 +18,15 @@ namespace PerformanceMonitor.Ui;
 public static class AnomalyMarks
 {
     /// <summary>
-    /// #7678: a run of neighbouring marked points (above or below the band, the marker predicate marks both) is ONE mark, drawn as a
-    /// thicker stretch of the lane's own line in the anomaly colour. A marked point alone is one small dot. A 6 px circle per point turned
-    /// a quiet server's lane (a third of its points marked) into a solid row of dots that hid the line.
-    /// <paramref name="indices"/> ascend, and neighbours are points one index apart.
+    /// A run of neighbouring marked points (above or below the band) is ONE mark, drawn as a thicker stretch
+    /// of the lane's own line in the anomaly colour, and a lone marked point is one small dot (#7678). A 6 px
+    /// circle per point turned a quiet lane into a solid row of dots. <paramref name="indices"/> ascend, and
+    /// neighbours are one index apart.
     /// <para>
-    /// Call this AFTER the lane's own series is added: ScottPlot paints plottables in the order they were added, and the mark has to sit over
-    /// the 1.5 px line to read as that stretch redrawn thicker, the way the web strip draws it. The lane's line breaks at a collection gap
-    /// (<see cref="TimeSeriesGaps.GapThreshold"/>, 3 times the series' median spacing), so a run splits at the same gap: two marked points either
-    /// side of a hole are two marks, never a segment across the hole. <paramref name="times"/> must be the lane's FULL series (the one its line is
-    /// added from), which is where the threshold comes from; a run drawn on its own would judge gaps against its own few points.
+    /// Call AFTER the lane's own series is added: ScottPlot paints in add order and the mark must sit over the
+    /// 1.5 px line. A run splits at the same collection gap as the line (<see cref="TimeSeriesGaps.GapThreshold"/>),
+    /// so no segment crosses a hole. <paramref name="times"/> must be the lane's FULL series, where the
+    /// threshold comes from.
     /// </para>
     /// </summary>
     public static void Add(ScottPlot.Plot plot, double[] times, double[] values, IReadOnlyList<int> indices)

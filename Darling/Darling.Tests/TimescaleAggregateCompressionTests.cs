@@ -234,7 +234,7 @@ public sealed class TimescaleAggregateCompressionTests
         Assert.Equal(
             TimescaleSupport.HeaviestRefreshStartMinute + TimescaleSupport.HeaviestRefreshWindowMinutes - 1,
             minute);
-        Assert.Equal(34, minute);
+        Assert.Equal(32, minute); // #12769: the compression band is 26 minutes
 
         /* No hourly refresh starts on it, no raw compression policy starts on it, and it is the minute
            immediately before the raw compression band opens — the tiling identity from the daily band's side. */
@@ -251,7 +251,8 @@ public sealed class TimescaleAggregateCompressionTests
         /* #5329: (35 - 17) * 60 = 1,080 s past the heaviest start (1,200 s at :15 before the two io hourlies),
            184 s over the 896 s ceiling (was 304 s). #8053: (34 - 16) * 60, the same 1,080 s. */
         /* #10226: (34 - 14) * 60 = 1,200 s past the heaviest start at :14, 304 s over the 896 s ceiling. */
-        Assert.Equal(1200, secondsPastHeaviest);
+        /* #12769: the daily band's minute is :32, and the heaviest refresh starts at :13, so (32 - 13) * 60 = 1,140 s, 244 s over the ceiling. */
+        Assert.Equal(1140, secondsPastHeaviest);
         Assert.True(
             secondsPastHeaviest > TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds,
             $"the daily band's minute is {secondsPastHeaviest}s past the heaviest refresh's start against a "
@@ -279,7 +280,8 @@ public sealed class TimescaleAggregateCompressionTests
         Assert.Equal(
             TimescaleSupport.MinutesInHourlyCadence - HourlyRefreshLineage.HierarchicalPairs().Count - minute,
             TimescaleSupport.CompressionMinuteClearanceMinutes(minute));
-        Assert.Equal(25, TimescaleSupport.CompressionMinuteClearanceMinutes(minute));
+        /* #12769: 60 - 1 - 32 = 27 from the daily band's minute (:32) to the tail refresh. */
+        Assert.Equal(27, TimescaleSupport.CompressionMinuteClearanceMinutes(minute));
 
         /* THE HOURS: one per aggregate in registry order from hour 1, distinct, never the midnight hour, all
            inside the day. Asserted as identities against the registry so a new aggregate is placed without

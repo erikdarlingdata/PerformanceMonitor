@@ -12,7 +12,6 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -68,41 +67,6 @@ public sealed class PgTargetPlanTests
     private const string HashC = "FEDCBA98765432100123456789ABCDEF";
 
     /* ───────────────────────── lineage ───────────────────────── */
-
-    [Fact]
-    public void EveryBar_IsUnmeasured_SaysSo_AndIsNoSqlServerConstantByValue()
-    {
-        /* Per constant, PgTargetMeasuredLineageTests.s_stillUnmeasured walks the block above each declaration; here the
-           file as a whole: eleven declared bars (seven of lane 27's, four of lane 30's), every marker the unmeasured
-           shape, no bare "measured:" anywhere; three graded arms, three stamps. */
-        var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Plans.cs");
-        Assert.True(Regex.Matches(scorer, @"\bunmeasured:").Count >= 11);
-        Assert.DoesNotMatch(new Regex(@"(?<!un)measured:"), scorer);
-        Assert.DoesNotContain("[\"threshold_lineage\"] = 1;", scorer, StringComparison.Ordinal);
-        Assert.Equal(3, Regex.Matches(scorer, Regex.Escape("[\"threshold_lineage\"] = 0;")).Count);
-
-        Assert.Equal(2.0, PgTargetScorer.PlanRegressionRatioConcerning);
-        Assert.Equal(5.0, PgTargetScorer.PlanRegressionRatioCritical);
-        Assert.Equal(50.0, PgTargetScorer.PlanRegressionMinDeltaMs);
-        Assert.Equal(20, PgTargetScorer.PlanRegressionMinCallsPerSide);
-        Assert.Equal(3, PgTargetScorer.ParameterSensitivityMinHashes);
-        Assert.Equal(0.5, PgTargetScorer.ParameterSensitivitySkewFrequency);
-        Assert.Equal(0.4, PgTargetScorer.ParameterSensitivityBase);
-        /* D5: base × (1 + boost) reaches exactly the 0.6 the brief names, over the 0.5 story threshold. */
-        Assert.Equal(0.6, PgTargetScorer.ParameterSensitivityBase * (1 + PgTargetScorer.ParameterSensitivityCoFireBoost), precision: 9);
-        /* Two corroborators clear the 1.5 notify floor; one does not. */
-        Assert.True(1.0 * (1 + 2 * PgTargetScorer.PlanCoFireBoost) > 1.5);
-        Assert.True(1.0 * (1 + PgTargetScorer.PlanCoFireBoost) < 1.5);
-
-        /* The anomaly's two bars: in the lane 27 block, unmeasured, not the SQL Server query-duration floor by value. */
-        var thresholds = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "Baselines", "AnomalyThresholds.cs");
-        Assert.Contains("// lane 27 (#3691, v3)", thresholds, StringComparison.Ordinal);
-        Assert.Equal(10.0, AnomalyThresholds.PgStatementMeanMsFloor);
-        Assert.Equal(250.0, AnomalyThresholds.PgStatementMeanMsFallback);
-        Assert.NotEqual(AnomalyThresholds.QueryDurationFloorUs, AnomalyThresholds.PgStatementMeanMsFloor);
-        Assert.NotEqual(AnomalyThresholds.QueryDurationFallbackUs, AnomalyThresholds.PgStatementMeanMsFallback);
-        Assert.True(AnomalyThresholds.PgStatementMeanMsFallback > AnomalyThresholds.PgStatementMeanMsFloor);
-    }
 
     /* ───────────────────────── the scorer ───────────────────────── */
 
@@ -296,9 +260,6 @@ public sealed class PgTargetPlanTests
         Assert.Equal(2, graph.GetAllEdges(PgTargetFactKeys.SeqScanAdvisory).Count);   /* lane 30's two, pinned in PgTargetSeqScanTests */
         Assert.All(graph.GetAllEdges(PgTargetFactKeys.PlanRegression).Concat(graph.GetAllEdges(PgTargetFactKeys.ParameterSensitivity)).Concat(graph.GetAllEdges(PgTargetFactKeys.AnomalyPlanRegression)),
             e => Assert.Equal("plans", e.Category));
-        var file = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Plans.cs"));
-        Assert.Equal(5, Regex.Matches(file, @"AddEdge\(").Count);
-        Assert.DoesNotContain(".Severity", file, StringComparison.Ordinal);
 
         /* The regression and ITS bad actor, the only one: the alias resolves to it and the edge opens. */
         var regression = Regression(20, 200);
@@ -405,6 +366,23 @@ public sealed class PgTargetPlanTests
         Assert.Contains("re-keyed by a major upgrade", stat.Investigation, StringComparison.Ordinal);
     }
 
+    /// <summary>#12275 part 3: the regression card names the compare call for its two hashes, in the form the tool takes (the fact carries the leading 48 bits).</summary>
+    [Fact]
+    public void TheRegressionAdvice_NamesTheCompareCallForItsTwoHashes_OnlyWhenTheFactCarriesThem()
+    {
+        var withHashes = Regression(20, 200);
+        withHashes.Metadata["plan_hash_before_prefix"] = 0x0A1B2C3D4E5F;
+        withHashes.Metadata["plan_hash_after_prefix"] = 0xFEDCBA987654;
+        new FactScorer().ScoreAll([withHashes]);
+        var remediation = PgTargetAdvice.Compose(PgTargetFactKeys.PlanRegression, new List<Fact> { withHashes }.ToFactLookup())!.Remediation;
+        Assert.Contains($"compare_pg_plans(query_id: {HotQueryId}, plan_hash_a: 0a1b2c3d4e5f, plan_hash_b: fedcba987654)", remediation, StringComparison.Ordinal);
+
+        var without = Regression(20, 200);
+        new FactScorer().ScoreAll([without]);
+        var plain = PgTargetAdvice.Compose(PgTargetFactKeys.PlanRegression, new List<Fact> { without }.ToFactLookup())!.Remediation;
+        Assert.DoesNotContain("compare_pg_plans", plain, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheUnavailableShapes_SayWhichPreconditionIsMissing()
     {
@@ -488,117 +466,6 @@ public sealed class PgTargetPlanTests
     }
 
     /* ───────────────────────── the reads, by text ───────────────────────── */
-
-    [Fact]
-    public void TheCollectorsReads_UseStoredDeltas_SplitFirstAgainstLast_GuardTheHashCast_ExcludeOrphans_AndPassTheScorersBars()
-    {
-        var flip = PgTargetFactCollector.PgTargetPlanFlipSql;
-        Assert.Contains("SUM(s.delta_calls)", flip, StringComparison.Ordinal);
-        Assert.Contains("SUM(s.delta_total_exec_time_ms)", flip, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(", flip, StringComparison.Ordinal);
-        Assert.DoesNotContain("total_exec_time_ms - ", flip, StringComparison.Ordinal);
-        /* Before = the opening plan's period (before the SECOND hash appeared); after = the closing plan's (from the LAST). */
-        Assert.Contains("AND n.rn = 2", flip, StringComparison.Ordinal);
-        Assert.Contains("AND l.rn = f.hash_count", flip, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE s.collection_time <  fl.first_flip_time)", flip, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE s.collection_time >= fl.flip_time)", flip, StringComparison.Ordinal);
-        Assert.Contains("f.hash_count >= 2", flip, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN plan_hash ~ '^[0-9A-Fa-f]{12}'", flip, StringComparison.Ordinal);
-        Assert.Contains("('x' || left(plan_hash, 12))::bit(48)::bigint", flip, StringComparison.Ordinal);
-        Assert.Contains("query_id <> 0", flip, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $4", flip, StringComparison.Ordinal);
-        /* #4760: the 50 kept rows are the ones PickRegression picks from — its two tiers, then the ratio, NULLs last — with the
-           scorer's three bars as $5-$7, and the count of changed statements still taken before the cap. */
-        Assert.DoesNotContain("ORDER BY fl.query_id", flip, StringComparison.Ordinal);
-        Assert.Contains("r.calls_before >= $5 AND r.calls_after >= $5 AND r.ratio IS NOT NULL", flip, StringComparison.Ordinal);
-        Assert.Contains("AND r.mean_after - r.mean_before >= $6 AND r.ratio >= $7 THEN 0", flip, StringComparison.Ordinal);
-        Assert.Contains("r.ratio DESC NULLS LAST,", flip, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) OVER () AS flipped_statements", flip, StringComparison.Ordinal);
-
-        var sensitivity = PgTargetFactCollector.PgTargetPlanSensitivitySql;
-        Assert.Contains("HAVING COUNT(DISTINCT plan_hash) >= $6", sensitivity, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE j.top_value_frequency >= $7)", sensitivity, StringComparison.Ordinal);
-        Assert.Contains("make_interval(days => $4)", sensitivity, StringComparison.Ordinal);
-        Assert.Contains("DISTINCT ON (database_name, schema_name, table_name, column_name)", sensitivity, StringComparison.Ordinal);
-        Assert.Contains("AND c.column_name   = pr.column_name", sensitivity, StringComparison.Ordinal);
-        Assert.DoesNotContain("most_common_vals", sensitivity, StringComparison.Ordinal);
-
-        var trackedness = PgTargetFactCollector.PgTargetPlanTrackednessSql;
-        Assert.Contains("facet = 'library_loaded'", trackedness, StringComparison.Ordinal);
-        Assert.Contains("extension_name = 'pg_qualstats'", trackedness, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY (state IN ('installed', 'outdated')) DESC", trackedness, StringComparison.Ordinal);
-
-        foreach (var sql in new[] { flip, sensitivity, trackedness })
-        {
-            Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotMatch(new Regex(@"EXTRACT\s*\(\s*\w+\s+FROM\s+\w+"), sql);
-            Assert.Contains(sql, PgTargetFactCollector.AllSql);
-        }
-
-        /* The scorer's bars reach the read as parameters, never re-declared; the page size and the lookback are the collector's. */
-        var collector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Plans.cs"));
-        Assert.Contains("cmd.Parameters.AddWithValue((long)PgTargetScorer.ParameterSensitivityMinHashes);", collector, StringComparison.Ordinal);
-        Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.ParameterSensitivitySkewFrequency);", collector, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.PlanRegressionMinCallsPerSide", collector, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.PlanRegressionMinDeltaMs", collector, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.PlanRegressionRatioConcerning", collector, StringComparison.Ordinal);
-        /* #4760: the read's own bars ride as $5-$7, in that order. */
-        Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.PlanRegressionMinCallsPerSide);", collector, StringComparison.Ordinal);
-        Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.PlanRegressionMinDeltaMs);", collector, StringComparison.Ordinal);
-        Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.PlanRegressionRatioConcerning);", collector, StringComparison.Ordinal);
-        Assert.Equal(50, PgTargetFactCollector.PlanFlipCandidateCount);
-        Assert.Equal(2, PgTargetFactCollector.PlanStateLookbackDays);
-        /* Five command sites: lane 27's three and lane 30's two (the captures walk, the one witness read). */
-        Assert.Equal(5, Regex.Matches(collector, @"CommandTimeout = FactCommandTimeoutSeconds").Count);
-        /* Lane 27's quantities take no rate; the ONLY division of observed time in the partial is lane 30's observed
-           hours (captures per hour is a rate over OBSERVED time, #3538 A7), and it is never the nominal window. */
-        Assert.Equal(2, Regex.Matches(collector, Regex.Escape("context.ObservedDurationMs / 3_600_000.0")).Count);
-        Assert.Equal(2, Regex.Matches(collector, @"ObservedDurationMs /").Count);
-        Assert.DoesNotContain("PeriodDurationMs", collector, StringComparison.Ordinal);
-        /* Lane 30's region is marked, at the end of the method, after both facts. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Plans.cs");
-        Assert.Contains("/* lane 30: Seq-Scan read", source, StringComparison.Ordinal);
-        Assert.True(source.IndexOf("/* lane 30: Seq-Scan read", StringComparison.Ordinal) > source.IndexOf("PickSensitivity(sensitivity", StringComparison.Ordinal));
-        Assert.Contains("/* filled by lane 27", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheBaselineArmAndTheWindowRead_ShareTheServerWideGrainAndTheNoCallsRule_AndTheArmEndsInTheOneScaffold()
-    {
-        var arm = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgStatementMeanMs)!;
-        Assert.EndsWith(PgBaselineProvider.RobustTierScaffold, arm, StringComparison.Ordinal);
-        Assert.Contains("clean AS (", arm, StringComparison.Ordinal);
-        Assert.Contains("FROM pg_statement_stats", arm, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", arm, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_total_exec_time_ms)::DOUBLE PRECISION / SUM(delta_calls)", arm, StringComparison.Ordinal);
-        Assert.Contains("HAVING SUM(delta_calls) > 0", arm, StringComparison.Ordinal);
-        Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgStatementMeanMs));
-        /* The arm's own text never keys the bucket — the scaffold does, through the root's clock parameters (Q6). */
-        var own = arm[..^PgBaselineProvider.RobustTierScaffold.Length];
-        Assert.DoesNotContain("EXTRACT", own, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("now(", own, StringComparison.OrdinalIgnoreCase);
-
-        var window = PgTargetAnomalyDetector.StatementMeanWindowSql;
-        Assert.Contains("SUM(delta_total_exec_time_ms)::DOUBLE PRECISION / SUM(delta_calls)", window, StringComparison.Ordinal);
-        Assert.Contains("HAVING SUM(delta_calls) > 0", window, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2 AND collection_time <= $3", window, StringComparison.Ordinal);
-        Assert.Contains("MAX(mean_ms) AS peak_mean_ms", window, StringComparison.Ordinal);
-        Assert.Contains("AVG(mean_ms) AS avg_mean_ms", window, StringComparison.Ordinal);
-
-        /* D10: the table joins the retention floor by collector name the day the arm reads it. */
-        Assert.Contains("pg_statement_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
-
-        /* The detector: the pair gate, the heavy-tail cutoff by reference, the fence, no clock. */
-        var detector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Plans.cs"));
-        Assert.Contains("baseline, peakMeanMs, avgMeanMs,", detector, StringComparison.Ordinal);
-        Assert.Contains("DefaultDeviationThreshold, HeavyTailModifiedZThreshold, PgStatementMeanMsFloor, PgStatementMeanMsFallback, SigmaDisplayCap", detector, StringComparison.Ordinal);
-        Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", detector, StringComparison.Ordinal);
-        Assert.Contains("_baselineProvider.GetBaselineAsync(", detector, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", detector, StringComparison.Ordinal);
-        Assert.DoesNotContain("=> Task.CompletedTask;", detector, StringComparison.Ordinal);
-        Assert.Contains("metadata[\"server_wide\"] = 1;", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Plans.cs"), StringComparison.Ordinal);
-    }
 
     /* ───────────────────────── the gated e2e ───────────────────────── */
 

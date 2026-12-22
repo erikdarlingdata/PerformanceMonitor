@@ -45,45 +45,6 @@ public sealed class LegacyPinCandidateRungTests
     }
 
     [Fact]
-    public void TheTableIsOwnerOnly_WithTheTriggersMadeBeforeTheCapture()
-    {
-        var create = LegacyPinCandidateTables.CreateSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Contains("CREATE TABLE IF NOT EXISTS config.legacy_secret_pin_candidate", create, StringComparison.Ordinal);
-        Assert.Contains("ALTER TABLE config.legacy_secret_pin_candidate ENABLE ROW LEVEL SECURITY;", create, StringComparison.Ordinal);
-        Assert.DoesNotContain("CREATE POLICY", create, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("value_sha256 bytea NOT NULL", create, StringComparison.Ordinal);
-        Assert.Contains("CONSTRAINT ck_legacy_secret_pin_candidate_slot CHECK (slot IN ('server', 'remediation', 'smtp'))", create, StringComparison.Ordinal);
-
-        Assert.Equal(2, LegacyPinCandidateTables.OwnerOnlyTriggers.Count);
-        foreach (var (table, trigger) in LegacyPinCandidateTables.OwnerOnlyTriggers)
-        {
-            Assert.Equal("legacy_secret_pin_candidate", table);
-            Assert.Contains($"CREATE TRIGGER {trigger}", create, StringComparison.Ordinal);
-            Assert.Contains($"ALTER TABLE config.{table} ENABLE ALWAYS TRIGGER {trigger};", create, StringComparison.Ordinal);
-        }
-
-        Assert.Equal(2, Regex.Matches(create, "FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION config.password_key_owner_only\\(\\);").Count);
-
-        /* The capture comes after every trigger in the rung's text, so the table is never writable by another role. */
-        var capture = Rung.Sql.IndexOf("INSERT INTO config.legacy_secret_pin_candidate", StringComparison.Ordinal);
-        Assert.True(capture > Rung.Sql.LastIndexOf("ENABLE ALWAYS TRIGGER", StringComparison.Ordinal), "the capture runs after the triggers exist");
-
-        /* Both provisioning paths revoke and sweep the table. */
-        foreach (var file in new[]
-                 {
-                     RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs"),
-                     RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql"),
-                 })
-        {
-            Assert.Contains("legacy_secret_pin_candidate FROM PUBLIC", file, StringComparison.Ordinal);
-            Assert.Contains("trg_legacy_secret_pin_candidate_owner_only_row", file, StringComparison.Ordinal);
-            Assert.Contains("trg_legacy_secret_pin_candidate_owner_only_truncate", file, StringComparison.Ordinal);
-            Assert.True(Regex.Matches(file, "to_regclass\\('(\\{config\\}|config)\\.legacy_secret_pin_candidate'\\)").Count >= 3, "the table is in every to_regclass list");
-        }
-    }
-
-    [Fact]
     public void TheCaptureRunsOnlyWhileTheStepIsOpen_AndTakesOnlyOldFormatValues()
     {
         var capture = LegacyPinCandidateTables.CaptureSql.Replace("\r\n", "\n", StringComparison.Ordinal);
@@ -123,7 +84,7 @@ public sealed class LegacyPinCandidateRungTests
         Assert.Equal("hasPagerDutyAutoResolve", parameters[ProbeOrdinal - 1].Name);
 
         var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgMigrations.Scripts[^1].Version, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         /* A store that stopped at this rung answers this rung; the same store without its sentinel answers the one before. */

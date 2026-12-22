@@ -26,22 +26,12 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's full Settings window — a faithful, section-for-section port of Performance Monitor Lite's
-/// <c>SettingsWindow</c>, now (Stage 3b) writing the CONTROL-PLANE store so the running Darling service honors
-/// the operator's changes. The Notifications (alert engine + automated analysis), Email (SMTP), and Teams/Slack
-/// sections write <c>config.config_alert_settings</c> + <c>config.config_notification</c>; the MCP toggle/port
-/// and the global plan-capture flag write <c>config.config_service</c>; the Data Collection Pause/Resume button
-/// drives a <c>pause</c>/<c>resume</c> command; and the Collection Schedule section opens the real per-server /
-/// per-collector editor (<see cref="CollectorScheduleEditorWindow"/>) writing <c>config.config_collector_schedules</c>.
-/// Each store write flows through <see cref="ViewerDataService"/> (the shared 42501 → <see
-/// cref="ViewerReadOnlyException"/> gate); a read-only seat shows a banner and the writes degrade gracefully.
-///
-/// <para>The genuinely viewer-LOCAL preferences stay in <see cref="ViewerAppSettings"/> /
-/// <see cref="ViewerPreferences"/>: the default time range + auto-refresh, connection timeout, CSV separator,
-/// timestamp-display mode, tray-minimize, the connection-change/LRQ-noise/delivery-mode/mute-default/dismissal-
-/// logging toggles the service has no honored column for, and the theme (dark-only). Send Test Email / Send Test
-/// Notification stay working — they render + send straight from the live UI via the shared, connection-
-/// independent renderers, so the operator verifies exactly what they typed before saving.</para>
+/// The viewer's Settings window, a section-for-section port of Lite's <c>SettingsWindow</c> that writes the control-plane store
+/// (<c>config.config_alert_settings</c>, <c>config_notification</c>, <c>config_service</c>, <c>config_collector_schedules</c>)
+/// so the service honors it. Pause/Resume sends a command. Writes go through <see cref="ViewerDataService"/> (the shared 42501
+/// gate, <see cref="ViewerReadOnlyException"/>), and a read-only seat shows a banner.
+/// <para>Viewer-local preferences stay in <see cref="ViewerAppSettings"/> / <see cref="ViewerPreferences"/>. Test email and
+/// notification render from the typed values before saving.</para>
 /// </summary>
 public partial class SettingsWindow : Window
 {
@@ -86,16 +76,14 @@ public partial class SettingsWindow : Window
     private bool _themeSaved;
 
     /// <summary>
-    /// True once the operator config was READ from the store without error. Save writes the store sections only
-    /// when this is set — so a transient read failure (which leaves the controls showing defaults) can never
-    /// clobber an operator-tuned store back to defaults. False when disconnected or a read threw.
+    /// True once the operator config was READ from the store without error. Save writes the store sections only when set, so a
+    /// transient read failure (controls showing defaults) cannot clobber a tuned store back to defaults.
     /// </summary>
     private bool _storeLoaded;
 
     /// <summary>
-    /// The edited viewer preferences (default time range + auto-refresh), populated on a successful Save so
-    /// <see cref="MainWindow"/> can refresh its in-memory copy that seeds newly-opened server tabs. Null until
-    /// Save succeeds (Close without saving leaves it null).
+    /// The edited viewer preferences (default time range + auto-refresh), set on a successful Save so <see cref="MainWindow"/> can
+    /// refresh the copy that seeds new server tabs. Null until Save succeeds.
     /// </summary>
     public ViewerPreferences? Result { get; private set; }
 
@@ -163,10 +151,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Overwrites the store-backed controls with the authoritative values from the control-plane store (the
-    /// alert engine + analysis, SMTP + webhooks, MCP + plan capture, and the paused state), leaving the
-    /// synchronous defaults in place if the store is unreachable or has not seeded a section yet. Then applies
-    /// read-only gating. Runs once on load.
+    /// Overwrites the store-backed controls with the control-plane store's values (alert engine + analysis, SMTP + webhooks, MCP +
+    /// plan capture, paused state), keeping the synchronous defaults if the store is unreachable or a section is unseeded. Then
+    /// applies read-only gating. Runs once on load.
     /// </summary>
     private async Task LoadFromStoreAsync()
     {
@@ -230,13 +217,10 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Reads the three control-plane Settings sections (alert engine, notification, service flags)
-    /// INDEPENDENTLY, so one section's failure — most importantly a read-only <c>viewer</c> seat's SQLSTATE
-    /// 42501 on the secret-bearing <c>config_notification</c> columns — degrades only THAT section to its
-    /// on-screen defaults instead of aborting a shared read and blanking the rest (D7). Each getter runs in its
-    /// own try/catch; a thrown or null result leaves that section null and its synchronous defaults stand.
-    /// Pure of WPF (the caller applies the results to controls), so it is unit-testable without a live store or
-    /// an STA window.
+    /// Reads the three control-plane sections (alert engine, notification, service flags) INDEPENDENTLY (D7), so one section's
+    /// failure, above all a read-only <c>viewer</c> seat's SQLSTATE 42501 on the secret-bearing <c>config_notification</c> columns,
+    /// degrades only THAT section to its on-screen defaults. Each getter has its own try/catch, and a thrown or null result leaves
+    /// that section null. Pure of WPF so it is unit-testable without a store or an STA window.
     /// </summary>
     internal static async Task<StoreSections> ReadStoreSectionsAsync(
         Func<Task<AlertSettingsRow?>> getAlert,
@@ -905,7 +889,7 @@ public partial class SettingsWindow : Window
 
     /// <summary>Seeds the STORE-backed alert + analysis controls from a <see cref="AlertSettingsRow"/> (the
     /// store's authoritative values, or defaults before the store read completes).</summary>
-    private void SeedAlertControlsFrom(AlertSettingsRow r)
+    internal void SeedAlertControlsFrom(AlertSettingsRow r)
     {
         AlertsEnabledCheckBox.IsChecked = r.Enabled;
         /* V20: connection-change notify is store-backed now (the service gates the connect edge on it). */
@@ -982,20 +966,17 @@ public partial class SettingsWindow : Window
         AlertCollectionStaleMinutesBox.Text = r.CollectionStaleMinutes.ToString(CultureInfo.InvariantCulture);
         AlertCollectionFailureThresholdBox.Text = r.CollectionFailureThreshold.ToString(CultureInfo.InvariantCulture);
         AlertStoreJobCadenceWarnPercentBox.Text = r.StoreJobCadenceWarnPercent.ToString(CultureInfo.InvariantCulture);
-        /* #3297: one decimal, matching how the alert itself renders the ratio ("held at 4.5x"), so the box
-           and the alert text agree about what the number looks like. */
-        AlertRetentionHoldWarnRatioBox.Text = r.RetentionHoldWarnRatio.ToString("0.0", CultureInfo.InvariantCulture);
-        AlertRetentionHoldCriticalRatioBox.Text = r.RetentionHoldCriticalRatio.ToString("0.0", CultureInfo.InvariantCulture);
-        /* #3368: one decimal, matching how both cards render the rate beside the count, so the box and the
-           card agree about what the number looks like. */
-        BandDeadlockWarnPerHourBox.Text = r.DeadlockWarnPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandDeadlockCriticalPerHourBox.Text = r.DeadlockCriticalPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingWarnPerHourBox.Text = r.BlockingWarnPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingCriticalPerHourBox.Text = r.BlockingCriticalPerHour.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingWarnWaitSecondsBox.Text = r.BlockingWarnWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingCriticalWaitSecondsBox.Text = r.BlockingCriticalWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingWarnSnapshotWaitSecondsBox.Text = r.BlockingWarnSnapshotWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-        BandBlockingCriticalSnapshotWaitSecondsBox.Text = r.BlockingCriticalSnapshotWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+        /* #12646: every double box below shows the whole stored value, because Save parses the box back. */
+        AlertRetentionHoldWarnRatioBox.Text = SettingsNumberText.Format(r.RetentionHoldWarnRatio);
+        AlertRetentionHoldCriticalRatioBox.Text = SettingsNumberText.Format(r.RetentionHoldCriticalRatio);
+        BandDeadlockWarnPerHourBox.Text = SettingsNumberText.Format(r.DeadlockWarnPerHour);
+        BandDeadlockCriticalPerHourBox.Text = SettingsNumberText.Format(r.DeadlockCriticalPerHour);
+        BandBlockingWarnPerHourBox.Text = SettingsNumberText.Format(r.BlockingWarnPerHour);
+        BandBlockingCriticalPerHourBox.Text = SettingsNumberText.Format(r.BlockingCriticalPerHour);
+        BandBlockingWarnWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingWarnWaitSeconds);
+        BandBlockingCriticalWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingCriticalWaitSeconds);
+        BandBlockingWarnSnapshotWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingWarnSnapshotWaitSeconds);
+        BandBlockingCriticalSnapshotWaitSecondsBox.Text = SettingsNumberText.Format(r.BlockingCriticalSnapshotWaitSeconds);
         AlertPvsCheckBox.IsChecked = r.PvsEnabled;
         AlertPvsThresholdPercentBox.Text = r.PvsThresholdPercent.ToString(CultureInfo.InvariantCulture);
         AlertPvsFloorGbBox.Text = r.PvsFloorGb.ToString(CultureInfo.InvariantCulture);
@@ -1027,7 +1008,7 @@ public partial class SettingsWindow : Window
         AnalysisEnabledCheckBox.IsChecked = r.AnalysisEnabled;
         AnalysisIntervalBox.Text = r.AnalysisIntervalMinutes.ToString(CultureInfo.InvariantCulture);
         AnalysisNotificationsCheckBox.IsChecked = r.AnalysisNotificationsEnabled;
-        AnalysisNotifySeverityBox.Text = r.AnalysisNotifySeverity.ToString("0.0", CultureInfo.InvariantCulture);
+        AnalysisNotifySeverityBox.Text = SettingsNumberText.Format(r.AnalysisNotifySeverity);
         AnalysisNotifyCooldownBox.Text = r.AnalysisNotifyCooldownMinutes.ToString(CultureInfo.InvariantCulture);
         /* #3712 (V137): the route knob's store half, a tri-state -- the combo's Tag is the stored wire spelling
            ('digest' / 'page') or empty for NULL ("use the service's darling.json value"), which is what every store
@@ -1557,23 +1538,23 @@ public partial class SettingsWindow : Window
         /* #3297: derived for the reason one line up — this button writes the row when the boxes do not
            parse, so a frozen literal here is the value an operator would be handed back. */
         AlertRetentionHoldWarnRatioBox.Text =
-            TimescaleSupport.RetentionHoldWarnRatioDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(TimescaleSupport.RetentionHoldWarnRatioDefault);
         AlertRetentionHoldCriticalRatioBox.Text =
-            TimescaleSupport.RetentionHoldCriticalRatioDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(TimescaleSupport.RetentionHoldCriticalRatioDefault);
         /* #3368: derived for the reason one line up — this button writes the row when the boxes do not
            parse, so a frozen literal here is the value an operator would be handed back. */
         BandDeadlockWarnPerHourBox.Text =
-            ServerHealthThresholds.DeadlockWarnPerHourDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.DeadlockWarnPerHourDefault);
         BandDeadlockCriticalPerHourBox.Text =
-            ServerHealthThresholds.DeadlockCriticalPerHourDefault.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.DeadlockCriticalPerHourDefault);
         BandBlockingWarnPerHourBox.Text =
-            ServerHealthThresholds.BlockingWarnPerHour.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingWarnPerHour);
         BandBlockingCriticalPerHourBox.Text =
-            ServerHealthThresholds.BlockingCriticalPerHour.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingCriticalPerHour);
         BandBlockingWarnWaitSecondsBox.Text =
-            ServerHealthThresholds.BlockingWarnWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingWarnWaitSeconds);
         BandBlockingCriticalWaitSecondsBox.Text =
-            ServerHealthThresholds.BlockingCriticalWaitSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+            SettingsNumberText.Format(ServerHealthThresholds.BlockingCriticalWaitSeconds);
         /* #7028: both snapshot tiers default to 0, which is off. */
         BandBlockingWarnSnapshotWaitSecondsBox.Text = "0.0";
         BandBlockingCriticalSnapshotWaitSecondsBox.Text = "0.0";
@@ -2194,16 +2175,16 @@ public partial class SettingsWindow : Window
     /// <summary>
     /// The sentence that refuses a save that would leave a signing key unreadable (#5998), or null: a key is sealed for the stored
     /// generic URL text and the generic proxy, and a route's key for the settings row's proxy. It runs inside the save's own
-    /// transaction (<see cref="ViewerDataService.UpsertNotificationCheckingSigningKeysAsync"/>), on rows that transaction has locked.
+    /// transaction (<see cref="ViewerDataService.UpsertNotificationCheckingSigningKeysAsync"/>) on rows that transaction has locked.
     /// </summary>
     private string? SigningKeyRefusal(NotificationRow row, ViewerSigningKeyState? stored, System.Collections.Generic.IReadOnlyList<int> routeIdsHoldingKeys) =>
         ViewerWebhookSigningKeys.SaveRefusal(stored, row.GenericUrl, row.GenericProxy, checkProxy: true)
             ?? ViewerWebhookSigningKeys.RouteKeyRefusal(routeIdsHoldingKeys, row.GenericProxy, stored?.Proxy ?? _loadedNotification.GenericProxy);
 
     /// <summary>
-    /// Seals the typed webhook values for the settings row (#5366): kept values stay as stored, anything typed is sealed to the
-    /// service's key for its slot, proxy and (for the headers) generic URL. The key is asked for only when something was typed.
-    /// A key notice is shown once. Throws <see cref="ViewerPasswordRefusedException"/> when a value cannot be saved.
+    /// Seals the typed webhook values for the settings row (#5366): kept values stay as stored and anything typed is sealed to the
+    /// service's key for its slot, proxy and (for the headers) generic URL. The key is asked for only when something was typed. A key
+    /// notice is shown once. Throws <see cref="ViewerPasswordRefusedException"/> when a value cannot be saved.
     /// </summary>
     private async Task SealWebhookValuesAsync(NotificationRow row)
     {
@@ -2242,9 +2223,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Decides the SMTP password for a save (#5366). A blank box keeps the stored value, and is refused when the host, port,
-    /// SSL flag or user name changed (the stored password only opens for the settings it was sealed for). A typed password
-    /// is sealed later, in <see cref="SealSmtpPasswordAsync"/>, once the service's key has been read; its text is checked here.
+    /// Decides the SMTP password for a save (#5366). A blank box keeps the stored value, and is refused when the host, port, SSL
+    /// flag or user name changed (the stored password opens only for the settings it was sealed for). A typed password is checked
+    /// here and sealed in <see cref="SealSmtpPasswordAsync"/> once the service's key is read.
     /// </summary>
     private void ResolveSmtpPassword(NotificationRow row, SettingsValidationErrors errors)
     {
@@ -2362,9 +2343,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// The unencrypted-login warning for the SMTP settings as they stand in the boxes, or null. A Save keeps
-    /// the store's existing password when the box is empty (<see cref="ResolveSmtpPassword"/>), so it counts that
-    /// one too (<paramref name="includeStoredPassword"/>); a test sends only what the box holds.
+    /// The unencrypted-login warning for the SMTP settings in the boxes, or null. A Save keeps the stored password when the box is
+    /// empty (<see cref="ResolveSmtpPassword"/>), so <paramref name="includeStoredPassword"/> counts it. A test sends only the box.
     /// </summary>
     private string? CleartextSmtpWarning(bool includeStoredPassword) =>
         EmailSendCore.CleartextCredentialsWarning(
@@ -2374,10 +2354,9 @@ public partial class SettingsWindow : Window
                 || (includeStoredPassword && !string.IsNullOrEmpty(_loadedNotification.SmtpEncryptedPassword)));
 
     /// <summary>
-    /// Non-blocking confirm shown at Save and Send Test when SSL is off and a login is set, so the username
-    /// and password would go to the mail server unencrypted. Yes proceeds; No cancels the action.
-    /// <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright: an internal relay on
-    /// port 25 is a real setup.
+    /// Non-blocking confirm at Save and Send Test when SSL is off and a login is set, so the credentials would go to the mail server
+    /// unencrypted. <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright: an internal relay on port 25 is a
+    /// real setup.
     /// </summary>
     private bool ConfirmCleartextSmtp(string action, bool includeStoredPassword)
     {
@@ -2607,10 +2586,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Non-blocking confirm shown when an http:// generic-webhook URL carries headers — the Authorization
-    /// token would go on the wire in cleartext (#1506). Yes proceeds; No cancels the action. <paramref
-    /// name="action"/> is the verb ("Save" / "Send"). Not blocked outright: a plaintext POST to a trusted LAN
-    /// listener is a legitimate setup.
+    /// Non-blocking confirm when an http:// generic-webhook URL carries headers, so the Authorization token would go out in
+    /// cleartext (#1506). <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright: a plaintext POST to a
+    /// trusted LAN listener is a legitimate setup.
     /// </summary>
     private static bool ConfirmCleartextWebhook(string action)
     {
@@ -2622,10 +2600,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Tests the generic webhook with the values currently in the boxes (not the stored ones), like the
-    /// Teams/Slack test buttons. A malformed headers JSON or body template comes back as the error message
-    /// rather than an exception, so the operator fixes it here instead of discovering it when a real alert
-    /// silently fails to deliver.
+    /// Tests the generic webhook with the values in the boxes (not the stored ones), like the Teams/Slack test buttons. A malformed
+    /// headers JSON or body template comes back as the error message, not an exception.
     /// </summary>
     private async void TestGenericButton_Click(object sender, RoutedEventArgs e)
     {
@@ -2857,9 +2833,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// A throwaway <see cref="IAlertSettings"/> built from the live SMTP/webhook controls, so "Send Test
-    /// Email" verifies exactly what the user typed without first saving (Lite's "test before save"). Only the
-    /// SMTP members matter for the email test; the rest satisfy the interface with the current UI values.
+    /// A throwaway <see cref="IAlertSettings"/> built from the live SMTP/webhook controls, so "Send Test Email" verifies what the
+    /// user typed without saving. Only the SMTP members matter for the email test.
     /// </summary>
     private sealed class TestAlertSettings : IAlertSettings
     {

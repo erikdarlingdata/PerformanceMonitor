@@ -46,17 +46,14 @@ public static class DarlingPgAutovacuumReader
 
     /// <summary>
     /// Latest state per table, joined to that table's earliest reading in the window.
-    /// <para>Ordered by the RATIO of dead tuples to that table's own threshold, not by the raw count.
-    /// Ordering by count would put the biggest tables on top permanently — they always have the most dead
-    /// tuples and are usually fine — and bury the small hot table that is fifty times past its line. The
-    /// threshold is what makes the two comparable.</para>
-    /// <para>The earliest reading answers the follow-up question: dead tuples that are climbing mean
-    /// autovacuum is losing, while a flat figure at ten times the threshold usually means it is blocked or
-    /// switched off. Those need different fixes.</para>
+    /// <para>Ordered by the ratio of dead tuples to that table's own threshold, not the raw count, which would put the biggest
+    /// tables on top permanently and bury a small hot table far past its line.</para>
+    /// <para>The earliest reading shows the trend: climbing dead tuples mean autovacuum is losing, a flat figure at ten times the
+    /// threshold usually means it is blocked or off.</para>
     /// <para>#7878: the collector stores a table only while it has dead tuples, unanalyzed modifications, insert activity or
-    /// autovacuum disabled, so a table vacuumed clean stops being written and its newest row is the last pre-vacuum sample.
-    /// Such a row has <c>is_current</c> false (<see cref="PgCurrentCapture"/> states the rule) and sorts after every current
-    /// table, so the row limit never spends a place on it.</para>
+    /// autovacuum disabled, so a vacuumed-clean table's newest row is its last pre-vacuum sample. Such a row has
+    /// <c>is_current</c> false (<see cref="PgCurrentCapture"/>) and sorts after every current table, so the row limit never
+    /// spends a place on it.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
     public const string PgAutovacuumSql = $"""
@@ -69,6 +66,7 @@ public static class DarlingPgAutovacuumReader
                 last_vacuum, last_autovacuum, last_analyze, last_autoanalyze, autovacuum_count
             FROM pg_autovacuum_stats
             WHERE server_id = $1
+            AND   is_partitioned_parent IS NOT TRUE
             AND   collection_time > $2
             AND   collection_time <= $3
             ORDER BY database_name, schema_name, table_name, collection_time DESC
@@ -80,6 +78,7 @@ public static class DarlingPgAutovacuumReader
                 collection_time AS first_seen_at
             FROM pg_autovacuum_stats
             WHERE server_id = $1
+            AND   is_partitioned_parent IS NOT TRUE
             AND   collection_time >= $2
             AND   collection_time <= $3
             ORDER BY database_name, schema_name, table_name, collection_time ASC

@@ -9,12 +9,9 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #4348 / #5320: the text a collector stores in place of a statement it withheld. This is a copy of
-/// <c>SensitiveStatements.PlaceholderText</c> in PerformanceMonitor.Common, held here because the readers that must
-/// recognize it (the same-statement pileup detector, and the mute rule and incident grouper in
-/// PerformanceMonitor.Notifications) cannot reference Common without changing the <c>packages.lock.json</c> files
-/// of every project that references them. <c>StatementMarkerReaderTests</c> pins the two equal, so a change to the
-/// marker fails there until this copy follows.
+/// #4348 / #5320: the text a collector stores in place of a withheld statement. Copy of
+/// <c>SensitiveStatements.PlaceholderText</c> in PerformanceMonitor.Common, because the readers that recognize it cannot
+/// reference Common without changing every dependent <c>packages.lock.json</c>. <c>StatementMarkerReaderTests</c> pins the two equal.
 /// </summary>
 public static class WithheldStatementMarker
 {

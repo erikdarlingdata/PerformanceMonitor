@@ -14,57 +14,19 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Derives each RAW hypertable's <c>chunk_time_interval</c> from its own ingest rate and a RAM budget
-/// (#4211) — PURE, so it is unit-testable with no database: every input is a plain value, and the only
-/// output is a target interval and a one-line reason per table. <see cref="TimescaleSupport.CompressAfterDays"/>
-/// is NOT one of its outputs: the #4211 ruling (issuecomment-5836205190, decision 1) keeps every table's
-/// <c>compress_after</c> fixed at 1 day regardless of its interval — a shorter delay below the hourly refresh
-/// window removes the gap the product's lock safety relies on, and that needs its own design. Only
-/// <c>chunk_time_interval</c> (I) moves here. Reading live rates and catalog state, calling
-/// <c>set_chunk_time_interval</c>, and storing the rung history are a separate change (#4211's second half);
-/// this class only decides WHAT to call it with.
-///
-/// <para><b>The ladder.</b> Three rungs only: 24 h (<see cref="TimescaleSupport.ChunkIntervalDays"/> — the
-/// ceiling every new hypertable still starts at), 12 h, and 6 h (the floor). Rungs under 6 h stay out until
-/// the reads that plan every chunk of a table because they carry no time bound — the Query Store backfill's
-/// candidate read among them — are bounded (#4211 review, finding M2).</para>
-///
-/// <para><b>The invariant <see cref="Plan"/> tries to hold.</b> The sum, over EVERY raw hypertable passed
-/// in — not only the ones that move — of its ingest rate times its OWN interval must stay at or under the
-/// budget B. That is what one open chunk of that table costs while it is still being written, indexes
-/// included (#4211 review, finding H3: a budget that counts only the "heavy" tables misses the open chunks
-/// every OTHER table is also holding at the same time). B itself comes from <see cref="ManagedBudgetBytes"/>
-/// or <see cref="BringYourOwnBudgetBytes"/> — this class never computes it from a live RAM or setting
-/// read.</para>
-///
-/// <para><b>Which tables move.</b> When the sum exceeds B, tables narrow one rung at a time, heaviest RATE
-/// first — never a fixed "B/20 is heavy" threshold (#4211 ruling decision 3) — until the sum fits, every
-/// remaining table has reached the floor, or <see cref="PerTableChunkCountCap"/> refuses the next move. A
-/// rate tie breaks on table name, ordinally, so the order is deterministic. A table changed within the last
-/// <see cref="MinimumDaysBetweenMoves"/> day is left exactly as it is — neither narrowed nor widened —
-/// because <see cref="Plan"/> is meant to run once a day and this is what keeps two calls (a restart loop
-/// among them) from moving the same table twice.</para>
-///
-/// <para><b>Moving back up.</b> Considered only for a table the narrowing pass above did not touch today,
-/// and only when narrower than the ceiling. A table moves back up one rung only when the store-wide open-chunk
-/// total, with that move made, stays at or under half of B (#4211 ruling, issuecomment-5836734285). Narrowing
-/// starts above B and widening needs the total under B/2, so a store sitting near the line never flaps. The
-/// lightest-rate table is considered first, so the moves that add the fewest bytes go first; a rate tie breaks
-/// on the table name, as in the narrowing pass.</para>
-///
-/// <para><b>The chunk-count cap.</b> TimescaleDB's own guidance treats maintaining over ~1,000 chunks on one
-/// hypertable as an anti-pattern. Each <see cref="TableInput"/> now carries its OWN current chunk count
-/// (<see cref="TableInput.NumChunks"/>), so the cap is a PER-TABLE forecast: a table narrows one rung only
-/// while its forecast chunk count at the narrower interval — <c>NumChunks * CurrentIntervalHours /
-/// narrowerHours</c>, rounded up — is at or under <see cref="PerTableChunkCountCap"/>. A table whose forecast
-/// exceeds the cap is held at its current interval, with a reason naming the forecast count, the narrower
-/// rung it would have moved to, and the cap; pass 1 then moves on to the next table. Widening is never capped:
-/// it can only reduce a table's future chunk count.</para>
-///
-/// <para><b>A current interval outside the ladder.</b> An adopted bring-your-own store can carry a hypertable
-/// whose <c>chunk_time_interval</c> was set by hand to something other than 24, 12 or 6 hours before this
-/// rule existed. <see cref="Plan"/> does not guess a safe step for it in either direction — it reports the
-/// table unchanged, with a reason saying so, rather than silently snapping it onto the nearest rung.</para>
+/// Derives each RAW hypertable's <c>chunk_time_interval</c> from its ingest rate and a RAM budget (#4211). Pure.
+/// <see cref="TimescaleSupport.CompressAfterDays"/> stays 1 day for every table, because a shorter delay below the hourly
+/// refresh window removes the gap the product's lock safety relies on (#4211 issuecomment-5836205190).
+/// <para>Rungs under 6 h wait until the reads that plan every chunk of a table are time bounded (#4211 finding M2).</para>
+/// <para>Invariant: the sum over all raw hypertables of ingest rate times own interval is at most the budget B, one open
+/// chunk per table with indexes (#4211 finding H3).</para>
+/// <para>Over B, tables narrow one rung at a time, heaviest rate first (ties by ordinal name), until it fits, all reach the
+/// floor, or <see cref="PerTableChunkCountCap"/> refuses. A table changed within <see cref="MinimumDaysBetweenMoves"/> day
+/// is left alone, so a restart loop cannot move it twice.</para>
+/// <para>A table not narrowed today widens one rung, lightest rate first, only when the store-wide total afterwards stays
+/// at or under B/2, so a store near the line never flaps (#4211 issuecomment-5836734285).</para>
+/// <para>The cap holds a table whose forecast chunk count at the narrower rung exceeds it. Widening is never capped.</para>
+/// <para>A current interval outside the ladder (a hand-set bring-your-own store) is reported unchanged, never snapped.</para>
 /// </summary>
 public static class RawChunkIntervalPlanner
 {
@@ -83,29 +45,18 @@ public static class RawChunkIntervalPlanner
     /// decision 4).</summary>
     public const int MinimumDaysBetweenMoves = 1;
 
-    /// <summary>TimescaleDB's own docs call maintaining over 1,000 chunks per hypertable an anti-pattern.
-    /// <see cref="Plan"/> refuses a table's narrowing move once its OWN forecast chunk count at the narrower
-    /// interval — <c>NumChunks * CurrentIntervalHours / narrowerHours</c>, rounded up — would exceed this
-    /// per-table cap (#4457, replacing the earlier store-wide-total brake, which blocked every narrowing move
-    /// once ANY table's chunks pushed the store's total past 1,000, however far under this line any individual
-    /// table actually sat).</summary>
+    /// <summary>TimescaleDB calls over 1,000 chunks per hypertable an anti-pattern. <see cref="Plan"/> refuses a narrowing move whose
+    /// forecast chunk count for that table exceeds this (#4457).</summary>
     public const long PerTableChunkCountCap = 1_000;
 
-    /// <summary>One raw hypertable's planning inputs, all plain values so <see cref="Plan"/> takes no
-    /// database dependency.</summary>
-    /// <param name="TableName">The hypertable's name — used only for the reason text and as the deterministic
-    /// tie-break when two tables share a rate.</param>
-    /// <param name="IngestBytesPerHour">Bytes written per hour, heap AND indexes together — what
-    /// <c>chunk_compression_stats()</c> reports for a closed chunk, not a heap-only figure (#4211 review
+    /// <summary>One raw hypertable's planning inputs.</summary>
+    /// <param name="TableName">Used for the reason text and as the tie-break when two tables share a rate.</param>
+    /// <param name="IngestBytesPerHour">Heap and indexes together, as <c>chunk_compression_stats()</c> reports for a closed chunk (#4211
     /// finding H3).</param>
-    /// <param name="CurrentIntervalHours">The table's <c>chunk_time_interval</c> today. Normally one of
-    /// <see cref="RungHours"/>; see the class remarks for a value outside the ladder.</param>
-    /// <param name="IntervalLastChangedUtc">When the interval last moved a rung under this rule, or
-    /// <c>null</c> if it never has — treated as eligible to move today.</param>
-    /// <param name="NumChunks">The table's OWN current chunk count, from
-    /// <c>timescaledb_information.hypertables.num_chunks</c> — the input <see cref="PerTableChunkCountCap"/>
-    /// forecasts from (#4457). Required, like every other field here: a table with no compressed chunk still
-    /// drops out of the JOIN that builds <see cref="TableInput"/> before <see cref="Plan"/> ever sees it.</param>
+    /// <param name="CurrentIntervalHours">The table's <c>chunk_time_interval</c> today.</param>
+    /// <param name="IntervalLastChangedUtc">When the interval last moved a rung, or <c>null</c> if never (eligible to move today).</param>
+    /// <param name="NumChunks">From <c>timescaledb_information.hypertables.num_chunks</c> (#4457). A table with no compressed
+    /// chunk drops out of the JOIN that builds <see cref="TableInput"/> before <see cref="Plan"/> sees it.</param>
     public readonly record struct TableInput(
         string TableName,
         double IngestBytesPerHour,
@@ -128,42 +79,28 @@ public static class RawChunkIntervalPlanner
     }
 
     /// <summary>
-    /// 25% of <paramref name="totalPhysicalMemoryBytes"/> — the managed-store budget B (#4211 ruling
-    /// decision 2), taken from the SAME raw RAM figure <c>DarlingManagedPostgres.DeriveMemorySettings</c>
-    /// receives (that type lives in the Service project, which this one does not reference, hence no
-    /// <c>cref</c> here), not that method's <c>SharedBuffersMb</c> OUTPUT: that output is capped at 1 GB for
-    /// the co-located-store / Windows 487 mitigation (#1559), which is a real <c>shared_buffers</c> setting,
-    /// not a ceiling on how much RAM chunk sizing may plan against. No fallback for a non-positive input: the
-    /// caller already applies whatever fallback <c>DeriveMemorySettings</c> itself uses before this figure
-    /// reaches here — an input error should not silently produce a plausible-looking budget from this
-    /// class.
+    /// 25% of <paramref name="totalPhysicalMemoryBytes"/>, the managed-store budget B (#4211 ruling decision 2). It uses the raw RAM figure,
+    /// not the <c>SharedBuffersMb</c> output of <c>DarlingManagedPostgres.DeriveMemorySettings</c> (in the Service project, so no cref), which
+    /// is capped at 1 GB for the co-located-store mitigation (#1559). No fallback for a non-positive input: the caller applies the fallback.
     /// </summary>
     public static double ManagedBudgetBytes(long totalPhysicalMemoryBytes) =>
         totalPhysicalMemoryBytes * 0.25;
 
     /// <summary>
-    /// <c>max(shared_buffers, effective_cache_size / 3)</c> — the bring-your-own-store budget B (#4211 ruling
-    /// decision 2, replacing the design's plain <c>shared_buffers</c> after review finding H3: PostgreSQL's
-    /// default <c>shared_buffers</c> is 128 MB, which would call almost every table "heavy"). A tuned store
-    /// sets <c>effective_cache_size</c> near 75% of RAM, so B lands near 25% of RAM, matching
-    /// <see cref="ManagedBudgetBytes"/>; an untuned store's 4 GB default <c>effective_cache_size</c> still
-    /// gives a 1.3 GB floor instead of 128 MB.
+    /// <c>max(shared_buffers, effective_cache_size / 3)</c>, the bring-your-own-store budget B (#4211 ruling decision 2). Plain
+    /// <c>shared_buffers</c> defaults to 128 MB and would call almost every table heavy (#4211 finding H3). A tuned store lands near 25% of
+    /// RAM, like <see cref="ManagedBudgetBytes"/>.
     /// </summary>
     public static double BringYourOwnBudgetBytes(double sharedBuffersBytes, double effectiveCacheSizeBytes) =>
         Math.Max(sharedBuffersBytes, effectiveCacheSizeBytes / 3.0);
 
     /// <summary>
-    /// Plans at most one rung move for every table in <paramref name="tables"/>. Deterministic: the same
-    /// inputs always produce the same decisions, returned in the same order <paramref name="tables"/> was
-    /// given.
+    /// Plans at most one rung move per table in <paramref name="tables"/>, in input order. Deterministic.
     /// </summary>
-    /// <param name="tables">Every RAW hypertable the store is deriving an interval for. Must include tables
-    /// that will not move — their current bytes still count against <paramref name="budgetBytes"/> (#4211
-    /// review finding H3).</param>
-    /// <param name="budgetBytes">B, from <see cref="ManagedBudgetBytes"/> or
-    /// <see cref="BringYourOwnBudgetBytes"/>.</param>
-    /// <param name="asOfUtc">"Now", for the <see cref="MinimumDaysBetweenMoves"/> check — passed in rather
-    /// than read from the clock so a test can hold it fixed.</param>
+    /// <param name="tables">Every RAW hypertable the store derives an interval for, including those that will not move: their current
+    /// bytes still count against <paramref name="budgetBytes"/> (#4211 finding H3).</param>
+    /// <param name="budgetBytes">B, from <see cref="ManagedBudgetBytes"/> or <see cref="BringYourOwnBudgetBytes"/>.</param>
+    /// <param name="asOfUtc">"Now" for the <see cref="MinimumDaysBetweenMoves"/> check, passed in so a test can fix it.</param>
     public static IReadOnlyList<Decision> Plan(
         IReadOnlyList<TableInput> tables,
         double budgetBytes,

@@ -18,9 +18,8 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One retained job-history row (a step, or the step_id 0 job outcome) as the store holds it, with its times as
-/// naive UTC: <c>run_datetime</c> is the monitored server's local wall clock, so the reader converts it with the
-/// server's <see cref="ServerClock"/> (#4766). The WPF viewer and the MCP tool both map from this record.
+/// One retained job-history row (a step, or the step_id 0 job outcome) with its times as naive UTC: <c>run_datetime</c> is the monitored
+/// server's local wall clock, so the reader converts it with the server's <see cref="ServerClock"/> (#4766).
 /// </summary>
 public sealed record DarlingJobHistoryRow(
     int ServerId,
@@ -42,12 +41,10 @@ public sealed record DarlingJobHistoryRow(
     bool IsLongRunning);
 
 /// <summary>
-/// Optional filters on the job-history read, applied inside the per-server top-N so the row limit counts only
-/// matching rows. The MCP tool passes what the caller asked for, and the viewer's Job History tab passes its Status and Category
-/// choices (#5703), so a filter is applied before the row cap rather than to the rows the cap kept.
-/// Job name and category match exactly, ignoring case. <paramref name="UntilUtc"/> (naive UTC) is an optional end
-/// instant: the SQL bounds the newest runs by it (widened by an hour, like the start) and the job stats exactly,
-/// and <see cref="DarlingJobHistoryReader.GetAsync"/> then cuts the runs exactly in C#.
+/// Optional filters on the job-history read, applied inside the per-server top-N so the row limit counts only matching rows (#5703).
+/// Job name and category match exactly, ignoring case. <paramref name="UntilUtc"/> (naive UTC) is an optional end instant: the SQL bounds
+/// the newest runs by it (widened by an hour, like the start) and the job stats exactly, and <see cref="DarlingJobHistoryReader.GetAsync"/>
+/// then cuts the runs exactly in C#.
 /// </summary>
 public sealed record JobHistoryFilter(string? JobName = null, int? RunStatus = null, string? Category = null, DateTime? UntilUtc = null, int? MinDurationSeconds = null, bool ShareCapPerServer = false)
 {
@@ -59,8 +56,8 @@ public sealed record JobHistoryFilter(string? JobName = null, int? RunStatus = n
     /// <summary>
     /// #8133: the fleet-wide cut. With <see cref="ShareCapPerServer"/> each server's runs are numbered newest-first and the cut takes
     /// every server's first share (the cap divided by the servers with rows in the window, rounded up) before the newest runs of the
-    /// rest, so a fleet that fits under the cap comes back whole and one busy server cannot fill the page alone. Without it the cut is
-    /// the newest runs of the whole fleet, and the statement text is unchanged.
+    /// rest, so a fleet under the cap comes back whole and one busy server cannot fill the page. Without it the cut is the newest runs of
+    /// the whole fleet.
     /// </summary>
     internal string BaseCutSql(string limitParam, string source = "top_by_server") => ShareCapPerServer
         ? $@"    SELECT ranked.*
@@ -111,9 +108,9 @@ public sealed record JobHistoryFilter(string? JobName = null, int? RunStatus = n
     }
 
     /// <summary>
-    /// The job-stats clause for the end instant, the same exact bound as <see cref="Clauses"/>, so a stat never names a run after it
-    /// and a run exactly at the end instant is both shown and counted. Both convert with the stored server offset, so across a DST
-    /// change they can be off by up to an hour; the exact C# cut in <see cref="ApplyWindow"/> settles the rows shown.
+    /// The job-stats clause for the end instant, the same exact bound as <see cref="Clauses"/>, so a stat never names a run after it.
+    /// Both convert with the stored server offset, so across a DST change they can be off by up to an hour, and the exact C# cut in
+    /// <see cref="ApplyWindow"/> settles the rows shown.
     /// </summary>
     internal string StatsClause(int firstParam) =>
         UntilUtc is null ? string.Empty : $"\n        AND   jh.run_datetime <= ${UntilParam(firstParam)} + make_interval(mins => so.offset_minutes)";
@@ -151,9 +148,8 @@ public sealed record JobHistoryFilter(string? JobName = null, int? RunStatus = n
 }
 
 /// <summary>
-/// The store-side job-history read shared by the WPF Job History tab and the <c>get_job_history</c> tool: the SQL,
-/// the per-row server-clock conversion and the exact window cut. See <see cref="BuildJobHistorySql"/> for the
-/// statement and <see cref="ApplyWindow"/> for the cut.
+/// The store-side job-history read shared by the WPF Job History tab and the <c>get_job_history</c> tool: the SQL
+/// (<see cref="BuildJobHistorySql"/>), the per-row server-clock conversion and the exact window cut (<see cref="ApplyWindow"/>).
 /// </summary>
 public static class DarlingJobHistoryReader
 {
@@ -164,14 +160,9 @@ public static class DarlingJobHistoryReader
     public static readonly string ServerSql = BuildJobHistorySql(scopedToServer: true);
 
     /// <summary>
-    /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) of the page on its own: the age at which
-    /// <c>job_history</c> compresses a chunk (<see cref="TimescaleSupport.CompressAfterFor"/>, 31 hours). The read's collection floor is a day
-    /// before the window, so even the default 24 hours reaches the newest compressed chunks. There the window starts after those chunks end, and a
-    /// run is never later than its collection, so a probe's index scan on a compressed chunk drops every batch on its <c>run_datetime</c> maximum
-    /// and its <c>job_id</c> bloom filter before decompressing one, and returns no rows cheaply. A window that starts earlier needs rows from
-    /// the compressed chunks, and a probe per job decompresses a server's batches once per job there (on a store whose recent chunks are
-    /// vacuumed the probes read more buffers than the aggregate at 5 days, and about three times more at the 30-day read in
-    /// <see cref="BuildJobHistorySql"/>), so it keeps one aggregate per server.
+    /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) on its own: the compress age of
+    /// <c>job_history</c>. An earlier window start reads compressed chunks, where a probe per job would decompress a
+    /// server's batches once per job.
     /// </summary>
     public static readonly TimeSpan PairProbesMaxWindow =
         TimeSpan.FromDays(TimescaleSupport.CompressAfterDays) + TimeSpan.FromHours(TimescaleSupport.HeavyOffsetHoursFor("job_history"));
@@ -185,24 +176,23 @@ public static class DarlingJobHistoryReader
     public static readonly TimeSpan NarrowReadMinWindow = TimeSpan.FromDays(10);
 
     /// <summary>
-    /// Whether a read of the window starting at <paramref name="sinceUtc"/> takes <see cref="BuildJobHistorySql"/>'s narrow-first
-    /// shape (#8549): a window of at least <see cref="NarrowReadMinWindow"/> that has no end instant (a range that ended in the past
-    /// finds nothing in the recent days the narrow read looks at). Either shape returns the same rows; this only picks the faster one.
+    /// Whether a read of the window starting at <paramref name="sinceUtc"/> takes <see cref="BuildJobHistorySql"/>'s narrow-first shape
+    /// (#8549): a window of at least <see cref="NarrowReadMinWindow"/> with no end instant (a range that ended in the past finds nothing
+    /// in the recent days the narrow read looks at). Either shape returns the same rows.
     /// </summary>
     public static bool UsesNarrowFirstRead(DateTime sinceUtc, JobHistoryFilter? filter) =>
         filter?.UntilUtc is null && DateTime.UtcNow - sinceUtc >= NarrowReadMinWindow;
 
     /// <summary>
-    /// Whether a read of the window starting at <paramref name="sinceUtc"/> takes <see cref="BuildJobHistorySql"/>'s pair-probe
-    /// shape for <c>job_stats</c> (#10112): a window shorter than <see cref="PairProbesMaxWindow"/>. Either shape returns the same rows,
-    /// this only picks the cheaper one.
+    /// Whether a read of the window starting at <paramref name="sinceUtc"/> takes <see cref="BuildJobHistorySql"/>'s pair-probe shape for
+    /// <c>job_stats</c> (#10112): a window shorter than <see cref="PairProbesMaxWindow"/>. Either shape returns the same rows.
     /// </summary>
     public static bool UsesPairProbes(DateTime sinceUtc) => DateTime.UtcNow - sinceUtc < PairProbesMaxWindow;
 
     /// <summary>
-    /// Reads the newest <paramref name="limit"/> runs after <paramref name="sinceUtc"/> (naive UTC), for one
-    /// server or, with no <paramref name="serverId"/>, all of them, newest first. The window is exact after the
-    /// server-local to UTC conversion; the SQL pre-filters widened by an hour.
+    /// Reads the newest <paramref name="limit"/> runs after <paramref name="sinceUtc"/> (naive UTC), for one server or, with no
+    /// <paramref name="serverId"/>, all of them, newest first. The window is exact after the server-local to UTC conversion, and the SQL
+    /// pre-filters widened by an hour.
     /// </summary>
     public static async Task<List<DarlingJobHistoryRow>> GetAsync(
         NpgsqlDataSource dataSource, DateTime sinceUtc, int? serverId, int limit, int commandTimeoutSeconds,
@@ -214,10 +204,8 @@ public static class DarlingJobHistoryReader
 
     /// <summary>
     /// The shortest window, measured back from now, whose <c>job_stats</c> reads the daily summary (#9110). A shorter window starts in
-    /// <c>job_history</c>'s uncompressed chunks, where the plain read is cheap and an edge day read from a chunk that has just been compressed
-    /// costs more than it saves (on a seeded store, 7 days read about 4,000 buffers plain and about 14,700 with the summary, and 9 days about
-    /// 14,900 and 14,000); from 10 days the summary reads fewer buffers and runs faster (10 days about 9,000 against 6,700, 30 days about 44,700
-    /// against 13,200).
+    /// <c>job_history</c>'s uncompressed chunks, where the plain read is cheap and an edge day read from a freshly compressed chunk costs
+    /// more than it saves. From 10 days the summary reads fewer buffers and runs faster.
     /// </summary>
     public static readonly TimeSpan SummaryMinWindow = TimeSpan.FromDays(10);
 
@@ -304,14 +292,9 @@ public static class DarlingJobHistoryReader
     }
 
     /// <summary>
-    /// Every distinct job category with a run in the window (#5703): the Job History tab's Category drop-down choices. A read of its
-    /// own, with no row cap and no Status or Category filter, because the grid's read keeps the newest runs of the whole fleet and a
-    /// busy server fills that cap, so the categories of a quieter server would otherwise reach the drop-down only after a Status
-    /// filter surfaced them. The window is the grid's, widened by the hour the grid's pre-filter widens by (<see cref="BuildCategoriesSql"/>);
-    /// a category whose only run sits in that margin can be offered, which costs an empty grid and never a missing choice. With
-    /// <paramref name="serverId"/> the read is that server's, so the drop-down is not offered a category only another server has (a pick
-    /// that would give an empty grid); without it the read is fleet-wide.
-    /// <para>#8549: where the hourly category summary (<see cref="JobHistoryCategoryHourly"/>) holds the window, the answer comes from it and from the raw rows collected since; elsewhere (a store the pass has not reached, a window older than its coverage, a store below V265) it is <see cref="BuildCategoriesSql"/>'s read as it always was. The categories are the same either way.</para>
+    /// The Job History tab's Category choices (#5703). No row cap or filter, so a busy server cannot crowd out a
+    /// category. The window is widened like the grid's pre-filter. Reads <see cref="JobHistoryCategoryHourly"/> where
+    /// it holds the window (#8549), else <see cref="BuildCategoriesSql"/>, with the same categories either way.
     /// </summary>
     /// <param name="dataSource">The store.</param>
     /// <param name="sinceUtc">The window's start (naive UTC), the grid's.</param>
@@ -364,8 +347,7 @@ public static class DarlingJobHistoryReader
 
     /// <summary>
     /// The category summary's coverage (<see cref="JobHistoryCategoryHourly"/>), or null when the store has none to offer: no pass has run
-    /// yet (no coverage row) or the store is below the V265 rung (no table, SQLSTATE 42P01). Any other failure is the read's failure, as it
-    /// is for the statement that follows.
+    /// yet or the store is below the V265 rung (no table, SQLSTATE 42P01). Any other failure is the read's failure.
     /// </summary>
     internal static async Task<JobHistoryCategoryHourly.Coverage?> ReadCategoryCoverageAsync(
         NpgsqlDataSource dataSource, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -388,10 +370,7 @@ public static class DarlingJobHistoryReader
     /// <summary>
     /// One server's latest collected UTC offset (#8549): the newest <c>server_properties</c> row with a non-NULL offset, at any age, or no
     /// row when the server has none. Read as a descent of <c>idx_server_properties_time (server_id, collection_time)</c> that stops at the
-    /// first hit. The statement this replaced, <c>SELECT DISTINCT ON (server_id) ... ORDER BY server_id, collection_time DESC</c> over the
-    /// whole table, walked every chunk of the hypertable (a skip scan in each, hundreds of them on a large store) on every read, to answer for
-    /// servers the read may not even touch. Same answer: the latest non-NULL row per server, so a server whose offset changed takes the
-    /// newer one and a server whose newest rows are NULL falls back to its last known value.
+    /// first hit. A <c>SELECT DISTINCT ON (server_id)</c> over the whole table walked every chunk of the hypertable on every read.
     /// </summary>
     internal static string LatestOffsetSql(string serverIdExpression) => $@"SELECT sp.utc_offset_minutes
     FROM server_properties AS sp
@@ -402,30 +381,25 @@ public static class DarlingJobHistoryReader
 
     /// <summary>
     /// The servers <see cref="LatestOffsetsSql"/> descends for (#8549): every server that has an offset row, read from <c>server_properties</c>
-    /// itself (a segmentby column on its compressed chunks, so no payload is read). Exactly the servers that can take an offset, so a
-    /// server with runs in the read's window always gets its latest one, and one with none costs a single descent. Taking the list from
-    /// <c>job_history</c> instead (the servers with rows in the window) read that table a second time, the whole window of it, and on the
-    /// hourly path the summary as well. <paramref name="serverFilter"/> is an <c>AND server_id = $n</c> tail or empty.
+    /// itself (a segmentby column on its compressed chunks, so no payload is read). Taking the list from <c>job_history</c> instead would
+    /// read that table a second time over the whole window. <paramref name="serverFilter"/> is an <c>AND server_id = $n</c> tail or empty.
     /// </summary>
     internal static string ServersWithOffsetSql(string serverFilter) =>
         "SELECT DISTINCT server_id FROM server_properties WHERE utc_offset_minutes IS NOT NULL" + serverFilter;
 
     /// <summary>
     /// <see cref="LatestOffsetSql"/> for each server of <paramref name="serversSql"/> (a query that returns a <c>server_id</c> column), as
-    /// the <c>svr</c> CTE body of the Category reads: (server_id, utc_offset_minutes), one row per server that has an offset and none for a
-    /// server that has not, so its runs take offset 0, as they did. The servers are the ones <see cref="ServersWithOffsetSql"/> lists: a server with runs and no offset row is absent, as before.
+    /// the <c>svr</c> CTE body of the Category reads: (server_id, utc_offset_minutes), one row per server that has an offset. A server with
+    /// runs and no offset row is absent, so its runs take offset 0. The servers are the ones <see cref="ServersWithOffsetSql"/> lists.
     /// </summary>
     internal static string LatestOffsetsSql(string serversSql) =>
         "    SELECT s.server_id, o.utc_offset_minutes\n    FROM (" + serversSql + ") AS s\n    CROSS JOIN LATERAL ("
         + LatestOffsetSql("s.server_id") + ") AS o";
 
     /// <summary>
-    /// <see cref="GetCategoriesAsync"/>'s SQL text. $1 is the window start (naive UTC) and $2 the <see cref="EventWindowFloor"/> for it
-    /// (<c>job_history</c> is partitioned on <c>collection_time</c>, so the floor lets the planner exclude chunks, as in
-    /// <see cref="BuildJobHistorySql"/>); with <paramref name="bounded"/>, $3 is the window end. <c>run_datetime</c> is the server's
-    /// wall clock, so each server's latest collected UTC offset (0 when none) moves the bound onto it, widened by an hour as the grid's
-    /// pre-filter is. With <paramref name="forServer"/>, the next parameter after those (the window end when bounded, else $3) is the
-    /// server's id.
+    /// <see cref="GetCategoriesAsync"/>'s SQL: $1 window start, $2 <see cref="EventWindowFloor"/> (chunk exclusion),
+    /// $3 window end when <paramref name="bounded"/>, then the server id when <paramref name="forServer"/>.
+    /// <c>run_datetime</c> is the server's wall clock, so the bound moves by its UTC offset plus an hour.
     /// </summary>
     public static string BuildCategoriesSql(bool bounded, bool forServer = false)
     {
@@ -452,12 +426,11 @@ ORDER BY jh.category_name";
     }
 
     /// <summary>
-    /// The exact window, after the server-local to UTC conversion: keeps the runs at or after
-    /// <paramref name="sinceUtc"/> (the SQL pre-filter is widened by an hour) and, when given, at or before
-    /// <paramref name="untilUtc"/>, orders them newest first by their real
-    /// UTC time, and keeps the newest <paramref name="limit"/> (#4766).
+    /// The exact window, after the server-local to UTC conversion: keeps the runs at or after <paramref name="sinceUtc"/> (the SQL
+    /// pre-filter is widened by an hour) and, when given, at or before <paramref name="untilUtc"/>, orders them newest first by real UTC
+    /// time, and keeps the newest <paramref name="limit"/> (#4766).
     /// </summary>
-    public static List<DarlingJobHistoryRow> ApplyWindow(List<DarlingJobHistoryRow> rows, DateTime sinceUtc, int limit, DateTime? untilUtc = null)
+    public static List<DarlingJobHistoryRow> ApplyWindow(List<DarlingJobHistoryRow> rows, DateTime sinceUtc, int limit, DateTime? untilUtc)
     {
         ArgumentNullException.ThrowIfNull(rows);
         var since = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified);
@@ -486,89 +459,16 @@ ORDER BY jh.category_name";
     }
 
     /// <summary>
-    /// Builds <see cref="GetAsync"/>'s SQL text, split out so Darling.Tests can pin both parameter
-    /// shapes (fleet-wide and single-server) without a live Postgres. $1 window start (naive UTC); when
-    /// <paramref name="scopedToServer"/>, $2 server_id and the floor moves to $3, the limit to $4 — otherwise
-    /// the floor is $2 and the limit $3. The floor is the <see cref="EventWindowFloor"/> for $1:
-    /// <c>job_history</c> is a hypertable partitioned on <c>collection_time</c>, which the de-skewed
-    /// <c>run_datetime</c> window alone gives the planner nothing to exclude a chunk on (#4229). The
-    /// de-skewed run time is always ≤ <c>collection_time</c> (store UTC at collection, and a job's history row
-    /// is collected after the run it reports), so the floor cannot drop a qualifying row.
-    /// <para>
-    /// <b>Per-server top-N over V150's index (#4477), replacing a fleet-wide scan.</b> The old text scanned
-    /// every <c>job_history</c> row in the two-day window across the whole fleet, sorted the lot by
-    /// <c>run_datetime_utc DESC, instance_id DESC</c>, and took the top <c>limit</c> — a full scan of every
-    /// server's history to find the newest rows, with no index able to serve <c>run_datetime_utc</c> because
-    /// it is computed (<c>run_datetime</c> minus a per-server offset), not a stored column. Each monitored
-    /// server's UTC offset is constant for the life of the read (one <c>server_properties</c> lookup), so
-    /// "newest <c>limit</c> rows fleet-wide by <c>run_datetime_utc DESC, instance_id DESC</c>" is exactly a
-    /// merge of each server's own newest <c>limit</c> rows by RAW <c>run_datetime DESC, instance_id DESC</c> —
-    /// an order <see cref="PgMigrations"/>' V150 index <c>idx_job_history_server_run (server_id, run_datetime
-    /// DESC, instance_id DESC)</c> serves directly, with no sort. <c>server_offsets</c> enumerates every
-    /// registered server (mirroring the old <c>reg</c> LEFT JOIN, but now the LATERAL's driving table) with
-    /// its offset (0 when none collected yet, exactly like the old COALESCE); <c>top_by_server</c> is one
-    /// <c>CROSS JOIN LATERAL</c> per server, each an index-only top-<c>limit</c> descent; <c>base</c> merges
-    /// those (at most <c>servers × limit</c>, never more) and re-applies the SAME final ORDER BY/LIMIT to pick
-    /// the fleet-wide top <c>limit</c> — identical rows, identical order, identical tie-break to the old text.
-    /// <c>active_servers</c> drives off <c>job_history</c> itself (<c>DISTINCT server_id</c> for rows with
-    /// <c>collection_time &gt;= {floorParam}</c>, the same superset floor the per-server LATERAL already
-    /// filters on) rather than the <c>servers</c> registry — an earlier draft drove off <c>servers</c>
-    /// directly, which would have silently dropped every row for a <c>server_id</c> the registry no longer
-    /// carries (a decommissioned server whose retained history the old <c>LEFT JOIN reg</c> still showed,
-    /// under the raw collected name). <c>server_offsets</c> LEFT JOINs <c>servers</c> onto that driving set for
-    /// the display-name fallback (NULL when unregistered, exactly like the old COALESCE), so a
-    /// <c>job_history</c> row survives regardless of whether its server is still registered.
-    /// </para>
-    /// <para>
-    /// <b>job_stats stays a bounded per-server window, not a second fleet-wide scan.</b> The average/max a row
-    /// needs only ever depends on its OWN job's step_id-0 SUCCESS rows on its OWN server, so <c>job_stats</c>
-    /// is a <c>CROSS JOIN LATERAL</c> per server actually present in <c>base</c> (not all registered servers —
-    /// a server with no rows in the final top-<c>limit</c> needs no stats at all), using the same index's
-    /// <c>server_id</c>/<c>run_datetime</c> range to bound the scan to that one server's window, filtered to
-    /// <c>step_id = 0 AND run_status = 1</c> and to just the job_ids <c>base</c> actually kept for that server
-    /// (a job never shown needs no average computed for it), <c>GROUP BY job_id</c>. Values are identical to
-    /// the old text's: same 24-hour-window predicate, same step_id/run_status filter, same GROUP BY grain —
-    /// only the scan is now bounded to one server's rows via the index instead of every server's success rows
-    /// combined. <c>job_stats</c> LEFT JOINs onto <c>base</c> so a job with no successful step-0 row in the
-    /// window still surfaces its other rows with a NULL avg/last-success, exactly as before.
-    /// </para>
-    /// <para>
-    /// <b>The listed jobs are a seek key on V220's partial index (#6798).</b> <c>job_stats</c> still runs one aggregate per listed
-    /// server, but it hands that server's listed jobs in as one array, <c>jh.job_id = ANY (b.job_ids)</c>, so the job is an index
-    /// condition the planner seeks on. V220's <c>idx_job_history_job_success (server_id, job_id, run_datetime DESC) INCLUDE
-    /// (run_duration_seconds, collection_time) WHERE step_id = 0 AND run_status = 1</c> serves that seek index-only: it holds only the
-    /// successful job outcomes, and the INCLUDE columns cover the average and the <c>collection_time</c> floor, so a cold read of the
-    /// uncompressed chunks no longer visits the heap. Before, the aggregate read the server's whole run-time range through
-    /// <c>idx_job_history_server_run</c> and dropped the step rows, the failures and the other jobs after reading them from scattered
-    /// heap pages. The old <c>job_id IN (SELECT job_id FROM base WHERE ...)</c> asked the same question, but as a subquery the planner
-    /// ran it as a filter or a join, not as an index condition.
-    /// </para>
-    /// <para>
-    /// <b>Why one aggregate per server and not one per (server, job).</b> A compressed chunk (<c>job_history</c> compresses chunks after
-    /// 31 hours) keeps no rows in V220's index, and its batches are segmented by <c>server_id</c> only. A per-job aggregate
-    /// decompresses that server's batches on every compressed chunk once per job, so a window of <see cref="PairProbesMaxWindow"/> or longer,
-    /// which needs rows from compressed chunks, keeps one aggregate per server. Under it the window starts after the compressed chunks end, and the
-    /// probes measured ahead of the aggregate (see <see cref="PairProbesMaxWindow"/>). On a 30-day read of a seeded
-    /// 40-server store the per-job aggregate read 783,418 buffers and took 1.25 s, against 141,064 and 0.78 s for the old shape. One aggregate per
-    /// server decompresses each server's batches once, as before (145,573 buffers, 0.80 s). The GROUP BY keeps the old CTE's row set,
-    /// one row per (server, job) with at least one successful outcome in the window, so the one LEFT JOIN onto <c>base</c> fans out
-    /// no row and a job with no success lands on a NULL last success and a false long-running flag, as before. The values, the window
-    /// predicates, the end-instant clause and the LEFT JOIN are unchanged, so the rows are identical.
-    /// </para>
-    /// <para>
-    /// <b>The narrow-first shape (#8549).</b> With <paramref name="narrowFirst"/> the per-server newest-<c>limit</c> read first looks
-    /// only at the last <see cref="NarrowReadSpan"/> of collections and keeps that answer for a server only when it is provably the
-    /// whole-window answer, so a long window no longer decompresses every compressed chunk once per server. See
-    /// <see cref="BuildNarrowFirstTopByServerSql"/>. The rows are identical either way; <see cref="GetAsync"/> picks the shape by
-    /// the window's length (<see cref="UsesNarrowFirstRead"/>), and the default shape's text is unchanged.
-    /// </para>
-    /// <para>
-    /// <b>The fleet's cut runs on keys, the page's rows are read after it (#10112).</b> <c>top_by_server</c> can hold <c>servers × limit</c> rows and the
-    /// share cut sorts all of them to keep <c>limit</c>, so the fleet's per-server read and its cut carry <see cref="PageKeyColumns"/> only. <c>page_keys</c>
-    /// is the cut, and <c>base</c> reads the names, the status text and the message for those rows alone, one index lookup per row. The rows
-    /// and their order are the same: the cut sorts on the same columns, and the lookup finds the very run the key row came from. One
-    /// server's newest runs are the page already, so the one-server read carries every column and has no lookup.
-    /// </para>
+    /// <see cref="GetAsync"/>'s SQL text. The <see cref="EventWindowFloor"/> parameter lets the planner exclude
+    /// <c>job_history</c> chunks and cannot drop a row, since the de-skewed run time is at or before
+    /// <c>collection_time</c> (#4229).
+    /// <para>Top-N is per server over V150's index, then merged (#4477). <c>active_servers</c> comes from
+    /// <c>job_history</c>, not <c>servers</c>, so a decommissioned server's history still shows.</para>
+    /// <para><c>job_stats</c> passes each server's job ids as one array so V220's partial index can seek on them
+    /// (#6798). From <see cref="PairProbesMaxWindow"/> up it keeps one aggregate per server.</para>
+    /// <para>With <paramref name="narrowFirst"/> the rows are identical (#8549, see
+    /// <see cref="BuildNarrowFirstTopByServerSql"/>). The fleet cut carries <see cref="PageKeyColumns"/> only, and the
+    /// page's other columns are read after it (#10112).</para>
     /// </summary>
     public static string BuildJobHistorySql(bool scopedToServer, JobHistoryFilter? filter = null, bool narrowFirst = false, bool rollup = false, bool jobStatsOnly = false, bool pairProbes = true)
     {
@@ -815,9 +715,9 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
     }
 
     /// <summary>
-    /// The columns each per-server newest-runs read takes (#10112): the two the cut sorts on (<c>run_datetime</c>, <c>instance_id</c>) and the
-    /// two that find the run again for the page (<c>collection_time</c>, <c>job_history_id</c>). The wide columns, the message among them,
-    /// are read for the page's rows only.
+    /// The columns each per-server newest-runs read takes (#10112): the two the cut sorts on (<c>run_datetime</c>, <c>instance_id</c>) and
+    /// the two that find the run again for the page (<c>collection_time</c>, <c>job_history_id</c>). The wide columns are read for the
+    /// page's rows only.
     /// </summary>
     internal const string PageKeyColumns = @"
             jh.instance_id,
@@ -891,18 +791,9 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
     internal const string RollupRetentionSlack = "interval '1 minute'";
 
     /// <summary>
-    /// The watermark the summary read of one server uses (#9110), NULL when that server reads <c>job_history</c> alone (the <c>bd.w IS NULL</c>
-    /// arm). The summary answers only when all three hold:
-    /// <list type="bullet">
-    /// <item>the server has a watermark row;</item>
-    /// <item><c>gc_before</c> is NULL or not past the window's first server-local day: retention deletes the rollup's days by run day, and a day
-    /// before <c>gc_before</c> may be gone (retention was raised after it ran, say);</item>
-    /// <item>the window starts no earlier than the oldest <c>collection_time</c> that <c>job_history</c>'s retention is sure to keep: the
-    /// store's clock minus the retention days, the fleet row's override or the default (the one rule the purge applies, whether it drops a
-    /// chunk or deletes by time; the purge never reads a per-server row). A row collected before that may be gone from <c>job_history</c>
-    /// while the rollup still counts it, or the other way round. <see cref="RollupRetentionSlack"/> covers the few milliseconds between the
-    /// app's clock and the store's, so Past 30 days at the default retention stays on the summary.</item>
-    /// </list>
+    /// The watermark for one server's summary read (#9110), NULL when it reads <c>job_history</c> alone. It needs a
+    /// watermark, <c>gc_before</c> not past the window's first server-local day, and a window inside the fleet
+    /// retention, so the rollup and <c>job_history</c> hold the same rows.
     /// </summary>
     /// <param name="sinceParam">The window start parameter, naive UTC.</param>
     internal static string RollupWatermarkSql(string sinceParam) => $@"CASE
@@ -913,23 +804,10 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
             END";
 
     /// <summary>
-    /// #9110: <c>job_stats</c> from the daily summary (the daily summary tables). Per listed server, with <c>W</c> the server's
-    /// <c>collected_through</c>: the summary counts every qualifying row with <c>collection_time &lt;= W</c> exactly once and no row above it,
-    /// so the average successful duration and the last success of each listed job are the sum of four parts that never overlap:
-    /// <list type="bullet">
-    /// <item>the summary rows of the full days (wholly inside the window on that server's clock, and wholly at or after the
-    /// <c>collection_time</c> floor);</item>
-    /// <item>the raw rows of those full days with <c>collection_time &gt; W</c>, a range on <c>collection_time</c> that reaches only recent
-    /// chunks once the summary has caught up;</item>
-    /// <item>the raw rows of each edge day (the window's partial first day, the partial last day when the window has an end, and the days
-    /// the floor cuts) collected up to the newest <c>collection_time</c> the summary holds for that day, from the day's UTC start (less an
-    /// hour for a daylight-saving change). That range is bounded on <c>collection_time</c> too, so it reads about a day of chunks, plus
-    /// up to the day's newest late row;</item>
-    /// <item>the raw rows of each edge day with <c>collection_time &gt; W</c>.</item>
-    /// </list>
-    /// A server with no watermark row, or one whose retention does not match the window (<see cref="RollupWatermarkSql"/>), reads <c>job_history</c> for the whole window, as the statement without the summary does. The average is
-    /// the summed durations over the summed counts as a numeric, so it matches <c>AVG(bigint)</c> digit for digit, and a job with only NULL
-    /// durations has a NULL average and still has its last success. The summary counts only non-NULL durations, so the raw count does the same.
+    /// <c>job_stats</c> from the daily summaries (#9110). The summary counts each row with <c>collection_time &lt;= W</c>
+    /// (the server's watermark) exactly once, so four parts that never overlap are summed: full-day summary rows, raw
+    /// full-day rows above <c>W</c>, raw edge-day rows the summary holds, and raw edge-day rows above <c>W</c>.
+    /// The average is sum over count of non-NULL durations, as numeric, to match <c>AVG(bigint)</c>.
     /// </summary>
     internal static string BuildRollupJobStatsSql(string floorParam, string statsUntilSql, int? untilParam)
     {
@@ -1038,9 +916,8 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
     }
 
     /// <summary>
-    /// #9110: whether the store holds the daily summary tables (the daily summary tables), so the read can use
-    /// <see cref="BuildRollupJobStatsSql"/>. A store below the rung that adds them has none, and the read keeps the statement that reads
-    /// <c>job_history</c> alone.
+    /// #9110: whether the store holds the daily summary tables, so the read can use <see cref="BuildRollupJobStatsSql"/>. A store below the
+    /// rung that adds them has none, and the read keeps the statement that reads <c>job_history</c> alone.
     /// </summary>
     internal static async Task<bool> RollupTablesExistAsync(NpgsqlDataSource dataSource, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -1051,9 +928,9 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
     }
 
     /// <summary>
-    /// #9110: the narrow-first statement cut short to one value, <c>ok</c>: whether the narrow read is proven to hold the whole window's cut,
-    /// so the statement reads nothing older than <see cref="NarrowReadSpan"/> for the page. The same parameters as
-    /// <see cref="BuildJobHistorySql"/>. For the live tests, which assert both the case where the proof holds and where it does not.
+    /// #9110: the narrow-first statement cut short to one value, <c>ok</c>: whether the narrow read is proven to hold the whole window's cut.
+    /// The same parameters as <see cref="BuildJobHistorySql"/>. For the live tests, which assert both the case where the proof holds and
+    /// where it does not.
     /// </summary>
     internal static string BuildNarrowProofSql(bool scopedToServer, JobHistoryFilter? filter = null)
     {
@@ -1063,36 +940,10 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
     }
 
     /// <summary>
-    /// The <c>bounds</c>, <c>narrow</c>, <c>narrow_state</c> and <c>top_by_server</c> CTEs of <see cref="BuildJobHistorySql"/>'s
-    /// narrow-first shape (#8549). It returns the same <c>top_by_server</c> rows as the single read, so the rest of the statement is
-    /// unchanged.
-    /// <para>
-    /// <b>Why.</b> The single read takes each server's newest <c>limit</c> rows over the whole window. Past the compression boundary a
-    /// chunk is compressed (segmented by <c>server_id</c>, ordered by time, not by <c>run_datetime</c>), so that read decompresses and
-    /// sorts every compressed chunk of the window once per server. On a field store at a 30-day window that was about 263 ms per server
-    /// (13.6 s for the fleet); on a 42-server store of about 5 million rows it was 3.1 s against 0.4 s here.
-    /// </para>
-    /// <para>
-    /// <b>What it does.</b> <c>narrow</c> reads each server's newest <c>limit</c> rows from the last <see cref="NarrowReadSpan"/>
-    /// of <c>collection_time</c> only (the store's clock, so the planner excludes the older chunks). <c>narrow_state</c> keeps that
-    /// answer only when it is provably the same as the full read: the server filled its <c>limit</c> there, and the oldest of those
-    /// rows ran later than any row collected before the narrow window could have. A row collected before <c>narrow_start</c>
-    /// ran before it was collected, in the server's own clock, so its <c>run_datetime</c> is below <c>narrow_start</c> plus the
-    /// server's UTC offset (14 hours when none is stored yet, the largest offset there is) plus the hour the other reads here widen by for a
-    /// DST change. A late collection that holds old runs fails that test for its server, as does a quiet server, and each takes the
-    /// full read instead. The full read is driven from the servers that need it, so a server that filled its limit costs nothing there.
-    /// The bound is strict, so the tie-break never has to be compared across the two reads.
-    /// </para>
-    /// <para>
-    /// <b>The fleet-wide proof (#9110).</b> A fleet whose newest <c>limit</c> runs all sit in the narrow window needs no server to fill a
-    /// limit of its own. <c>narrow_cut</c> is the fleet's cut (<see cref="JobHistoryFilter.BaseCutSql"/>) over the narrow rows alone, and
-    /// <c>narrow_proof</c> holds when that cut has <c>limit</c> rows and its oldest row is later than anything a server can have collected
-    /// before the narrow window (the narrow start plus the hour of daylight-saving slack, or plus the 14 hours of a server with no stored
-    /// offset). Any run outside the narrow read ran earlier than that, so it cannot be in the cut. With the per-server share the proof
-    /// also needs every server with rows in the window to have its share-th newest run in the narrow read, past the same bound, because the
-    /// share guarantees each server its newest runs ahead of the fleet's. Where it holds, <c>base</c> is <c>narrow_cut</c> and no server
-    /// takes the full read; where it does not, each server is judged as before.
-    /// </para>
+    /// The narrow-first <c>top_by_server</c> (#8549), with the same rows as the single read, which decompresses every
+    /// compressed chunk once per server. A server keeps the narrow answer only if it fills its <c>limit</c> with rows
+    /// strictly newer than any run collected earlier can be (narrow start plus UTC offset, or 14 hours, plus DST hour).
+    /// <para><c>narrow_proof</c> applies the same bound to the whole fleet cut, and to each server's share (#9110).</para>
     /// </summary>
     internal static string BuildNarrowFirstTopByServerSql(string floorParam, string limitParam, string filterSql, JobHistoryFilter cutFilter, bool keysOnly)
     {

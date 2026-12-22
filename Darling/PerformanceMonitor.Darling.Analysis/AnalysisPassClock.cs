@@ -13,10 +13,8 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #10446: the one clock an on-demand <c>analyze_server</c> call counts its stage instants from. The MCP tool starts it
-/// when its method is entered and hands it to <see cref="DarlingAnalysisService"/>'s <c>AnalyzeAsync</c>, so the server
-/// resolution and the store route ahead of the pass, and the ranking and response fit after it, come out of the same
-/// 4.75 s as the stages. A pass given no clock starts one where it begins, which is the behaviour before #10446.
+/// #10446: the one clock an on-demand <c>analyze_server</c> call counts its stage instants from, so server resolution,
+/// the store route and the response fit come out of the same 4.75 s as the stages. A pass given no clock starts its own.
 /// </summary>
 public sealed class AnalysisPassClock
 {

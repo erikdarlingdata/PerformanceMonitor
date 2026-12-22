@@ -14,38 +14,18 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Provides time-bucketed baselines (hour-of-day x day-of-week) computed from
-/// 30-day rolling history in DuckDB. Replaces the flat 24-hour lookback used
-/// by the previous anomaly detection implementation.
+/// Hour-of-day x day-of-week baselines from 30-day rolling history in DuckDB. A bucket with too few samples collapses:
+/// Full (hour+dow) -> Hour-only -> Flat.
 ///
-/// Each baseline bucket contains mean, stddev, and sample count for a metric
-/// at a specific (hour, day-of-week) combination. When a bucket has insufficient
-/// samples, the provider collapses to less-specific tiers:
-///   Full (hour+dow) -> Hour-only -> Flat (global mean/stddev)
-///
-/// Baselines are cached in memory with a 1-hour TTL to avoid redundant
-/// recomputation during rapid re-analysis. Since #3941 the cache has a second tier
-/// per store (<see cref="BaselineCache"/>) that the scheduler's per-pass services,
-/// the MCP host, the Recommendations tab and the overview lanes share, and the
-/// window ends on the analysis HOUR the cache keys on, so a shared entry is the
-/// answer a fresh compute would give.
+/// Baselines are cached for <see cref="CacheTtl"/>, with a per-store tier (<see cref="BaselineCache"/>, #3941) shared across
+/// callers.
 ///
 /// <para>
-/// <b>The bucket key is the TARGET's local hour-of-week, not UTC (#3653 item 12, Q6).</b> <c>collection_time</c>
-/// is this host's <c>DateTime.UtcNow</c>, and keying <c>EXTRACT(HOUR/DOW FROM collection_time)</c> on it pooled two
-/// local hours into one bucket across a DST change — the "Tue 22:00" a finding named was 17:00 on the server in
-/// winter and 18:00 in summer. Three more parameters follow the window bounds: <c>$4</c> the offset transition
-/// inside the window (the window end when there is none), <c>$5</c>/<c>$6</c> the offset minutes before/after it,
-/// resolved ONCE per compute by <see cref="BaselineLocalClock"/> from the newest <c>v_server_properties</c> row's
-/// <c>time_zone_id</c> (preferred — it knows WHEN the offset changed) or <c>utc_offset_minutes</c> (a fixed shift),
-/// and 0/0 — the old UTC keying — when the server has no row. <see cref="RobustTierScaffold"/> and the two
-/// event-family arms extract from <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>, and
-/// <see cref="GetBaselineAsync"/> looks the analysis time up through the SAME three numbers
-/// (<see cref="LocalClockWindow.LocalKey"/>), cached beside the buckets. Nothing keyed is stored, so the
-/// re-bucketing the ruling asks for is simply the next compute after the cache expires. DuckDB does not reject a
-/// statement that ignores <c>$4..$6</c> (measured on 1.5.5), so an arm that bypassed the scaffold would key on UTC
-/// silently — <c>LocalClockBucketKeyTests</c>' local-clock census is what forbids it. Darling's
-/// <c>PgBaselineProvider</c> carries the twin of this paragraph over the store table.
+/// The bucket key is the TARGET's local hour-of-week, not UTC (#3653): <c>collection_time</c> is this host's UTC, which pools
+/// two local hours across a DST change. <c>$4</c> to <c>$6</c> are the offset transition inside the window (window end if
+/// none) and the offset minutes before and after it, resolved by <see cref="BaselineLocalClock"/>. With no
+/// <c>v_server_properties</c> row it keys on UTC. DuckDB (1.5.5) accepts a statement that ignores <c>$4..$6</c>, so
+/// <c>LocalClockBucketKeyTests</c> forbids an arm that keys on UTC. Darling's <c>PgBaselineProvider</c> is the twin.
 /// </para>
 /// </summary>
 public class BaselineProvider
@@ -99,9 +79,9 @@ public class BaselineProvider
     public sealed record BaselineStep(DateTime FromUtc, DateTime ToUtc, BaselineBucket Bucket);
 
     /// <summary>
-    /// #7644: the band the Overview lanes draw, one step per local hour the window crosses, from the same cached entry
-    /// <see cref="GetBaselineAsync"/> reads at <paramref name="computeTime"/>. Steps include hours whose bucket is empty: the caller
-    /// decides which are usable. Darling's PgBaselineProvider.GetBaselineStepsSharedAsync, twinned.
+    /// #7644: the band the Overview lanes draw, one step per local hour the window crosses, from the cached entry
+    /// <see cref="GetBaselineAsync"/> reads at <paramref name="computeTime"/>. Steps include hours with an empty bucket.
+    /// Twin of Darling's PgBaselineProvider.GetBaselineStepsSharedAsync.
     /// </summary>
     public async Task<IReadOnlyList<BaselineStep>> GetBaselineStepsAsync(
         int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, CancellationToken cancellationToken = default)
@@ -110,12 +90,10 @@ public class BaselineProvider
         return StepsFor(entry, windowStartUtc, windowEndUtc, _localClock);
     }
 
-    /// <summary>The local-hour walk of <see cref="GetBaselineStepsAsync"/>. Hours are the zone's: the walk goes through
-    /// <see cref="LocalClockWindow.ToLocal"/>, so a +5:30 zone steps at :30 UTC, and a step ends where the clock's offset changes.
-    /// The clock is re-resolved over the window being drawn from the entry's own zone id and offset, as <see cref="GetBucketMapAsync"/>
-    /// does (#7644), never the entry's <see cref="CachedBaseline.Clock"/>: that one covers the compute window, the 30 days before
-    /// the compute time, so a custom range older than that would walk on a fixed offset and cut every step after a daylight-saving
-    /// change an hour off.</summary>
+    /// <summary>The local-hour walk of <see cref="GetBaselineStepsAsync"/>, through <see cref="LocalClockWindow.ToLocal"/>,
+    /// so a +5:30 zone steps at :30 UTC and a step ends where the offset changes. The clock is re-resolved over the drawn window
+    /// from the entry's zone id and offset (#7644), not <see cref="CachedBaseline.Clock"/>, which covers only the compute window:
+    /// a custom range older than that would walk on a fixed offset and cut steps an hour off after a daylight-saving change.</summary>
     internal static List<BaselineStep> StepsFor(CachedBaseline entry, DateTime windowStartUtc, DateTime windowEndUtc, BaselineLocalClock localClock)
     {
         var steps = new List<BaselineStep>();
@@ -142,20 +120,11 @@ public class BaselineProvider
     }
 
     /// <summary>
-    /// #3653 A8 option B (lane L1b): the per-hour bucket map for a tiled window
-    /// <c>[<paramref name="windowStart"/>, <paramref name="windowEnd"/>]</c>, plus a clock re-resolved over that
-    /// window rather than the cached 30-day baseline window (design §1's Darling twin — Darling's
-    /// <c>PgBaselineProvider.GetBucketMapAsync</c> is not referenced from Lite, so this method mirrors it rather
-    /// than sharing code with it).
-    ///
-    /// <para>It calls <see cref="GetOrComputeBaselinesAsync"/> with <paramref name="windowStart"/> as the analysis
-    /// time — the SAME instant <see cref="GetBaselineAsync"/> is called with for the same pass, so this is the
-    /// SAME cache key and costs no second compute. The raw <c>(UtcOffsetMinutes, TimeZoneId)</c> the compute read
-    /// (<see cref="ReadServerClockAsync"/>) rides on the cached entry for exactly this: re-resolving in memory,
-    /// never re-reading the store.</para>
-    ///
-    /// <para>A failed compute (<c>Buckets</c> null) returns <see cref="BaselineBucketMap.Empty"/>, never throws —
-    /// the tile gate then skips every tile and the caller falls back to <c>EvaluateZScore</c>.</para>
+    /// #3653: the per-hour bucket map for a tiled window, with the clock re-resolved over that window. Mirrors Darling's
+    /// <c>PgBaselineProvider.GetBucketMapAsync</c>.
+    /// <para><paramref name="windowStart"/> is the analysis time, as in <see cref="GetBaselineAsync"/>, so both hit one cache key.</para>
+    /// <para>A failed compute returns <see cref="BaselineBucketMap.Empty"/>, never throws, and the caller falls back to
+    /// <c>EvaluateZScore</c>.</para>
     /// </summary>
     public async Task<BaselineBucketMap> GetBucketMapAsync(
         int serverId, string metricName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken = default)
@@ -198,12 +167,10 @@ public class BaselineProvider
     internal static DateTime RoundedDay(DateTime analysisTime)
         => new(analysisTime.Year, analysisTime.Month, analysisTime.Day, 0, 0, 0);
 
-    /// <summary>#4248, widened by #4731: the six arms that read a RAW table at full grain over the 30-day window —
-    /// the <c>clean</c> CTE of Cpu, IoLatency, IoLatencyChart and IoWriteLatency (<c>v_cpu_utilization_stats</c>, <c>v_file_io_stats</c> three times, #6696, #7644) and the
-    /// <c>logged</c> CTE of Blocking and Deadlock (<see cref="EventBaselineSql"/>, over <c>v_collection_log</c>) —
-    /// rather than an already-aggregated one. Darling's PgBaselineProvider.IsDailyCacheMetric, twinned, so the two
-    /// products flag the same anomalies off the same cache grain. See that method's remarks for why these four and
-    /// not the other seven RobustTierScaffold arms.</summary>
+    /// <summary>#4248, widened by #4731: the arms that read a RAW table at full grain over the 30-day window, the <c>clean</c> CTE
+    /// of Cpu, IoLatency, IoLatencyChart and IoWriteLatency and the <c>logged</c> CTE of Blocking and Deadlock
+    /// (<see cref="EventBaselineSql"/>). Twin of Darling's PgBaselineProvider.IsDailyCacheMetric, so both products flag the same
+    /// anomalies off the same cache grain.</summary>
     internal static bool IsDailyCacheMetric(string metricName)
         => metricName is MetricNames.Cpu or MetricNames.IoLatency or MetricNames.IoLatencyChart or MetricNames.IoWriteLatency or MetricNames.Blocking or MetricNames.BlockingSnapshot or MetricNames.Deadlock;
 
@@ -299,13 +266,9 @@ public class BaselineProvider
     }
 
     /// <summary>
-    /// The newest <c>server_properties</c> row that carries an offset, for the clock the buckets key on (#3653 Q6) —
-    /// <c>LocalDataService.GetServerClockAsync</c>'s read (<c>time_zone_id</c>, v42, rides along), and
-    /// its reason for skipping NULL offsets: the column is nullable and a store migrated from earlier holds snapshots
-    /// that predate it. One row, on the compute's own connection, once per metric per cache period. A server with no
-    /// row reads (NULL, NULL), which <see cref="BaselineLocalClock.Resolve"/> turns into UTC keying — exactly what
-    /// every bucket was before Q6. Darling's <c>PgBaselineProvider.ServerClockSql</c> is this text over
-    /// <c>server_properties</c>; a source pin holds the two to that one-token difference.
+    /// The newest <c>server_properties</c> row with an offset, for the bucket clock (#3653). NULLs are skipped because older
+    /// snapshots lack the column. No row means UTC keying. Darling's <c>PgBaselineProvider.ServerClockSql</c> is held to the same
+    /// text by a source pin.
     /// </summary>
     internal const string ServerClockSql = @"
 SELECT utc_offset_minutes, time_zone_id
@@ -446,21 +409,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #1743: the shared robust-tier scaffold appended to every metric's cleaned rowset. The arm
-    /// contributes a CTE chain ending in <c>clean(collection_time, v)</c> — its existing
-    /// window-bound/QUALIFY restart-exclusion semantics untouched — and this scaffold computes
-    /// mean, stddev, median, and MAD EXACTLY at all three tiers via GROUPING SETS: (hh,dw) = Full,
-    /// (hh) = the hour-only sentinel row (day_of_week -1), () = the flat sentinel row (-1,-1).
-    /// Medians cannot be pooled from per-bucket medians, which is why the tiers are computed in
-    /// SQL — see BaselineMath.SelectBucket's sentinel-key contract. DuckDB's native median()/mad()
-    /// make this single-pass (mad() is the RAW median absolute deviation, matching
-    /// BaselineBucket.Mad's unscaled contract — pinned by test against a hand-computed set);
-    /// Darling's Postgres twin spells the same tiers with percentile_cont and a second pass.
-    /// <para>#3653 Q6: hh, dw and d are extracted from <see cref="LocalCollectionTime"/> — collection_time
-    /// shifted onto the target's clock by the $4..$6 step function — not from bare collection_time. That ONE
-    /// substitution re-keys every arm ending in <c>clean(collection_time, v)</c>; d is the LOCAL date, so
-    /// distinct_days counts the server's days and a Wednesday 03:00Z row at UTC−5 is a Tuesday-22h sample with
-    /// a Tuesday date. Internal (was private) so the tests can run the real text over a fixture.</para>
+    /// #1743: the robust-tier scaffold appended to each metric's <c>clean(collection_time, v)</c> CTE: mean, stddev, median and MAD
+    /// at Full, hour-only (day_of_week -1) and flat (-1,-1) tiers via GROUPING SETS, since medians cannot be pooled. <c>mad()</c>
+    /// is unscaled, matching <c>BaselineBucket.Mad</c>.
+    /// <para>#3653: hh, dw and d come from <see cref="LocalCollectionTime"/>, so <c>distinct_days</c> counts local days.</para>
     /// </summary>
     internal const string RobustTierScaffold = RobustTierKeyedCte + RobustTierAggregate;
 
@@ -494,43 +446,17 @@ GROUP BY GROUPING SETS ((hh, dw), (hh), ())";
     internal const string LocalCollectionTime = BaselineLocalClock.LocalCollectionTimeSql;
 
     /// <summary>
-    /// The blocking and deadlock baselines (#4731): events per COVERED hour, by the target's local hour and day of
-    /// week. The collector name, the two source views and the event-count expression are the caller's, so the blocking
-    /// and deadlock arms cannot drift apart. Darling's <c>PgBaselineProvider.EventBaselineSql</c> is the twin, and a
-    /// source pin (<c>DarlingEventBaselineCoveredDaysTests</c> in Darling.Tests) holds the two bodies byte-identical:
-    /// only the four arguments the caller passes differ.
-    ///
-    /// <para><b>Covered slots.</b> A slot is one local (date, hour). It is covered when the event's OWN collector
-    /// (<paramref name="collector"/>) logged a run with <c>status = 'SUCCESS'</c> in it, or when it holds events —
-    /// the collector plainly ran there, even if its log row is gone (a collection reset wipes the hot log, and the
-    /// archive keeps only what it exported). A bucket's mean is its events over the days
-    /// that covered the bucket's hour, and <c>sample_count</c> = <c>distinct_days</c> is that same number of days.
-    /// Before this the mean divided by the days that HAD events, so an hour of a quiet month returned no row at all
-    /// and a spike into it read as "first occurrence"; now the hour returns a row with mean 0, which the detector's
-    /// <see cref="BaselineBucket.IsZeroHistory"/> reads as the measured zero it is. A slot the collector never
-    /// logged, or logged only failures in, and that holds no events is NOT covered: silence from a collector that
-    /// was not running is not a zero. A successful run proves the collector ran, not that its source could see
-    /// events (a blocked process threshold of 0, or an event session that never captured), so covered quiet slots
-    /// count only on a server whose source holds at least one event in the window; with none, the arm returns no
-    /// rows, as it did before covered days. A server that truly never blocks therefore keeps no baseline, and a
-    /// threshold set to 0 partway through the window still counts the later quiet hours as measured zeros.</para>
-    ///
-    /// <para>A run the whole-cycle budget abandoned stored nothing, so it is not coverage either:
-    /// <c>AND NOT</c> <see cref="EnumeratedCollectorDriver.AbandonedByNotePredicateSql"/> drops the rows a status of
-    /// <c>SUCCESS</c> can still carry beside that note (the collection-health rollup excludes them the same way), and
-    /// on Lite it never matches, since Lite logs those cycles with a status other than <c>SUCCESS</c>.</para>
-    ///
-    /// <para><b>Shape.</b> Each source has its own CTE, so the unqualified <c>collection_time</c> inside
-    /// <see cref="LocalCollectionTime"/> is unambiguous, and each CTE extracts hour, dow AND the date from it by hand
-    /// (the census in <c>LocalClockBucketKeyTests</c> forbids a bare <c>collection_time</c>). The log rows arrive
-    /// with a zero count and the event rows with theirs, so one <c>GROUP BY</c> yields the mean and the day count.
-    /// Six-column shape, no tiers: <c>stddev_val</c> stays 0 and the bucket's tier is picked in C#.</para>
-    ///
-    /// <para><b>Cost.</b> One extra pass over the server's 30-day window of <c>v_collection_log</c> (hot table plus
-    /// archive), on <c>idx_collection_log_time (server_id, collection_time)</c>; the log has no collector_name key in
-    /// Lite, so the collector filter runs after the range scan. That full-grain pass makes both families raw-table
-    /// arms (<see cref="IsDailyCacheMetric"/>, #4731 after #4248): the compute is cached per (server, metric) at the
-    /// UTC day, with the store's shared tier, so each family reads it at most once per server per UTC day.</para>
+    /// The blocking and deadlock baselines (#4731): events per COVERED hour, by local hour and day of week. Darling's
+    /// <c>PgBaselineProvider.EventBaselineSql</c> is held byte-identical apart from the four arguments
+    /// (<c>DarlingEventBaselineCoveredDaysTests</c>).
+    /// <para>A slot (local date, hour) is covered when <paramref name="collector"/> logged a SUCCESS run in it or it holds events
+    /// (the log row can be gone after a collection reset). A quiet covered hour has mean 0
+    /// (<see cref="BaselineBucket.IsZeroHistory"/>), while an uncovered one is not a zero. A success does not prove the source
+    /// could see events (threshold 0, or a session that never captured), so a source with no events in the window returns no rows.</para>
+    /// <para>A run the cycle budget abandoned can log SUCCESS but stored nothing, hence
+    /// <c>AND NOT</c> <see cref="EnumeratedCollectorDriver.AbandonedByNotePredicateSql"/>.</para>
+    /// <para>Each source has its own CTE so <c>collection_time</c> in <see cref="LocalCollectionTime"/> is unambiguous, and hour,
+    /// dow and date are extracted by hand (<c>LocalClockBucketKeyTests</c> forbids a bare one). No tiers: <c>stddev_val</c> is 0.</para>
     /// </summary>
     /// <param name="collector">The event's collector name in <c>collection_log</c>.</param>
     /// <param name="logSource">The collection log view.</param>
@@ -573,14 +499,9 @@ FROM slots
 GROUP BY hh, dw";
 
     /// <summary>
-    /// Moves <see cref="EventBaselineSql"/>'s EVENT rows (the <c>events</c> CTE) from the collection time to the time
-    /// the event happened, so a slot counts the events that occurred in that local hour, not those collected in it.
-    /// The log CTE stays on <c>collection_time</c>: coverage is when the collector ran. The same
-    /// <see cref="LocalCollectionTime"/> expression is used, with only its column swapped, so the server-local clock
-    /// conversion cannot differ; both columns are naive UTC. Applied here rather than in the helper because the helper
-    /// body is pinned byte-identical to Darling's, whose baseline is a continuous aggregate on collection time.
-    /// Only the CTE's own keys and window are swapped, so an event source that uses <c>collection_time</c> itself
-    /// keeps it: the blocking arm reads through <see cref="StoredEventCopies"/>, whose copy rule is on that column.
+    /// Moves <see cref="EventBaselineSql"/>'s <c>events</c> CTE from collection time to event time, while coverage stays on
+    /// <c>collection_time</c>. Done here because the body is pinned identical to Darling's. The blocking arm keeps
+    /// <c>collection_time</c>: <see cref="StoredEventCopies"/> applies its copy rule on it.
     /// </summary>
     internal static string OnEventTime(string eventBaselineSql, string eventColumn)
     {
@@ -606,12 +527,8 @@ GROUP BY hh, dw";
     /// </summary>
     internal static string? GetBaselineQuery(string metricName)
     {
-        // All queries return: hour_of_day, day_of_week, mean_val, stddev_val, sample_count
-        // Cumulative metrics (batch requests, wait stats, query duration) use CTEs for
-        // restart poisoning exclusion — exclude samples where value drops to near-zero
-        // when the prior sample was significantly higher.
-        // Multi-row-per-collection metrics (waits, sessions, queries) aggregate per
-        // collection_time first, then bucket by hour+dow.
+        // Returns hour_of_day, day_of_week, mean_val, stddev_val, sample_count. Cumulative metrics use CTEs to exclude
+        // restart samples (value drops to near zero after a significantly higher one).
         return metricName switch
         {
             // Point-in-time metric — no restart exclusion needed
@@ -622,11 +539,8 @@ WITH clean AS (
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
 )," + RobustTierScaffold,
 
-            // Cumulative counter. #3527: v is the per-second rate — the per-interval delta divided by the
-            // row's measured sample_interval_seconds — so the baseline population is in the same
-            // requests/sec unit as the detector's window statistic. Interval <= 0 rows (unknowable delta:
-            // first sighting, counter reset, gap past the policy — the collector's stored 0) are skipped,
-            // never read as 0.
+            // Cumulative counter (#3527): v is the per-second rate (interval delta / measured sample_interval_seconds), the
+            // detector's unit. Rows with interval <= 0 (delta unknowable: first sighting, reset, gap) are skipped, never read as 0.
             /* #3653 (A10): the QUALIFY restart heuristic this arm carried — NOT (delta = 0 AND LAG(delta) > 1000)
                — is RETIRED here, because every row that survives `sample_interval_seconds > 0` has a measured
                interval, and the interval is the collector's own verdict on the restart question: a counter
@@ -821,20 +735,11 @@ clean AS (
     }
 
     /// <summary>
-    /// #11246: the I/O read latency and write latency baselines from ONE scan of <c>v_file_io_stats</c>. They were two statements
-    /// over the same 30 days of the same table (an archived store pays each read of every file twice), and a baseline compute is the
-    /// largest single read of an anomaly pass. The window's rows are read once into <c>io</c>, and each metric keeps the filter its own
-    /// statement had. The result is the robust-tier scaffold's eight columns for each metric, with <c>metric_idx</c> ahead of them: 0 is
-    /// <see cref="MetricNames.IoLatency"/>, 1 is <see cref="MetricNames.IoWriteLatency"/>.
-    ///
-    /// <para>Read: <c>v</c> stays NULLABLE (a write-only row has no read latency): AVG/STDDEV always ignored those rows and
-    /// median()/mad() do the same, while COUNT(*) keeps counting them, so sample_count keeps the semantics it had before #1743.</para>
-    ///
-    /// <para>Write (#6696, the write-latency twin of the read arm, for the ANOMALY_WRITE_LATENCY gate, which used to be scored against
-    /// the read series): WHERE delta_writes > 0 keeps v non-null, so sample_count counts write-bearing file rows. #6959: the write side
-    /// reads log files and tempdb data files only. User data files take background checkpoint and lazy-writer writes that no session
-    /// waits on, so a multi-file database's data rows (a small high group) were the window peak against a baseline median they sat far
-    /// above.</para>
+    /// #11246: read and write latency baselines from ONE scan of <c>v_file_io_stats</c>, the costliest read of an anomaly pass.
+    /// <c>metric_idx</c> 0 is <see cref="MetricNames.IoLatency"/>, 1 is <see cref="MetricNames.IoWriteLatency"/>.
+    /// <para>Read <c>v</c> stays NULLABLE (write-only rows), so sample_count keeps its #1743 meaning.</para>
+    /// <para>Write (#6696): WHERE delta_writes > 0 keeps v non-null. #6959: only log files and tempdb data files count, since user
+    /// data files take checkpoint and lazy-writer writes no session waits on.</para>
     /// </summary>
     internal static readonly string IoLatencyPairSql = @"
 WITH io AS MATERIALIZED (
@@ -874,7 +779,7 @@ SELECT 1 AS metric_idx, * FROM (" + RobustTierAggregate.Replace("FROM keyed", "F
         public LocalClockWindow Clock { get; init; } = LocalClockWindow.Utc(DateTime.MinValue);
 
         /// <summary>The raw offset <see cref="ReadServerClockAsync"/> read for this compute, beside the resolved
-        /// <see cref="Clock"/> (#3653 A8 option B, lane L1b) — see <see cref="GetBucketMapAsync"/>'s remarks.</summary>
+        /// <see cref="Clock"/> (#3653 A8 option B) — see <see cref="GetBucketMapAsync"/>'s remarks.</summary>
         public int? UtcOffsetMinutes { get; init; }
 
         /// <summary>The raw time zone id <see cref="ReadServerClockAsync"/> read for this compute, beside

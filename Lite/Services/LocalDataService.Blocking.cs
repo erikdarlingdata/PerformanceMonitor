@@ -24,18 +24,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The CURRENT total blocked wait time (#1839): the newest <c>dmv_blocking_snapshots</c> snapshot's
-    /// summed <c>wait_time_ms</c> and distinct blocked-SPID count, or null when the store holds no
-    /// snapshot for the server. Freshness is judged by the caller (the alert adapter, which knows the
-    /// server's effective cadence) — this read reports the snapshot's time, not a verdict on it.
-    /// <para>
-    /// Scoped to ONE snapshot by <c>collection_time = MAX(collection_time)</c>, never a time window:
-    /// summing a window would add up blocking that has already ended, and the alert could then never
-    /// clear while the window still held it. Reads the archive-aware view for the same reason
-    /// <see cref="GetLatestRunningJobsSnapshotTimeAsync"/> does — after a 512 MB reset the newest
-    /// snapshot can live only in parquet, and it must read as its true (possibly stale) age rather than
-    /// as absent.
-    /// </para>
+    /// Current total blocked wait (#1839) from the newest <c>dmv_blocking_snapshots</c> snapshot, or null when there
+    /// is none. One snapshot only, never a window, or ended blocking would keep the alert up. Reads the archive view
+    /// because after a 512 MB reset the newest snapshot can be only in parquet and must read as stale, not absent.
     /// </summary>
     public async Task<(DateTime SnapshotTime, long TotalWaitMs, int BlockedSessionCount)?> GetCurrentBlockingWaitAsync(int serverId)
     {
@@ -77,13 +68,10 @@ GROUP BY collection_time";
     }
 
     /// <summary>
-    /// #9518: whether one blocked-process read's empty answer should say the server's <c>blocked process threshold (s)</c> is 0.
-    /// True only when, inside the window (<paramref name="startUtc"/>, <paramref name="endUtc"/>], the newest SUCCESS run of the
-    /// blocked process report collector left a note <see cref="PerformanceMonitor.Common.BlockedProcessThresholdOffNote.TryParse"/>
-    /// accepts AND the DMV blocking snapshot collector had at least one SUCCESS run. Both halves are needed: the hint says the
-    /// reports are off and that the snapshots still answer, and the second is only true of a window the snapshot collector
-    /// covered. The newest run decides, so a threshold set during the window reads as on. Run only on the empty path.
-    /// Darling twin: <c>DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync</c>.
+    /// #9518: whether an empty blocked-process answer should say <c>blocked process threshold (s)</c> is 0. True only
+    /// when the newest success run in the window noted it
+    /// (<see cref="PerformanceMonitor.Common.BlockedProcessThresholdOffNote.TryParse"/>) and the DMV snapshot
+    /// collector also ran. Darling twin: <c>DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync</c>.
     /// </summary>
     public async Task<bool> ReportsOffWithSnapshotCoverAsync(int serverId, DateTime startUtc, DateTime endUtc)
     {
@@ -131,20 +119,11 @@ SELECT
     public const int DeadlockGridCap = 50;
 
     /// <summary>
-    /// Gets recent deadlock events for a server, newest first, capped at <paramref name="limit"/>.
-    ///
-    /// <para>The cap is a PARAMETER with the grid's value as its default (#3541 A3). It was <c>LIMIT 50</c>
-    /// under an MCP tool that advertised <c>limit</c> and applied it with <c>Take(limit)</c>, so a caller
-    /// asking for 100 deadlocks silently got 50 and a payload that called them <c>total_deadlocks</c>. The
-    /// MCP tools now pass <c>limit + 1</c> and read the extra row as the truncation signal; the grids pass
-    /// nothing and keep their 50.</para>
-    ///
-    /// <para><paramref name="graphOnly"/> restricts the read to rows that CARRY a graph, in SQL, so
-    /// <c>get_deadlock_detail</c>'s <c>limit</c> counts graphs rather than rows it would have to discard —
-    /// filtering for XML in C# after a capped fetch was the shape of the defect, where a run of graph-less rows
-    /// at the newest end read as "no XML in the window" while older graphs sat behind the cap.</para>
+    /// Recent deadlocks, newest first, capped at <paramref name="limit"/>. MCP tools pass <c>limit + 1</c> to detect
+    /// truncation (#3541). <paramref name="graphOnly"/> filters in SQL, so graph-less rows cannot use up the cap and
+    /// hide older graphs.
     /// </summary>
-    public async Task<List<DeadlockRow>> GetRecentDeadlocksAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = DeadlockGridCap, bool graphOnly = false, bool windowOnCollectionTime = false)
+    public async Task<List<DeadlockRow>> GetRecentDeadlocksAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = DeadlockGridCap, bool graphOnly = false, bool windowOnCollectionTime = false, int graphRows = int.MaxValue)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -186,7 +165,7 @@ LIMIT $4";
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            items.Add(new DeadlockRow
+            var row = new DeadlockRow
             {
                 CollectionTime = reader.GetDateTime(0),
                 DeadlockTime = reader.IsDBNull(1) ? null : reader.GetDateTime(1),
@@ -194,7 +173,13 @@ LIMIT $4";
                 VictimSqlText = reader.IsDBNull(3) ? "" : reader.GetString(3),
                 DeadlockGraphXml = reader.IsDBNull(4) ? "" : reader.GetString(4),
                 DatabaseName = reader.IsDBNull(5) ? null : reader.GetString(5)
-            });
+            };
+            if (items.Count >= graphRows)
+            {
+                row.DropGraph();
+            }
+
+            items.Add(row);
         }
 
         return items;
@@ -284,10 +269,9 @@ ORDER BY bucket";
         : " AND (h.session_id IS NOT NULL OR " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramPredicate(column) + ")";
 
     /// <summary>
-    /// Gets query snapshots (currently running queries) for a server: the Active Queries grid read. A <c>WAITFOR</c> row is an idle shell and
-    /// is left out, unless another row of the SAME capture names it as its blocker: the classic head blocker is a session sitting in
-    /// <c>WAITFOR</c> with an open transaction, and the grid keeps it the way <see cref="GetActiveQueriesPageAsync"/> does, so the row a
-    /// victim's blocking session id points at is on the grid. Same capture, not same window, because session ids are reused.
+    /// The Active Queries grid read. A <c>WAITFOR</c> row is left out unless another row of the same capture names it
+    /// as blocker (the classic head blocker holds an open transaction). Same capture, not window, because session ids
+    /// are reused.
     /// </summary>
     public async Task<List<QuerySnapshotRow>> GetLatestQuerySnapshotsAsync(int serverId, int hoursBack = 4, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, bool includeMonitor = false)
     {
@@ -406,41 +390,14 @@ ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
     private static string SnapshotPlanColumn(bool live) => live ? "live_query_plan" : "query_plan";
 
     /// <summary>
-    /// On-demand fetch of ONE snapshot's plan XML, by its capture key (#4239). The bulk reads
-    /// (<see cref="GetLatestQuerySnapshotsAsync"/>, <see cref="GetQuerySnapshotsByWaitTypeAsync"/>,
-    /// <see cref="GetAllQuerySnapshotsInRangeAsync"/>) stopped selecting this payload for every row in the
-    /// window — on a busy server it was megabytes of plan XML for grid rows nobody clicks. The plan buttons
-    /// call this instead, scoped to the one row the user picked.
+    /// One snapshot's plan XML by capture key (#4239). Bulk reads skip the plan, which is megabytes of XML.
+    /// Reads <c>v_query_snapshots</c> so archived snapshots have a plan.
     ///
-    /// <para>Reads <c>v_query_snapshots</c> — the SAME archive-aware view the three bulk reads use — not the
-    /// bare <c>query_snapshots</c> table. A snapshot old enough to have been archived to parquet is still
-    /// shown by those reads (and its plan is still in the parquet copy), so a fetcher scoped to the live
-    /// table alone would silently regress every archived row to "no plan available".</para>
+    /// <para>The key is unique by construction only, so <c>LIMIT 1</c> guards a duplicate. <c>request_id</c> is NULL
+    /// before schema v34 and matches as 0.</para>
     ///
-    /// <para><c>(server_id, collection_time, session_id, request_id)</c> is unique by construction — the SQL
-    /// Server collector query is provably unique per (session_id, request_id) per collection tick (the only
-    /// join that could fan out is wrapped in an aggregate with no GROUP BY, so it always collapses to one
-    /// row: see QuerySnapshotsCollector.cs). It is NOT enforced by a constraint — query_snapshots is
-    /// bulk-appended with no PK, same as its Postgres counterpart — so LIMIT 1 is a defensive guard against a
-    /// freak duplicate, not a real expectation. <c>request_id</c> reads back NULL for rows collected before
-    /// schema v34 added the column (DuckDbInitializer ~1066) or archived before that migration, via parquet's
-    /// union-by-name; every reader above already defaults a null request_id to 0, so the match does too.</para>
-    ///
-    /// <para>The codebase's usual tie-break idiom for "no PK, need one deterministic row"
-    /// (<c>QueryStoreSliceRepairService</c>'s <c>ORDER BY ... , rowid DESC</c>) does not reach here:
-    /// <c>v_query_snapshots</c> is a UNION ALL of a live table and <c>read_parquet()</c> (query_snapshots
-    /// has no dedup key in <c>ArchiveViewDedupKeys</c>, so it is a plain union with no QUALIFY, as <c>v_deadlocks</c> is too; a deadlock's copies are dropped per read, not in the view), and DuckDB does
-    /// not propagate the <c>rowid</c> pseudocolumn through a UNION or a <c>SELECT *</c> view. Unlike
-    /// <c>config_alert_log</c>, this view carries no 'live'/'archive' <c>source</c> literal to break a tie on
-    /// either — there is nothing left to order by beyond the WHERE match itself.</para>
-    ///
-    /// <para><c>AND {column} IS NOT NULL</c> (#4297) is that missing tie-break for the ONE thing that
-    /// matters: on a freak duplicate sharing this key, <c>LIMIT 1</c> alone can land on the row whose plan is
-    /// NULL while a sibling matching row carries the real one — silently reporting "no plan available" for a
-    /// row that has one. The guard drops the NULL-plan candidate first, so <c>LIMIT 1</c> only ever breaks a
-    /// tie among plan-bearing rows (the same captured plan either way). Mirrors Darling's
-    /// <c>QuerySnapshotEstimatedPlanSql</c> / <c>QuerySnapshotLivePlanSql</c>
-    /// (<c>ViewerDataService.QuerySnapshots.cs</c>), which guards this same read the same way.</para>
+    /// <para>No <c>rowid</c> tie-break: DuckDB does not propagate <c>rowid</c> through this UNION view.
+    /// <c>AND {column} IS NOT NULL</c> (#4297) stops a duplicate with no plan from winning.</para>
     /// </summary>
     public async Task<string?> GetSnapshotPlanTextAsync(int serverId, DateTime collectionTime, int sessionId, int requestId, bool live)
     {
@@ -498,41 +455,19 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The get_active_queries MCP read (#3541 A13): the newest <paramref name="cap"/> snapshot rows over the
-    /// window that pass the caller's filters, plus the FILTERED population's size from the same statement.
-    /// A sibling of <see cref="GetLatestQuerySnapshotsAsync"/> rather than a change to it: that read is the
-    /// grids' whole-window snapshot (unfiltered, unbounded — the Active Queries grid wants every row and
-    /// filters in the UI), and the two questions are different enough that one signature serving both would
-    /// carry a page cap the grid must remember to disable.
+    /// The get_active_queries MCP read (#3541): the newest <paramref name="cap"/> rows passing the filters, plus the
+    /// filtered population size. Ties order by <c>session_id, request_id</c> so the cap cuts the same rows each read,
+    /// as Darling does.
     ///
-    /// <para><b>Every filter is part of the query.</b> The tool used to read the whole window, filter
-    /// <c>database_name</c> and <c>blocking_only</c> in C#, take <c>limit</c>, and publish the PRE-filter row
-    /// count as <c>total_snapshots</c> beside the page — a total of a different population from the rows, and a
-    /// page that could be empty while the window held matches. Here the filters are predicates, the population
-    /// count is <c>COUNT(*) OVER ()</c> on the filtered rows above the cap (Darling's #3613 idiom), and the cap
-    /// is the caller's, fetched at <c>limit + 1</c> so truncation is observed rather than inferred. Rows tied on capture time and CPU come
-    /// back in <c>session_id, request_id</c> order, as Darling's twin orders them, so the cap cuts the same rows on every read.</para>
+    /// <para>Head blockers are kept whatever their text when a row in the same capture names them (session ids are
+    /// reused). <c>blocker_in_capture</c> false is an idle open-transaction blocker sys.dm_exec_requests never lists.
+    /// <c>blocker_in_population</c> false is a blocker the database filter excluded.</para>
     ///
-    /// <para><b>Head blockers are never stripped.</b> The WAITFOR trim exists to drop idle monitoring shells,
-    /// but the classic head blocker IS a session sitting in <c>WAITFOR</c> with an open transaction, and it was
-    /// dropped while its victims' <c>blocking_session_id</c> pointed at a session no longer on the page. A row
-    /// is kept whatever its text when a row in the SAME capture names it as its blocker — same capture, not
-    /// same window, because session ids are reused and the old C# arm matched across the whole window. The two
-    /// flags tell a victim's story when its blocker is absent: <c>blocker_in_capture</c> false is the idle
-    /// open-transaction blocker sys.dm_exec_requests never lists; <c>blocker_in_population</c> false is a
-    /// blocker the caller's own database filter excluded.</para>
+    /// <para>wait_type (#5235) matches exactly, ignoring case, with or without the trailing space
+    /// <c>sys.dm_os_wait_stats</c> reports. A NULL wait never matches.</para>
     ///
-    /// <para><b>The wait_type filter (#5235)</b> is one more population predicate, so the count and the cap see it
-    /// and it ANDs with the other two. It matches the request's own wait at the capture by exact name with the case
-    /// ignored (one equality, so a <c>%</c> or <c>_</c> in the input is literal), and a NULL wait never matches. The
-    /// stored value may carry the one trailing space <c>sys.dm_os_wait_stats</c> reports and an older collector kept,
-    /// so the match takes the name with and without it: the same rule as Darling's twin (a copy of its wait trend
-    /// read), <c>upper(w.wait_type) IN (upper($7), upper($7) || ' ')</c>.</para>
-    ///
-    /// <para>The predicates are composed as SQL text from the booleans and the optional wait filter (a database
-    /// name and the wait value are still bound), the <see cref="BuildDbInClause"/> way, because DuckDB cannot infer a
-    /// type for a bare <c>$N IS NULL</c> parameter the way PostgreSQL's <c>$N::text</c> cast lets Darling's twin do
-    /// it. The wait value's index follows the database values, so it is <c>5 + dbValues.Count</c>.</para>
+    /// <para>Predicates are composed as SQL text (values bound) because DuckDB cannot type a bare
+    /// <c>$N IS NULL</c>.</para>
     /// </summary>
     public async Task<(List<QuerySnapshotRow> Rows, long PopulationCount)> GetActiveQueriesPageAsync(
         int serverId, int hoursBack, int cap, string? databaseName = null, bool blockingOnly = false, string? waitType = null, DateTime? asOfUtc = null, QueryTagReadScope? tags = null, bool includeMonitor = false)
@@ -724,17 +659,11 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// Gets lightweight blocking + deadlock counts and latest event time for alert badge updates.
-    /// Much cheaper than fetching full rows with XML — a count of waits and MAX(time).
+    /// Blocking and deadlock counts and the latest event time for alert badges, without the XML.
     /// </summary>
     /// <remarks>
-    /// <paramref name="fromDate"/>/<paramref name="toDate"/> are the tab's custom range as naive-UTC instants
-    /// (#4766), so this read needs no clock. It is the one on the badge path, which runs on every tab's own timer
-    /// whether or not that tab is visible, so the server it names and the server the desktop is showing are
-    /// routinely different ones; it once had to be handed the clock of the right one, and a clock from the wrong
-    /// one left the window an offset off in every display mode.
-    /// <para>A DISPLAY read (the server tab's badge), not an alert-engine read: it windows on the event time, as
-    /// the grids do, and the alert engine never calls it.</para>
+    /// <paramref name="fromDate"/>/<paramref name="toDate"/> are naive UTC (#4766), since the badge's server is often
+    /// not the one the desktop shows. A display read: it windows on event time, as the grids do.
     /// </remarks>
     public async Task<(int blockingCount, int deadlockCount, DateTime? latestEventTime)> GetAlertCountsAsync(int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -785,24 +714,67 @@ SELECT
     }
 
     /// <summary>
-    /// Gets recent blocked process reports from the XE-based collector plus the always-on DMV fallback,
-    /// newest first, merged and re-capped at <paramref name="limit"/>.
+    /// Recent blocked process reports (XE plus the DMV fallback), newest first, re-capped at <paramref name="limit"/>.
+    /// MCP tools pass <c>limit + 1</c> to detect truncation (#3541). The DMV arm fetches the cap plus the XE rows in
+    /// hand, because the merge drops DMV rows XE covers and a short page would read as complete.
     ///
-    /// <para>The cap is a PARAMETER with the grid's value as its default (#3541 A3): it was <c>LIMIT 200</c> on
-    /// both arms and in the merge, under an MCP tool that advertised <c>limit</c> and took that many off the
-    /// top. The MCP tools pass <c>limit + 1</c> and read the extra row as truncation; the grids pass nothing.
-    /// The two arms are fetched so a merged result larger than the cap stays OBSERVABLE: the XE arm fetches
-    /// the cap, the DMV arm fetches the cap PLUS the XE rows in hand, because the merge drops one DMV row per
-    /// (pair, minute) an XE row already covers — fetched at the bare cap, a surplus made of XE-covered rows
-    /// would vanish in the merge and a full page would read as complete. Darling's
-    /// <c>DarlingBlockingReader</c> does the same, for the same reason.</para>
-    ///
-    /// <para><paramref name="xmlOnly"/> restricts the read to XE rows that CARRY a report, in SQL, and skips the
-    /// DMV arm entirely (a DMV snapshot never has one) — the population <c>get_blocked_process_xml</c> pages
-    /// over, so its <c>limit</c> counts reports rather than rows it would have to discard.</para>
+    /// <para><paramref name="xmlOnly"/> keeps XE rows with a report and skips the DMV arm, so the limit counts
+    /// reports.</para>
     /// </summary>
     public async Task<List<BlockedProcessReportRow>> GetRecentBlockedProcessReportsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = BlockedProcessReportGridCap, bool xmlOnly = false, bool windowOnCollectionTime = false, bool excludeMonitorOnlyPairs = false) =>
         (await ReadRecentBlockedProcessReportsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc, limit, xmlOnly, windowOnCollectionTime, excludeMonitorOnlyPairs)).Rows;
+
+    /// <summary>
+    /// #12630: the alert engine's blocking read, one row per wait of each source with no row cap, on collection_time and
+    /// without pairs that are both the monitor's own. The twin of the Darling alert adapter's two statements.
+    /// </summary>
+    public async Task<List<BlockedProcessAlertRow>> GetBlockingAlertWaitsAsync(int serverId, int hoursBack)
+    {
+        using var connection = await OpenConnectionAsync();
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, null);
+        var pairClause = " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate;
+        const string columns = "event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocked_sql_text, blocking_sql_text, ";
+
+        var xe = "SELECT " + columns + "blocked_process_report_xml, contentious_object FROM "
+            + StoredEventCopies.BlockedProcessReports("server_id = $1 AND collection_time <= $3" + pairClause, collectedFrom: "$2") + " AS ev";
+        var dmv = "SELECT " + columns + "CAST(NULL AS VARCHAR) AS blocked_process_report_xml, contentious_object FROM v_dmv_blocking_snapshots "
+            + "WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + pairClause;
+
+        async Task<List<BlockedProcessAlertRow>> ReadAsync(string source, string sourceName)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = BlockedProcessReportMerge.AlertWaitsSql(PerformanceMonitor.Common.BlockingWaits.SqlDialect.DuckDb, source);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = startTime });
+            command.Parameters.Add(new DuckDBParameter { Value = endTime });
+
+            var rows = new List<BlockedProcessAlertRow>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                rows.Add(new BlockedProcessAlertRow
+                {
+                    EventTime = reader.IsDBNull(0) ? null : reader.GetDateTime(0),
+                    DatabaseName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    BlockedSpid = reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
+                    BlockingSpid = reader.IsDBNull(3) ? 0 : reader.GetInt32(3),
+                    WaitTimeMs = reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+                    LockMode = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    BlockedSqlText = reader.IsDBNull(6) ? "" : reader.GetString(6),
+                    BlockingSqlText = reader.IsDBNull(7) ? "" : reader.GetString(7),
+                    BlockedProcessReportXml = reader.IsDBNull(8) ? "" : reader.GetString(8),
+                    ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
+                    Source = sourceName
+                });
+            }
+
+            return rows;
+        }
+
+        var items = await ReadAsync(xe, BlockedProcessAlertRow.XeReportSource);
+        BlockedProcessReportMerge.AppendDmvFallbackRows(items, await ReadAsync(dmv, BlockedProcessAlertRow.DmvSnapshotSource), cap: int.MaxValue);
+        return items;
+    }
 
     /// <summary>The Blocked Process Reports grid's row cap: the default <c>limit</c> of
     /// <see cref="GetRecentBlockedProcessReportsAsync"/> and <see cref="ReadRecentBlockedProcessReportsAsync"/>, and the
@@ -811,15 +783,9 @@ SELECT
     public const int BlockedProcessReportGridCap = BlockedProcessReportMerge.DefaultCap;
 
     /// <summary>
-    /// <see cref="GetRecentBlockedProcessReportsAsync"/>'s rows and where a read that filled its own cap stops the grid being
-    /// complete (#4966): the Lite twin of the Darling viewer's <c>ReadRecentBlockedProcessReportsAsync</c>. The grid is fed by
-    /// two reads, the XE reports (cap = <paramref name="limit"/>) and the always-on DMV snapshots (cap =
-    /// <paramref name="limit"/> plus the XE rows in hand), and the merge then drops the DMV rows an XE report already covers and
-    /// the DMV rows that repeat a pair within a minute, so the merged list can hold FEWER than <paramref name="limit"/> rows
-    /// while the DMV read stopped at its LIMIT and left older snapshots out: a DMV read of 200 + <c>n</c> rows made of
-    /// repeated pairs merges to a handful. The count of the merged list cannot show that, so each read's own count is checked
-    /// before the merge (<see cref="FilledPageStart"/>) and <see cref="BlockedProcessReportsRead.CappedSourceStartUtc"/> names
-    /// the oldest event time of the read that filled its page (the later one when both did).
+    /// <see cref="GetRecentBlockedProcessReportsAsync"/>'s rows plus where a source that filled its cap stops the grid
+    /// being complete (#4966). The merge can return fewer than <paramref name="limit"/> rows while the DMV read hit
+    /// its LIMIT, so each source's count is checked before merging (<see cref="FilledPageStart"/>).
     /// </summary>
     public async Task<BlockedProcessReportsRead> ReadRecentBlockedProcessReportsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = BlockedProcessReportGridCap, bool xmlOnly = false, bool windowOnCollectionTime = false, bool excludeMonitorOnlyPairs = false)
     {
@@ -965,9 +931,8 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// The oldest event time of a newest-first <paramref name="page"/> that is as long as the <paramref name="fetched"/> rows its
-    /// read asked for (its LIMIT), or null when it is shorter: a page under its LIMIT holds everything the store has in the
-    /// window. A row with no event time never names a start. See <see cref="ReadRecentBlockedProcessReportsAsync"/>.
+    /// Oldest event time of a newest-first <paramref name="page"/> that filled its <paramref name="fetched"/> LIMIT,
+    /// else null.
     /// </summary>
     internal static DateTime? FilledPageStart(IReadOnlyCollection<BlockedProcessReportRow> page, int fetched)
     {
@@ -992,12 +957,9 @@ LIMIT $4";
         first is DateTime a && second is DateTime b ? (a >= b ? a : b) : first ?? second;
 
     /// <summary>
-    /// Fetches always-on DMV blocking-snapshot rows for the blocked-process grid and merges them into the
-    /// BPR list — BPR preferred (dedup by blocked/blocker SPID within a minute), re-capped to the newest
-    /// <paramref name="cap"/>. Runs on the caller's connection/lock (the read lock is non-recursive, so a
-    /// second connection can't be opened). v_dmv_blocking_snapshots is created by DuckDbInitializer, so it
-    /// always exists. The DMV fetch is <paramref name="cap"/> plus the XE rows already in
-    /// <paramref name="items"/> — see <see cref="GetRecentBlockedProcessReportsAsync"/> for why.
+    /// Merges DMV blocking-snapshot rows into the XE list (XE preferred, deduped by SPID pair per minute), re-capped
+    /// to
+    /// <paramref name="cap"/>. Runs on the caller's connection because the read lock is non-recursive.
     /// </summary>
     private static async Task<DateTime?> AppendDmvBlockedProcessGridRowsAsync(
         Func<DuckDBCommand> createCommand, List<BlockedProcessReportRow> items, int serverId, DateTime startTime, DateTime endTime, IReadOnlyList<string>? databaseNames, int cap, bool excludeMonitorOnlyPairs = false)
@@ -1078,12 +1040,10 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// Fetches the blocked/blocker pair rows for a window, for the block-chain viewer to feed
-    /// <see cref="BlockingChainReconstructor"/>. Internal (not public): <see cref="BlockingPairRow"/> is
-    /// internal to the analysis assembly — a public method returning it would be CS0050.
-    /// <see cref="OpenConnectionAsync"/> already takes the DuckDB read lock, so do NOT acquire it again
-    /// (the lock is NoRecursion). Uses <see cref="Analysis.BlockingPairRowQuery.SpidFilter"/> so it agrees
-    /// with the drill-down + fact collectors on the apex.
+    /// Blocked/blocker pair rows for <see cref="BlockingChainReconstructor"/>. Internal because
+    /// <see cref="BlockingPairRow"/> is (CS0050). The DuckDB read lock is not recursive.
+    /// <see cref="Analysis.BlockingPairRowQuery.SpidFilter"/> keeps the apex consistent with the drill-down and fact
+    /// collectors.
     /// </summary>
     internal async Task<List<BlockingPairRow>> GetBlockingPairRowsAsync(int serverId, DateTime start, DateTime end)
     {
@@ -1249,10 +1209,9 @@ ORDER BY bucket";
     }
 
     /// <summary>
-    /// #5098: whether the XE blocked process reports have a row in the window, with the SAME predicate (and database filter) as the
-    /// <c>bpr</c> arm of <see cref="GetBlockingTrendAsync"/> and <see cref="GetBlockingDurationStatsAsync"/>. When true those reads drew
-    /// the XE rows alone (the DMV arm is skipped), so the note must name the XE start, not a DMV-covered one. #6705: the predicate
-    /// leaves out self-waits (<see cref="BlockingWaits.NotSelfWaitSql"/>), as those reads do on both arms.
+    /// #5098: whether the window has an XE report, with the predicate of the <c>bpr</c> arm of
+    /// <see cref="GetBlockingTrendAsync"/> and <see cref="GetBlockingDurationStatsAsync"/>, so the note names the XE
+    /// start when they drew XE alone. Excludes self-waits (#6705).
     /// </summary>
     public async Task<bool> HasBlockedProcessReportsInWindowAsync(int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null)
     {
@@ -1272,9 +1231,7 @@ ORDER BY bucket";
     }
 
     /// <summary>
-    /// #5098: the earliest XE blocked process report in the window, with the same database filter as
-    /// <see cref="HasBlockedProcessReportsInWindowAsync"/>. It names when the XE session started capturing, so a self-wait report
-    /// counts here (#6705). Null when there is none. Opens its own connection.
+    /// #5098: the earliest XE report in the window, for naming when capture started, so self-waits count here (#6705).
     /// </summary>
     public async Task<DateTime?> GetEarliestBlockedProcessReportInWindowAsync(int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null)
     {
@@ -1293,11 +1250,8 @@ ORDER BY bucket";
     }
 
     /// <summary>
-    /// #5098: the blocked process threshold's history over the window, the same three outputs as the Darling viewer's
-    /// <c>BlockedProcessThresholdOnSql</c>: on at the window's start (the newest snapshot at or before it is above zero), the
-    /// earliest snapshot inside (start, end] that is above zero, and whether a snapshot read zero before the threshold was seen on (the newest one at or before the start, or one in the window dated before that first nonzero one).
-    /// <c>capture_time</c> is UTC, like every Lite store column. No snapshots reads as (false, null, false), which
-    /// <see cref="PerformanceMonitor.Common.BlockingThresholdCoverage.Combine"/> leaves unchanged. Opens its own connection.
+    /// #5098: the threshold history over the window (on at start, first above-zero snapshot, zero seen before on),
+    /// matching the Darling viewer's <c>BlockedProcessThresholdOnSql</c>. <c>capture_time</c> is UTC.
     /// </summary>
     public async Task<(bool OnAtWindowStart, DateTime? FirstOnInWindow, bool SawZeroSnapshot)> GetBlockedProcessThresholdOnAsync(int serverId, DateTime startUtc, DateTime endUtc)
     {
@@ -1332,10 +1286,9 @@ SELECT
     }
 
     /// <summary>
-    /// #5098: where the XE blocked process report data starts: the collector's coverage floor (<paramref name="collectorFloorOf"/>,
-    /// the <c>includeAlsoCovered: false</c> probe), the earliest report, and the threshold's history, through
-    /// <see cref="PerformanceMonitor.Common.BlockingThresholdCoverage.Combine"/> (the rule the Darling viewer uses). The three reads run
-    /// one after the other, each on its own connection; a throw from any of them is the caller's, so a failed probe costs only the note.
+    /// #5098: where XE blocked process data starts, via
+    /// <see cref="PerformanceMonitor.Common.BlockingThresholdCoverage.Combine"/>. Reads run sequentially and a throw
+    /// is the caller's, so a failed probe costs only the note.
     /// </summary>
     public static async Task<DateTime?> CombineBlockingXeStartAsync(
         Func<Task<DateTime?>> collectorFloorOf, Func<Task<DateTime?>> earliestReportOf,
@@ -1356,9 +1309,8 @@ SELECT
             () => GetBlockedProcessThresholdOnAsync(serverId, startUtc, endUtc));
 
     /// <summary>
-    /// Gets the blocking trend: blocked-process reports per minute (report rows, not blocked sessions; one wait can write several reports, #7219).
-    /// Uses blocked_process_reports from Extended Events for more reliable detection.
-    /// Falls back to blocking_snapshots if no XE data available.
+    /// Gets the blocking trend: blocked-process reports per minute (report rows, not blocked sessions, since one wait can
+    /// write several reports, #7219). Falls back to blocking_snapshots if no XE data is available.
     /// </summary>
     public async Task<List<TrendPoint>> GetBlockingTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
@@ -1453,43 +1405,27 @@ ORDER BY bucket";
     /* ───────────────── the denominator an empty trend needs (#2485) ───────────────── */
 
     /// <summary>
-    /// Successful runs per blocking collector inside the window, with the first and last of them.
-    /// <para>The blocking trend reads EDGE tables — rows exist only where an event happened — so an
-    /// absence of rows is a capture that found nothing and a capture that never ran, wearing the same
-    /// face. <c>collection_log</c> can tell them apart, because a collector that ran and stored nothing
-    /// still records a SUCCESS with zero rows.</para>
-    /// <para>BOTH capture paths are counted, deliberately: <see cref="GetBlockingTrendAsync"/> unions
-    /// <c>v_blocked_process_reports</c> with <c>v_dmv_blocking_snapshots</c>, so counting one of them
-    /// would report "never captured" for a server capturing perfectly well through the other. Only
-    /// SUCCESS counts as having looked — a PERMISSIONS or ERROR row is a collector that did not see the
-    /// window either. Darling's twin is <c>DarlingBlockingTrendReader.BlockingCaptureCountsSql</c>; the
-    /// two must stay in step so a user moving between the SKUs is not told a different story about the
-    /// same state.</para>
+    /// Successful runs per blocking collector in the window. Edge tables give no rows both for "found nothing" and
+    /// "never ran", and <c>collection_log</c> tells them apart. Both capture paths count, as
+    /// <see cref="GetBlockingTrendAsync"/> unions them. Darling's twin
+    /// <c>DarlingBlockingTrendReader.BlockingCaptureCountsSql</c> must stay in step.
     /// </summary>
     public Task<List<CollectorCaptureCount>> GetBlockingCaptureCountsAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null) =>
         GetCaptureCountsAsync(serverId, hoursBack, "collector_name IN ('blocked_process_report', 'dmv_blocking_snapshot')", fromDate, toDate, asOfUtc);
 
     /// <summary>
-    /// Successful runs of the deadlock collector inside the window. One capture path here, not two —
-    /// deadlocks come only from the <c>deadlocks</c> collector's system_health read, and there is no DMV
-    /// fallback to count.
+    /// Successful runs of the deadlock collector inside the window. Deadlocks come only from the <c>deadlocks</c>
+    /// collector's system_health read, so there is one capture path.
     /// </summary>
     public Task<List<CollectorCaptureCount>> GetDeadlockCaptureCountsAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null) =>
         GetCaptureCountsAsync(serverId, hoursBack, "collector_name = 'deadlocks'", fromDate, toDate, asOfUtc);
 
     /// <summary>
-    /// Whether either blocking collector has EVER run successfully for this server, ignoring any window.
-    /// <para>Asked ONLY when the window count came back zero, and only to pick which sentence is true: a
-    /// server whose collectors have run before has a GAP in this window, while one that has never run
-    /// them is not collecting blocking at all. Both are "not an all-clear" and they want different next
-    /// moves. LIMIT 1, so it stops at the first row.</para>
-    /// <para>This asks whether a collector RAN, not whether an EVENT was ever captured: a server collected perfectly
-    /// for months that simply never blocked has no event rows and would be reported as never captured, the
-    /// reassuring-answer failure this read exists to prevent, inverted. Hence "collector run", not "capture": the
-    /// denominator is whether we LOOKED, not whether we found something. Darling's twin is
-    /// <c>DarlingBlockingTrendReader.HasAnyBlockingCollectorRunAsync</c>.</para>
+    /// Whether either blocking collector ever ran successfully here, ignoring the window: tells a gap from "not
+    /// collecting". Asks about runs, not events, because a server that never blocked has no event rows. Darling twin:
+    /// <c>DarlingBlockingTrendReader.HasAnyBlockingCollectorRunAsync</c>.
     /// </summary>
     public Task<bool> HasAnyBlockingCollectorRunAsync(int serverId) =>
         HasAnyCaptureAsync(serverId, "collector_name IN ('blocked_process_report', 'dmv_blocking_snapshot')");
@@ -1500,9 +1436,8 @@ ORDER BY bucket";
         HasAnyCaptureAsync(serverId, "collector_name = 'deadlocks'");
 
     /// <summary>
-    /// The shared body behind the two capture-count reads. The collector predicate is a COMPILE-TIME
-    /// literal from the two call sites above — never caller input — so it is concatenated rather than
-    /// bound; the server id and window still bind as parameters.
+    /// The shared body behind the two capture-count reads. The collector predicate is a compile-time literal from the two
+    /// call sites, never caller input, so it is concatenated rather than bound.
     /// </summary>
     /* fromDate/toDate let a CALLER pin one instant across the trend read and this one. Resolving now
        independently in each means the two can straddle a row that arrives between them, and the whole
@@ -1614,18 +1549,11 @@ HAVING COUNT(rated_seconds) > 0
 ORDER BY wait_type, 2";
 
     /// <summary>
-    /// Gets lock wait stats trend data (LCK% wait types) for the blocking trends chart.
-    /// Returns per-second rates grouped by wait type.
+    /// LCK% wait trend as per-second rates by wait type.
     ///
-    /// <para>#2484: takes <paramref name="asOfUtc"/> so the MCP twin (get_lock_wait_trend) can anchor the
-    /// window at a past incident. Threaded as the anchor rather than as fromDate/toDate because those two
-    /// are a custom range's UTC bounds (#4766) and the caller here has one instant, the end of an hours-back
-    /// window: the anchor states that end once and the window's length comes from hoursBack. collection_time
-    /// is stored in UTC, so this read windows on the UTC bounds.</para>
-    /// <para>#4349: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES (wait type), matching
-    /// #4234/#4340's shape — <c>seriesCount</c> is always 1 into <see cref="TrendBuckets.AutoMinutes"/>. When
-    /// every bucket the call returns holds exactly one physical collection, every point is stamped at its own
-    /// raw collection time instead of the <c>time_bucket</c> grid line.</para>
+    /// <para>#2484: <paramref name="asOfUtc"/> anchors the MCP window (#4766). collection_time is UTC.</para>
+    /// <para>#4349: each series is bucketed to <see cref="TrendBudget.Chart"/>'s budget, and single-collection buckets
+    /// keep their raw time.</para>
     /// </summary>
     public async Task<List<LockWaitTrendPoint>> GetLockWaitTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -1677,9 +1605,8 @@ ORDER BY wait_type, 2";
 }
 
 /// <summary>
-/// One collector's SUCCESSFUL run count inside a window, with the first and last of those runs — the
-/// denominator an empty blocking or deadlock trend needs to be interpretable (#2485). Darling's twin is
-/// <c>DarlingBlockingTrendReader.CaptureCount</c>.
+/// One collector's successful run count inside a window, with the first and last of those runs: the denominator an empty
+/// blocking or deadlock trend needs (#2485). Darling's twin is <c>DarlingBlockingTrendReader.CaptureCount</c>.
 /// </summary>
 public sealed record CollectorCaptureCount(string CollectorName, long Runs, DateTime? FirstRunAt, DateTime? LastRunAt);
 
@@ -1700,10 +1627,7 @@ public class TrendPoint
 }
 
 /// <summary>
-/// Lite's deadlock grid row. The alert-consumed members (victim process/SQL, graph XML, the parsed
-/// <c>ProcessSummary</c>) live on the shared <see cref="DeadlockAlertRow"/> base (Phase-5 slice B)
-/// so store reads flow into the shared alert builders without a mapping copy; only the
-/// grid-display extras stay here.
+/// Lite's deadlock grid row. Alert-consumed members are on <see cref="DeadlockAlertRow"/>.
 /// </summary>
 public class DeadlockRow : DeadlockAlertRow
 {
@@ -1716,19 +1640,11 @@ public class DeadlockRow : DeadlockAlertRow
 }
 
 /// <summary>
-/// Lite's Deadlocks-grid row — one parsed process per deadlock graph. The raw parsed fields and the
-/// sp_BlitzLock-style graph walk now live once on the shared <see cref="DeadlockProcessInfo"/> /
-/// <see cref="DeadlockGraphProcessParser"/> (Common); only Lite's per-server display getters
-/// (<see cref="ServerTimeHelper"/>) stay here.
+/// One parsed process per deadlock graph.
 ///
-/// <para>The two timestamps are in DIFFERENT frames and take different renderers.
-/// <c>DeadlockTime</c> is <c>deadlocks.deadlock_time</c>, the XE <c>@timestamp</c>, so it is naive UTC
-/// and converts through <see cref="ServerTimeHelper.FormatServerTime"/>. <c>LastTranStarted</c> is the
-/// deadlock graph's <c>lasttranstarted</c> attribute, walked out of the stored XML at READ time by
-/// <see cref="DeadlockGraphProcessParser"/>, and SQL Server writes that attribute in its own local
-/// clock — so it renders through <see cref="ServerTimeHelper.FormatServerClock"/>. No
-/// <c>CollectorColumn</c> declares it, so the catalog-derived clock-frame census cannot reach this
-/// pair and the frames are stated here instead.</para>
+/// <para>The timestamps are in different frames: <c>DeadlockTime</c> is XE naive UTC
+/// (<see cref="ServerTimeHelper.FormatServerTime"/>), <c>LastTranStarted</c> is SQL Server's local clock
+/// (<see cref="ServerTimeHelper.FormatServerClock"/>). No clock-frame test covers this pair.</para>
 /// </summary>
 public class DeadlockProcessDetail : DeadlockProcessInfo
 {
@@ -1739,8 +1655,7 @@ public class DeadlockProcessDetail : DeadlockProcessInfo
 
     /// <summary>
     /// Parses a list of <see cref="DeadlockRow"/> into per-process detail rows via the shared
-    /// <see cref="DeadlockGraphProcessParser"/> (the sp_BlitzLock-style graph walk, de-duplicated with the
-    /// Darling viewer). Lite never captures a victim plan, so the plan input is always null.
+    /// <see cref="DeadlockGraphProcessParser"/>. Lite never captures a victim plan, so the plan input is null.
     /// </summary>
     public static List<DeadlockProcessDetail> ParseFromRows(List<DeadlockRow> rows)
         => DeadlockGraphProcessParser.Parse<DeadlockProcessDetail>(
@@ -1748,22 +1663,16 @@ public class DeadlockProcessDetail : DeadlockProcessInfo
 }
 
 /// <summary>
-/// The Blocked Process Reports grid's rows and where a read that filled its own cap stops the grid being complete
-/// (<see cref="LocalDataService.ReadRecentBlockedProcessReportsAsync"/>, #4966).
+/// The Blocked Process Reports grid's rows plus where a capped read stops the grid being complete (#4966).
 /// </summary>
-/// <param name="Rows">The merged rows, newest first, at most <see cref="LocalDataService.BlockedProcessReportGridCap"/> of them
+/// <param name="Rows">Merged rows, newest first, at most <see cref="LocalDataService.BlockedProcessReportGridCap"/>
 /// for a grid read.</param>
-/// <param name="CappedSourceStartUtc">The oldest event time the XE read or the DMV read returned, for the one that returned a
-/// full page (the later, when both did): the older reports of that read are not in the grid, whatever the merged count is.
-/// Null when neither read filled its cap.</param>
+/// <param name="CappedSourceStartUtc">Oldest event time of the source that filled its cap (the later if both), else
+/// null.</param>
 public sealed record BlockedProcessReportsRead(List<BlockedProcessReportRow> Rows, DateTime? CappedSourceStartUtc);
 
 /// <summary>
-/// Lite's blocked-process grid row. The alert-consumed members (event time, database, SPID pair,
-/// wait/lock, the query pair, report XML, contentious object, Source) live on the shared
-/// <see cref="BlockedProcessAlertRow"/> base (Phase-5 slice B) so store reads flow into the shared
-/// alert builders and the XE→DMV fallback merge without a mapping copy; only the grid-display
-/// extras stay here.
+/// Lite's blocked-process grid row. Alert-consumed members are on <see cref="BlockedProcessAlertRow"/>.
 /// </summary>
 public class BlockedProcessReportRow : BlockedProcessAlertRow
 {
@@ -1881,15 +1790,8 @@ public class QuerySnapshotRow
     public bool BlockerInPopulation { get; set; }
 
     /// <summary>
-    /// Whether a plan exists for this capture (#4239). Independent of <see cref="QueryPlan"/>: the three
-    /// snapshot reads (<see cref="LocalDataService.GetLatestQuerySnapshotsAsync"/>,
-    /// <see cref="LocalDataService.GetQuerySnapshotsByWaitTypeAsync"/>,
-    /// <see cref="LocalDataService.GetAllQuerySnapshotsInRangeAsync"/>) set this from
-    /// <c>query_plan IS NOT NULL</c> without selecting the payload, leaving <see cref="QueryPlan"/> null on
-    /// the row; the plan buttons fetch it on click via <see cref="LocalDataService.ResolveSnapshotEstimatedPlanAsync"/>.
-    /// The one path that still builds a row with the payload already in hand — <c>ServerTab.xaml.cs</c>'s
-    /// Live Snapshot handler, whose rows are never in the store — sets this explicitly alongside
-    /// <see cref="QueryPlan"/> instead of relying on a read.
+    /// Whether a plan exists for this capture (#4239). Bulk reads set it from <c>query_plan IS NOT NULL</c> without
+    /// selecting the payload, which is fetched on click. A row built with the payload sets it too.
     /// </summary>
     public bool HasQueryPlan { get; set; }
     /// <summary>See <see cref="HasQueryPlan"/> — the same independence, for <see cref="LiveQueryPlan"/>.</summary>
@@ -1912,8 +1814,7 @@ public class QuerySnapshotRow
     public int RequestId { get; set; }
     /// <summary>The transaction begin time, empty when the request has no open transaction.
     /// <c>query_snapshots.tran_start_time</c> is <c>MIN(transaction_begin_time)</c> off
-    /// <c>sys.dm_tran_active_transactions</c> — the server's own wall clock, not naive UTC — so unlike
-    /// <see cref="CollectionTimeLocal"/> beside it, it renders through
+    /// <c>sys.dm_tran_active_transactions</c>, the server's own wall clock rather than naive UTC, so it renders through
     /// <see cref="ServerTimeHelper.FormatServerClock"/>.</summary>
     public string TranStartTimeLocal => ServerTimeHelper.FormatServerClock(TranStartTime);
 

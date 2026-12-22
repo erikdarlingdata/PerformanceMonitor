@@ -315,7 +315,7 @@ public sealed class SwallowedItemFailureTests
             Assert.Contains(name, catalog);
         }
 
-        foreach (var described in new[] { "deadlocks", "blocked_process_report", "pg_blocking", "pg_xmin_horizon", "long_query_completions", "pg_deadlocks", "attention" })
+        foreach (var described in new[] { "deadlocks", "blocked_process_report", "pg_blocking", "pg_xmin_horizon", "long_query_completions", "pg_deadlocks", "attention", "pg_instance_events" })
         {
             Assert.True(CollectorHealthClassifier.IsEventCollector(described), described);
         }

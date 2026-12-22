@@ -16,10 +16,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #5988 part A: the viewer's side of the query-tag column and filter on the Queries grids. It adds no SQL of its own: the
-/// filter is <see cref="QueryTagReadJoin.Apply"/> on each grid's statement (before the top-N cut, a parent matching its
-/// descendants) and a row's tag is <see cref="QueryTagReadJoin.LookupAsync"/>, the same shared join the MCP reads use. The
-/// viewer only reads; tags and rules are edited on the web page and over MCP.
+/// #5988 part A: the viewer's query-tag column and filter on the Queries grids. The filter is <see cref="QueryTagReadJoin.Apply"/> on each
+/// grid's statement (before the top-N cut, a parent matching its descendants) and a row's tag is <see cref="QueryTagReadJoin.LookupAsync"/>,
+/// the join the MCP reads use. The viewer only reads: tags and rules are edited on the web page and over MCP.
 /// </summary>
 public sealed partial class ViewerDataService
 {

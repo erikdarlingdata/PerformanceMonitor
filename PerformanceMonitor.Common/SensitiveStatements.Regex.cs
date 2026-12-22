@@ -15,10 +15,9 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The .NET evaluation of the shared statement filter (#4348): the same pattern PostgreSQL judges with
-/// <c>~*</c>, translated token by token into a .NET regular expression. The translation is derived from
-/// <see cref="Pattern"/> at first use and never copied, so the two engines cannot drift apart on what the
-/// pattern says. Nothing calls it yet.
+/// The .NET evaluation of the shared statement filter (#4348): the pattern PostgreSQL judges with <c>~*</c>,
+/// translated token by token into a .NET regular expression. The translation is derived from <see cref="Pattern"/>
+/// at first use and never copied, so the two engines cannot drift apart.
 /// </summary>
 public static partial class SensitiveStatements
 {
@@ -42,10 +41,9 @@ public static partial class SensitiveStatements
         new(() => CreateProductionJudge());
 
     /// <summary>The linear-time pre-check of <see cref="Pattern"/> (see <see cref="CreatePrefilter"/>), built once
-    /// and shared (#5477): it is the first test the production judge makes on every value, and the whole-document
-    /// check in <see cref="RawTextHoldsNothingNamed"/> reads the SAME instance, so a document is cleared by exactly the
-    /// pre-check that would have cleared each of its values, and its lazily built states are built once. Null when
-    /// the build fails; every caller then runs the full judge.</summary>
+    /// and shared (#5477). <see cref="RawTextHoldsNothingNamed"/> reads the SAME instance, so a document is cleared by
+    /// exactly the pre-check that would have cleared each of its values. Null when the build fails, and every caller
+    /// then runs the full judge.</summary>
     private static readonly Lazy<Regex?> s_prefilter = new(() => CreatePrefilter(Pattern, MatchTimeout));
 
     /// <summary>Whether the shared judge is a working judge (#5477): a judge whose build failed names every value, and a
@@ -61,11 +59,10 @@ public static partial class SensitiveStatements
     /// <summary>True once the shared judge is built. Exposed so a test can pin <see cref="WarmUp"/>.</summary>
     internal static bool JudgeIsBuilt => s_judge.IsValueCreated;
 
-    /// <summary>Builds the shared judge now (#5320 N1). The build takes about 250-310 ms on a quiet machine
-    /// and 570-880 ms under load, and the first non-empty value pays it, so a host that judges on a UI thread
-    /// or on a request a user waits on starts this on a background thread at startup
-    /// (<c>_ = Task.Run(SensitiveStatements.WarmUp)</c>). Safe to call again and from any thread; never throws.
-    /// A build that fails is cached by the <see cref="Lazy{T}"/>, and the callers already fail closed on it.</summary>
+    /// <summary>Builds the shared judge now (#5320 N1). The first non-empty value pays the build, so a host that
+    /// judges on a UI thread or a request a user waits on starts this on a background thread at startup
+    /// (<c>_ = Task.Run(SensitiveStatements.WarmUp)</c>). Safe to call again and from any thread, and never throws.
+    /// A failed build is cached by the <see cref="Lazy{T}"/> and callers fail closed on it.</summary>
     public static void WarmUp()
     {
         try
@@ -85,17 +82,16 @@ public static partial class SensitiveStatements
 
     /// <summary>
     /// Translates a POSIX ARE source into the .NET equivalent, or returns false when a guard fails. Guards:
-    /// the source has no backslash and no <c>^</c> or <c>$</c> outside a bracket expression (a <c>]</c> that
-    /// closes no open bracket is a literal), and no <c>[:</c> remains after translating.
+    /// no backslash, no <c>^</c> or <c>$</c> outside a bracket expression (a <c>]</c> that closes no open bracket is
+    /// a literal), and no <c>[:</c> remains after translating.
     /// </summary>
     internal static bool TryTranslate(string source, out string translated) =>
         TryTranslate(source, factor: true, dropAssertions: false, out translated);
 
     /// <summary>
     /// The translation with two switches for the pre-check and the offline pins. <paramref name="factor"/> false
-    /// leaves the word-start assertion on every alternative (the unfactored form a test compares against).
-    /// <paramref name="dropAssertions"/> true removes every word-boundary assertion instead of translating it, so
-    /// the result matches a superset of what the full translation matches and uses no lookaround, which lets
+    /// keeps the word-start assertion on every alternative. <paramref name="dropAssertions"/> true removes every
+    /// word-boundary assertion, so the result matches a superset and uses no lookaround, which lets
     /// <see cref="RegexOptions.NonBacktracking"/> run it in linear time.
     /// </summary>
     internal static bool TryTranslate(string source, bool factor, bool dropAssertions, out string translated)
@@ -127,12 +123,9 @@ public static partial class SensitiveStatements
     private const string WordStart = "(?<!" + WordChars + ")(?=" + WordChars + ")";
 
     /// <summary>
-    /// Hoists the word-start assertion that most top-level alternatives begin with into one group:
-    /// <c>S a|S b|c</c> becomes <c>(?:S (?:a|b))|c</c>. The same strings match; only the engine's search
-    /// differs. With the assertion repeated at the head of every alternative .NET tries all of them at every
-    /// position and a 1,000,000-character statement takes about 300 ms (past the 250 ms match timeout, so it
-    /// would be withheld); hoisted it takes about 80 ms. The judge factors each of its two parts (see
-    /// <see cref="JudgeHeadAlternatives"/>) on its own; a part with fewer than two such alternatives is left as it is.
+    /// Hoists the word-start assertion shared by top-level alternatives into one group (<c>S a|S b|c</c> to <c>(?:S (?:a|b))|c</c>). Same
+    /// matches. Repeated per alternative, .NET tries them all at every position and a very long statement times out and is withheld.
+    /// The judge factors each of its parts (<see cref="JudgeHeadAlternatives"/>) alone, leaving one with under two such alternatives as is.
     /// </summary>
     private static string FactorWordStart(string translated)
     {
@@ -270,10 +263,9 @@ public static partial class SensitiveStatements
 
     /// <summary>
     /// Cuts a pattern source at the top-level <c>|</c> that ends its first <paramref name="headAlternatives"/>
-    /// alternatives (#5320 M1): <paramref name="head"/> is those alternatives, <paramref name="tail"/> is the rest,
-    /// and <c>head + "|" + tail</c> is exactly <paramref name="source"/>. A <c>|</c> inside a group or a bracket
-    /// expression is not top level. False, with the whole source in <paramref name="head"/>, when the source has
-    /// no alternative after the first <paramref name="headAlternatives"/> (or the count is below one).
+    /// alternatives (#5320 M1): <c>head + "|" + tail</c> is exactly <paramref name="source"/>. A <c>|</c> inside a
+    /// group or bracket expression is not top level. False, with the whole source in <paramref name="head"/>, when no
+    /// alternative follows or the count is below one.
     /// </summary>
     internal static bool TrySplitAlternatives(string source, int headAlternatives, out string head, out string tail)
     {
@@ -330,10 +322,9 @@ public static partial class SensitiveStatements
 
     /// <summary>
     /// Builds the linear-time pre-check for a pattern source: the same translation with every word-boundary
-    /// assertion removed, run with <see cref="RegexOptions.NonBacktracking"/>. It matches a superset of the
-    /// full judge, so no hit means the full judge cannot match either; a hit proves nothing and the full judge
-    /// decides. Null when the guards or the build fail, and the caller then always runs the full judge (fail
-    /// closed: a missing pre-check only costs time).
+    /// assertion removed, run with <see cref="RegexOptions.NonBacktracking"/>. It matches a superset of the full
+    /// judge, so no hit means the full judge cannot match either, and a hit proves nothing. Null when the guards or
+    /// the build fail, and the caller then runs the full judge (a missing pre-check only costs time).
     /// </summary>
     internal static Regex? CreatePrefilter(string source, TimeSpan timeout)
     {
@@ -360,14 +351,9 @@ public static partial class SensitiveStatements
     private const string WarmUpText = "create user warm_up password 'x'";
 
     /// <summary>
-    /// A compiled regex built at several match timeouts, each half the one above, so one value can be matched
-    /// against what is left of a shared time budget (#5320 M1). A <see cref="Regex"/> takes its timeout when it is
-    /// built and has no per-call limit, so the rung that fits the time left is the one that runs: the largest whose
-    /// limit is no more than the time left, and no rung at all (a timeout) when less than the smallest is left.
-    /// The two largest rungs are compiled (a compiled copy is about four times faster, and one of them runs for
-    /// every value that backs a long first part); the two smallest are interpreted, which costs no compile or JIT
-    /// time at build, and only runs when most of the budget is already gone. The compile and the warm-up of every rung
-    /// happen at build, outside any budget.
+    /// One regex built at several match timeouts, each half the one above, because <see cref="Regex"/> has no per-call limit (#5320 M1).
+    /// The rung that runs is the largest that fits the time left, none (a timeout) when even the smallest does not. The smaller rungs are
+    /// interpreted to avoid compile and JIT time at build. Every rung is built and warmed outside any budget.
     /// </summary>
     internal sealed class BudgetedRegex
     {
@@ -419,17 +405,11 @@ public static partial class SensitiveStatements
                 | (compiled ? RegexOptions.Compiled : RegexOptions.None),
             timeout);
 
-    /// <summary>Builds a judge for a pattern source. A failed guard, or a translation .NET cannot compile,
-    /// gives a judge that names every value. <paramref name="factor"/> and <paramref name="prefilter"/> exist so
-    /// a test can build the unfactored form and the judge without the pre-check.
-    /// <para><paramref name="headAlternatives"/> above zero compiles the source as two regexes (#5320 M1): its
-    /// first <paramref name="headAlternatives"/> top-level alternatives, then the rest (see
-    /// <see cref="JudgeHeadAlternatives"/>). A value is named when either matches. Both run inside the one
-    /// <paramref name="timeout"/>: the first gets all of it, the second only what the first left, and a value that
-    /// the pair cannot finish in that time is <see cref="Verdict.TimedOut"/>, so the pair never runs longer than
-    /// the timeout plus one regex's own overshoot (the linear-time pre-check is outside it, as before). Zero
-    /// compiles one regex. <paramref name="clock"/> reads the elapsed time the budget is charged with, and exists so a
-    /// test can say how long the first part took.</para></summary>
+    /// <summary>Builds a judge for a pattern source. A failed guard or an uncompilable translation gives one that names every value.
+    /// <para><paramref name="headAlternatives"/> above zero compiles two regexes split after that many alternatives (#5320 M1,
+    /// <see cref="JudgeHeadAlternatives"/>). A match in either names the value. They share one <paramref name="timeout"/>, and an
+    /// unfinished value is <see cref="Verdict.TimedOut"/>. <paramref name="factor"/>, <paramref name="prefilter"/> and
+    /// <paramref name="clock"/> are for tests.</para></summary>
     internal static Func<string, Verdict> CreateJudge(
         string source,
         TimeSpan timeout,
@@ -618,20 +598,10 @@ public static partial class SensitiveStatements
     }
 
     /// <summary>
-    /// Runs a judge under an elapsed-time budget. Once <see cref="Elapsed"/> reaches the limit
-    /// (<see cref="Spent"/>), every later value is returned as named without running the judge and is counted
-    /// unjudged.
-    /// <para><b>Growth (#5477).</b> The limit the constructor takes is the floor. Each distinct document that
-    /// enters the budget through <c>SensitiveStatements.Xml</c>, <c>Json</c> or <c>TextUnder</c> (<see cref="Earn"/>)
-    /// adds <see cref="EarnPerMegabyte"/> per 1,048,576 characters of its length, proportionally, up to
-    /// <see cref="MaxLimit"/> in all (a floor above the cap stays as it is). Values nested inside a document add
-    /// nothing, and neither does a document the budget has already judged. So a blocking alert whose incidents each
-    /// carry a large report is not starved by the first, and one alert or one web or MCP read still stalls for at
-    /// most the cap plus one value's match timeout.</para>
-    /// <para><b>Memo (#5477).</b> The same entry points judge a distinct document once per budget: a repeat of
-    /// the same text (the alert's attachment and its incident's are one string) returns exactly what the first
-    /// call returned, a withheld marker included, and charges nothing. The memo lives on the budget and dies with
-    /// it; nothing is cached across budgets.</para>
+    /// Runs a judge under an elapsed-time budget: once <see cref="Spent"/>, later values are returned as named, unjudged and counted. The
+    /// limit is a floor that each new document adds to by size (<see cref="Earn"/>, up to <see cref="MaxLimit"/>,
+    /// nested values add nothing), so one large
+    /// report does not starve the rest (#5477). A repeated document returns the first result, withheld marker included, at no charge.
     /// </summary>
     internal sealed class JudgeBudget(
         TimeSpan limit,

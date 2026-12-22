@@ -19,13 +19,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Postgres-backed <see cref="IAlertHistoryStore"/> over the V3 <c>config_alert_log</c> table —
-/// Lite's <c>DuckDbAlertHistoryStore</c> ported query-for-query (same columns, same numeric
-/// display-text fallback parse, same cooldown-seed filters including the #1154 anchored
-/// context_json LIKE on the #1140 dedup fingerprint). RecordAlertAsync is failure-isolated with
-/// Lite's escalating log cadence (first 3 failures, then every 50th) so a down store can't spam
-/// the service log every sweep; the seed reads degrade to null. <c>alert_time</c> is stamped
-/// naive-UTC at record time and tagged Utc on read, exactly like Lite's UtcNow discipline.
+/// Postgres-backed <see cref="IAlertHistoryStore"/> over the V3 <c>config_alert_log</c> table, ported query-for-query from Lite's
+/// <c>DuckDbAlertHistoryStore</c> (same numeric display-text fallback parse, same cooldown-seed filters including the #1154 anchored
+/// context_json LIKE on the #1140 dedup fingerprint). RecordAlertAsync is failure-isolated with an escalating log cadence so a down store
+/// cannot spam the log every sweep, and the seed reads degrade to null. <c>alert_time</c> is stamped naive UTC at record time and tagged Utc on read.
 /// </summary>
 public sealed class PgAlertHistoryStore : IAlertHistoryStore, IDeliveredFireReader
 {
@@ -157,19 +154,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
     }
 
     /// <summary>
-    /// Writes ONE custom-alert teardown resolution row (#3334) through the <c>SECURITY DEFINER</c>
-    /// <c>config.record_custom_alert_resolution</c> function instead of a direct <c>INSERT INTO config_alert_log</c>.
-    /// A caller-initiated rule delete runs on the least-privilege viewer/mcp pool, which may not INSERT the
-    /// history table; the function (owned by the store owner, EXECUTE-granted to viewer/mcp) performs the
-    /// privileged write while confining it to exactly a no-channel resolution row -- the fixed delivery-shape
-    /// columns live in the function, so this passes only the four that vary. Maps the same way
-    /// <see cref="RecordAlertAsync"/> writes a <c>BuildResolutionRecord</c> (title -> metric_name, message ->
-    /// detail_text, zeroed/unmuted), but pinned to a no-channel row (<c>alert_sent</c> false,
-    /// <c>notification_type</c> 'none') rather than a natural clear's 'tray'. NOT failure-isolated here: the sole caller
-    /// (<c>CustomAlertEvaluator.WriteTeardownResolutionAsync</c>) already wraps it best-effort, and swallowing
-    /// here would hide a missing grant/function behind a silent no-op -- exactly the class of bug #3334 is.
+    /// Writes one custom-alert teardown resolution row (#3334) through the <c>SECURITY DEFINER</c> <c>config.record_custom_alert_resolution</c>
+    /// function. A caller-initiated rule delete runs on the least-privilege viewer/mcp pool, which may not INSERT the history table. The
+    /// function (owned by the store owner, EXECUTE-granted to viewer/mcp) confines the write to a no-channel resolution row (<c>alert_sent</c>
+    /// false, <c>notification_type</c> 'none'), so this passes only the four values that vary. Not failure-isolated: the sole caller
+    /// (<c>CustomAlertEvaluator.WriteTeardownResolutionAsync</c>) already wraps it best-effort, and swallowing here would hide a missing
+    /// grant or function.
     /// </summary>
-    public async Task RecordCustomAlertResolutionAsync(
+    internal async Task RecordCustomAlertResolutionAsync(
         int serverId, string serverName, string metricName, string detailText, System.Threading.CancellationToken cancellationToken = default)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, cancellationToken);
@@ -214,10 +206,9 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
         ReadMaxAlertTimeAsync(serverId, metricName, dedupKey: null, DeliveredPageFilter, logScope: "AnalysisNotify");
 
     /// <summary>
-    /// #5715 part B: the tier of the newest fire row inside the window, null when a resolution row is as new or newer.
-    /// See <see cref="IAlertHistoryStore.GetLastFiredTierAsync"/>. A failed read THROWS (no catch here): the engine
-    /// logs it and retries on the next sweep, and "could not read" must not look like "no history". alert_time is
-    /// microsecond-precision naive UTC; the window bound is sent the same way.
+    /// #5715 part B: the tier of the newest fire row inside the window, null when a resolution row is as new or newer. See
+    /// <see cref="IAlertHistoryStore.GetLastFiredTierAsync"/>. A failed read throws: the engine logs it and retries next sweep, and "could not
+    /// read" must not look like "no history". alert_time is microsecond-precision naive UTC and the window bound is sent the same way.
     /// </summary>
     public async Task<AlertSeverityLevel?> GetLastFiredTierAsync(
         string serverId, string metricName, string resolutionMetricName, DateTime sinceUtc, bool countMuted = true,
@@ -229,9 +220,8 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
     }
 
     /// <summary>
-    /// #7068: the newest fire row (inside the optional window, before the exclusive <paramref name="untilUtc"/>) that no
-    /// resolution row closed. See <see cref="IAlertHistoryStore.GetOpenFireAsync"/>. A failed read THROWS (no catch here).
-    /// Answers from <see cref="GetStandingAsync"/>, the one read behind it and the per-grain seed.
+    /// #7068: the newest fire row (inside the optional window, before the exclusive <paramref name="untilUtc"/>) that no resolution row
+    /// closed. See <see cref="IAlertHistoryStore.GetOpenFireAsync"/>. A failed read throws. Answers from <see cref="GetStandingAsync"/>.
     /// </summary>
     public async Task<AlertHistoryFire?> GetOpenFireAsync(
         string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
@@ -242,10 +232,9 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
     public const int StandingRowCap = 1000;
 
     /// <summary>
-    /// #7068: every fire row (newest first, at most <see cref="StandingRowCap"/>) and the resolution rows as new as the oldest of
-    /// them. See <see cref="IAlertHistoryStore.GetStandingAsync"/>. A failed read THROWS (no catch here): the engine logs it, and
-    /// "could not read" must not look like "no history". alert_time is microsecond-precision naive UTC; the bounds are sent the
-    /// same way. Seeks <c>idx_config_alert_log_time</c> (server_id, metric_name, alert_time) for both reads.
+    /// #7068: every fire row (newest first, at most <see cref="StandingRowCap"/>) and the resolution rows as new as the oldest of them. See
+    /// <see cref="IAlertHistoryStore.GetStandingAsync"/>. A failed read throws, because "could not read" must not look like "no history".
+    /// alert_time and the bounds are microsecond-precision naive UTC. Seeks <c>idx_config_alert_log_time</c> for both reads.
     /// </summary>
     public async Task<AlertHistoryStanding> GetStandingAsync(
         string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
@@ -262,10 +251,19 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
     }
 
     /// <summary>
-    /// #7076: <see cref="IAlertHistoryStore.GetKeyedStandingAsync"/> over the <c>server_id</c> 0 bucket, narrowed to one exact
-    /// <c>alert_key</c>. The bucket holds every store-wide key, so the key is what makes the rows one alert's own. A row written before
-    /// V234 has a NULL key and never matches. A store below V234 has no column, so the read throws and the caller logs it and
-    /// announces as it did before.
+    /// #12592: <see cref="IAlertHistoryStore.GetStandingAcrossServersAsync"/>. <c>idx_config_alert_log_time</c> leads with
+    /// <c>server_id</c>, so the servers the log holds are listed first, one index descent each (no skip scan before PostgreSQL 18),
+    /// and both reads then seek the index for that list.
+    /// </summary>
+    public async Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
+        string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
+        await ReadStandingAsync(null, null, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
+
+    /// <summary>
+    /// #7076: <see cref="IAlertHistoryStore.GetKeyedStandingAsync"/> over the <c>server_id</c> 0 bucket, narrowed to one exact <c>alert_key</c>,
+    /// because the bucket holds every store-wide key. A row written before V234 has a NULL key and never matches. A store below V234 has no
+    /// column, so the read throws and the caller logs it.
     /// </summary>
     public async Task<AlertHistoryStanding> GetKeyedStandingAsync(
         string alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
@@ -275,16 +273,20 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
             : await ReadStandingAsync(0, alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted);
 
     private async Task<AlertHistoryStanding> ReadStandingAsync(
-        int sidValue, string? alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        int? sidValue, string? alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
 
+        /* #12592: null reads every server the log holds. */
+        var serverFilter = sidValue is null ? "server_id = ANY($1)" : "server_id = $1";
+        object serverValue = sidValue is { } one ? one : await ReadLoggedServerIdsAsync(connection);
+
         var fires = new System.Collections.Generic.List<AlertHistoryFire>();
         using (var fireCommand = new NpgsqlCommand(@"
-SELECT alert_time, current_value, context_json
+SELECT alert_time, current_value, context_json, detail_text
 FROM config_alert_log
-WHERE server_id = $1
+WHERE " + serverFilter + @"
 AND   metric_name = $2
 AND   alert_time >= COALESCE($3, '-infinity'::timestamp)
 AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
@@ -294,7 +296,7 @@ AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
             + (countMuted ? "" : AlertHistoryEscalationSeed.ExcludeMutedFilter)
             + "\nORDER BY alert_time DESC\nLIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { CommandTimeout = _commandTimeoutSeconds })
         {
-            fireCommand.Parameters.AddWithValue(sidValue);
+            fireCommand.Parameters.AddWithValue(serverValue);
             fireCommand.Parameters.AddWithValue(metricName);
             fireCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = sinceUtc is { } since
                 ? DateTime.SpecifyKind(AlertHistoryEscalationSeed.TruncateToMicroseconds(since), DateTimeKind.Unspecified) : DBNull.Value });
@@ -312,7 +314,8 @@ AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
                 fires.Add(new AlertHistoryFire(
                     DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
                     reader.IsDBNull(1) ? 0 : reader.GetDouble(1),
-                    reader.IsDBNull(2) ? null : reader.GetString(2)));
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3)));
             }
         }
 
@@ -325,12 +328,12 @@ AND   alert_time < COALESCE($4, 'infinity'::timestamp)"
         using var clearCommand = new NpgsqlCommand(@"
 SELECT alert_time, context_json, detail_text
 FROM config_alert_log
-WHERE server_id = $1
+WHERE " + serverFilter + @"
 AND   metric_name = ANY($2)
 AND   alert_time >= $3" + (alertKey is null ? "" : "\nAND   alert_key = $4") + @"
 ORDER BY alert_time DESC
 LIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { CommandTimeout = _commandTimeoutSeconds };
-        clearCommand.Parameters.AddWithValue(sidValue);
+        clearCommand.Parameters.AddWithValue(serverValue);
         clearCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = System.Linq.Enumerable.ToArray(resolutionMetricNames) });
         clearCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(fires[^1].FireAtUtc, DateTimeKind.Unspecified) });
         if (alertKey is not null)
@@ -355,18 +358,40 @@ LIMIT " + StandingRowCap.ToString(CultureInfo.InvariantCulture), connection) { C
             fires, clears, clears.Count >= StandingRowCap ? clears[^1].AtUtc : null);
     }
 
+    /// <summary>#12592: the distinct <c>server_id</c> values in the alert log, by a loose scan of <c>idx_config_alert_log_time</c>.
+    /// The log itself is the list, so a server since removed from the registry is still read.</summary>
+    private async Task<int[]> ReadLoggedServerIdsAsync(NpgsqlConnection connection)
+    {
+        using var command = new NpgsqlCommand(@"
+WITH RECURSIVE servers AS
+(
+    (SELECT server_id FROM config_alert_log ORDER BY server_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT n.server_id FROM config_alert_log AS n WHERE n.server_id > s.server_id ORDER BY n.server_id LIMIT 1)
+    FROM servers AS s
+    WHERE s.server_id IS NOT NULL
+)
+SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { CommandTimeout = _commandTimeoutSeconds };
+
+        var ids = new System.Collections.Generic.List<int>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            ids.Add(reader.GetInt32(0));
+        }
+
+        return ids.ToArray();
+    }
+
     /// <summary>#5825: the most delivered fire rows <see cref="GetOpenDeliveredFiresAsync"/> returns. An alert that
     /// repeats for days writes a row per send; the newest few name every channel the episode reached.</summary>
     public const int OpenDeliveredFireRowCap = 50;
 
     /// <summary>
-    /// #5825: an open alert's delivered fire rows, so its clear can go where the fire went after a service restart emptied
-    /// the deliverer's memory. "Open" is after the alert's last resolution row (a resolution row is stored under its title),
-    /// under any title the alert closes with (<see cref="AlertClosingTitles.For"/>: Capture Down closes as "Capture Restored" or
-    /// "Capture Cleared"), so an episode that already cleared is never cleared twice. Delivered is <c>alert_sent</c>, not muted, not a digest;
-    /// the caller reads each row's <c>Route</c> record for the channels that delivered. The first-fire time comes from
-    /// every row in the episode, before the row cap. Seeks <c>idx_config_alert_log_time</c> (server_id, metric_name,
-    /// alert_time) for both halves.
+    /// #5825: an open alert's delivered fire rows, so its clear can go where the fire went after a service restart emptied the deliverer's
+    /// memory. "Open" is after the alert's last resolution row (stored under its title), under any title the alert closes with
+    /// (<see cref="AlertClosingTitles.For"/>), so a cleared episode is never cleared twice. Delivered is <c>alert_sent</c>, not muted, not a
+    /// digest. The first-fire time comes from every row in the episode, before the row cap. Seeks <c>idx_config_alert_log_time</c> for both halves.
     /// </summary>
     public async Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
         string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default)
@@ -413,10 +438,9 @@ LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
 
     /// <summary>
     /// #7084 part 4: the newest engine alert still open on a server, for an analysis finding that would page. One of the
-    /// <see cref="OpenEngineAlerts.Families"/>' metrics with a DELIVERED fire (<c>alert_sent</c>, not muted, not a digest) in the
-    /// <see cref="OpenEngineAlerts.Window"/> before <paramref name="nowUtc"/> and no resolution row after it. Null for none, and
-    /// for a key that is not a server id. A failed read THROWS: the caller pages, because "could not read" must not look like
-    /// "an alert is open". One seek on <c>idx_config_alert_log_time</c> (server_id, metric_name, alert_time) per family.
+    /// <see cref="OpenEngineAlerts.Families"/>' metrics with a delivered fire (<c>alert_sent</c>, not muted, not a digest) in the
+    /// <see cref="OpenEngineAlerts.Window"/> before <paramref name="nowUtc"/> and no resolution row after it. Null for none, and for a key
+    /// that is not a server id. A failed read throws, so the caller pages: "could not read" must not look like "an alert is open".
     /// </summary>
     public async Task<AlertAttachedToDto?> FindOpenEngineAlertAsync(string serverId, DateTime nowUtc)
     {
@@ -463,11 +487,8 @@ AND   NOT EXISTS (SELECT 1 FROM config_alert_log AS r
         return newest;
     }
 
-    /// <summary>The #3712 seed exclusion, as SQL text. A literal rather than a parameter for the reason the
-    /// email/webhook filters above are: <see cref="AlertDelivery.ChannelDigest"/> is a compile-time constant
-    /// of this codebase, and spelling it through the constant is what keeps the writer's value and the
-    /// reader's exclusion one symbol. <c>internal</c> so the test can pin that the filter names the
-    /// constant.</summary>
+    /// <summary>The #3712 seed exclusion, as SQL text. Spelled through <see cref="AlertDelivery.ChannelDigest"/> so the writer's value and
+    /// the reader's exclusion are one symbol. <c>internal</c> so the test can pin that.</summary>
     internal const string DigestExclusionFilter = "\nAND   notification_type <> '" + AlertDelivery.ChannelDigest + "'";
 
     /// <summary>The #3916 delivered-page predicate: a delivered row, with the #3712 digest exclusion

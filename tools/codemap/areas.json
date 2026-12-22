@@ -30,7 +30,7 @@
       "description": "This project owns the PostgreSQL store. It holds the numbered migrations and the schema generator. It also holds the store classes that read and write each table, and the rollups and retention tiers that keep the store small. A change to a table starts with a new migration in the list. The Darling export tool also lives here, because it reads the store and writes Parquet files.",
       "folders": ["Darling/PerformanceMonitor.Darling.Storage", "Exporter/PerformanceMonitor.Exporter"],
       "start_here": [
-        {"path": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs", "note": "The numbered migration list. The newest rung is at the end of Scripts."},
+        {"path": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs", "note": "The numbered migration list. The newest rung is at the end of Scripts."},
         {"path": "Darling/PerformanceMonitor.Darling.Storage/PgSchemaGenerator.cs", "note": "Builds the collector tables for migration 1 and later table changes."},
         {"path": "Darling/PerformanceMonitor.Darling.Storage/RetentionTierRouter.cs", "note": "Decides which retention tier a read or a prune uses."},
         {"path": "Darling/PerformanceMonitor.Darling.Storage/QueryTagRollupSql.cs", "note": "An example of a rollup and its SQL."},

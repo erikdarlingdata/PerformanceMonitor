@@ -12,12 +12,9 @@ using System.Globalization;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #8533: the status bar's "Collection:" field while the collection loop is the thing to report: Running during a cycle, Paused,
-/// the whole seconds since the last cycle ended, or Starting before the first one has. The age is worded to the second and the
-/// loop ends a cycle once a minute, so the label repaints on a tick of its own, <see cref="AgeTick"/> apart, and whenever a cycle
-/// starts or ends. A repaint tied to a 30 second timer would land on the same two points of every cycle and show the same two
-/// numbers, and would leave "Running" up after the cycle it saw had ended. The loop's state, the clock, the tick and the cycle
-/// signal are all handed in, so the cadence is tested without a window or a wait.
+/// #8533: the status bar's "Collection:" field: Running during a cycle, Paused, the whole seconds since the last cycle
+/// ended, or Starting. The label repaints on its own <see cref="AgeTick"/> and on each cycle start or end, because a
+/// 30 second timer would show the same two numbers every cycle. State, clock, tick and cycle signal are injected.
 /// </summary>
 internal sealed class CollectionStatusLabel
 {

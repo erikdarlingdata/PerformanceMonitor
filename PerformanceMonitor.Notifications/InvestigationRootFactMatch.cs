@@ -14,8 +14,7 @@ namespace PerformanceMonitor.Notifications;
 
 /// <summary>
 /// #6565: decides whether two analysis findings that share a <c>root_fact_key</c> and a database are the same root cause, for the
-/// investigation brief's <c>same_root_cause</c> mark. Both stores' brief readers call it after their SQL returns the candidate and the
-/// request's persisted <c>remediation_action_json</c>, so Darling and Lite compare one way.
+/// investigation brief's <c>same_root_cause</c> mark. Both stores' brief readers call it, so Darling and Lite compare one way.
 /// </summary>
 public static class InvestigationRootFactMatch
 {
@@ -24,11 +23,10 @@ public static class InvestigationRootFactMatch
     public const string PlanRegressionRootFactKey = "PLAN_REGRESSION";
 
     /// <summary>
-    /// True when the finding behind a candidate earlier report is the same root cause as the request's finding. The SQL has already matched
-    /// the root fact key and database. For every key but <see cref="PlanRegressionRootFactKey"/> that is the whole test by design (the
-    /// key is not always a per-subject identity: some keys name a kind of fact, so the same key in the same database counts as the same
-    /// root cause), and this returns true without reading the actions. A plan regression matches only when both findings share a force-plan target: the same database
-    /// and the same Query Store query id. A finding with no force targets (or an unreadable action) matches nothing.
+    /// True when the finding behind a candidate earlier report is the same root cause as the request's finding. The SQL has already
+    /// matched the root fact key and database. For every key but <see cref="PlanRegressionRootFactKey"/> that is the whole test,
+    /// since some keys name a kind of fact, not a subject. A plan regression matches only when both findings share a force-plan
+    /// target (same database and Query Store query id). A finding with no force targets, or an unreadable action, matches nothing.
     /// </summary>
     public static bool IsSameRootCause(string? rootFactKey, string? requestRemediationJson, string? candidateRemediationJson)
     {

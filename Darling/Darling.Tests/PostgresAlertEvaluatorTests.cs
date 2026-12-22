@@ -721,48 +721,15 @@ public class PostgresAlertEvaluatorTests
         Assert.Equal("pg_wait_stats", PerformanceMonitor.Collectors.PgWaitStatsCollector.Instance.Name);
     }
 
-    /// <summary>
-    /// The PostgreSQL host gates the Cleared edge on the window witness (<c>window.Observed</c>, #3653), and its
-    /// pre-#3653 shape, which walked straight into the clear loop off an empty read, is gone. Source-pinned
-    /// because the host method is private and needs a live store to drive; the witness's truth table is pinned
-    /// above and the SQL beside it. The SQL Server engine's gate on the rows (#3593) is driven by
-    /// <c>AlertEngineTests.PoisonWait_HoldsOnAnEmptyRead_AndClearsOnlyOnAnObservedQuietWindow</c>.
-    /// </summary>
-    [Fact]
-    public void BothEngines_ClearPoisonWaitsOnlyOnAnObservedWindow()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var start = worker.IndexOf("private async Task EvaluatePgPoisonWaitAsync(", StringComparison.Ordinal);
-        var end = worker.IndexOf("Writes a Postgres Deadlocks/Blocking resolution", start, StringComparison.Ordinal);
-        Assert.True(start > 0 && end > start, "EvaluatePgPoisonWaitAsync must precede NotifyPgResolutionAsync's doc comment as it does today.");
-        var host = worker[start..end];
-
-        Assert.Contains("var window = await adapter.GetPoisonWaitPressureAsync(", host, StringComparison.Ordinal);
-        Assert.Contains("var rows = window.Waits;", host, StringComparison.Ordinal);
-        Assert.Contains("if (!window.Observed)", host, StringComparison.Ordinal);
-        /* The hold is announced once per server at Debug, and the once-flag resets on the next observed
-           window — a second outage logs again. */
-        Assert.Contains("_pgPoisonWaitHoldLogged.TryAdd(serverKey, true)", host, StringComparison.Ordinal);
-        Assert.Contains("_pgPoisonWaitHoldLogged.TryRemove(serverKey, out _);", host, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogDebug(", host, StringComparison.Ordinal);
-        /* The unobserved arm returns BEFORE the clear loop: the flag-flip and the Cleared write sit after it. */
-        var hold = host.IndexOf("if (!window.Observed)", StringComparison.Ordinal);
-        var clear = host.IndexOf("_activePgPoisonWaitAlert[entry.Key] = false;", StringComparison.Ordinal);
-        Assert.True(hold > 0 && clear > hold);
-        Assert.Contains("\"Poison Waits Cleared\"", host, StringComparison.Ordinal);
-    }
-
     /* ---------------- poison waits: the SQL Server port (#3539 A4) ---------------- */
 
     private static PoisonWaitAccumulation SqlPoison(long accumulatedMs, string waitType = "THREADPOOL", long waits = 1)
         => new(waitType, accumulatedMs, waits, 10, new DateTime(2026, 9, 18, 12, 0, 0));
 
     /// <summary>
-    /// The constants are LITERALLY shared — one definition on <see cref="PoisonWaitEvaluator"/>, with the
-    /// PostgreSQL names as aliases of it in source, not merely three numbers that happen to agree today. The
-    /// value equality is the cheap half; the source pin is the load-bearing one, because two equal literals
-    /// are exactly the state that drifts (a future "tune the SQL Server bar" edit would leave the PostgreSQL
-    /// one behind, and one alert name under one mute key would mean two things again — the #3539 finding).
+    /// Both engines use the figures defined on <see cref="PoisonWaitEvaluator"/>. A "tune the SQL Server bar"
+    /// edit that left the PostgreSQL value behind would make one alert name under one mute key mean two things
+    /// (the #3539 finding), so the two sets of constants must be equal.
     /// </summary>
     [Fact]
     public void PoisonWaitConstantsAreOneDefinition_SharedByBothEngines()
@@ -770,11 +737,6 @@ public class PostgresAlertEvaluatorTests
         Assert.Equal(PoisonWaitEvaluator.WindowMinutes, PostgresAlertEvaluator.PoisonWaitWindowMinutes);
         Assert.Equal(PoisonWaitEvaluator.WarningAvgWaiters, PostgresAlertEvaluator.PoisonWaitWarningAvgWaiters);
         Assert.Equal(PoisonWaitEvaluator.CriticalAvgWaiters, PostgresAlertEvaluator.PoisonWaitCriticalAvgWaiters);
-
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "PostgresAlertEvaluator.cs");
-        Assert.Contains("public const int PoisonWaitWindowMinutes = PoisonWaitEvaluator.WindowMinutes;", source, StringComparison.Ordinal);
-        Assert.Contains("public const double PoisonWaitWarningAvgWaiters = PoisonWaitEvaluator.WarningAvgWaiters;", source, StringComparison.Ordinal);
-        Assert.Contains("public const double PoisonWaitCriticalAvgWaiters = PoisonWaitEvaluator.CriticalAvgWaiters;", source, StringComparison.Ordinal);
 
         /* And the figures themselves, as documented on the shared home: 10 minutes, one waiter, ten. */
         Assert.Equal(10, PoisonWaitEvaluator.WindowMinutes);

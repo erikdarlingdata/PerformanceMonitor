@@ -15,30 +15,23 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the vacuum family (filled by lane 4 of #3542): dead/threshold ratio and slope per table, the
-/// wraparound counter's position against its own setting with the time-to-wall arithmetic and its "not
-/// computable" branch, and the xmin holder named per <c>holder_source</c> — because the four causes of a held
-/// horizon look identical by symptom and need completely different fixes (<c>pg_xmin_horizon</c>'s own
-/// reason for existing).
-///
-/// <para><b>House rules this file keeps.</b> Every number in the prose is read from the fact — the table's
-/// own threshold, the server's own <c>autovacuum_freeze_max_age</c>, the holder's own age — never assumed.
-/// Every recommendation names its counter-objective (more autovacuum I/O, a killed session, a dropped slot's
-/// consumer). Autovacuum is never to be switched off, and the text says so where an operator might reach for
-/// it. The wraparound block states the routine-versus-emergency distinction explicitly: past
-/// <c>autovacuum_freeze_max_age</c> the engine is already defending itself and the job is to confirm the
-/// defence is winning; past <c>vacuum_failsafe_age</c> or twice the setting it is a manual VACUUM now. No
-/// <c>CREATE INDEX</c>, and the per-table <c>ALTER TABLE … SET (…)</c> statements ride in the prose with the
-/// table's own figures rather than in <see cref="AdviceBlock.RemediationTsql"/>, which the viewer renders as
-/// a copy-paste T-SQL remediation.</para>
+/// Advice for the vacuum family: dead/threshold ratio and slope per table, the wraparound counter against its own
+/// setting with the time-to-wall arithmetic and its "not computable" branch, and the xmin holder named per
+/// <c>holder_source</c>. The four causes of a held horizon look identical by symptom and need different fixes.
 /// </summary>
+/// <remarks>
+/// Every number is read from the fact and every recommendation names its counter-objective. Autovacuum is never to be
+/// switched off, and the text says so. The wraparound block separates routine from emergency: past
+/// <c>autovacuum_freeze_max_age</c> the engine is already defending itself, and past <c>vacuum_failsafe_age</c> or twice
+/// the setting it is a manual VACUUM now. No <c>CREATE INDEX</c>. The per-table <c>ALTER TABLE … SET (…)</c> statements
+/// ride in the prose, not in <see cref="AdviceBlock.RemediationTsql"/>, which the viewer renders as copy-paste T-SQL.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /// <summary>
-    /// The <c>pg_xmin_horizon.source</c> vocabulary as numbers, because <see cref="Fact.Metadata"/> is doubles.
-    /// The collector encodes with <see cref="HolderSourceCode"/>, the advice decodes with
-    /// <see cref="HolderSourceName"/>; the fact's <see cref="Fact.ObjectName"/> carries the text form too.
-    /// Order is arbitrary and persisted only in metadata (never in a key or a story path), so it may grow.
+    /// The <c>pg_xmin_horizon.source</c> vocabulary as numbers, because <see cref="Fact.Metadata"/> is doubles. The
+    /// collector encodes with <see cref="HolderSourceCode"/> and the advice decodes with <see cref="HolderSourceName"/>.
+    /// Order is persisted only in metadata, never in a key or story path, so it may grow.
     /// </summary>
     private static readonly string[] s_holderSources =
     [
@@ -73,6 +66,10 @@ public static partial class PgTargetAdvice
         PgTargetFactKeys.ConfigAutovacuumOff => ComposeConfigAutovacuumOff(factsByKey),
         PgTargetFactKeys.ConfigMaintWorkMem => ComposeConfigMaintWorkMem(factsByKey),
         PgTargetFactKeys.ConfigAutovacuumDisabled => ComposeConfigAutovacuumDisabled(factsByKey),
+        PgTargetFactKeys.StaleStatistics => ComposeStaleStatistics(factsByKey),
+        PgTargetFactKeys.StalePartitionedStatistics => ComposeStalePartitionedStatistics(factsByKey),
+        PgTargetFactKeys.AutovacuumWorkersSaturated => ComposeWorkersSaturated(factsByKey),
+        PgTargetFactKeys.AutovacuumLongRun => ComposeAutovacuumLongRun(factsByKey),
         _ => null,
     };
 
@@ -115,6 +112,8 @@ public static partial class PgTargetAdvice
         var insertThreshold = m.GetValueOrDefault(PgTargetScorer.BacklogInsertThresholdKey);
         var disabled = m.GetValueOrDefault(PgTargetScorer.BacklogTableAutovacuumDisabledKey) >= 1;
         var others = Math.Max(0, m.GetValueOrDefault(PgTargetScorer.BacklogTablesKey) - 1);
+        var version18 = m.TryGetValue(PgTargetScorer.AutovacuumVacuumMaxKey, out var cap);
+        var capped = !insertArm && LineIsTheCap(threshold, m);
         var slopeComputable = m.GetValueOrDefault(PgTargetScorer.BacklogSlopeComputableKey) >= 1;
         var slope = m.GetValueOrDefault(PgTargetScorer.BacklogSlopePerHourKey);
         var runsComputable = m.GetValueOrDefault(PgTargetScorer.BacklogRunsComputableKey) >= 1;
@@ -129,12 +128,12 @@ public static partial class PgTargetAdvice
         var inv = new StringBuilder();
         if (insertArm)
         {
-            inv.Append($"The append-only arm: {Fmt(inserts)} rows inserted since the last vacuum against a per-table insert threshold of {Fmt(insertThreshold)} (autovacuum_vacuum_insert_threshold + autovacuum_vacuum_insert_scale_factor × {Fmt(live)} live tuples). ");
+            inv.Append($"The append-only arm: {Fmt(inserts)} rows inserted since the last vacuum against a per-table insert threshold of {Fmt(insertThreshold)} ({InsertLineFormula(version18, live)}). ");
             inv.Append("An append-only table has no dead tuples for the dead-tuple rule to see, and a table that is never vacuumed is never frozen: this is the classic wraparound route, which is why the insert arm exists. ");
         }
         else
         {
-            inv.Append($"{Fmt(dead)} dead tuples against this table's own trigger line of {Fmt(threshold)} (autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × {Fmt(live)} live tuples, reloptions honoured)");
+            inv.Append($"{Fmt(dead)} dead tuples against this table's own trigger line of {Fmt(threshold)} ({DeadLineFormula(capped, live)}, reloptions honoured)");
             if (live > 0 && threshold > 0)
                 inv.Append($": the line sits at {PercentText.Of(threshold / live, 1)} of the table");
             inv.Append(". ");
@@ -221,24 +220,89 @@ public static partial class PgTargetAdvice
         else if (runsComputable && runs > 0)
         {
             rem.Append($"autovacuum is reaching this table and losing, so let it work unthrottled HERE rather than server-wide: ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 0);, 0 is the engine's own 'no throttling' value (the server default is a 2 ms delay per 200 cost units); a per-table reloption applies at the next run without a restart. Counter-objective: more read and write I/O from autovacuum while it runs on this table. ");
-            if (!insertArm && live > 0 && threshold > 0)
-                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own scale factor so runs start earlier and each does less: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {SuggestedScaleFactor(threshold, live):#,##0.###});, that halves the trigger line from its current {PercentText.Of(threshold / live, 1)} of the table. Counter-objective: more frequent, smaller vacuums. ");
+            if (capped)
+                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own cap on it: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0});, that halves the line. Counter-objective: more frequent, smaller vacuums. ");
+            else if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
+                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own scale factor so runs start earlier and each does less: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {lower.Suggested:#,##0.###});, that halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
+        }
+        else if (capped)
+        {
+            rem.Append($"autovacuum is not reaching this table. With {others + 1:0} table{(others == 0 ? string.Empty : "s")} persistently past their line, the worker pool is the likelier limit: autovacuum_max_workers (default 3, restart to change) or a lower cap on this table's line so long-running vacuums on it do not monopolise the workers. The line is the cap, so a scale factor does not move it: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0}); halves it. Counter-objective: more concurrent autovacuum I/O and more frequent vacuums of this table. Confirm nothing is blocking a worker (pg_stat_progress_vacuum, pg_locks). ");
         }
         else
         {
             rem.Append($"autovacuum is not reaching this table. With {others + 1:0} table{(others == 0 ? string.Empty : "s")} persistently past their line, the worker pool is the likelier limit: autovacuum_max_workers (default 3, restart to change) or the biggest tables' scale factor (ALTER TABLE … SET (autovacuum_vacuum_scale_factor = …)) so long-running vacuums on them do not monopolise the workers. Counter-objective: more concurrent autovacuum I/O. Confirm nothing is blocking a worker (pg_stat_progress_vacuum, pg_locks). ");
         }
 
-        if (insertArm && live > 0 && insertThreshold > 0)
-            rem.Append($"For an append-only table the point is freezing: its insert line sits at {PercentText.Of(insertThreshold / live, 1)} of the table; ALTER TABLE {table} SET (autovacuum_vacuum_insert_scale_factor = {SuggestedScaleFactor(insertThreshold, live):#,##0.###}); halves it so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: a vacuum pass on the table twice as often. ");
+        if (version18 && !insertArm && !capped && rem.ToString().Contains("autovacuum_vacuum_scale_factor", StringComparison.Ordinal))
+            rem.Append(OwnCapSentence);
+
+        if (insertArm && version18 && insertThreshold > 0)
+            rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows. From PostgreSQL 18 the insert scale factor counts only the part of the table that is not frozen, so it cannot be worked out from the line. Set a fixed line at half of it: ALTER TABLE {table} SET (autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = {Math.Floor(insertThreshold / 2):0}); so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: more frequent vacuum passes, and this table's line no longer grows with it. ");
+        else if (insertArm && SuggestScaleFactor(insertThreshold, live, BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase)) is { } lowerInsert)
+            rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows, a scale factor of about {PercentText.Of(lowerInsert.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase), "autovacuum_vacuum_insert_threshold")}; ALTER TABLE {table} SET (autovacuum_vacuum_insert_scale_factor = {lowerInsert.Suggested:#,##0.###}); halves it so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: a vacuum pass on the table twice as often. ");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
     }
 
-    /// <summary>Half the table's current effective trigger fraction, floored where the fraction is already
-    /// tiny — value-stated from the table's own threshold and live count, never a fixed folklore number.</summary>
-    private static double SuggestedScaleFactor(double threshold, double live) =>
-        Math.Max(0.001, Math.Round(threshold / live / 2, 3, MidpointRounding.AwayFromZero));
+    /* PostgreSQL 18 added autovacuum_vacuum_max_threshold, so its value on a fact (-1 included) says the version 18 rules apply. */
+
+    /// <summary>Added to scale factor advice on PostgreSQL 18 for a dead row line that is not the server cap: a table's own cap is not stored.</summary>
+    internal const string OwnCapSentence = "If the table has its own autovacuum_vacuum_max_threshold, that cap can be what sets the line, and then the cap is the option to change. ";
+
+    private static bool LineIsTheCap(double threshold, Dictionary<string, double> m) =>
+        m.TryGetValue(PgTargetScorer.AutovacuumVacuumMaxKey, out var cap) && LineIsTheCap(threshold, cap);
+
+    /// <summary>The stored line is the cap itself. A cap of -1 is off.</summary>
+    internal static bool LineIsTheCap(double threshold, double cap) => cap > 0 && Math.Abs(threshold - cap) < 0.5;
+
+    private static string DeadLineFormula(bool capped, double live) => capped
+        ? "autovacuum_vacuum_max_threshold, which caps the line"
+        : $"autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × {Fmt(live)} live tuples";
+
+    private static string InsertLineFormula(bool version18, double live) =>
+        "autovacuum_vacuum_insert_threshold + autovacuum_vacuum_insert_scale_factor × "
+        + (version18 ? $"the part of {Fmt(live)} live tuples that is not frozen" : $"{Fmt(live)} live tuples");
+
+    /// <summary>The engine defaults of the three fixed bases a trigger line starts from
+    /// (<c>autovacuum_vacuum_threshold</c>, <c>autovacuum_analyze_threshold</c>, <c>autovacuum_vacuum_insert_threshold</c>).
+    /// The store keeps only each table's effective line (base + scale × rows, reloptions honoured), so the scale factor
+    /// is the line less the base (#12135). The base is the config snapshot's value when the fact carries it (#12154),
+    /// else these defaults. A reloption override of the base is invisible in the stored line and reads a little off, and
+    /// the text names the base it used.</summary>
+    private const double DefaultVacuumBase = 50, DefaultAnalyzeBase = 50, DefaultInsertBase = 1000;
+
+    /// <summary>A fixed base above this share of the line means the line is mostly the base, not the scale
+    /// factor: halving the factor then barely moves the line and a small table would be told to raise it.</summary>
+    private const double MaxBaseShareOfLine = 0.1;
+
+    private readonly record struct ScaleChange(double Current, double Suggested);
+
+    /// <summary>The table's own scale factor worked out from its effective line, and half of it (floored where
+    /// it is already tiny). Null when the base dominates the line, or the halved value would not be lower than
+    /// the current one: a change is only suggested when it moves in the stated direction (#12135).</summary>
+    private static ScaleChange? SuggestScaleFactor(double threshold, double live, AutovacuumBase baseThreshold)
+    {
+        if (live <= 0 || threshold <= 0 || BaseDominatesLine(threshold, baseThreshold))
+            return null;
+
+        var current = (threshold - baseThreshold.Value) / live;
+        var suggested = Math.Max(0.001, Math.Round(current / 2, 3, MidpointRounding.AwayFromZero));
+        return suggested < current ? new ScaleChange(current, suggested) : null;
+    }
+
+    private static bool BaseDominatesLine(double threshold, AutovacuumBase baseThreshold) =>
+        baseThreshold.Value > threshold * MaxBaseShareOfLine;
+
+    private static string BaseNote(AutovacuumBase baseThreshold, string setting) =>
+        $" (the line less {(baseThreshold.FromServer ? "this server's" : "the default")} {setting} of {Fmt(baseThreshold.Value)} rows, over the live rows)";
+
+    /// <summary>A fixed base and where it came from: the server's own setting from the config snapshot, or the engine default
+    /// when the fact carries none (#12154).</summary>
+    private readonly record struct AutovacuumBase(double Value, bool FromServer);
+
+    private static AutovacuumBase BaseOf(Dictionary<string, double> m, string key, double engineDefault) =>
+        m.TryGetValue(key, out var value) ? new AutovacuumBase(value, true) : new AutovacuumBase(engineDefault, false);
 
     /* ── PG_WRAPAROUND_TREND ── */
 
@@ -618,6 +682,8 @@ public static partial class PgTargetAdvice
         var insertThreshold = m.GetValueOrDefault(PgTargetScorer.BacklogInsertThresholdKey);
         var totalBytes = m.GetValueOrDefault(PgTargetScorer.BacklogTotalBytesKey);
         var others = Math.Max(0, m.GetValueOrDefault(PgTargetScorer.AutovacuumDisabledTablesKey) - 1);
+        var version18 = m.TryGetValue(PgTargetScorer.AutovacuumVacuumMaxKey, out var cap);
+        var capped = !insertArm && LineIsTheCap(threshold, m);
         var serverOff = m.GetValueOrDefault(PgTargetScorer.AutovacuumDisabledServerOffKey) >= 1
             || (facts.TryGetValue(PgTargetFactKeys.ConfigAutovacuumOff, out var off) && off.BaseSeverity > 0);
         var hasLastAutovacuum = m.TryGetValue(PgTargetScorer.BacklogHoursSinceLastAutovacuumKey, out var sinceLast);
@@ -635,8 +701,8 @@ public static partial class PgTargetAdvice
 
         var inv = new StringBuilder();
         inv.Append(insertArm
-            ? $"The reloption is off on {table}, and the table has taken {Fmt(inserts)} inserts since its last vacuum against its own insert line of {Fmt(insertThreshold)} (autovacuum_vacuum_insert_threshold + autovacuum_vacuum_insert_scale_factor × {Fmt(live)} live tuples): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. "
-            : $"The reloption is off on {table}, and the table carries {Fmt(dead)} dead tuples against its own trigger line of {Fmt(threshold)} (autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × {Fmt(live)} live tuples, reloptions honoured): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. ");
+            ? $"The reloption is off on {table}, and the table has taken {Fmt(inserts)} inserts since its last vacuum against its own insert line of {Fmt(insertThreshold)} ({InsertLineFormula(version18, live)}): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. "
+            : $"The reloption is off on {table}, and the table carries {Fmt(dead)} dead tuples against its own trigger line of {Fmt(threshold)} ({DeadLineFormula(capped, live)}, reloptions honoured): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. ");
         inv.Append("The engine computed that line and would have fired; the reloption is the only reason it did not. ");
         if (hasLastAutovacuum)
             inv.Append($"autovacuum last ran on this table {FmtHours(sinceLast)} before the window end. ");
@@ -662,10 +728,356 @@ public static partial class PgTargetAdvice
         rem.Append($"On a Windows server a delay below the timer tick (about 16 ms) sleeps one whole tick, 12 to 16 ms, so a 2 ms delay throttles harder there than it says. On a Windows server use ALTER TABLE {table} SET ({WindowsVacuumTick.CostDelaySetting} = {WindowsVacuumTick.CostDelayMsText}, {WindowsVacuumTick.CostLimitSetting} = {WindowsVacuumTick.CostLimitValue}); for the same nominal rate as the default. ");
         rem.Append($"(2) Keep it off and schedule the vacuum yourself: VACUUM (ANALYZE) {table}; off-peak, then on a cadence that beats the {(insertArm ? "insert" : "dead-tuple")} rate. Counter-objective: a manual VACUUM reads every page of the table{(totalBytes > 0 ? $" ({FmtBytes(totalBytes)})" : string.Empty)} and holds SHARE UPDATE EXCLUSIVE while it runs (reads and writes continue, DDL and other vacuums wait), and a schedule that slips becomes this finding again. ");
         rem.Append("Never VACUUM FULL as the first lever: it takes ACCESS EXCLUSIVE, rewrites the whole table and blocks every reader and writer for the duration; it is for reclaiming space AFTER the backlog is under control, if ever. ");
-        if (!insertArm && live > 0 && threshold > 0)
-            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower line so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {SuggestedScaleFactor(threshold, live):#,##0.###}); halves the trigger from its current {PercentText.Of(threshold / live, 1)} of the table. Counter-objective: more frequent, smaller vacuums. ");
+        if (capped)
+            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower cap so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0}); halves the line. Counter-objective: more frequent, smaller vacuums. ");
+        else if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
+        {
+            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower line so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {lower.Suggested:#,##0.###}); halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
+            if (version18)
+                rem.Append(OwnCapSentence);
+        }
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
+    }
+
+    /* ── PG_STALE_STATISTICS (#12135) ── */
+
+    private static readonly AdviceBlock s_staleStatisticsStatic = new(
+        Headline: "A table's planner statistics are stale",
+        Investigation:
+            "The planner estimates row counts from the statistics ANALYZE gathers. Autovacuum re-analyzes a table when " +
+            "n_mod_since_analyze exceeds autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × reltuples " +
+            "(per-table reloptions honoured). The collector stores each table's own line hourly, so this finding is a " +
+            "table past it in at least three consecutive samples, or a table that holds rows and has no analyze " +
+            "recorded since the statistics counters began and is named only when its analyze line is not known or autovacuum is off for it, ranked by the modifications past the line. After a bulk load or a restore every vacuum signal can " +
+            "read green while the plans go bad on wrong row estimates.",
+        Remediation:
+            "Run ANALYZE on the table. It samples a bounded number of rows (about 300 × default_statistics_target), so " +
+            "it is cheap even on a large table, and it takes SHARE UPDATE EXCLUSIVE, which does not block reads or " +
+            "writes (DDL and other vacuums on that table wait). For a large table whose line sits too high to be reached, " +
+            "lower its scale factor so autoanalyze fires sooner: ALTER TABLE … SET (autovacuum_analyze_scale_factor = …), " +
+            "at the cost of more frequent, small analyze runs.");
+
+    private static AdviceBlock ComposeStaleStatistics(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.StaleStatistics, out var f))
+            return s_staleStatisticsStatic;
+
+        var m = f.Metadata;
+        var table = string.IsNullOrEmpty(f.ObjectName) ? "A table" : f.ObjectName;
+        var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
+        var mods = m.GetValueOrDefault(PgTargetScorer.StaleStatsModsKey);
+        var threshold = m.GetValueOrDefault(PgTargetScorer.StaleStatsThresholdKey);
+        var excess = m.GetValueOrDefault(PgTargetScorer.StaleStatsExcessKey);
+        var never = m.GetValueOrDefault(PgTargetScorer.StaleStatsNeverAnalyzedKey) >= 1;
+        var live = m.GetValueOrDefault(PgTargetScorer.BacklogLiveTuplesKey);
+        var trailing = m.GetValueOrDefault(PgTargetScorer.BacklogTrailingSamplesKey);
+        var hours = m.GetValueOrDefault(PgTargetScorer.BacklogHoursKey);
+        var totalBytes = m.GetValueOrDefault(PgTargetScorer.BacklogTotalBytesKey);
+        var disabled = m.GetValueOrDefault(PgTargetScorer.BacklogTableAutovacuumDisabledKey) >= 1;
+        var others = Math.Max(0, m.GetValueOrDefault(PgTargetScorer.StaleStatsTablesKey) - 1);
+        var hasLast = m.TryGetValue(PgTargetScorer.StaleStatsHoursSinceAnalyzeKey, out var sinceLast);
+        var pastLine = threshold >= 0 && mods > threshold;
+
+        var headline = never && !pastLine
+            ? $"{table}{db} holds {Fmt(live)} rows and has no analyze recorded since its statistics counters began"
+            : $"{table}{db} has {Fmt(mods)} modifications since its last ANALYZE, {Fmt(excess)} past its own analyze line of {Fmt(threshold)}";
+
+        /* #12212: only a table past a known line has an excess to state, so a never-analyzed table with no excess is
+           named without a figure. */
+        var rest = FactAdvice.NameTheRest(f, o =>
+        {
+            var oExcess = o.Figures?.GetValueOrDefault(PgTargetScorer.StaleStatsExcessKey) ?? 0;
+            return oExcess > 0 ? $"{Fmt(oExcess)} past the line" : string.Empty;
+        });
+
+        var inv = new StringBuilder();
+        if (pastLine)
+            inv.Append($"{table} has taken {Fmt(mods)} modifications since it was last analyzed against its own trigger line of {Fmt(threshold)} (autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × the table's reltuples, reloptions honoured), for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. ");
+        else
+        {
+            /* #12212: a never-analyzed table is named only when its line cannot say whether autoanalyze should have
+               run, so the text gives that case instead of a duration autoanalyze had no reason to cut short. */
+            inv.Append($"{table} holds {Fmt(live)} live rows and has no last_analyze and no last_autoanalyze, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}, in the cumulative statistics (pg_stat_user_tables). That view starts empty after pg_stat_reset(), a crash or a standby promotion, and no reset showed in this window's stored samples. The stamps do not show whether the planner has statistics for the table, because pg_statistic can still hold them. ");
+            if (threshold < 0)
+                inv.Append("Its analyze line is not known, so the samples cannot say whether autoanalyze should have reached it. ");
+            if (disabled)
+                inv.Append("autovacuum_enabled is off on this table, so autoanalyze does not run on it and there is no line for it to have reached. ");
+        }
+        if (never && pastLine)
+            inv.Append("It also has no analyze recorded since the statistics counters began (no last_analyze and no last_autoanalyze). ");
+        else if (hasLast)
+            inv.Append($"The table was last analyzed {FmtHours(sinceLast)} before the window end. ");
+        if (totalBytes > 0)
+            inv.Append($"The table is {FmtBytes(totalBytes)} on disk. ");
+        if (disabled && pastLine)
+            inv.Append("autovacuum_enabled is off on this table, so autoanalyze will not run on it either. ");
+        if (others > 0)
+            inv.Append($"{others:0} more table{(others == 1 ? " has" : "s have")} met the same gate: get_pg_autovacuum_health lists the modifications since analyze per table. ");
+
+        var rem = new StringBuilder();
+        rem.Append($"Run: ANALYZE {table}; It reads a bounded sample of rows rather than the whole table{(totalBytes > 0 ? $" ({FmtBytes(totalBytes)})" : string.Empty)} and takes SHARE UPDATE EXCLUSIVE, so reads and writes continue and only DDL and vacuums on that table wait. ");
+        if (disabled)
+            rem.Append($"Autoanalyze is off for this table: re-enable it with ALTER TABLE {table} SET (autovacuum_enabled = true); (no restart, at the cost of the vacuum work it was switched off to avoid) or schedule ANALYZE yourself. ");
+        if (!never && live > 0 && threshold > 0)
+        {
+            var analyzeBase = BaseOf(m, PgTargetScorer.AutovacuumAnalyzeBaseKey, DefaultAnalyzeBase);
+            if (SuggestScaleFactor(threshold, live, analyzeBase) is { } lower)
+                rem.Append($"The line is {Fmt(threshold)} modifications, a scale factor of about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(analyzeBase, "autovacuum_analyze_threshold")}, which on a large table takes many modifications to reach: ALTER TABLE {table} SET (autovacuum_analyze_scale_factor = {lower.Suggested:#,##0.###}); halves it so autoanalyze fires sooner, at the cost of more frequent, small analyze runs. ");
+            else if (BaseDominatesLine(threshold, analyzeBase))
+                rem.Append($"No per-table scale-factor change is indicated: {Fmt(threshold)} modifications is mostly the fixed autovacuum_analyze_threshold ({(analyzeBase.FromServer ? "this server's" : "default")} {Fmt(analyzeBase.Value)}) on a table this small, and a lower scale factor would barely move it. ");
+        }
+
+        return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
+    }
+
+    private static readonly AdviceBlock s_stalePartitionedStatic = new(
+        Headline: "A partitioned table's own planner statistics are stale",
+        Investigation:
+            "Autovacuum never analyzes a partitioned parent table (pg_class.relkind = 'p'): it analyzes the partitions, " +
+            "and the parent's own statistics, which the planner reads for queries on the parent, stay at whatever the last " +
+            "manual ANALYZE left. The collector stores each parent hourly with the sum of its partitions' live rows and the " +
+            "row estimate its last ANALYZE left, so this finding is a parent never analyzed while its partitions hold rows, " +
+            "or one whose partitions' rows sit past the analyze line away from that estimate, in at least three consecutive samples.",
+        Remediation:
+            "Run ANALYZE <schema>.<parent>; on the parent. It samples rows from the partitions rather than reading them all " +
+            "and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and " +
+            "vacuums on them wait. Autovacuum will not repeat it, so schedule it: with pg_cron, " +
+            "SELECT cron.schedule('analyze-<parent>', '0 3 * * *', 'ANALYZE <schema>.<parent>'); (the extension must be " +
+            "installed in the database that holds the table), or from the job runner you already use.");
+
+    /// <summary>
+    /// <c>PG_STALE_PARTITIONED_STATISTICS</c> (#12135): the arm for a partitioned parent, which autovacuum never analyzes,
+    /// so no per-table scale-factor advice applies and the fix is a scheduled manual ANALYZE of the parent.
+    /// </summary>
+    private static AdviceBlock ComposeStalePartitionedStatistics(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.StalePartitionedStatistics, out var f))
+            return s_stalePartitionedStatic;
+
+        var m = f.Metadata;
+        var parent = string.IsNullOrEmpty(f.ObjectName) ? "A partitioned table" : f.ObjectName;
+        var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
+        var live = m.GetValueOrDefault(PgTargetScorer.StalePartitionLiveRowsKey);
+        var planner = m.GetValueOrDefault(PgTargetScorer.StaleParentReltuplesKey, -1);
+        var threshold = m.GetValueOrDefault(PgTargetScorer.StaleStatsThresholdKey);
+        var never = m.GetValueOrDefault(PgTargetScorer.StaleStatsNeverAnalyzedKey) >= 1;
+        var trailing = m.GetValueOrDefault(PgTargetScorer.BacklogTrailingSamplesKey);
+        var hasLast = m.TryGetValue(PgTargetScorer.StaleStatsHoursSinceAnalyzeKey, out var sinceLast);
+        var others = Math.Max(0, m.GetValueOrDefault(PgTargetScorer.StaleStatsTablesKey) - 1);
+
+        var headline = never
+            ? $"{parent}{db} is a partitioned table whose partitions hold {Fmt(live)} rows and it has never been analyzed"
+            : $"{parent}{db} is a partitioned table whose partitions hold {Fmt(live)} rows against the {Fmt(planner)} its last ANALYZE saw";
+
+        var rest = FactAdvice.NameTheRest(f, o => $"{(o.Figures?.GetValueOrDefault(PgTargetScorer.StaleStatsRatioKey) ?? 0):0.#} times its line");
+
+        var inv = new StringBuilder();
+        inv.Append(never
+            ? $"{parent} has no last_analyze and no last_autoanalyze while its partitions hold {Fmt(live)} live rows, for {trailing:0} consecutive samples{rest}. "
+            : $"The partitions of {parent} hold {Fmt(live)} live rows now and its last ANALYZE left an estimate of {Fmt(planner)}, {Fmt(Math.Abs(live - planner))} apart against an analyze line of {Fmt(threshold)}, for {trailing:0} consecutive samples{rest}. ");
+        inv.Append("Autovacuum never analyzes a partitioned parent, so its own statistics stay at the last manual ANALYZE and the planner uses them for queries on the parent. ");
+        if (!never && hasLast)
+            inv.Append($"The parent was last analyzed {FmtHours(sinceLast)} before the window end. ");
+        if (others > 0)
+            inv.Append($"{others:0} more partitioned table{(others == 1 ? " has" : "s have")} met the same gate. ");
+
+        var rem = $"Run: ANALYZE {parent}; It samples rows from the partitions rather than reading them all and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and vacuums on them wait. " +
+            "Autovacuum will not repeat it, so schedule it: if pg_cron is installed in this database, " +
+            $"SELECT cron.schedule('analyze-{(f.ObjectName ?? "parent").Replace('.', '-')}', '0 3 * * *', 'ANALYZE {parent}'); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
+
+        return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem);
+    }
+
+    /* ── PG_AUTOVACUUM_WORKERS_SATURATED, PG_AUTOVACUUM_LONG_RUN (#12132) ── */
+
+    private static readonly AdviceBlock s_workersSaturatedStatic = new(
+        Headline: "Every autovacuum worker slot has been busy for consecutive samples",
+        Investigation:
+            "The collector counts the autovacuum workers running once a minute against autovacuum_max_workers. This finding is every slot " +
+            "busy in a run of consecutive samples, so a table that needs a vacuum may be waiting for a free worker. Samples taken by a login " +
+            "that cannot see other backends are left out, not counted as idle. get_pg_autovacuum_workers names the table each worker is on.",
+        Remediation:
+            "Find out whether one huge table holds the slots (a long run on one relation: per-table cost settings and autovacuum_work_mem) " +
+            "or the pool is simply too small for the number of busy tables (raise autovacuum_max_workers and the shared cost limit together, " +
+            "because the cost budget is split across the workers, so more workers alone each run slower). autovacuum_max_workers needs a " +
+            "restart before PostgreSQL 18. Counter-objective: more vacuum I/O while it runs.");
+
+    private static AdviceBlock ComposeWorkersSaturated(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.AutovacuumWorkersSaturated, out var f))
+            return s_workersSaturatedStatic;
+
+        var m = f.Metadata;
+        var maxWorkers = m.GetValueOrDefault(PgTargetScorer.WorkersMaxWorkersKey);
+        var samples = m.GetValueOrDefault(PgTargetScorer.WorkersRunSamplesKey);
+        var minutes = m.GetValueOrDefault(PgTargetScorer.WorkersRunMinutesKey, f.Value);
+        var share = m.GetValueOrDefault(PgTargetScorer.WorkersSaturatedShareKey);
+        var measured = m.GetValueOrDefault(PgTargetScorer.WorkersMeasuredSamplesKey);
+        var unreadable = m.GetValueOrDefault(PgTargetScorer.WorkersUnreadableSamplesKey);
+        var ongoing = m.GetValueOrDefault(PgTargetScorer.WorkersRunOngoingKey) >= 1;
+        var ago = m.GetValueOrDefault(PgTargetScorer.WorkersMinutesSinceRunKey);
+        var slots = maxWorkers > 0 ? $"All {maxWorkers:0} autovacuum workers" : "Every autovacuum worker";
+
+        var headline = $"{slots} were busy for {Fmt(samples)} consecutive samples ({FmtHours(minutes / 60.0)}), {(ongoing ? "and still are" : $"ending {FmtHours(ago / 60.0)} ago")}";
+
+        var inv = new StringBuilder();
+        inv.Append($"Over the window {share:P0} of the {Fmt(measured)} readable samples had every slot busy, and the longest unbroken run is {Fmt(samples)} samples. ");
+        if (unreadable > 0)
+            inv.Append($"{Fmt(unreadable)} sample{(unreadable == 1 ? " was" : "s were")} taken by a login that could not see other backends and {(unreadable == 1 ? "is" : "are")} not counted either way: grant it pg_monitor. ");
+        var longRun = facts.TryGetValue(PgTargetFactKeys.AutovacuumLongRun, out var lr) && lr.BaseSeverity > 0 ? lr : null;
+        if (longRun is not null)
+        {
+            var table = string.IsNullOrEmpty(longRun.ObjectName) ? "one relation" : longRun.ObjectName;
+            inv.Append($"One worker has been on {table} for {FmtHours(longRun.Metadata.GetValueOrDefault(PgTargetScorer.LongRunHoursKey, longRun.Value))} (PG_AUTOVACUUM_LONG_RUN), so a single big table is holding a slot. ");
+        }
+        else
+            inv.Append("No single worker stands out as the cause, so the pool is likely too small for the number of tables that need work. ");
+        inv.Append("Unmeasured bars: a finding needs 10 samples, graded 0.5 at 30 minutes and 1.0 at 4 hours (threshold_lineage = 0). get_pg_autovacuum_workers lists each worker with its table, phase and progress.");
+
+        var rem = new StringBuilder();
+        var major = facts.TryGetValue(PgTargetFactKeys.ServerMajorVersion, out var reg) && reg.Value >= 1 ? reg.Value : 0;
+        var restart = major >= 18
+            ? "from PostgreSQL 18 a reload applies it, up to autovacuum_worker_slots"
+            : major >= 1 ? "it needs a restart on this PostgreSQL major" : "it needs a restart before PostgreSQL 18, a reload from 18";
+        var haveWorkers = m.TryGetValue(PgTargetScorer.WorkersConfigMaxWorkersKey, out var cfgWorkers);
+        var haveCost = m.TryGetValue(PgTargetScorer.WorkersConfigCostLimitKey, out var cost);
+        var lines = new StringBuilder();
+        if (longRun is null)
+        {
+            if (haveWorkers)
+            {
+                var want = Math.Max(cfgWorkers + 2, cfgWorkers * 2);
+                rem.Append($"autovacuum_max_workers is {cfgWorkers:0} now. Raise it to {want:0}: ALTER SYSTEM SET autovacuum_max_workers = {want:0}; ({restart}). ");
+                lines.Append($"ALTER SYSTEM SET autovacuum_max_workers = {want:0};");
+            }
+            else
+                rem.Append($"The current autovacuum_max_workers is not in a config snapshot yet (SHOW autovacuum_max_workers;), so no line is given. Raising it needs a restart before PostgreSQL 18. ");
+            if (haveCost)
+            {
+                var want = Math.Max(cost * 2, 400);
+                rem.Append($"The cost limit the workers share is {cost:0}, which is split across running workers, so more workers each get a smaller slice: raise it with the pool, ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0}; then SELECT pg_reload_conf(); (no restart). ");
+                lines.Append($"{(lines.Length > 0 ? "\n" : string.Empty)}ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0};");
+            }
+            rem.Append("Cost: more concurrent vacuum I/O and memory (each worker may use autovacuum_work_mem). Do not raise the worker count and leave the cost limit, that only slows each worker.");
+        }
+        else
+        {
+            rem.Append("A slot is held by one long run, so adding workers helps the other tables but not that one: see PG_AUTOVACUUM_LONG_RUN for what to do about it. ");
+            if (haveWorkers)
+                rem.Append($"autovacuum_max_workers is {cfgWorkers:0} now, so a smaller pool is the cost of leaving it as it is ({restart}).");
+        }
+
+        return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd(), lines.Length > 0 ? lines.ToString() : null);
+    }
+
+    private static readonly AdviceBlock s_autovacuumLongRunStatic = new(
+        Headline: "An autovacuum worker has been running on one relation for a long time",
+        Investigation:
+            "The collector reads pg_stat_activity and pg_stat_progress_vacuum once a minute. This finding is one worker, one transaction, " +
+            "still running at the newest sample, started at least an hour earlier. The phase and the heap blocks scanned say how far it has got, " +
+            "and an index_vacuum_count above 1 means the dead tuple list filled more than once (autovacuum_work_mem too small).",
+        Remediation:
+            "Do not cancel an anti-wraparound run. Otherwise let it finish unless it is blocking DDL, and give it more work per second on that " +
+            "table with per-table cost settings. Check PG_XMIN_HOLD: a held horizon keeps the run from removing what it finds. " +
+            "get_pg_autovacuum_workers shows the worker now. Counter-objective: more vacuum I/O while it runs.");
+
+    private static readonly AdviceBlock s_maintenanceShapeStatic = new(
+        Headline: "The autovacuum workers were busier than this hour of the week usually sees",
+        Investigation:
+            "The share of autovacuum_max_workers slots busy per readable one-minute sample was well above its own hour-of-week norm over the past " +
+            "30 days, in the peak and in the window's mean. Samples taken by a login that cannot see other backends are left out of the window and " +
+            "of the baseline, not counted as idle. A server whose workers are idle on both sides never fires, and a share under half the slots " +
+            "is ordinary vacuum traffic. Both bars are chosen, not measured (threshold_lineage = 0).",
+        Remediation:
+            "Find what changed. More tables past their own trigger line (get_pg_autovacuum_health), a bulk load or a large delete that left dead " +
+            "tuples behind, or a setting change (autovacuum_max_workers, the cost limit and delay, a table's reloptions) each shift the busy share. " +
+            "get_pg_autovacuum_workers names the table each worker is on and how long it has run. A deviation that is the new normal after a " +
+            "planned change is not a fault; one with a long run on a single relation points at that table's cost settings.");
+
+    private static AdviceBlock? ComposeMaintenanceShapeAnomaly(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fallback = s_maintenanceShapeStatic;
+        if (!facts.TryGetValue(PgTargetFactKeys.MaintenanceShapeShift, out var fact))
+            return fallback;
+
+        var block = ComposeDeviation(fact, fallback, "Busy autovacuum worker share", "peak_busy_share", v => (v * 100).ToString("0", CultureInfo.InvariantCulture) + " % of slots");
+        if (ReferenceEquals(block, fallback)) return block;
+
+        var mean = KnobMeta(fact, "avg_busy_share");
+        if (mean is null) return block;
+        var samples = KnobMeta(fact, "window_samples") ?? 0;
+        return block with
+        {
+            Investigation = block.Investigation + " The window's mean share was " + (mean.Value * 100).ToString("0", CultureInfo.InvariantCulture)
+                + " % over " + KnobNum(samples) + " readable sample" + (samples == 1 ? string.Empty : "s")
+                + ". get_pg_autovacuum_workers and get_pg_autovacuum_health say which tables the workers were on and which are waiting.",
+        };
+    }
+
+    private static AdviceBlock ComposeAutovacuumLongRun(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.AutovacuumLongRun, out var f))
+            return s_autovacuumLongRunStatic;
+
+        var m = f.Metadata;
+        var hours = m.GetValueOrDefault(PgTargetScorer.LongRunHoursKey, f.Value);
+        var table = string.IsNullOrEmpty(f.ObjectName) ? "one relation" : f.ObjectName;
+        var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
+        var wrap = m.GetValueOrDefault(PgTargetScorer.LongRunWraparoundKey) >= 1;
+        var analyze = m.GetValueOrDefault(PgTargetScorer.LongRunAnalyzeKey) >= 1;
+        var passes = m.GetValueOrDefault(PgTargetScorer.LongRunIndexPassesKey);
+        var runs = m.GetValueOrDefault(PgTargetScorer.LongRunRunsOnRelationKey);
+        var phase = PgTargetScorer.PhaseName(m.GetValueOrDefault(PgTargetScorer.LongRunPhaseKey));
+        var kind = analyze ? "ANALYZE" : wrap ? "anti-wraparound vacuum" : "vacuum";
+
+        var headline = $"An autovacuum {kind} has been running on {table}{db} for {FmtHours(hours)}";
+
+        var inv = new StringBuilder();
+        inv.Append($"One worker (pid {m.GetValueOrDefault(PgTargetScorer.LongRunPidKey):0}) has been in the same transaction for {FmtHours(hours)} and was still running at the newest sample. ");
+        if (!analyze)
+        {
+            inv.Append(m.TryGetValue(PgTargetScorer.LongRunProgressKey, out var scanned)
+                ? $"It is {phase} with {scanned:P0} of the heap scanned. "
+                : $"It is {phase}. ");
+            if (passes > 1)
+                inv.Append($"It has made {Fmt(passes)} index vacuum passes, so the dead tuple list filled {Fmt(passes)} times: autovacuum_work_mem is too small for this table. ");
+        }
+        if (wrap)
+            inv.Append("It is an anti-wraparound run: the engine started it because the table's oldest unfrozen transaction age passed autovacuum_freeze_max_age, and it does not give way to conflicting locks. ");
+        if (runs > 1)
+            inv.Append($"The window holds {Fmt(runs)} runs on this relation{(wrap ? ", so the vacuum restarted and the earlier work was repeated" : string.Empty)}. ");
+        inv.Append("Unmeasured bars: graded 0.5 at 1 hour and 1.0 at 12 hours (threshold_lineage = 0).");
+
+        var rem = new StringBuilder();
+        var lines = new StringBuilder();
+        var haveDelay = m.TryGetValue(PgTargetScorer.WorkersConfigCostDelayMsKey, out var delay);
+        var haveCost = m.TryGetValue(PgTargetScorer.WorkersConfigCostLimitKey, out var cost);
+        if (wrap)
+            rem.Append("Do not cancel it: an anti-wraparound run is the engine protecting the database from a transaction ID shutdown, and a cancelled one starts over. Let it finish and make sure nothing holds the xmin horizon (PG_XMIN_HOLD, get_pg_xmin_horizon). ");
+        else if (analyze)
+            rem.Append("An ANALYZE this long is reading a very large table. It holds no lock that blocks reads or writes, so let it finish. ");
+        else
+            rem.Append("It will finish on its own. If it is slow, the usual cause is the cost throttle. ");
+        if (!analyze)
+        {
+            if (haveDelay && delay > 0)
+            {
+                rem.Append($"autovacuum_vacuum_cost_delay is {delay:0.##} ms now. Let it work unthrottled on this table only: ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 0); (no restart, takes effect on the next run), at the cost of more I/O while it runs. ");
+                if (!string.IsNullOrEmpty(f.ObjectName))
+                    lines.Append($"ALTER TABLE {f.ObjectName} SET (autovacuum_vacuum_cost_delay = 0);");
+            }
+            else if (haveDelay)
+                rem.Append("autovacuum_vacuum_cost_delay is already 0 here, so the throttle is not the limit: the table is simply large, or the run is waiting on I/O. ");
+            else
+                rem.Append("The current autovacuum_vacuum_cost_delay is not in a config snapshot yet (SHOW autovacuum_vacuum_cost_delay;), so no line is given. ");
+            if (haveCost && !haveDelay)
+                rem.Append($"The shared cost limit is {cost:0}. ");
+            if (passes > 1)
+                rem.Append("Raise autovacuum_work_mem (reload, not restart) so one pass holds the whole dead tuple list: it is allocated per worker, so size it against memory.");
+        }
+
+        return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd(), lines.Length > 0 ? lines.ToString() : null);
     }
 
     /* ── formatting ── */

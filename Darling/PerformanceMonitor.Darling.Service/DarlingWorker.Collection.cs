@@ -40,17 +40,14 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// #11607: how many failed store attempts log at Information, without the exception, before the retry line becomes a Warning with it.
-    /// A plain compose restart starts the service and the store together, so the store is often a few seconds from accepting connections:
-    /// three attempts is about 15 seconds at <see cref="StartupFailureTriage.RetryDelay"/>.
+    /// #11607: failed store attempts logged at Information, without the exception, before the retry line becomes a Warning.
+    /// A compose restart starts the service and store together, so the store is often a few seconds from accepting connections.
     /// </summary>
     internal const int StoreRetryQuietAttempts = 3;
 
     /// <summary>
-    /// Everything after the (optional) managed-Postgres bootstrap: store connection, migration,
-    /// Timescale adoption, delta seeding, and the collection/alert/analysis loop. Split from
-    /// <see cref="ExecuteAsync"/> so the bootstrap's finally can stop the bundled server after
-    /// this method's data source is disposed.
+    /// Everything after the optional managed-Postgres bootstrap. Split from <see cref="ExecuteAsync"/> so the
+    /// bootstrap's finally can stop the bundled server after this method's data source is disposed.
     /// </summary>
     private async Task RunCollectionLoopAsync(
         DarlingConfig config,
@@ -89,6 +86,20 @@ public sealed partial class DarlingWorker
         if (DarlingStoreConnection.TryDescribeParseFailure(storeConnectionString) is { } unusableStoreString)
         {
             throw new InvalidOperationException("postgres.connectionString could not be used: " + unusableStoreString);
+        }
+
+        /* #12010: a store the service does not own (compose, or any PostgreSQL the operator runs) keeps the
+           TimescaleDB extension at the version it was created with after an image bump. The managed runtime moves
+           its own store's extension before the store opens (#3908), so this is the external store's counterpart.
+           It runs here because the update has to be the first statement of a fresh session, so before the data
+           source below and the migration ladder open theirs. A failure is one Warning and the start goes on.
+           The compose store runs on Linux: the method uses Npgsql only, and its class carries the platform
+           attribute for its managed-runtime members. */
+        if (!config.Postgres.Managed)
+        {
+#pragma warning disable CA1416
+            await DarlingStoreUpgrade.UpdateExternalStoreTimescaleAsync(storeConnectionString, _logger, stoppingToken);
+#pragma warning restore CA1416
         }
 
         DarlingSelfAlertEvaluator.CollectionGapReport? collectionGapReport = null;
@@ -726,7 +737,7 @@ public sealed partial class DarlingWorker
             DarlingSecrets.WarnUndeclaredSmtpReference(config.Smtp, _logger);
             _collectorState.SigningStatus.Publish(config.Webhooks, config.NotificationRoutes, DateTime.UtcNow); // #5998: presence and dates for the web page, no key text
             _scheduleOverrides = initialView.ScheduleOverrides;
-            _lastConfigVersion = initialView.ConfigVersion;
+            _configWatermark.Seed(initialView.ConfigVersion);
             /* Stage 2: honor config_service.paused from the very first sweep (a service that was paused
                before a restart comes back up paused). */
             _paused = initialView.Paused;
@@ -734,12 +745,9 @@ public sealed partial class DarlingWorker
                disabled in the store while the service was down shows disabled even though it never connects
                (never upserts) this run. */
             await DarlingObservability.SyncServerEnabledStatesAsync(postgres, _logger, stoppingToken);
-            /* Post-seed the store carries darling.json's servers; fall back to the file only if the store
-               read is empty (a partially-seeded store), so the service never starts up monitoring nothing. */
-            if (initialView.EnabledServers.Count > 0)
-            {
-                initialServers = initialView.EnabledServers;
-            }
+            /* #12597: the store's list, even when it is empty, once the first-run import is recorded: removed or disabled servers
+               stay that way. The file is the fallback only for a store whose seed never finished. */
+            initialServers = initialView.StartupServers(config.Servers);
 
             /* #8978: the trigram index options as the store resolves them, so get_store_metrics follows the store before the first pass. */
             ConfigureTrigramIndexTrackers(config);
@@ -811,6 +819,10 @@ public sealed partial class DarlingWorker
            ring is. darling.json's allowedAwsRoles plus every role a darling.json server names; config.Servers is the
            file's list (the store view never replaces it), and the file is read at start, so an edit applies on restart. */
         Targets.AwsRoleAllowlist.Current = Targets.AwsRoleAllowlist.FromConfig(config);
+        /* #12299: the same for the Azure subscriptions a resource id may name, read once here like the role list. */
+        Targets.AzureSubscriptionAllowlist.Current = Targets.AzureSubscriptionAllowlist.FromConfig(config);
+        /* #12299 part B: the credential Azure Monitor is read with, built on the first read from the same block. */
+        Targets.AzureMonitorCredentials.Current = new Targets.AzureMonitorCredentials(config.AzureMonitor);
         var runner = new DarlingCollectorRunner(postgres, deltas, _logger, () => config.CapturePlans, () => config.CollectSchemaChangeEvents,
             () => StoreConfigProvider.ClampTextBudgetMb(config.QueryStoreTextBudgetMb),
             /* #2171: live provider like its siblings — a store reload flipping plan_xml_compression
@@ -1322,6 +1334,24 @@ public sealed partial class DarlingWorker
             registered: token => DailySummaryWarmer.RegisteredServerIdsAsync(postgres, token));
         var dailySummaryWarmLoop = dailySummaryWarmer.RunAsync(stoppingToken);
 
+        /* #12770: the daily capacity forecast of each PostgreSQL target. The daily report reads its rows, so it runs with analysis,
+           web and MCP off; it idles while the service is paused. Awaited with the other loops at shutdown. */
+        var capacityForecastLoop = new PgCapacityForecastPass(
+            servers: () =>
+            {
+                lock (_serversLock)
+                {
+                    return servers
+                        .Where(s => !s.Retired && s.Config.IsPostgres)
+                        .Select(s => (s.Config.ServerId, s.Config.DisplayName))
+                        .ToList();
+                }
+            },
+            compute: (serverId, now, token) => PgCapacityForecastPass.ComputeAsync(postgres, serverId, now, token),
+            prune: token => PgCapacityForecastStore.PruneAsync(postgres, token),
+            enabled: () => ShouldRunCollection(_paused),
+            logger: _logger).RunAsync(stoppingToken);
+
         /* #5450 proposal 2: the outbound heartbeat, on its own task and connection so a slow or dead URL never touches
            collection. Returns at once when heartbeat.url is not set (the default). The URL is a secret: see
            DarlingHeartbeat for what may reach the log. */
@@ -1417,54 +1447,21 @@ public sealed partial class DarlingWorker
                seam + the runner's capture provider), the monitored-server set (add/remove/replace
                ServerLoopState), the per-collector schedule overrides + NextDue, and the mute-rule cache. */
             var configVersion = await configProvider.ReadConfigVersionAsync(stoppingToken);
-            if (configVersion.HasValue && configVersion.Value != _lastConfigVersion)
+            /* The watermark moves only after a reload applied, and takes the version that reload applied, so a failed
+               reload is retried on the next tick (#2918). See the summary of ConfigVersionWatermark in DarlingWorker.cs. */
+            if (await _configWatermark.ReloadIfBumpedAsync(
+                configVersion, () => ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken)))
             {
-                /* The watermark advances AFTER the reload applies, not on detecting the bump. Assigning it
-                   first meant a reload whose store read failed had already recorded the version as applied:
-                   the operator's change stayed live in the store, absent from this process, and unreported
-                   until some LATER write bumped config_version again. Nothing retried it, because the
-                   beacon's next tick compared equal.
+                /* #2170: the reload swapped the knob into the live config; move the gate to match. Safe
+                   here by construction — top of the sweep, and narrowing never preempts a running body.
+                   Only after an applied reload: one that applied nothing changed no knob. */
+                var reloadedSweepWidth = StoreConfigProvider.ClampConcurrentSweeps(config.MaxConcurrentSweeps);
+                ReconcileSweepGate(serverSweepGate, reloadedSweepWidth, stoppingToken);
 
-                   That ordering is why a deadline on this thread is not merely a delay — it DISCARDS the
-                   change — which is the asymmetry ServiceCommandDeadlines.SerialLoopSeconds is floored
-                   against. Fixing the bound without fixing the ordering would have left the silent-loss
-                   path intact and only made it rarer.
-
-                   Failing to apply now leaves the watermark behind, so the very next tick re-detects the
-                   same bump and retries. That is right for the transient case this guards (a store restart,
-                   a failover, a blip) and is bounded work — one single-row beacon read plus one view read
-                   per 15 s tick. StoreConfigProvider rate-limits its own failure log across the streak so a
-                   PERSISTENTLY unreachable store does not turn the retry into a log flood.
-
-                   Deliberately NOT a retry POLICY: #2936 owns that question for the adjacent migrate path,
-                   where it is a real design decision (which failures are retryable, bounded or forever,
-                   re-enter or resume) because that path has no loop of its own and its failure is terminal.
-                   This path already re-runs every tick by construction and its failure is recoverable, so
-                   the only defect here was the ordering. */
-                /* Stamped from the version the reload ACTUALLY applied, not from the beacon's own earlier
-                   read. ReloadFromStoreAsync re-reads config_version inside LoadViewAsync, so a write
-                   landing in the window between the two makes the applied view NEWER than
-                   configVersion.Value — and recording the older number would leave the watermark behind a
-                   config that is already live, costing one redundant idempotent re-apply on the next tick.
-                   Self-healing rather than lossy, but it is the same class of imprecision as the defect
-                   above ("the version recorded as applied must be the version that was applied"), and the
-                   startup path at :1179 already does it this way. */
-                var appliedVersion = await ReloadFromStoreAsync(configProvider, config, servers, muteRuleService, runner, stoppingToken);
-                if (appliedVersion.HasValue)
-                {
-                    _lastConfigVersion = appliedVersion.Value;
-
-                    /* #2170: the reload swapped the knob into the live config; move the gate to match. Safe
-                       here by construction — top of the sweep, and narrowing never preempts a running body.
-                       Inside the success branch because a reload that applied nothing changed no knob. */
-                    var reloadedSweepWidth = StoreConfigProvider.ClampConcurrentSweeps(config.MaxConcurrentSweeps);
-                    ReconcileSweepGate(serverSweepGate, reloadedSweepWidth, stoppingToken);
-
-                    /* #4999: the daily-run cap is derived from the sweep width, so every reload recomputes it from the
-                       width just applied. A width that moves the cap changes the log once, and one that does not
-                       leaves both alone. */
-                    ApplyDailyRunCap(StorePoolMaxSize(postgres), reloadedSweepWidth);
-                }
+                /* #4999: the daily-run cap is derived from the sweep width, so every reload recomputes it from the
+                   width just applied. A width that moves the cap changes the log once, and one that does not
+                   leaves both alone. */
+                ApplyDailyRunCap(StorePoolMaxSize(postgres), reloadedSweepWidth);
             }
 
             /* Stage 2 pause gate (Lite's IsPaused): while paused, skip ALL collection/alert/analysis/purge
@@ -2143,6 +2140,7 @@ public sealed partial class DarlingWorker
         try
         {
             await dailySummaryWarmLoop;
+            await capacityForecastLoop;
         }
         catch (OperationCanceledException)
         {
@@ -2318,16 +2316,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// One server's collection body (#1553 D3), extracted from the old inline sweep loop for the fire-and-track
-    /// model (self-alert call rebased to the _postgres field, the loop's continue/break reshaped to a body
-    /// return + a hoisted cancellation check): self-alert eval -> connect-or-collect -> alert eval -> analysis, in that order,
-    /// SEQUENTIAL within this one server (Lite's RemoteCollectorService shape — parallel across servers,
-    /// sequential collectors per server). Runs on a pool thread; the outer launch loop tracks the returned Task
-    /// in <see cref="ServerLoopState.InFlightSweep"/> and never awaits it inline, so one slow/hung server cannot
-    /// head-of-line-block the fleet. The fleet gate is acquired here (bounding fleet-wide concurrency to
-    /// <see cref="MaxConcurrentServerSweeps"/>), and the whole body is wrapped so a hung server cannot starve
-    /// the fleet and one server's unexpected throw is CONTAINED (Design Goal 4) rather than killing the loop or
-    /// surfacing as an unobserved fire-and-track fault.
+    /// One server's collection body. Runs on a pool thread tracked in <see cref="ServerLoopState.InFlightSweep"/> and never
+    /// awaited inline, so a hung server cannot block the fleet. Holds the fleet gate (<see cref="MaxConcurrentServerSweeps"/>).
     /// </summary>
     private async Task ProcessServerSweepAsync(
         ServerLoopState server,
@@ -2503,9 +2493,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The scheduled analysis step of one server's body: runs the server's analysis pass when its stamp is due. Called
-    /// inside the body's fleet collection slot, after its collectors. Internal so a test can drive the step with
-    /// <see cref="ScheduledAnalysisOverride"/> standing in for the pass; production calls it only from the per-server body.
+    /// Runs the server's analysis pass when its stamp is due, inside the body's fleet slot after its collectors.
+    /// Internal so a test can substitute <see cref="ScheduledAnalysisOverride"/> for the pass.
     /// </summary>
     internal async Task RunScheduledAnalysisIfDueAsync(
         ServerLoopState server,
@@ -2540,9 +2529,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The due half of the scheduled analysis step: asks whether the server's due pass may start at
-    /// <paramref name="nowUtc"/> (<see cref="ScheduledAnalysisAdmission"/>) and runs it when it may. The clock is a
-    /// parameter so a test can ask at fixed times; the step passes the wall clock.
+    /// Runs the due pass if <see cref="ScheduledAnalysisAdmission"/> admits it at <paramref name="nowUtc"/>.
+    /// The clock is a parameter so a test can ask at fixed times.
     /// </summary>
     internal async Task RunDueScheduledAnalysisAsync(
         ServerLoopState server,
@@ -2642,242 +2630,13 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>
-    /// Reconciles the OPT-IN long-query completion XE session (#1496) to its resolved enabled flag, once
-    /// the desired state differs from what was last applied to this server (tracked in
-    /// <see cref="ServerLoopState.LongQueryTraceApplied"/>, and on Azure SQL Database in
-    /// <see cref="ServerLoopState.LongQueryTraceAppliedKey"/> too, so steady state — a default-off
-    /// collector — opens no connection at all). Enabling creates the session; disabling drops it. While
-    /// the trace is on, the create side runs again once an hour, so a session dropped from outside comes
-    /// back. A failure leaves the applied state unchanged so the next sweep retries (a failed drop on Azure
-    /// SQL Database up to <see cref="LongQueryTraceDatabases.DropAttemptCap"/> times in a row, then once
-    /// an hour), and never breaks the sweep.
-    /// </summary>
-    private async Task ReconcileLongQueryTraceAsync(ServerLoopState server, DarlingCollectorRunner runner, CancellationToken cancellationToken)
-    {
-        if (server.Runtime is null)
-        {
-            return;
-        }
-
-        /* XE is a SQL Server concept: there is nothing to create or drop on a PostgreSQL target, and the
-           un-gated form was the round-2 live catch — ReconcileLongQueryCompletionsAsync builds a
-           SqlConnection, the ctor throws "Keyword not supported: 'host'", the catch below skips the latch
-           assignment, and because LongQueryTraceApplied resets to null on every connect the failure retried
-           EVERY sweep forever (~1,440 warnings/day/server, the same order as the defect this PR fixed).
-           Same gate as EnsureAllAsync and FetchFailedJobsAsync, the two doors this class already closed. */
-        if (server.Runtime.Target.Engine != CollectorTargetEngine.SqlServer)
-        {
-            return;
-        }
-
-        var serverId = server.Config.ServerId;
-        var enabled = StoreConfigProvider.ResolveSchedule("long_query_completions", serverId, _scheduleOverrides).Enabled;
-
-        /* Azure SQL Database: the other registrations of this logical server, so a drop leaves a database where one
-           of them keeps the session. Read from the same live registry the separately monitored list comes from. */
-        IReadOnlyList<LongQueryTraceRegistration> registrations = Array.Empty<LongQueryTraceRegistration>();
-        IReadOnlyList<string> serverSeparatelyMonitored = Array.Empty<string>();
-        if (server.Runtime.Target.IsAzureSqlDb)
-        {
-            var live = _registryState.Read()?.Servers;
-            registrations = LongQueryTraceRegistrations(
-                server.Runtime.Config.Host,
-                live,
-                otherId => StoreConfigProvider.ResolveSchedule("long_query_completions", otherId, _scheduleOverrides).Enabled,
-                otherId => runner.DatabaseScopeFor(LongQueryCompletionsCollector.Instance.Name, otherId));
-            serverSeparatelyMonitored = LongQueryTraceServerSeparatelyMonitored(server.Runtime.Config.Host, live);
-        }
-
-        /* #4961: where the session is the server's own (every engine but Azure SQL Database), the drop while the trace is off
-           would stop the trace another registration of this install keeps on the same instance. The guard that says so is a
-           function, resolved only when a drop is about to run, so a server whose trace is on, or already reconciled off,
-           reads no registry and no state. Each registration's setting is its own override, else the install's default. */
-        Func<Task<LongQueryTraceInstanceGuard>>? instanceGuard = null;
-        if (!server.Runtime.Target.IsAzureSqlDb)
-        {
-            instanceGuard = () => LongQueryTraceInstanceGuardFor(
-                serverId,
-                _registryState.Read()?.Servers,
-                otherId => StoreConfigProvider.ResolveSchedule("long_query_completions", otherId, _scheduleOverrides).Enabled,
-                (id, carrier) => runner.GetCollectorStateAsync(id, carrier, cancellationToken));
-        }
-
-        await ReconcileLongQueryTraceAsync(server, runner, enabled, registrations, serverSeparatelyMonitored, DateTime.UtcNow, _logger, cancellationToken, instanceGuard);
-    }
-
-    /// <summary>
-    /// #7643: drops this install's schema-changes session on a server whose <c>schema_objects</c> collector is off, where the store shows the
-    /// collector once ran there. A server that never ran it costs one store read and then nothing, and a dropped session is forgotten by the
-    /// store, so neither is retried on every sweep. SQL Server only: XE is not a PostgreSQL concept.
-    /// </summary>
-    private async Task DropSchemaSessionWhenOffAsync(ServerLoopState server, DarlingCollectorRunner runner, CancellationToken cancellationToken)
-    {
-        if (server.Runtime is not { } runtime || server.Retired || runtime.Target.Engine != CollectorTargetEngine.SqlServer)
-        {
-            return;
-        }
-
-        var serverId = server.Config.ServerId;
-        if (SchemaObjectsOn(serverId))
-        {
-            return;
-        }
-
-        var live = _registryState.Read()?.Servers;
-        var others = (live ?? Array.Empty<MonitoredServer>()).Where(other => other.ServerId != serverId).ToList();
-        await DarlingSchemaCapture.DropWhenDisabledAsync(
-            runner,
-            runtime,
-            others,
-            SchemaObjectsOn,
-            token => LongQueryTraceInstanceGuardFor(serverId, live, SchemaObjectsOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
-            _logger,
-            cancellationToken);
-    }
-
-    /// <summary>
-    /// The registrations of one logical server, for <see cref="LongQueryTraceDatabases.KeptElsewhere"/>: each live
-    /// registration on <paramref name="host"/>, with whether its long-query trace is on, its exclusions and the
-    /// trace's database scope (empty = every database). The registry holds only monitored servers, so each one is
-    /// enabled.
-    /// </summary>
-    internal static IReadOnlyList<LongQueryTraceRegistration> LongQueryTraceRegistrations(
-        string host,
-        IReadOnlyList<MonitoredServer>? live,
-        Func<int, bool> traceOn,
-        Func<int, IReadOnlyList<string>> databaseScope)
-    {
-        if (live is null)
-        {
-            return Array.Empty<LongQueryTraceRegistration>();
-        }
-
-        var hostKey = host.Trim();
-        return live
-            .Where(other => string.Equals(other.Host.Trim(), hostKey, StringComparison.OrdinalIgnoreCase))
-            .Select(other =>
-            {
-                var scope = databaseScope(other.ServerId);
-                return new LongQueryTraceRegistration(
-                    other.ServerId.ToString(CultureInfo.InvariantCulture),
-                    other.Host,
-                    other.Database,
-                    Enabled: true,
-                    TraceOn: traceOn(other.ServerId),
-                    other.ExcludedDatabases.ToList(),
-                    scope.Count == 0 ? null : scope);
-            })
-            .ToList();
-    }
-
-    /// <summary>
-    /// The databases monitored as their own servers on <paramref name="host"/>'s logical server, as that server's
-    /// registration sees them (<see cref="AzureMasterScope.SeparatelyMonitoredDatabases"/>). The same list for
-    /// every registration of the server, including one that names a database: it says which databases a logical
-    /// server's registration leaves out, for <see cref="LongQueryTraceDatabases.KeptElsewhere"/>. No registration's
-    /// id is empty, so the empty self id leaves none of them out.
-    /// </summary>
-    internal static IReadOnlyList<string> LongQueryTraceServerSeparatelyMonitored(string host, IReadOnlyList<MonitoredServer>? live) =>
-        AzureMasterScope.SeparatelyMonitoredDatabases(
-            isAzureSqlDb: true, selfId: string.Empty, host, database: null, LiveAlertTargets(live));
-
-    /// <summary>
-    /// #4961: where the session is the server's own (every engine but Azure SQL Database), this registration's last-known
-    /// <c>@@SERVERNAME</c> beside the other registrations of this install that could keep the session on the same instance
-    /// (<see cref="LongQueryTraceInstanceGuard"/>): each SQL Server registration in the live registry, which holds only the
-    /// monitored servers, whose long-query trace is on. A PostgreSQL registration holds no Extended Events session, so it is
-    /// none. <paramref name="traceOn"/> is the effective setting, a registration's own override or else the install's
-    /// default. The names come from the identity row a wait_stats or cpu_utilization run persisted
-    /// (<see cref="ServerEpoch.LastKnownNameAsync"/>), and are read only when another registration could keep the session,
-    /// so an install with no other trace on reads none. With no name of its own this registration matches nothing, so the
-    /// names of the others are not read either, and the drop runs as before. Lite's twin is
-    /// <c>RemoteCollectorService.LongQueryTraceInstanceGuardFor</c>.
-    /// </summary>
-    /// <param name="serverId">This registration's store id.</param>
-    /// <param name="live">The live registry, or null when none has been published yet.</param>
-    /// <param name="traceOn">Whether a registration's long-query trace is on, by its store id.</param>
-    /// <param name="readCarrierState">Reads one carrier collector's persisted state for a registration, by its store id.</param>
-    internal static async Task<LongQueryTraceInstanceGuard> LongQueryTraceInstanceGuardFor(
-        int serverId,
-        IReadOnlyList<MonitoredServer>? live,
-        Func<int, bool> traceOn,
-        Func<int, string, Task<Dictionary<string, string>>> readCarrierState)
-    {
-        ArgumentNullException.ThrowIfNull(traceOn);
-        ArgumentNullException.ThrowIfNull(readCarrierState);
-
-        var candidates = (live ?? Array.Empty<MonitoredServer>())
-            .Where(other => other.ServerId != serverId && !other.IsPostgres && traceOn(other.ServerId))
-            .ToList();
-        if (candidates.Count == 0)
-        {
-            return LongQueryTraceInstanceGuard.NoKeepers;
-        }
-
-        var ownName = await ServerEpoch.LastKnownNameAsync(carrier => readCarrierState(serverId, carrier));
-        var keepers = new List<LongQueryTraceInstance>(candidates.Count);
-        foreach (var other in candidates)
-        {
-            var otherId = other.ServerId;
-            var name = ownName is null ? null : await ServerEpoch.LastKnownNameAsync(carrier => readCarrierState(otherId, carrier));
-            keepers.Add(new LongQueryTraceInstance(Enabled: true, TraceOn: true, name));
-        }
-
-        return new LongQueryTraceInstanceGuard(ownName, keepers);
-    }
-
-    /// <summary>
-    /// Whether the client-timeout (attention) collector is enabled for the server, the switch its always-on session follows
-    /// (<see cref="EnsureAlwaysOnXeSessionsAsync"/>): the sweep body's hourly ensure and the capture run's ensure after an identity
-    /// change (#8528) resolve it the same way.
-    /// </summary>
-    private bool AttentionCollectorEnabled(ServerLoopState server) =>
-        StoreConfigProvider.ResolveSchedule("attention", server.Config.ServerId, _scheduleOverrides).Enabled;
-
-    /// <summary>
-    /// #8528: what the fleet self-alert pass hands the Capture Down self-alert for a server: the loop state's report as of now, with
-    /// each capture collector's effective schedule, so a collector that is turned off is neither held nor judged and a started
-    /// session awaits its read for two of its collector's intervals at most.
-    /// </summary>
-    internal CaptureSessionEnsureReport CaptureSessionReportFor(ServerLoopState server) =>
-        server.CaptureSessionReportAt(
-            DateTime.UtcNow,
-            collectorName => StoreConfigProvider.ResolveSchedule(collectorName, server.Config.ServerId, _scheduleOverrides));
-
-    /// <summary>
-    /// #4961: a SQL Server restart stops the long-query trace's session, because the per-install session is created
-    /// with <c>STARTUP_STATE = OFF</c>, and a stopped session reads as a quiet one. When a collector run saw the
-    /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>: the start time, or the name
-    /// after a failover), this clears the long-query latch and its hourly create clock, so the next sweep runs the
-    /// whole reconcile and starts the session, instead of waiting for the hourly pass. Returns true when it cleared.
-    /// </summary>
-    internal static bool ForgetLongQueryTraceLatchOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
-    {
-        ArgumentNullException.ThrowIfNull(server);
-        ArgumentNullException.ThrowIfNull(measurements);
-
-        if (!measurements.Any(m => string.Equals(m.Label, ServerEpoch.IdentityChangesMeasurement, StringComparison.Ordinal) && m.Value > 0))
-        {
-            return false;
-        }
-
-        server.ForgetLongQueryTraceLatch();
-        return true;
-    }
-
     /// <summary>The on-load collectors whose rows describe the instance's build and settings, and so go stale across a restart (#10166).</summary>
     private static readonly string[] s_instanceSnapshotCollectors = { "server_properties", "server_config", "trace_flags" };
 
     /// <summary>
-    /// #10166: a patch restart that no collector run fails on never drops the connection, so the on-load snapshots of the instance
-    /// (build, CU, cores, memory, settings, trace flags) kept the old values until their daily slot. When a collector run saw the
-    /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, which is never set on the first sight of a
-    /// server: connect already runs these), the three are due now, so the next pass reads them again. A collector whose effective
-    /// frequency is above 0 and differs from its shipped default is on an operator's fixed schedule (<c>set_collector_frequency</c>)
-    /// and keeps it, and so does one with a run time of day, or one that is not scheduled. Since #11009 a frequency equal to the
-    /// shipped default (60 for server_config) counts as unset, so an explicit override of 60 is re-armed too, which only brings an
-    /// hourly run earlier. Returns true when the identity moved.
+    /// #10166: a patch restart never drops the connection, so the on-load snapshots keep old values until their daily slot.
+    /// When a run saw the identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>), they are due now, except a
+    /// collector on an operator's fixed schedule (#11009), with a run time of day, or not scheduled.
     /// </summary>
     internal bool RearmInstanceSnapshotsOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
     {
@@ -2913,403 +2672,17 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The half of <see cref="ReconcileLongQueryTraceAsync(ServerLoopState, DarlingCollectorRunner, CancellationToken)"/> that
-    /// runs after the engine gate and the schedule: it decides whether the trace needs reconciling, runs it, and records
-    /// the outcome on the loop state. Static, with the enabled flag and the time passed in, so a test can drive it.
-    /// </summary>
-    internal static async Task ReconcileLongQueryTraceAsync(
-        ServerLoopState server,
-        DarlingCollectorRunner runner,
-        bool enabled,
-        IReadOnlyList<LongQueryTraceRegistration> registrations,
-        IReadOnlyList<string> serverSeparatelyMonitored,
-        DateTime utcNow,
-        ILogger logger,
-        CancellationToken cancellationToken,
-        Func<Task<LongQueryTraceInstanceGuard>>? instanceGuard = null)
-    {
-        /* #4961: a removed server's sweep that was already running reaches here after the removal retired the server and
-           dropped its session, and a create now would outlive the server. */
-        if (server.Runtime is null || server.Retired)
-        {
-            return;
-        }
-
-        /* #6893: Amazon RDS Web and Express refuse every session create, and write each refusal into the instance's own error log. The
-           collector does not apply there, so neither the create nor the drop is sent, on any sweep. */
-        if (!CollectorTargetInfo.XeSessionSupported(server.Runtime.Target))
-        {
-            server.LongQueryTraceFault = null;
-            server.LongQueryTracePartialNote = null;
-            return;
-        }
-
-        /* On Azure SQL Database the trace follows the monitored set, so the latch also holds what that set
-           depended on: the scope the read loop resolves (the runner's own accessor, not a copy), the exclusions,
-           and the databases monitored as their own servers. Any change re-runs the reconcile, which drops the
-           session from a database newly left out. The co-owners are there too: a drop skipped because another
-           registration kept the session runs once that one turns its trace off. */
-        var stateKey = server.Runtime.Target.IsAzureSqlDb
-            ? LongQueryTraceDatabases.StateKey(
-                enabled,
-                runner.DatabaseScopeFor(LongQueryCompletionsCollector.Instance.Name, server.Runtime.ServerId),
-                server.Runtime.Config.ExcludedDatabases,
-                runner.SeparatelyMonitoredDatabasesFor(server.Runtime),
-                LongQueryTraceDatabases.CoOwners(
-                    server.Runtime.ServerId.ToString(CultureInfo.InvariantCulture),
-                    server.Runtime.Config.Host,
-                    registrations,
-                    serverSeparatelyMonitored),
-                server.Runtime.Config.XeSessionDatabases)
-            : null;
-
-        /* Latched, the reconcile runs again only on the hour. The whole pass runs when the cleanup's attempt after the
-           cap is due. Otherwise, while the trace is on, the create side runs alone, so a session dropped from outside
-           comes back: the read returns no rows for an absent session, the same as for a quiet one. The drop side
-           runs once per connect, per change of the state key, or per attempt after the cap. */
-        /* #8146: a recreate in a collector run that left the session stopped or possibly missing asks for the create pass on this
-           sweep. Taken here, whatever pass runs: the whole pass and the attempt after the cap run the create side too. */
-        var createPassRequested = runner.TakeLongQueryCreatePassRequest(server.Runtime.ServerId);
-        LongQueryTracePass pass;
-        if (server.LongQueryTraceApplied != enabled
-            || !string.Equals(server.LongQueryTraceAppliedKey, stateKey, StringComparison.Ordinal))
-        {
-            pass = LongQueryTracePass.Full;
-        }
-        else if (server.LongQueryTraceDropRetry.RetryDue(stateKey ?? string.Empty, utcNow))
-        {
-            pass = LongQueryTracePass.RetryAfterCap;
-        }
-        else if (enabled
-                 && (createPassRequested
-                     || (server.LongQueryTraceAppliedAtUtc is { } appliedAt && utcNow - appliedAt >= LongQueryTraceDatabases.RetryInterval)))
-        {
-            pass = LongQueryTracePass.CreateOnly;
-        }
-        else
-        {
-            return;
-        }
-
-        /* #4964: the pass decides its log level once, from what the passes before it did. A create that has already
-           warned logs its failure again at Debug, in the reconcile's own lines and in the catch below. */
-        var createFailureWarned = enabled && server.LongQueryTraceCreateWarned;
-
-        try
-        {
-            var outcome = new LongQueryTraceReconcileOutcome();
-            var partialNote = await DarlingXeSessions.ReconcileLongQueryCompletionsAsync(
-                server.Runtime, runner, enabled, pass, registrations, serverSeparatelyMonitored, createFailureWarned, logger, cancellationToken, instanceGuard, outcome);
-
-            /* #4961, #8146: a start the replica refused because it does not show the primary's definition yet (this reconcile's
-               or one already there), within an hour of the first such refusal, is not applied: the latch stays where it was, so
-               the next sweep tries again and starts the session, instead of the retry waiting for the hourly create pass. Past
-               the hour the refusal reaches the catch below as a failure. */
-            if (!outcome.StartPending)
-            {
-                server.LongQueryTraceApplied = enabled;
-                server.LongQueryTraceAppliedKey = stateKey;
-                server.LongQueryTraceAppliedAtUtc = utcNow;
-            }
-            else if (pass == LongQueryTracePass.CreateOnly)
-            {
-                /* #8146: a create pass a recreate asked for leaves the hourly clock where it was, so the unchanged latch alone would
-                   wait out the hour: ask again, and the next sweep tries the start once more. */
-                runner.RequestLongQueryCreatePass(server.Runtime.ServerId);
-            }
-
-            /* Only a pass that ran the cleanup ends its retries: the create side alone leaves the hourly attempt. */
-            if (pass != LongQueryTracePass.CreateOnly)
-            {
-                server.LongQueryTraceDropRetry.Reset();
-            }
-
-            /* #3754: a reconcile that returned is one the session exists after - everywhere, or (Azure)
-               everywhere it could. Clear the fault, and carry the partial note if there was one. Nulled
-               rather than left alone on the DISABLED arm: the collector is not dispatched while disabled,
-               so a stale note from an earlier enabled reconcile must not be waiting when it is re-enabled
-               and the next reconcile (which runs first, in this same sweep) has already replaced it. */
-            server.LongQueryTraceFault = null;
-            server.LongQueryTracePartialNote = enabled ? partialNote : null;
-
-            /* #4964: a create that succeeded ends the run of failures, so the next one warns again. */
-            server.LongQueryTraceCreateWarned = false;
-        }
-        catch (LongQueryTraceDropException ex)
-        {
-            /* #4964: only the drop failed, so the create side finished: its run of failures is over. */
-            server.LongQueryTraceCreateWarned = false;
-
-            /* A drop failed: on Azure SQL Database, in some databases or in listing them, and on every other engine, the
-               server's own (#4964). While enabling, the
-               create side had finished, so the fault clears and its partial note stands. The latch stays unset so
-               the next sweep tries again, until the cap: then the reconcile counts as applied, and one warning
-               names the databases where the session may remain. After that, one attempt an hour, logged at Debug,
-               so the warning is not repeated. */
-            if (enabled)
-            {
-                server.LongQueryTraceFault = null;
-                server.LongQueryTracePartialNote = ex.CreateNote;
-                server.LongQueryTraceAppliedAtUtc = utcNow;
-            }
-
-            switch (server.LongQueryTraceDropRetry.RecordFailure(stateKey ?? string.Empty, utcNow))
-            {
-                case LongQueryTraceDropOutcome.GaveUp:
-                    server.LongQueryTraceApplied = enabled;
-                    server.LongQueryTraceAppliedKey = stateKey;
-                    logger.LogWarning("[{Server}] {Message}", server.Config.DisplayName,
-                        LongQueryTraceDatabases.GiveUpWarning(ex, " It also tries again after it reconnects."));
-                    break;
-                case LongQueryTraceDropOutcome.TryAgainInAnHour:
-                    logger.LogDebug("[{Server}] {Message} The next attempt is in an hour.", server.Config.DisplayName, ex.Message);
-                    break;
-                default:
-                    logger.LogWarning("[{Server}] {Message} The next sweep tries again.", server.Config.DisplayName, ex.Message);
-                    break;
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            /* #4964: the first failure of a create that cannot succeed logs at Warning. The sweeps after it retry the
-               create just the same, and record the fault just the same below, but log at Debug until a create succeeds
-               or the server reconnects. */
-            /* #4961: a read-only database's refusal was already logged where it happened, with why and what to change. */
-            var readOnlyRefusal = enabled && DarlingXeSessions.IsReadOnlyDatabaseRefusal(ex);
-            /* #5378: a login that was told no (error 15247, the other denial numbers) stays told no until it is granted
-               something, so the create is not re-run on every sweep: it backs off exactly like the read-only refusal above,
-               to the hourly create pass, and a reconnect or a change of the state key tries again at once. */
-            var permissionDenied = enabled && DarlingXeSessions.ErrorNumbersOf(ex).Any(SqlServerPermissionErrors.IsPermissionDenied);
-            logger.Log(createFailureWarned || readOnlyRefusal ? LogLevel.Debug : LogLevel.Warning,
-                "[{Server}] Failed to reconcile the long-query completion XE session: {Message}",
-                server.Config.DisplayName, AlwaysOnXeSessions.DescribeFailure(ex));
-            server.LongQueryTraceCreateWarned = enabled;
-
-            /* #4961: a read-only database stays read-only until the registration or the database changes, so a create it
-               refused is not tried again on every sweep. The latch counts the reconcile as applied for this state: the next
-               attempt is the hourly create pass, logged at Debug, and a reconnect or a change of the state key runs the
-               whole reconcile again. The fault below stays set, so every run still records it. */
-            if (readOnlyRefusal || permissionDenied)
-            {
-                server.LongQueryTraceApplied = enabled;
-                server.LongQueryTraceAppliedKey = stateKey;
-                server.LongQueryTraceAppliedAtUtc = utcNow;
-            }
-
-            /* A pass that ran and threw must move its hourly clock, or every later sweep is another pass and another
-               warning, with no cap. The full pass keeps its retry on each sweep: the latch is still unset. The hourly
-               create pass waits an hour. The attempt after the cap waits an hour too, and the create side it ran
-               counts as the hourly create pass, as in the drop-failure arm above. The fault below stays set until a
-               pass succeeds. */
-            if (pass == LongQueryTracePass.CreateOnly)
-            {
-                server.LongQueryTraceAppliedAtUtc = utcNow;
-            }
-            else if (pass == LongQueryTracePass.RetryAfterCap)
-            {
-                server.LongQueryTraceDropRetry.RecordFailure(stateKey ?? string.Empty, utcNow);
-                if (enabled)
-                {
-                    server.LongQueryTraceAppliedAtUtc = utcNow;
-                }
-            }
-
-            /* #3754: while ENABLING, a throw means the session could not be created where the collector
-               will read - the one CREATE on-prem, or every database on Azure SQL DB (the Azure arm throws
-               only for all-refused). Record it so this sweep's run of the collector is classified
-               SESSION_MISSING rather than dispatched to read an absent session as zero rows. The database
-               name rides on the exception where the Azure arm stamped one (#2997); on-prem there is no
-               database to name. A DISABLING failure records nothing here: the collector is not dispatched
-               while disabled, so there is no run to be honest on, and the retry the unchanged latch already
-               buys is the whole of the remedy. */
-            if (enabled)
-            {
-                var refusedIn = CollectorFaultDatabase.For(ex, fallback: null);
-                /* #4961: this install's own session, named from its id. With no id there is no name to give. */
-                var sessionLabel = runner.LongQuerySessionName() ?? "(unnamed: this install has no id)";
-
-                /* #4961: the sentence about Azure SQL Database's caps rides on a failed create or start there, and on nothing else. */
-                var refusal = AlwaysOnXeSessions.DescribeFailure(ex);
-                var where = refusedIn is null ? string.Empty : $" in any monitored database (first refusal in [{refusedIn}])";
-                server.LongQueryTraceFault = permissionDenied
-                    ? $"XE session {sessionLabel} could not be created{where} because the monitoring login lacks the permission to create Extended Events sessions (ALTER ANY EVENT SESSION on-premises, CREATE ANY DATABASE EVENT SESSION on Azure SQL Database), so no completions can be captured until it is granted: {refusal}"
-                    : $"XE session {sessionLabel} could not be created{where}, so no completions can be captured until it is: {refusal}";
-                server.LongQueryTraceFaultIsPermission = permissionDenied;
-                server.LongQueryTracePartialNote = null;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Materializes the baseline aggregates over the history the store already had (#1757), concurrently with
-    /// the collection sweep rather than ahead of it. On a fresh store the coverage gate makes this a no-op; on
-    /// an upgraded store it is the one-time pass that turns a refresh-window-deep supply into the full
-    /// baseline window.
-    ///
-    /// <para>Takes its OWN connection rather than borrowing the startup one: the caller's connection is scoped
-    /// to the TimescaleDB setup block and is disposed the moment that block exits, which is long before this
-    /// finishes. Everything is swallowed but cancellation — a store that cannot be backfilled must degrade to
-    /// short baselines, never take down collection — and <see cref="TimescaleSupport.BackfillBaselineAggregatesAsync"/>
-    /// is itself failure-isolated per aggregate, so this catch is only for the connection-open path.</para>
-    /// </summary>
-    private async Task RunBaselineBackfillAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.BaselineBackfill, stoppingToken);
-            var backfilled = await TimescaleSupport.BackfillBaselineAggregatesAsync(connection, _logger, stoppingToken);
-            /* #8549: the daily wait totals, on the same connection and the same off-the-start-path run. */
-            await TimescaleSupport.BackfillWaitStatsDailyAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
-            /* #8549: the oldest-run rollup under the Job History note, the same way. */
-            await TimescaleSupport.BackfillJobHistoryOldestDailyAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
-            if (backfilled > 0)
-            {
-                _logger.LogInformation(
-                    "TimescaleDB: baseline backfill complete — {Backfilled} aggregate(s) materialized over pre-existing history.",
-                    backfilled);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(
-                "Baseline aggregate backfill could not run — baselines are computed from however much history the aggregates already hold: {Message}",
-                ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// Refreshes the rebuilt collection-health rollup once (#4812, <see cref="TimescaleSupport.WarmCollectionHealthHourlyAsync"/>),
-    /// concurrently with the rest of startup, for the reason <see cref="RunBaselineBackfillAsync"/> gives. Its
-    /// OWN connection, since the startup one is scoped to the TimescaleDB block; everything but cancellation is
-    /// swallowed, because a rollup that could not be warmed just answers from raw until its policy runs.
-    /// </summary>
-    private async Task RunCollectionHealthRollupWarmAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RollupWarm, stoppingToken);
-            await TimescaleSupport.WarmCollectionHealthHourlyAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(
-                "Could not open a connection to refresh the collection-health rollup (#4812) - it fills on its refresh policy's first run: {Message}",
-                ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// #4391: whether a materialization-hole repair pass's summary is clean enough to stamp the repair
-    /// epoch — true only when the pass had zero isolated per-aggregate failures. An off-grid aggregate with holes
-    /// whose chunk width could not be set before the repair counts as one (#10663), so the Periodic pass
-    /// relaunches the repair for it instead of leaving its holes to the next start. Deferred holes
-    /// (<see cref="TimescaleSupport.MaterializationHoleRepairSummary.HolesDeferred"/>) and holes still
-    /// remaining after repair do not disqualify a stamp: those are re-measured fresh by the Periodic raw
-    /// purge trigger's own hole scan at drop time, so a deferred-but-otherwise-clean pass may still stamp.
-    /// </summary>
-    internal static bool RepairEpochStampAllowed(TimescaleSupport.MaterializationHoleRepairSummary summary)
-        => summary.Failures == 0;
-
-    /// <summary>
     /// #11527: the pauses before the second and third attempt of a catalog write that lost a race with the TimescaleDB
     /// scheduler, which updates the same <c>bgw_job</c> row the stamp's <c>alter_job</c> writes.
     /// </summary>
     internal static readonly TimeSpan[] CatalogRaceRetryPauses = [TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(500)];
 
     /// <summary>
-    /// #11527: whether <paramref name="ex"/> is PostgreSQL's "tuple concurrently updated" (XX000), the error a catalog
-    /// row update raises when another session updated the row first. Nothing else retries: an XX000 with another message
-    /// is an internal fault, not a lost race.
-    /// </summary>
-    internal static bool IsConcurrentCatalogUpdate(Exception ex)
-        => ex is PostgresException { SqlState: PostgresErrorCodes.InternalError } pg
-           && pg.MessageText.Contains("tuple concurrently updated", StringComparison.Ordinal);
-
-    /// <summary>
-    /// #11527: stamps one raw relation's retention job with the repair epoch, running again (up to three attempts, after
-    /// <see cref="CatalogRaceRetryPauses"/>) when the write lost a race with the scheduler. Any other failure, and the
-    /// failure of the last attempt, reaches the caller unchanged.
-    ///
-    /// <para>An XX-class error closes the Npgsql connection (the role provisioning retry reopens it for the same reason,
-    /// <see cref="DarlingManagedRoles.ExecuteSerializedAsync(NpgsqlConnection, Func{NpgsqlTransaction, CancellationToken, Task{NpgsqlCommand?}}, ILogger, CancellationToken, TimeSpan?)"/>).
-    /// So after ANY failure the connection is reopened when it is closed: the retry needs it, and so do the next relation's
-    /// stamp, the partial-daily heal (#4716) and the daily-child repair (#6070), which share this connection and
-    /// otherwise failed on a closed session after one lost stamp.</para>
-    /// </summary>
-    internal static async Task RunWithCatalogRaceRetryAsync(
-        NpgsqlConnection connection, Func<CancellationToken, Task> write, ILogger logger, string relation,
-        CancellationToken cancellationToken, Func<TimeSpan, CancellationToken, Task>? delay = null, string? sessionName = null)
-    {
-        delay ??= Task.Delay;
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                await write(cancellationToken);
-                return;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                if (connection.State != System.Data.ConnectionState.Open)
-                {
-                    try
-                    {
-                        await connection.OpenAsync(cancellationToken);
-
-                        /* #11529: the reopen starts from the pool's name, so the session is named again, or the rest of the repair
-                           shows in pg_stat_activity under the service's default name. */
-                        if (sessionName is not null)
-                        {
-                            await StoreSessionNames.NameAsync(connection, sessionName, cancellationToken);
-                        }
-                    }
-                    catch (Exception reopen) when (reopen is not OperationCanceledException)
-                    {
-                        /* The original failure is the one to report; a store that will not reopen fails the caller's next statement. */
-                    }
-                }
-
-                if (attempt >= CatalogRaceRetryPauses.Length || !IsConcurrentCatalogUpdate(ex))
-                {
-                    throw;
-                }
-
-                logger.LogDebug(
-                    "Stamping the repair epoch on {Relation}'s raw retention job lost a race with the scheduler ({Message}) - attempt {Attempt} of {Attempts} runs again.",
-                    relation, ex.Message, attempt + 2, CatalogRaceRetryPauses.Length + 1);
-                await delay(CatalogRaceRetryPauses[attempt], cancellationToken);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Scans every continuous aggregate for materialization holes and closes each with one targeted forced
-    /// refresh (#3653, Q10 — <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>), concurrently with
-    /// the rest of startup rather than ahead of it, for the reason <see cref="RunBaselineBackfillAsync"/> gives:
-    /// the work is bounded but not small on the largest store, and a restarted service must not go dark for it.
-    ///
-    /// <para>Its OWN connection, like the backfill's — the startup connection is scoped to the TimescaleDB
-    /// block. Everything but cancellation is swallowed here: the pass is failure-isolated per aggregate
-    /// already, so this catch is for the connection-open path, and a store whose holes cannot be repaired
-    /// degrades to the holes it had, never to a service that did not start.</para>
-    ///
-    /// <para><b>One INFORMATION line per start, whatever the scan found (#3756).</b> The pass returns its
-    /// tally and this method writes it, UNCONDITIONALLY. It is the self-proving-flag class (#3574's
-    /// <c>visibility</c>, #3735's <c>collection_health_age_seconds</c>): a check whose negative outcome is
-    /// indistinguishable from its non-execution has not reported. The first store to carry the scan showed
-    /// the failure: the pass wrote a summary only when it had repaired, deferred or failed something, so a
-    /// start that found nothing, a start whose scan threw before its first probe and was swallowed by the
-    /// per-aggregate isolation, and a start that never reached the scan all left the same absence, and the
-    /// countersign had to accept "zero needed" on inference. Now every outcome writes a DIFFERENT line, all
-    /// from this one method so a reader has one place to look: the pass returned — this summary, with zeros
-    /// when there were zeros and the isolated-failure count when isolation caught anything (the per-aggregate
-    /// WARNING already names the aggregate and the message; the summary's job is the census, so it stays
-    /// INFORMATION rather than repeating the failure at WARNING and counting it twice in any warning-rate
-    /// read); the pass threw outside its isolation or the connection would not open — the WARNING below;
-    /// shutdown cancelled it before it could report — the cancellation line, so the next start's reader knows
-    /// this one's scan is not a verdict. A start that never launches it (plain-PostgreSQL mode, or the
-    /// TimescaleDB block faulting first) already writes its own line at the launch site's catch; nothing here
-    /// can or should speak for that case.</para>
+    /// Scans every continuous aggregate for materialization holes and closes each with a forced refresh
+    /// (#3653, <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>), on its own connection for the reason
+    /// <see cref="RunBaselineBackfillAsync"/> gives.
+    /// Writes one INFORMATION summary per start, even with zeros (#3756). A pass that throws outside its isolation, or whose
+    /// connection would not open, writes the WARNING below. Cancellation writes its own line so the next start knows no verdict was reached.
     /// </summary>
     private async Task RunMaterializationHoleRepairAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3438,222 +2811,6 @@ public sealed partial class DarlingWorker
         finally
         {
             _materializationHoleRepairRunning = false;
-        }
-    }
-
-    /// <summary>
-    /// Runs <see cref="PartialDailyHeal.RunAsync"/> (#4716) on the hole repair's own connection, after that
-    /// repair's completion stamp, and writes ONE INFORMATION line whatever it found — a run with nothing to do
-    /// must not look like a run that never happened (#3756). A failure here is logged at WARNING and stops
-    /// nowhere else: the stamp, the repair's summary line and the start are all behind it. A cancelled run says
-    /// so and writes no marker for a daily it had not finished, so the next start walks that daily again.
-    /// Returns true when the heal reports that its own copy-lock release closed the session (#10807), false otherwise,
-    /// including a heal that could not run.
-    /// </summary>
-    private async Task<bool> RunPartialDailyHealAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            var summary = await PartialDailyHeal.RunAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
-            _logger.LogInformation(
-                "Partial-daily heal (#4716): {Checked} daily rollup(s) checked, {AlreadyDone} already done, {Compared} day(s) compared, {Partial} partial, {Refreshed} refreshed ({Chained} more chained to dependent dailies), {Failures} failure(s), in {Seconds:F1} s.",
-                summary.DailiesChecked, summary.DailiesAlreadyDone, summary.DaysCompared, summary.DaysPartial,
-                summary.DaysRefreshed, summary.DaysChained, summary.Failures, summary.Elapsed.TotalSeconds);
-            return summary.CopyLockReleaseClosedSession;
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            _logger.LogInformation(
-                "Partial-daily heal (#4716) was cancelled before it could report — at shutdown that is expected, and a daily it had not finished has no marker, so the next start walks it again.");
-        }
-        catch (Exception ex)
-        {
-            var sqlState = ex is NpgsqlException { SqlState: { Length: > 0 } state } ? state : null;
-            _logger.LogWarning(
-                "Partial-daily heal (#4716) could not run — a daily it had not finished has no marker, so the next start walks it again: {ExceptionType}{SqlState}",
-                ex.GetType().Name, sqlState is null ? "" : $", SQLSTATE {sqlState}");
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Runs <see cref="TimescaleSupport.RepairDailyChildHolesAsync"/> (#6070) on the hole repair's own connection and
-    /// writes ONE INFORMATION line whatever it found, so "nothing to do" differs from "never ran" (#3756). A
-    /// failure is one WARNING and stops nowhere else.
-    /// </summary>
-    private async Task RunDailyChildHoleRepairAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            var summary = await TimescaleSupport.RepairDailyChildHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
-            _logger.LogInformation(
-                "Daily-child hole repair (#6070): {Scanned} daily-parented rollup(s) scanned, {Found} day(s) missing that the parent holds, {Refreshed} refreshed, {Failures} failure(s){More}, in {Seconds:F1} s",
-                summary.DailiesScanned, summary.DaysFound, summary.DaysRefreshed, summary.Failures,
-                summary.DaysRemaining ? " - more remain for the next start" : string.Empty, summary.Elapsed.TotalSeconds);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            _logger.LogInformation(
-                "Daily-child hole repair (#6070) was cancelled before it could report - at shutdown that is expected, and the next start scans again.");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(
-                "Daily-child hole repair (#6070) could not run - the next start scans again: {ExceptionType}",
-                ex.GetType().Name);
-        }
-    }
-
-    /// <summary>
-    /// Runs <see cref="PgSettingScrub.RunAsync"/> once (#4348 S1b), concurrently with the rest of startup.
-    /// Its own connection and its own catch, the same isolation as <see cref="RunMaterializationHoleRepairAsync"/>:
-    /// a store this cannot reach degrades to whatever plaintext it already had, never to a service that did
-    /// not start. One INFORMATION line whatever the run found, so "nothing to do" (already scrubbed) is
-    /// visibly different from "never ran" in the log.
-    /// </summary>
-    private async Task RunPgSettingScrubAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            var summary = await PgSettingScrub.RunAsync(postgres, _logger, stoppingToken);
-            if (summary.AlreadyDone)
-            {
-                _logger.LogInformation("Postgres setting scrub (#4348): already scrubbed at the current rules version — nothing to do.");
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Postgres setting scrub (#4348): {Candidates} candidate row(s) read, {Updated} row(s) redacted across {Days} day(s).",
-                    summary.CandidatesRead, summary.RowsUpdated, summary.DaysTouched);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogInformation(
-                "Postgres setting scrub (#4348) was cancelled before it could report — at shutdown that is expected, and the next start retries from the top because the marker is only written after every batch completes.");
-            throw;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(
-                "Postgres setting scrub (#4348) could not run — any row an older collector build stored unredacted stays as it is until the next start retries: {Message}",
-                ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// Runs <see cref="PgStatementTextScrub.RunAsync"/> once (#4348), concurrently with the rest of startup.
-    /// Same isolation as <see cref="RunPgSettingScrubAsync"/>: its own connection, its own catch, and a
-    /// store this cannot reach retries the scrub at the next start, never blocking the service from
-    /// starting.
-    /// </summary>
-    private async Task RunPgStatementTextScrubAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            var summary = await PgStatementTextScrub.RunAsync(postgres, _logger, stoppingToken);
-            if (summary.AlreadyDone)
-            {
-                _logger.LogInformation("Postgres statement-text scrub (#4348): already scrubbed at the current scrub version — nothing to do.");
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Postgres statement-text scrub (#4348): {StatementTextUpdated} pg_statement_text row(s) and {BlockingEdgesUpdated} pg_blocking_edges row(s) updated.",
-                    summary.StatementTextRowsUpdated, summary.BlockingEdgesRowsUpdated);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogInformation(
-                "Postgres statement-text scrub (#4348) was cancelled before it could report — at shutdown that is expected, and the next start retries from the top because the marker is only written after every batch completes.");
-            throw;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            /* Never the exception TEXT — just the exception type and SQLSTATE (when it is an NpgsqlException),
-               the same discipline PgStatementTextScrub's own per-server/per-day catches apply. */
-            _logger.LogWarning(
-                "Postgres statement-text scrub (#4348) could not run ({ExceptionType}{SqlState}) — the scrub retries at the next start.",
-                ex.GetType().Name, ex is NpgsqlException npgsqlEx ? $", SQLSTATE {npgsqlEx.SqlState}" : string.Empty);
-        }
-    }
-
-    /// <summary>
-    /// Runs <see cref="DeadlockDuplicateCleanup.RunAsync"/> once, concurrently with the rest of startup. Same
-    /// isolation as <see cref="RunPgStatementTextScrubAsync"/>: its own connection, its own catch, and a store this
-    /// cannot reach retries the cleanup at the next start, never blocking the service from starting.
-    /// </summary>
-    private async Task RunDeadlockDuplicateCleanupAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            var summary = await DeadlockDuplicateCleanup.RunAsync(postgres, _logger, stoppingToken);
-            if (summary.AlreadyDone)
-            {
-                _logger.LogInformation("Deadlock duplicate cleanup: already done at the current cleanup version — nothing to do.");
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Deadlock duplicate cleanup: {Removed} exact duplicate row(s) removed across {Days} (server, day) batch(es).",
-                    summary.RowsRemoved, summary.DaysVisited);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogInformation(
-                "Deadlock duplicate cleanup was cancelled before it could report — at shutdown that is expected, and the next start retries because the marker is only written after every batch completes.");
-            throw;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            /* Never the exception TEXT — just the exception type and SQLSTATE (when it is an NpgsqlException). */
-            _logger.LogWarning(
-                "Deadlock duplicate cleanup could not run ({ExceptionType}{SqlState}) — the cleanup retries at the next start.",
-                ex.GetType().Name, ex is NpgsqlException npgsqlEx ? $", SQLSTATE {npgsqlEx.SqlState}" : string.Empty);
-        }
-    }
-
-    /// <summary>
-    /// Runs <see cref="PlanForceActionDetailScrub.RunAsync"/> once (#4346), concurrently with the rest of
-    /// startup. Its own connection and its own catch, the same isolation as
-    /// <see cref="RunPgSettingScrubAsync"/>: a store this cannot reach keeps whatever legacy text it
-    /// already had, never a service that did not start.
-    /// </summary>
-    private async Task RunPlanForceActionDetailScrubAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
-    {
-        try
-        {
-            var summary = await PlanForceActionDetailScrub.RunAsync(postgres, _logger, stoppingToken);
-            if (summary.AlreadyDone)
-            {
-                _logger.LogInformation("Plan-force-action detail scrub (#4346): already scrubbed — nothing to do.");
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Plan-force-action detail scrub (#4346): {Candidates} candidate row(s) read, {Updated} row(s) redacted.",
-                    summary.CandidatesRead, summary.RowsUpdated);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogInformation(
-                "Plan-force-action detail scrub (#4346) was cancelled before it could report — at shutdown that is expected, and the next start retries from the top because the marker is only written after every batch completes.");
-            throw;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            /* Never ex.Message here — this scrub's whole reason for existing is a row that carried
-               unredacted exception text, and its own failure path must not repeat that mistake. Log the
-               exception's type and SQLSTATE only, the same shape SanitizeDetailForAudit's own matched
-               templates and CollectionFailure.Describe use. */
-            var sqlState = ex is Npgsql.NpgsqlException { SqlState: { Length: > 0 } state } ? state : null;
-            _logger.LogWarning(
-                "Plan-force-action detail scrub (#4346) could not run — any legacy row stays as it is until the next start retries: {ExceptionType}{SqlState}",
-                ex.GetType().Name, sqlState is null ? "" : $", SQLSTATE {sqlState}");
         }
     }
 }

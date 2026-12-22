@@ -18,27 +18,20 @@ using Microsoft.Extensions.Caching.Memory;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5506 part 3: the text of recent successful answers to long reads, one object for the process (the MCP and web hosts
-/// share it through <see cref="ReadAdmission.Cache"/>). A heavy (surface, route, band) pair as
-/// <see cref="ReadAdmission"/> classifies it is cached, and so is a whole-fleet read of a route in
-/// <see cref="ReadAdmission.FleetCachedRoutes"/> over a long window (#6800). Other short reads never are. A hit skips admission and the store.
+/// #5506: the text of recent successful long-read answers, one per process, shared by the MCP and web hosts via
+/// <see cref="ReadAdmission.Cache"/>. It caches heavy (surface, route, band) pairs as <see cref="ReadAdmission"/>
+/// classifies them, and long-window whole-fleet reads of <see cref="ReadAdmission.FleetCachedRoutes"/> (#6800).
+/// A hit skips admission and the store.
 ///
-/// <para><b>Lifetime.</b> An entry lives for its band's TTL (<see cref="TtlOf"/>), or for the route's own TTL when it is a fleet read
-/// (<see cref="TtlFor"/>), and its key carries the TTL bucket
-/// and the write generation (<see cref="ReadCacheKey"/>), so a successful write makes every earlier entry unreachable.
-/// Entries are held in a <see cref="MemoryCache"/> of 64 MB; an answer over 1 MB is never stored.</para>
+/// <para>TTL is the band's (<see cref="TtlOf"/>), or the route's for a fleet read (<see cref="TtlFor"/>). The key holds
+/// the TTL bucket and write generation (<see cref="ReadCacheKey"/>), so a successful write hides earlier entries.</para>
 ///
-/// <para><b>Single flight (D6).</b> Identical misses at the same time run one read. The read runs detached from any one
-/// caller under its own token, which is cancelled only when every caller waiting for it has left; each caller waits
-/// with its own token. The caller that started the read stays until it ends even if it leaves, because the read records
-/// through that caller's <see cref="ReadScope"/> and resolves its services from that caller's <c>RequestServices</c>
-/// (round 1, C3), which must outlive it. A flight whose last caller has left is closing: no later caller joins it, so a
-/// caller that arrives then starts a read of its own (round 2, L1).</para>
+/// <para>Single flight: identical concurrent misses run one read under its own token, cancelled only when every waiter
+/// left. The starting caller stays until it ends, since the read uses its <see cref="ReadScope"/> and
+/// <c>RequestServices</c>. A flight whose last caller left is closing, so a later caller starts its own.</para>
 ///
-/// <para><b>Joined callers (round 2, M1).</b> Only the caller that started the read records its outcome. A joined caller
-/// records what it got itself (<see cref="JoinedOutcome"/>): <c>busy</c> or <c>cancelled</c>, or <c>cache_hit</c> for the
-/// shared answer, whatever that answer was, so one store read counts once in <c>count</c>, <c>timeouts</c> and the
-/// percentiles.</para>
+/// <para>Only the starter records the outcome. A joined caller records <see cref="JoinedOutcome"/> (<c>busy</c>,
+/// <c>cancelled</c> or <c>cache_hit</c>), so one store read counts once in counts, timeouts and percentiles.</para>
 /// </summary>
 internal sealed class ReadResultCache : IDisposable
 {
@@ -104,10 +97,8 @@ internal sealed class ReadResultCache : IDisposable
     }
 
     /// <summary>
-    /// Round 2, M1: the outcome a joined caller records. It ran no read, so it never records the shared read's outcome
-    /// (<c>timeout</c>, <c>error</c>, <c>fallback_raw</c>, <c>gate_failed</c> or <c>ok</c>), which the caller that started
-    /// the read records once: <c>cancelled</c> when this caller left or the answer it got is a cancellation, <c>busy</c>
-    /// when the answer is the busy refusal, and <c>cache_hit</c> for any other shared answer.
+    /// The outcome a joined caller records. It ran no read, so it never records the shared read's outcome (the starter does):
+    /// <c>cancelled</c> when this caller left or the answer is a cancellation, <c>busy</c> for the busy refusal, else <c>cache_hit</c>.
     /// </summary>
     internal static ReadOutcome JoinedOutcome(ReadOutcome? received, CancellationToken callerToken) =>
         callerToken.IsCancellationRequested || received == ReadOutcome.Cancelled ? ReadOutcome.Cancelled
@@ -161,11 +152,10 @@ internal sealed class ReadResultCache : IDisposable
         || string.Equals(method, "OPTIONS", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether an answer's text may be stored: a JSON object or array with no <c>status</c> word other than <c>ok</c>
-    /// (an envelope such as <c>empty</c>, <c>unavailable</c> or <c>error</c> is never stored), or, when
-    /// <paramref name="gcf"/> is on, a GCF wire whose top-level <c>status</c> is absent or <c>ok</c>. An answer carrying
-    /// the statement filter's withheld marker is never stored either: the sweep writes the same marker for a value it
-    /// stopped judging at its time budget, so a later call may judge it in full.
+    /// Whether an answer's text may be stored: a JSON object or array with no <c>status</c> word other than <c>ok</c> (<c>empty</c>,
+    /// <c>unavailable</c> and <c>error</c> envelopes never are), or, when <paramref name="gcf"/> is on, a GCF wire whose top-level
+    /// <c>status</c> is absent or <c>ok</c>. An answer with the statement filter's withheld marker is never stored: the sweep writes
+    /// the same marker for a value it stopped judging at its time budget, so a later call may judge it in full.
     /// </summary>
     internal static bool IsCacheableText(string? text, bool gcf)
     {
@@ -267,9 +257,9 @@ internal sealed class ReadResultCache : IDisposable
     }
 
     /// <summary>
-    /// Joins the read in flight for <paramref name="key"/>, or starts it. <paramref name="read"/> runs once, under a token
-    /// that is cancelled only when every caller has left; its answer is stored when <paramref name="cacheableText"/>
-    /// returns text for it. Await <see cref="ReadFlight{T}.WaitAsync"/> with the caller's own token.
+    /// Joins the read in flight for <paramref name="key"/>, or starts it. <paramref name="read"/> runs once, under a token cancelled
+    /// only when every caller has left, and its answer is stored when <paramref name="cacheableText"/> returns text for it. Await
+    /// <see cref="ReadFlight{T}.WaitAsync"/> with the caller's own token.
     /// </summary>
     internal ReadFlight<T> Join<T>(string key, TimeSpan ttl, Func<CancellationToken, Task<T>> read, Func<T, string?> cacheableText)
     {

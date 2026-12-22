@@ -8,9 +8,8 @@ namespace PerformanceMonitor.Exporter;
 public sealed class ExportRunner
 {
     /// <summary>
-    /// Runs the export. In dry-run mode, prints each table's SQL and returns without
-    /// connecting for data (raw tables still connect once, to discover columns). Otherwise
-    /// exports every table and writes the manifest last, only if every table succeeded.
+    /// Runs the export. Dry-run prints each table's SQL and does not read data (raw tables still connect once to discover columns).
+    /// The manifest is written last, only if every table succeeded.
     /// </summary>
     public static async Task<int> RunAsync(ExportOptions options, TextWriter output, CancellationToken ct)
     {
@@ -234,11 +233,8 @@ public sealed class ExportRunner
             ? 0
             : await RunOptionalTablesAsync(connectionStringBuilder, options, optionalNames, output, darlingSchemaVersion, ct).ConfigureAwait(false);
 
-        // Every table the run touched has now succeeded (and, if --upload was given, the uploads have too, the
-        // optional phase's included): only now is it safe to record this run's dimension keys as exported. A run
-        // that throws partway records nothing, and the retry rewrites the dimension files WITH these keys instead of
-        // skipping them as already sent. An optional table that failed (exit 3) does not throw, so it does not hold
-        // the keys back: the core files they belong to are already published.
+        // A run that throws partway records no dimension keys, so the retry rewrites the files with them. An optional
+        // table failure (exit 3) does not hold the keys back, because the core files are already published.
         if (coreTables.Length > 0)
         {
             RecordExportedDimensionKeys(options);
@@ -248,11 +244,9 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// Writes the manifest again with each entry's <see cref="ManifestTableEntry.UploadMs"/>, which only exists after the
-    /// entry's file is uploaded. It goes through a temp file so a crash never leaves a half-written manifest where the
-    /// scheduler looks for it. The manifest is uploaded right after, so the copy at the destination carries the times.
-    /// The times are diagnostics: when the move keeps failing (see <see cref="ReplaceManifestFile"/>) the manifest written
-    /// first, without them, stays in place and the upload goes on.
+    /// Rewrites the manifest with each entry's <see cref="ManifestTableEntry.UploadMs"/>, which exists only after upload.
+    /// A temp file keeps a crash from leaving a half-written manifest. If the move keeps failing
+    /// (see <see cref="ReplaceManifestFile"/>) the first-written manifest stays and the upload goes on.
     /// </summary>
     private static async Task RewriteManifestWithUploadTimesAsync(Manifest manifest, string manifestPath, TextWriter output, CancellationToken ct)
     {
@@ -262,12 +256,10 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// Moves <paramref name="temp"/> over <paramref name="manifestPath"/>. On Windows another process (a virus scanner,
-    /// an operator's read) can hold the manifest open, and the move then throws <see cref="IOException"/> or, when the
-    /// holder did not share delete access, <see cref="UnauthorizedAccessException"/>: it is tried
-    /// <paramref name="attempts"/> times, <paramref name="delay"/> apart. If every attempt fails the temp file is deleted,
-    /// one line is logged, and the first-written manifest stays, so a run that has uploaded its parquet files does not
-    /// fail over diagnostics. Returns whether the manifest was replaced.
+    /// Moves <paramref name="temp"/> over <paramref name="manifestPath"/>, retrying <paramref name="attempts"/> times
+    /// <paramref name="delay"/> apart: on Windows a scanner or reader can hold the manifest open, so the move throws
+    /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>. If every attempt fails the temp file is
+    /// deleted, one line is logged and the first-written manifest stays. Returns whether the manifest was replaced.
     /// </summary>
     internal static bool ReplaceManifestFile(
         string temp, string manifestPath, Action<string, string, bool> move, Action<string> log, int attempts, TimeSpan delay)
@@ -295,9 +287,8 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// Splits a run's table set into the core names (<see cref="ExportOptions.AllTables"/>) and the optional names:
-    /// every `--also` name plus every registry name given to `--tables`. A registry name in `--tables` is routed
-    /// exactly like an `--also` name, so its column policy, schema gate and chunk guard apply.
+    /// Splits a run's tables into core names (<see cref="ExportOptions.AllTables"/>) and optional names: every `--also` name
+    /// plus every registry name given to `--tables`, which is routed like `--also` (column policy, schema gate, chunk guard).
     /// </summary>
     public static (string[] CoreTables, string[] OptionalNames) SplitTables(ExportOptions options)
     {
@@ -307,10 +298,9 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// The optional names of a call: every `--also` name, then every optional-registry name in `--tables`, each once.
-    /// The optional manifest is named by this set (<see cref="OutputPaths.ManifestFilePath(string, string, DateTime,
-    /// DateTime, IReadOnlyCollection{string}, string?)"/>), so the scheduler builds the same set from the call's
-    /// arguments to find that manifest after an exit 3.
+    /// Every `--also` name, then every optional-registry name in `--tables`, each once. The optional manifest is named by
+    /// this set (<see cref="OutputPaths.ManifestFilePath(string, string, DateTime,
+    /// DateTime, IReadOnlyCollection{string}, string?)"/>), so the scheduler rebuilds it from the arguments after an exit 3.
     /// </summary>
     public static string[] OptionalNames(IEnumerable<string> tables, IEnumerable<string> also)
     {
@@ -319,11 +309,9 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// Runs every optional table (<paramref name="optionalNames"/>: the `--also` names plus the registry names given
-    /// to `--tables`), one at a time in registry order, after the core manifest already exists. Writes the separate
-    /// optional manifest (never colliding with the core manifest's name -- see <see cref="OutputPaths.TableSetTag"/>)
-    /// and returns exit code 3 when at least one requested optional table failed, or 0 when every optional table
-    /// either succeeded or was cleanly skipped.
+    /// Runs every optional table (<paramref name="optionalNames"/>) one at a time in registry order, after the core manifest
+    /// exists, and writes the separate optional manifest (see <see cref="OutputPaths.TableSetTag"/>). Returns 3 when a
+    /// requested optional table failed, otherwise 0.
     /// </summary>
     private static async Task<int> RunOptionalTablesAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, string[] optionalNames, TextWriter output, int? darlingSchemaVersion, CancellationToken ct)
@@ -335,13 +323,11 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// Writes the optional manifest, uploads the run when `--upload` is set and at least one table produced a file, and
-    /// only then records what the run's files cover: the new `pg_statement_text` keys, the `query_snapshots` plan keys
-    /// and feature digests, and the daily-snapshot markers. They follow the upload, as the core path's dimension keys
-    /// do: a failed upload records nothing, so the next run sends that content again instead of skipping it as known.
-    /// <paramref name="darlingSchemaVersion"/> is the store's schema version, stamped on the manifest as on a core one.
-    /// <paramref name="createUploader"/> exists for tests; the default is <see cref="UploaderFactory.Create"/>.
-    /// <paramref name="optionalNames"/> names the manifest: the run's optional names, which default to `--also` alone.
+    /// Writes the optional manifest, uploads when `--upload` is set and a table produced a file, and only then records what
+    /// the files cover (`pg_statement_text` keys, `query_snapshots` plan keys and digests, daily-snapshot markers), so a
+    /// failed upload records nothing and the next run resends.
+    /// <paramref name="darlingSchemaVersion"/> is stamped on the manifest as on a core one.
+    /// <paramref name="createUploader"/> is for tests. <paramref name="optionalNames"/> names the manifest (default: `--also` alone).
     /// </summary>
     public static async Task PublishOptionalRunAsync(
         ExportOptions options, OptionalRunResult runResult, TextWriter output, CancellationToken ct,
@@ -502,15 +488,11 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// Every requested core hypertable's compressed-chunk check, run BEFORE any store read of a table's data. One
-    /// tagged catalog query per table -- <see cref="StoreCapabilities.CompressedChunksInWindowAsync"/> -- against
-    /// `timescaledb_information.chunks`, on one shared connection. If any core table has a compressed chunk in its
-    /// scan window and `--allow-compressed` was not set, this throws a single exception naming every offending (table,
-    /// chunk) pair, and the caller never reads a row, writes a Parquet file, or writes a manifest. `query_store_stats`
-    /// (and plan_shape/query_text when their dimension origin reads Query Store) checks `to + 2h`, the same
-    /// late-snapshot margin <see cref="QueryStoreWindow.BuildRawWindowFileAsync"/> applies to its own read.
-    /// System_health tables and dimension-only reads that don't touch a raw hypertable (query_text/plan_shape under a
-    /// query_stats-only origin) have no entry in <see cref="CoreGuardTargets"/> and are skipped, same as today.
+    /// Compressed-chunk check for every requested core hypertable, run BEFORE any store read of table data, on one shared
+    /// connection. If a core table has a compressed chunk in its scan window and `--allow-compressed` is not set, this throws
+    /// one exception naming every (table, chunk) pair and nothing is read or written. `query_store_stats` checks `to + 2h`,
+    /// the margin <see cref="QueryStoreWindow.BuildRawWindowFileAsync"/> reads. Tables with no entry in
+    /// <see cref="CoreGuardTargets"/> are skipped.
     /// </summary>
     private static async Task<int> RunChunkGuardPreflightAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)
@@ -563,12 +545,10 @@ public sealed class ExportRunner
             $"schema version {schemaVersionMs:F0} ms, chunk guard {chunkGuardMs:F0} ms ({chunkGuardTables} table(s))");
 
     /// <summary>
-    /// The (table, scanTo) pairs the pre-flight guard checks for this run: every requested raw table (<see
-    /// cref="RawTables"/>), `query_stats`/`procedure_stats` when their hourly rollup or the corresponding
-    /// dimension origin is requested, `query_store_stats` when it or a Query Store-reading dimension origin
-    /// is requested, and `system_health_events` when any <see cref="SystemHealthTables"/> table is requested
-    /// -- each with `to`, except `query_store_stats` which uses `to + 2h` (the same margin
-    /// <see cref="QueryStoreWindow.BuildRawWindowFileAsync"/> reads).
+    /// The (table, scanTo) pairs the pre-flight guard checks: requested raw tables (<see cref="RawTables"/>),
+    /// `query_stats`/`procedure_stats` for their hourly rollup or dimension origin, `query_store_stats` or a Query Store
+    /// dimension origin, and `system_health_events` for any <see cref="SystemHealthTables"/> table. Each uses `to`, except
+    /// `query_store_stats` at `to + 2h` (the margin <see cref="QueryStoreWindow.BuildRawWindowFileAsync"/> reads).
     /// </summary>
     private static List<(string Table, DateTime ScanTo)> CoreGuardTargets(ExportOptions options)
     {
@@ -610,11 +590,9 @@ public sealed class ExportRunner
     }
 
     /// <summary>
-    /// Runs the straggler guard once for this run's window, before any table is read. `@collection_to` is `--to` for a
-    /// fresh call, or `--to` plus 2 hours when the table set touches Query Store (query_store_stats, or
-    /// plan_shape/query_text under a Query Store-reading origin) -- the same cutoff the Query Store read itself trusts
-    /// for a complete snapshot. This never throws past the guard's own retries; a straggler is recorded and the run
-    /// proceeds either way.
+    /// Runs the straggler guard once before any table is read. `@collection_to` is `--to`, or `--to` plus 2 hours when the
+    /// tables touch Query Store, the cutoff the Query Store read trusts for a complete snapshot. A straggler is recorded and
+    /// the run proceeds.
     /// </summary>
     private static async Task<StragglerGuardResult> RunStragglerGuardAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, TextWriter output, CancellationToken ct)

@@ -15,12 +15,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9280: the daily Query Store statement list reads a partial first day and a partial last day from the wide table, about a day of
-/// one server's raw rows per call. This takes the whole hours of those two edges that the validity ledger says are built
-/// (<c>collect.query_store_top_hourly</c>, <see cref="QueryStoreComposeStamp.TopHourlyTable"/>) from the summary instead, and keeps the
-/// wide table for the rest: the partial hour at each end and any hour that is not built, is stale or is not in the summary yet.
-/// <see cref="Segment"/> decides which; <see cref="BuildSql"/> turns that into the statement. With no valid hour the caller keeps
-/// <see cref="DarlingDataReader.QueryStoreTopDailyTableSql"/> as it is.
+/// #9280: the daily Query Store statement list takes the whole hours of its two partial edge days that the validity ledger says are built
+/// (<c>collect.query_store_top_hourly</c>, <see cref="QueryStoreComposeStamp.TopHourlyTable"/>) from the summary, and keeps the wide table for
+/// the rest. <see cref="Segment"/> decides which, <see cref="BuildSql"/> builds the statement. With no valid hour the caller keeps
+/// <see cref="DarlingDataReader.QueryStoreTopDailyTableSql"/>.
 /// </summary>
 internal static class QueryStoreTopHourlyEdges
 {
@@ -49,10 +47,8 @@ internal static class QueryStoreTopHourlyEdges
         new(value.Ticks - value.Ticks % TimeSpan.TicksPerHour, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// Splits the two edges of a daily read. <paramref name="readStart"/> and <paramref name="end"/> are the read's own bounds, the daily span
-    /// is <c>[spanStart, spanEnd)</c> and <paramref name="validHours"/> the hours the ledger says the hourly table holds exactly. A whole hour
-    /// inside an edge that is valid is a summary hour. Everything else inside an edge is a raw range, so a hour not in the list,
-    /// the partial hours at the window's ends and the hours past the newest built one all read from the wide table.
+    /// Splits the two edges of a daily read. A whole hour inside an edge that is in <paramref name="validHours"/> is a summary hour.
+    /// Everything else inside an edge, including partial hours and hours past the newest built one, is a raw range.
     /// </summary>
     internal static Plan Segment(DateTime readStart, DateTime end, DateOnly spanStart, DateOnly spanEnd, IEnumerable<DateTime> validHours)
     {
@@ -176,11 +172,9 @@ internal static class QueryStoreTopHourlyEdges
         """;
 
     /// <summary>
-    /// <see cref="DarlingDataReader.QueryStoreTopDailyTableSql"/> with its two edge arms replaced by the plan's: one raw arm per range and
-    /// one summary arm. Everything else, the days arm, <c>ranked</c> and the tail, is that statement's own text, so the answer's columns,
-    /// grouping and order are the same. $1 to $10 mean what they mean there; $11 is the summary hours and the ranges' bounds follow
-    /// (lead ranges first, then trail ranges). An edge with no raw range keeps its slot as an arm that reads nothing
-    /// (<c>WHERE false</c>), because the statement's first arm names the columns and each slot is followed by its own arms in the template.
+    /// <see cref="DarlingDataReader.QueryStoreTopDailyTableSql"/> with its two edge arms replaced by the plan's, so columns, grouping and order are
+    /// that statement's own. $1 to $10 mean what they mean there. $11 is the summary hours, then the lead ranges' bounds, then the trail ranges'.
+    /// An edge with no raw range keeps its slot as an arm that reads nothing (<c>WHERE false</c>), because the first arm names the columns.
     /// </summary>
     internal static string BuildSql(Plan plan)
     {

@@ -18,24 +18,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores <c>auto_explain</c> plans fetched from the RDS log API into <c>collect.pg_plan_capture</c>
-/// (#2538) — the managed-PostgreSQL half of plan capture.
-///
-/// <para><b>Why this is not a collector.</b> Every collector in this product is
-/// <c>BuildQuery</c> → <c>DbDataReader</c> → rows. There is no reader here: the text arrives from an AWS
-/// API over HTTPS, with no database connection to the target involved at all. Forcing that through a
-/// SQL-shaped framework would mean a fake reader wrapping an HTTP response, which is more machinery and
-/// less honesty than a small component that says what it is.</para>
-///
-/// <para><b>What it deliberately does NOT duplicate.</b> Parsing, redaction and hashing come from
-/// <c>PgPlanLogParser</c>, shared with the <c>pg_read_file</c> route — the redaction living in one place is
-/// the whole reason that type exists. The WRITE goes through <c>PgCollectorRowWriter</c> and
-/// <c>PgPlanCaptureCollector</c>'s own definition, so the column order, the COPY command and the standard
-/// prefix are the collector's rather than a second opinion about them. This adds a source, not a schema.</para>
-///
-/// <para><b>Failure is per target and non-fatal.</b> A missing IAM permission, a cluster mid-failover, or a
-/// reader endpoint someone pointed at by mistake are all ordinary states, and none of them should stop the
-/// other targets — or the rest of the cycle — from collecting.</para>
+/// Stores <c>auto_explain</c> plans fetched from the RDS log API into <c>collect.pg_plan_capture</c> (#2538), the
+/// managed-PostgreSQL half of plan capture. It is not a collector because the text arrives over HTTPS with no database
+/// connection to the target. Parsing, redaction and hashing come from <c>PgPlanLogParser</c>, shared with the
+/// <c>pg_read_file</c> route, and the write goes through <c>PgCollectorRowWriter</c> and <c>PgPlanCaptureCollector</c>'s
+/// definition. Failure is per target and non-fatal: a missing IAM permission, a failover or a reader endpoint must not stop
+/// the other targets.
 /// </summary>
 public sealed class RdsPlanIngestor
 {
@@ -47,18 +35,12 @@ public sealed class RdsPlanIngestor
     /// them in memory only (a test that does not need a store).</summary>
     private readonly RdsResumeStore? _resume;
 
-    /// <summary>
-    /// The csvlog partial-record carry (#4053 part c3), the same <see cref="RdsCsvlogCarryBook"/>
-    /// <see cref="RdsDeadlockIngestor"/> and <see cref="RdsLogEventIngestor"/> each keep — this ingestor's
-    /// own book, never shared with another, for the reason <see cref="RdsLogSource"/>'s own marker remark
-    /// gives.
-    /// </summary>
+    /// <summary>The csvlog partial-record carry (#4053 part c3). This ingestor's own book, never shared (see <see cref="RdsLogSource"/>).</summary>
     private readonly RdsCsvlogCarryBook _csvCarry = new();
 
     /// <summary>
     /// The plan a stderr portion ended inside, held for the next portion (#7186). The portion call is consume-once, so a
-    /// plan cut at a portion's end was lost: the first half failed to parse and the second half arrived with no header.
-    /// The same carry the deadlock route keeps (#4735), one book per ingestor.
+    /// plan cut at a portion's end would fail to parse and its second half would arrive with no header.
     /// </summary>
     private readonly RdsDeadlockCarryBook _planCarry = new();
 
@@ -83,17 +65,12 @@ public sealed class RdsPlanIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means this transport does not apply
-    /// to that target — it uses the <c>pg_read_file</c> route instead — and the outcome says so rather than
-    /// reporting an empty log (#3017).</param>
-    /// <returns>Rows stored and whether the log was reached at all. Reaching it and finding nothing is a
-    /// real statement about the log; not reaching it is not, and
-    /// <see cref="RdsIngestOutcome.SourceReached"/> is what keeps the runner from making one.</returns>
-    /// <param name="pgLogUsesCsvlog">#4053 part c3: whether the target's <c>log_destination</c> includes
-    /// <c>csvlog</c>, read by the caller the same way <see cref="RdsDeadlockIngestor"/>'s own
-    /// <c>pgLogUsesCsvlog</c> parameter is (#4053 part c2) — this ingestor reaches the log through the AWS
-    /// API, so it has no connection of its own to probe with. True reads the newest <c>.csv</c> file
-    /// through the shared <see cref="RdsCsvlogCarry"/> carry instead of the stderr file; false is today's
-    /// stderr route, unchanged.</param>
+    /// (the <c>pg_read_file</c> route is used) and the outcome says so rather than reporting an empty log (#3017).</param>
+    /// <returns>Rows stored and whether the log was reached at all. <see cref="RdsIngestOutcome.SourceReached"/> keeps
+    /// the runner from claiming an empty log when nothing was read.</returns>
+    /// <param name="pgLogUsesCsvlog">#4053 part c3: whether the target's <c>log_destination</c> includes <c>csvlog</c>,
+    /// read by the caller because this ingestor has no connection to probe with. True reads the newest <c>.csv</c> file
+    /// through the shared <see cref="RdsCsvlogCarry"/> carry instead of the stderr file.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
@@ -217,7 +194,7 @@ public sealed class RdsPlanIngestor
            ends inside can never be finished. */
         var moreCanArrive = !chunk.Value.ReadAgain || chunk.Value.MoreAvailable;
 
-        var (written, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan) = await StoreAsync(
+        var (written, portionDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, pgLogUsesCsvlog, carry, chunk.Value.MoreAvailable,
             heldPlan, moreCanArrive, store, cancellationToken);
 
@@ -233,14 +210,18 @@ public sealed class RdsPlanIngestor
 
         var resumeAdvanced = !string.IsNullOrEmpty(chunk.Value.Resume.Marker);
 
-        if (carryKey is not null && resumeAdvanced)
+        var csvDiscards = default(CsvDiscardCounts);
+
+        /* A chunk that moved the position to the next file is never read again, so its csvlog carry commits with it (#12520).
+           The portion's discards and the rotation drop count only with that commit (#12603). */
+        if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvRecordsDiscarded += _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation);
+            csvDiscards = portionDiscards with { RotationDrop = _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation) };
         }
 
         /* The held plan moves with the marker, and only when it advanced: on a replay the same chunk comes back, and
            holding its tail twice would glue it onto itself (#7186). */
-        if (planKey is not null && resumeAdvanced)
+        if (planKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             _planCarry.Commit(planKey, planFileName, nextPlan);
         }
@@ -258,17 +239,16 @@ public sealed class RdsPlanIngestor
             await store.TimeAsync(() => _resume.SaveAsync(serverId, kind, chunk.Value.Resume, cancellationToken));
         }
 
-        return (RdsIngestOutcome.Read(written, csvRecordsDiscarded: csvRecordsDiscarded, forgedCaptures: forgedCaptures,
-            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing), chunk.Value.ReadAgain);
+        return (RdsIngestOutcome.Read(written, csvRecordsDiscarded: csvDiscards.Total, forgedCaptures: forgedCaptures,
+            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing, csvDiscards: csvDiscards,
+            unreadablePlans: unreadablePlans), chunk.Value.ReadAgain);
     }
 
     /// <summary>
-    /// Parse a chunk and store what it held, or throw. Split out so the resume marker has exactly one
-    /// commit point above it: every way this can decline to store rows — empty text, a slab no plan
-    /// threshold was crossed in — is a legitimate zero that loses nothing, and every way it can FAIL leaves
-    /// via an exception rather than a zero the caller would have to tell apart from those.
+    /// Parse a chunk and store what it held, or throw. The resume marker has one commit point above this: empty text or a
+    /// chunk where no plan threshold was crossed is a legitimate zero, and every failure leaves via an exception.
     /// </summary>
-    private async Task<(int Written, int CsvRecordsDiscarded, int ForgedCaptures, RdsCsvlogCarry.CsvCarry NextCarry, string NextPlan)> StoreAsync(
+    private async Task<(int Written, CsvDiscardCounts CsvDiscards, int ForgedCaptures, int UnreadablePlans, RdsCsvlogCarry.CsvCarry NextCarry, string NextPlan)> StoreAsync(
         int serverId,
         string storageName,
         string text,
@@ -280,8 +260,9 @@ public sealed class RdsPlanIngestor
         RdsStorePhase store,
         CancellationToken cancellationToken)
     {
-        var csvRecordsDiscarded = 0;
+        var csvDiscards = default(CsvDiscardCounts);
         var forgedCaptures = 0;
+        var unreadablePlans = 0;
         var nextCarry = RdsCsvlogCarry.CsvCarry.Empty;
         var nextPlan = string.Empty;
         List<PgPlanCaptureCollector.Row> rows;
@@ -290,29 +271,29 @@ public sealed class RdsPlanIngestor
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(carry.Partial))
             {
-                return (0, 0, 0, carry, nextPlan);
+                return (0, default, 0, 0, carry, nextPlan);
             }
 
             var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
-            csvRecordsDiscarded = portion.RecordsDiscarded;
+            csvDiscards = portion.Discards;
             nextCarry = portion.Next;
 
-            rows = PgPlanCaptureCollector.PlanRowsFromCsvEntries(portion.Entries, out forgedCaptures);
+            rows = PgPlanCaptureCollector.PlanRowsFromCsvEntries(portion.Entries, out forgedCaptures, out unreadablePlans);
 
             if (rows.Count == 0)
             {
                 /* A csv portion with no plan in it is the ordinary case on a server whose threshold nothing
                    crossed. Not worth a log line every cycle. */
-                return (0, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+                return (0, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
             }
 
             var written = await store.TimeAsync(() => WriteAsync(serverId, storageName, rows, cancellationToken));
-            return (written, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+            return (written, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
         }
 
         if (string.IsNullOrEmpty(text) && heldPlan.Length == 0)
         {
-            return (0, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+            return (0, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
         }
 
         /* The held plan goes through Step even when the chunk is empty, because the last chunk of a rotated file is often
@@ -328,13 +309,13 @@ public sealed class RdsPlanIngestor
                 storageName);
         }
 
-        var plans = PgPlanLogParser.Extract(stderrPortion.Text);
+        var plans = PgPlanLogParser.Extract(stderrPortion.Text, out unreadablePlans);
 
         if (plans.Count == 0)
         {
             /* A log slab with no plans in it is the ordinary case on a server whose threshold nothing
                crossed. Not worth a log line every cycle. */
-            return (0, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+            return (0, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
         }
 
         rows = new List<PgPlanCaptureCollector.Row>(plans.Count);
@@ -351,7 +332,7 @@ public sealed class RdsPlanIngestor
         }
 
         var stderrWritten = await store.TimeAsync(() => WriteAsync(serverId, storageName, rows, cancellationToken));
-        return (stderrWritten, csvRecordsDiscarded, forgedCaptures, nextCarry, nextPlan);
+        return (stderrWritten, csvDiscards, forgedCaptures, unreadablePlans, nextCarry, nextPlan);
     }
 
     /// <summary>

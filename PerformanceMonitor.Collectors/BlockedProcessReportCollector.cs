@@ -18,22 +18,13 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Blocked-process reports from the app-managed PerformanceMonitor_BlockedProcess XE ring-buffer
-/// session. Extracted verbatim from Lite's RemoteCollectorService.BlockedProcessReport.cs: the
-/// server- vs database-scoped ring-buffer read, the server-side wait_resource → contentious
-/// object resolution (KEY via sys.partitions, PAGE/RID via sys.dm_db_page_info on 2019+/Azure,
-/// mirroring sp_HumanEventsBlockViewer so the #1140 dedup fingerprint agrees across apps), the
-/// event_time watermark that keeps ring-buffer lingerers from re-inserting (CollectorContext.EventFallbackWindow),
-/// and the C# blocked-process-report XML parse (read phase). Since #1865 a row the resolution could
-/// not name says WHY in its own label — the permission posture screened before it is attempted, the
-/// reallocated page reported once through the payload probe-failure channel. Session lifecycle — including the
-/// blocked-process-threshold sp_configure bootstrap — stays host-side; the session name lives
-/// here so the reader and the lifecycle can never disagree on it.
+/// Blocked-process reports from the app-managed PerformanceMonitor_BlockedProcess XE ring-buffer session. wait_resource is
+/// resolved server-side the way sp_HumanEventsBlockViewer does it, so the #1140 dedup fingerprint agrees across apps. An
+/// event_time watermark stops ring-buffer lingerers re-inserting (<see cref="CollectorContext.EventFallbackWindow"/>), and an
+/// unnamed row says why in its label (#1865). Session lifecycle stays host-side.
 ///
-/// <para>#3307: either side's statement can arrive as <c>Proc [Database Id = N Object Id = M]</c> — SQL
-/// Server has no batch text to write for an RPC — and the read notes the ids so
-/// <see cref="BuildSupplementalQuery"/> can resolve them to <c>schema.object</c> in one lookup per cycle,
-/// through the same <see cref="ProcPlaceholder"/> helper <c>deadlocks</c> uses.</para>
+/// <para>#3307: an RPC has no batch text, so a statement can arrive as <c>Proc [Database Id = N Object Id = M]</c>.
+/// <see cref="BuildSupplementalQuery"/> resolves the ids through <see cref="ProcPlaceholder"/>.</para>
 /// </summary>
 public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<BlockedProcessReportCollector.Row>
 {
@@ -117,13 +108,9 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
     public override bool AppliesTo(CollectorTargetInfo target) => CollectorTargetInfo.XeSessionSupported(target);
 
     /// <summary>
-    /// Azure SQL DB capture is a database-scoped session per monitored database (#1535 — a single
-    /// session only ever saw the connection's own database). The host ensures the session per
-    /// database and this read then runs per database, exactly like the other Azure per-database
-    /// collectors. The per-database contentious-object resolution degrades exactly as the
-    /// single-database form did: cross-database lookups that can't run on Azure fall to the
-    /// labeled-Unresolved sentinel via the existing TRY/CATCH guards, which since #1865 carry the
-    /// reason for the fall in the label itself.
+    /// Azure SQL DB capture is a database-scoped session per monitored database (#1535), so the read runs per database. Contentious-object
+    /// resolution that cannot run cross-database on Azure falls to the labeled-Unresolved sentinel via the TRY/CATCH guards, with the
+    /// reason in the label (#1865).
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
@@ -131,42 +118,24 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
        master out instead of counting its "XE session is not running" as a failed database every sweep. */
     public override bool SkipsMasterDatabase => true;
 
-    /// <summary>
-    /// Per-database watermark for the per-database sessions (database_name is the blocked
-    /// process's currentdbname, parsed since the column's introduction): each database's ring
-    /// buffer dispatches independently, so one database's newer report must not watermark past
-    /// another's older one.
-    /// </summary>
+    /// <summary>Per-database watermark (database_name is the blocked process's currentdbname): each database's ring buffer dispatches independently, so one database's newer report must not watermark past another's older one.</summary>
     public override string? PerDatabaseWatermarkColumn => "database_name";
 
     /// <summary>
-    /// The dedicated session's own delivered-event counter (#4200), carried per server or, on Azure SQL
-    /// DB, per database via <see cref="XeShredGate.KeyFor"/> -- the sibling of <see cref="WatermarkColumn"/>
-    /// for the "did anything arrive?" fact no MAX() over the collected rows can answer when the answer is
-    /// no. See <see cref="XeShredGate"/> for why the counter is exact and which shapes always shred.
+    /// The dedicated session's delivered-event counter (#4200), per server or per database on Azure SQL DB via
+    /// <see cref="XeShredGate.KeyFor"/>: the "did anything arrive?" fact no MAX() over the collected rows can answer when the
+    /// answer is no. See <see cref="XeShredGate"/>.
     /// </summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, RingBufferLossAccounting.StateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, RingBufferLossAccounting.StateKey, LastReadState.StateKey };
 
     /// <summary>
-    /// This collector's object-resolution cursors return, after the payload, the per-database lookups
-    /// they attempted and lost (#1865). Deliberately NOT every failure: the two causes behind an
-    /// <c>Unresolved:</c> row want opposite responses, and only one of them is news.
+    /// The resolution cursors return, after the payload, the per-database lookups they attempted and lost (#1865), such as a page
+    /// reallocated before this read (transient, and labelled on its row too).
     ///
-    /// <para>A login with no metadata access to the contended database is a PERMISSION POSTURE — true
-    /// again on the next cycle and the one after — and these cursors run per contended database on
-    /// every blocked-process cycle, so routing it here would be a permanent note plus a warning burst
-    /// every five minutes for something that is not changing. That is the burst #1854 had to add
-    /// <c>HAS_DBACCESS</c> to <c>query_store</c>'s enumeration to stop. So the posture is screened
-    /// before it is ever attempted and answers on the ROW instead, in the <c>Unresolved: … (no
-    /// metadata access)</c> label an operator is already looking at; it reaches this channel zero
-    /// times, not once per database per cycle. A page that was reallocated between the event firing
-    /// and this read is the opposite — transient, unpredictable, and worth saying — so it rides the
-    /// channel with its cause already named, and labels its row too.</para>
+    /// <para>A login with no metadata access holds every cycle, so it is screened before the attempt and only labels its row
+    /// <c>(no metadata access)</c>: reporting it here would warn every cycle (#1854).</para>
     ///
-    /// <para>Not consulted on the Azure SQL DB path, which runs per database and reads through its own
-    /// contract (see <see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>): the trailing set is
-    /// still emitted there and simply goes unread. The labels — the part of #1865 an operator reads —
-    /// are produced by the same batch and are unaffected.</para>
+    /// <para>The Azure SQL DB path emits the set but does not read it (<see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>).</para>
     /// </summary>
     public override bool EmitsProbeFailures => true;
 
@@ -223,6 +192,10 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
 
         string query = $@"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+/* A #temp table of the same name left on this connection is dropped first (#12725). */
+IF OBJECT_ID(N'tempdb..#bpr') IS NOT NULL DROP TABLE #bpr;
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
 
 DECLARE
     @product_version integer =
@@ -774,6 +747,36 @@ BEGIN
 END;
 
 /* Format (plain schema.object) + label; the event object_id is the fallback, then the Unresolved sentinel. */
+/* #12635: the names are read once per object, without waiting behind the DDL that holds it. */
+CREATE TABLE
+    #locked_objects
+(
+    database_id integer NOT NULL,
+    object_id integer NOT NULL,
+    schema_name sysname NULL,
+    object_name sysname NULL
+);
+
+INSERT
+    #locked_objects
+(
+    database_id,
+    object_id
+)
+SELECT
+    b.resource_database_id,
+    b.resource_object_id
+FROM #bpr AS b
+WHERE b.resource_object_id > 0
+AND   b.resource_database_id IS NOT NULL
+UNION
+SELECT
+    b.database_id,
+    b.object_id
+FROM #bpr AS b
+WHERE b.object_id > 0
+AND   b.database_id IS NOT NULL;
+{LockSafeObjectNames.ResolveBatch}
 UPDATE
     b
 SET
@@ -781,24 +784,12 @@ SET
         COALESCE
         (
             CASE
-                WHEN b.resource_object_id > 0
-                AND  OBJECT_NAME(b.resource_object_id, b.resource_database_id) IS NOT NULL
-                THEN CONCAT
-                     (
-                         OBJECT_SCHEMA_NAME(b.resource_object_id, b.resource_database_id),
-                         N'.',
-                         OBJECT_NAME(b.resource_object_id, b.resource_database_id)
-                     )
+                WHEN lr.object_name IS NOT NULL
+                THEN CONCAT(lr.schema_name, N'.', lr.object_name)
             END,
             CASE
-                WHEN b.object_id > 0
-                AND  OBJECT_NAME(b.object_id, b.database_id) IS NOT NULL
-                THEN CONCAT
-                     (
-                         OBJECT_SCHEMA_NAME(b.object_id, b.database_id),
-                         N'.',
-                         OBJECT_NAME(b.object_id, b.database_id)
-                     )
+                WHEN le.object_name IS NOT NULL
+                THEN CONCAT(le.schema_name, N'.', le.object_name)
             END,
             N'Unresolved: ' +
             CASE
@@ -824,6 +815,14 @@ SET
             ISNULL(N' (' + b.unresolved_reason + N')', N'')
         )
 FROM #bpr AS b
+LEFT JOIN #locked_objects AS lr
+  ON  lr.database_id = b.resource_database_id
+  AND lr.object_id = b.resource_object_id
+  AND b.resource_object_id > 0
+LEFT JOIN #locked_objects AS le
+  ON  le.database_id = b.database_id
+  AND le.object_id = b.object_id
+  AND b.object_id > 0
 OPTION(RECOMPILE);
 
 SELECT
@@ -862,11 +861,13 @@ SELECT
     error_text
 FROM @probe_failures
 ORDER BY
-    name;";
+    name;
 
-        /* Use the most recent timestamp from the host store as the cutoff, or fall back to
-           CollectorContext.EventFallbackWindow on first run. */
-        var cutoffTime = context.Watermark ?? context.CollectionTime - CollectorContext.EventFallbackWindow;
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
+IF OBJECT_ID(N'tempdb..#bpr') IS NOT NULL DROP TABLE #bpr;";
+
+        /* The newest stored event, or with none the last successful read less the window. */
+        var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
         /* #4200: the prior cycle's own read of the target's execution_count, per server or (Azure SQL
            DB) per database -- null on a first run, a restarted host, or a store that lost the row, all
@@ -889,14 +890,10 @@ ORDER BY
     }
 
     /// <summary>
-    /// A best-effort execution-plan lookup for one side of a blocked-process report, spliced into the
-    /// final projection only when CapturePlanXml is set. Shreds that side's executionStack frames from
-    /// the stored report XML and, walking top-of-stack first, returns the first frame whose
-    /// (sql_handle, statement offsets) still resolves to a cached statement plan via
-    /// sys.dm_exec_query_stats → sys.dm_exec_text_query_plan — the exact pair the #880 live "View Plan"
-    /// uses. OUTER APPLY returning one nullable value, so it never multiplies or drops #bpr rows.
-    /// <paramref name="processNode"/> is "blocked-process" or "blocking-process"; <paramref name="alias"/>
-    /// is the APPLY alias the SELECT reads (bqp / kqp).
+    /// Best-effort plan lookup for one side of a report, spliced in only when CapturePlanXml is set. Takes the first executionStack
+    /// frame, top first, that still resolves to a cached plan (the pair the #880 "View Plan" uses). OUTER APPLY returns one nullable
+    /// value, so it never multiplies or drops #bpr rows. <paramref name="processNode"/> is "blocked-process" or "blocking-process",
+    /// and <paramref name="alias"/> is the APPLY alias the SELECT reads.
     /// </summary>
     private static string BuildPlanResolutionApply(string processNode, string alias) => $@"
 OUTER APPLY
@@ -1079,6 +1076,8 @@ OUTER APPLY
             rows.Add(parsed);
         }
 
+        var thresholdOff = false;
+
         /* #4200: the gate's own trailing result set (rows, THEN this, THEN the probe-failure set the
            host reads separately) -- always one row, whichever branch BuildQuery's IF took, so
            PendingState carries forward exactly what THIS cycle observed regardless of whether it
@@ -1096,6 +1095,7 @@ OUTER APPLY
                 && Convert.ToInt32(reader.GetValue(ThresholdOrdinal), CultureInfo.InvariantCulture) == 0)
             {
                 context.Measure(ThresholdOffMeasurement, 1);
+                thresholdOff = true;
             }
             else
             {
@@ -1116,6 +1116,12 @@ OUTER APPLY
             }
         }
 
+        /* A run at threshold 0 read nothing of the session, so it is not a read. */
+        if (!thresholdOff)
+        {
+            LastReadState.Stage(context, context.CollectionTime);
+        }
+
         /* Measure() ACCUMULATES a repeated label, which is what makes this correct on the per-database
            shape: RunsPerDatabase is true on Azure SQL DB, so the host calls this method once per database
            against the one context, and the cycle reports the sum rather than the last database's slice. */
@@ -1128,19 +1134,13 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// One batched <c>OBJECT_SCHEMA_NAME</c>/<c>OBJECT_NAME</c> lookup for every
-    /// <c>Proc [Database Id = N Object Id = M]</c> this cycle's reports carried on either side (#3307), or
-    /// null when none did. Shares <see cref="ProcPlaceholder"/> with <c>deadlocks</c>: both surfaces shred
-    /// <c>&lt;inputbuf&gt;</c> client-side, so one helper genuinely serves both.
+    /// One batched <c>OBJECT_SCHEMA_NAME</c>/<c>OBJECT_NAME</c> lookup for every <c>Proc [Database Id = N Object Id = M]</c> this
+    /// cycle's reports carried (#3307), or null when none did. Shares <see cref="ProcPlaceholder"/> with <c>deadlocks</c>.
     /// </summary>
     public override CollectorQuery? BuildSupplementalQuery(CollectorContext context)
         => ProcPlaceholder.BuildResolutionQuery(context.ProcPlaceholderIds);
 
-    /// <summary>
-    /// Rewrites the placeholder to <c>schema.object</c> on both sides of every report the lookup answered
-    /// for, and leaves the rest alone. A pair the target could not resolve is absent from the map, so its
-    /// raw placeholder survives rather than the field going blank.
-    /// </summary>
+    /// <summary>Rewrites the placeholder to <c>schema.object</c> on both sides of every report the lookup answered for. A pair the target could not resolve keeps its raw placeholder.</summary>
     public override async ValueTask ApplySupplementalAsync(List<Row> rows, DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var resolved = await ProcPlaceholder.ReadResolutionsAsync(reader, cancellationToken);
@@ -1206,11 +1206,7 @@ OUTER APPLY
             .Value(row.BlockingOpenTransactionCount);    /* #7497: appended last so a pre-V241 store comes up to shape with one ADD COLUMN */
     }
 
-    /// <summary>
-    /// Parses a blocked-process-report XML fragment into a row (reader-side fields left unset).
-    /// XML structure: &lt;blocked-process-report&gt;&lt;blocked-process&gt;&lt;process ...&gt;&lt;inputbuf&gt;...
-    ///                 &lt;blocking-process&gt;&lt;process ...&gt;&lt;inputbuf&gt;...
-    /// </summary>
+    /// <summary>Parses a blocked-process-report XML fragment into a row, reader-side fields left unset.</summary>
     public static Row? ParseReportXml(string xml, DateTime? eventTime)
     {
         try

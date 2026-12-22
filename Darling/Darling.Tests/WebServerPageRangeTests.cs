@@ -428,15 +428,9 @@ public sealed class WebServerPageRangeTests
     [Fact]
     public void TheReadsWithoutAsOf_AreTheCatalogsWindowedReadsThatTakeNone()
     {
-        var catalog = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        /* An entry runs from its `["name"] = R(` to the next entry's start (or the end of the file), so one that wraps
-           over several lines is read whole. */
-        var starts = Regex.Matches(catalog, @"\[""(\w+)""\] = R\(").ToArray();
-        var entries = starts.Select((m, i) => (Name: m.Groups[1].Value, Body: catalog[m.Index..(i + 1 < starts.Length ? starts[i + 1].Index : catalog.Length)])).ToArray();
-        Assert.True(entries.Length > 100, "The read catalog's entries were not found.");
-        var windowedWithoutAsOf = entries
-            .Where(e => e.Body.Contains("PHours(", System.StringComparison.Ordinal) && !e.Body.Contains("PAsOf()", System.StringComparison.Ordinal))
-            .Select(e => e.Name)
+        var windowedWithoutAsOf = DarlingWebEndpoints.CatalogDescriptors
+            .Where(e => e.Value.Params.Any(p => p.Name == "hours") && !e.Value.Params.Any(p => p.Name == "as_of"))
+            .Select(e => e.Key)
             .OrderBy(n => n, System.StringComparer.Ordinal)
             .ToArray();
         Assert.NotEmpty(windowedWithoutAsOf);

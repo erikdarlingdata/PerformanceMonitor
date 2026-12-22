@@ -20,14 +20,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The prepare step and the write step of the plan tools (#7108, child d0 of #6980): force and unforce, evict, recompile, plan guide create and plan guide drop.
-/// <para><b>Prepare</b> runs every check the tool ran inline before it wrote: the store owner's server row, the excluded database, the server's state read,
-/// the block reason and the executor's dry run. It takes stored facts (the server id and the parsed target fields) and a permit, never the
-/// <c>agent_action</c> text, and it returns the facts that decide the change (see <see cref="PlanPrepared{T}"/>). A refusal is journaled through the
-/// <see cref="PlanRefusalSink"/> the caller passes, so the agent's path journals as it always did and a later caller can journal elsewhere.</para>
-/// <para><b>Write</b> takes those facts and makes the change. Where the design's binding table says the write checks the statement, it builds the
-/// statement from the permit's own target and refuses with <see cref="StatementChanged"/> when it is not the prepared one. The tools call prepare
-/// and then write, so every tool answers as it did before the split.</para>
+/// The prepare and write steps of the plan tools (#7108, #6980): force, unforce, evict, recompile, plan guide create and drop.
+/// <para>Prepare runs every pre-write check and returns the facts that decide the change (<see cref="PlanPrepared{T}"/>). It
+/// takes stored facts and a permit, never the <c>agent_action</c> text, and journals a refusal via
+/// <see cref="PlanRefusalSink"/>.</para>
+/// <para>Write takes those facts and makes the change. Where the binding table says the write checks the statement, it builds it
+/// from the permit's own target and refuses with <see cref="StatementChanged"/> if it is not the prepared one.</para>
 /// </summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
@@ -38,10 +36,9 @@ public sealed partial class DarlingMcpPlanForceTools
     internal delegate Task PlanRefusalSink(string reason, CancellationToken ct);
 
     /// <summary>
-    /// What a prepare step returns. <see cref="Facts"/> is set when every check passed; <see cref="Executor"/> is the executor the write step uses.
-    /// <see cref="Answer"/> is the answer the tool gives now: always set for a refusal or a failure, and set for a passed dry run when the caller asked for one.
-    /// <see cref="Permit"/> is the permit the write runs with when the prepare step changed it: a force or unforce runs in the database as the store spells it,
-    /// so a caller's spelling that differs by case alone is replaced. Null when the permit passed in is the one to write with.
+    /// What a prepare step returns. <see cref="Facts"/> is set when every check passed and <see cref="Executor"/> is the one the write uses. <see cref="Answer"/> is
+    /// set for a refusal or failure, and for a passed dry run when the caller asked for one. <see cref="Permit"/> is set when the prepare step changed it (a force
+    /// runs in the database as the store spells it, replacing a spelling that differs by case alone), else null.
     /// </summary>
     internal sealed record PlanPrepared<T>(T? Facts, SqlServerRemediationExecutor? Executor, string? Answer, ServerActionPermit? Permit = null) where T : class
     {
@@ -119,10 +116,10 @@ public sealed partial class DarlingMcpPlanForceTools
     internal sealed record CollectedPlan(string Database, string? QueryHash, string? QueryPlanHash = null);
 
     /// <summary>
-    /// The databases of one server whose collected Query Store rows hold the (query_id, plan_id) pair, with each distinct <c>query_hash</c> and <c>query_plan_hash</c>
-    /// those rows carry: the raw <c>query_store_stats</c> rows and the <c>query_store_interval_wide</c> table, which keeps
-    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> days. A pair whose rows have aged out of both is not collected. A plan_id the store collected
-    /// under two <c>query_plan_hash</c> values (Query Store reuses an id after its ids restart) comes back as one row per hash.
+    /// The databases of one server whose collected Query Store rows hold the (query_id, plan_id) pair, with each distinct <c>query_hash</c> and
+    /// <c>query_plan_hash</c>: the raw <c>query_store_stats</c> rows and <c>query_store_interval_wide</c>, which keeps
+    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> days. A plan_id collected under two <c>query_plan_hash</c> values (Query Store reuses an id after
+    /// its ids restart) comes back as one row per hash.
     /// </summary>
     internal const string CollectedPlanDatabasesSql = @"
 SELECT database_name, query_hash, query_plan_hash FROM collect.query_store_stats WHERE server_id = $1 AND query_id = $2 AND plan_id = $3
@@ -160,18 +157,16 @@ ORDER BY database_name, query_hash, query_plan_hash";
     internal const string PlanHashNotExpected = "plan_hash_not_expected";
 
     /// <summary>
-    /// The force's plan-hash check, on the plan the server has behind the plan_id (<paramref name="liveHash"/>), against the <c>query_plan_hash</c> values the store
-    /// collected for the (database, query_id, plan_id) triple (<paramref name="collectedHashes"/>) and the plan the call named (<paramref name="expectedHash"/>, null
-    /// when it named none). Hashes are the <c>0x</c> text on every side, compared with case ignored, as <see cref="CollectedQueryMatches"/> compares a query_hash.
+    /// The force's plan-hash check: the server's hash for the plan_id (<paramref name="liveHash"/>) against the hashes the store
+    /// collected (<paramref name="collectedHashes"/>) and the call's (<paramref name="expectedHash"/>, or null), ignoring case.
     /// <list type="bullet">
     /// <item>A named hash that is not the live one refuses (<see cref="PlanHashNotExpected"/>).</item>
     /// <item>A live hash that is none of the collected ones refuses (<see cref="PlanHashChanged"/>).</item>
-    /// <item>A triple collected under two or more hashes refuses unless the call named the live one (<see cref="PlanHashAmbiguous"/>).</item>
+    /// <item>A triple collected under two or more hashes refuses unless the call named the live one
+    /// (<see cref="PlanHashAmbiguous"/>).</item>
     /// </list>
-    /// No live hash (the plan is not on the server, which the block check refuses on its own, or the server reports none for it) and no collected hash (every row
-    /// carries none, so the store says nothing about which plan the triple belonged to) leave nothing to compare, so a call that names no hash is not refused for them.
-    /// A call that names a hash is never run on a plan nothing confirms: with no live hash it is refused as <see cref="PlanHashNotExpected"/>, and with no collected
-    /// hash as <see cref="PlanHashChanged"/>, the live hash being none of the collected ones.
+    /// With no live or no collected hash, a call naming no hash is not refused. A call naming one never runs on an unconfirmed
+    /// plan: no live hash refuses as <see cref="PlanHashNotExpected"/>, no collected hash as <see cref="PlanHashChanged"/>.
     /// </summary>
     internal static (string Reason, string Message)? PlanHashRefusal(string serverDisplayName, string database, long queryId, long planId,
         IEnumerable<string?> collectedHashes, string? liveHash, string? expectedHash)
@@ -199,18 +194,17 @@ ORDER BY database_name, query_hash, query_plan_hash";
     }
 
     /// <summary>
-    /// The plan a force proposal stores for its press, after <see cref="PlanHashRefusal"/> passed: the hash the call named, else the live hash when the collected rows carry
-    /// it. The press runs the plan-hash check with it as the named hash, so a plan_id that names another plan by the press is refused as plan_hash_not_expected even when
-    /// the rows of the proposal's plan have aged out of the store. A live hash the collected rows do not carry (they carry none) is not stored: the press would refuse it
-    /// as a hash the store cannot check, where the call that named none runs.
+    /// The plan hash a force proposal stores for its press, after <see cref="PlanHashRefusal"/> passed: the hash the call named, else the live hash when the
+    /// collected rows carry it. The press runs the check with it as the named hash, so a plan_id that names another plan at the press is refused even when the
+    /// proposal's rows have aged out of the store. A live hash the rows do not carry is not stored, or the press would refuse a call that named none.
     /// </summary>
     internal static string? ProposalPlanHashFor(string? expectedHash, string? liveHash, IEnumerable<string?> collectedHashes) =>
         expectedHash ?? (liveHash is not null && collectedHashes.Any(hash => string.Equals(hash, liveHash, StringComparison.OrdinalIgnoreCase)) ? liveHash : null);
 
     /// <summary>
     /// Whether the query the server has behind the ids is one the store collected the pair for: true when <paramref name="serverHash"/> equals one of
-    /// <paramref name="collectedHashes"/> (the <c>0x</c> text on both sides, case ignored), and when either side has no hash to compare (no collected row
-    /// carries one, or the server has no row for the query, which the server-state check refuses on its own).
+    /// <paramref name="collectedHashes"/> (the <c>0x</c> text, ignoring case), or when either side has no hash to compare (the server-state check refuses a
+    /// missing query on its own).
     /// </summary>
     internal static bool CollectedQueryMatches(IEnumerable<string?> collectedHashes, string? serverHash)
     {
@@ -224,9 +218,8 @@ ORDER BY database_name, query_hash, query_plan_hash";
         $"The query behind query_id {queryId} in {database} on {serverDisplayName} is not the one Darling collected plan {planId} for: the server's query_hash is {serverHash}, and the collected rows carry {string.Join(", ", collectedHashes.Where(hash => hash is not null).Distinct(StringComparer.OrdinalIgnoreCase))}. Query Store ids restart when a database is restored or re-created, so the same query_id and plan_id now name another query's plan. Read the query again with get_query_store_top and pass the ids from a current row. Nothing was run.";
 
     /// <summary>
-    /// The collected spelling of <paramref name="database"/> among <paramref name="collected"/>: the name that matches exactly, else the one name that matches
-    /// without regard to case. Null when none matches, and when two or more match by case alone and none exactly: on a server whose collation is case-sensitive
-    /// those are two databases, and the caller's spelling picks neither.
+    /// The collected spelling of <paramref name="database"/>: the name that matches exactly, else the one name that matches ignoring case. Null when none
+    /// matches, or when two or more match by case alone (two databases on a case-sensitive collation, and the caller's spelling picks neither).
     /// </summary>
     internal static string? CollectedSpelling(IReadOnlyList<string> collected, string database)
     {
@@ -254,13 +247,12 @@ ORDER BY database_name, query_hash, query_plan_hash";
     }
 
     /// <summary>
-    /// <paramref name="postgres"/> is the store's read data source: its collected Query Store rows decide whether <paramref name="database"/>, <paramref name="queryId"/> and
-    /// <paramref name="planId"/> name one plan Darling collected on this server, before the server is read. The server is then read, and written, in the database
-    /// as the store spells it: the returned <see cref="PlanPrepared{T}.Permit"/> carries that spelling when the caller's differs from it by case alone. The server's
-    /// <c>query_hash</c> must be one the collected rows carry (<see cref="PlanQueryChanged"/> otherwise), so ids a restore renumbered reach no other query's plan.
-    /// <para>A force also checks the plan: the server's <c>query_plan_hash</c> for the plan_id must be one the collected rows carry under that plan_id, and when the
-    /// store collected the plan_id under two or more hashes the call must name the live one in <paramref name="expectedPlanHash"/> (<see cref="PlanHashRefusal"/>).
-    /// An unforce runs no plan-hash check: removing a force is the way back and stays open.</para>
+    /// The store's collected Query Store rows (<paramref name="postgres"/>) must name <paramref name="database"/>,
+    /// <paramref name="queryId"/> and <paramref name="planId"/> as one plan before the server is read, which then uses the store's
+    /// spelling of the database (<see cref="PlanPrepared{T}.Permit"/>). The server's <c>query_hash</c> must be one the rows carry
+    /// (<see cref="PlanQueryChanged"/>), so ids a restore renumbered reach no other query's plan.
+    /// <para>A force also checks the plan hash against <paramref name="expectedPlanHash"/> (<see cref="PlanHashRefusal"/>). An
+    /// unforce runs no plan-hash check: removing a force is the way back and stays open.</para>
     /// </summary>
     internal static async Task<PlanPrepared<ForcePlanFacts>> PrepareForcePlanAsync(NpgsqlDataSource postgres, NpgsqlDataSource owner, ILogger logger, ServerActionPermit permit, int serverId,
         string serverDisplayName, bool force, string database, long queryId, long planId, bool dryRun, PlanRefusalSink onRefusal, string? expectedPlanHash, CancellationToken ct)

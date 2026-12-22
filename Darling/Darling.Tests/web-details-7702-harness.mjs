@@ -143,6 +143,30 @@ try {
   step("kindWords", () => ["r", "i", "t", "m", "x", null].map((k) => pgIo.pgRelationKindWord(k)));
   step("kindCell", () => cells(pgIo.PG_BUFFER_USAGE_COLUMNS, { relation_display: "pg_class", relation_kind: "r", buffer_bytes: 8192, pct_of_pool: 1, dirty_buffers: 0, pct_dirty: 0, avg_usage_count: 3 }).Kind);
 
+  // 7b. The Checkpoints and WAL tab shows an Aurora reply's checkpoint note by the checkpoint tiles (#12148).
+  step("writeStatsNotes", () => [
+    pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: false }),
+    pgIo.pgWriteStatsBlankNote({ postmaster_restarted: false }),
+    pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: true }),
+    pgIo.pgWriteStatsBlankNote({ postmaster_restarted: true }),
+  ]);
+
+  // 7c. The Checkpoints and WAL tab says why the WAL tiles are blank, in the reply's own words (#12393).
+  const walReason = "not_collected: the pg_stat_wal view is missing here, so nothing is collected; read the other tool for it.";
+  const auroraWal = "not_collected: Aurora does not implement pg_stat_wal";
+  const below14Wal = "not_collected: pg_stat_wal was added in PostgreSQL 14 and this server runs 12, so the cluster-wide WAL figures are not available here, while the checkpoint counters beside these are collected.";
+  const noBackend = "not_collected: removed from pg_stat_bgwriter in PostgreSQL 17";
+  step("writeStatsWalNotes", () => [
+    pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: false, wal_availability: auroraWal }),
+    pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: false, wal_records: 10, wal_fpi: 2, wal_availability: null }),
+    pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: true, wal_availability: auroraWal }),
+    pgIo.pgWriteStatsBlankNote({ postmaster_restarted: false, wal_availability: walReason }),
+    pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: true, wal_availability: auroraWal, buffers_backend_availability: noBackend }),
+    pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: true, buffers_backend_availability: noBackend }),
+    pgIo.pgWriteStatsBlankNote({ postmaster_restarted: false, wal_availability: "not_collected" }),
+    pgIo.pgWriteStatsBlankNote({ postmaster_restarted: false, wal_availability: below14Wal }),
+  ]);
+
   // 8. Admin Engine words, on the Servers tab and the Server Actions tab.
   const actions = await load("pages", "admin-server-actions.js");
   const admin = await load("pages", "admin.js");

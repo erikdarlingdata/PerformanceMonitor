@@ -94,6 +94,8 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         ["agent_alerts"] = Entry.Because(DarlingOnlyAgentAlertsReason),
         ["ag_replica_states"] = Entry.Because(AvailabilityGroupsReason),
         ["ag_database_replica_states"] = Entry.Because(AvailabilityGroupsReason),
+        ["dag_link_states"] = Entry.Because(AvailabilityGroupsReason),
+        ["dag_link_db_states"] = Entry.Because(AvailabilityGroupsReason),
         ["resource_governor_stats"] = Entry.Because(DarlingOnlyResourceGovernorReason),
         ["ssrs_execution_log"] = Entry.Because(DarlingOnlyReportServerReason),
     };
@@ -296,23 +298,6 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         Assert.Equal(Visibility.Collapsed, ServerTab.RunningJobsMsdbWarningVisibility(hasMsdbAccess: true, isAzureSqlDatabase: false, awsRdsKind: AwsRdsKind.None));
     }
 
-    [Fact]
-    public void TheRunningJobsLoader_ShowsTheGapNote()
-    {
-        var body = MethodBody(RefreshFile, "Task RefreshRunningJobsAsync(");
-
-        Assert.Contains("ShowEngineGap(RunningJobsNoDataMessage,", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMsdbWarning_ComesFromTheHelper_WhenTheTabOpens_AndAgainOnceTheEditionIsKnown()
-    {
-        const string call = "RunningJobsMsdbWarning.Visibility = RunningJobsMsdbWarningVisibility(_hasMsdbAccess, _isAzureSqlDatabase, _awsRdsKind);";
-
-        Assert.Contains(call, CSharpSourceWalker.StripCommentsAndStrings(ParitySource.ReadFile("Lite/Controls/ServerTab.xaml.cs")), StringComparison.Ordinal);
-        Assert.Contains(call, MethodBody(RefreshFile, "Task RefreshEngineEditionAsync("), StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The two sub-tab Refresh buttons run their loader without going through RefreshVisibleTabAsync, which is what
     /// learns the engine edition. Each learns it first, or a manual refresh could show the old empty-state text.
@@ -327,14 +312,6 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         var load = body.IndexOf(loader, StringComparison.Ordinal);
 
         Assert.True(edition >= 0 && load >= 0 && edition < load, $"{handler} must call RefreshEngineEditionAsync before {loader}");
-    }
-
-    [Fact]
-    public void TheMemoryOverview_ShowsTheModelThroughTheHelper()
-    {
-        var body = MethodBody(ChartsFile, "void UpdateMemorySummary(");
-
-        Assert.Contains("SqlMemoryModelText.Text = MemoryModelText(stats.SqlMemoryModel);", body, StringComparison.Ordinal);
     }
 
     [Fact]

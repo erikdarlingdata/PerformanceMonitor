@@ -12,33 +12,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The single, app-agnostic source of truth for chart COLOR IDENTITY — which color means what
-    /// across Dashboard and Lite. Lives in Common (no ScottPlot / WPF dependency) and therefore
-    /// returns plain hex strings; callers wrap with <c>ScottPlot.Color.FromHex(...)</c> or WPF
-    /// <c>ColorConverter.ConvertFromString(...)</c> as needed (both already used throughout).
-    ///
-    /// Four resolvers, by the rule that keeps both apps consistent:
-    ///   - <see cref="SeriesColor"/>  : a fixed, enumerable-meaning data series (Buffer Pool, SQL CPU, …).
-    ///   - <see cref="AccentColor"/>  : thresholds / pressure-zones / anomaly accents.
-    ///   - <see cref="WaitColor"/>    : a value in the wait taxonomy (use with <see cref="WaitCategory"/>).
-    ///   - <see cref="CyclingColor"/> : an unbounded / data-driven member set (per-DB, per-plan, wait-type
-    ///                                  lists) — assign by a STABLE index (e.g. sorted-key position).
-    ///
-    /// Series/category colors are intentionally CONSTANT across themes; the only per-theme variation is
-    /// a light/CoolBreeze override for the few wait colors that are near-invisible on a light background
-    /// (see <see cref="WaitColor"/>'s <c>lightBackground</c> parameter).
+    /// The one source of chart color identity across Dashboard and Lite: plain hex strings, no ScottPlot or WPF dependency.
+    /// <see cref="SeriesColor"/> is for fixed-meaning series, <see cref="AccentColor"/> for thresholds and accents,
+    /// <see cref="WaitColor"/> for wait categories (<see cref="WaitCategory"/>), <see cref="CyclingColor"/> for unbounded sets
+    /// (assign by a stable sorted-key index). Colors are theme-constant except light overrides for a few wait colors
+    /// (<see cref="WaitColor"/>'s <c>lightBackground</c>).
     /// </summary>
     public static class ChartPalette
     {
-        // ── Cycling palette: validated colorblind-safe categorical ramp ──
-        // Slots 1-8 are the primary ramp, chosen with the dataviz palette validator:
-        // CVD-safe (worst adjacent deltaE ~24) and >= 3:1 contrast on all three chart
-        // surfaces (dark #111217, light #F5F7FA, CoolBreeze #DAE6F0), with no gray-reading
-        // (low-chroma) hues. This is ONE theme-independent list by design (see class
-        // remarks), so the hues are mid-tone cross-theme compromises rather than the
-        // brighter per-theme optima. Slots 9-20 are a chromatic fallback tier: color stops
-        // reliably distinguishing past 8, so many-series charts lean on legends/labels.
-        // Keep the slot 1-8 order; it is the CVD-safety mechanism.
+        // CVD-safe categorical ramp (worst adjacent deltaE ~24), >= 3:1 contrast on all three chart surfaces (dark #111217,
+        // light #F5F7FA, CoolBreeze #DAE6F0), no low-chroma hues. One theme-independent list, so the hues are mid-tone
+        // compromises. Slots 9-20 are a chromatic fallback: colors stop reliably distinguishing past 8, so many-series
+        // charts lean on legends. Keep the slot 1-8 order, it is the CVD-safety mechanism.
         private static readonly string[] Cycling =
         {
             "#2A78D6", "#1BAF7A", "#EDA100", "#008300", "#6C5CE7",
@@ -54,17 +39,10 @@ namespace PerformanceMonitor.Common
         /// <summary>The raw cycling palette (hex), for callers that build their own color arrays.</summary>
         public static IReadOnlyList<string> CyclingPalette => Cycling;
 
-        // ── Fixed-meaning data series ──────────────────────────────────────────────────────
-        // Defines ONE color per named series, applied identically in both apps. This is the fix
-        // for "Buffer Pool is three different colors today" (green in Lite, blue and purple in two
-        // Dashboard charts). Unknown names fall back to stable cycling.
-        //
-        // Identity series draw from the validated Cycling ramp above (co-occurring series in a
-        // given chart are kept on distinct ramp slots). Severity series use reserved status hues
-        // (dataviz good/warning/serious/critical) so a "getting worse" signal never reuses an
-        // identity hue.
-        // A few series are intentional NEUTRALS (a dashed reference line, an inactive/idle state,
-        // an unallocated remainder) and stay low-chroma grey on purpose.
+        // One color per named series, identical in both apps. Unknown names fall back to stable cycling. Identity series draw
+        // from the Cycling ramp (co-occurring series in a chart stay on distinct slots). Severity series use reserved status
+        // hues so a "getting worse" signal never reuses an identity hue. A few series are intentional low-chroma NEUTRALS
+        // (a dashed reference line, an idle state, an unallocated remainder).
         private static readonly Dictionary<string, string> Series =
             new(StringComparer.OrdinalIgnoreCase)
             {
@@ -147,15 +125,11 @@ namespace PerformanceMonitor.Common
         public static string AccentColor(string name)
             => Accents.TryGetValue(name, out var hex) ? hex : "#B0BEC5";
 
-        // ── Wait categories ────────────────────────────────────────────────────────────────
-        // PerformanceStudio's wait-category colors (Themes/DarkTheme.axaml, laid out rather than
-        // picked: erikdarlingdata/PerformanceStudio@161785f). Hue carries the family - greens for
-        // compute, blues for storage and network, warm for contention, grey for "no information" -
-        // and within a family the categories climb a lightness ladder, which is what keeps
-        // neighbours apart under simulated deuteranopia. Every color clears 3:1 contrast against
-        // the dark chart background. Constant across themes EXCEPT the handful flagged
-        // near-invisible on a light background, which get a darker variant when
-        // lightBackground = true (D3).
+        // PerformanceStudio's wait-category colors (Themes/DarkTheme.axaml, erikdarlingdata/PerformanceStudio@161785f). Hue
+        // carries the family (greens compute, blues storage and network, warm contention, grey "no information"), and within
+        // a family categories climb a lightness ladder, which keeps neighbours apart under simulated deuteranopia. Every color
+        // clears 3:1 contrast on the dark chart background. Constant across themes except the handful near-invisible on a
+        // light background, which take a darker variant when lightBackground = true.
         private static readonly Dictionary<string, string> WaitCategoryColors =
             new(StringComparer.OrdinalIgnoreCase)
             {
@@ -185,11 +159,8 @@ namespace PerformanceMonitor.Common
                 ["Others"]           = "#676E73",
             };
 
-        // Darker variants for the categories that are near-invisible on light/CoolBreeze
-        // backgrounds (D3). Only consulted when lightBackground = true. Re-checked against the
-        // new hexes above (161785f): SQL CLR and Full Text Search still need a light-theme
-        // override; Replication's new hue is dark enough to read on light backgrounds unmodified,
-        // so its override is dropped (PM-ahead: kept the mechanism, retired the entry).
+        // Darker variants for the categories near-invisible on light/CoolBreeze backgrounds. Only consulted when
+        // lightBackground = true.
         private static readonly Dictionary<string, string> WaitCategoryColorsLight =
             new(StringComparer.OrdinalIgnoreCase)
             {
@@ -206,11 +177,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Classifies a raw wait_type into one of the wait categories above. A CURATED mapping of
-        /// the wait types that actually surface in query / DMV wait stats — NOT the full SQL Server
-        /// internal table — following SQL Server's own categorization (so CXPACKET is Parallelism,
-        /// not CPU, etc.). Anything unrecognized returns "Unknown".
-        /// REVIEW NOTE: wait categorization is opinionated; tune to taste.
+        /// Classifies a raw wait_type into one of the wait categories above. A CURATED mapping of the wait types that surface
+        /// in query / DMV wait stats, not the full SQL Server internal table, following SQL Server's own categorization (so
+        /// CXPACKET is Parallelism, not CPU). Anything unrecognized returns "Unknown".
         /// </summary>
         public static string WaitCategory(string? waitType)
         {

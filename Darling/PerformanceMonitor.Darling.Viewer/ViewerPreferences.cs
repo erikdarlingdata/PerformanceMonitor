@@ -15,18 +15,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's per-USER preferences — the persisted DEFAULTS that seed a newly-opened server tab's
-/// toolbar (see ViewerServerTab.TimeRange.cs). This is deliberately distinct from <see cref="ViewerSettings"/>,
-/// which reads the SERVICE's darling.json (the Postgres connection): those are the operator's collection
-/// config; these are the viewer's own tiny UI state, written when the user changes them in the Settings
-/// window and read when each server tab opens. Two settings, three values: the default time-range preset,
-/// and the default auto-refresh state (on/off + interval).
-/// The values are stored as the toolbar combos' own indices — the toolbar is the only consumer and is
-/// index-native (TimeRangeCombo.SelectedIndex, AutoRefreshIntervalCombo.SelectedIndex), so seeding a tab
-/// is a direct assignment with no second mapping layer. The Settings window mirrors the same item order,
-/// so an index means the same thing in both. Out-of-range values are clamped to the historical defaults
-/// on load (see <see cref="Normalize"/>), so a hand-edited or forward-version file never leaves a combo
-/// unselected. The mutable properties are what <see cref="System.Text.Json.JsonSerializer"/> round-trips.
+/// The viewer's per-user preferences: persisted defaults that seed a new server tab's toolbar (ViewerServerTab.TimeRange.cs).
+/// Separate from <see cref="ViewerSettings"/>, which reads the service's darling.json. Values are the toolbar combos' own
+/// indices (the Settings window uses the same item order), so seeding is a direct assignment. Out-of-range values are
+/// clamped on load (<see cref="Normalize"/>), so a hand-edited or forward-version file never leaves a combo unselected.
 /// </summary>
 public sealed class ViewerPreferences
 {
@@ -60,16 +52,14 @@ public sealed class ViewerPreferences
     public int AutoRefreshIntervalIndex { get; set; } = DefaultAutoRefreshIntervalIndexValue;
 
     /// <summary>
-    /// Collapsed sidebar tag groups, so expand/collapse survives a restart. Each entry is a
-    /// <c>FleetGroupKey</c> storage string ("Favorites", "Untagged", or "Tag:{id}"); unknown or stale
-    /// entries (a deleted tag) are ignored on load. Empty by default, so a fresh fleet shows everything.
+    /// Collapsed sidebar tag groups, as <c>FleetGroupKey</c> storage strings ("Favorites", "Untagged", "Tag:{id}").
+    /// Unknown or stale entries are ignored on load.
     /// </summary>
     public List<string> CollapsedFleetGroups { get; set; } = new();
 
     /// <summary>
-    /// Clamps the two index values back to their defaults when they fall outside the combos' valid ranges
-    /// (a corrupt, hand-edited, or forward-version file), then returns this same instance for chaining.
-    /// Pure and side-effect-free beyond the clamp, so it is unit-testable without any file I/O.
+    /// Clamps the two index values to their defaults when outside the combos' ranges (a corrupt, hand-edited or
+    /// forward-version file), and returns this instance.
     /// </summary>
     internal ViewerPreferences Normalize()
     {
@@ -94,13 +84,9 @@ public sealed class ViewerPreferences
 }
 
 /// <summary>
-/// Loads and saves <see cref="ViewerPreferences"/> as a small JSON file in the viewer's per-user app-data
-/// directory (mirroring the Dashboard's <c>UserPreferencesService</c> idiom — %APPDATA%\{app}\*.json,
-/// indented JSON, defaults on a missing or corrupt file). The default path is
-/// %APPDATA%\PerformanceMonitorDarling\viewer-preferences.json: the Darling-branded per-user folder (the
-/// Roaming root keeps it clear of the service's machine-wide %ProgramData%\PerformanceMonitorDarling data),
-/// with the file namespaced to the viewer. The file path is injectable so tests round-trip against a temp
-/// file instead of the real profile.
+/// Loads and saves <see cref="ViewerPreferences"/> as JSON at %APPDATA%\PerformanceMonitorDarling\viewer-preferences.json,
+/// with defaults for a missing or corrupt file. The Roaming root keeps it apart from the service's machine-wide
+/// %ProgramData% data. The path is injectable so tests use a temp file.
 /// </summary>
 public sealed class ViewerPreferencesStore
 {
@@ -121,10 +107,8 @@ public sealed class ViewerPreferencesStore
     public string FilePath => _filePath;
 
     /// <summary>
-    /// What the last <see cref="Load"/> on this instance found. Same three-way split as
-    /// <see cref="ViewerAppSettingsStore.LastLoadState"/>, and for the same reason: a missing
-    /// viewer-preferences.json is a first run and must stay silent, while a present one that could not be
-    /// read is a configuration the viewer is currently ignoring.
+    /// What the last <see cref="Load"/> found. Same split as <see cref="ViewerAppSettingsStore.LastLoadState"/>: a missing
+    /// file is a first run and stays silent, a present unreadable one is a configuration being ignored.
     /// </summary>
     public SettingsFileState LastLoadState { get; private set; } = SettingsFileState.Absent;
 
@@ -132,10 +116,8 @@ public sealed class ViewerPreferencesStore
     public string? LastLoadProblem { get; private set; }
 
     /// <summary>
-    /// The settings the last <see cref="Load"/> could not read, by NAME, and empty when there were none
-    /// (#2456). Non-empty means the rest of the file loaded normally and only these reverted to their
-    /// defaults — the distinction <see cref="LastLoadProblem"/> alone cannot make, and the reason the
-    /// startup dialog can now say which settings were lost instead of only where the parse stopped.
+    /// The settings the last <see cref="Load"/> could not read, by name (#2456). Non-empty means the rest of the file
+    /// loaded and only these reverted to defaults, which <see cref="LastLoadProblem"/> alone cannot say.
     /// </summary>
     public IReadOnlyList<SettingsMemberProblem> LastLoadUnreadableMembers { get; private set; } =
         Array.Empty<SettingsMemberProblem>();
@@ -150,9 +132,8 @@ public sealed class ViewerPreferencesStore
     }
 
     /// <summary>
-    /// Reads the preferences, returning defaults when the file does not exist yet or cannot be
-    /// read/parsed. Loaded values are clamped to valid ranges. A present-but-unreadable file is reported
-    /// rather than silently treated as absent (#2434).
+    /// Reads the preferences, returning defaults for a missing or unreadable file. Values are clamped. An unreadable
+    /// file is reported, not treated as absent (#2434).
     /// </summary>
     public ViewerPreferences Load()
     {
@@ -164,10 +145,8 @@ public sealed class ViewerPreferencesStore
     }
 
     /// <summary>
-    /// Writes the preferences as indented JSON, creating the app-data directory on first save, and returns
-    /// whether the write happened. Collapsing a sidebar group is a whole-file rewrite of this document and
-    /// nobody thinks of it as a save, which is precisely why the unreadable case is copied aside first and
-    /// a refusal is reported rather than swallowed (#2434).
+    /// Writes the preferences as indented JSON and returns whether the write happened. Collapsing a sidebar group
+    /// rewrites the whole file, so an unreadable file is copied aside first and a refusal is reported (#2434).
     /// </summary>
     public bool Save(ViewerPreferences preferences)
     {

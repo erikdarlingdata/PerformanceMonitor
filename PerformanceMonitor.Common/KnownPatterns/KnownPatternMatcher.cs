@@ -14,18 +14,13 @@ using System.Globalization;
 namespace PerformanceMonitor.Common.KnownPatterns;
 
 /// <summary>
-/// #6334: the one rule for "does this known-pattern entry describe this alert", shared by Darling and Lite so the two cannot drift.
-///
-/// <para>An entry matches an alert when ALL of these hold: the entry's server is NULL or the alert's; the entry's metric is NULL or the
-/// alert's (ignoring case, the way alert history filters metric names); the entry's time of day is NULL, or the alert's
-/// time converted to the entry's zone is within the entry's window either side of it (a window that crosses midnight wraps: 23:50 is
-/// 20 minutes from 00:10); and the entry had not expired at the alert's time. The check is made at the ALERT's time, not at the
-/// reader's clock, so an old alert still shows the entry that was in force when it fired.</para>
-///
-/// <para>The zone is applied to the alert's instant, so a daylight-saving change moves the matching UTC time with it: an entry at 02:00
-/// <c>America/New_York</c> matches 07:00 UTC in winter and 06:00 UTC in summer. Zones resolve through
-/// <see cref="TimeZoneInfo.FindSystemTimeZoneById"/>, which accepts IANA ids on every platform this ships on. An unknown zone is refused on
-/// a write (<see cref="IsKnownTimeZone"/>) and read as UTC here, reported once through the caller's log.</para>
+/// #6334: the one rule for "does this known-pattern entry describe this alert", shared by Darling and Lite.
+/// <para>All must hold: entry server NULL or the alert's. Metric NULL or the alert's (ignoring case). Time of day NULL, or the
+/// alert's time in the entry's zone is within the window either side (wrapping midnight). The entry had not expired at the
+/// alert's time, not the reader's clock, so an old alert shows the entry in force when it fired.</para>
+/// <para>The zone applies to the instant, so DST moves the matching UTC time. Zones resolve through
+/// <see cref="TimeZoneInfo.FindSystemTimeZoneById"/> (IANA ids). An unknown zone is refused on write
+/// (<see cref="IsKnownTimeZone"/>) and read as UTC, reported once through the caller's log.</para>
 /// </summary>
 public static class KnownPatternMatcher
 {
@@ -134,9 +129,9 @@ public static class KnownPatternMatcher
     }
 
     /// <summary>
-    /// Resolves an IANA zone id, caching only the zones that were found: a miss is never stored, so ids a caller invents cannot grow the
-    /// cache (security review of #6334). Every non-fatal failure counts as "not found": on Unix a folder-named id such as <c>America</c>
-    /// throws a <see cref="System.Security.SecurityException"/> or an <see cref="System.IO.IOException"/> instead of
+    /// Resolves an IANA zone id, caching only the zones that were found, so ids a caller invents cannot grow the cache.
+    /// Every non-fatal failure counts as "not found": on Unix a folder-named id such as <c>America</c> throws a
+    /// <see cref="System.Security.SecurityException"/> or an <see cref="System.IO.IOException"/> instead of
     /// <see cref="TimeZoneNotFoundException"/>, and a lookup must never throw out of a match or a write check.
     /// </summary>
     private static TimeZoneInfo? FindZone(string id)

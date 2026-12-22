@@ -9,32 +9,14 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's tables for alerts that another service raises through Darling's channels, routes and mute rules (V180,
-/// #5654), and the one column that lets a mute rule name such a source. Only the text lives here; the V180 rung embeds it.
-///
-/// <para><b>Three tables, all written by the store owner and by the one function in the provisioning batch.</b>
-/// <c>config.external_alert_source</c> is the registry that maps a login role to a source name (the function looks the
-/// caller up by <c>session_user</c>, so no source can claim another's name). <c>config.external_alert_pending</c> is the
-/// queue the function appends to and the service drains on its 15 s pass: one row per fire or clear, with the status the
-/// drain moves it through. <c>config.external_alert_state</c> remembers which keys are firing, so a clear pairs with its
-/// fire (the shape of the custom alert state store). It is keyed on the submitted server name (<c>server_label</c>: trimmed
-/// and lower-cased), and it keeps the server id, key and display name the fire was sent under (<c>server_id</c>,
-/// <c>server_key</c>, <c>server_name</c>), so the clear closes that incident even when the server was registered, renamed or
-/// removed in between. The registry column is <c>external_source</c> on the mute rule,
-/// not <c>source</c>: Lite's alert history view already has a <c>source</c> column that means live or archive.</para>
-///
-/// <para><b>Write privileges are taken away where the tables are made.</b> The <c>config</c> schema's default privileges
-/// would hand the <c>admin</c> role INSERT, UPDATE and DELETE on tables the rung creates, and on a store the operator
-/// provisions with <c>tools/provision-roles.sql</c> those defaults are in place before the rung runs. The last statement
-/// of <see cref="CreateSql"/> revokes every write privilege (INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER) on the
-/// three tables from PUBLIC and from the <c>admin</c>, <c>viewer</c> and <c>mcp</c> roles when they exist (a block of literal
-/// statements, because the ladder holds no dynamic SQL), so none of them holds one between the rung and the next run of the
-/// provisioning script. The <c>config</c> schema's SELECT stays for the viewer roles, as it does for every plain
-/// <c>config</c> table. Giving a source role its one EXECUTE, and re-asserting these revokes, belong to the provisioning
-/// batch that runs on every start, so they also reach a store that was provisioned before this rung.</para>
-///
-/// <para>The foreign keys cascade, so removing a source removes its queue and its firing state. The history it already
-/// wrote stays in <c>config.config_alert_log</c>, which carries no foreign key to the registry.</para>
+/// Tables for alerts another service raises through Darling's channels, routes and mute rules (V180, #5654). The mute column is
+/// <c>external_source</c>: Lite's history view already has <c>source</c>. A source is looked up by <c>session_user</c>, so none can claim
+/// another's name. Firing state keeps the fire's server id, key and name, so a clear closes it after a rename or removal. Removing a source
+/// cascades its queue and state, not its history.
+/// <para>Only the store owner and one provisioned function write these. Default privileges would give <c>admin</c> writes, so
+/// <see cref="CreateSql"/> ends by revoking them from PUBLIC, <c>admin</c>, <c>viewer</c> and <c>mcp</c> (literal SQL: the ladder holds no
+/// dynamic SQL). SELECT stays for viewers. The provisioning batch, run every start, grants each source its one EXECUTE and re-asserts the
+/// revokes, reaching older stores.</para>
 /// </summary>
 public static class ExternalAlertTables
 {
@@ -42,9 +24,8 @@ public static class ExternalAlertTables
     public const int RungVersion = 180;
 
     /// <summary>
-    /// The three tables, their two indexes, and the mute-rule column, as the V180 rung runs them. Every statement is
-    /// guarded (<c>IF NOT EXISTS</c>), so a re-run changes nothing. The rung embeds this text, so once V180 has shipped,
-    /// editing it edits a shipped rung: add a new rung instead.
+    /// The three tables, their two indexes and the mute-rule column, as the V180 rung runs them. Every statement is guarded
+    /// (<c>IF NOT EXISTS</c>). The rung embeds this text, so once V180 has shipped, editing it edits a shipped rung: add a new rung.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS config.external_alert_source

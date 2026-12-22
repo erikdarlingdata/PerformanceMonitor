@@ -13,9 +13,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// Turns Ctrl+C into a cancellation for the command-line export (#6236): while a subscription is open the key press is
-/// swallowed (<c>Cancel = true</c>) and the subscriber's action runs, so the export unwinds and deletes its partial file instead of
-/// the process ending where it stands. <see cref="Press"/> is the same path without a console, for a test.
+/// Turns Ctrl+C into a cancellation for the command-line export (#6236): the key press is swallowed (<c>Cancel = true</c>) so the
+/// export deletes its partial file. <see cref="Press"/> is the same path without a console, for a test.
 /// </summary>
 internal static class InvestigationExportCancelKey
 {

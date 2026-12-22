@@ -9,31 +9,14 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The bars the three Tier-0 PostgreSQL outage predictors grade on — transaction-ID wraparound, the xmin
-/// horizon, replication-slot WAL retention — declared ONCE, here, and read by both surfaces that judge them:
-/// the alert evaluator (<c>PostgresAlertEvaluator</c>, which PAGES) and the PostgreSQL-target analysis
-/// scorer (<see cref="PgTargetScorer"/>, which NARRATES — story, advice, occurrences, mute-by-story-path).
-/// Design decision D9 of #3542: "share the evaluator's constants so the surfaces agree; alert pages,
-/// analysis narrates." Sharing by REFERENCE is what makes agreement structural rather than a convention a
-/// future edit can break — a source pin (<c>PgTargetVacuumTests</c>) holds that neither consumer retypes a
-/// literal from this file, so there is exactly one place a number can move.
-///
-/// <para><b>Why this assembly and not <c>PerformanceMonitor.Common</c>.</b> The natural home for a
-/// constant two peers share is the lowest library both reference — and <c>PerformanceMonitor.Analysis</c>
-/// references NOTHING (no project, no package), by design: it is pure scoring logic that both SKUs and the
-/// deprecated Dashboard consume. Giving it a <c>Common</c> reference would drag <c>ModelContextProtocol</c>
-/// and <c>CredentialManagement</c> into its closure and re-write six locked <c>packages.lock.json</c> files
-/// for one static class. <c>PerformanceMonitor.Alerting</c> already reaches this assembly transitively
-/// (Alerting → Notifications → Analysis; <c>AnalysisNotificationService</c> is the existing consumer), so
-/// putting the definitions HERE costs no project edge at all. The evaluator keeps its old names as aliases
-/// (<c>public const X = PostgresOutagePredictorThresholds.X</c>) — the same shape its poison-wait constants
-/// already take from <c>PoisonWaitEvaluator</c> — so the read adapter, the host, the MCP wraparound tool and
-/// every test that cites them keep compiling.</para>
-///
-/// <para><b>Every value is derived from PostgreSQL's own mechanics rather than picked</b> — see each
-/// constant — which is also why there is no knob: the product adds configuration when someone wants a
-/// different number, not before. In the threshold-lineage vocabulary of the analysis scorer, every bar here
-/// is <b>engine-defined</b>.</para>
+/// The bars the three Tier-0 PostgreSQL outage predictors grade on (transaction-ID wraparound, xmin horizon, replication-slot
+/// WAL retention), declared once and read by the alert evaluator (<c>PostgresAlertEvaluator</c>, which pages) and the
+/// analysis scorer (<see cref="PgTargetScorer"/>, which narrates), so the surfaces agree (#3542). A source pin
+/// (<c>PgTargetVacuumTests</c>) holds that neither consumer retypes a literal from this file.
+/// <para>It lives here because <c>PerformanceMonitor.Analysis</c> references nothing, and a <c>Common</c> reference would drag
+/// <c>ModelContextProtocol</c> and <c>CredentialManagement</c> into its closure. Alerting reaches this assembly transitively.
+/// The evaluator's names are aliases of these constants.</para>
+/// <para>Every value is derived from PostgreSQL's own mechanics, so there is no knob.</para>
 /// </summary>
 public static class PostgresOutagePredictorThresholds
 {
@@ -61,12 +44,10 @@ public static class PostgresOutagePredictorThresholds
     public const double WraparoundWarningFractionOfFreezeMaxAge = 1.0;
 
     /// <summary>
-    /// How long a counter must have stayed at or over its setting before the relative Warning fires, in
-    /// minutes. The forced anti-wraparound vacuum that starts at the setting is the routine freeze, and on a
-    /// healthy server it brings the age back under the line within the hour, so the first sample over the line
-    /// is the start of normal work and not evidence that autovacuum is stuck. The run is measured from the
-    /// first sample over the line after the last sample under it. Shared by the alert and the scorer, so the
-    /// two cannot disagree about when "not recovering" is true.
+    /// Minutes a counter must have stayed at or over its setting before the relative Warning fires. The forced anti-wraparound
+    /// vacuum starts at the setting and on a healthy server brings the age back under the line within the hour, so the first sample
+    /// over it is normal work. Measured from the first sample over the line after the last one under it. Shared by the alert and
+    /// the scorer.
     /// </summary>
     public const int WraparoundWarningSustainedMinutes = 60;
 
@@ -81,23 +62,17 @@ public static class PostgresOutagePredictorThresholds
     public const long WraparoundCeiling = 2_147_483_648L;
 
     /// <summary>
-    /// The absolute Critical arm, as a fraction of <see cref="WraparoundCeiling"/>: PostgreSQL's own
-    /// <c>vacuum_failsafe_age</c> (1.6B by default) is ~74.5% of the space, and past it the engine abandons
-    /// cost limits and skips index cleanup to catch up. Matching the ladder
-    /// <c>DarlingMcpPgWraparoundTools</c> already classifies against.
-    /// <para>This exists because the RELATIVE arm alone leaves Critical unreachable on exactly the clusters
-    /// most at risk: <c>criticalAt = 2 x setting</c> exceeds the 2^31 wall once the setting passes ~1.07B, and
-    /// the setting is tunable to 2B. A tuned cluster would have warned and then never escalated.</para>
+    /// The absolute Critical arm, as a fraction of <see cref="WraparoundCeiling"/>: PostgreSQL's <c>vacuum_failsafe_age</c>
+    /// (1.6B by default) is about 74.5% of the space. Matches the ladder <c>DarlingMcpPgWraparoundTools</c> classifies against.
+    /// <para>The relative arm alone leaves Critical unreachable once the setting passes about 1.07B, because 2 x setting exceeds
+    /// the 2^31 wall.</para>
     /// </summary>
     public const double WraparoundCriticalFractionOfCeiling = 0.745;
 
     /// <summary>
-    /// #2689: an absolute early-Warning arm, the same reasoning as <see cref="WraparoundCriticalFractionOfCeiling"/>
-    /// applied one severity down. On a cluster tuned high enough (past ~1.07B), the RELATIVE Warning arm
-    /// (1.0x setting) can land beyond or right at the Critical ceiling arm, robbing the operator of any
-    /// early warning at all. Unconditional (no FreezingIsKeepingUp gate) like the Critical ceiling arm,
-    /// because half the true wraparound space is already such a rare, high-consequence number that no
-    /// healthy database reaches it under a routine sawtooth regardless of oscillation history.
+    /// #2689: an absolute early-Warning arm, one severity below <see cref="WraparoundCriticalFractionOfCeiling"/>. Past a setting
+    /// of about 1.07B the relative Warning arm lands at or beyond the Critical arm. Unconditional (no FreezingIsKeepingUp gate):
+    /// half the wraparound space is high enough that no healthy database reaches it.
     /// </summary>
     public const double WraparoundWarningFractionOfCeiling = 0.5;
 
@@ -110,25 +85,15 @@ public static class PostgresOutagePredictorThresholds
     public const long XminAgeWarningThreshold = 50_000_000;
 
     /// <summary>
-    /// The majority standard both persistence arms apply (#3537) — one fraction, two denominators. The
-    /// IDENTITY arm asks it of the collections that recorded any holder ("of the times something held it,
-    /// how often was it this one"); the HORIZON arm asks it of the window's real captures ("of the times we
-    /// looked, how often was the horizon pinned past the threshold"). Majority is the line in both readings
-    /// because it is where "keeps happening" stops being arguable: below it every fire needs a judgment
-    /// call about how much less than half still counts, and there is no mechanics-derived number under 0.5
-    /// to anchor one.
+    /// The majority fraction both persistence arms apply (#3537), over two denominators: the identity arm over collections that
+    /// recorded any holder, the horizon arm over the window's real captures. No mechanics-derived number under 0.5 exists to
+    /// anchor a lower line.
     /// </summary>
     public const double XminPersistenceFraction = 0.5;
 
     /// <summary>
-    /// #3537: the floor under BOTH persistence denominators. Without it the identity arm read the first
-    /// holder after quiet hours as 1 win in 1 observation — 100%, "chronic", off a single sample — because
-    /// its denominator counts only holder-bearing collections and quiet hours contribute none. 5 because it
-    /// is the smallest denominator whose majority test cannot be satisfied by fewer than three sightings
-    /// (at 1–4 observations, one or two sightings clear 50% — the exact shape of the false fire), and at
-    /// the collector's 1-minute cadence three sightings means the condition spanned minutes, not a moment.
-    /// Higher would buy little: a holder that has aged the horizon 50 million transactions has existed for
-    /// minutes on any workload fast enough for the extra samples to cost real delay.
+    /// #3537: the floor under both persistence denominators. Below 5 observations one or two sightings clear 50%, which would
+    /// fire the identity arm on a single sample after quiet hours. At the 1-minute cadence three sightings span minutes.
     /// </summary>
     public const int XminMinimumObservations = 5;
 
@@ -140,4 +105,16 @@ public static class PostgresOutagePredictorThresholds
     /// <summary>Retained WAL behind a slot at which it becomes a finding; the terminal
     /// <c>wal_status</c> values fire at any size.</summary>
     public const long SlotRetainedWalWarningBytes = 10L * 1024 * 1024 * 1024;
+
+    /* Standby replay lag (#12303). The stalled-standby fact (<c>StandbyStalledFinding</c>) and the Replication Lag alert judge the same standby on the same
+       age and the same consecutive-sample count, so both aliases point here and neither copies a number. */
+
+    /// <summary>The replay age, in seconds, past which a standby with WAL waiting to be applied counts as lagging. CHOSEN, not measured: five minutes is longer than a replay
+    /// conflict wait (<c>max_standby_streaming_delay</c> defaults to 30 seconds) and a checkpoint on the standby, and short enough that a reader on it already sees stale data.
+    /// A standby's <c>recovery_min_apply_delay</c> is added to it.</summary>
+    public const double StandbyReplayLagSeconds = 300;
+
+    /// <summary>How many consecutive samples a standby must stand over its bars before it counts: one sample can catch a few bytes of in-flight WAL on an idle primary or a
+    /// receiver between restarts, and is not a stall. Fewer stored samples than this is no verdict.</summary>
+    public const int StandbyPersistSamples = 3;
 }

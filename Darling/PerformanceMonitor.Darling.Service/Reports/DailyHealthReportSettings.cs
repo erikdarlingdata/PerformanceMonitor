@@ -12,11 +12,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Service.Reports;
 
 /// <summary>
-/// The four Daily Health Report settings (#7041) and the one place that validates and resolves them. The store
-/// columns are <c>daily_report_enabled</c>, <c>daily_report_send_at</c>, <c>daily_report_time_zone</c> and
-/// <c>daily_report_title</c> (V232); <c>update_alert_settings</c> validates through <see cref="TryParseSendAt"/>,
-/// <see cref="TryResolveZone"/> and <see cref="TryValidateTitle"/> so a bad value is refused with a message rather
-/// than stored and silently replaced at the first tick.
+/// The Daily Health Report settings (#7041) and the one place that validates and resolves them, so a bad value is refused
+/// with a message rather than stored and silently replaced at the first tick.
 /// </summary>
 public static class DailyHealthReportSettings
 {
@@ -58,8 +55,7 @@ public static class DailyHealthReportSettings
 
     /// <summary>
     /// Resolves a configured zone. NULL or blank means the service host's local zone. Otherwise the id is looked up the way
-    /// the host resolves ids (an IANA id such as <c>America/New_York</c>, or the host's own spelling). Returns false for an
-    /// id the host does not know.
+    /// the host does (an IANA id such as <c>America/New_York</c>, or the host's own spelling). False for an unknown id.
     /// </summary>
     public static bool TryResolveZone(string? zoneId, out TimeZoneInfo zone)
     {

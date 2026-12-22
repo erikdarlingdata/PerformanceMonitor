@@ -13,52 +13,28 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #5644 W1: what ONE blocking event is, defined once for the alert engine, the fleet "Blocking N" tile and the
-/// analysis BLOCKING_EVENTS fact, in Darling and in Lite.
-///
-/// <para>SQL Server writes a blocked-process report for a still-blocked session every
-/// <c>blocked process threshold</c> seconds (5 at the lowest), so one one-minute wait is about eleven report rows.
-/// Counting rows counted that wait eleven times. Erik's ruling: one event per blocked session, blocker and wait
-/// start, reporting the longest wait time.</para>
-///
-/// <para><b>The wait start is derived</b>: the report's time minus its <c>wait_time_ms</c>. Every report of one
-/// wait derives the same instant, give or take the milliseconds between the event timestamp and the wait time
-/// being read, so two reports of one (blocked, blocker) pair belong to the same wait when their derived starts are
-/// within <see cref="WaitStartToleranceMs"/> of the previous one (reports sorted by derived start). A different
-/// wait of the same pair that was reported at all lasted at least the threshold (5 s) before its first report,
-/// so its start is at least that far from the previous wait's start; the tolerance sits well below it.</para>
-///
-/// <para><b>Why that is not enough for DMV snapshots (#5743).</b> A DMV blocking snapshot catches a wait of any
-/// length, so two separate short waits of one pair can start less than 2 s apart (wait A seen at T with wait
-/// 1,500 ms, the pair blocks again 200 ms later and is seen at T + 10 s with wait 9,800 ms: starts 1.7 s apart).
-/// A blocked session waits on one thing at a time, so a new wait of a pair cannot start before the previous wait
-/// was last seen alive, and a row's event time is a moment its wait was observed alive. So a row also starts a
-/// new wait when its derived start is more than <see cref="WaitStartJitterMs"/> after the LATEST event time of all
-/// the pair's preceding rows (same start order). One rule for every source: for blocked-process reports the
-/// first report comes at least the threshold after the wait began, so every report of one wait derives a start at
-/// least 5 s BEFORE any earlier report's event time and the second condition never splits a wait there (waits of
-/// different starts are already split by the first condition).</para>
-///
-/// <para>The same rule is written twice because the counts live in two places: <see cref="Collapse"/> for rows
-/// already in memory (the alert engine's read), and <see cref="WaitsCteSql"/> for the counts that run in the
-/// store (the fleet tile and the analysis fact). A test runs both over the same rows and checks they agree.</para>
+/// #5644: what ONE blocking event is, for the alert engine, the fleet "Blocking N" tile and the BLOCKING_EVENTS analysis
+/// fact, in Darling and in Lite. SQL Server re-reports a still-blocked session every <c>blocked process threshold</c>
+/// seconds, so one event is one blocked session, blocker and wait start, reporting the longest wait time.
+/// <para>The wait start is derived (report time minus <c>wait_time_ms</c>). Reports of one (blocked, blocker) pair are
+/// one wait when derived starts are within <see cref="WaitStartToleranceMs"/> of the previous one.</para>
+/// <para>DMV snapshots (#5743) can catch two short waits under 2 s apart, so a row also starts a new wait when its
+/// derived start is more than <see cref="WaitStartJitterMs"/> after the LATEST event time of the preceding rows.</para>
+/// <para>Written twice: <see cref="Collapse"/> in memory and <see cref="WaitsCteSql"/> in the store. A test runs both.</para>
 /// </summary>
 public static class BlockingWaits
 {
     /// <summary>
-    /// #6645: the SQL predicate that is true for a row that is a real wait and false for a parallel query's thread
-    /// waiting on its own session (the same non-zero spid on both sides). The one definition every read surface
-    /// aliases, in DuckDB and PostgreSQL. It is <see cref="Collapse{T}"/>'s rule: a (0, 0) row is a report that
-    /// named no session (the collector stores 0, never NULL), which stays a blocking event, so the equal-spid test
-    /// carries <c>blocked_spid &lt;&gt; 0</c>; a NULL spid makes the test NULL, which COALESCE turns to FALSE and keeps
-    /// the row. Column names are unqualified: every use has one source relation in scope.
+    /// #6645: true for a real wait, false for a parallel query's thread waiting on its own session (same non-zero spid).
+    /// A (0, 0) row is a report that named no session and stays an event, hence <c>blocked_spid &lt;&gt; 0</c>. A NULL spid
+    /// is kept via COALESCE. Column names are unqualified. <see cref="Collapse{T}"/> applies the same rule.
     /// </summary>
     public const string NotSelfWaitSql = "NOT " + SelfWaitSql;
 
     /// <summary>
-    /// #10168: the same rule as <see cref="NotSelfWaitSql"/>, positively: true for a parallel query's thread waiting on its own
-    /// session. <see cref="NotSelfWaitSql"/> is built from this text, so the <c>self_wait</c> flag the raw blocking lists carry and
-    /// the counting reads' filter cannot disagree about a row. Select it as a column: <c>SelfWaitSql AS self_wait</c>.
+    /// #10168: <see cref="NotSelfWaitSql"/> positively: true for a parallel query's thread waiting on its own session.
+    /// <see cref="NotSelfWaitSql"/> is built from this text, so the <c>self_wait</c> flag of the raw blocking lists and the
+    /// counting reads' filter cannot disagree. Select it as a column: <c>SelfWaitSql AS self_wait</c>.
     /// </summary>
     public const string SelfWaitSql = "COALESCE(blocked_spid = blocking_spid AND blocked_spid <> 0, FALSE)";
 
@@ -68,18 +44,9 @@ public static class BlockingWaits
     public const long WaitStartToleranceMs = 2000;
 
     /// <summary>
-    /// #5743: how far (milliseconds) a row's derived wait start may sit after the latest event time of the pair's
-    /// preceding rows and still be the same wait. It is the timestamp jitter between a row's event time and its
-    /// wait time. Evidence: a DMV snapshot's <c>event_time</c> is the collector's own stamp
-    /// (<c>CollectionTimeClock.NextStrictlyAfter(..., DateTime.UtcNow)</c>), taken at the start of the run, before
-    /// the store connection and the SQL Server connection open and before the query reads
-    /// <c>wait_duration_ms</c>; the derived start is therefore the true start minus that run's lead time, which
-    /// varies from run to run (not measured). PostgreSQL and DuckDB keep microseconds, so the store adds none.
-    /// 150 ms stays under the 200 ms re-block gap #5743 reports (the ceiling: a larger value would merge that case
-    /// again). A continuing wait splits by mistake only when two of its rows' lead times differ by more than
-    /// the wait time of the row with the longer lead plus this value. The collector keeps only waits of at least
-    /// 500 ms (page latches; 1 s, 2 s and 5 s for the other wait types it reads), so that takes a lead
-    /// difference above 650 ms.
+    /// #5743: how far (ms) a derived wait start may sit after the latest event time of the pair and still be the same wait.
+    /// A DMV snapshot's <c>event_time</c> is stamped before the connections open and the query reads <c>wait_duration_ms</c>,
+    /// so derived starts vary by each run's lead time. 150 ms stays under the 200 ms re-block gap #5743 reports.
     /// </summary>
     public const long WaitStartJitterMs = 150;
 
@@ -88,12 +55,9 @@ public static class BlockingWaits
         (eventTime - DateTime.UnixEpoch).TotalMilliseconds - waitTimeMs;
 
     /// <summary>
-    /// Collapses reports to one row per wait (a report whose blocked and blocking spid are the same, and not 0, is a
-    /// parallel query waiting on itself, #6645, and is dropped): the report with the longest wait time (the latest one on a tie).
-    /// <paramref name="partition"/> keeps rows that must never merge apart (the report source, for one). A row with
-    /// no event time or no wait time has no derived start and cannot be placed in a wait, so it stays a wait of
-    /// its own (the SQL form does the same). The result is ordered by the
-    /// representative's event time, newest first, as the alert reads are.
+    /// Collapses reports to one row per wait, keeping the longest wait time (latest on a tie). Self-waits (#6645) are
+    /// dropped. <paramref name="partition"/> keeps rows apart that must never merge. A row with no event or wait time stays
+    /// its own wait, as in SQL. Newest first.
     /// </summary>
     public static List<T> Collapse<T>(
         IEnumerable<T> reports,
@@ -167,25 +131,18 @@ public static class BlockingWaits
     }
 
     /// <summary>
-    /// #7028: ONE DMV snapshot's total blocked wait in milliseconds, the measure the <c>Blocking Wait Time</c> alert
-    /// reads (<c>blocking.wait_threshold_seconds</c>) and the blocking band's snapshot arm reads. An aggregate
-    /// expression over a relation that has <c>wait_time_ms</c>, <c>blocked_spid</c> and <c>blocking_spid</c>
-    /// (PostgreSQL): the summed <c>wait_time_ms</c> of the rows that are real waits (<see cref="NotSelfWaitSql"/>),
-    /// 0 when none, as a bigint. The alert's one-snapshot read and <see cref="GatedSnapshotWaitSql"/> both aggregate it,
-    /// so there is one SUM expression.
+    /// #7028: one DMV snapshot's total blocked wait in ms (PostgreSQL aggregate): summed <c>wait_time_ms</c> of the real
+    /// waits (<see cref="NotSelfWaitSql"/>), 0 when none, as bigint. The <c>Blocking Wait Time</c> alert and
+    /// <see cref="GatedSnapshotWaitSql"/> both aggregate it.
     /// </summary>
     public const string SnapshotTotalWaitMsSql =
         "CAST(COALESCE(SUM(wait_time_ms) FILTER (WHERE " + NotSelfWaitSql + "), 0) AS bigint)";
 
     /// <summary>
-    /// #7028: one server's EFFECTIVE <c>dmv_blocking_snapshot</c> cadence in minutes, as a SQL scalar for the server
-    /// named by <paramref name="serverIdSql"/>, resolved the way the alert resolves the cadence it measures adjacency on.
-    /// The server's own schedule row wins when it carries a frequency, even a 0 (<c>StoreConfigProvider.ResolveSchedule</c>
-    /// honours 0 and does not fall through to the fleet row, via <c>CollectorScheduleDefaults.ResolveFrequencyMinutes</c>
-    /// and its <c>v &gt;= 0</c> test), else the fleet-wide row (a NULL <c>server_id</c>), else the shipped default. A
-    /// resolved 0 (on-load) then becomes <paramref name="defaultCadenceMinutes"/>, as
-    /// <c>DarlingAlertReadAdapter.ResolveCadence</c> does (<c>if (resolved &gt; 0) return resolved;</c> else the
-    /// shipped default), so the band and the alert measure adjacency on one cadence. PostgreSQL only.
+    /// #7028: a server's effective <c>dmv_blocking_snapshot</c> cadence in minutes, as a SQL scalar (PostgreSQL only). The
+    /// server's schedule row wins when it carries a frequency, even 0, else the fleet row (NULL <c>server_id</c>), else the
+    /// default. A resolved 0 (on-load) becomes <paramref name="defaultCadenceMinutes"/>, as
+    /// <c>DarlingAlertReadAdapter.ResolveCadence</c> does, so band and alert share one cadence.
     /// </summary>
     public static string SnapshotCadenceMinutesSql(string serverIdSql, int defaultCadenceMinutes) =>
         "COALESCE(NULLIF(COALESCE("
@@ -196,11 +153,10 @@ public static class BlockingWaits
         + Math.Max(1, defaultCadenceMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
 
     /// <summary>
-    /// #7028: how far BEFORE a window's start the gate must read snapshots so a streak that began before the window is
-    /// seen: <c>(breachSamples - 1)</c> adjacency gaps of the slowest cadence a server in scope runs
-    /// (<paramref name="serverIdSql"/> is null for the fleet, or the one server's id, such as <c>$1</c>). A SQL timestamp
-    /// expression. Reading more history than one server needs changes nothing: only the snapshots before an in-window
-    /// snapshot feed its value.
+    /// #7028: how far BEFORE a window's start the gate must read snapshots so a streak that began before the window is seen:
+    /// <c>(breachSamples - 1)</c> adjacency gaps of the slowest cadence a server in scope runs (<paramref name="serverIdSql"/>
+    /// is null for the fleet, or the one server's id, such as <c>$1</c>). A SQL timestamp expression. Reading more history
+    /// than one server needs changes nothing: only the snapshots before an in-window snapshot feed its value.
     /// </summary>
     public static string SnapshotLookbackFloorSql(
         string windowStartSql, string? serverIdSql, int breachSamples, double gapFactor, int defaultCadenceMinutes)
@@ -214,32 +170,18 @@ public static class BlockingWaits
     }
 
     /// <summary>
-    /// #7028: the blocking band's snapshot arm value, ONE definition for every surface that reads it (the fleet card and
-    /// sweep, the Azure master scope, the Viewer Overview and the daily calendar). A CTE chain ending in
-    /// <paramref name="name"/>, one row per server (and per day with <paramref name="byDay"/>) that has an in-window
-    /// snapshot, with <c>server_id</c>, <c>d</c> (the day, only with <paramref name="byDay"/>) and
-    /// <c>peak_snapshot_wait_ms</c> (double precision, milliseconds). It mirrors the gate that decides whether
-    /// <c>Blocking Wait Time</c> pages, so a snapshot that would not page does not colour the band.
-    ///
-    /// <para><b>The snapshots</b> are <paramref name="snapshots"/>, a relation with <c>server_id</c>, <c>collection_time</c>,
-    /// <c>wait_time_ms</c>, <c>blocked_spid</c> and <c>blocking_spid</c> (every row of each snapshot, as the alert reads
-    /// them), already read from <see cref="SnapshotLookbackFloorSql"/> before the window start. A snapshot is the
-    /// <c>collection_time</c> (the alert's observation identity) and its total is <see cref="SnapshotTotalWaitMsSql"/>.</para>
-    ///
-    /// <para><b>The gate</b> runs per server over its snapshots in time order, never split at a day or at the window
-    /// edge: for each snapshot take the larger of (a) the smallest total across that snapshot and the
-    /// <paramref name="breachSamples"/> - 1 before it, counted only while consecutive snapshots are adjacent, 0 when
-    /// fewer than <paramref name="breachSamples"/> adjacent snapshots exist, and (b) the total divided by
-    /// <paramref name="singleSnapshotMultiplier"/> (one snapshot at that multiple of the bar pages alone). Adjacent is
-    /// the alert's rule: the alert restarts a streak when a breaching snapshot lands more than
-    /// <paramref name="gapFactor"/> cadences after the last one it counted (<c>AlertEngine.BlockingWaitEpisodeGapFactor</c>),
-    /// the cadence being the server's own (<see cref="SnapshotCadenceMinutesSql"/>). A snapshot below the bar has a low
-    /// total, so it ends a streak in the minimum, as the alert's clear does.</para>
-    ///
-    /// <para><b>The value</b> is the largest of those over the snapshots at or after <paramref name="windowStartSql"/>
-    /// (and before <paramref name="windowEndSql"/>, inclusive with <paramref name="endInclusive"/>) only, per server or
-    /// per server and day. A tier then compares as <c>value &gt;= tier</c>. The text ends with the closing parenthesis,
-    /// no trailing comma. PostgreSQL only.</para>
+    /// #7028: the blocking band's snapshot arm value (PostgreSQL only). A CTE chain ending in <paramref name="name"/>, one
+    /// row per server (per day with <paramref name="byDay"/>): <c>server_id</c>, <c>d</c>, <c>peak_snapshot_wait_ms</c>.
+    /// It mirrors the <c>Blocking Wait Time</c> paging gate, so a snapshot that would not page does not colour the band.
+    /// <para><paramref name="snapshots"/> holds every row of each snapshot (<c>server_id</c>, <c>collection_time</c>,
+    /// <c>wait_time_ms</c>, <c>blocked_spid</c>, <c>blocking_spid</c>), read from <see cref="SnapshotLookbackFloorSql"/>
+    /// before the window start.</para>
+    /// <para>Gate, per server in time order and never split at a day or window edge: the larger of (a) the smallest total
+    /// over the last <paramref name="breachSamples"/> adjacent snapshots (0 if fewer) and (b) the total divided by
+    /// <paramref name="singleSnapshotMultiplier"/>. Adjacent means within <paramref name="gapFactor"/> cadences
+    /// (<see cref="SnapshotCadenceMinutesSql"/>, <c>AlertEngine.BlockingWaitEpisodeGapFactor</c>).</para>
+    /// <para>The value is the largest over snapshots at or after <paramref name="windowStartSql"/> and before
+    /// <paramref name="windowEndSql"/> (inclusive with <paramref name="endInclusive"/>). No trailing comma.</para>
     /// </summary>
     public static string GatedSnapshotWaitSql(
         string name, string snapshots, string windowStartSql, string? windowEndSql, bool endInclusive,
@@ -291,20 +233,12 @@ public static class BlockingWaits
     }
 
     /// <summary>
-    /// #7028: the per-hour source choice the blocking alerts make for their rolling hour, applied to every hour of a
-    /// longer window. A CTE named <paramref name="name"/> with the partition columns, <c>bucket</c> (the hour the
-    /// wait falls in), <c>event_time</c>, <c>wait_time_ms</c> and <c>from_xe</c>: one row per WAIT of the chosen
-    /// source. In each (partition, hour) the XE waits are the chosen rows if the hour has any, else the DMV waits
-    /// (the alert's XE-preferred rule, <c>AlertContextBuilders.BlockingWaitRows</c>). A wait belongs to the hour of
-    /// its representative report (the longest of its reports). <paramref name="xeWaits"/> and
-    /// <paramref name="dmvWaits"/> name two <see cref="WaitsCteSql"/> CTEs (already free of self-waits), each with
-    /// <paramref name="xeTimeColumn"/> / <paramref name="dmvTimeColumn"/> and <c>wait_time_ms</c> and the partition
-    /// columns. Hours are <c>date_bin('1 hour', time, origin)</c>, <paramref name="originSql"/> a SQL timestamp
-    /// expression (the window end for a rolling window, so the newest hour is the alert's own, or the day start for
-    /// a calendar day). With <paramref name="singleBucket"/> (a window of one hour or less) there is one bucket, the
-    /// alert's rolling hour itself. A caller sums or counts this CTE: the window count is the sum of the chosen
-    /// waits, the longest wait is their MAX. The text ends with the closing parenthesis, no trailing comma.
-    /// PostgreSQL only.
+    /// #7028: the blocking alerts' per-hour source choice over a longer window (PostgreSQL only). CTE
+    /// <paramref name="name"/>, one row per wait: in each (partition, hour) the XE waits if any, else the DMV waits
+    /// (<c>AlertContextBuilders.BlockingWaitRows</c>). A wait belongs to its representative report's hour.
+    /// <paramref name="xeWaits"/> and <paramref name="dmvWaits"/> are <see cref="WaitsCteSql"/> CTEs. Hours are
+    /// <c>date_bin</c> from <paramref name="originSql"/>. <paramref name="singleBucket"/> (window of an hour or less) uses
+    /// one bucket. No trailing comma.
     /// </summary>
     public static string HourlyChosenWaitsSql(
         string name, string xeWaits, string dmvWaits, string originSql, bool singleBucket = false,
@@ -361,19 +295,12 @@ public static class BlockingWaits
             : $"(date_part('epoch', {column}) * 1000.0)";
 
     /// <summary>
-    /// The CTE chain that turns a report relation into one row per wait, written for both stores from this one
-    /// text. <paramref name="source"/> is a SELECT that must return <c>blocked_spid</c>, <c>blocking_spid</c>,
-    /// <c>event_time</c> and <c>wait_time_ms</c>, plus whatever else the caller reads (kept as the representative
-    /// report's values), plus any column named in <paramref name="partitionColumns"/> (for example
-    /// <c>server_id</c>). The chain ends in a CTE named <paramref name="name"/>, one row per wait, whose
-    /// <c>wait_time_ms</c> is the longest wait of that wait's reports and whose other columns are that
-    /// report's. The caller continues the WITH list after it (the text ends with the closing parenthesis, no
-    /// trailing comma).
-    ///
-    /// <para><paramref name="reportCount"/> adds a <c>wait_reports</c> column to the chain's last CTE: how many source
-    /// rows (blocked-process reports, or DMV snapshot rows) the wait collapsed. It is the count a health band
-    /// whose tiers were measured in REPORTS per server-hour reads (#5644), while the displayed count stays one per
-    /// wait. Off by default so every other caller's CTE keeps its shape.</para>
+    /// The CTE chain that turns reports into one row per wait, for both stores. <paramref name="source"/> must return
+    /// <c>blocked_spid</c>, <c>blocking_spid</c>, <c>event_time</c>, <c>wait_time_ms</c> and any
+    /// <paramref name="partitionColumns"/>. Other columns come from the representative report. Ends in CTE
+    /// <paramref name="name"/> with the longest <c>wait_time_ms</c> per wait, no trailing comma.
+    /// <para><paramref name="reportCount"/> adds <c>wait_reports</c>, the source rows each wait collapsed, for the health
+    /// band tiers measured in reports (#5644).</para>
     /// </summary>
     public static string WaitsCteSql(
         SqlDialect dialect, string name, string source, IReadOnlyList<string>? partitionColumns = null,

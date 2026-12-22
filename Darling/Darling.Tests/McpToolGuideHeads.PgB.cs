@@ -124,7 +124,7 @@ public sealed class McpToolGuideHeadsPgBAuditIoWaitTests
         ("get_pg_io_stats", "Write counters are always null on Aurora"),
         ("get_pg_io_stats", "THE PAGE IS BOUNDED BY limit"),
         ("get_pg_io_stats", "SHARES ARE OF THE WINDOW, NOT OF THE PAGE"),
-        ("get_pg_wait_sampling", "One of three instruments feeds each target"),
+        ("get_pg_wait_sampling", "Two instruments feed this read"),
         ("get_pg_wait_sampling", "extension_sampled"),
         ("get_pg_wait_sampling", "service_sampled"),
         ("get_pg_wait_sampling", "a FLOOR that undercounts sub-second waits"),

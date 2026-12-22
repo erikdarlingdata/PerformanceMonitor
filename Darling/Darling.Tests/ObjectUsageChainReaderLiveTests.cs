@@ -106,11 +106,55 @@ public sealed class ObjectUsageChainReaderLiveTests
         Assert.Equal("the newest facts row is before the newest snapshot",
             (await DarlingObjectUsageReader.TryReadPersistedAsync(dataSource, ServerId, Db, T(5).AddHours(1), ct)).Reason);
         await ExecAsync(connection, "DELETE FROM collect.object_usage_snapshots WHERE collection_time = " + Literal(T(5)), ct);
+
+        /* The window's baseline is now older than the first facts row: the stretch before it is folded (#11909), and the chain after it still ends
+           before the newest snapshot. */
+        Assert.Equal("the newest facts row is before the newest snapshot",
+            (await DarlingObjectUsageReader.TryReadPersistedAsync(dataSource, ServerId, Db, T(5).AddHours(1), ct)).Reason);
+        await ExecAsync(connection, "DELETE FROM collect.object_usage_snapshots WHERE collection_time = " + Literal(T(6)), ct);
         Assert.Equal("no facts row at the baseline",
             (await DarlingObjectUsageReader.TryReadPersistedAsync(dataSource, ServerId, Db, T(5).AddHours(1), ct)).Reason);
         AssertSame(
             await DarlingObjectUsageReader.ReadTablesFullAsync(dataSource, ServerId, Db, T(5).AddHours(1), ct),
             await DarlingObjectUsageReader.ReadTablesAsync(dataSource, ServerId, Db, T(5).AddHours(1), ct));
+    }
+
+    /// <summary>#11909: the store's oldest snapshots have no facts row (the chain was first built after them). A window that reaches them reads the
+    /// chain from its first facts row and folds only the stretch before it, and its answer is the full fold's, restart and blind span included.</summary>
+    [Fact]
+    public async Task AWindowOlderThanTheChain_FoldsOnlyTheStretchBeforeTheChain_AndIsRecordEqualToTheFullFold()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Node, ct);
+        await SeedRawAsync(connection, ct);
+        await SeedChainAsync(connection, ct);
+
+        /* Snapshots 0 to 2 lose their chain rows, as if the chain were first built at snapshot 3. */
+        foreach (var table in new[] { "object_usage_snapshots", "object_usage_deltas" })
+        {
+            await ExecAsync(connection, $"DELETE FROM collect.{table} WHERE collection_time < " + Literal(T(3)), ct);
+        }
+
+        /* A window from snapshot 0 and one from between 1 and 2 both have a baseline before the chain, and both cross the restart at snapshot 4. */
+        foreach (var windowStart in new[] { T(0), T(1).AddHours(1), T(2).AddHours(1) })
+        {
+            var expected = await DarlingObjectUsageReader.ReadTablesFullAsync(dataSource, ServerId, Db, windowStart, ct);
+            var (persisted, reason) = await DarlingObjectUsageReader.TryReadPersistedAsync(dataSource, ServerId, Db, windowStart, ct);
+
+            Assert.Null(reason);
+            Assert.NotNull(persisted);
+            AssertSame(expected, persisted);
+            Assert.Equal(ObjectUsageResetReasons.Restart, Assert.Single(persisted.Resets).Reasons);
+        }
+
+        /* A window that starts at the first facts row never needed the fold. */
+        var fromTheChain = await DarlingObjectUsageReader.ReadTablesFullAsync(dataSource, ServerId, Db, T(3), ct);
+        AssertSame(fromTheChain, (await DarlingObjectUsageReader.TryReadPersistedAsync(dataSource, ServerId, Db, T(3), ct)).Result!);
     }
 
     [Fact]

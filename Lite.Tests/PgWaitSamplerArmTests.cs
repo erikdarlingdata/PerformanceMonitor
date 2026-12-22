@@ -32,12 +32,14 @@ namespace Lite.Tests;
 /// </summary>
 public sealed class PgWaitSamplerArmTests
 {
-    private static CollectorContext MakeContext(bool hasExtension, int major = 17, IReadOnlyDictionary<string, string>? state = null) =>
+    private static readonly DateTime T0 = new(2026, 9, 18, 12, 0, 0, DateTimeKind.Utc);
+
+    private static CollectorContext MakeContext(bool hasExtension, int major = 17, IReadOnlyDictionary<string, string>? state = null, DateTime? at = null) =>
         new()
         {
             ServerId = 42,
             ServerName = "test-server",
-            CollectionTime = new DateTime(2026, 9, 18, 12, 0, 0, DateTimeKind.Utc),
+            CollectionTime = at ?? T0,
             Deltas = new RecordingCollectorDeltaCalculator(),
             Target = new CollectorTargetInfo
             {
@@ -52,28 +54,26 @@ public sealed class PgWaitSamplerArmTests
     /* ───────────────────────── tier selection ───────────────────────── */
 
     /// <summary>
-    /// Aurora native &gt; extension &gt; service sampler, and exactly one path per target. Asserted over the
-    /// engine-capability sweep's own shapes rather than three hand-picked targets, so a fourth fact added to
-    /// the gate later is swept too.
+    /// The sampling collector runs on every PostgreSQL shape (#12055), and <c>pg_wait_stats</c> runs beside it on Aurora
+    /// only. Asserted over the engine-capability sweep's own shapes rather than three hand-picked targets, so a fourth
+    /// fact added to the gate later is swept too.
     /// </summary>
     [Fact]
-    public void ExactlyOneWaitCollectorAppliesToEveryPostgresShape()
+    public void SamplingRunsOnEveryPostgresShape_AndWaitStatsOnlyOnAurora()
     {
         foreach (var kind in new[] { "postgres", "aurora-postgres" })
         {
             foreach (var target in CollectorEngineCapability.TargetsWithEngineKind(kind))
             {
-                var aurora = CollectorCatalog.AppliesTo("pg_wait_stats", target);
-                var sampling = CollectorCatalog.AppliesTo("pg_wait_sampling", target);
-                Assert.True(aurora ^ sampling,
-                    $"IsAurora={target.IsAurora} HasExt={target.HasPgWaitSamplingExtension}: pg_wait_stats={aurora}, pg_wait_sampling={sampling} — exactly one must run");
-                Assert.Equal(target.IsAurora, aurora);
+                Assert.True(CollectorCatalog.AppliesTo("pg_wait_sampling", target),
+                    $"IsAurora={target.IsAurora} HasExt={target.HasPgWaitSamplingExtension}: pg_wait_sampling must run on every PostgreSQL target");
+                Assert.Equal(target.IsAurora, CollectorCatalog.AppliesTo("pg_wait_stats", target));
             }
         }
     }
 
     [Fact]
-    public void TheArmFollowsTheExtensionFact_AndTheAuroraTierNeverReachesEither()
+    public void TheArmFollowsTheExtensionFact_AndAuroraAlwaysTakesTheSampler()
     {
         var extension = PgWaitSamplingCollector.Instance.BuildQuery(MakeContext(hasExtension: true)).Text;
         var sampler = PgWaitSamplingCollector.Instance.BuildQuery(MakeContext(hasExtension: false)).Text;
@@ -85,24 +85,48 @@ public sealed class PgWaitSamplerArmTests
         Assert.Contains("pg_stat_activity", sampler, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling_profile", sampler, StringComparison.Ordinal);
 
-        Assert.False(PgWaitSamplingCollector.Instance.AppliesTo(new CollectorTargetInfo
+        /* #12055: pg_wait_stats has no statement on Aurora, so the sampler runs there, and it takes the sampler arm whatever
+           the extension fact says (the module cannot be preloaded on Aurora). */
+        foreach (var hasExtension in new[] { false, true })
         {
-            Engine = CollectorTargetEngine.PostgreSql, IsAurora = true, HasPgWaitSamplingExtension = false,
-        }), "Aurora must take pg_wait_stats alone; the sampler arm beside it would be two answers to one question");
+            var aurora = new CollectorTargetInfo
+            {
+                Engine = CollectorTargetEngine.PostgreSql, IsAurora = true, HasPgWaitSamplingExtension = hasExtension,
+            };
+            Assert.True(PgWaitSamplingCollector.Instance.AppliesTo(aurora), "the sampler must apply on Aurora");
+            var text = PgWaitSamplingCollector.Instance.BuildQuery(new CollectorContext
+            {
+                ServerId = 42,
+                ServerName = "test-server",
+                CollectionTime = new DateTime(2026, 9, 18, 12, 0, 0, DateTimeKind.Utc),
+                Deltas = new RecordingCollectorDeltaCalculator(),
+                Target = aurora,
+                State = new Dictionary<string, string>(),
+            }).Text;
+            Assert.Contains("pg_stat_activity", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("pg_wait_sampling_profile", text, StringComparison.Ordinal);
+            Assert.False(PgWaitSamplingCollector.Instance.ReadsPgExtension(
+                new PgExtensionDependency("pg_wait_sampling", PgExtensionInstallKind.SharedPreloadLibraries),
+                new CollectorContext
+                {
+                    ServerId = 42, ServerName = "test-server", CollectionTime = DateTime.UtcNow,
+                    Deltas = new RecordingCollectorDeltaCalculator(), Target = aurora, State = new Dictionary<string, string>(),
+                }), "the Aurora sampler arm reads no extension");
+        }
     }
 
-    /// <summary>The Aurora gap now points at the instrument that DOES answer there — the mirror of the
-    /// pointer that already ran from pg_wait_stats to pg_wait_sampling.</summary>
+    /// <summary>#12055: Aurora is no longer a gap for the sampling read, so a caller there is not redirected to pg_wait_stats.</summary>
     [Fact]
-    public void OnAurora_TheSamplingReadIsAPermanentGapThatNamesPgWaitStats()
+    public void OnAurora_TheSamplingReadIsCollected_AndIsNotRedirected()
     {
-        Assert.False(CollectorEngineCapability.IsCollectedOnEngineKind("pg_wait_sampling", "aurora-postgres"));
+        Assert.True(CollectorEngineCapability.IsCollectedOnEngineKind("pg_wait_sampling", "aurora-postgres"));
         Assert.True(CollectorEngineCapability.IsCollectedOnEngineKind("pg_wait_sampling", "postgres"));
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage("db-01", 0, "aurora-postgres", "pg_wait_sampling", awsRdsKind: AwsRdsKind.None));
 
-        var message = CollectorEngineCapability.NotCollectedMessage("db-01", 0, "aurora-postgres", "pg_wait_sampling", awsRdsKind: AwsRdsKind.None);
-        Assert.NotNull(message);
-        Assert.Contains("pg_wait_stats", message, StringComparison.Ordinal);
-        Assert.Contains("never will", message, StringComparison.Ordinal);
+        /* Stock PostgreSQL still reaches the other way: pg_wait_stats is Aurora-only and pg_wait_sampling answers there. */
+        var stock = CollectorEngineCapability.NotCollectedMessage("db-01", 0, "postgres", "pg_wait_stats", awsRdsKind: AwsRdsKind.None);
+        Assert.NotNull(stock);
+        Assert.Contains("pg_wait_sampling", stock, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the batch ───────────────────────── */
@@ -234,42 +258,279 @@ public sealed class PgWaitSamplerArmTests
     }
 
     /// <summary>
-    /// The rows are CUMULATIVE: the tally carried in from the previous cycle is added to, every carried key
-    /// is re-emitted (so the read's newest-per-key stays current), and the new tally goes back out. This is
-    /// the property the read depends on — it differences newest against oldest per key over the window.
+    /// What the host has stored for the collector after a cycle: the state it loaded with the cycle's pending state upserted over
+    /// it, as the host saves it once the rows are written. Null starts from nothing.
+    /// </summary>
+    private static Dictionary<string, string> Stored(IReadOnlyDictionary<string, string>? before, CollectorContext ran)
+    {
+        var saved = before is null ? new Dictionary<string, string>() : new Dictionary<string, string>(before);
+        foreach (var (key, value) in ran.PendingState)
+        {
+            saved[key] = value;
+        }
+
+        return saved;
+    }
+
+    private static async Task<(List<PgWaitSamplingCollector.Row> Rows, CollectorContext Context)> SamplerCycle(
+        IReadOnlyDictionary<string, string>? stored, DateTime at, params object[][] snapshot)
+    {
+        var context = MakeContext(hasExtension: false, state: stored, at: at);
+        var rows = await PgWaitSamplingCollector.Instance.ReadAsync(
+            FakeCollectorDataReader.WithResultSets(snapshot), context, CancellationToken.None);
+        return (rows, context);
+    }
+
+    private static string[] EventTypes(IEnumerable<PgWaitSamplingCollector.Row> rows) =>
+        rows.Select(r => r.EventType ?? string.Empty).OrderBy(t => t, StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// The rows are CUMULATIVE: the tally carried in from the previous cycle is added to and goes back out whole, and a
+    /// capture inside the full-capture hour writes only the series its window moved (#12233). A carried key that did not
+    /// move is not written; its tally stays in state and is written by the next full capture.
     /// </summary>
     [Fact]
-    public async Task TheTallyCarriesAcrossCycles_AndEveryCarriedKeyIsReEmitted()
+    public async Task TheTallyCarriesAcrossCycles_AndACarriedKeyThatDidNotMoveIsNotReEmitted()
     {
-        var first = MakeContext(hasExtension: false);
-        await PgWaitSamplingCollector.Instance.ReadAsync(
-            FakeCollectorDataReader.WithResultSets(new[] { Snap("Lock", "relation", 111, 10), Snap("IO", "DataFileRead", 0, 30) }),
-            first, CancellationToken.None);
+        var first = await SamplerCycle(null, T0, Snap("Lock", "relation", 111, 10), Snap("IO", "DataFileRead", 0, 30));
+        var stored = Stored(null, first.Context);
 
-        var carried = new Dictionary<string, string> { [PgWaitSamplingCollector.TallyStateKey] = first.PendingState[PgWaitSamplingCollector.TallyStateKey] };
-        var second = MakeContext(hasExtension: false, state: carried);
-        var rows = await PgWaitSamplingCollector.Instance.ReadAsync(
-            FakeCollectorDataReader.WithResultSets(new[] { Snap("Lock", "relation", 111, 12) }),
-            second, CancellationToken.None);
+        var (rows, second) = await SamplerCycle(stored, T0.AddMinutes(5), Snap("Lock", "relation", 111, 12));
 
-        var lock_ = Assert.Single(rows, r => r.EventType == "Lock");
+        var lock_ = Assert.Single(rows);
+        Assert.Equal("Lock", lock_.EventType);
         Assert.Equal(2, lock_.SampleCount);
         Assert.Equal(1, lock_.BackendCount);
 
-        /* Not seen this window, still written with its cumulative count and a window backend count of 0. */
-        var io = Assert.Single(rows, r => r.EventType == "IO");
-        Assert.Equal(1, io.SampleCount);
-        Assert.Equal(0, io.BackendCount);
-
-        /* sampled_ms is THIS cycle's window (one snapshot), not a cumulative across cycles (V133): the first
-           cycle observed one snapshot too, and a consumer that wants the two cycles' total sums the two rows'
-           values rather than differencing them. A carried key not seen this window still carries the window
-           it was re-emitted in - the observation covered it and found nothing. */
-        Assert.All(rows, r => Assert.Equal(1 * PgWaitSamplingCollector.SamplerPeriodMs, r.SampledMs));
+        /* sampled_ms is THIS cycle's window (one snapshot), not a cumulative across cycles (V133): a consumer that wants
+           two cycles' total sums the two rows' values rather than differencing them. */
+        Assert.Equal(1 * PgWaitSamplingCollector.SamplerPeriodMs, lock_.SampledMs);
 
         var roundTrip = PgWaitSamplingCollector.ParseTally(second.PendingState[PgWaitSamplingCollector.TallyStateKey]);
         Assert.Equal(2, roundTrip[("Lock", "relation", 111)]);
         Assert.Equal(1, roundTrip[("IO", "DataFileRead", 0)]);
+    }
+
+    /// <summary>#12233: a series the window did not see is not written, and the tally still holds it.</summary>
+    [Fact]
+    public async Task AKeyThatDidNotMoveThisWindow_IsNotEmitted()
+    {
+        var first = await SamplerCycle(null, T0,
+            Snap("Lock", "relation", 111, 10), Snap("Lock", "relation", 111, 11), Snap("Lock", "relation", 111, 12), Snap("IO", "DataFileRead", 333, 30));
+        var stored = Stored(null, first.Context);
+
+        var (rows, second) = await SamplerCycle(stored, T0.AddMinutes(5), Snap("IO", "DataFileRead", 333, 31));
+
+        /* IO moved and is the lighter key, so this row is the moved series and not a heartbeat of the heaviest one. */
+        var io = Assert.Single(rows);
+        Assert.Equal("IO", io.EventType);
+        Assert.Equal(2, io.SampleCount);
+        Assert.Equal(1, io.BackendCount);
+
+        var tally = PgWaitSamplingCollector.ParseTally(second.PendingState[PgWaitSamplingCollector.TallyStateKey]);
+        Assert.Equal(2, tally.Count);
+        Assert.Equal(3, tally[("Lock", "relation", 111)]);
+        Assert.Equal(2, tally[("IO", "DataFileRead", 333)]);
+    }
+
+    /// <summary>
+    /// #12233: the whole tally is written once the hour is up and only then. The capture at the hour writes every key and moves
+    /// the recorded time, so the capture after it is back to moved keys alone.
+    /// </summary>
+    [Fact]
+    public async Task TheHourlyFullCapture_EmitsEveryTalliedKey_AndOnlyThen()
+    {
+        var c1 = await SamplerCycle(null, T0, Snap("Lock", "relation", 111, 10), Snap("IO", "DataFileRead", 333, 30));
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(c1.Rows));
+        var stored = Stored(null, c1.Context);
+        var recorded = stored[PgWaitSamplingCollector.SamplerFullAtStateKey];
+
+        var c2 = await SamplerCycle(stored, T0.AddMinutes(5), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "Lock" }, EventTypes(c2.Rows));
+        Assert.False(c2.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+        stored = Stored(stored, c2.Context);
+
+        var c3 = await SamplerCycle(stored, T0.AddMinutes(PgWaitSamplingCollector.SamplerFullCaptureMinutes - 1), Snap("IO", "DataFileRead", 333, 30));
+        Assert.Equal(new[] { "IO" }, EventTypes(c3.Rows));
+        Assert.False(c3.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+        stored = Stored(stored, c3.Context);
+
+        var hour = T0.AddMinutes(PgWaitSamplingCollector.SamplerFullCaptureMinutes);
+        var c4 = await SamplerCycle(stored, hour, Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(c4.Rows));
+        Assert.NotEqual(recorded, c4.Context.PendingState[PgWaitSamplingCollector.SamplerFullAtStateKey]);
+        stored = Stored(stored, c4.Context);
+
+        /* Five minutes after the full capture. Had the recorded time not moved to it, this capture would be the second full one. */
+        var c5 = await SamplerCycle(stored, hour.AddMinutes(5), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "Lock" }, EventTypes(c5.Rows));
+        Assert.False(c5.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+    }
+
+    /// <summary>
+    /// #12233: the first sampler capture after an extension-arm capture writes the whole tally even inside the hour. The extension arm writes every
+    /// series at every capture, so a sampler series that does not move would otherwise keep an extension-arm row as its newest row. The capture after it
+    /// is back to moved keys alone.
+    /// </summary>
+    [Fact]
+    public async Task ASamplerCaptureAfterAnExtensionArmCapture_InsideTheHour_WritesEveryTalliedKey()
+    {
+        var afterExtension = new Dictionary<string, string>
+        {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ExtensionSampled,
+            [PgWaitSamplingCollector.TallyStateKey] = "Lock\trelation\t111\t5\nIO\tDataFileRead\t333\t3\n",
+            [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        var first = await SamplerCycle(afterExtension, T0.AddMinutes(5), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(first.Rows));
+        Assert.Equal(PgWaitInstrument.ServiceSampled, first.Context.PendingState[PgWaitSamplingCollector.InstrumentStateKey]);
+        Assert.True(first.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+
+        var second = await SamplerCycle(Stored(afterExtension, first.Context), T0.AddMinutes(10), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "Lock" }, EventTypes(second.Rows));
+        Assert.False(second.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+    }
+
+    /// <summary>#12233: a tally with no recorded instrument cannot say the previous capture was a sampler capture, so the capture writes the whole tally.</summary>
+    [Fact]
+    public async Task ASamplerCaptureWithNoRecordedInstrument_InsideTheHour_WritesEveryTalliedKey()
+    {
+        var unknown = new Dictionary<string, string>
+        {
+            [PgWaitSamplingCollector.TallyStateKey] = "Lock\trelation\t111\t5\nIO\tDataFileRead\t333\t3\n",
+            [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        var (rows, _) = await SamplerCycle(unknown, T0.AddMinutes(5), Snap("Lock", "relation", 111, 10));
+
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(rows));
+    }
+
+    /// <summary>#12233: a tally in state with no recorded full capture (a service upgraded in place) writes the whole tally.</summary>
+    [Fact]
+    public async Task TheFirstCycleWithNoFullCaptureTime_EmitsEveryTalliedKey()
+    {
+        var upgraded = new Dictionary<string, string> { [PgWaitSamplingCollector.TallyStateKey] = "Lock\trelation\t111\t5\nIO\tDataFileRead\t333\t3\n" };
+
+        var (rows, context) = await SamplerCycle(upgraded, T0, Snap("Lock", "relation", 111, 10));
+
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(rows));
+        Assert.Equal(6, Assert.Single(rows, r => r.EventType == "Lock").SampleCount);
+        var io = Assert.Single(rows, r => r.EventType == "IO");
+        Assert.Equal(3, io.SampleCount);
+        Assert.Equal(0, io.BackendCount);
+        Assert.True(context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+    }
+
+    /// <summary>#12233: a recorded time that does not read, or that lies after this capture, is no full capture at all.</summary>
+    [Theory]
+    [InlineData("not a time")]
+    [InlineData("")]
+    [InlineData("2026-09-18T12:30:00.0000000Z")]
+    public async Task AnUnreadableOrFutureFullCaptureTime_IsTreatedAsDue(string recorded)
+    {
+        var stored = new Dictionary<string, string>
+        {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ServiceSampled,
+            [PgWaitSamplingCollector.TallyStateKey] = "Lock\trelation\t111\t5\nIO\tDataFileRead\t333\t3\n",
+            [PgWaitSamplingCollector.SamplerFullAtStateKey] = recorded,
+        };
+
+        var (rows, context) = await SamplerCycle(stored, T0, Snap("Lock", "relation", 111, 10));
+
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(rows));
+        Assert.NotEqual(recorded, context.PendingState[PgWaitSamplingCollector.SamplerFullAtStateKey]);
+    }
+
+    /// <summary>
+    /// #12233: a capture where nothing moved writes the heaviest key with its stored value and backend_count 0, so no capture is
+    /// empty. Equal tallies break by event type, event and query id, whichever order the state lists them in.
+    /// </summary>
+    [Theory]
+    [InlineData("Lock\trelation\t111\t9\nIO\tDataFileRead\t333\t9\nCPU\tRunning\t0\t2\n")]
+    [InlineData("CPU\tRunning\t0\t2\nIO\tDataFileRead\t333\t9\nLock\trelation\t111\t9\n")]
+    public async Task ACaptureWhereNothingMoved_EmitsTheHeaviestKeyAsAHeartbeat(string tallyText)
+    {
+        var stored = new Dictionary<string, string>
+        {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ServiceSampled,
+            [PgWaitSamplingCollector.TallyStateKey] = tallyText,
+            [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        var (rows, context) = await SamplerCycle(stored, T0.AddMinutes(5), Array.Empty<object[]>());
+
+        var heartbeat = Assert.Single(rows);
+        Assert.Equal("IO", heartbeat.EventType);
+        Assert.Equal("DataFileRead", heartbeat.Event);
+        Assert.Equal(333, heartbeat.QueryId);
+        Assert.Equal(9, heartbeat.SampleCount);
+        Assert.Equal(0, heartbeat.BackendCount);
+        Assert.Equal(PgWaitSamplingCollector.SamplerPeriodMs, heartbeat.ProfilePeriodMs);
+        Assert.False(context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+        Assert.Equal(3, PgWaitSamplingCollector.ParseTally(context.PendingState[PgWaitSamplingCollector.TallyStateKey]).Count);
+    }
+
+    /// <summary>
+    /// #12233: a key the tally cap dropped and the window sees again is written from its new count, not from the count it had
+    /// before it was dropped. A new key that the cap drops at once is not written, and the capture falls back to the heartbeat.
+    /// </summary>
+    [Fact]
+    public async Task AReturningEvictedKey_IsEmittedFromItsNewCount()
+    {
+        var tally = new Dictionary<(string, string, long?), long>();
+        for (var i = 0; i < PgWaitSamplingCollector.SamplerTallyCap; i++)
+        {
+            tally[("Lock", "relation", i)] = 10 + i;
+        }
+
+        var stored = new Dictionary<string, string>
+        {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ServiceSampled,
+            [PgWaitSamplingCollector.TallyStateKey] = PgWaitSamplingCollector.SerializeTally(tally),
+            [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        /* One sample is below every carried count, so the cap drops the key as it arrives and the capture is a heartbeat. */
+        var dropped = await SamplerCycle(stored, T0.AddMinutes(5), Snap("IO", "DataFileRead", 9999, 100));
+        var droppedTally = PgWaitSamplingCollector.ParseTally(dropped.Context.PendingState[PgWaitSamplingCollector.TallyStateKey]);
+        Assert.False(droppedTally.ContainsKey(("IO", "DataFileRead", 9999)));
+        var heartbeat = Assert.Single(dropped.Rows);
+        Assert.Equal("Lock", heartbeat.EventType);
+        Assert.Equal(0, heartbeat.BackendCount);
+        stored = Stored(stored, dropped.Context);
+
+        /* Twelve samples in one snapshot outrank the lightest carried key, which the cap now drops instead. */
+        var returning = Enumerable.Range(0, 12).Select(p => Snap("IO", "DataFileRead", 9999, 100 + p)).ToArray();
+        var (rows, context) = await SamplerCycle(stored, T0.AddMinutes(10), returning);
+
+        var io = Assert.Single(rows);
+        Assert.Equal("IO", io.EventType);
+        Assert.Equal(9999, io.QueryId);
+        Assert.Equal(12, io.SampleCount);
+        Assert.Equal(12, io.BackendCount);
+        var after = PgWaitSamplingCollector.ParseTally(context.PendingState[PgWaitSamplingCollector.TallyStateKey]);
+        Assert.Equal(PgWaitSamplingCollector.SamplerTallyCap, after.Count);
+        Assert.False(after.ContainsKey(("Lock", "relation", 0)));
+        Assert.Equal(12, after[("IO", "DataFileRead", 9999)]);
+    }
+
+    /// <summary>
+    /// #12233: the recorded full-capture time is what the host saves and loads, so the pending state of one cycle, handed back
+    /// as the next cycle's state after a restart, keeps the hour.
+    /// </summary>
+    [Fact]
+    public async Task TheFullCaptureTimeSurvivesARestart()
+    {
+        var c1 = await SamplerCycle(null, T0, Snap("Lock", "relation", 111, 10), Snap("IO", "DataFileRead", 333, 30));
+        var reloaded = new Dictionary<string, string>(c1.Context.PendingState);
+
+        var c2 = await SamplerCycle(reloaded, T0.AddMinutes(10), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "Lock" }, EventTypes(c2.Rows));
+
+        var c3 = await SamplerCycle(Stored(reloaded, c2.Context), T0.AddMinutes(PgWaitSamplingCollector.SamplerFullCaptureMinutes), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(c3.Rows));
     }
 
     /// <summary>
@@ -490,10 +751,10 @@ public sealed class PgWaitSamplerArmTests
     }
 
     [Fact]
-    public void StateKeysDeclareBothPieces_SoTheHostLoadsAndPersistsThem()
+    public void StateKeysDeclareEveryPiece_SoTheHostLoadsAndPersistsThem()
     {
         Assert.Equal(
-            new[] { PgWaitSamplingCollector.InstrumentStateKey, PgWaitSamplingCollector.TallyStateKey },
+            new[] { PgWaitSamplingCollector.InstrumentStateKey, PgWaitSamplingCollector.TallyStateKey, PgWaitSamplingCollector.SamplerFullAtStateKey },
             PgWaitSamplingCollector.Instance.StateKeys);
     }
 

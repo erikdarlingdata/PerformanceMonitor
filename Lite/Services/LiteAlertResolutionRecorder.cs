@@ -15,10 +15,9 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The history row Lite writes when the shared engine reports an alert cleared (#6010 part 2). Darling writes the same row
-/// from the same builder, so the two products read one shape: the resolution title as the metric, <c>none</c> as the
-/// channel (so it is not an undelivered alert), and a <c>Resolves</c> member naming the firing metric, which is what the
-/// investigation sweep reads to journal <c>resolved</c>. Lite sends a resolution to no email or webhook channel.
+/// The history row Lite writes when the shared engine reports an alert cleared (#6010). Darling writes the same row from
+/// the same builder: the resolution title as the metric, <c>none</c> as the channel (not an undelivered alert), and a
+/// <c>Resolves</c> member naming the firing metric, which the investigation sweep reads to journal <c>resolved</c>.
 /// </summary>
 internal static class LiteAlertResolutionRecorder
 {
@@ -26,9 +25,8 @@ internal static class LiteAlertResolutionRecorder
         history.RecordAlertAsync(AlertResolutionRecords.BuildResolutionRecord(resolution));
 
     /// <summary>
-    /// The engine's resolution callback: write the history row, then run <paramref name="afterRecord"/> (Lite's tray toast and log
-    /// line). The row is written first, and a failed write never costs the toast: the store logs its own failure, and anything
-    /// else is logged here and swallowed.
+    /// The engine's resolution callback: write the history row, then run <paramref name="afterRecord"/> (tray toast and
+    /// log line). A failed write never costs the toast: the store logs its own failure, anything else is logged and swallowed.
     /// </summary>
     public static Func<AlertResolution, CancellationToken, Task> Callback(
         IAlertHistoryStore history, Func<AlertResolution, CancellationToken, Task> afterRecord) =>

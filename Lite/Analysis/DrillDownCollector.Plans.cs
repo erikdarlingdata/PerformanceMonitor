@@ -18,10 +18,7 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DrillDownCollector
 {
     /// <summary>
-    /// For findings that have query hashes (bad actors), fetch the execution plan
-    /// live from SQL Server via IPlanFetcher, then run PlanAnalyzer to surface
-    /// warnings and missing indexes. No plan storage needed — fetch on demand
-    /// only for queries that make it into high-impact findings.
+    /// Fetches the plan live via IPlanFetcher for bad actor findings and runs PlanAnalyzer on it. No plan storage.
     /// </summary>
     private async Task CollectPlanAnalysis(AnalysisFinding finding, AnalysisContext context)
     {
@@ -37,9 +34,8 @@ public partial class DrillDownCollector
         _planFetcher != null && finding.RootFactKey.StartsWith("BAD_ACTOR_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The <c>plan_analysis</c> block of a bad actor finding, or null when the finding has none (no plan handle, no plan, a plan with nothing to report).
-    /// It touches nothing of the finding but its key and database, so an on-demand pass starts it before the finding's other enrichers have run and
-    /// attaches the block where <see cref="CollectPlanAnalysis"/> always put it, after them (#11246).
+    /// The <c>plan_analysis</c> block of a bad actor finding, or null when it has none (no handle, no plan, nothing to report).
+    /// It touches only the finding's key and database, so an on-demand pass starts it early and attaches it where <see cref="CollectPlanAnalysis"/> does (#11246).
     /// </summary>
     private async Task<object?> ReadPlanAnalysisAsync(AnalysisFinding finding, AnalysisContext context)
     {
@@ -172,27 +168,18 @@ public partial class DrillDownCollector
 
             if (allWarnings.Count == 0 && missingIndexes.Count == 0) return null;
 
-            return new
+            /* #11912: the warnings go through the grouping the plan tools use (one entry per type and text with a count, a left-off
+               figure when the list is cut), not one line per copy. warning_count counts groups, total_warning_occurrences copies. */
+            var block = new Dictionary<string, object?> { ["query_hash"] = queryHash };
+            foreach (var (key, value) in McpPlanAnalysisFormatter.DrillDownWarnings(allWarnings, 10, 300))
+                block[key] = value;
+            block["missing_indexes"] = missingIndexes.Take(5).Select(idx => new
             {
-                query_hash = queryHash,
-                warning_count = allWarnings.Count,
-                critical_count = allWarnings.Count(w => w.Severity == PlanWarningSeverity.Critical),
-                warnings = allWarnings
-                    .OrderByDescending(w => w.Severity)
-                    .Take(10)
-                    .Select(w => new
-                    {
-                        severity = w.Severity.ToString(),
-                        type = w.WarningType,
-                        message = McpHelpers.Truncate(w.Message, 300)
-                    }),
-                missing_indexes = missingIndexes.Take(5).Select(idx => new
-                {
-                    table = $"{idx.Schema}.{idx.Table}",
-                    impact = idx.Impact,
-                    create_statement = idx.CreateStatement
-                })
-            };
+                table = $"{idx.Schema}.{idx.Table}",
+                impact = idx.Impact,
+                create_statement = idx.CreateStatement
+            }).ToList();
+            return block;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -209,14 +196,12 @@ public partial class DrillDownCollector
     internal static readonly TimeSpan RecentHandleTier = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The newest row with a plan handle of a hash, in three reads that each run only when the one before found nothing (#11246). For any lower
-    /// bound, a hash that has a row with a handle at or after it has its newest such row there, so the first read starts one hour before the
-    /// earlier of the window end and the newest time the store collected, and opens only the hot table and the archive files from there on. The
-    /// second starts at the window start, the third has no bound. None has an upper bound, so a window anchored in the past (as_of) still finds
-    /// the newest row overall, which the plan fetch wants. The first read starts at the window end for such a window because a query that ran
-    /// in the window and not since has no row in the newest hour, and the second read would then scan the whole window of archive. The bound is
-    /// read from the stored times, and the window end is compared with the same stored collection_time everywhere else in the analysis, so both
-    /// are on one clock. <paramref name="tiers"/> receives which read answered and what each took in milliseconds.
+    /// The newest row with a plan handle of a hash, in three reads that each run only when the one before found nothing (#11246).
+    /// The first starts one hour before the earlier of the window end and the newest collected time, opening only the hot table and the archive files from there on.
+    /// The second starts at the window start and the third has no bound. None has an upper bound, so an as_of window still finds the newest row overall,
+    /// which the plan fetch wants. The first starts at the window end for such a window because a query that ran in the window and not since
+    /// has no row in the newest hour. Both bounds come from stored times, so they share one clock.
+    /// <paramref name="tiers"/> receives which read answered and what each took in milliseconds.
     /// </summary>
     internal async Task<PlanHandleRow> LookUpPlanHandleAsync(AnalysisContext context, string queryHash, string databaseName, Action<string>? tiers = null)
     {
@@ -256,9 +241,8 @@ public partial class DrillDownCollector
     }
 
     /// <summary>
-    /// The newest collection time of the server's query statistics, hot table or archive; null when it has none. Read through
-    /// <c>v_query_stats</c> cut to the newest archive file, so the answer is the newer of the hot table and that one file and no
-    /// older file opens. A store with no archive reads the view with no bound, which is then the hot table (#11246).
+    /// The newest collection time of the server's query statistics, or null when it has none. Read through <c>v_query_stats</c> cut to the
+    /// newest archive file, so no older file opens. A store with no archive reads the hot table (#11246).
     /// </summary>
     private async Task<DateTime?> ReadNewestCollectionTimeAsync(AnalysisContext context, DateTime? archiveNewest)
     {
@@ -343,16 +327,20 @@ LIMIT 1";
 
         /// <summary>The pass's one bad actor read (#11246), started by the first finding that needs it. Guarded by a lock on this object.</summary>
         internal TaskCompletionSource<BadActorBatchRows?>? BadActorRead;
+
+        /// <summary>The bad actor read an on-demand pass started beside its fact families (#11246), for the hashes of its facts. Null when none was started or the drill-down took it. Guarded by a lock on this object.</summary>
+        internal Task<BadActorBatchRows?>? EarlyBadActorRead;
+
+        /// <summary>Ends <see cref="EarlyBadActorRead"/>. Guarded by a lock on this object.</summary>
+        internal System.Threading.CancellationTokenSource? EarlyBadActorCancel;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnalysisContext, PassReads> s_passReads = new();
 
     /// <summary>
-    /// The server metadata of <see cref="ReadServerMetadataForPlanAnalysisAsync"/> for this pass, read once. It depends on the server and the
-    /// window end alone, which a pass fixes, yet every bad actor's plan analysis and the plan advisory read it again, each over every archived
-    /// file of the properties and configuration tables (#11246). Findings run beside each other, so the first one to ask starts the read and
-    /// every other finding of the pass awaits that same read instead of starting its own. A read that failed is dropped from the cache before
-    /// it completes, so the next finding to ask tries again as before.
+    /// The server metadata of <see cref="ReadServerMetadataForPlanAnalysisAsync"/> for this pass, read once (#11246). It depends only on the
+    /// server and the window end. The first finding to ask starts the read and the others await it. A failed read is dropped from the cache
+    /// before it completes, so the next finding tries again.
     /// </summary>
     internal async Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context)
     {
@@ -395,11 +383,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4530: the drill-down's own store read for rule 38 (edition/MAXDOP), against the same DuckDB
-    /// connection pattern the collector's other reads here use. Mirrors
-    /// <c>DarlingServerMetadataReader.ReadAsync</c>; a failure or no rows returns <c>null</c>. The properties row and the
-    /// MAXDOP capture are the newest at or before <paramref name="windowEndUtc"/>, the analysis window's end, so a pass as
-    /// of a past instant analyzes its plans against the server that instant had.
+    /// #4530: the drill-down's store read for rule 38 (edition/MAXDOP). Mirrors <c>DarlingServerMetadataReader.ReadAsync</c>.
+    /// A failure or no rows returns <c>null</c>. The properties row and MAXDOP capture are the newest at or before
+    /// <paramref name="windowEndUtc"/>, so an as_of pass analyzes plans against the server that instant had.
     /// </summary>
     internal async Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> ReadServerMetadataForPlanAnalysisAsync(int serverId, DateTime windowEndUtc, System.Threading.CancellationToken cancellationToken) =>
         (await ReadServerMetadataCoreAsync(serverId, windowEndUtc, cancellationToken)).Metadata;
@@ -463,11 +449,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// WS4: re-parses the top collected query plans (the same top-10-by-cost set the fact collector
-    /// summarized) and attaches the specific missing indexes / plan warnings to a MISSING_INDEX or
-    /// PLAN_WARNING finding's drill-down. The fact carries only counts (Fact.Metadata is numeric),
-    /// so the strings — CREATE statements, warning messages — are rendered here. Mirrors the
-    /// Dashboard SqlServerDrillDownCollector. Best-effort: a read/parse failure leaves no detail.
+    /// Re-parses the top collected query plans (the fact collector's top-10-by-cost set) and attaches the specific missing indexes and
+    /// plan warnings to a MISSING_INDEX or PLAN_WARNING finding's drill-down. The fact carries only numeric counts, so the strings are rendered here.
+    /// Mirrors the Dashboard SqlServerDrillDownCollector. A read or parse failure leaves no detail.
     /// </summary>
     private async Task CollectPlanAdvisoryDetail(AnalysisFinding finding, AnalysisContext context, HashSet<string> pathKeys)
     {

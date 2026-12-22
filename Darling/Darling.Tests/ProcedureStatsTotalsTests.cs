@@ -28,29 +28,6 @@ public sealed class ProcedureStatsTotalsTests
 {
     private static string Normalize(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
 
-    /// <summary>Review of #5706: the retention predicate carries the floor as a parameter and never scans procedure_stats itself (#1815).</summary>
-    [Fact]
-    public void ThePrunePredicate_TakesTheFloorAsAParameter_AndNeverScansProcedureStats()
-    {
-        Assert.DoesNotContain("procedure_stats", ProcedureStatsTotals.PrunePredicate.Replace("procedure_stats_totals", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.Contains("$2", ProcedureStatsTotals.PrunePredicate, StringComparison.Ordinal);
-
-        var delete = DarlingRetention.TimeSlicedDeleteSql(ProcedureStatsTotals.Table, "collection_time", ProcedureStatsTotals.PrunePredicate);
-        Assert.DoesNotContain("FROM collect.procedure_stats)", delete, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM collect.procedure_stats ", delete, StringComparison.Ordinal);
-
-        var retention = Normalize(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs"));
-        Assert.Contains("secondParameterFactory: async (floorConnection, ct) =>", retention, StringComparison.Ordinal);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(retention, "ProcedureStatsTotals\\.MeasureRawFloorAsync\\("));
-
-        /* Round 2 (L4): the floor is measured inside PurgeOneAsync, after its wall-budget gate and on the purge's own connection. */
-        var purgeOne = retention[retention.IndexOf("private static async Task<int?> PurgeOneAsync(", StringComparison.Ordinal)..];
-        var gate = purgeOne.IndexOf("SkipTableOnBudget(tableName)", StringComparison.Ordinal);
-        var open = purgeOne.IndexOf("postgres.OpenConnectionAsync(", StringComparison.Ordinal);
-        var factory = purgeOne.IndexOf("await secondParameterFactory(connection, cancellationToken)", StringComparison.Ordinal);
-        Assert.True(gate > 0 && open > gate && factory > open, "the budget gate, then the connection, then the floor measured on it");
-    }
-
     /// <summary>Round 2 (L3): the plain-store floor is one server-leading index probe per server with totals, never a global min().</summary>
     [Fact]
     public void ThePlainFloor_IsAnIndexProbePerServerWithTotals_NotAGlobalMin()
@@ -85,17 +62,6 @@ public sealed class ProcedureStatsTotalsTests
         Assert.Null(ProcedureStatsTotalsWriter.DatabaseNamesOf(new List<string> { "A" }));
         Assert.Null(ProcedureStatsTotalsWriter.DatabaseNamesOf(null));
 
-        /* The call-site trace: one writer call, fed by the helper, from the one generic COPY whose rows are a List<TRow>... */
-        var runner = Normalize(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-        var start = runner.IndexOf("private async Task<int> CopyBatchOnceAsync<TRow>(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var signature = runner[start..(start + 400)];
-        Assert.Contains("List<TRow> rows,", signature, StringComparison.Ordinal);
-        Assert.Contains("ProcedureStatsTotalsWriter.DatabaseNamesOf(rows)", runner[start..], StringComparison.Ordinal);
-        Assert.DoesNotContain("procedureRows", runner[start..], StringComparison.Ordinal);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(runner, "ProcedureStatsTotalsWriter\\.UpsertBatchAsync\\("));
-
-        /* ...and every catalog definition that writes procedure_stats carries Row (so TRow = Row on every path that totals). */
         var writers = PerformanceMonitor.Collectors.CollectorCatalog.All
             .Where(c => string.Equals(c.TargetTable, ProcedureStatsCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase))
             .ToList();

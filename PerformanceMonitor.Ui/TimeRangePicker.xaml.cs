@@ -39,13 +39,11 @@ public sealed class TimeRangeChangedEventArgs : EventArgs
 
 /// <summary>
 /// The shared time range picker (#5562) for Lite and the Darling Viewer: a button naming the range, the resolved
-/// start, end and zone beside it, and a popup with the short presets, the calendar periods (each with its current
-/// length), a text box that shows what it parsed before Apply (or why it failed), and a calendar for picking days.
-/// A tab sets <see cref="ZoneProvider"/> to its display zone and handles <see cref="RangeChanged"/>; on every
-/// refresh it calls <see cref="Resolve"/> for the window to read, so a live range keeps sliding.
+/// start, end and zone beside it, and a popup with presets, calendar periods, a text box that shows what it parsed
+/// before Apply, and a calendar. A tab sets <see cref="ZoneProvider"/>, handles <see cref="RangeChanged"/>, and calls
+/// <see cref="Resolve"/> on every refresh so a live range keeps sliding.
 ///
-/// <para>Themed through the shared brush keys (BackgroundBrush, ForegroundBrush, BorderBrush, AccentBrush...) that both
-/// apps' dictionaries define. Enter applies the typed range, Esc closes the popup. UI thread only.</para>
+/// <para>Themed through the brush keys both apps' dictionaries define. UI thread only.</para>
 /// </summary>
 public partial class TimeRangePicker : UserControl
 {
@@ -163,9 +161,8 @@ public partial class TimeRangePicker : UserControl
 
     /// <summary>
     /// Makes the picker rolling-only, in whole units of this length (#5562 R5): one hour for a FinOps list, one day for the
-    /// object heatmap. These reads take "N units back from now", so the picker offers no calendar period, no custom end and no
-    /// "since" range, no preset or typed length under one unit, and no length that is not a whole number of units
-    /// (<see cref="RollingUnitRule"/>). Null (the default) offers everything.
+    /// object heatmap. It offers no calendar period, custom end or "since" range, and no length under one unit or
+    /// not a whole number of units (<see cref="RollingUnitRule"/>). Null (the default) offers everything.
     /// </summary>
     public TimeSpan? RollingUnit
     {
@@ -188,9 +185,9 @@ public partial class TimeRangePicker : UserControl
     }
 
     /// <summary>
-    /// Adds one more rolling choice after the presets, for a surface whose data has a natural longest span (#5562 R8): Alert
-    /// History's "All" is the span its table keeps. Pass <c>null</c> to remove it. A rolling-only picker still refuses it when its
-    /// unit does not fit (<see cref="RollingUnit"/>).
+    /// Adds one more rolling choice after the presets for a surface with a natural longest span (#5562 R8), such as Alert
+    /// History's "All". Pass <c>null</c> to remove it. A rolling-only picker still refuses it when its unit does not fit
+    /// (<see cref="RollingUnit"/>).
     /// </summary>
     /// <param name="spec">The span the choice selects.</param>
     /// <param name="label">The button text, such as "All".</param>
@@ -442,12 +439,9 @@ public partial class TimeRangePicker : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ApplyCalendarTheme));
     }
 
-    /// <summary>
-    /// Places the popup below the button, left-aligned with it, and slides it left when it would pass the right edge of the
-    /// window the picker is in, never past the window's left edge: WPF places a popup against the screen, not the window, and a
-    /// window at the 900 px minimum is narrower than the screen. The sizes arrive in the popup's own units; the button's width
-    /// in both units gives the scale.
-    /// </summary>
+    // WPF places a popup against the screen, not the window, and a window at the 900 px minimum is narrower than the screen.
+    // Left-align below the button and slide left to stay inside the window's right edge, never past its left edge.
+    // The sizes arrive in the popup's own units, so the button's width in both units gives the scale.
     private CustomPopupPlacement[] PlacePopup(Size popupSize, Size targetSize, Point offset)
     {
         var x = 0.0;

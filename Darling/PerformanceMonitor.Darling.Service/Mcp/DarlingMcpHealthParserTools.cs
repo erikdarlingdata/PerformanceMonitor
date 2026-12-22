@@ -24,45 +24,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The system_health parse-on-read MCP tools — get_health_parser_cpu_tasks / _io_issues / _memory_broker /
-/// _memory_conditions / _memory_node_oom / _scheduler_issues / _severe_errors / _significant_waits /
-/// _system_health — served over Darling's Postgres store, the SAME nine tools the Dashboard's
-/// <c>McpHealthParserTools</c> exposes. Where the Dashboard reads its server-side-parsed
-/// <c>collect.HealthParser_*</c> tables, these PARSE ON READ: the raw <c>system_health_events</c> the
-/// collector captured are shredded by the shared
-/// <see cref="SystemHealthParser"/> (PerformanceMonitor.Common — reused, NOT re-implemented) and gated by
-/// <see cref="SystemHealthSignificance"/>, exactly as the viewer's System Events tab does. The
-/// result is the same SIGNIFICANT warning set the Dashboard surfaces (its collector runs sp_HealthParser at
-/// <c>@warnings_only = 1</c>); System Health is the one UNGATED category (its corruption/contention counter
-/// series plots every snapshot, matching the viewer's <c>GetSystemHealthAsync</c>).
-///
-/// <para>
-/// Reads flow through <see cref="DarlingSystemHealthReader"/> — a STORED read (no live monitored-server hit)
-/// windowed on the XE <c>event_time</c> (the event's real time, the viewer's choice). The result rows carry
-/// every column sp_HealthParser logs for the category (the Common record's full field set — a superset of
-/// the Dashboard tool's projection), each surfaced as the event's <c>event_time</c> plus the category
-/// columns; the store's synthetic row id and collection_time (a persistence artifact of the Dashboard's
-/// parsed-table architecture) have no analog in the parse-on-read record and are omitted. Severe-error
-/// <c>database_name</c> is resolved from the collected size-stats mapping (the DB-free shred left it null).
-/// </para>
-///
-/// <para>
-/// Every one of the nine publishes its SOURCE WITNESS (#3541 A12): <c>source_observed</c> — whether the
-/// collector has ever stored a system_health event of any type for this server, i.e. whether the ring buffer
-/// has ever been read into the store — and <c>last_captured_at</c>, the collector's newest capture. A zero-row
-/// window is then one of four nothings (<see cref="EmptyAsync"/>) and says which; a server whose session has
-/// never been read answers <c>unavailable</c>, never <c>empty</c>. Before this, eight of the nine answered a
-/// dead session with the same word a healthy quiet hour earns.
-/// </para>
+/// The system_health parse-on-read MCP tools, matching the Dashboard's <c>McpHealthParserTools</c>: stored events read
+/// through <see cref="DarlingSystemHealthReader"/> on XE <c>event_time</c>, shredded by <see cref="SystemHealthParser"/>
+/// and gated by <see cref="SystemHealthSignificance"/>. System Health is the one UNGATED category.
+/// <para>Each publishes <c>source_observed</c> and <c>last_captured_at</c> (#3541). A zero-row window says which
+/// nothing it is (<see cref="EmptyAsync"/>): a never-read session is <c>unavailable</c>, never <c>empty</c>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpHealthParserTools
 {
     /// <summary>
-    /// The collector every one of these nine reads is served by. Named once so the #2511 capability probe
-    /// asks about the same collector on every read and on both SKUs; a test scans both MCP trees for the
-    /// names passed to the probe and holds them to <c>CollectorCatalog</c>, because an unknown name would
-    /// answer "supported" and silently restore the old wrong message.
+    /// The collector every one of these nine reads is served by, named once so the #2511 capability probe asks about the same collector on
+    /// every read and both SKUs. A test holds the probe's names to <c>CollectorCatalog</c>, because an unknown name would answer "supported".
     /// </summary>
     private const string SystemHealthCollectorName = "system_health_events";
 
@@ -298,14 +271,10 @@ public sealed class DarlingMcpHealthParserTools
         GetSevereErrors(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken);
 
     /// <summary>
-    /// The same read over a SET of databases (#5245). The MCP tool passes <c>DatabaseFilter.One(database_name)</c> (blank is every
-    /// database) and the web route the repeated keys (#5244). Every answer shape echoes <c>database_name</c> (the name for one
-    /// database, "the chosen databases" for two or more, null for all). The store keeps no database name for these events, so the filter runs
-    /// in C#, on the name each error's <c>database_id</c> carried AT THE ERROR'S TIME (<c>names.Resolve(id, eventTime)</c>, the name
-    /// the row shows, #5373), compared ordinally, AFTER the severity gate and BEFORE the counts and the page limit:
-    /// <c>error_count</c> and the page are the chosen databases' errors. An error whose id resolves to no name (no database
-    /// context, or an id the collected history never saw) is in no chosen database while a filter is active. A database id
-    /// reused by a second database therefore matches each error by the name it had then.
+    /// The same read over a SET of databases (#5245, #5244). The store keeps no database name for these events, so the filter runs in C#, on
+    /// the name each error's <c>database_id</c> carried AT THE ERROR'S TIME (<c>names.Resolve(id, eventTime)</c>, #5373), compared ordinally,
+    /// AFTER the severity gate and BEFORE the counts and the page limit. An error whose id resolves to no name is in no chosen database while a
+    /// filter is active, and a database id reused by a second database matches each error by the name it had then.
     /// </summary>
     internal static async Task<string> GetSevereErrors(
         NpgsqlDataSource postgres,
@@ -500,8 +469,8 @@ public sealed class DarlingMcpHealthParserTools
 
     /// <summary>
     /// #11243: get_health_parser_memory_conditions under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole events that fit it, still newest first. A null budget keeps every
-    /// event, as the web viewer's <c>/api/read</c> mirror reads it.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole events that fit. A null budget keeps every event, as the web
+    /// viewer's <c>/api/read</c> mirror reads it.
     /// </summary>
     internal static async Task<string> GetMemoryConditions(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of,
@@ -872,26 +841,17 @@ public sealed class DarlingMcpHealthParserTools
 
     /* ─────────────────────────── shared read + parse + filter ─────────────────────────── */
 
-    /// <summary>The outcome of resolve + validate + read + shred + significance-filter: either an
-    /// <see cref="EarlyReturn"/> string (a resolution error or #1224 validation) the tool returns verbatim,
-    /// or the resolved <see cref="ServerId"/>/<see cref="ServerName"/> + the SIGNIFICANT parsed
-    /// <see cref="Rows"/>. The id rides along for the #2511 engine-capability probe on the zero-row path —
-    /// re-resolving the name there would be a second registry read, which could answer for a different server.</summary>
+    /// <summary>The outcome of resolve, validate, read, shred and significance filter: either an <see cref="EarlyReturn"/> string (a resolution
+    /// error or #1224 validation) the tool returns verbatim, or the resolved <see cref="ServerId"/>/<see cref="ServerName"/> and the significant
+    /// parsed <see cref="Rows"/>. The id rides along for the #2511 capability probe on the zero-row path, because re-resolving the name there
+    /// is a second registry read that could answer for a different server.</summary>
     private readonly record struct Collected<T>(
         string? EarlyReturn, int ServerId, string ServerName, string DisplayName, List<T> Rows, int RawEventCount, DateTime? LastCapturedAt, DateTime WindowEnd, IReadOnlyDictionary<string, int>? NotificationCounts = null, string? HostOs = null, bool AsOfNamed = false);
 
     /// <summary>
-    /// Resolves the server, validates hours_back + as_of + limit, reads the raw event_xml for
-    /// <paramref name="eventType"/> over the window, shreds each blob with <paramref name="shred"/> (the
-    /// reused <see cref="SystemHealthParser"/> — 0..n records per event), and keeps only the rows
-    /// <paramref name="significant"/> accepts. The seven gated categories pass their
-    /// <see cref="SystemHealthSignificance"/> predicate; System Health passes an EventTime-present
-    /// predicate (ungated, matching the viewer's chart read).
-    /// <para>Also carries the two facts the payload owes under contract rule 5 (#3541 A12): how many raw
-    /// events of the type the window held BEFORE the gate (so zero survivors out of a hundred captured
-    /// reads as healthy, and zero out of zero does not), and the collector's newest capture of any type
-    /// (so a caller can see whether the source was ever observed at all). The witness is one index-walk
-    /// per call — see <see cref="DarlingSystemHealthReader.LastCaptureSql"/>.</para>
+    /// Validates the request, reads raw event_xml of <paramref name="eventType"/>, shreds each with <paramref name="shred"/>
+    /// and keeps what <paramref name="significant"/> accepts. Also returns the pre-gate event count and the newest capture of
+    /// any type (#3541), so zero survivors of many reads healthy and zero of zero does not.
     /// </summary>
     private static Task<Collected<T>> CollectAsync<T>(
         NpgsqlDataSource postgres, string? serverName, int hoursBack, int limit, string? asOf, string eventType,
@@ -937,32 +897,11 @@ public sealed class DarlingMcpHealthParserTools
     /* ─────────────────────────── the four nothings (#3541 A12) ─────────────────────────── */
 
     /// <summary>
-    /// What zero rows means for one system_health category, which is four different things — and only the
-    /// first two are good news. Modelled on get_health_parser_significant_waits' three-way ladder (#2484),
-    /// which was the ONE read of the nine that refused to call a never-read session a clean bill; the other
-    /// eight answered <c>empty</c> to everything, so a dead <c>system_health</c> session, a collector that
-    /// never ran, and a healthy quiet hour all read as "no severe errors". Contract rule 5: zero is a
-    /// measurement, and an absence must say what it is an absence OF.
-    ///
-    /// <para><b>Rung 1 — captured and gated out.</b> Events of the type WERE stored in the window; the
-    /// shred + significance gate kept none. Healthy, and free: the raw count was taken on the data read.
-    /// <b>Rung 2 — captured before, not in this window.</b> Quiet window; widening reaches the most recent
-    /// events, and the message says when the last one was stored so the caller knows how far.
-    /// <b>Rung 3 — this type never, but the session IS being read.</b> Other categories have been stored, so
-    /// the ring buffer is reachable and the engine has simply never recorded one of these — for a
-    /// memory-node OOM or a severe error that is the healthy measurement, not a blind spot, and it must not
-    /// be called unavailable. <b>Rung 4 — nothing of any type, ever.</b> When the collector's newest run is SUCCESS and read the live
-    /// session through its event_file target (<c>SystemHealthSourceNote.ReadThroughEventFile</c>, #6453) the session was read to the
-    /// end and held nothing: <c>empty</c>, a true negative. Otherwise a dead session or a collector that
-    /// never ran: <c>unavailable</c>, the #3524 shape, never <c>empty</c>. The #2511 engine-capability probe
-    /// goes first on this rung because it is the stronger claim (an Azure SQL Database has no session to
-    /// start), and its text stays exactly right for every engine that does collect this.</para>
-    ///
-    /// <para>Every rung carries the same two witness keys the data envelope carries
-    /// (<c>source_observed</c>, <c>last_captured_at</c>) plus the rung's own evidence, at the top level
-    /// beside <c>status</c> — the trend family's precedent (#3541 A2): a caller reads the witness without
-    /// first checking which branch answered. The type-scoped probe runs only on the empty path, so
-    /// the healthy data path costs one witness query, not two.</para>
+    /// What zero rows means for a category (#2484). 1: events stored in the window, gate kept none, healthy. 2: captured
+    /// before, not in this window: quiet. 3: this type never, but other categories stored: the engine never recorded one.
+    /// 4: nothing ever: <c>empty</c> if the newest run is SUCCESS through the event_file target (#6453), else
+    /// <c>unavailable</c> (#3524), after the #2511 capability probe, the stronger claim.
+    /// <para>Every rung carries <c>source_observed</c> and <c>last_captured_at</c> beside <c>status</c> (#3541).</para>
     /// </summary>
     private static Task<string> EmptyAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
@@ -1085,10 +1024,9 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     /// <summary>
-    /// <see cref="McpHelpers.Status"/> with the source witness beside <c>status</c> and <c>message</c>: the
-    /// same <c>source_observed</c> / <c>last_captured_at</c> pair the data envelope carries, plus what this
-    /// rung measured (<c>last_captured_of_type_at</c>, <c>events_in_window</c>). Top-level rather than under
-    /// <c>hints</c> so the keys sit in one place whichever branch answered.
+    /// <see cref="McpHelpers.Status"/> with the source witness beside <c>status</c> and <c>message</c>: the data envelope's
+    /// <c>source_observed</c> and <c>last_captured_at</c> plus what this rung measured (<c>last_captured_of_type_at</c>, <c>events_in_window</c>),
+    /// at the top level so the keys sit in one place whichever branch answered.
     /// </summary>
     private static string WitnessStatus(
         string status, string message, bool sourceObserved, DateTime? lastCapturedAt, DateTime? lastCapturedOfTypeAt, int eventsInWindow,
@@ -1111,14 +1049,10 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     /// <summary>
-    /// #4966: where the store's coverage of this window starts, for the three keys every window-floor tool writes. The nine reads
-    /// window on <c>event_time</c>, while the coverage probe reads <c>collection_time</c> (the collector's own UTC clock) of the one
-    /// table <c>system_health_events</c>, so it counts events of EVERY type and the collector's logged runs: a server with a rare
-    /// event type is covered from when its session was first read, not from this type's first hit. A server's first collection
-    /// stores the ring buffer's history, so an event can be older than the coverage; the notice names the earlier of the coverage
-    /// and the earliest event shown (<paramref name="earliestShown"/>), the rule the viewer's System Events tab follows
-    /// (<c>ViewerEventDataStart.Of</c>). An empty answer shows no event and is always probed; a data answer over a window of 90
-    /// minutes or less starts no probe.
+    /// #4966: where the store's coverage of this window starts. Coverage probes <c>collection_time</c> across every event type
+    /// and logged runs, so rare types count from the session's first read. A first collection stores ring buffer history, so
+    /// the notice names the earlier of coverage and <paramref name="earliestShown"/> (<c>ViewerEventDataStart.Of</c>). Empty
+    /// answers are always probed, short-window data answers are not.
     /// </summary>
     private static async Task<McpWindowNotice> NoticeAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, DateTime? earliestShown, bool emptyAnswer,

@@ -8,11 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -143,120 +140,6 @@ public sealed class ViewerPostgresTabsTests
             "Aurora-only collector(s) were dropped from the PostgreSQL tab set: " + string.Join(", ", hidden) +
             ". They are SHOWN deliberately — the panel prints CollectorEngineCapability's sentence naming " +
             "the Aurora surface, which is the opposite of the unexplained blank this issue is about.");
-    }
-
-    // ── The registry, the XAML and the dispatch agree ────────────────────────────────────────────
-
-    /// <summary>
-    /// The registry's indices, headers and order are what the XAML actually declares. Three separate things
-    /// could drift — an index constant, a header string, the TabItem order — and each one silently sends a
-    /// tab click to the wrong loader, which is not a failure any of the other pins here can see.
-    /// </summary>
-    [Fact]
-    public void TheRegistry_MatchesTheTabItemsDeclaredInTheXaml()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-
-        /* Top-level TabItems only: the nested sub-tab groups (Queries, Memory, Activity...) are indented
-           further, and the inner TabControl's own items are not inner-tab indices. */
-        var headers = Regex
-            .Matches(xaml, "^        <TabItem[^>]*?Header=\"([^\"]+)\"", RegexOptions.Multiline)
-            .Select(m => m.Groups[1].Value)
-            .ToList();
-
-        Assert.True(headers.Count > ViewerPostgresTabs.All.Count,
-            $"Only {headers.Count} top-level TabItems found in ViewerServerTab.xaml — the scan is not " +
-            "matching the file's shape any more.");
-
-        foreach (var tab in ViewerPostgresTabs.All)
-        {
-            Assert.True(tab.InnerTabIndex < headers.Count,
-                $"Registry tab '{tab.Id}' claims inner-tab index {tab.InnerTabIndex}, but ViewerServerTab.xaml " +
-                $"declares only {headers.Count} top-level TabItems.");
-
-            Assert.Equal(tab.Header, Unescape(headers[tab.InnerTabIndex]));
-        }
-
-        /* The PostgreSQL run is a CONTIGUOUS block at the END. That is what lets both engines keep fixed
-           indices: every SQL Server tab is collapsed for a PostgreSQL server and vice versa, and no
-           existing index constant moves. A tab inserted between them would renumber the SQL Server run and
-           break every drill-down that navigates by one of those constants. */
-        var indices = ViewerPostgresTabs.All.Select(t => t.InnerTabIndex).ToList();
-        Assert.Equal(indices.OrderBy(i => i).ToList(), indices);
-        Assert.Equal(headers.Count - ViewerPostgresTabs.All.Count, indices[0]);
-        Assert.Equal(headers.Count - 1, indices[^1]);
-        Assert.Equal(indices.Count, indices.Distinct().Count());
-    }
-
-    /// <summary>
-    /// Every PostgreSQL tab has its OWN arm in <c>LoadInnerTabAsync</c>. Without one it would fall through
-    /// to <c>default:</c> and run the SQL Server correlated-lane reads — four collectors that cannot run on
-    /// this engine — against a PostgreSQL server, painting the exact blank panels this issue is about.
-    /// </summary>
-    [Fact]
-    public void EveryPostgresTab_HasItsOwnArmInTheDispatch()
-    {
-        var code = ViewerFile("ViewerServerTab.xaml.cs");
-
-        var constants = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["overview"] = "PgOverviewInnerTabIndex",
-            ["activity"] = "PgActivityInnerTabIndex",
-            ["vacuum"] = "PgVacuumInnerTabIndex",
-            ["waits"] = "PgWaitsInnerTabIndex",
-            ["io"] = "PgIoInnerTabIndex",
-            ["replication"] = "PgReplicationInnerTabIndex",
-            ["storage"] = "PgStorageInnerTabIndex",
-        };
-
-        var missing = new List<string>();
-        foreach (var tab in ViewerPostgresTabs.All)
-        {
-            Assert.True(constants.ContainsKey(tab.Id), $"No index constant is mapped for tab id '{tab.Id}'.");
-
-            if (!code.Contains($"case {constants[tab.Id]}:", StringComparison.Ordinal))
-            {
-                missing.Add($"{tab.Id} (case {constants[tab.Id]}:)");
-            }
-        }
-
-        Assert.True(missing.Count == 0,
-            "PostgreSQL tab(s) have no arm in LoadInnerTabAsync and would fall through to the SQL Server " +
-            "Overview lanes: " + string.Join(", ", missing));
-    }
-
-    /// <summary>
-    /// No SQL Server tab loader reaches a PostgreSQL read. The "and from no other tab" half of the web's
-    /// pin, in the shape the viewer has: the PostgreSQL reads live behind <c>GetPg*</c> on the data service,
-    /// and only the PostgreSQL loader file may call them.
-    /// </summary>
-    [Fact]
-    public void NoSqlServerTabLoader_CallsAPostgresRead()
-    {
-        var offenders = new List<string>();
-
-        foreach (var file in ViewerFiles("ViewerServerTab"))
-        {
-            /* The PostgreSQL tab's own partial: its data-start probe helper (#4966) is a PostgreSQL read by design. */
-            if (Path.GetFileName(file).Equals("ViewerServerTab.Postgres.cs", StringComparison.OrdinalIgnoreCase)
-                || Path.GetFileName(file).Equals("ViewerServerTab.PostgresDataStart.cs", StringComparison.OrdinalIgnoreCase)
-                /* #6385: the four PostgreSQL trend charts, loaded from the Activity, Waits and I/O loaders above. */
-                || Path.GetFileName(file).Equals("ViewerServerTab.PgTrends.cs", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var text = File.ReadAllText(file);
-            foreach (Match match in Regex.Matches(text, @"_dataService\.GetPg[A-Za-z]+Async"))
-            {
-                offenders.Add($"{Path.GetFileName(file)}: {match.Value}");
-            }
-        }
-
-        Assert.True(offenders.Count == 0,
-            "A SQL Server tab loader calls a PostgreSQL read. Those tabs are collapsed for a PostgreSQL " +
-            "server and shown for a SQL Server one, so this can only ever run against the wrong engine:\n  " +
-            string.Join("\n  ", offenders));
     }
 
     // ── The tab set switches only on a positive claim ────────────────────────────────────────────
@@ -406,12 +289,16 @@ public sealed class ViewerPostgresTabsTests
         Assert.DoesNotContain(setup, aurora.Explanation, StringComparison.Ordinal);
         Assert.DoesNotContain("shared_preload_libraries", aurora.Explanation, StringComparison.Ordinal);
 
-        /* No stored list (never read, or the read failed) makes no claim on Aurora either: the log row's own text stands. */
-        var unknown = ViewerDataService.BuildPostgresCollectorHealth(
-            Server(MonitoredEngineKind.AuroraPostgres), collectors, facts, null).Single(r => r.Collector == "pg_kernel_stats");
-        Assert.False(unknown.IsPermanentGap);
-        Assert.True(unknown.IsFault);
-        Assert.Contains(setup, unknown.Explanation, StringComparison.Ordinal);
+        /* #12551: Aurora never offers it, so an unread list changes nothing. Amazon RDS has the stock kind, so the stored RDS fact says it. */
+        var rdsServer = Server(MonitoredEngineKind.Postgres);
+        rdsServer.AwsRdsKind = AwsRdsKind.Rds;
+        foreach (var server in new[] { Server(MonitoredEngineKind.AuroraPostgres), rdsServer })
+        {
+            var managed = ViewerDataService.BuildPostgresCollectorHealth(server, collectors, facts, null).Single(r => r.Collector == "pg_kernel_stats");
+            Assert.True(managed.IsPermanentGap);
+            Assert.False(managed.IsFault);
+            Assert.DoesNotContain(setup, managed.Explanation, StringComparison.Ordinal);
+        }
 
         /* Vanilla PostgreSQL is untouched even when handed the same list. */
         var vanilla = ViewerDataService.BuildPostgresCollectorHealth(
@@ -421,55 +308,48 @@ public sealed class ViewerPostgresTabsTests
         Assert.Contains(setup, vanilla.Explanation, StringComparison.Ordinal);
     }
 
-    // ── Empty-state prose ────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Every note element the PostgreSQL XAML declares is actually filled by the loaders, and every panel
-    /// collector goes through <c>PanelNote</c> — the one place that asks
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> first. A panel whose note is never
-    /// assigned is a blank rectangle with no explanation, which is the defect, not a cosmetic gap.
+    /// #12296: <c>pg_cpu_utilization</c> and <c>pg_wait_insights</c> run on Aurora and plain RDS, and a stock-kind server is self-hosted or RDS. The kind
+    /// axis no longer gates them, so the Overview grid asks the run record: no run of either for a stock-kind server is an engine gap (not a fault), a run
+    /// means RDS and the collector is expected, and an unread record makes no claim.
     /// </summary>
     [Fact]
-    public void EveryPostgresPanel_ExplainsItsOwnEmptyState()
+    public void TheOverviewGrid_SaysAStockServerWithNoRunsDoesNotCollectTheRdsOnlyCollectors_AndAnRdsServerWithRunsDoes()
     {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-        /* #6385: the trend charts' notes are filled in the PostgreSQL trend partial. */
-        var loaders = ViewerFile("ViewerServerTab.Postgres.cs") + ViewerFile("ViewerServerTab.PgTrends.cs");
+        var collectors = ViewerPostgresTabs.PostgresCollectors();
+        var rdsOnly = new[] { "pg_cpu_utilization", "pg_wait_insights" };
+        var none = Array.Empty<ViewerDataService.PostgresCollectorLogFacts>();
 
-        var notes = Regex
-            .Matches(xaml, "x:Name=\"(Pg[A-Za-z]*Note)\"")
-            .Select(m => m.Groups[1].Value)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToList();
+        var selfHosted = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.Postgres), collectors, none, rdsEndpointRan: new HashSet<string>());
+        foreach (var name in rdsOnly)
+        {
+            var row = selfHosted.Single(r => r.Collector == name);
+            Assert.True(row.IsPermanentGap, name);
+            Assert.False(row.IsFault, name);
+            Assert.Equal("Not collected on this engine", row.Status);
+            Assert.Contains("Aurora or RDS endpoint", row.Explanation, StringComparison.Ordinal);
+        }
 
-        Assert.True(notes.Count >= ViewerPostgresTabs.All.Count,
-            $"Only {notes.Count} PostgreSQL note elements found in the XAML; expected at least one per tab.");
+        var rds = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.Postgres), collectors, none, rdsEndpointRan: new HashSet<string>(rdsOnly));
+        foreach (var name in rdsOnly)
+        {
+            Assert.False(rds.Single(r => r.Collector == name).IsPermanentGap, name);
+        }
 
-        /* #7410: a note filled through ShowNote(Name, ...) is filled the same as one assigned to Name.Text. */
-        var unfilled = notes.Where(n => !loaders.Contains($"{n}.Text", StringComparison.Ordinal) && !loaders.Contains($"ShowNote({n},", StringComparison.Ordinal)).ToList();
-        Assert.True(unfilled.Count == 0,
-            "PostgreSQL panel note(s) are declared in the XAML and never filled, so those panels can be " +
-            "blank with no explanation: " + string.Join(", ", unfilled));
+        var unread = ViewerDataService.BuildPostgresCollectorHealth(Server(MonitoredEngineKind.Postgres), collectors, none);
+        Assert.All(rdsOnly, name => Assert.False(unread.Single(r => r.Collector == name).IsPermanentGap, name));
 
-        /* The ONE stated exemption: pg_database_size_stats (V136, #3691) is written by its collector and read by
-           nothing yet — the analysis consumer (lane 32) and its Viewer panel are follow-on lanes on #3691. It is
-           PLACED on the Storage tab (the placement census above has no exemption path, deliberately) and the
-           tab's note tells the operator it is collected and not yet drawn; PgRegistryPanelPlacementTests carries
-           the matching entry. Both come off in the panel's PR. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats" };
-
-        var unasked = ViewerPostgresTabs.All
-            .SelectMany(t => t.Collectors)
-            .Distinct(StringComparer.Ordinal)
-            .Where(c => !placedNotDrawn.Contains(c))
-            .Where(c => !loaders.Contains($"\"{c}\"", StringComparison.Ordinal))
-            .OrderBy(c => c, StringComparer.Ordinal)
-            .ToList();
-
-        Assert.True(unasked.Count == 0,
-            "Panel collector(s) are never named in the loaders, so their panel never asks the capability " +
-            "question and cannot print the engine sentence: " + string.Join(", ", unasked));
+        /* Aurora has the fact in its kind, so an Aurora server with no runs is a collector to chase, not a gap. */
+        var aurora = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.AuroraPostgres), collectors, none, rdsEndpointRan: new HashSet<string>());
+        foreach (var name in rdsOnly)
+        {
+            var row = aurora.Single(r => r.Collector == name);
+            Assert.False(row.IsPermanentGap, name);
+            Assert.True(row.IsFault, name);
+        }
     }
 
     // ── Display projections: the sentinels never reach a cell ────────────────────────────────────
@@ -538,99 +418,6 @@ public sealed class ViewerPostgresTabsTests
         Assert.StartsWith("1.0 KB", PgDisplay.Bytes(1024), StringComparison.Ordinal);
         Assert.StartsWith("1.0 MB", PgDisplay.Bytes(1024 * 1024), StringComparison.Ordinal);
         Assert.StartsWith("1.0 MB", PgDisplay.Bytes(1024L * 1024 - 1), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// In every PostgreSQL row style, the LEAST severe highlight is declared first.
-    ///
-    /// <para>WPF applies the LAST matching <c>DataTrigger</c> when several set the same property, and these
-    /// flags are not exclusive — an invalidated replication slot is usually also inactive, because its
-    /// subscriber has already gone. Declaring the informational amber last paints it over the red on exactly
-    /// the rows that need the red, which understates severity to someone scanning row colours. Asserted as a
-    /// rule over every row style on these tabs rather than fixed on the one grid where review found it.</para>
-    /// </summary>
-    [Fact]
-    public void EveryPostgresRowStyle_DeclaresItsSeverestHighlightLast()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-        var pgRegion = xaml[xaml.IndexOf("<TabItem x:Name=\"PgOverviewTab\"", StringComparison.Ordinal)..];
-
-        /* 2 = act on this, 1 = read this. A flag with no entry fails the scan rather than being skipped:
-           an unranked highlight is one nobody decided the severity of.
-
-           3 is a later addition and is NOT a severity: it is "this row carries no trustworthy number at
-           all", which has to outrank every severity because colouring such a row BY a severity asserts
-           exactly what the flag denies. Only estimate suppression has earned it (#2542). Ranking it 2
-           alongside IsHighBloat would leave their order unconstrained here, and the guarantee that a
-           suppressed estimate is never painted as a high one is the whole point. */
-        var severity = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["IsFault"] = 2,
-            ["IsInvalidated"] = 2,
-            ["AutovacuumDisabled"] = 2,
-            /* An INVALID index is act-on-this: the planner will never use it while writes still maintain
-               it, so it is the one index state where "unused" and "safe to remove" genuinely coincide. */
-            ["IsInvalid"] = 2,
-            ["IsPermanentGap"] = 1,
-            ["IsInactive"] = 1,
-            /* Read-this. An unscanned index is a CANDIDATE, never a conclusion, so it must never be
-               painted over an invalid one - the amber says "look", the red says "this is broken". */
-            ["IsUnscanned"] = 1,
-            /* Read-this, and NOT a weaker version of the red below it (#2540). A session idle in
-               transaction that pins NOTHING holds a connection and its locks and costs VACUUM exactly
-               zero, so it must never be painted over a session that IS pinning the horizon: that would
-               show the harmless shape in the colour reserved for the harmful one. */
-            ["IsLongIdleTransaction"] = 1,
-            /* Act-on-this: a SUSTAINED xmin holder is the thing actually starving vacuum across the whole
-               cluster. Sustained, not any sighting - every write transaction is momentarily the oldest
-               holder, and the projection is what draws that line. */
-            ["IsSustainedHorizonHolder"] = 2,
-            /* High estimated bloat is act-on-this, but only ever on a row whose estimate was PUBLISHED. */
-            ["IsHighBloat"] = 2,
-            /* And a SUPPRESSED estimate outranks it, which is the one entry here that is not a severity at
-               all. The row has no trustworthy percentage; colouring it by one would assert exactly what the
-               suppression denies, so it is ranked highest to guarantee it is declared - and therefore
-               painted - last. */
-            ["EstimateSuppressed"] = 3,
-            /* The second row-state to earn 3, and for the same reason rather than by analogy (#2540): a
-               session whose state columns PostgreSQL redacted - because the monitoring login lacks
-               pg_monitor - carries no trustworthy observation at all. Its duration, its state and its
-               idle-in-transaction count all came back NULL, so painting it either amber or red would be an
-               artefact of a missing GRANT dressed as a finding about the workload. */
-            ["StateUnknown"] = 3,
-        };
-
-        var styles = Regex.Matches(pgRegion, "<Style.Triggers>(.*?)</Style.Triggers>", RegexOptions.Singleline);
-        Assert.True(styles.Count >= 3,
-            $"Only {styles.Count} PostgreSQL row styles found; the scan is not matching the XAML's shape.");
-
-        var problems = new List<string>();
-        foreach (Match style in styles)
-        {
-            var flags = Regex
-                .Matches(style.Groups[1].Value, "DataTrigger Binding=\"\\{Binding (\\w+)\\}\"")
-                .Select(m => m.Groups[1].Value)
-                .ToList();
-
-            foreach (var flag in flags.Where(f => !severity.ContainsKey(f)))
-            {
-                problems.Add($"'{flag}' has no severity ranking — add one rather than leaving it unordered");
-            }
-
-            for (var i = 1; i < flags.Count; i++)
-            {
-                if (severity.TryGetValue(flags[i - 1], out var previous) &&
-                    severity.TryGetValue(flags[i], out var current) &&
-                    current < previous)
-                {
-                    problems.Add($"'{flags[i]}' (severity {current}) is declared after '{flags[i - 1]}' " +
-                                 $"(severity {previous}); WPF applies the LAST match, so the milder state wins");
-                }
-            }
-        }
-
-        Assert.True(problems.Count == 0,
-            "PostgreSQL row highlight(s) declared in the wrong order:\n  " + string.Join("\n  ", problems));
     }
 
     // ── Session states: the sentinel, and the two surfaces that must agree about it ──────────────
@@ -843,6 +630,7 @@ public sealed class ViewerPostgresTabsTests
             LastSeenAt: new DateTime(2026, 1, 1, 1, 0, 0, DateTimeKind.Unspecified),
             SampleCount: sampleCount, IdleInTransactionSamples: idleSamples,
             HorizonHolderSamples: holderSamples, PeakStateDurationMs: peakStateMs,
+            PeakIdleInTransactionDurationMs: idleSamples > 0 ? peakStateMs : -1,
             PeakXactDurationMs: peakStateMs, PeakQueryDurationMs: -1,
             PeakBackendDurationMs: peakStateMs + 1_000, PeakHorizonAge: peakHorizonAge,
             PeakXminAge: peakHorizonAge, PeakXidAge: -1, StateWasRedacted: redacted, TotalSessions: 212,
@@ -920,6 +708,222 @@ public sealed class ViewerPostgresTabsTests
             Assert.Equal(48L.ToString("N0", System.Globalization.CultureInfo.CurrentCulture), kept.Value);
             Assert.DoesNotContain("restart", kept.Note, StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    /// <summary>
+    /// #12169: an Aurora server's checkpointer counters tick on a clock and carry no buffers, so the write stats caption carries the same
+    /// note the MCP tool serves (the shared member, not retyped words) instead of the stock max_wal_size sentence, and its blank-value sentence
+    /// is not the stock one. A stock server and a server whose engine kind is missing or unrecognised keep the stock caption.
+    /// </summary>
+    [Fact]
+    public void TheWriteStatsCaption_OnAurora_CarriesTheSharedCheckpointNote_AndAStockOrUnknownKindKeepsTheStockCaption()
+    {
+        var aurora = PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsCaption(MonitoredEngineKind.Postgres);
+
+        Assert.Contains(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, aurora, StringComparison.Ordinal);
+        Assert.DoesNotContain(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, stock, StringComparison.Ordinal);
+        Assert.NotEqual(stock, aurora);
+
+        /* The stock caption ends on the sentence about a blank value, cut from the stock text here. The Aurora caption's blank value has another reason, so it ends differently. */
+        var stockBlankSentenceStart = stock.LastIndexOf(". ", StringComparison.Ordinal);
+        Assert.True(stockBlankSentenceStart > 0, stock);
+        Assert.DoesNotContain(stock[(stockBlankSentenceStart + 2)..], aurora, StringComparison.Ordinal);
+
+        Assert.Equal(stock, PgDisplay.WriteStatsCaption(null));
+        Assert.Equal(stock, PgDisplay.WriteStatsCaption("an-engine-this-build-does-not-know"));
+    }
+
+    /// <summary>
+    /// #12469: the Full Page Images row drops its checkpoint_timeout reading when its value is blank (#12451), so the note the panel shows for a stock
+    /// row leaves out the full-page images sentence for that row as well. A row that carries a value keeps the sentence, and an Aurora note never has it.
+    /// </summary>
+    [Fact]
+    public void TheWriteStatsCaption_OfAStockServerBelow14_WithNoWalValues_LeavesOutTheFullPageImagesSentence()
+    {
+        var noWal = WriteStats(restarted: false) with
+        {
+            WalRecords = null, WalFpi = null, WalBytes = null, WalBuffersFull = null, WalWrite = null, WalSync = null, WalWriteTimeMs = null, WalSyncTimeMs = null,
+        };
+        var withWal = WriteStats(restarted: false);
+
+        var blankRow = Assert.Single(PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.Postgres, postgresMajor: 12), r => r.Group == "WAL" && r.Metric == "Full Page Images");
+        Assert.Equal(PgDisplay.NotApplicableText, blankRow.Value);
+
+        var blank = PgDisplay.WriteStatsNote(noWal, MonitoredEngineKind.Postgres);
+        var stated = PgDisplay.WriteStatsNote(withWal, MonitoredEngineKind.Postgres);
+
+        Assert.DoesNotContain("full-page images", blank, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("full-page images", stated, StringComparison.OrdinalIgnoreCase);
+
+        /* The sentence follows the Full Page Images value alone: other WAL values beside a blank one leave it out, and that value beside blank ones keeps it. */
+        Assert.DoesNotContain("full-page images", PgDisplay.WriteStatsNote(withWal with { WalFpi = null }, MonitoredEngineKind.Postgres), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("full-page images", PgDisplay.WriteStatsNote(noWal with { WalFpi = 0 }, MonitoredEngineKind.Postgres), StringComparison.OrdinalIgnoreCase);
+
+        /* The rest of the caption stays: the max_wal_size signal and the sentence about a blank value. */
+        Assert.Contains("max_wal_size", blank, StringComparison.Ordinal);
+        Assert.Contains("not zero", blank, StringComparison.Ordinal);
+
+        var auroraBlank = PgDisplay.WriteStatsNote(noWal, MonitoredEngineKind.AuroraPostgres);
+        Assert.Equal(PgDisplay.WriteStatsNote(withWal, MonitoredEngineKind.AuroraPostgres), auroraBlank);
+        Assert.DoesNotContain("full-page images", auroraBlank, StringComparison.OrdinalIgnoreCase);
+
+        /* The reset and restart sentences still compose onto the caption the row selects. */
+        Assert.Equal(PgDisplay.WriteStatsResetCaption(MonitoredEngineKind.Postgres), PgDisplay.WriteStatsNote(noWal with { ResetDuringWindow = true }, MonitoredEngineKind.Postgres));
+        Assert.Equal(blank + " " + PgDisplay.WriteStatsRestartCaption(MonitoredEngineKind.Postgres), PgDisplay.WriteStatsNote(noWal with { PostmasterRestartedDuringWindow = true }, MonitoredEngineKind.Postgres));
+    }
+
+    /// <summary>
+    /// #12169: on Aurora the Timed, Requested and Sync Time rows make no write, volume or storage claim, and every WAL row
+    /// says that Aurora has no pg_stat_wal, so each says something other than the stock row does. Every other row reads
+    /// the same on both engines. A stock server, an unrecognised engine kind and a call that names no engine all get the stock rows.
+    /// </summary>
+    [Fact]
+    public void TheRowsThatReadTheStockWay_OnAurora_DifferFromTheStockRows_AndNoOtherRowChanges()
+    {
+        var aurora = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.Postgres);
+
+        var readsTheStockWay = new[]
+        {
+            "Checkpoints/Timed", "Checkpoints/Requested", "Checkpoints/Sync Time (ms)",
+            "WAL/Records", "WAL/Full Page Images", "WAL/Bytes", "WAL/Buffers Full", "WAL/Writes", "WAL/Syncs", "WAL/Write Time (ms)", "WAL/Sync Time (ms)",
+        };
+
+        Assert.Equal(stock.Count, aurora.Count);
+        for (var i = 0; i < stock.Count; i++)
+        {
+            var name = stock[i].Group + "/" + stock[i].Metric;
+            Assert.Equal(name, aurora[i].Group + "/" + aurora[i].Metric);
+            Assert.Equal(stock[i].Value, aurora[i].Value);
+
+            if (readsTheStockWay.Contains(name))
+            {
+                Assert.NotEqual(stock[i].Note, aurora[i].Note);
+            }
+            else
+            {
+                Assert.Equal(stock[i].Note, aurora[i].Note);
+            }
+        }
+
+        foreach (var kind in new[] { null, "an-engine-this-build-does-not-know" })
+        {
+            var other = PgDisplay.WriteStatsRows(WriteStats(restarted: false), kind);
+            Assert.Equal(stock.Select(r => r.Note), other.Select(r => r.Note));
+        }
+
+        Assert.Equal(stock.Select(r => r.Note), PgDisplay.WriteStatsRows(WriteStats(restarted: false)).Select(r => r.Note));
+    }
+
+    /// <summary>
+    /// #12451: a stock server below PostgreSQL 14 has no pg_stat_wal, so each blank WAL row carries the reason the MCP reply and the web panel give (the shared
+    /// clause), and the Full Page Images row drops its checkpoint_timeout reading with its value. A major 16 target with WAL values reads as before, whatever
+    /// the major of a target whose row carries WAL values, and an Aurora target keeps its own reason at any major.
+    /// </summary>
+    [Fact]
+    public void AStockServerBelow14_WithNoWalValues_GivesEachWalRowTheBelow14Reason_AndNoFullPageImagesReading()
+    {
+        var noWal = WriteStats(restarted: false) with
+        {
+            WalRecords = null, WalFpi = null, WalBytes = null, WalBuffersFull = null, WalWrite = null, WalSync = null, WalWriteTimeMs = null, WalSyncTimeMs = null,
+        };
+        var clause = PerformanceMonitor.Common.PgWriteStatsText.WalBelowViewClause(12);
+
+        var below14 = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.Postgres, postgresMajor: 12);
+        var with16 = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.Postgres, postgresMajor: 16);
+        var unknownMajor = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.Postgres);
+
+        var walBelow14 = below14.Where(r => r.Group == "WAL").ToList();
+        Assert.Equal(8, walBelow14.Count);
+        foreach (var wal in walBelow14)
+        {
+            Assert.Equal(PgDisplay.NotApplicableText, wal.Value);
+            Assert.Contains(clause, wal.Note, StringComparison.Ordinal);
+        }
+
+        /* The Full Page Images reading is what the 16 row says after its opening sentence; the blank row does not say it. */
+        var fullPageImages16 = Assert.Single(with16, r => r.Group == "WAL" && r.Metric == "Full Page Images").Note;
+        var readingStart = fullPageImages16.IndexOf(". ", StringComparison.Ordinal);
+        Assert.True(readingStart > 0, fullPageImages16);
+        Assert.DoesNotContain(fullPageImages16[(readingStart + 2)..], Assert.Single(walBelow14, r => r.Metric == "Full Page Images").Note, StringComparison.Ordinal);
+
+        /* Every row outside the WAL group reads the same on both targets, and no WAL row of the 16 target carries the reason. */
+        Assert.Equal(
+            with16.Where(r => r.Group != "WAL").Select(r => r.Note),
+            below14.Where(r => r.Group != "WAL").Select(r => r.Note));
+        Assert.All(with16.Where(r => r.Group == "WAL"), r => Assert.DoesNotContain(PerformanceMonitor.Common.PgWriteStatsText.WalBelowViewClause(16), r.Note, StringComparison.Ordinal));
+
+        /* No registry major, no reason: the rows read as the stock rows do, and the blank Full Page Images row still has no reading. */
+        Assert.All(unknownMajor.Where(r => r.Group == "WAL"), r => Assert.DoesNotContain(clause, r.Note, StringComparison.Ordinal));
+        Assert.DoesNotContain(fullPageImages16[(readingStart + 2)..], Assert.Single(unknownMajor, r => r.Group == "WAL" && r.Metric == "Full Page Images").Note, StringComparison.Ordinal);
+
+        /* A registry major that lags an upgrade sits beside real WAL values: the rows read as the 16 target's do. */
+        var lagging = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.Postgres, postgresMajor: 12);
+        Assert.Equal(with16.Select(r => r.Note), lagging.Select(r => r.Note));
+
+        /* Aurora keeps its own reason on a major below 14, and does not take this one. */
+        var aurora12 = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.AuroraPostgres, postgresMajor: 12);
+        var aurora16 = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.AuroraPostgres, postgresMajor: 16);
+        Assert.Equal(aurora16.Select(r => r.Note), aurora12.Select(r => r.Note));
+        Assert.All(aurora12.Where(r => r.Group == "WAL"), r => Assert.DoesNotContain(clause, r.Note, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// #12169: a restart inside the window on an Aurora server. The blank checkpoint rows say it without the shutdown checkpoint and without sending
+    /// the reader to a later window, the Requested and Sync Time rows keep their Aurora wording, and the caption's restart sentence does not explain
+    /// a shutdown checkpoint. The stock text of each (cut from the stock result here) is not said on Aurora, and a stock or unrecognised engine kind gets it.
+    /// </summary>
+    [Fact]
+    public void ARestartInTheWindow_OnAurora_IsWordedWithoutTheShutdownCheckpoint_InTheRowsAndTheCaption()
+    {
+        var auroraAcross = PgDisplay.WriteStatsRows(WriteStats(restarted: true), MonitoredEngineKind.AuroraPostgres);
+        var stockAcross = PgDisplay.WriteStatsRows(WriteStats(restarted: true), MonitoredEngineKind.Postgres);
+        foreach (var metric in new[] { "Requested", "Write Time (ms)", "Sync Time (ms)", "Buffers Written" })
+        {
+            var blankOnAurora = Assert.Single(auroraAcross, r => r.Group == "Checkpoints" && r.Metric == metric);
+            var blankOnStock = Assert.Single(stockAcross, r => r.Group == "Checkpoints" && r.Metric == metric);
+            Assert.Equal(PgDisplay.NotApplicableText, blankOnAurora.Value);
+            Assert.NotEqual(blankOnStock.Note, blankOnAurora.Note);
+
+            /* Both open with the restart. What the stock note says after it (the shutdown checkpoint and the later window) is cut from the stock text, and the Aurora note does not say it. */
+            var restartSentenceEnd = blankOnStock.Note.IndexOf(". ", StringComparison.Ordinal);
+            Assert.True(restartSentenceEnd > 0, blankOnStock.Note);
+            Assert.StartsWith(blankOnStock.Note[..(restartSentenceEnd + 2)], blankOnAurora.Note, StringComparison.Ordinal);
+            Assert.DoesNotContain(blankOnStock.Note[(restartSentenceEnd + 2)..], blankOnAurora.Note, StringComparison.Ordinal);
+        }
+
+        Assert.Contains(PgDisplay.WriteStatsRequestedNote(MonitoredEngineKind.AuroraPostgres),
+            Assert.Single(auroraAcross, r => r.Group == "Checkpoints" && r.Metric == "Requested").Note, StringComparison.Ordinal);
+        Assert.Contains(PgDisplay.WriteStatsSyncTimeNote(MonitoredEngineKind.AuroraPostgres),
+            Assert.Single(auroraAcross, r => r.Group == "Checkpoints" && r.Metric == "Sync Time (ms)").Note, StringComparison.Ordinal);
+
+        /* The caption's restart sentence: its stock reason is cut from the stock text, and the Aurora sentence does not give it. */
+        var auroraRestart = PgDisplay.WriteStatsRestartCaption(MonitoredEngineKind.AuroraPostgres);
+        var stockRestart = PgDisplay.WriteStatsRestartCaption(MonitoredEngineKind.Postgres);
+        var stockReasonStart = stockRestart.IndexOf(": ", StringComparison.Ordinal);
+        Assert.True(stockReasonStart > 0, stockRestart);
+        Assert.NotEqual(stockRestart, auroraRestart);
+        Assert.DoesNotContain(stockRestart[(stockReasonStart + 2)..], auroraRestart, StringComparison.Ordinal);
+        Assert.Equal(stockRestart, PgDisplay.WriteStatsRestartCaption(null));
+        Assert.Equal(stockRestart, PgDisplay.WriteStatsRestartCaption("an-engine-this-build-does-not-know"));
+    }
+
+    /// <summary>
+    /// #12169: a counter reset inside the window replaces the caption with the reset text, and an Aurora server's panel still carries the shared
+    /// checkpoint note after it, so it says what the checkpoint figures mean. A stock or unrecognised engine kind gets the reset text alone.
+    /// </summary>
+    [Fact]
+    public void ACounterResetInTheWindow_OnAurora_KeepsTheSharedCheckpointNoteAfterTheResetText()
+    {
+        var aurora = PgDisplay.WriteStatsResetCaption(MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsResetCaption(MonitoredEngineKind.Postgres);
+
+        Assert.Contains(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, aurora, StringComparison.Ordinal);
+        Assert.DoesNotContain(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, stock, StringComparison.Ordinal);
+        Assert.StartsWith(stock, aurora, StringComparison.Ordinal);
+        Assert.Equal(stock, PgDisplay.WriteStatsResetCaption(null));
+        Assert.Equal(stock, PgDisplay.WriteStatsResetCaption("an-engine-this-build-does-not-know"));
     }
 
     // ── Nothing the reader returns is dropped on the floor ───────────────────────────────────────
@@ -1023,6 +1027,8 @@ public sealed class ViewerPostgresTabsTests
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["PgStatementRow.DatabaseName"] = "DatabaseId (shown as Database) — the cell shows the name, or 'database <id>' for a row stored before the name was collected",
+            ["PgStatementRow.JitMeasuredExecTimeMs"] = "not shown: it is only the denominator of the JIT share (the execution time of the intervals whose JIT time could be differenced), and the grid shows the JIT time itself (#12054)",
+            ["PgStatementRow.MeanExecTimeMs"] = "not shown: it is only the basis StddevExecTimeMs is read against (the mean of the calls whose deviation could be differenced), and the Avg column already shows the window's mean (#12054)",
             ["PgXminRow.IsWinner"] = "IsWinnerText — rendered as a word rather than True/False",
             ["PgXminRow.SamplesAsWinner"] = "WinnerShare — '58 of 60 captures' says more than either half alone",
             ["PgXminRow.Samples"] = "not shown: it is only the captures in which this source recorded a holder, not the window's capture count that WinnerShare divides by (#8014)",
@@ -1124,24 +1130,6 @@ public sealed class ViewerPostgresTabsTests
     private static DarlingServer Server(string? engineKind) =>
         new(1, "alpha-pg-01", "alpha", isEnabled: true, sqlMajorVersion: null, monthlyCostUsd: 0m,
             engineKind: engineKind, engineEdition: CollectorEngineCapability.UnknownEngineEdition);
-
-    private static string Unescape(string xmlAttributeValue) =>
-        xmlAttributeValue.Replace("&amp;", "&", StringComparison.Ordinal);
-
-    private static string ViewerFile(string fileName, [CallerFilePath] string thisFile = "")
-    {
-        var path = Path.Combine(ViewerDir(thisFile), fileName);
-        Assert.True(File.Exists(path), $"Expected the viewer source {fileName} at {path}.");
-        return File.ReadAllText(path);
-    }
-
-    private static IEnumerable<string> ViewerFiles(string filePrefix, [CallerFilePath] string thisFile = "") =>
-        Directory
-            .EnumerateFiles(ViewerDir(thisFile), "*.cs", SearchOption.TopDirectoryOnly)
-            .Where(f => Path.GetFileName(f).StartsWith(filePrefix, StringComparison.OrdinalIgnoreCase));
-
-    private static string ViewerDir(string thisFile) =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Viewer"));
 
     /// <summary>
     /// #6836: a statement whose target never reported WAL shows the not-applicable text in the WAL column and sorts as

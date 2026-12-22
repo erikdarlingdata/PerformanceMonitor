@@ -22,11 +22,10 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>One server's inputs to a sweep: the daily-summary signals aggregated over the sweep span,
-/// or the fault that kept the sweep from reading them. <see cref="ReadFault"/> non-null means the
-/// SWEEP's own instrument failed for this server — which must render as a dead instrument and a
-/// <c>No Data</c>-banded card whose reason says "unreadable", never as a quiet server; the distinction
-/// between "empty" and "unreadable" is the whole quiet-is-not-clean contract.</summary>
+/// <summary>One server's inputs to a sweep: the daily-summary signals aggregated over the sweep span, or the fault that kept
+/// the sweep from reading them. A non-null <see cref="ReadFault"/> means the sweep's own instrument failed for this server,
+/// which must render as a dead instrument and a <c>No Data</c>-banded card whose reason says "unreadable", never as a quiet
+/// server.</summary>
 public sealed record FleetSweepServerReading(
     int ServerId,
     string ServerName,
@@ -40,9 +39,8 @@ public sealed record FleetSweepServerReading(
     bool Attempted = false)
 {
     /// <summary>
-    /// #7669: a column at its identity limit is a state that stays true until someone acts, so no count of events in the span carries it.
-    /// It reads through the Fleet Overview card's own test (<see cref="FleetServerCard.IsIdentityCritical"/>), so the sweep is never
-    /// better than the card for it.
+    /// #7669: a column at its identity limit stays true until someone acts, so no count of events in the span carries it. It
+    /// reads through the Fleet Overview card's own test (<see cref="FleetServerCard.IsIdentityCritical"/>).
     /// </summary>
     public bool IdentityCapacityCritical => ReadFault is null && FleetServerCard.IsIdentityCritical(IdentityCapacity);
 
@@ -53,11 +51,9 @@ public sealed record FleetSweepServerReading(
     public bool DatabaseStateCritical => ReadFault is null && DatabaseStates is { CriticalCount: > 0 };
 
     /// <summary>
-    /// #6155: this server reported nothing in the span AND was already Offline, by <c>list_servers</c>'s rule, at the instant the service
-    /// started. Its silence is older than the restart, so the post-restart settle window does not explain it. A server last collected a
-    /// minute before the restart is not Offline by that rule and stays inside the window. #8464: the rule reads the log's failed rows
-    /// too, through <see cref="WasFailingBeforeRestart"/>, so a server whose collectors ran and all failed before the restart is Offline
-    /// here as it is on every other surface, and the restart does not explain its silence.
+    /// True when the server reported nothing in the span and was already Offline by <c>list_servers</c>' rule at service
+    /// start (#6155), so the settle window does not explain it. Failed log rows count, via
+    /// <see cref="WasFailingBeforeRestart"/> (#8464).
     /// </summary>
     public bool WasOfflineBeforeRestart(DateTime serviceStartedUtc) =>
         ReadFault is null
@@ -74,11 +70,10 @@ public sealed record FleetSweepServerReading(
         Attempted && LastCollectionUtc is null && RegisteredUtc is { } registered && registered < serviceStartedUtc;
 }
 
-/// <summary>The in-process counters the sweep cites as its instrument-liveness evidence: the service's
-/// own start instant (the restart detector — the same instant <c>get_collection_health</c> reports as
-/// <c>service.started_at</c> and <c>alert_read_health.counting_since</c>) and the alert path's
-/// pass/failure totals, whose frozen-beside-a-delivering-path reading is how a real gating defect was
-/// caught (#3464).</summary>
+/// <summary>The in-process counters the sweep cites as its instrument-liveness evidence: the service's own start instant (the
+/// restart detector, the same instant <c>get_collection_health</c> reports as <c>service.started_at</c> and
+/// <c>alert_read_health.counting_since</c>) and the alert path's pass and failure totals. A total frozen beside a delivering
+/// path is how a gating defect was caught (#3464).</summary>
 public sealed record FleetSweepInstrumentCounters(
     DateTime ServiceStartedUtc,
     long AlertPassesTotal,
@@ -94,87 +89,31 @@ public sealed record FleetSweepComposition(
     IReadOnlyList<FleetSweepWatchItem> WatchItems);
 
 /// <summary>
-/// The fleet sweep engine (#3466, lane 2 of 4): the scheduled, stateful whole-fleet evaluation that
-/// writes lane 1's tables. Darling-only, like the store — a sweep is a statement about a fleet.
-///
-/// <para><b>The scoring path is REUSED, not forked.</b> Per-server verdicts come from the same two
-/// pieces every day surface already bands with: <see cref="DailySummarySql.RangeSql"/> aggregates the
-/// signals (through <c>DarlingHealthReader.GetWindowSignalsAsync</c>, the same statement bound to the
-/// sweep's own span instead of a calendar day) and the shared <see cref="DailyHealthBandCalculator"/>
-/// folds them into a band with <see cref="DailyHealthBandCalculator.BuildReasons"/> as the card's
-/// stated reasons. So the sweep, the Performance Calendar and <c>get_daily_summary</c> cannot disagree
-/// about what the same signals mean — and when the banding thresholds move, every surface moves
-/// together. The one wording this file owns is the No-Data reason, because "no collection this day"
-/// is the calendar's phrasing and a sweep span is not a day.</para>
-///
-/// <para><b>The diff is against persisted state, not memory.</b> Sweep N joins its verdicts to sweep
-/// N−1's rows (by <c>previous_sweep_id</c>, the acceptance criteria's provable anchor): band
-/// transitions, servers new to the sweep, servers that left. This is the <c>compare_analysis</c> leg
-/// conceptually — two windows, per-key deltas, worse/better/stable — applied to sweep state rather
-/// than analysis facts. No previous sweep persisted means the document SAYS so
-/// (<c>no_previous_sweep: true</c>) rather than quietly restating absolutes.</para>
-///
-/// <para><b>Instrument liveness is computed before anything else is believed.</b> The sweep proves its
-/// own data sources: which servers' signal reads succeeded, whether any server reported collection
-/// inside the span, and whether the alert path's pass counter advanced since the previous sweep. Each
-/// check that cannot be judged says WHY (service restarted since the previous sweep resets the
-/// counter baseline; master-off freezes the counter by design — the #3464 gate stops the pass before
-/// <c>RecordPass</c>, so a frozen counter under mute is expected and stated, not alarming). A judged
-/// failure makes <c>instruments_alive</c> false, names the dead instrument in the liveness block, and
-/// the schema's NOT NULL pair guarantees the answer is carried on every run row.</para>
-///
-/// <para><b>The would-have-paged ledger is derived from what the sweep itself can see, honestly.</b>
-/// Under <c>alerts_enabled: false</c> the sweep decomposes each Critical verdict into the summary
-/// scoring's own critical triggers — deadlocks, collection errors, severe memory pressure, sustained
-/// high CPU, heavy blocking — one ledger row per (server, family) with the trigger's figures as
-/// evidence. This is deliberately NOT a re-run of the alert engine: the alert families' thresholds,
-/// cooldowns and mute rules are the engine's business, and a sweep that simulated them would drift
-/// from them. What the ledger claims is exactly what it can prove: conditions the sweep's own scoring
-/// banded Critical while the fleet was muted, which on the evidence day was the only surface that
-/// carried an 18-minute CPU pin. The derivation is stated here so nobody reads the ledger as the
-/// alert engine's counterfactual output. The DOCUMENT carries the ledger member exactly when the
-/// check ran (#3478): present — including empty — under master-off, ABSENT under alerts-on, because
-/// a stored <c>[]</c> on a sweep whose derivation never executed is a fabricated check, not an empty
-/// result. Documents persisted before that gate carry the fabricated key immutably;
-/// <see cref="FleetSweepPresentation.BuildRunNode"/> strips it at render for those.</para>
-///
-/// <para><b>Restart awareness is a gate, not a heuristic.</b> The service's own start instant is the
-/// detector (<see cref="FleetSweepInstrumentCounters.ServiceStartedUtc"/>); inside
-/// <see cref="PostRestartSettleWindow"/> a no-data server is classified startup-transient in its
-/// reason, staleness opens no watch item, and fleet-wide quiet does not fail liveness — the
-/// purge-before-collection-loop shape the spec measured three-for-three at ~4–5 minutes. The window
-/// is 10 minutes: double the worst measurement, so a slow install day still lands inside it, and
-/// short enough that a real post-restart outage is loud by the second sweep at any legal cadence.</para>
-///
-/// <para><b>Watch items go through lane 1's state machine, unforked.</b> What qualifies is
-/// deliberately narrow in v1 — the spec's own contracts: a server whose verdict banded Critical
-/// (<see cref="BandCriticalItemKey"/>), a server that reported nothing outside the settle window
-/// (<see cref="CollectionStaleItemKey"/>), and the fleet-scope instruments-dead condition
-/// (<see cref="InstrumentsDeadItemKey"/>, on the store's sentinel server id 0). Every active item is
-/// evaluated every sweep — a miss is an evaluation — EXCEPT where the sweep cannot honestly judge:
-/// a staleness item inside the settle window, or any item on a server whose read faulted, is OMITTED
-/// from the upsert so its row and counters stand untouched rather than advancing on evidence that
-/// does not exist. Known-noise consumption (mute lists as first-class data) rides the alert-count
-/// signal, which already excludes dismissed rows; watch items keyed to muted families are a later
-/// lane's refinement, stated here so the omission reads as a decision.</para>
-///
-/// <para><b>Master-off is when this engine matters most, and it delivers NOTHING.</b> The sweep
-/// produces rows under <c>alerts_enabled: false</c> — that is the muted-mode contract — and makes no
-/// delivery call anywhere: no deliverer, no notifier, no channel. Delivery is lane 4's daily rollup,
-/// bounded by the owner's cadence ruling. <c>AlertMasterSwitchSurfaceTests</c>' source census scans
-/// every production file for delivery-seam calls, so this file staying out of its census is the
-/// structural proof, and <c>FleetSweepEngineTests</c> pins the master-off compose.</para>
+/// The Darling-only scheduled whole-fleet evaluation that writes the sweep tables (#3466).
+/// <para>Verdicts reuse <see cref="DailySummarySql.RangeSql"/> and <see cref="DailyHealthBandCalculator"/>, so the
+/// sweep, the Performance Calendar and <c>get_daily_summary</c> agree. Only the No-Data reason is worded here.</para>
+/// <para>Sweep N diffs against sweep N-1's persisted rows. With none it says <c>no_previous_sweep</c>.</para>
+/// <para>Instrument liveness is computed first. A check that cannot be judged says why (a restart resets the counter,
+/// master-off freezes it by the #3464 gate), and only a judged failure makes <c>instruments_alive</c> false.</para>
+/// <para>The would-have-paged ledger splits each Critical verdict into its scoring triggers. It is not the alert
+/// engine's counterfactual. It exists only when the check ran (master-off), absent under alerts-on so a stored
+/// <c>[]</c> is never fabricated (#3478).</para>
+/// <para>Inside <see cref="PostRestartSettleWindow"/> after service start, no-data is startup-transient and fleet-wide
+/// quiet does not fail liveness.</para>
+/// <para>Watch items: Critical verdict (<see cref="BandCriticalItemKey"/>), silence outside the window
+/// (<see cref="CollectionStaleItemKey"/>) and dead instruments (<see cref="InstrumentsDeadItemKey"/>, server id 0).
+/// Where the sweep cannot judge, the item is omitted from the upsert so its row stands. Muted families are not
+/// handled.</para>
+/// <para>The engine delivers nothing, including under <c>alerts_enabled: false</c>. <c>AlertMasterSwitchSurfaceTests</c>
+/// scans production files for delivery calls and <c>FleetSweepEngineTests</c> pins the master-off compose.</para>
 /// </summary>
 public static class FleetSweepEngine
 {
     /// <summary>
-    /// How long after the service's own start the sweep treats fleet staleness as startup-transient.
-    /// The purge-before-collection-loop window was measured three-for-three at ~4–5 minutes on the
-    /// 2026-09-15 install evidence; 10 minutes doubles the worst measurement so a slow install day
-    /// still lands inside it, while staying under the floor cadence so a real outage is loud by the
-    /// second sweep. Detected from the service's own start instant — the same
-    /// <c>counting_since</c> every health surface reports — not from any per-server stamp, because
-    /// the window is a property of THIS process's store, not of the monitored servers.
+    /// How long after the service's own start the sweep treats fleet staleness as startup-transient. The purge-before-collection
+    /// window measured about 4 to 5 minutes. 10 minutes covers a slow install and stays under the floor cadence, so a real outage
+    /// is loud by the second sweep. It is detected from the service's own start instant, the same <c>counting_since</c> every
+    /// health surface reports, because the window belongs to this process's store, not the monitored servers.
     /// </summary>
     public static readonly TimeSpan PostRestartSettleWindow = TimeSpan.FromMinutes(10);
 
@@ -208,10 +147,9 @@ public static class FleetSweepEngine
     /* ─────────────────────────────── the pure core ─────────────────────────────── */
 
     /// <summary>
-    /// Composes one sweep from its inputs — pure and clock-free (the caller supplies <paramref
-    /// name="nowUtc"/>), so <c>FleetSweepEngineTests</c> drives every branch with fixtures. The sweep
-    /// id is the instant's ticks: generator-issued and time-ordered, which is all the store asks of it
-    /// (its reads ORDER BY the instant with the id as tiebreak rather than trusting this detail).
+    /// Composes one sweep from its inputs, pure and clock-free (the caller supplies <paramref name="nowUtc"/>). The sweep id is
+    /// the instant's ticks: time-ordered, which is all the store asks of it, since its reads ORDER BY the instant with the id as
+    /// tiebreak.
     /// </summary>
     public static FleetSweepComposition Compose(
         DateTime nowUtc,
@@ -477,11 +415,9 @@ public static class FleetSweepEngine
         Math.Clamp(configured, FleetSweepCadence.IntervalMinutesFloor, FleetSweepCadence.IntervalMinutesCeiling);
 
     /// <summary>
-    /// The span this sweep summarizes: from the previous sweep's instant (the diff anchor, so no gap
-    /// opens between consecutive documents) — capped at the cadence ceiling, so a sweep waking from
-    /// long downtime never claims to have consulted a window its per-source retention tiers might not
-    /// hold, and honestly bounded because <c>span_start</c> is a statement of what was read, not of
-    /// how long the service was away. First sweep ever: one interval back.
+    /// The span this sweep summarizes: from the previous sweep's instant, so no gap opens between consecutive documents, capped at
+    /// the cadence ceiling so a sweep waking from long downtime never claims a window the per-source retention tiers might not
+    /// hold. <c>span_start</c> states what was read, not how long the service was away. First sweep ever: one interval back.
     /// </summary>
     public static DateTime ComputeSpanStart(DateTime nowUtc, TimeSpan interval, FleetSweepRun? previousRun)
     {
@@ -499,15 +435,9 @@ public static class FleetSweepEngine
     private sealed record LivenessVerdict(bool Alive, string Json);
 
     /// <summary>
-    /// The quiet-is-not-clean block: every instrument the sweep consulted, whether it was advancing,
-    /// and — for every check that cannot be judged — why not, so a reader can disagree with the
-    /// boolean rather than believe it. Unjudgeable is never failure: a frozen alert-pass counter under
-    /// master-off is the #3464 gate doing its job (the pass returns before <c>RecordPass</c>), and a
-    /// reset baseline after a restart is the restart, so each carries its stated cause instead of
-    /// tripping the verdict. What DOES trip it: a per-server signal read the sweep itself could not
-    /// perform, fleet-wide quiet outside the settle window, and a pass counter frozen across two
-    /// alerts-on sweeps with servers reporting — the exact frozen-counter-beside-a-delivering-path
-    /// reading that caught the evidence day's gating defect.
+    /// The quiet-is-not-clean block: each instrument, whether it advanced, and why an unjudgeable one is not a failure
+    /// (the #3464 gate, or a restart baseline). The verdict trips on a signal read the sweep could not perform, fleet-wide
+    /// quiet outside the settle window, or a pass counter frozen across two alerts-on sweeps with servers reporting.
     /// </summary>
     private static LivenessVerdict JudgeInstrumentLiveness(
         bool alertsEnabled,
@@ -626,18 +556,10 @@ public static class FleetSweepEngine
     /* ─────────────────────────────── watch items ─────────────────────────────── */
 
     /// <summary>
-    /// Evaluates every active watch item plus every fresh sighting through
-    /// <see cref="FleetSweepWatchStateMachine"/>, and returns the full row images the store upserts.
-    /// A miss is an evaluation — an active item not sighted this sweep advances its exit counter —
-    /// EXCEPT where the sweep cannot honestly judge, and those items are OMITTED (rows untouched)
-    /// rather than fed a fabricated miss: staleness items inside the settle window (staleness there is
-    /// the restart, not the server), and any item on a server whose signal read faulted (unreadable is
-    /// neither hit nor quiet). One consequence of evaluating inside the settle window is decided, not
-    /// overlooked: a NON-staleness pending item missed there has its entry count reset — and that is
-    /// bounded, because the window is shorter than the floor cadence, so at most one sweep lands inside
-    /// it, and a single miss cannot close an open item under the exit bar. The opened/closed stamps
-    /// always describe the CURRENT episode — a resurrected item clears the old episode's stamps, whose
-    /// history lives in the sweep documents that reported it.
+    /// Runs active watch items and fresh sightings through <see cref="FleetSweepWatchStateMachine"/> and returns the rows to
+    /// upsert. A miss is an evaluation, except items the sweep cannot judge (staleness inside the settle window, or a
+    /// faulted read), which are omitted. A pending non-staleness miss inside the window resets its entry count. A
+    /// resurrected item clears the old episode's stamps.
     /// </summary>
     private static List<FleetSweepWatchItem> AdvanceWatchItems(
         DateTime nowUtc,
@@ -746,19 +668,12 @@ public static class FleetSweepEngine
             .ToList();
     }
 
-    /// <summary>One advanced row image. Evidence is fresh on a hit and NULL on a miss — the store's
-    /// COALESCE keeps the standing evidence, so a carried item never cites nothing. The last-seen pair
-    /// moves ONLY on a hit — last-seen means SIGHTING, lane 1's contract — because a miss is an
-    /// evaluation, and stamping evaluations would make every active row read "seen just now" forever:
-    /// a pending item that is never resighted stays pending, is re-evaluated every sweep, and a
-    /// re-stamped <c>last_seen_at</c> would keep it ahead of the retention arm keyed on that column for
-    /// the rest of the store's life, while the readers' <c>ORDER BY last_seen_at DESC</c> would rank
-    /// "most recently evaluated" — every active row, every sweep — which ranks nothing. Carrying the
-    /// stamps is safe for live episodes: an open item takes at most one standing miss before the exit
-    /// bar closes it, so a row still being carried is never more than one sweep from its last sighting.
-    /// The episode stamps follow the state: opened is set on the opening sweep and cleared when a fresh
-    /// episode begins; closed is set on the closing sweep and cleared the moment the item is anything
-    /// but closed.</summary>
+    /// <summary>One advanced row image. Evidence is fresh on a hit and NULL on a miss, and the store's COALESCE keeps the standing
+    /// evidence. The last-seen pair moves only on a hit, because last-seen means sighting. Stamping evaluations would make every
+    /// active row read "seen just now", keep it ahead of the retention arm keyed on that column, and make <c>ORDER BY
+    /// last_seen_at DESC</c> rank nothing. Carrying the stamps is safe for live episodes: an open item takes at most one standing
+    /// miss before the exit bar closes it. Opened is set on the opening sweep and cleared when a fresh episode begins. Closed is
+    /// set on the closing sweep and cleared once the item is anything but closed.</summary>
     private static FleetSweepWatchItem BuildItemImage(
         FleetSweepWatchItem row,
         FleetSweepWatchStateMachine.WatchAdvance advance,
@@ -793,10 +708,8 @@ public static class FleetSweepEngine
     /* ─────────────────────────────── would-have-paged ─────────────────────────────── */
 
     /// <summary>
-    /// One Critical verdict decomposed into the summary scoring's own critical triggers — the honest
-    /// derivation the class doc states: what the sweep can SEE, not what the alert engine would have
-    /// decided. Each row carries the trigger, the measured figure and the threshold it crossed, so an
-    /// operator auditing a mute reads evidence rather than an assertion.
+    /// One Critical verdict decomposed into the summary scoring's own critical triggers: what the sweep can see, not what the
+    /// alert engine would have decided. Each row carries the trigger, the measured figure and the threshold it crossed.
     /// </summary>
     private static IEnumerable<(string Family, string Evidence)> DecomposeCriticalTriggers(
         FleetSweepServerReading reading, DailyHealthThresholds thresholds)
@@ -951,16 +864,9 @@ public static class FleetSweepEngine
     /* ─────────────────────────────── the IO shell ─────────────────────────────── */
 
     /// <summary>
-    /// One sweep, end to end: read the engine seam (throwing reads — a fault here fails the WHOLE
-    /// sweep loudly, leaving the previous sweep as the newest complete one, which is the #2448
-    /// discipline's read-end), read each server's signals (per-server faults are CAUGHT and become
-    /// dead-instrument evidence, the loud-not-quiet path), compose, persist in the store's one
-    /// transaction.
-    ///
-    /// <para><b>Never throws.</b> It is launched fire-and-track off the fleet loop (the
-    /// oversized-plan backlog's shape), so an escaping fault would be an unobserved task exception —
-    /// and a sweep failure must cost the fleet nothing but this sweep slot. Cancellation returns
-    /// quietly; any other fault is one error line naming what was lost.</para>
+    /// One sweep: read the engine seam (a throwing read fails it and leaves the previous sweep newest, #2448), read each
+    /// server (a fault becomes dead-instrument evidence), compose and persist in one transaction. Never throws, since it is
+    /// fire-and-tracked: cancellation returns quietly, other faults log one error.
     /// </summary>
     public static Task RunAsync(
         NpgsqlDataSource postgres,
@@ -1065,11 +971,10 @@ public static class FleetSweepEngine
         }
     }
 
-    /// <summary>One server's signals over the span — the shared daily-summary aggregate, summed across
-    /// the UTC-day buckets the statement returns (exact: every signal is an additive count over the
-    /// same half-open window). A fault is CAUGHT into the reading, because for a per-server read the
-    /// honest rendering is a dead instrument on that server's card, not a lost sweep. Internal so the
-    /// live read test can drive it against a scratch store.</summary>
+    /// <summary>One server's signals over the span: the shared daily-summary aggregate, summed across the UTC-day buckets the
+    /// statement returns (exact, because every signal is an additive count over the same half-open window). A fault is caught into
+    /// the reading, so a per-server failure renders as a dead instrument on that server's card, not a lost sweep. Internal for the
+    /// live read test.</summary>
     internal static Task<FleetSweepServerReading> ReadServerSignalsAsync(
         NpgsqlDataSource postgres,
         int serverId,
@@ -1149,13 +1054,10 @@ public static class FleetSweepEngine
         }
     }
 
-    /// <summary>Whether a span holds any collection at all (#4747). The day spine that
-    /// <see cref="DailySummarySql.RangeSql"/> returns also holds a day that only has alert rows: a server
-    /// that cannot be reached writes no collection-log row, but its "Collection Stopped" self-alert keeps
-    /// firing, so an outage span comes back as one row with alerts and zero collector runs. Counting that
-    /// row as data banded the outage Warning, counted it in <c>servers_reported</c> and hid the
-    /// collection-stale item. Only collector runs (every status) prove the collectors were running, so
-    /// the rule is the run count.</summary>
+    /// <summary>Whether a span holds any collection at all (#4747). The day spine that <see cref="DailySummarySql.RangeSql"/>
+    /// returns also holds a day that only has alert rows: an unreachable server writes no collection-log row, but its "Collection
+    /// Stopped" self-alert keeps firing, so an outage span comes back as one row with alerts and zero collector runs. Counting
+    /// that row as data would band the outage Warning and hide the collection-stale item, so the rule is the run count.</summary>
     internal static bool SpanHasData(IEnumerable<DarlingHealthReader.DailySummaryReadRow> rows)
     {
         return rows.Sum(r => r.CollectionRuns) > 0;

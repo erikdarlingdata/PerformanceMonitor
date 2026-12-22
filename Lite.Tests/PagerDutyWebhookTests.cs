@@ -205,7 +205,7 @@ public class PagerDutyWebhookTests
         var reconnectedKey = JsonDocument.Parse(reconnected).RootElement.GetProperty("dedup_key").GetString();
         var siblingKey = JsonDocument.Parse(sibling).RootElement.GetProperty("dedup_key").GetString();
 
-        Assert.Equal("261742202:AG Replica Disconnected:OrdersAG:REPLICA-A", disconnectedKey);
+        Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", disconnectedKey);
         Assert.Equal(disconnectedKey, reconnectedKey);
         Assert.NotEqual(disconnectedKey, siblingKey);
     }
@@ -280,7 +280,7 @@ public class PagerDutyWebhookTests
         Assert.Equal("resolve", JsonDocument.Parse(closing).RootElement.GetProperty("event_action").GetString());
         /* ...on the same per-replica key: closing only ITS incident, not the sibling's. */
         Assert.Equal(
-            "261742202:AG Replica Disconnected:OrdersAG:REPLICA-A",
+            "AG Replica Disconnected:OrdersAG:REPLICA-A",
             JsonDocument.Parse(edge).RootElement.GetProperty("dedup_key").GetString());
         Assert.Equal(
             JsonDocument.Parse(edge).RootElement.GetProperty("dedup_key").GetString(),
@@ -374,7 +374,7 @@ public class PagerDutyWebhookTests
         var resolveRoot = JsonDocument.Parse(endpoint.Bodies[1]).RootElement;
 
         Assert.Equal("resolve", resolveRoot.GetProperty("event_action").GetString());
-        Assert.Equal("261742202:AG Replica Disconnected:OrdersAG:REPLICA-A",
+        Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A",
             resolveRoot.GetProperty("dedup_key").GetString());
         Assert.NotEqual(downKey, resolveRoot.GetProperty("dedup_key").GetString());
     }
@@ -467,7 +467,7 @@ public class PagerDutyWebhookTests
 
         Assert.Equal(4, endpoint.Bodies.Count);
         Assert.Equal(new[] { "trigger", "resolve", "trigger", "resolve" }, endpoint.Bodies.Select(WireAction).ToArray());
-        Assert.Equal("261742202:AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(endpoint.Bodies[3]));
+        Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(endpoint.Bodies[3]));
     }
 
     /// <summary>
@@ -527,8 +527,8 @@ public class PagerDutyWebhookTests
 
         Assert.Equal(4, endpoint.Bodies.Count);
         Assert.Equal(new[] { "trigger", "trigger", "resolve", "resolve" }, endpoint.Bodies.Select(WireAction).ToArray());
-        Assert.Equal("261742202:AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(endpoint.Bodies[2]));
-        Assert.Equal("261742202:AG Replica Disconnected:OrdersAG:REPLICA-B", WireDedupKey(endpoint.Bodies[3]));
+        Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(endpoint.Bodies[2]));
+        Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-B", WireDedupKey(endpoint.Bodies[3]));
     }
 
     /// <summary>
@@ -550,6 +550,77 @@ public class PagerDutyWebhookTests
 
         Assert.Equal(2, endpoint.Bodies.Count);
         Assert.All(endpoint.Bodies, body => Assert.Equal("trigger", WireAction(body)));
+    }
+
+    /// <summary>
+    /// #12577: one monitored server sees the disconnect and another the reconnect. The resolve closes the incident the
+    /// trigger opened, and the next outage the first server sees inside the window posts.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendPath_AutoResolveOn_AnotherServerSeesTheReconnect_ResolvesAndRearms(bool withHistory)
+    {
+        var endpoint = new CapturingPagerDuty();
+        var history = withHistory ? new FakeHistoryStore() : null;
+        var settings = new WebhookSettings { PagerDutyRoutingKey = "rk-test", PagerDutyAutoResolve = true, Capture = endpoint };
+        var service = ServiceFor(settings, endpoint, history);
+
+        var steps = new[]
+        {
+            ("AG Replica Disconnected", "261742202"),
+            ("AG Replica Reconnected", "261742203"),
+            ("AG Replica Disconnected", "261742202"),
+        };
+
+        foreach (var (metric, serverId) in steps)
+        {
+            Assert.Equal(
+                AlertChannelOutcome.Delivered,
+                await SendSingleAlertAsync(service, metric, serverId, AgAlertContexts.ForReplica("OrdersAG", "REPLICA-A")));
+            history?.SentRow(metric, serverId, DateTime.UtcNow);
+        }
+
+        Assert.Equal(new[] { "trigger", "resolve", "trigger" }, endpoint.Bodies.Select(WireAction).ToArray());
+        Assert.All(endpoint.Bodies, body => Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(body)));
+    }
+
+    /// <summary>#12577: two servers' alerts can go to different routes, so one server's notice must not hold back the other's.</summary>
+    [Fact]
+    public async Task SendPath_AutoResolveOn_TwoServersSeeOneDisconnect_BothPostOneIncident()
+    {
+        var endpoint = new CapturingPagerDuty();
+        var settings = new WebhookSettings { PagerDutyRoutingKey = "rk-test", PagerDutyAutoResolve = true, Capture = endpoint };
+        var service = ServiceFor(settings, endpoint);
+
+        foreach (var serverId in new[] { "261742202", "261742203" })
+        {
+            Assert.Equal(
+                AlertChannelOutcome.Delivered,
+                await SendSingleAlertAsync(service, "AG Replica Disconnected", serverId, AgAlertContexts.ForReplica("OrdersAG", "REPLICA-A")));
+        }
+
+        Assert.All(endpoint.Bodies, body => Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(body)));
+    }
+
+    /// <summary>#12577's control: with auto-resolve off, each server keeps its own dedup key and cooldown window.</summary>
+    [Fact]
+    public async Task SendPath_AutoResolveOff_TwoServersSeeOneReplica_KeepTheirOwnKeys()
+    {
+        var endpoint = new CapturingPagerDuty();
+        var settings = new WebhookSettings { PagerDutyRoutingKey = "rk-test", PagerDutyAutoResolve = false, Capture = endpoint };
+        var service = ServiceFor(settings, endpoint);
+
+        foreach (var serverId in new[] { "261742202", "261742203" })
+        {
+            Assert.Equal(
+                AlertChannelOutcome.Delivered,
+                await SendSingleAlertAsync(service, "AG Replica Disconnected", serverId, AgAlertContexts.ForReplica("OrdersAG", "REPLICA-A")));
+        }
+
+        Assert.Equal(
+            new[] { "261742202:AG Replica Disconnected", "261742203:AG Replica Disconnected" },
+            endpoint.Bodies.Select(WireDedupKey).ToArray());
     }
 
     /// <summary>
@@ -796,6 +867,89 @@ public class PagerDutyWebhookTests
         Assert.Contains((Microsoft.Extensions.Logging.LogLevel.Information, "PagerDuty webhook recovered after 52 failure(s)"), logged);
     }
 
+    /* #12592: two monitored servers of one availability group, each routed to its own PagerDuty key. */
+    private static NotificationRoute ServerRoute(int serverId, string routingKey) =>
+        new(serverId, NotificationRoute.WildcardMatch, "", "", "", routingKey, "", Enabled: true)
+        {
+            ScopeServerId = serverId,
+            ExpandedServerIds = new HashSet<int> { serverId },
+        };
+
+    private static string WireRoutingKey(string body) =>
+        JsonDocument.Parse(body).RootElement.GetProperty("routing_key").GetString()!;
+
+    private static Task<AlertChannelOutcome> ReplicaEdgeAsync(WebhookAlertService service, string metricName, string serverId) =>
+        service.TrySendWebhookAlertsAsync(metricName, "SRV" + serverId, "current", "threshold", serverId, AgAlertContexts.ForReplica("AG1", "NODE2"))
+            .ContinueWith(sent => sent.Result.Outcome, TaskScheduler.Default);
+
+    [Fact]
+    public async Task AgReplicaReconnect_OnAnotherRoute_ResolvesAtEveryRouteKey_AndTheTriggerGoesToOne()
+    {
+        var endpoint = new CapturingPagerDuty();
+        var settings = new WebhookSettings { PagerDutyAutoResolve = true, NotificationRoutes = [ServerRoute(1, "key-one"), ServerRoute(2, "key-two")] };
+        var service = ServiceFor(settings, endpoint);
+
+        Assert.Equal(AlertChannelOutcome.Delivered, await ReplicaEdgeAsync(service, "AG Replica Disconnected", "1"));
+        var trigger = Assert.Single(endpoint.Bodies);
+        Assert.Equal("key-one", WireRoutingKey(trigger));
+
+        Assert.Equal(AlertChannelOutcome.Delivered, await ReplicaEdgeAsync(service, "AG Replica Reconnected", "2"));
+        var resolves = endpoint.Bodies.Skip(1).ToList();
+        Assert.Equal(new[] { "key-one", "key-two" }, resolves.Select(WireRoutingKey).Order(StringComparer.Ordinal).ToArray());
+        Assert.All(resolves, body => Assert.Equal(("resolve", WireDedupKey(trigger)), (WireAction(body), WireDedupKey(body))));
+
+        /* The other team's key learns nothing but which incident closed. */
+        var extra = JsonDocument.Parse(resolves.Single(body => WireRoutingKey(body) == "key-one")).RootElement;
+        Assert.Equal(new[] { "routing_key", "event_action", "dedup_key" }, extra.EnumerateObject().Select(p => p.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task ServerRestored_WithTwoRouteKeys_SendsOneResolve()
+    {
+        var endpoint = new CapturingPagerDuty();
+        var settings = new WebhookSettings { PagerDutyAutoResolve = true, NotificationRoutes = [ServerRoute(1, "key-one"), ServerRoute(2, "key-two")] };
+        var service = ServiceFor(settings, endpoint);
+
+        Assert.Equal(AlertChannelOutcome.Delivered, await SendSingleAlertAsync(service, "Server Restored", serverId: "2"));
+
+        Assert.Equal("key-two", WireRoutingKey(Assert.Single(endpoint.Bodies)));
+    }
+
+    [Fact]
+    public async Task AgReplicaReconnect_AFailedExtraResolve_DoesNotFailTheDelivery_OrLogTheKey()
+    {
+        var logged = new List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)>();
+        var bodies = new List<string>();
+        var settings = new WebhookSettings { PagerDutyAutoResolve = true, NotificationRoutes = [ServerRoute(1, "key-one"), ServerRoute(2, "key-two")] };
+        var service = new WebhookAlertService(settings, Branding, new CapturingLogger(logged));
+        service.PostPagerDutyAsyncOverride = (_, payload) =>
+        {
+            bodies.Add(payload);
+            return Task.FromResult<string?>(WireRoutingKey(payload) == "key-one" ? "PagerDuty returned 400 for key-one" : null);
+        };
+
+        Assert.Equal(AlertChannelOutcome.Delivered, await ReplicaEdgeAsync(service, "AG Replica Reconnected", "2"));
+
+        Assert.Equal(2, bodies.Count);
+        Assert.Contains(logged, entry => entry.Message.Contains("returned 400", StringComparison.Ordinal));
+        Assert.DoesNotContain(logged, entry => entry.Message.Contains("key-one", StringComparison.Ordinal));
+        Assert.Equal((0, (string?)null), service.GetPagerDutyHealth());
+    }
+
+    [Fact]
+    public async Task AgReplicaReconnect_SeenByAServerWithNoPagerDutyRoute_ResolvesTheOtherKey_AndTheNextOutagePages()
+    {
+        var endpoint = new CapturingPagerDuty();
+        var settings = new WebhookSettings { PagerDutyAutoResolve = true, NotificationRoutes = [ServerRoute(1, "key-one")] };
+        var service = ServiceFor(settings, endpoint);
+
+        await ReplicaEdgeAsync(service, "AG Replica Disconnected", "1");
+        await ReplicaEdgeAsync(service, "AG Replica Reconnected", "2");
+        await ReplicaEdgeAsync(service, "AG Replica Disconnected", "1");
+
+        Assert.Equal(new[] { "trigger", "resolve", "trigger" }, endpoint.Bodies.Select(WireAction).ToArray());
+    }
+
     private sealed class CapturingLogger(List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> sink)
         : Microsoft.Extensions.Logging.ILogger<WebhookAlertService>
     {
@@ -917,6 +1071,7 @@ public class PagerDutyWebhookTests
 
         public CapturingPagerDuty? Capture { get; set; }
 
+
         public bool PagerDutyEnabled => !string.IsNullOrWhiteSpace(PagerDutyRoutingKey);
         public bool PagerDutyUseEuRegion => false;
 
@@ -957,7 +1112,7 @@ public class PagerDutyWebhookTests
         public int AnalysisNotifyCooldownMinutes => 0;
         public int UncorroboratedFindingPageCap => 0;
         public string UncorroboratedFindingRoute => "";
-        public System.Collections.Generic.IReadOnlyList<NotificationRoute> NotificationRoutes => System.Array.Empty<NotificationRoute>();
+        public System.Collections.Generic.IReadOnlyList<NotificationRoute> NotificationRoutes { get; set; } = System.Array.Empty<NotificationRoute>();
     }
 
     /* ---------------- Custom details (T-SQL hint) ---------------- */

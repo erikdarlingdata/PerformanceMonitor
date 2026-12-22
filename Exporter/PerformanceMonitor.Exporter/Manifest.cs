@@ -13,9 +13,8 @@ public sealed class ManifestTableEntry
     public required double WriteElapsedMs { get; init; }
 
     /// <summary>
-    /// The split of <see cref="StoreQueryElapsedMs"/>: store reads, connect, window-cache build, pacing sleeps,
-    /// parsing, content fetched. Null for a table whose exporter does not measure them; each field inside is null when
-    /// that one is not measured.
+    /// The split of <see cref="StoreQueryElapsedMs"/> (store reads, connect, window-cache build, pacing, parsing, content).
+    /// Null for a table that does not measure it, and each inner field is null when not measured.
     /// </summary>
     public ExportTimingSnapshot? Timings { get; init; }
 
@@ -26,24 +25,20 @@ public sealed class ManifestTableEntry
     public double? UploadMs { get; set; }
 
     /// <summary>
-    /// Count of keys whose content (plan XML or query text) was NULL in the output because
-    /// the dimension row had already been purged or was never written. Zero for every table
-    /// other than the two content dimension tables.
+    /// Count of keys whose content (plan XML or query text) is NULL because the dimension row was purged or never written.
+    /// Zero outside the two content dimension tables.
     /// </summary>
     public required long MissingContentCount { get; init; }
 
     /// <summary>
-    /// Count of dimension keys (plan_shape / query_text) that were skipped because the local
-    /// state store already recorded them as exported for this source_store. Zero for every
-    /// table other than the two content dimension tables, and zero whenever --ignore-state
-    /// is passed.
+    /// Count of dimension keys (plan_shape / query_text) skipped because the local state store already recorded them for this
+    /// source_store. Zero outside the two content dimension tables and under --ignore-state.
     /// </summary>
     public long KnownKeysSkipped { get; init; }
 
     /// <summary>
-    /// Set on the `plan_shape` entry only, and only when the plan-fetch gate ran (not under --ignore-state or
-    /// --plan-fetch-all): keys held back this run because their accumulated executions are under 5 and their
-    /// accumulated CPU is under 1 s. Their plan XML is fetched in a later hour if they cross the threshold.
+    /// `plan_shape` entry only, when the plan-fetch gate ran (not under --ignore-state or --plan-fetch-all): keys held back
+    /// because accumulated executions are under 5 and accumulated CPU under 1 s. Their plan XML is fetched later if they cross.
     /// </summary>
     public long? BelowThresholdDeferred { get; init; }
 
@@ -78,9 +73,8 @@ public sealed class ManifestTableEntry
     public QueryStoreSourceStats? QueryStoreSource { get; init; }
 
     /// <summary>
-    /// The column this table's rows are filtered/ordered by. Null only for a dimension table with no per-row time
-    /// column of its own. For every core table, this equals <see cref="CoreTableMetadata.TimeColumn"/>, which is
-    /// fixed by the file contract.
+    /// The column this table's rows are filtered and ordered by. Null only for a dimension table with no per-row time column.
+    /// For a core table it equals <see cref="CoreTableMetadata.TimeColumn"/>, fixed by the file contract.
     /// </summary>
     public string? TimeColumn { get; init; }
 
@@ -93,9 +87,8 @@ public sealed class ManifestTableEntry
     public IReadOnlyList<string>? KeyColumns { get; init; }
 
     /// <summary>
-    /// Set on the `query_snapshots` optional-manifest entry only: the count of rows in the window whose `query_plan`
-    /// text was present but the plan's `QueryPlanHash` could not be extracted (malformed XML). Null for every other
-    /// table.
+    /// `query_snapshots` optional-manifest entry only: rows in the window whose `query_plan` text was present but whose
+    /// `QueryPlanHash` could not be extracted (malformed XML).
     /// </summary>
     public long? UnparsedPlanRows { get; init; }
 
@@ -112,9 +105,9 @@ public sealed class ManifestTableEntry
     public long? BelowThresholdSkipped { get; init; }
 
     /// <summary>
-    /// The <see cref="TablePolicy.Version"/> constant applied by <see cref="ColumnPolicies.For"/>. Set for every
-    /// optional table that has a policy; null otherwise, including every core table. A loader
-    /// may refuse a manifest that is missing this for job_history, config_alert_log, pg_log_events or analysis_findings.
+    /// The <see cref="TablePolicy.Version"/> applied by <see cref="ColumnPolicies.For"/>. Null for core tables and optional
+    /// tables without a policy. A loader may refuse a manifest missing it for job_history, config_alert_log, pg_log_events
+    /// or analysis_findings.
     /// </summary>
     public int? PolicyVersion { get; init; }
 
@@ -182,9 +175,8 @@ public sealed class ManifestColumn
 }
 
 /// <summary>
-/// The run manifest, written once per (store, window) after every requested table has
-/// exported successfully. A failed table means no manifest is written at all: a manifest's
-/// existence is the run's success signal for the downstream loader.
+/// The run manifest, written once per (store, window) after every requested table exported. A failed table means no
+/// manifest: its existence is the downstream loader's success signal.
 /// </summary>
 public sealed class Manifest
 {
@@ -196,9 +188,8 @@ public sealed class Manifest
     public required List<ManifestTableEntry> Tables { get; init; }
 
     /// <summary>
-    /// The straggler guard's last observed count of open writing transactions that started before the window's
-    /// collection cutoff. 0 when the first check already found none, or when the run's table set needed no straggler
-    /// check (dry-run). This never fails a run; it only records what the guard saw.
+    /// The straggler guard's last count of open writing transactions that started before the window's collection cutoff.
+    /// 0 when the first check found none or the run needed no check (dry-run). Never fails a run.
     /// </summary>
     public long StragglerWarning { get; init; }
 
@@ -206,10 +197,9 @@ public sealed class Manifest
     public double StragglerWaitSeconds { get; init; }
 
     /// <summary>
-    /// The `--also`/`--tables` optional names that were skipped rather than exported: an unknown registry name, or a
-    /// table absent on this store (`to_regclass(...) IS NULL`). Null when no optional table was requested or every
-    /// requested optional table ran. Written on the SEPARATE optional manifest, never the core one -- the core
-    /// manifest is written and can be uploaded before any optional table is even attempted.
+    /// The `--also`/`--tables` optional names skipped rather than exported: an unknown registry name, or a table absent on
+    /// this store (`to_regclass(...) IS NULL`). Written on the SEPARATE optional manifest, because the core manifest can be
+    /// uploaded before any optional table is attempted.
     /// </summary>
     public List<SkippedOptionalTable>? SkippedOptional { get; init; }
 

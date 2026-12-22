@@ -7,26 +7,20 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Computes the stable, trackable incident id for an analysis run (correlate-and-focus slice 2,
-/// review §1d / §1). v1 treats one analysis run — one time window — as one incident, so every
-/// non-absolution finding in the run shares the id (this is what lets the surface stop sprawling
-/// into a sea of warnings, and what "what else fired" in slice 1 means). The id is a fingerprint of
-/// the run's PRIMARY (highest-severity) finding — its root key + database, scoped to the server — so
-/// the SAME recurring incident keeps the SAME id across runs and users can track it over time
-/// ("the CPU incident on Sales recurred"), rather than a per-run GUID that changes every run.
+/// Computes the stable, trackable incident id for an analysis run. v1 treats one run (one time window) as one
+/// incident, so every non-absolution finding in the run shares the id. The id fingerprints the run's primary
+/// (highest-severity) finding, its root key and database scoped to the server, so the same recurring incident keeps the
+/// same id across runs instead of a per-run GUID.
 ///
-/// <para>Finer time-clustering within a run (multiple incidents per run) and cross-database focus are
-/// later slices; this is the deliberately small substrate (write-only — nothing reads it for
-/// behaviour yet).</para>
+/// <para>Finer time-clustering within a run and cross-database focus are later slices. Nothing reads the id for
+/// behavior yet.</para>
 /// </summary>
 public static class IncidentId
 {
     /// <summary>
-    /// Stamps each incident component with its OWN id — the primary fingerprint of that component
-    /// (see <see cref="InferenceEngine.ClusterIntoIncidents"/>). This is the per-component refinement
-    /// of <see cref="StampStories"/>: instead of one id for the whole run, each causally-related
-    /// group of findings gets its own trackable id, so the surface can render one report per real
-    /// incident rather than lumping a run's unrelated problems together.
+    /// Stamps each incident component with its own id, the primary fingerprint of that component
+    /// (see <see cref="InferenceEngine.ClusterIntoIncidents"/>), so the surface renders one report per real incident
+    /// instead of lumping a run's unrelated problems together. Refines <see cref="StampStories"/>.
     /// </summary>
     public static void StampClusters(
         string serverName, IReadOnlyList<IReadOnlyList<AnalysisStory>> components)

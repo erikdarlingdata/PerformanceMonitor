@@ -25,30 +25,18 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>One row of the PerfCast limits table (#10529), built from one <see cref="PerfCastSummary"/>.</summary>
 public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Limit, string Basis, string State, string Headroom, bool IsCurrentProblem);
 
-/// <summary>One row of the PerfCast plan risk table (#10977), built from one listed <see cref="PlanRiskEntry"/>: the query hash, the data
-/// multiplier its grant crosses the line at, the entry's state in words, today's grant, the line with its source in words, the pages
-/// spilled, the executions of the spilling intervals and the last spilling interval's time of a query that spills (empty for one that does
-/// not), and the entry's sentence (#11074). The grid sorts the multiplier, grant and spills columns on <paramref name="MultiplierSort"/>
-/// (1.0 for a query capped or spilling today, so "today" sorts first), <paramref name="GrantSortKb"/> (null when today's grant is not
-/// known) and <paramref name="SpillSort"/> (the pages spilled, else the executions, null for a query that does not spill), not on their
-/// display text.</summary>
+/// <summary>One row of the PerfCast plan risk table (#10977), built from one <see cref="PlanRiskEntry"/> (sentence, #11074).
+/// The grid sorts the multiplier, grant and spills columns on <paramref name="MultiplierSort"/> (1.0 for a query capped or
+/// spilling today), <paramref name="GrantSortKb"/> (null when today's grant is unknown) and <paramref name="SpillSort"/>
+/// (pages spilled, else executions, null for a query that does not spill), not on their display text.</summary>
 public sealed record PerfCastPlanRiskRow(
     string QueryHash, string Multiplier, string State, string Grant, string Line, string Spills, string Sentence, decimal MultiplierSort,
     long? GrantSortKb, long? SpillSort);
 
 /// <summary>
-/// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
-/// reader and engine <c>get_headroom_projection</c> calls. The chart draws the projected hourly 95th percentile, its inner 80% and outer
-/// 95% bands when the band is measured (the 95% band only when the saved projection guardrail tripped, #10653, which also marks the
-/// answer low confidence with the guardrail's sentence and never quiet, as the tool's reply does), the limit line and a level step's window, with the X axis held to <see cref="StepAxisSpan"/> when
-/// there is a step, its times and the step's dates on the read server's clock (<see cref="ChartZone"/>), and draws the last result again on a theme change. The assumptions are the engine's own sentences, then the
-/// read's (<see cref="ViewerPerfCastRead.ReadAssumptions"/>), the list <c>get_headroom_projection</c> gives, then the SQL Server and
-/// edition limits' own (<see cref="SqlLimitsAssumptions"/>), in a list that scrolls. The limits table has the
-/// CPU row and then one row per SQL Server and edition limit (<see cref="SqlLimitRows"/>), in the MCP section's order and uncapped (the
-/// table scrolls). Each picker change cancels the read in flight and starts a new one, a server change first clears the last server's
-/// result, and
-/// the store read carries the Viewer's interactive command timeout. Load failures surface on the host status bar via
-/// <see cref="StatusChanged"/>.
+/// PerfCast (#10529): one server's read-only CPU headroom projection on the read server's clock (<see cref="ChartZone"/>). A tripped
+/// guardrail draws the 95% band alone and marks low confidence (#10653). A picker change cancels the read in flight, a
+/// server change first clears the last result, and load failures go to <see cref="StatusChanged"/>.
 /// </summary>
 public partial class PerfCastTab : UserControl
 {
@@ -538,11 +526,9 @@ public partial class PerfCastTab : UserControl
                     SpillSort(q));
             }).ToList();
 
-    /// <summary>A listed query's spills as the store measures them: <see cref="PlanRiskEntry.Spills"/> sums delta_spills, the 8 KB pages
-    /// written to tempdb, over the query_stats intervals that ran and spilled; <see cref="PlanRiskEntry.SpillExecutions"/> sums every
-    /// execution in those intervals, spilling or not; and <see cref="PlanRiskEntry.LastSpillUtc"/> is the end of the last of them, in UTC.
-    /// For example "12 pages spilled, in intervals with 4 executions, last seen 2026-12-08 14:00 UTC", or with no page count "spilled in
-    /// intervals with 4 executions, ...". Empty for a query with no spilling interval.</summary>
+    /// <summary>A listed query's spills: <see cref="PlanRiskEntry.Spills"/> sums delta_spills (8 KB pages written to tempdb) over
+    /// the query_stats intervals that spilled, <see cref="PlanRiskEntry.SpillExecutions"/> sums every execution in those
+    /// intervals, and <see cref="PlanRiskEntry.LastSpillUtc"/> is the end of the last of them. Empty when no interval spilled.</summary>
     internal static string SpillsText(PlanRiskEntry entry)
     {
         if (entry.SpillExecutions is not > 0) return "";
@@ -667,18 +653,10 @@ public partial class PerfCastTab : UserControl
     private const string LogicalCpusUnit = "logical CPUs";
 
     /// <summary>
-    /// The SQL Server and edition limits rows (#10529): one per summary through <see cref="LimitRows"/>, in
-    /// <see cref="SqlLimitsJudge.Ordered"/>'s order (by kind, crossed first, then nearest the limit, the order
-    /// <c>get_headroom_projection</c> lists in) and uncapped, with "untested" after the state words of a finding the read labels untested.
-    /// A finding whose use is not known shows "not measured" and "no data", never 0 or a verdict, except the cores needed in logical CPUs
-    /// over a cap in cores they do not convert to, which shows <see cref="CoresUseNotInUnit"/>, and those with no verdict against a virtual
-    /// machine whose socket size is not known, which show <see cref="CoresUseSocketSizeUnknown"/>. A finding measured against a limit that
-    /// may not be its own (<see cref="SqlLimitFinding.Unverified"/>) shows its use and <see cref="NotCheckedState"/>. A file whose limit is
-    /// withheld with its use (<see cref="SqlLimitFinding.LimitUnknown"/>) shows <see cref="LimitNotKnown"/> as its limit. A read with no findings to give (not
-    /// collected, unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence,
-    /// and an ok read with no findings is one row saying no limit was found near. None with no read. A limit the queries multiplier scales
-    /// is judged at the multiplier applied, so with growth applied its use reads as the use at that load ("600 threads at 2x queries"),
-    /// never as today's (#10653). A finding reached today carries today's use, so it reads plain.
+    /// The SQL Server and edition limit rows (#10529), uncapped. Unverified, untested and unknown-limit findings say so in their cells. An
+    /// unknown use never shows 0 or a verdict. A core need that cannot be set against its limit says why
+    /// (<see cref="CoresUseNotInUnit"/>, <see cref="CoresUseSocketSizeUnknown"/>). A non-ok or empty read is one row
+    /// saying so, and no read gives none (#10653).
     /// </summary>
     internal static IReadOnlyList<PerfCastLimitRow> SqlLimitRows(ViewerPerfCastLimits? limits, double multiplierApplied)
     {
@@ -812,10 +790,8 @@ public partial class PerfCastTab : UserControl
     internal void RedrawChart() => ShowChart(_chartProjection, _chartMessage);
 
     /// <summary>
-    /// The X axis of a chart with a level step: the step is in the lookback, left of the projection, so the axis starts at the later of
-    /// the step's start and now minus the lookahead's length, and ends at the lookahead's end, and a step far back cannot squeeze the
-    /// projection. Now is the first projected hour and the lookahead's end is the end of the last projected hour, so the lookahead's
-    /// length is the projected hours' span.
+    /// The X axis of a chart with a level step: it starts at the later of the step's start and now minus the lookahead's length,
+    /// and ends at the lookahead's end, so a step far back cannot squeeze the projection.
     /// </summary>
     internal static (DateTime Start, DateTime End) StepAxisSpan(CpuLevelStep step, IReadOnlyList<CpuProjectionHour> hours)
     {
@@ -826,9 +802,8 @@ public partial class PerfCastTab : UserControl
     }
 
     /// <summary>
-    /// The zone the chart's axis and the level step's dates are drawn in (#10653): the display mode's zone on the shown read's server
-    /// clock, so in Server Time mode they are the PerfCast server's times, never the active server tab's. A read with no clock draws on
-    /// the viewer machine's, the clock a view with none of its own is shown in.
+    /// The zone the chart's axis and level step dates draw in (#10653): the display mode's zone on the shown read's server clock,
+    /// never the active server tab's. A read with no clock draws on the viewer machine's.
     /// </summary>
     internal TimeZoneInfo ChartZone() =>
         ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, _chartClock ?? ViewerTimeHelper.MachineClock());

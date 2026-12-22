@@ -20,12 +20,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service's writes into the V2 observability store: the servers registry (upserted on every
-/// successful connect) and the per-run collection_log (one row per collector cycle, Lite's status
-/// vocabulary: SUCCESS / PERMISSIONS / ERROR). Column names mirror Lite's DuckDB tables so
-/// viewer/analysis SQL can twin — duckdb_duration_ms records the Postgres storage phase here.
-/// Both writes are failure-isolated: they log at Debug and never throw, because an observability
-/// write must never break the collection loop.
+/// The service's writes into the observability store: the servers registry (upserted on every successful connect) and
+/// the per-run collection_log. Column names mirror Lite's DuckDB tables (duckdb_duration_ms holds the Postgres storage
+/// phase). Both writes log at Debug and never throw, so an observability write cannot break the collection loop.
 /// </summary>
 public static class DarlingObservability
 {
@@ -48,16 +45,21 @@ public static class DarlingObservability
        never belongs to another address. The registry is never purged and keeps a removed registration's row, so the identity outlives
        the registration.
 
-       is_aws_rds (V225, #6894) is written on BOTH arms too: whether the target is an Amazon RDS for SQL Server instance is a probed fact, and the
-       collectors RDS gates off never run there, so this column is the only place the read side can learn why they have no data. NULL off a
-       PostgreSQL target, where it is not a SQL Server fact and makes no claim.
+       is_aws_rds (V225, #6894) is written on BOTH arms too: whether the target is an Amazon RDS instance, probed on SQL Server and read from the
+       endpoint on PostgreSQL (#12551). The collectors RDS gates off never run there, so this column is the only place the read side can learn
+       why they have no data.
 
        is_aws_rds_web_or_express (V226, #6893) is written on BOTH arms in the same way: whether that RDS instance is on the Web or Express edition is a
        probed fact the engine edition cannot carry (SERVERPROPERTY('EngineEdition') is 2 for both Web and Standard), and the four Extended Events
-       captures never run there, so the read side needs the column to say why they have no data. sql_engine_edition keeps the real probed value. */
+       captures never run there, so the read side needs the column to say why they have no data. sql_engine_edition keeps the real probed value.
+
+       is_in_recovery (V366, #12021) is written on BOTH arms: the probed PostgreSQL role (pg_is_in_recovery()), a fact about the target that a failover changes, so each connect
+       states it again. NULL off a SQL Server target and when the probe read no PostgreSQL version (the role is read in the same probe), and then the stored value of
+       the same registration and engine stays, as machine_identity does: a failed probe must not blank a good value. NULL means no connect has reported it, and the
+       readiness read keeps the four writer-only collectors due until one has. */
     internal const string UpsertServerSql = @"
-INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express)
-VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12)
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express, is_in_recovery)
+VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (server_id) DO UPDATE SET
     server_name = EXCLUDED.server_name,
     display_name = EXCLUDED.display_name,
@@ -71,6 +73,8 @@ ON CONFLICT (server_id) DO UPDATE SET
                             THEN servers.machine_identity ELSE EXCLUDED.machine_identity END,
     is_aws_rds = EXCLUDED.is_aws_rds,
     is_aws_rds_web_or_express = EXCLUDED.is_aws_rds_web_or_express,
+    is_in_recovery = CASE WHEN EXCLUDED.is_in_recovery IS NULL AND servers.engine_kind = EXCLUDED.engine_kind
+                          THEN servers.is_in_recovery ELSE EXCLUDED.is_in_recovery END,
     connect_down_since = NULL,
     last_connect_error = NULL,
     next_connect_attempt = NULL;";
@@ -229,10 +233,8 @@ ON CONFLICT (server_id) DO UPDATE SET
     analysis_time = EXCLUDED.analysis_time;";
 
     /// <summary>
-    /// Registers (or refreshes) a connected server in the registry: created_date is written only on first
-    /// insert, modified_date on every connect. is_enabled is set TRUE on first insert only and left
-    /// UNTOUCHED on re-connect (Stage 2) so a control-plane disable is not resurrected — the desired enable
-    /// state is mirrored onto this observed row by <see cref="SyncServerEnabledStatesAsync"/> on each reload.
+    /// Registers or refreshes a connected server in the registry. is_enabled is set on first insert only, so a
+    /// control-plane disable mirrored by <see cref="SyncServerEnabledStatesAsync"/> is not undone on reconnect.
     /// </summary>
     public static async Task UpsertServerAsync(NpgsqlDataSource postgres, ServerRuntime server, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -289,12 +291,18 @@ ON CONFLICT (server_id) DO UPDATE SET
             /* The machine's own name (V212, #6285, #6339), folded to the form the add and edit tools compare. NULL when the connect
                read none. */
             command.Parameters.AddWithValue((object?)machineIdentity ?? DBNull.Value);
-            /* V225 (#6894): the connector's RDS probe, SQL Server targets only. A PostgreSQL target's IsAwsRds comes from its endpoint and is not this fact. */
-            command.Parameters.AddWithValue(
-                server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsAwsRds : (object)DBNull.Value);
+            /* V225 (#6894): the connector's RDS probe on SQL Server. #12551: a PostgreSQL target's IsAwsRds comes from its endpoint, and the health
+               reads need it too, because RDS for PostgreSQL has no engine kind of its own. The endpoint is known on every connect, so a probe that
+               read no version does not blank it. */
+            command.Parameters.AddWithValue(server.Target.IsAwsRds);
             /* V226 (#6893): the same probe's Web or Express fact, under the same SQL Server only guard. */
             command.Parameters.AddWithValue(
                 server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsAwsRdsWebOrExpress : (object)DBNull.Value);
+            /* V366 (#12021): the probed role, PostgreSQL targets whose probe read a version only, under the same guard as postgres_major_version. */
+            command.Parameters.AddWithValue(
+                server.Target.Engine == CollectorTargetEngine.PostgreSql && server.Target.PostgresMajorVersion > 0
+                    ? server.Target.IsInRecovery
+                    : (object)DBNull.Value);
             await command.ExecuteNonQueryAsync(cancellationToken);
 
             /* #6351: a connect that reads an identity stores exactly that value (the upsert keeps the old one only when none was read),
@@ -327,15 +335,9 @@ ON CONFLICT (server_id) DO UPDATE SET
     }
 
     /// <summary>
-    /// Mirrors the DESIRED config (<c>config.config_monitored_servers</c>) onto the OBSERVED registry
-    /// (<c>collect.servers</c>) for the two fields the viewer/FinOps read straight off <c>collect.servers</c>:
-    /// <c>is_enabled</c> and <c>monthly_cost_usd</c>. So a control-plane <c>disable_server</c> flips the
-    /// observed row to FALSE even though the disabled server stops upserting (a later <c>enable_server</c>
-    /// flips it back), and a cost-only edit reaches the FinOps display through this reload sync with NO
-    /// disconnect+reconnect. A server DELETED from the desired config is handled by the second statement
-    /// (#2030): its orphaned observed row flips to disabled, so it leaves the web dashboard and every other
-    /// <c>WHERE is_enabled</c> reader instead of lingering as a ghost. Runs on each control-plane reload.
-    /// Failure-isolated (Debug + no-op) like the other observability writes.
+    /// Mirrors <c>config.config_monitored_servers</c> onto <c>collect.servers</c> for <c>is_enabled</c> and
+    /// <c>monthly_cost_usd</c>, so a disable or a cost edit reaches readers without a reconnect. A server deleted from the
+    /// config has its observed row flipped to disabled (#2030). Failure-isolated.
     /// </summary>
     public static async Task SyncServerEnabledStatesAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -367,18 +369,8 @@ ON CONFLICT (server_id) DO UPDATE SET
         }
     }
 
-    /// <summary>
-    /// Records one collector run's outcome in collection_log. duration_ms is the SQL fetch plus
-    /// the storage phase; duckdb_duration_ms carries the storage (Postgres) milliseconds under
-    /// Lite's column name so analysis SQL can twin.
-    /// </summary>
-    /// <param name="fanout">
-    /// The per-database rollup for a run that fanned out, null for one that did not (#2472). REQUIRED rather
-    /// than defaulted on purpose: five collectors fan out and the rest do not, so every call site has to say
-    /// which it is. A default would have let the five failure sites below — which genuinely have no fan-out —
-    /// stand in for a success site that forgot, and the whole point of the columns is that a blended number
-    /// stops being the only thing recorded.
-    /// </param>
+    /// <summary>Records one collector run in collection_log. duration_ms is SQL fetch plus storage.</summary>
+    /// <param name="fanout">Per-database rollup of a fanned-out run, else null (#2472). Required so no success site omits it.</param>
     public static Task LogCollectionAsync(
         NpgsqlDataSource postgres,
         ServerRuntime server,
@@ -401,14 +393,10 @@ ON CONFLICT (server_id) DO UPDATE SET
             sweepPeerMaxMs, logger, cancellationToken, readSource);
 
     /// <summary>
-    /// #5735: records the collection slots a server's loop stepped over as one <c>collection_log</c> row, through the
-    /// same insert every collector row uses. The row is not a collector run: <c>collector_name</c> is
-    /// <see cref="CollectionCycleRow.CollectorName"/>, <c>status</c> is <see cref="CollectionCycleRow.Status"/>,
-    /// <c>fanout_item_count</c> carries the slots skipped, <c>slowest_item</c>/<c>slowest_item_ms</c> the cause,
-    /// <c>duration_ms</c> the cause's length (NULL when none was measured), and both timing splits are NULL with no rows collected. Stamped
-    /// <paramref name="stampUtc"/> (when the late run noticed the gap), not the clock at insert, so the caller names
-    /// the moment. Failure-isolated like the other observability writes; returns whether the row landed so the caller
-    /// keeps its pending counts when it did not.
+    /// #5735: writes one <c>collection_log</c> row for the collection slots a server's loop skipped, naming
+    /// <see cref="CollectionCycleRow.CollectorName"/> and <see cref="CollectionCycleRow.Status"/>: <c>fanout_item_count</c> is the slots,
+    /// <c>slowest_item</c> / <c>slowest_item_ms</c> the cause, <c>duration_ms</c> the cause's length (NULL if unmeasured).
+    /// Stamped <paramref name="stampUtc"/>. Returns whether it landed, so the caller keeps its pending counts if not.
     /// </summary>
     internal static Task<bool> LogCycleSkipAsync(
         NpgsqlDataSource postgres,
@@ -423,12 +411,9 @@ ON CONFLICT (server_id) DO UPDATE SET
             null, null, null, null, logger, cancellationToken);
 
     /// <summary>
-    /// #5824: records one scheduled analysis pass as a <c>collection_log</c> row, through the same insert every collector row
-    /// uses: <c>collector_name</c> is <see cref="AnalysisPassRow.CollectorName"/>, <c>status</c> one of
-    /// <see cref="AnalysisPassRow"/>'s words (never <c>SUCCESS</c>), <c>rows_collected</c> the findings count, <c>duration_ms</c>
-    /// the pass's whole length, and <c>error_message</c> the detail line. The pass reads only the store, so the SQL-target time
-    /// is 0 and the storage time is the whole pass, as for the retention run. Failure-isolated like the other observability
-    /// writes.
+    /// #5824: records one scheduled analysis pass as a <c>collection_log</c> row. <c>collector_name</c> is
+    /// <see cref="AnalysisPassRow.CollectorName"/>, <c>status</c> one of <see cref="AnalysisPassRow"/>'s words (never
+    /// <c>SUCCESS</c>), <c>rows_collected</c> the findings count. The pass reads only the store, so the target time is 0.
     /// </summary>
     internal static Task<bool> LogAnalysisPassAsync(
         NpgsqlDataSource postgres,
@@ -590,15 +575,10 @@ ON CONFLICT (server_id) DO UPDATE SET
     }
 
     /// <summary>
-    /// Records one daily retention-purge sweep in collection_log as an auditable <c>data_retention</c>
-    /// run-record (the Darling twin of the Dashboard's config.data_retention log rows). Fleet-wide, so it is
-    /// written under the reserved <see cref="FleetServerId"/> sentinel — never a real monitored server, and
-    /// excluded from every per-server and fleet Collection-Health read (see the constant's remarks). <paramref
-    /// name="status"/> is SUCCESS / WARNING (some tables failed) / ERROR; <paramref name="rowsPurged"/> is the
-    /// coarse rows-deleted-plus-chunks-dropped activity count; <paramref name="durationMs"/> is the whole-sweep
-    /// elapsed (recorded as both the total and the storage phase — a purge is all store-side work, no SQL-target
-    /// phase). Failure-isolated (Debug + no-op) like the other observability writes — an audit write must never
-    /// break the collection loop.
+    /// Records one daily retention-purge sweep in collection_log as a <c>data_retention</c> run-record, under the
+    /// <see cref="FleetServerId"/> sentinel (excluded from the Collection-Health reads, see the constant). <paramref
+    /// name="status"/> is SUCCESS / WARNING (some tables failed) / ERROR. <paramref name="durationMs"/> is recorded as both
+    /// total and storage phase. Failure-isolated.
     /// </summary>
     public static async Task LogRetentionRunAsync(
         NpgsqlDataSource postgres,
@@ -693,32 +673,14 @@ ON CONFLICT (server_id) DO UPDATE SET
     }
 
     /// <summary>
-    /// Records one oversized-plan backlog sweep tick in collection_log as an auditable
-    /// <c>oversized_plan_sweep</c> run-record (#3399), under the same reserved <see cref="FleetServerId"/>
-    /// sentinel and the same SUCCESS / WARNING vocabulary as <see cref="LogRetentionRunAsync"/>: the sweep
-    /// iterates the whole fleet in one pass, so it has no single monitored server to attribute a tick to.
-    ///
-    /// <para><b>An empty-backlog tick writes its row like any other</b>, with <c>rows_collected = 0</c>. That
-    /// is the case this exists for: a tick that found nothing to fetch would otherwise leave no trace in the
-    /// store at all — its outcome an <c>ILogger</c> line only — and "has the sweep run in the last N hours"
-    /// would have no answer from any client. An absent row past the sweep's own cadence
-    /// (<c>OversizedPlanBacklogSweep.SweepInterval</c>) is the signal.</para>
-    ///
-    /// <para><paramref name="plansCaptured"/> lands in <c>rows_collected</c>; the tick's remaining counts —
-    /// servers swept, plans claimed, expiries, fetch failures — are summarized in <paramref name="message"/>,
-    /// which rides a SUCCESS row the way the retention sweep's summary does. They are deliberately NOT spread
-    /// across the V110 fetch-phase columns: that half is all-five-or-none, and the fifth figure it requires
-    /// (<c>plan_fetch_probe_ids</c>, the references a probe EXAMINED) has no counterpart here — the claim
-    /// returns exactly the rows the pass then attempts, so the column would restate
-    /// <c>plan_fetch_ids_attempted</c> and the ratio those two exist for would be 1 on every row.</para>
-    ///
-    /// <para><paramref name="targetMs"/> is time inside the monitored-server fetches, which is what
-    /// <c>sql_duration_ms</c> means, so the sweep reports it there rather than zeroing it as the purge does.
-    /// The residual is recorded as the storage phase: the claim and the outcome writes are the only other work
-    /// in a tick, and the two terms then sum to <paramref name="durationMs"/> the way a collector's do.</para>
-    ///
-    /// <para>Failure-isolated (Debug + no-op) like every sibling observability write — an audit write must
-    /// never break the sweep it describes.</para>
+    /// #3399: one oversized-plan sweep tick as an <c>oversized_plan_sweep</c> row under <see cref="FleetServerId"/>, with the
+    /// SUCCESS / WARNING vocabulary of <see cref="LogRetentionRunAsync"/>.
+    /// <para>An empty backlog still writes <c>rows_collected = 0</c>, so no row past <c>OversizedPlanBacklogSweep.SweepInterval</c> is the
+    /// signal.</para>
+    /// <para><paramref name="plansCaptured"/> is <c>rows_collected</c>. Other counts go in <paramref name="message"/>: the V110
+    /// fetch-phase columns are all-five-or-none and <c>plan_fetch_probe_ids</c> has no counterpart here.</para>
+    /// <para><paramref name="targetMs"/> is monitored-server fetch time (<c>sql_duration_ms</c>). The rest of
+    /// <paramref name="durationMs"/> is storage.</para>
     /// </summary>
     public static async Task LogOversizedPlanSweepRunAsync(
         NpgsqlDataSource postgres,
@@ -805,20 +767,8 @@ ON CONFLICT (server_id) DO UPDATE SET
     }
 
     /// <summary>
-    /// Splits one sweep tick's elapsed time into the three figures collection_log stores for it: the total,
-    /// the monitored-server target phase, and the store phase that is the residual of the two.
-    ///
-    /// <para>Pure, and separate from the writer, because the CLAMPS are the part worth pinning and a store is
-    /// no help in exercising them. The tick's elapsed and the per-fetch times come off SEPARATE stopwatches,
-    /// so skew is reachable in both directions: the target phase is held at or below the run that contains it
-    /// (a collector's never exceeds its own total, and a reader dividing one by the other would otherwise get
-    /// a share above 1), and never below zero, which would put a negative into the storage residual. The
-    /// <c>CollectionLogEntry.SqlOtherMs</c> discipline, applied at the WRITE rather than left for each
-    /// reader to repeat.</para>
-    ///
-    /// <para>The two phases sum to the total by construction rather than by agreement, so the identity a
-    /// collector row carries — <c>duration_ms = sql_duration_ms + duckdb_duration_ms</c> — holds on this
-    /// collector's rows too.</para>
+    /// Splits one sweep tick's time into total, target and storage. The stopwatches are separate, so target is clamped to 0..total,
+    /// which keeps <c>duration_ms = sql_duration_ms + duckdb_duration_ms</c> true and storage non-negative.
     /// </summary>
     internal static (int Elapsed, int TargetMs, int StorageMs) SplitSweepPhases(long durationMs, long targetMs)
     {
@@ -829,17 +779,10 @@ ON CONFLICT (server_id) DO UPDATE SET
     }
 
     /// <summary>
-    /// Upserts the per-server analysis-state marker (V19) after an analysis pass: <c>insufficient_data =
-    /// true</c> plus the engine's message when the pass hit the 24h data-span gate; <c>false</c> plus the
-    /// engine's message when the pass cleared the gate but the analysis window itself collected zero facts
-    /// (#3524/#3551 — false-with-a-message is written ONLY for that window-empty shape, which is how the
-    /// viewer tells it from a clean pass without a schema change); or <c>false</c> + null when a real pass
-    /// completed on measured facts. The engine ALREADY makes these determinations
-    /// (<c>DarlingAnalysisService.InsufficientDataMessage</c> / <c>WindowEmptyMessage</c>); this persists
-    /// them so the Viewer's Recommendations tab — which never calls the engine — shows "still collecting"
-    /// or "collection appears broken" instead of a false all-clear on a zero-finding read. One row per
-    /// server, upserted on <c>server_id</c>. Failure-isolated (Debug + no-op) like the other observability
-    /// writes — an analysis-state write must never break the collection loop.
+    /// Upserts the per-server analysis-state marker (V19) after an analysis pass: <c>insufficient_data = true</c> plus the
+    /// engine's message when the pass hit the 24h data-span gate. <c>false</c> plus a message when the window itself held zero
+    /// facts (#3524/#3551), written only for that shape. <c>false</c> and null for a pass on measured facts. The Viewer's
+    /// Recommendations tab never calls the engine and reads this. One row per server. Failure-isolated.
     /// </summary>
     public static async Task WriteAnalysisStateAsync(
         NpgsqlDataSource postgres,

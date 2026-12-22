@@ -1088,7 +1088,7 @@ public sealed class QueryTagMapBuilderLiveTests
     {
         await WithStoreAsync(async env =>
         {
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(env));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(env));
             Assert.Equal("ux_query_tag_sightings_key_db", await ScalarAsync(env, "SELECT indexname FROM pg_indexes WHERE tablename = 'query_tag_sightings' AND indexname LIKE 'ux_%'"));
 
             /* A store one rung behind, holding sightings written under the six-part key. */
@@ -1101,7 +1101,7 @@ public sealed class QueryTagMapBuilderLiveTests
 
             await PgMigrations.MigrateAsync(env.Store, env.Ct);
 
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(env));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(env));
             Assert.Equal("2", await ScalarAsync(env, "SELECT count(*) FROM collect.query_tag_sightings"));
             Assert.Equal("ux_query_tag_sightings_key_db", await ScalarAsync(env, "SELECT indexname FROM pg_indexes WHERE tablename = 'query_tag_sightings' AND indexname LIKE 'ux_%'"));
         });

@@ -18,22 +18,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The SQL and day arithmetic for the per-day per-plan totals of <c>collect.query_store_interval_latest</c>
-/// (<c>collect.plan_regression_daily</c>, #5448), which PLAN_REGRESSION reads for its built days so a run no longer
-/// re-aggregates 14 days of the interval table. Since #5812 every day of the window is built, the open ones as partial days
-/// (their rows below a watermark), so the live half of the read covers only the rows after each day's watermark. This file is the storage half: the rung that creates the tables and the
-/// trigger is V168 (<see cref="PgMigrations"/>), the builder is the hourly-tick tenant at the bottom of this file
-/// (<see cref="RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>), and the read is <c>PgFactCollector.PlanRegressionDailySql</c> in the Analysis project.
-///
-/// <para><b>Row day is the day of <c>last_execution_time</c></b> (naive UTC), the column PLAN_REGRESSION's window filters
-/// on. A day's row is the plan's totals over the interval rows whose <c>last_execution_time</c> falls in that day, so
-/// summing the built days and the live rows reproduces the 14-day aggregate.</para>
-///
-/// <para><b>Whole and partial builds (#5812).</b> A whole build covers every row of its day and is valid while
-/// <c>built_seq = late_seq</c>. A partial build covers the day's rows whose <c>first_execution_time</c> is below
-/// <c>built_through</c> and is valid while <c>partial_seq = late_seq</c>; it leaves <c>built_seq</c> NULL, so code from
-/// before V185, which reads only <c>built_seq = late_seq</c>, reads a partial day live and never loses its newest rows. A
-/// late row (the trigger) moves <c>late_seq</c>, which invalidates either kind until the day is built again.</para>
+/// SQL and day arithmetic for <c>collect.plan_regression_daily</c> (#5448, V168), per-day per-plan totals that
+/// PLAN_REGRESSION reads for built days, live rows covering what is past each day's watermark (#5812).
+/// <para><b>Row day is the day of <c>last_execution_time</c></b> (naive UTC), the column the window filters on.</para>
+/// <para>A whole build is valid while <c>built_seq = late_seq</c>. A partial one covers rows with
+/// <c>first_execution_time</c> below <c>built_through</c>, is valid while <c>partial_seq = late_seq</c>, and leaves
+/// <c>built_seq</c> NULL so pre-V185 code reads the day live. A late row moves <c>late_seq</c>.</para>
 /// </summary>
 public static class PlanRegressionDaily
 {
@@ -51,13 +41,10 @@ public static class PlanRegressionDaily
     public const int PlanRegressionSkewMarginDays = 1;
 
     /// <summary>
-    /// #11358, #11416: how far before an as-of end a built day must close for its totals to be what the store held at that end: the skew margin
-    /// the analysis reads use (<see cref="PlanRegressionSkewMarginDays"/>), widened to <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
-    /// which is that margin plus the collector's catch-up, replica look-back and cadence slack. The wider term is the one that holds for a
-    /// server whose Query Store interval is a full day, where one skew day alone is a few hours short (see
-    /// <see cref="QueryStoreRegressionBaseline.ChooseRecentAsOf"/>, which gives the argument). The get_query_store_regressions as_of read,
-    /// the PLAN_REGRESSION fact and its drill-down take a built day from its totals by
-    /// <see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>: the read's own measured edge margin, never more than this one.
+    /// #11358, #11416: how far before an as-of end a built day must close for its totals to match what the store held
+    /// then. The skew margin widened to <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>, because full-day Query
+    /// Store intervals need more than one skew day. Readers use <see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>,
+    /// never more than this.
     /// </summary>
     public static readonly TimeSpan AsOfWholeMargin =
         TimeSpan.FromDays(PlanRegressionSkewMarginDays) > QueryStoreIntervalWide.PurgeEdgeMargin
@@ -70,28 +57,17 @@ public static class PlanRegressionDaily
     /// for T-16 has its first execution on T-17).</summary>
     public const int MarkLateWindowDays = WindowDays + 2;
 
-    /// <summary>The open days (the three newest, which before #5812 came only from the live table) are built too, as partial days (#5812): a build covers
-    /// the rows whose <c>first_execution_time</c> is below its watermark, <c>built_through</c>, which is this many hours before
-    /// the current hour by the store's clock. It sits one hour under the bound of V185's trigger (<see cref="LateTriggerLagHours"/>
-    /// hours before the current hour), so a write whose transaction began up to an hour before a build still marks the day it
-    /// changes, and the interval that has just ended, which the collector still writes, stays above the watermark and in the
-    /// live half. The rung pays off only while steady collection leaves the trigger quiet, and the trigger compares the
-    /// monitored server's clock with the store's, so this lag carries the skew bet too: it is three hours, not two, so the
-    /// trigger's bound sits an hour below the start of the interval that has just ended (#5812 review). A store clock up to an
-    /// hour ahead of a monitored server with 60-minute Query Store intervals still leaves that interval's rewrites above the
-    /// bound; a bigger skew, or longer intervals, fires the trigger on every apply, and the open days then read live, as before
-    /// #5812, without a wrong number. The cost is an hour of live-half width: the read covers the last three to four hours of
-    /// first executions, not two to three.</summary>
+    /// <summary>The open days are built as partial days (#5812) up to <c>built_through</c>, this many hours before the current hour by the store's clock. It sits
+    /// one hour under V185's trigger bound (<see cref="LateTriggerLagHours"/>), so a write whose transaction began up to an hour before a build still marks its
+    /// day. It is three hours, not two, because the trigger compares the monitored server's clock with the store's: the interval that has just ended must stay
+    /// above the watermark. A bigger skew or longer intervals fire the trigger on every apply and the open days read live, with no wrong number.</summary>
     public const int PartialWatermarkLagHours = 3;
 
-    /// <summary>The late-row trigger's upper bound, in hours before the current hour by the store's clock (V185): a write whose
-    /// <c>first_execution_time</c> is below it marks its day and the next. V185's SQL interpolates this constant, and
-    /// <see cref="PartialWatermarkLagHours"/> must stay at least one hour more (a pinned pair, #5812): with the watermark at or
-    /// above the trigger's bound, a write below the watermark could land without marking its day, and its row would then be
-    /// in neither the totals nor the live half. It is two hours, not one, because <c>first_execution_time</c> is the
-    /// monitored server's clock and <c>now()</c> the store's: at one hour, the start of the 60-minute interval that has just
-    /// ended sat exactly on the bound, so a store clock a second ahead fired the trigger on every steady apply and the open
-    /// days silently read live again (#5812 review). Two hours gives that interval an hour of skew margin.</summary>
+    /// <summary>The late-row trigger's upper bound in hours before the current hour by the store's clock (V185): a write whose <c>first_execution_time</c> is
+    /// below it marks its day and the next. V185's SQL interpolates this constant, and <see cref="PartialWatermarkLagHours"/> must stay at least one more (a pinned
+    /// pair, #5812), or a write below the watermark could land without marking its day and be in neither the totals nor the live half. It is two hours because
+    /// <c>first_execution_time</c> is the monitored server's clock: at one hour the just-ended 60-minute interval sat on the bound, so a store clock a second
+    /// ahead fired the trigger on every apply.</summary>
     public const int LateTriggerLagHours = 2;
 
     /// <summary>The newest day the builder builds, in days after today: tomorrow, so a row of a server whose clock runs ahead,
@@ -100,24 +76,10 @@ public static class PlanRegressionDaily
     public const int NewestBuiltDayAhead = 1;
 
     /// <summary>
-    /// Builds one day of one server's totals, whole or partial (#5812): the plan-level aggregate PLAN_REGRESSION's
-    /// <c>plan_agg</c> step computes, summed rather than divided so days recombine exactly. $1 server_id (integer),
-    /// $2 the day D (date), $3 D + 1 day (timestamp), $4 D - 1 day (timestamp), $5 the watermark (timestamp, the
-    /// <c>built_through</c> the build is stamped with: D + 1 day for a whole day, less for a partial one, #5812). Returns the number of rows inserted,
-    /// which the builder records as <c>source_rows</c>. The caller deletes the day's rows first, in the same
-    /// transaction (the unique index would refuse a second build of a day).
-    ///
-    /// <para><b>The bounds are the day's own, and the parity argument is in two parts.</b> A row belongs to D when its
-    /// <c>last_execution_time</c> is in <c>[D, D + 1 day)</c>, which is the filter the read applies to a window whose edge
-    /// is day-aligned. Its <c>first_execution_time</c> is then in <c>[D - 1 day, D + 1 day)</c>, because one Query Store
-    /// interval spans at most a day (the read's <c>first_execution_time &gt;= $4</c> is implied by its
-    /// <c>last_execution_time</c> filter for the same reason, and is kept to bound the table's partitioning column for chunk
-    /// exclusion). <c>collection_time &gt;= $4</c> mirrors the read's own collection bound, so the build and the live read
-    /// keep the same snapshots. The two routes can differ only for a row whose <c>collection_time</c> is more than a day
-    /// before its <c>last_execution_time</c>.</para>
-    ///
-    /// <para>Every parameter is cast where it is used, so each has one type however many times it appears. The sums are
-    /// <c>numeric</c>, so the product of an average and an execution count cannot overflow <c>bigint</c>.</para>
+    /// Builds one day of one server's totals (#5812), matching PLAN_REGRESSION's <c>plan_agg</c>. $1 server_id, $2 day D,
+    /// $3 D + 1 day, $4 D - 1 day, $5 watermark. Returns rows inserted. The caller deletes the day first, same transaction.
+    /// <para>A row belongs to D by <c>last_execution_time</c>. <c>first_execution_time &gt;= $4</c> is implied (intervals
+    /// span at most a day) and kept for chunk exclusion. Parameters are cast to one type, and numeric sums avoid overflow.</para>
     /// </summary>
     public const string BuildDaySql = @"
 WITH built AS
@@ -162,24 +124,12 @@ SELECT count(*)::bigint FROM built;";
 ";
 
     /// <summary>
-    /// Adds the interval rows of an advancing partial day to its stored totals (#9458), where <see cref="BuildDaySql"/> would
-    /// delete the day and aggregate it from midnight again. The same SELECT as <see cref="BuildDaySql"/>
-    /// (<see cref="DayAggregateHead"/> and <see cref="DayAggregateTail"/>) with one more bound, <c>first_execution_time &gt;= $6</c>,
-    /// the <c>built_through</c> the stored totals cover; $1 to $5 as <see cref="BuildDaySql"/> ($5 is the new watermark), $6 the
-    /// stored <c>built_through</c> (timestamp). Returns the rows it wrote (the caller reads the day's row count after it, <see cref="DayRowCountSql"/>).
-    ///
-    /// <para><b>Why the stored totals need no re-reading.</b> While <c>partial_seq = late_seq</c> no interval row below
-    /// <c>built_through</c> has been written since the stored build: V185's trigger fires on every INSERT or UPDATE whose
-    /// <c>first_execution_time</c> is below the store's hour less <see cref="LateTriggerLagHours"/> hours, which is above any stored
-    /// watermark (<see cref="PartialWatermarkLagHours"/> hours), and it moves <c>late_seq</c>. The caller checks that equality in
-    /// the transaction that runs this, so a day invalidated after it was planned is rebuilt whole instead.</para>
-    ///
-    /// <para><b>Each column merges as the SELECT would over the union of the old and new rows.</b> The sums add and stay NULL only
-    /// when both sides are NULL (SUM ignores NULLs). <c>last_exec</c> and <c>force_failure_count</c> take GREATEST, which also
-    /// ignores NULL, as MAX does. <c>is_forced_plan</c> is the boolean or: true if either side is true, NULL if both are NULL,
-    /// otherwise false (as <c>bool_or</c>). <c>rowcount_sum</c> is NULL when either side is NULL (one interval with no
-    /// <c>avg_rowcount</c> makes the day's figure NULL, #5631), otherwise the sum. The key columns never change, so a row
-    /// whose plan has no new interval is not touched at all, and one that is touched changes no indexed column.</para>
+    /// Adds an advancing partial day's new rows to its stored totals (#9458), the <see cref="BuildDaySql"/> SELECT plus
+    /// <c>first_execution_time &gt;= $6</c> (the stored <c>built_through</c>). Returns rows written.
+    /// <para>Safe without re-reading: while <c>partial_seq = late_seq</c> no row below <c>built_through</c> changed, since
+    /// V185's trigger bound (<see cref="LateTriggerLagHours"/>) is above any watermark
+    /// (<see cref="PartialWatermarkLagHours"/>). The caller checks that equality in the same transaction.</para>
+    /// <para>Sums stay NULL only if both sides are NULL, but <c>rowcount_sum</c> is NULL if either is (#5631).</para>
     /// </summary>
     public const string BuildSliceSql = @"
 WITH merged AS
@@ -219,11 +169,9 @@ FROM collect.plan_regression_daily
 WHERE server_id = $1::integer
 AND   day = $2::date;";
 
-    /// <summary>The most builds of the plan's first queue (days never built, or whose <c>late_seq</c> moved) one tick runs. The
-    /// first fill of a store is 15 builds per server (T-14 through today), so a store with many servers takes several ticks;
-    /// until it is done a read takes the days not yet built live. The second queue, partial days that advance, is capped
-    /// separately, its total at the number of builder servers (see <see cref="PlanSql"/>), so the open days never use up this
-    /// one (#5812).</summary>
+    /// <summary>The most builds of the plan's first queue (days never built, or whose <c>late_seq</c> moved) one tick runs. The first fill is 15 builds per
+    /// server, so a store with many servers takes several ticks and a read takes unbuilt days live meanwhile. The second queue (advancing partial days) is capped
+    /// separately (see <see cref="PlanSql"/>) so the open days never use up this one (#5812).</summary>
     public const int MaxBuildsPerTick = 120;
 
     /// <summary>The wall-clock budget of one tick: no new build starts once this much time has passed since the tick
@@ -247,17 +195,10 @@ INSERT INTO collect.plan_regression_daily_built (server_id, day)
 VALUES ($1::integer, $2::date)
 ON CONFLICT (server_id, day) DO NOTHING;";
 
-    /// <summary>The day's <c>late_seq</c> as the builder sees it before it aggregates: the value the build is stamped with
-    /// (<c>built_seq</c>), so a late apply that lands during the build leaves the day invalid and it is rebuilt, and the build's
-    /// watermark (#5812): D + 1 day, or <see cref="PartialWatermarkLagHours"/> before the current hour by the store's own
-    /// clock when that is earlier, so the trigger's bound and this one read one clock. $1 server_id, $2 day. The third to fifth
-    /// columns are what the build needs to take the slice path (#9458), read in the same statement as <c>late_seq</c>: whether the
-    /// day holds a valid partial build (the rule <see cref="PlanSql"/>'s second queue and <see cref="BuiltDaysSql"/> use), its
-    /// stored <c>built_through</c>, and its <c>source_rows</c>.
-    ///
-    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> It is read without a lock, as any day is, so a late apply never waits
-    /// on its build: <see cref="MarkBuiltSql"/> moves its <c>late_seq</c> at the stamp. A marked day never takes the slice path, since its
-    /// stored totals carry no statement hash to add to.</para></summary>
+    /// <summary>The day's <c>late_seq</c> read before aggregating, so a late apply during the build leaves it invalid,
+    /// plus the watermark (#5812) from the store's clock, the same clock as the trigger's bound. $1 server_id, $2 day.
+    /// Columns 3 to 5 pick the slice path (#9458). Read without a lock so late applies never wait. A V330
+    /// <c>rehash_due</c> day never takes the slice path, its totals carry no statement hash (#10262).</summary>
     public static readonly string SeqSql = $@"
 SELECT b.late_seq,
        LEAST(($2::date + 1)::timestamp, date_trunc('hour', now() AT TIME ZONE 'UTC') - interval '{PartialWatermarkLagHours} hours'),
@@ -268,17 +209,10 @@ FROM collect.plan_regression_daily_built AS b
 WHERE b.server_id = $1::integer
 AND   b.day = $2::date;";
 
-    /// <summary>Stamps a finished build. $1 server_id, $2 day, $3 the <c>late_seq</c> read before the build, $4 built_at, $5 the
-    /// rows inserted (<c>source_rows</c>), $6 the watermark the build covered. A whole build (its watermark at the next
-    /// midnight) stamps <c>built_seq</c> and clears <c>partial_seq</c> and <c>built_through</c>; a partial one stamps
-    /// <c>partial_seq</c> and <c>built_through</c> and clears <c>built_seq</c> (#5812), so code from before V185, which takes
-    /// a day as built whenever <c>built_seq = late_seq</c>, reads a partial day live instead of as a whole day.
-    ///
-    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> When no late apply moved <c>late_seq</c> past $3 during the build,
-    /// the stamp moves <c>late_seq</c> and stamps the moved value, so the new <c>built_seq</c> stales the blocks over the day and the block
-    /// step sums them again with the statement hash. Readers keep the old build until the build commits. When a late apply moved it, the
-    /// day is stamped $3 as any build is, so it is invalid and its next build (queue 1) stamps a new value. The row is locked here only,
-    /// as a build of an unmarked day locks it.</para></summary>
+    /// <summary>Stamps a finished build. $1 server_id, $2 day, $3 <c>late_seq</c> read before the build, $4 built_at,
+    /// $5 rows, $6 watermark. A partial stamp clears <c>built_seq</c> so pre-V185 code reads the day live (#5812).
+    /// <para>A <c>rehash_due</c> day (#10262) with no late apply during the build moves <c>late_seq</c>, so the blocks
+    /// over it are summed again with the statement hash. Otherwise it is stamped $3, invalid and rebuilt.</para></summary>
     public const string MarkBuiltSql = @"
 UPDATE collect.plan_regression_daily_built
 SET late_seq = CASE WHEN rehash_due AND late_seq = $3::bigint THEN late_seq + 1 ELSE late_seq END,
@@ -306,15 +240,10 @@ AND   day = $2::date;";
 SELECT pg_try_advisory_xact_lock(hashtextextended('plan_regression_daily:' || $1::integer::text, 0));";
 
     /// <summary>
-    /// The built days of one server that the PLAN_REGRESSION read may take its totals from (#5448). $1 server_id, $2 M (the
-    /// window's day-aligned start). A day is valid when its build saw every late row (<c>built_seq = late_seq</c> for a whole
-    /// build, <c>partial_seq = late_seq</c> for a partial one, #5812) and the
-    /// interval table's coverage claim reaches the whole day, which is <c>day &gt;= filled_since::date + 1</c>: the first day
-    /// after the one <c>filled_since</c> falls in, because that day may be only partly covered. The fact runs this first, in
-    /// the same REPEATABLE READ transaction as the daily read, so both see one snapshot of the built days and of the totals;
-    /// an empty or failed answer sends the read to the exact-bound statement unchanged. The second column is the day's
-    /// watermark (#5812): NULL for a whole build, whatever <c>built_through</c> holds (a builder from before V185 stamps
-    /// <c>built_seq</c> and leaves <c>built_through</c> as it was), and <c>built_through</c> for a valid partial build.
+    /// The built days PLAN_REGRESSION may read (#5448). $1 server_id, $2 window start day. Valid means the build saw
+    /// every late row and <c>day &gt;= filled_since::date + 1</c> (that day may be partly covered). Run in the same
+    /// REPEATABLE READ transaction as the daily read. Empty or failed falls back to the exact-bound statement.
+    /// The second column is NULL for a whole build, else the watermark (#5812).
     /// </summary>
     public const string BuiltDaysSql = @"
 SELECT b.day, CASE WHEN b.built_seq = b.late_seq THEN NULL ELSE b.built_through END
@@ -348,37 +277,14 @@ ORDER BY b.day;";
                    AND   l.last_execution_time < ({day} + 1)::timestamp)";
 
     /// <summary>
-    /// The builds due now, in two queues (#5812). $1 now (timestamp), $2 the first queue's cap. A server's days start the day
-    /// after its <c>filled_since</c>, since the table cannot speak for earlier days, and run from <see cref="WindowDays"/> back
-    /// through <see cref="NewestBuiltDayAhead"/> ahead.
-    ///
-    /// <para><b>Queue 1, the days with no valid build</b> (never built, or their <c>late_seq</c> moved since the stamp), any day
-    /// of the series, at most $2, the day that has waited longest first: a day never built (no <c>built_at</c>) first, then
-    /// the oldest build, then the newest day, then by server. A store that is behind after a migration or an outage has no
-    /// build for those days, so it gets back the days nearest the window's open end first. The oldest build comes before the
-    /// newest day so that no set of servers can hold the queue: on a server whose trigger fires on every apply (day-long
-    /// Query Store intervals, a slow monitored clock, a catch-up), today is stale again after each build, and with the
-    /// newest day first about 120 such servers would keep a late-marked closed day out of the cap for good, and every day
-    /// after it would read live (#5812 review round 2, L5). Its old build now passes theirs, which are rebuilt every tick.
-    /// Tomorrow is in it only when a row dated tomorrow starts below the watermark: its empty stamp is
-    /// <see cref="StampTomorrowSql"/>'s, which is not a build.</para>
-    ///
-    /// <para><b>Queue 2, the valid partial days whose watermark can advance</b> and that have rows to add: a row of the day
-    /// whose first execution is in [<c>built_through</c>, the watermark a build would stamp now). An idle server's partial day
-    /// is advanced by <see cref="AdvanceIdleSql"/> instead, without a build. Oldest build first (<c>built_at</c>), which is
-    /// the round-robin, capped at the number of builder servers (not one per server: around midnight one server can have
-    /// yesterday, today and tomorrow here, and the oldest-build order brings any it skipped first next tick). The open days
-    /// never use up queue 1's cap, and a fleet larger than the cap
-    /// still gets every server's today advanced each tick, under <see cref="MaxTickDuration"/>.</para>
-    ///
-    /// <para><b>Queue 3, the valid days V330 marked for a rebuild with the statement hash</b> (<c>rehash_due</c>, #10262), in turns
-    /// across the servers: every server's newest marked day, then every server's second newest, and so on, in what queue 1 leaves of
-    /// $2, and last, so the tick's time budget cuts them before any other build. A server whose rebuilds keep failing takes one slot a
-    /// turn, so it cannot fill the slots queue 1 leaves and hold the other servers' marked days back. They stay valid while
-    /// they wait, so a read takes them as built. A marked partial day (an open day) is here too and not in queue 2: it is built from its
-    /// midnight again (<see cref="SeqSql"/>), not topped up, since its stored totals carry no statement hash. The third column says a
-    /// day is of this queue: a server one of whose marked days fails to build is passed over for the rest of the tick
-    /// (the tick's loop), so it cannot hold the queue's head.</para>
+    /// The builds due now, in three queues (#5812). $1 now, $2 the first queue's cap. Days start after the server's
+    /// <c>filled_since</c>.
+    /// <para>Queue 1, no valid build: never built first, then oldest build before newest day, so servers whose trigger
+    /// fires on every apply cannot hold late-marked closed days out of the cap.</para>
+    /// <para>Queue 2, valid partial days with rows to add, capped by builder server count so open days do not use queue
+    /// 1's cap. Idle ones go to <see cref="AdvanceIdleSql"/>.</para>
+    /// <para>Queue 3, V330 <c>rehash_due</c> days (#10262), taking turns across servers in what queue 1 leaves, cut
+    /// first by the time budget. The third column marks them so a failing server is skipped for the tick.</para>
     /// </summary>
     public static readonly string PlanSql = $@"
 WITH s AS
@@ -440,15 +346,9 @@ WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer
 ORDER BY due.queue, due.slot;";
 
     /// <summary>
-    /// Advances the watermark of every valid partial day that has nothing to add, without a build (#5812): no row of the day
-    /// has its first execution in [<c>built_through</c>, the watermark a build would stamp now), so the totals already cover
-    /// every row below the new watermark. A day whose new watermark is its next midnight is stamped whole. Without this, a
-    /// server that goes idle in the evening would leave that day partial for good, and its old watermark would hold the
-    /// read's live floor down for the whole window. The watermark is read from the store's clock, as <see cref="SeqSql"/>
-    /// reads it, so it sits <see cref="PartialWatermarkLagHours"/> - <see cref="LateTriggerLagHours"/> hours below the
-    /// trigger's bound: a row written into the span after this statement's snapshot is below that bound, so its trigger moves
-    /// the day's <c>late_seq</c>, and the row either fails <c>partial_seq = late_seq</c> on the recheck of the locked row or
-    /// leaves the stamped day stale. Returns the days advanced. No parameters.
+    /// Advances every valid partial day with nothing to add, without a build (#5812), so an idle server's old watermark
+    /// does not hold the read's live floor down. Reaching next midnight stamps it whole. The store-clock watermark stays
+    /// below the trigger bound, so a later write moves <c>late_seq</c> and fails the recheck. Returns days advanced.
     /// </summary>
     public static readonly string AdvanceIdleSql = $@"
 WITH s AS
@@ -471,14 +371,9 @@ AND   b.built_through < LEAST((b.day + 1)::timestamp, w.w)
 AND   NOT {RowsInSpan("b.server_id", "b.day", "b.built_through", "LEAST((b.day + 1)::timestamp, w.w)")};";
 
     /// <summary>
-    /// Stamps tomorrow (<see cref="NewestBuiltDayAhead"/>) built through the current watermark with no totals, without a
-    /// build (#5812), for every server whose tomorrow has no valid build, no totals rows, and no row dated tomorrow whose first
-    /// execution is below the watermark. Tomorrow almost never has rows, and while it is not built the read's live floor is
-    /// today's midnight (the first unbuilt day less one day) instead of today's watermark. The stamp takes the
-    /// <c>late_seq</c> this statement's snapshot saw, and the conflict arm writes only while the row still holds it, so a
-    /// row written after the snapshot (whose trigger moves <c>late_seq</c>) leaves tomorrow unstamped. Nor does it overwrite a build another
-    /// builder committed after the snapshot: the conflict arm writes only while the row still holds no valid build. $1 now (timestamp).
-    /// Returns the days stamped.
+    /// Stamps tomorrow built through the watermark with no totals (#5812) where it has no build, no totals and no row
+    /// below the watermark, so the read's live floor is not today's midnight. The conflict arm writes only while
+    /// <c>late_seq</c> is unchanged and no valid build exists, so later writes are not overwritten. $1 now.
     /// </summary>
     public static readonly string StampTomorrowSql = $@"
 WITH s AS
@@ -516,9 +411,8 @@ WHERE b.late_seq = EXCLUDED.late_seq
 AND   NOT COALESCE(b.built_seq = b.late_seq OR (b.partial_seq = b.late_seq AND b.built_through IS NOT NULL), false);";
 
     /// <summary>
-    /// Removes the expired built rows (days older than <see cref="MarkLateWindowDays"/>, and every row of a server that is not
-    /// enabled) and returns their keys. $1 now (timestamp). The first of the cleanup's two steps; see
-    /// <see cref="GcTotalsSql"/> for the second and for why the cleanup is driven from this small table.
+    /// Removes the expired built rows (days older than <see cref="MarkLateWindowDays"/>, and every row of a server that is not enabled) and returns their keys.
+    /// $1 now (timestamp). The first of two cleanup steps, see <see cref="GcTotalsSql"/> for the second.
     /// </summary>
     public static readonly string GcBuiltSql = $@"
 DELETE FROM collect.plan_regression_daily_built
@@ -527,18 +421,9 @@ WHERE day < ($1::timestamp - interval '{MarkLateWindowDays} days')::date
 RETURNING server_id, day;";
 
     /// <summary>
-    /// Removes one expired (server, day) of totals: $1 server_id, $2 day. The predicate is the two leading columns of
-    /// <c>ux_plan_regression_daily</c> with constants, so each is an index probe and reads nothing but that day's rows.
-    ///
-    /// <para><b>Why two steps, driven from the built table.</b> The built table holds one row per server and day (a few
-    /// hundred), the totals table holds every plan of every day. A delete on the totals table with its own
-    /// <c>day &lt; X OR server_id NOT IN (...)</c> predicate cannot use the unique index and reads every totals row on every
-    /// hourly tick, even when nothing is due. Joining the totals delete to the expired built rows in ONE statement does not
-    /// fix that: the planner cannot know how few rows the first delete returns and picks a hash join with a sequential scan
-    /// of the totals. So the cleanup deletes the built rows first, then removes each returned key with this statement, in
-    /// one transaction. When nothing has expired no totals statement runs at all. This relies on every totals day having
-    /// a built row, which <see cref="BuildDayAsync"/> keeps true: the stamp that ends a build throws when the built row is
-    /// gone, and the build's transaction rolls its totals back with it.</para>
+    /// Removes one expired (server, day) of totals by the leading columns of <c>ux_plan_regression_daily</c>. A
+    /// predicate or join delete would scan every totals row, so cleanup deletes the built rows first, then these keys,
+    /// in one transaction. Every totals day must have a built row: <see cref="BuildDayAsync"/> rolls back otherwise.
     /// </summary>
     public const string GcTotalsSql = @"
 DELETE FROM collect.plan_regression_daily
@@ -559,11 +444,10 @@ AND   day = $2::date;";
     /// marked for a rebuild with the statement hash (#10262).</summary>
     public readonly record struct Build(int ServerId, DateOnly Day, bool Rehash = false);
 
-    /// <summary>What one tick did. <paramref name="Skipped"/> counts items another builder held the server's lock for.
-    /// <paramref name="Advanced"/> counts the partial days whose watermark moved without a build (<see cref="AdvanceIdleSql"/>),
-    /// <paramref name="Stamped"/> the tomorrows stamped with no totals (<see cref="StampTomorrowSql"/>), <paramref name="BlocksBuilt"/> the
-    /// blocks of days summed after the day builds (<see cref="PlanRegressionBlock"/>, #9225), with <paramref name="BlocksSkipped"/>, <paramref name="BlocksFailed"/>
-    /// and <paramref name="BlocksRemoved"/> as the block step counted them. None of them changes the other counts.</summary>
+    /// <summary>What one tick did. <paramref name="Skipped"/> counts items another builder held the server's lock for. <paramref name="Advanced"/> counts partial
+    /// days whose watermark moved without a build (<see cref="AdvanceIdleSql"/>), <paramref name="Stamped"/> the tomorrows stamped with no totals
+    /// (<see cref="StampTomorrowSql"/>), <paramref name="BlocksBuilt"/>, <paramref name="BlocksSkipped"/>, <paramref name="BlocksFailed"/> and
+    /// <paramref name="BlocksRemoved"/> the block step's counts (<see cref="PlanRegressionBlock"/>, #9225). None changes the other counts.</summary>
     public readonly record struct TickResult(int Built, int Failed, int Skipped, long DaysRemoved, int Deferred = 0, int Advanced = 0, int Stamped = 0, int BlocksBuilt = 0, int BlocksSkipped = 0, int BlocksFailed = 0, int BlocksRemoved = 0);
 
     private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
@@ -638,15 +522,12 @@ AND   day = $2::date;";
     }
 
     /// <summary>
-    /// Builds one (server, day): makes sure the built row exists, then in ONE transaction takes the server's advisory lock
-    /// (false: another builder has it, nothing is written and the result is null), reads <c>late_seq</c> as s0, and either adds
-    /// the new hours to the day's totals (<see cref="BuildSliceSql"/>, #9458: only for a valid partial day whose watermark
-    /// advances and is still inside the day) or deletes the day's totals and inserts them again, then stamps <c>built_seq = s0</c>. A late apply that bumps <c>late_seq</c> after s0 was read
-    /// leaves the day invalid for a reader (<c>built_seq &lt;&gt; late_seq</c>) and due again, so a race costs one more build,
-    /// never a wrong total. Returns the rows in the day's totals (for a slice, counted after the upsert, #11220), or null when the lock was not free.
+    /// Builds one (server, day) in one transaction under the server's advisory lock (null if another builder holds it):
+    /// reads <c>late_seq</c> as s0, adds new hours (<see cref="BuildSliceSql"/>, #9458) or deletes and reinserts, then
+    /// stamps s0. A late apply after s0 leaves the day due again, so a race costs a build, never a wrong total.
+    /// Returns the day's row count (#11220).
     /// </summary>
-    /// <param name="afterSeqRead">A test seam, called between reading s0 and aggregating, so a pin can land a late apply at
-    /// the point the race matters. Null in the service.</param>
+    /// <param name="afterSeqRead">A test seam called between reading s0 and aggregating.</param>
     public static async Task<long?> BuildDayAsync(
         NpgsqlConnection connection, int serverId, DateOnly day, DateTime nowUtc, CancellationToken cancellationToken,
         Func<CancellationToken, Task>? afterSeqRead = null)
@@ -777,11 +658,10 @@ AND   day = $2::date;";
     }
 
     /// <summary>
-    /// One maintenance tick, the hourly store-maintenance tick's seventh tenant (#5448): remove expired days, advance the idle
-    /// partial days and stamp tomorrow without a build (#5812, <see cref="StampWithoutBuildAsync"/>), plan, then build each
-    /// item in its own transaction, in the plan's order. A build that fails is logged as a WARNING (naming the server and
-    /// day) and the loop goes on: the day stays live for readers and the next tick plans it again. Once
-    /// <see cref="MaxTickDuration"/> has passed no further build starts, and the planned items left are reported as deferred.
+    /// One maintenance tick, the hourly store-maintenance tick's seventh tenant (#5448): remove expired days, advance idle partial days and stamp tomorrow without
+    /// a build (#5812, <see cref="StampWithoutBuildAsync"/>), plan, then build each item in its own transaction in the plan's order. A failed build is logged as a
+    /// WARNING naming the server and day, and the day is planned again next tick. Once <see cref="MaxTickDuration"/> has passed no build starts and the rest are
+    /// reported as deferred.
     /// </summary>
     public static Task<TickResult> RunTickAsync(NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, CancellationToken cancellationToken)
     {

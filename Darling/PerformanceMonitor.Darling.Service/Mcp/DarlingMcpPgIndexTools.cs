@@ -22,27 +22,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for ESTIMATED index bloat and for column distribution statistics — the two PostgreSQL
-/// reads that answer "why is this plan shaped like that", paired with the <c>pg_index_bloat</c> and
-/// <c>pg_column_stats</c> collectors (#2629).
-///
-/// <para>
-/// <c>get_pg_index_bloat</c> and <c>get_pg_table_bloat</c> are now the same KIND of read: both estimate
-/// from catalog statistics and both suppress the figure when the statistics cannot support one. #3234
-/// changed index bloat from a <c>pgstatindex</c> census to that shape, because walking every page of every
-/// index is the analogue of <c>DETAILED</c> index physical stats on SQL Server and nobody schedules
-/// <c>DETAILED</c> against production. A row carrying <c>skipped_reason</c> therefore has NO answer rather
-/// than a healthy one, and the reason separates the remediable — a never-analyzed parent, invisible column
-/// widths — from the structural, being a PARTIAL or DEDUPLICATED index that no statistics model can reach
-/// at any grant or freshness. Those are what <c>exact_measurement_command</c> is for, and it is the
-/// <c>pgstatindex</c> call this tool used to make on a schedule.
-/// </para>
-///
-/// <para><b>Row counts differ from <c>get_pg_index_usage</c> by design</b> (#3158):
-/// <c>pg_index_bloat</c> is the COMPLETE btree census with no size floor, while
-/// <c>pg_index_usage_stats</c> reports only indexes of at least 64 kB (plus any invalid index at any
-/// size). Measured on one target: 2,500 against 1,517, a 65% difference that is entirely that one floor.
-/// Neither is missing objects.</para>
+/// The MCP surface for ESTIMATED index bloat and column distribution statistics, from the <c>pg_index_bloat</c> and <c>pg_column_stats</c> collectors (#2629).
+/// <para><c>get_pg_index_bloat</c> and <c>get_pg_table_bloat</c> both estimate from catalog statistics (#3234) and suppress the figure when the statistics
+/// cannot support one. A row with <c>skipped_reason</c> has NO answer, not a healthy one. Remediable reasons (never analyzed, invisible widths) differ from
+/// structural ones (a PARTIAL or DEDUPLICATED index), which <c>exact_measurement_command</c> covers with <c>pgstatindex</c>.</para>
+/// <para>Row counts differ from <c>get_pg_index_usage</c> by design (#3158): <c>pg_index_bloat</c> is the complete btree census, while
+/// <c>pg_index_usage_stats</c> reports only indexes of at least 64 kB (plus any invalid index). Neither is missing objects.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgIndexTools
@@ -254,14 +239,14 @@ public sealed class DarlingMcpPgIndexTools
                    labelled row rather than that row's own timestamp, which would read as the age of a
                    measurement that does not exist - see PgIndexBloatRow.MeasuredAt, which the grid binds
                    to as well so the two surfaces cannot disagree about it. */
-                measured_at = r.MeasuredAt?.ToString("o"),
+                measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
 
                 /* PROVENANCE, not outcome. A null avg_leaf_density on an 'estimated' row means this index
                    was never walked; on a 'measured' row it means the walk found no leaf pages. Those two
                    readings lead an operator to opposite conclusions, so the row says which it is instead
                    of leaving it to be inferred from a null. */
                 measurement_kind = r.MeasurementKind,
-                estimated_at = r.EstimatedAt?.ToString("o"),
+                estimated_at = McpHelpers.FormatUtcInstant(r.EstimatedAt),
 
                 /* The estimate and every input it rests on, so the number can be argued with rather than
                    believed - and so a later change to the width model can be checked against history. */

@@ -15,28 +15,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4957: runs one rollup-coverage probe in the background shortly after a process opens its store, so the first
-/// reader finds every rollup's floor already measured.
-///
-/// <para><b>Why.</b> On a store with a long Query Store history, a cold
-/// <see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>
-/// is about ten seconds: each rollup's <c>min(bucket)</c> decompresses and sorts the batches of that rollup's
-/// oldest compressed chunk. Before this, the first <c>get_daily_summary</c> (or the Viewer's first routed read)
-/// after a start paid that inline, ahead of its own query. The floors are cached per store (see
-/// <see cref="TimescaleSupport"/>), so one probe here is enough for every data source the process opens on that
-/// store.</para>
-///
-/// <para><b>What it probes.</b> The same two calls both production callers make —
-/// <see cref="TimescaleSupport.DetectRollupsAsync"/>, then
-/// <see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>
-/// with what it found — so the views measured are exactly the union the callers need: every rollup the store has.
-/// It deliberately does not go through the service's cached availability answer or the Viewer's: a failed probe
-/// there is cached as "no rollups" for five minutes, and a failed warm must change nothing else.</para>
-///
-/// <para><b>The delay</b> follows <see cref="QueryStoreIntervalWideBrinIndex.RunDelayedAsync"/>: wait, make one
-/// attempt on the process's own data source, never throw. It is shorter than that index build's, because this
-/// probe is read-only and bounded, and a first call that arrives before it still measures inline, exactly as it
-/// did before.</para>
+/// #4957: probes rollup coverage in the background after a process opens its store, because a cold
+/// <see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> is slow
+/// on long Query Store history. Floors are cached per store, so one probe covers every data source.
+/// <para>It calls <see cref="TimescaleSupport.DetectRollupsAsync"/> then <c>DetectRollupCoverageAsync</c>, not the cached availability
+/// answer, where a failed probe is cached as "no rollups": a failed warm must change nothing else.</para>
+/// <para>Like <see cref="QueryStoreIntervalWideBrinIndex.RunDelayedAsync"/>: wait, one attempt, never throw. An earlier call measures
+/// inline.</para>
 /// </summary>
 public static class RollupCoverageWarmup
 {
@@ -49,10 +34,9 @@ public static class RollupCoverageWarmup
     public static readonly TimeSpan ViewerStartDelay = TimeSpan.FromSeconds(3);
 
     /// <summary>
-    /// Waits <paramref name="delay"/>, then probes the store's rollup coverage once, and never throws. A cancel
-    /// (shutdown, or the data source going away) and any failure alike log once at Debug and change nothing else:
-    /// the caller that needs the floors measures them itself, as it always has. A null
-    /// <paramref name="logger"/> logs nothing (the Viewer has no <see cref="ILogger"/> and no Debug level).
+    /// Waits <paramref name="delay"/>, then probes the store's rollup coverage once, and never throws. A cancel and any failure alike
+    /// log once at Debug and change nothing else. A null <paramref name="logger"/> logs nothing (the Viewer has no
+    /// <see cref="ILogger"/> and no Debug level).
     /// </summary>
     public static async Task RunDelayedAsync(
         NpgsqlDataSource postgres, ILogger? logger, TimeSpan delay, CancellationToken cancellationToken)

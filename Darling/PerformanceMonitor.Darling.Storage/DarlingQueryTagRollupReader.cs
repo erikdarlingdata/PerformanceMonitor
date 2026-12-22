@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Common.QueryTags;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -30,9 +31,8 @@ public sealed record QueryTagDeadlockFact(int ServerId, IReadOnlyDictionary<int,
 
 /// <summary>
 /// The executing half of <c>get_resource_use_by_tag</c> (#5983): runs <see cref="QueryTagRollupSql"/> and shapes the grouped facts
-/// into tag rows (own figure and subtree figure), an <c>untagged</c> row and a section total. The shaping is pure
-/// (<see cref="Assemble"/>), so the tree maths is the same for every section and for the fleet. Sections are never added
-/// together: each is assembled from its own source's facts only.
+/// into tag rows (own and subtree figures), an <c>untagged</c> row and a section total. The shaping is pure
+/// (<see cref="Assemble"/>). Sections are never added together.
 /// </summary>
 public static class DarlingQueryTagRollupReader
 {
@@ -54,23 +54,28 @@ public static class DarlingQueryTagRollupReader
     public static bool QueryStoreMayReadTable(DateTime startUtc, DateTime endUtc) =>
         StorageVersion.SchemaVersion >= QueryStoreTableMinSchemaVersion && endUtc - startUtc >= QueryStoreMinWindow;
 
-    /// <summary>What <see cref="ReadQueryStoreAsync"/> decided and read: the servers the gate allowed with the start the table provably holds
-    /// for them, the servers it refused with why, the facts read for the allowed ones, and whether the interval table itself was missing.
-    /// <paramref name="UsedHashHourly"/>: the fleet route read built hours from <c>collect.query_store_hash_hourly</c> (#6800), so the section's source is both tables.
-    /// Then <paramref name="RoutedStarts"/> is each server's start rounded up to the hour, the first instant it read (<paramref name="Allowed"/> keeps the gate's
-    /// own starts), and <paramref name="WindowEdgesNote"/> says the partial first hour was not read (null when the start was on the hour). <paramref name="UsedHashDaily"/>: the route also read whole UTC days from <c>collect.query_store_hash_daily</c> (step 3c). <paramref name="StartDroppedFrom"/> (#6831) is the requested start the note names, null when the start was on the hour. <paramref name="BacklogHoursWaiting"/> (#6865) is above 0 when the route left out the hours still waiting for the hourly builder: the read starts after them (<paramref name="RoutedStarts"/> is the span's start) and the count is how many of those hours are backlog. <paramref name="BacklogHoursLeftOut"/> is how many whole hours the read leaves out, from the window's first whole hour to where it starts. When only backlog hours let the route answer, <paramref name="UsedHashHourly"/> is false: the wide table's tail served it alone.</summary>
+    /// <summary>What <see cref="ReadQueryStoreAsync"/> decided and read: allowed servers with the start the table
+    /// provably holds, refused servers with why, their facts, and whether the interval table was missing.
+    /// <paramref name="UsedHashHourly"/>: the fleet route built hours from <c>collect.query_store_hash_hourly</c> (#6800).
+    /// <paramref name="UsedHashDaily"/>: it also read whole UTC days from <c>collect.query_store_hash_daily</c>.
+    /// <paramref name="RoutedStarts"/> is each start rounded up to the hour (<paramref name="Allowed"/> keeps the gate's).
+    /// <paramref name="WindowEdgesNote"/> says the partial first hour was not read, and
+    /// <paramref name="StartDroppedFrom"/> (#6831) is the requested start it names. Both null when on the hour.
+    /// <paramref name="BacklogHoursWaiting"/> (#6865) counts backlog hours left out while awaiting the hourly builder.
+    /// <paramref name="BacklogHoursLeftOut"/> is the whole hours left out from the window's first whole hour to the
+    /// read start. When only backlog hours let the route answer, <paramref name="UsedHashHourly"/> is false: the wide
+    /// table's tail served it alone.</summary>
     public readonly record struct QueryStoreRead(
         Dictionary<int, DateTime> Allowed, Dictionary<int, string> Refused, List<QueryTagRollupFact> Facts, bool TableMissing, bool UsedHashHourly = false,
         Dictionary<int, DateTime>? RoutedStarts = null, string? WindowEdgesNote = null, bool UsedHashDaily = false, DateTime? StartDroppedFrom = null, int BacklogHoursWaiting = 0, int BacklogHoursLeftOut = 0);
 
     /// <summary>
-    /// The Query Store gate and the read it authorizes, per server: the interval table is read only where the same gate every other reader of
-    /// it applies lets it be (<see cref="QueryStoreMayReadTable"/>, then <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>:
-    /// coverage exists, no pending batch, the window is long enough). The gate's decision and the read share ONE connection in ONE read-only
-    /// REPEATABLE READ transaction, as <c>get_query_store_top</c> does (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>'s contract): a compose
-    /// pass that applies a batch between the decision and the read cannot be half-seen. There is no raw fallback and that is deliberate: raw
-    /// <c>query_store_stats</c> re-collects an open interval every pass, so summing raw counts one interval many times; <c>get_query_store_top</c>
-    /// dedupes raw, a roll-up that sums cannot. A server the gate refuses is reported <c>unavailable</c> with the reason, never <c>empty</c> (#3553).
+    /// The Query Store gate and the read it authorizes, per server: the interval table is read only where the gate
+    /// every reader applies allows it (<see cref="QueryStoreMayReadTable"/>, then
+    /// <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>). Decision and read share ONE read-only REPEATABLE READ
+    /// transaction, so a compose pass cannot be half-seen. No raw fallback: raw <c>query_store_stats</c> re-collects
+    /// open intervals, so sums count them many times. A refused server is <c>unavailable</c> with the reason, never
+    /// <c>empty</c> (#3553).
     /// </summary>
     public static async Task<QueryStoreRead> ReadQueryStoreAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
@@ -131,23 +136,36 @@ public static class DarlingQueryTagRollupReader
 
     /// <summary>
     /// The read after the gate: the facts for the servers it allowed, each from its own read start, on the gate's connection and snapshot.
-    /// Split out so a test can hand it servers with different read starts (the gate gives them only where a server's below-floor start is
-    /// allowed, which takes a raw chunk, a collection log and a table floor per server) and see whether the batched commands pair each
-    /// start, and each stale pair, with its own server (#6800 part 2, step 2b).
+    /// Split out so a test can hand it servers with different read starts and check that the batched commands pair each start, and each
+    /// stale pair, with its own server (#6800).
     /// </summary>
     internal static async Task<QueryStoreRead> ReadAllowedAsync(
         NpgsqlConnection connection, Dictionary<int, DateTime> allowed, Dictionary<int, string> refused, DateTime windowStart, DateTime windowEnd, int readSeconds, CancellationToken cancellationToken)
     {
         var facts = new List<QueryTagRollupFact>();
-        /* #6800 part 2: a fleet read takes the hours the hourly builder has done from collect.query_store_hash_hourly and the rest from the
-           wide table (QueryTagRollupHashRoute). One server, a store without the table, or no hour the table can answer yet: today's
-           statement. The route's two small reads and the statement share this snapshot. */
+        /* #11774: a one-server read bounds first_execution_time by the server's own trusted margin (a few hours at a 60-minute interval,
+           the full 26 hours where the interval length cannot be trusted) instead of 26 hours, so the ranges at the window's edges do not
+           fetch a day of rows each. The other one-server Query Store reads do the same. A fleet read keeps the full margin. */
+        string? edgeMarginSql = null;
+        if (allowed.Count == 1)
+        {
+            var (serverId, readStart) = allowed.Single();
+            var margin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, serverId, readStart, windowEnd, readSeconds, cancellationToken);
+            if (margin < QueryStoreIntervalWide.PurgeEdgeMargin)
+            {
+                edgeMarginSql = QueryStoreIntervalWide.EdgeMarginSqlFor(margin);
+            }
+        }
+
+        /* #6800 part 2: a read takes the hours the hourly builder has done from collect.query_store_hash_hourly and the rest from the
+           wide table (QueryTagRollupHashRoute). A store without the table, or no hour the table can answer yet: today's statement. A
+           one-server read is routed too (#11774) and keeps its true start. The route's two small reads and the statement share this snapshot. */
         var route = await QueryTagRollupHashRoute.TryPlanAsync(connection, allowed, windowStart, windowEnd, readSeconds, cancellationToken);
         try
         {
             await using var command = route is null
-                ? QueryStoreCommand(connection, allowed, windowEnd, readSeconds)
-                : QueryTagRollupHashRoute.Command(connection, route, windowEnd, readSeconds);
+                ? QueryStoreCommand(connection, allowed, windowEnd, readSeconds, edgeMarginSql)
+                : QueryTagRollupHashRoute.Command(connection, route, windowEnd, readSeconds, edgeMarginSql);
             facts.AddRange(await ReadFactsFromAsync(command, QueryTagRollupSection.QueryStore, cancellationToken));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
@@ -164,10 +182,11 @@ public static class DarlingQueryTagRollupReader
 
     /// <summary>The batched Query Store statement's command (<see cref="QueryTagRollupSql.QueryStoreSql"/>): the allowed servers and each one's
     /// read start as two parallel arrays, the window end, and the earliest read start.</summary>
-    private static NpgsqlCommand QueryStoreCommand(NpgsqlConnection connection, Dictionary<int, DateTime> allowed, DateTime windowEnd, int readSeconds)
+    private static NpgsqlCommand QueryStoreCommand(NpgsqlConnection connection, Dictionary<int, DateTime> allowed, DateTime windowEnd, int readSeconds, string? edgeMarginSql = null)
     {
         var ordered = allowed.OrderBy(a => a.Key).ToArray();
-        var command = new NpgsqlCommand(QueryTagRollupSql.QueryStoreSql, connection);
+        var command = new NpgsqlCommand(
+            edgeMarginSql is null ? QueryTagRollupSql.QueryStoreSql : QueryStoreIntervalWide.WithEdgeMargin(QueryTagRollupSql.QueryStoreSql, edgeMarginSql), connection);
         command.CommandTimeout = readSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ordered.Select(a => a.Key).ToArray() });
         command.Parameters.Add(new NpgsqlParameter
@@ -199,6 +218,53 @@ public static class DarlingQueryTagRollupReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
         return command;
+    }
+
+    /// <summary>
+    /// PostgreSQL (#12363): the sampled active sessions of the window, per server and tag, resolved from the session identity by the
+    /// rules in <see cref="PgQueryTagRules"/>. A session no rule tags has a null tag and lands in the untagged row. The
+    /// window is half-open (start, end].
+    /// </summary>
+    public static async Task<List<QueryTagRollupFact>> ReadPgSessionFactsAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, IReadOnlyList<QueryTagRule> rules,
+        CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds) =>
+        (await ReadPgSessionFactsWithCutAsync(postgres, serverIds, startUtc, endUtc, rules, cancellationToken, readSeconds)).Facts;
+
+    /// <summary>
+    /// <see cref="ReadPgSessionFactsAsync"/> and the number of active session samples whose statement text reached
+    /// <c>track_activity_query_size</c> (#12363), where a trailing comment tag may have been cut. Those samples are counted here, never guessed at.
+    /// </summary>
+    public static async Task<(List<QueryTagRollupFact> Facts, long CommentMaybeCut)> ReadPgSessionFactsWithCutAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, IReadOnlyList<QueryTagRule> rules,
+        CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
+    {
+        long commentMaybeCut = 0;
+        var sums = new Dictionary<(int ServerId, int? TagId), double[]>();
+        await using var command = Command(postgres, QueryTagRollupSql.PgSessionSamplesSql, serverIds, startUtc, endUtc, readSeconds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var serverId = reader.GetInt32(0);
+            var identity = new PgSessionIdentity(
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                PgQueryComment.FromJson(reader.IsDBNull(7) ? null : reader.GetString(7)));
+            commentMaybeCut += reader.GetInt64(8);
+            var tag = PgQueryTagRules.Resolve(serverId, identity, rules);
+            var key = (serverId, tag is long id ? (int?)id : null);
+            if (!sums.TryGetValue(key, out var values))
+            {
+                values = new double[2];
+                sums[key] = values;
+            }
+
+            values[0] += Convert.ToDouble(reader.GetValue(5), CultureInfo.InvariantCulture);
+            values[1] += Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture);
+        }
+
+        return (sums.Select(kv => new QueryTagRollupFact(kv.Key.ServerId, kv.Key.TagId, kv.Value)).ToList(), commentMaybeCut);
     }
 
     public static async Task<List<QueryTagNode>> ReadTagsAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
@@ -241,6 +307,62 @@ public static class DarlingQueryTagRollupReader
         return await ReadFactsFromAsync(command, section, cancellationToken);
     }
 
+    /// <summary>#11988: the most per-server hole checks <see cref="ReadRawOrMidFactsAsync"/> runs at once, one pooled connection each.</summary>
+    private const int HoleCheckParallelism = 4;
+
+    /// <summary>
+    /// #11982: a plan-cache or procedures section the route left on raw. A server whose io rollup holds every whole hour of the window
+    /// (<see cref="QueryTagRollupIoMid.Plan"/>, <see cref="TimescaleSupport.RollupServerHoleFreeAsync"/>) reads those hours from the
+    /// rollup and the two edges from raw (<paramref name="midSql"/>). Every other server reads <paramref name="rawSql"/>. The rows are
+    /// per server, so the two reads are added as lists.
+    /// </summary>
+    public static async Task<List<QueryTagRollupFact>> ReadRawOrMidFactsAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, string ioView, string rawSql, string midSql, QueryTagRollupSection section,
+        int[] serverIds, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
+    {
+        var mid = QueryTagRollupIoMid.Plan(coverage, ioView, startUtc, endUtc);
+        if (mid is null)
+        {
+            return await ReadFactsAsync(postgres, rawSql, section, serverIds, startUtc, endUtc, null, cancellationToken, readSeconds);
+        }
+
+        /* #11988: the per-server hole checks run side by side, at most HoleCheckParallelism at once, so a fleet call pays about one round trip
+           per HoleCheckParallelism servers. Each answer lands at its own server's index, so the two lists keep the order of serverIds. A fault
+           or a cancellation stops the checks not yet started and waits for the ones running. */
+        var holeFree = new bool[serverIds.Length];
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, serverIds.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = HoleCheckParallelism, CancellationToken = cancellationToken },
+            async (i, token) =>
+            {
+                holeFree[i] = await TimescaleSupport.RollupServerHoleFreeAsync(
+                    postgres, ioView, serverIds[i], mid.MidStart, mid.MidEnd, fromRawFloor: false, token);
+            });
+
+        var built = new List<int>();
+        var rest = new List<int>();
+        for (var i = 0; i < serverIds.Length; i++)
+        {
+            (holeFree[i] ? built : rest).Add(serverIds[i]);
+        }
+
+        var facts = new List<QueryTagRollupFact>();
+        if (rest.Count > 0)
+        {
+            facts.AddRange(await ReadFactsAsync(postgres, rawSql, section, [.. rest], startUtc, endUtc, null, cancellationToken, readSeconds));
+        }
+
+        if (built.Count > 0)
+        {
+            await using var command = Command(postgres, midSql, [.. built], startUtc, endUtc, readSeconds);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(mid.MidStart, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(mid.MidEnd, DateTimeKind.Unspecified) });
+            facts.AddRange(await ReadFactsFromAsync(command, section, cancellationToken));
+        }
+
+        return facts;
+    }
+
     /// <summary>Reads the grouped statement's rows from a prepared command, on whatever connection (and transaction) it carries.</summary>
     private static async Task<List<QueryTagRollupFact>> ReadFactsFromAsync(NpgsqlCommand command, QueryTagRollupSection section, CancellationToken cancellationToken)
     {
@@ -264,10 +386,9 @@ public static class DarlingQueryTagRollupReader
     }
 
     /// <summary>
-    /// The deadlock graphs of the window with each process looked up in the caller-key map (null tag = no map row). A graph that is NULL or
-    /// yields no process rows still becomes a fact (<see cref="QueryTagDeadlockFact.Unparsed"/>), so it counts in the section's total
-    /// (#3553: a deadlock the store holds is not an absent one), and the failure is logged. The map read is bound to the servers in the
-    /// call and the caller keys the window's processes actually carry, not to every caller row of the fleet.
+    /// The deadlock graphs of the window with each process looked up in the caller-key map (null tag = no map row). A graph that is NULL
+    /// or yields no process rows still becomes a fact (<see cref="QueryTagDeadlockFact.Unparsed"/>), so it counts in the section's total
+    /// (#3553), and the failure is logged. The map read is bound to the call's servers and the caller keys the window's processes carry.
     /// </summary>
     public static async Task<(List<QueryTagDeadlockFact> Facts, bool ScanTruncated)> ReadDeadlocksAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, ILogger? logger, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
@@ -394,9 +515,9 @@ public static class DarlingQueryTagRollupReader
     }
 
     /// <summary>
-    /// Shapes one section for one scope (a server, or the fleet's totals). Within the section the tag rows' own figures plus
-    /// <c>untagged</c> add up to <c>total</c> (the map holds one tag per key). With <paramref name="tagFilter"/> the rows hold only
-    /// that tag's subtree, there is no <c>untagged</c> row, and <c>total</c> is the filtered tag's subtree figure.
+    /// Shapes one section for one scope (a server, or the fleet's totals). The tag rows' own figures plus <c>untagged</c> add up to
+    /// <c>total</c> (the map holds one tag per key). With <paramref name="tagFilter"/> the rows hold only that tag's subtree, there is
+    /// no <c>untagged</c> row, and <c>total</c> is the filtered tag's subtree figure.
     /// <paramref name="limit"/> bounds the tag rows; <c>truncated</c> says the section held more.
     /// </summary>
     public static Dictionary<string, object?> Assemble(
@@ -429,8 +550,7 @@ public static class DarlingQueryTagRollupReader
 
     /// <summary>
     /// The deadlock section. A deadlock is counted once for each tag among its processes (and once as untagged when a process has
-    /// none), so the rows do not add up to <c>total</c>; the output says so. A subtree figure counts a graph once however many
-    /// processes sit under the tag.
+    /// none), so the rows do not add up to <c>total</c>. A subtree figure counts a graph once however many processes sit under the tag.
     /// </summary>
     public static Dictionary<string, object?> AssembleDeadlocks(
         IReadOnlyList<QueryTagDeadlockFact> facts, IReadOnlyList<QueryTagNode> tags, int? tagFilter, int limit)
@@ -566,9 +686,8 @@ public static class DarlingQueryTagRollupReader
     }
 
     /// <summary>
-    /// The totals across a fleet's facts, for the fleet line of a section. It is the sum of the per-server totals (<see cref="Assemble"/>), so
-    /// under a <paramref name="tagFilter"/> it is the tag's subtree on every server (untagged work and other tags left out), exactly as each
-    /// server's own <c>total</c> is (#5983).
+    /// The totals across a fleet's facts: the sum of the per-server totals (<see cref="Assemble"/>), so under a
+    /// <paramref name="tagFilter"/> it is the tag's subtree on every server, as each server's own <c>total</c> is (#5983).
     /// </summary>
     public static Dictionary<string, object> FleetTotal(
         QueryTagRollupSection section, IReadOnlyList<QueryTagRollupFact> facts, IReadOnlyList<QueryTagNode> tags, int? tagFilter)

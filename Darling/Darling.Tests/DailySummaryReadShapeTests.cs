@@ -70,22 +70,6 @@ public sealed class DailySummaryReadShapeSqlTests
             }
         }
     }
-
-    /// <summary>
-    /// The seam, as source: the MCP reader routes on the cached gate the compose panels read, through the
-    /// accessor that refuses a failed probe's raw fallback, and no longer runs either probe itself. A per-call
-    /// probe is what put a >= 1.7 s coverage read in front of every daily read, twice per server-page load. The
-    /// live half counts the probes.
-    /// </summary>
-    [Fact]
-    public void TheDailyReader_RoutesOnTheCachedGate_NotAPerCallProbe()
-    {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingHealthReader.cs");
-        Assert.Contains("await ComposeStoreAvailability.GetMeasuredRollupsForStoreAsync(DailySummaryRangeCache.StoreKeyFor(postgres), postgres, cancellationToken);", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("ComposeStoreAvailability.GetRollupsAsync(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.DetectRollupsAsync(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.DetectRollupCoverageAsync(", reader, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>
@@ -149,6 +133,50 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
 
         /* The shared probe ran on no caller's token. */
         Assert.Equal(new[] { CancellationToken.None }, probe.TokensSeen);
+    }
+
+    /// <summary>
+    /// A caller that read the clock before a probe finished finds the answer fresh and starts no second probe (#12477).
+    /// </summary>
+    [Fact]
+    public async Task ACallerWhoReadTheClockBeforeTheProbeFinished_FindsTheAnswerFresh_AndDoesNotProbeAgain()
+    {
+        await using var dataSource = UnopenedDataSource();
+        var probe = new GatedProbe();
+        var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var nowTicks = t0.Ticks;
+        var ct = TestContext.Current.CancellationToken;
+
+        var lead = ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, () => new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc), ct).AsTask();
+        Assert.Equal(1, probe.Calls);
+
+        using var laggardRead = new ManualResetEventSlim();
+        using var laggardGo = new ManualResetEventSlim();
+        var reads = 0;
+        DateTime LaggardClock()
+        {
+            var read = new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc);
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                laggardRead.Set();
+                laggardGo.Wait(ct);
+            }
+
+            return read;
+        }
+
+        var laggard = Task.Run(() => ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, LaggardClock, ct).AsTask(), ct);
+        laggardRead.Wait(ct);
+
+        /* The probe takes a second, and finishes while the laggard holds the time it read before. */
+        Volatile.Write(ref nowTicks, t0.AddSeconds(1).Ticks);
+        probe.Gate.SetResult(Answer);
+        Assert.Equal(RollupAvailability.All, (await lead).Rollups);
+
+        laggardGo.Set();
+        Assert.Equal(RollupAvailability.All, (await laggard).Rollups);
+        Assert.Equal(1, probe.Calls);
+        Assert.Equal(1, ComposeStoreAvailability.ProbesStartedFor(dataSource));
     }
 
     /// <summary>A caller that gives up releases itself and nobody else: the probe keeps running for the

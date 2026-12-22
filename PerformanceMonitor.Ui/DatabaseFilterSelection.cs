@@ -11,18 +11,17 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Databases filter stores for the boxes ticked in its popup (Lite and the Darling Viewer share the rule).
-/// An empty selection means "All" (no filter), so a database collected later is included. Ticking every box, by hand
-/// or with Select All, is also "All": storing the twelve names would be a real twelve-database filter that left out
-/// the thirteenth and read "12 of 12" on the button.
+/// What the Databases filter stores for the boxes ticked in its popup (Lite and the Darling Viewer share the rule). An empty
+/// selection means "All" so a database collected later is included. Ticking every box, by hand or with Select All, is also
+/// "All": storing every name would be a real filter that left out a database collected later.
 /// </summary>
 public static class DatabaseFilterSelection
 {
     /// <summary>
-    /// The names to store: the ticked names, or none when every COLLECTED database is ticked. The comparison is against
-    /// the collected names the read returned, not the list on screen: that list also holds the sticky names of a filter
-    /// for databases not collected yet, and when the read failed (<paramref name="collectedNames"/> is null or empty) the
-    /// list is nothing but those sticky names, so "every box ticked" would widen a narrow filter to All (#5554).
+    /// The names to store: the ticked names, or none when every COLLECTED database is ticked. The comparison is against the
+    /// collected names the read returned, not the list on screen, which also holds the sticky names of a filter for databases not
+    /// collected yet. When the read failed (<paramref name="collectedNames"/> null or empty) the list is only those sticky names,
+    /// and "every box ticked" would widen a narrow filter to All (#5554).
     /// </summary>
     public static List<string> Stored(IReadOnlyList<(string Name, bool IsSelected)> items, IReadOnlyCollection<string>? collectedNames)
     {

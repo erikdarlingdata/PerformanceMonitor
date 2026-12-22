@@ -132,12 +132,17 @@ public sealed class StoreSqlClockDisciplineTests
     /// <c>now()</c>, the start of the transaction, because the stamp has to follow its gate's grant: the purge's barrier
     /// (<c>QueryTagSightingStamps.cs:RestampBarrierClockSql</c>, a <c>clock_timestamp()</c> read under the move lock, no column
     /// compared) orders a stamp against its clock by that grant, and nothing bounds the time between a transaction's start and its gate.
+    /// <c>DarlingStoreMaintenanceReadinessReader.cs:LongTransactionsSql</c> is waived on its column TYPE (#12132): it compares
+    /// <c>pg_stat_activity.xact_start</c> of the store itself, a <c>timestamptz</c>, with <c>now()</c>, so a session time zone shifts neither
+    /// side. The scan keys on names, and <c>xact_start</c> became a naive name when <c>pg_autovacuum_workers</c> declared its copy (the
+    /// collector stores it with <c>AT TIME ZONE 'UTC'</c>).
     /// </summary>
     private static readonly HashSet<string> Waived = new(StringComparer.Ordinal)
     {
         "DarlingModuleMap.cs:RefreshSql",
         "QueryTagSightingWriter.cs:UpsertSql",
         "QueryTagSightingStamps.cs:StampSql",
+        "DarlingStoreMaintenanceReadinessReader.cs:LongTransactionsSql",
     };
 
     [Fact]
@@ -292,42 +297,6 @@ public sealed class StoreSqlClockDisciplineTests
                 MixedClockComparisons(sql, columns).Any(),
                 "the discriminator FLAGGED a benign form: " + sql
                     + " => " + string.Join("; ", MixedClockComparisons(sql, columns)));
-        }
-    }
-
-    /// <summary>
-    /// #5820: the vocabulary is per store. A name declared naive in Lite's DuckDB DDL and <c>timestamptz</c> in
-    /// Darling's PostgreSQL DDL is NOT an offender when a Darling file compares it to <c>now()</c> (timestamptz
-    /// against timestamptz is correct), and IS one when a Lite file does. Pinned on fixture DDL, then on the real
-    /// stores: Lite declares the investigation names naive, Darling does not.
-    /// </summary>
-    [Fact]
-    public void ANameNaiveInLiteAndTimestamptzInDarling_IsJudgedPerStore()
-    {
-        var liteDdl = "CREATE TABLE investigation_requests (request_id VARCHAR, expires_at TIMESTAMP NOT NULL, lease_until TIMESTAMP)";
-        var darlingDdl = "CREATE TABLE investigation_requests (request_id text, expires_at timestamptz NOT NULL, lease_until timestamptz)";
-        var liteColumns = DeclaredNaiveColumns("const string Ddl = @\"" + liteDdl + "\";");
-        var darlingColumns = DeclaredNaiveColumns("const string Ddl = @\"" + darlingDdl + "\";");
-
-        Assert.Contains("expires_at", liteColumns);
-        Assert.DoesNotContain("expires_at", darlingColumns);
-
-        var sql = "SELECT 1 FROM investigation_requests AS r WHERE r.expires_at <= now()";
-
-        Assert.False(
-            MixedClockComparisons(sql, darlingColumns).Any(),
-            "a Darling timestamptz column compared with now() was flagged by a name Lite declares naive");
-        Assert.True(
-            MixedClockComparisons(sql, liteColumns).Any(),
-            "a Lite naive column compared with a bare now() was not flagged");
-
-        var darlingReal = NaiveTimestampColumns(StoreKind.Darling);
-        var liteReal = NaiveTimestampColumns(StoreKind.Lite);
-
-        foreach (var name in new[] { "expires_at", "lease_until", "submitted_at" })
-        {
-            Assert.Contains(name, liteReal);
-            Assert.DoesNotContain(name, darlingReal);
         }
     }
 

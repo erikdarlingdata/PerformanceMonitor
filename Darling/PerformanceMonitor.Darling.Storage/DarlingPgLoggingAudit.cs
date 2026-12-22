@@ -15,73 +15,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The logging-settings audit for a PostgreSQL target (#3607): which of the server's logging GUCs are
-/// producing the lines they can, judged facet by facet from the stored <c>pg_settings</c> snapshot, with what
-/// each unlocks, the recommended value AND its cost, and the remedy in the syntax the hosting flavour needs.
-///
-/// <para><b>The failure this fixes is the one plan-capture readiness fixed for auto_explain, over the rest
-/// of the log.</b> A target with <c>log_lock_waits</c>, <c>log_temp_files</c>,
-/// <c>log_autovacuum_min_duration</c>, <c>log_checkpoints</c>, <c>log_connections</c>,
-/// <c>log_disconnections</c> and <c>log_min_duration_statement</c> all off looks IDENTICAL to a fully
-/// instrumented one from every read this product has — the same counters, the same sampled views — and
-/// the operator learns the difference at incident time, when the log they reach for holds nothing. This
-/// answers "is this target telling us everything it could" before that moment, and answers it per setting,
-/// because each one has a different cost and a different consumer and a single "logging: partial" would tell
-/// nobody what to do.</para>
-///
-/// <para><b>It is a READ, not a collector, and the shape follows from what it judges.</b>
-/// <c>PgPlanCaptureReadinessCollector</c> persists its facets because judging them means PROBING the target
-/// — whether <c>auto_explain</c> is in <c>shared_preload_libraries</c>, whether an <c>auto_explain.*</c> GUC
-/// even exists — and that probe is worth a history. Every setting here is a plain core GUC that
-/// <c>PgServerConfigCollector</c> already stores hourly with its value, source, unit and context, so the
-/// judgment is a pure function over rows the store holds, computed when asked. No new table, no schema rung,
-/// nothing for a second collector to disagree with the first about. The snapshot's own
-/// <c>collection_time</c> is the audit's <c>captured_at</c>.</para>
-///
-/// <para><b>Four verdicts, and <c>partial</c> is not a lesser <c>instrumented</c>.</b> <c>instrumented</c>
-/// means the setting is producing every line it can; <c>off</c> means none; <c>unknown</c> means the setting
-/// is not in the stored snapshot and NOTHING is inferred about it; <c>partial</c> means a THRESHOLD is
-/// filtering — statements faster than N ms, temp files under N kB, autovacuum runs shorter than N ms — and
-/// what falls below it is stated on the row. For two of the settings the threshold is the RECOMMENDED
-/// posture: a <c>log_min_duration_statement</c> of 0 logs every statement the server runs, and #2565
-/// measured the capture-everything shape of that mechanism at 31 percent of throughput. So the summary
-/// names the <c>off</c> and <c>unknown</c> settings as the actionable ones, and a <c>partial</c> row's
-/// <c>cost_note</c> says whether its threshold is the recommendation or a compromise.</para>
-///
-/// <para><b>One facet can rest on two settings.</b> PostgreSQL 19 made <c>log_autovacuum_min_duration</c> cover
-/// automatic vacuum runs only and added <c>log_autoanalyze_min_duration</c> for automatic analyze runs. On a
-/// snapshot whose <c>server_version_num</c> is 19 or later the autovacuum facet judges both and combines
-/// them: <c>instrumented</c> only when both write every run, <c>unknown</c> when one is instrumented and the
-/// other is not in the snapshot, otherwise <c>partial</c>, with the remedy naming each setting still short of 0
-/// and <see cref="Facet.Companion"/> carrying the second setting. On 18 and below the facet is the one setting,
-/// as it always was.</para>
-///
-/// <para><b>Consumers are named honestly, "planned" and "shipped" alike.</b> The issue's own sequencing note
-/// says this audit earns its keep once the log pipeline (#3601) and its first parser families (#3602 temp
-/// files, #3603 autovacuum) consume the lines. The two parser families have landed and their facets say
-/// <c>SHIPPED</c> with the read that consumes the lines; the rest still say <c>PLANNED</c> where that is the
-/// truth, beside the read that exists today and what it cannot see (the #3601 pipeline's own three families
-/// — lock waits, connections, checkpoints — ship in <c>get_pg_log_events</c> too, and re-wording those facets
-/// is the pipeline's follow-up, pinned by <c>DarlingMcpPgLoggingAuditToolsTests</c> so the edit is deliberate).
-/// The setting is still worth turning on before a consumer lands: the log it fills is the one somebody
-/// opens at incident time, whichever tool reads it.</para>
-///
-/// <para><b>Plan capture's own settings are shown, not re-judged.</b> <c>shared_preload_libraries</c>,
-/// <c>auto_explain.log_min_duration</c>, <c>log_line_prefix</c> and <c>lc_messages</c> appear in the same
-/// snapshot and are listed for completeness with the readiness facet that owns each, because
-/// <c>get_pg_plan_capture_readiness</c> already judges them with the trap each one carries (a loaded library
-/// capturing nothing at -1, a placeholder GUC on a server that never loaded the module, a translated
-/// message catalogue) and a second judgment here would be a second place for those to drift.
-/// <c>lc_messages</c> matters to every row above it — the lines these settings produce are English text the
-/// parsers match — which is why it is in the list at all.</para>
-///
-/// <para><b>Hosting flavour comes from the snapshot, not from the registry.</b> The store's engine token
-/// (<c>MonitoredEngineKind</c>) separates Aurora from everything else, and "everything else" is both
-/// self-hosted PostgreSQL and RDS for PostgreSQL — which need OPPOSITE remedies: <c>ALTER SYSTEM</c> plus a
-/// reload on one, a parameter group on the other, where <c>ALTER SYSTEM</c> is refused. Any <c>rds.*</c> GUC
-/// in the snapshot (<c>rds.extensions</c>, <c>rds.superuser_reserved_connections</c>, … — RDS and Aurora
-/// both carry them) is evidence in the same rows this already reads, and the response says which way it
-/// decided and on what.</para>
+/// The logging-settings audit for a PostgreSQL target (#3607): per logging GUC a verdict, what it unlocks, the recommended
+/// value and cost, and the remedy. A pure function over the stored <c>pg_settings</c> snapshot: no table, no schema rung.
+/// <para><c>unknown</c> means the setting is not in the snapshot and nothing is inferred. <c>partial</c> means a threshold
+/// filters. For some, such as <c>log_min_duration_statement</c>, the threshold is the recommendation, because logging every
+/// statement is costly (#2565). A <c>partial</c> row's <c>cost_note</c> says which.</para>
+/// <para>From <c>server_version_num</c> 19 <c>log_autovacuum_min_duration</c> covers vacuum only, so the autovacuum facet also
+/// judges <c>log_autoanalyze_min_duration</c> (<see cref="Facet.Companion"/>).</para>
+/// <para>Plan capture's settings are listed but not re-judged (<c>get_pg_plan_capture_readiness</c> judges them).
+/// <c>lc_messages</c> matters to every row because the parsers match English text.</para>
+/// <para>Hosting flavour comes from any <c>rds.*</c> GUC in the snapshot, not the registry: self-hosted and RDS need opposite
+/// remedies (<c>ALTER SYSTEM</c> plus reload, or a parameter group where <c>ALTER SYSTEM</c> is refused).</para>
 /// </summary>
 public static class DarlingPgLoggingAudit
 {
@@ -95,26 +39,22 @@ public static class DarlingPgLoggingAudit
     public const string ReadinessTool = "get_pg_plan_capture_readiness";
 
     /// <param name="Setting">The GUC.</param>
-    /// <param name="Value">What the snapshot holds, verbatim, or null when the setting is not in it.</param>
+    /// <param name="Value">The snapshot value verbatim, or null when the setting is not in it.</param>
     /// <param name="Unit">The unit <c>pg_settings</c> reports for a numeric setting.</param>
     /// <param name="DefaultValue">The compiled-in default, from the same snapshot.</param>
     /// <param name="Source">Where the value came from.</param>
     /// <param name="ChangeNeeds">Reload or restart, from the setting's context.</param>
     /// <param name="Verdict">One of the four constants above.</param>
-    /// <param name="Unlocks">What telemetry the setting produces, and what this product has INSTEAD today.</param>
-    /// <param name="Consumer">The Darling family that reads the lines, marked planned where it does not ship.</param>
+    /// <param name="Unlocks">What telemetry the setting produces, and what this product has INSTEAD.</param>
+    /// <param name="Consumer">The Darling family that reads the lines.</param>
     /// <param name="Recommended">The value to set.</param>
     /// <param name="CostNote">What the recommended value costs, and when to deviate from it.</param>
-    /// <param name="Remedy">The change, in the syntax this server's hosting flavour needs — or why none is needed.</param>
-    /// <param name="ScopeNote">Set when the value came from a per-role or per-database override the monitoring
-    /// connection resolved, so the server-wide value may differ.</param>
-    /// <param name="PendingRestart">The file and the running server disagree about this setting, so the value
-    /// judged here is the RUNNING one and changes at the next restart.</param>
-    /// <param name="RestartNote">The consequence of <paramref name="PendingRestart"/>, spelled out on the row;
-    /// null when the two agree.</param>
-    /// <param name="Companion">The second setting a facet's verdict rests on, as the snapshot holds it, or null
-    /// when the facet is one setting. On PostgreSQL 19 and later the autovacuum facet carries
-    /// <c>log_autoanalyze_min_duration</c> here.</param>
+    /// <param name="Remedy">The change in the hosting flavour's syntax, or why none is needed.</param>
+    /// <param name="ScopeNote">Set when a per-role or per-database override resolved, so the server-wide value may differ.</param>
+    /// <param name="PendingRestart">The file and the running server disagree, so the value judged is the RUNNING one.</param>
+    /// <param name="RestartNote">The consequence of <paramref name="PendingRestart"/>, null when the two agree.</param>
+    /// <param name="Companion">The second setting the verdict rests on (<c>log_autoanalyze_min_duration</c> on PostgreSQL 19+),
+    /// or null.</param>
     public sealed record Facet(
         string Setting,
         string? Value,
@@ -164,10 +104,8 @@ public static class DarlingPgLoggingAudit
         IReadOnlyList<ReadinessSetting> JudgedByReadiness);
 
     /// <summary>
-    /// The settings this audit judges, in the order they are reported: what somebody reaches for FIRST when
-    /// a server is slow — the statements — then the locks, the spills, the maintenance, the checkpoints, and
-    /// the connection churn. There is no causal chain between them (unlike readiness, where the library gates
-    /// the threshold), so the order is the reader's, and the note on the response says so.
+    /// The settings this audit judges, in the order reported: statements first, then locks, spills, maintenance, checkpoints and connection churn.
+    /// There is no causal chain between them, so the order is the reader's.
     /// </summary>
     public static readonly IReadOnlyList<string> JudgedSettings = new[]
     {
@@ -190,10 +128,8 @@ public static class DarlingPgLoggingAudit
     };
 
     /// <summary>
-    /// Judges one server's newest snapshot. The rows are what
-    /// <see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/> returned — every non-session setting
-    /// at the newest <c>collection_time</c> — and MUST be non-empty; an empty snapshot is the tool's
-    /// <c>empty</c>/<c>not_collected</c> path, not an audit of nothing.
+    /// Judges one server's newest snapshot, the rows <see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/> returned. MUST be non-empty:
+    /// an empty snapshot is the tool's <c>empty</c> or <c>not_collected</c> path.
     /// </summary>
     public static Result Audit(IReadOnlyList<DarlingPgLoggingAuditReader.PgLoggingSettingRow> snapshot)
     {
@@ -295,11 +231,11 @@ public static class DarlingPgLoggingAudit
                      + "get_pg_top_queries: per-SHAPE aggregates that can say a shape averages 200 ms and "
                      + "never that one execution took 40 seconds at 03:07 - the log line is the only record "
                      + "of the individual slow execution.",
-            Consumer: "PLANNED - no Darling family reads statement-duration lines yet; the planned log pipeline is "
-                      + "where they would land, and the statement text carries literals, so the same redaction "
-                      + "pass plan capture applies before storage is a precondition of storing them at all. "
-                      + "get_pg_top_queries is the aggregate the lines would sharpen. Until then the line is "
-                      + "what an operator finds in the server log at incident time.",
+            Consumer: "SHIPPED - get_pg_log_events with family slow_statement stores one event per statement past the "
+                      + "threshold: the duration, database, user, pid and time, the statement with every literal masked "
+                      + "(the redaction pass plan capture applies, capped, withheld when it cannot be read to its end), "
+                      + "and a keyed fingerprint. Bound parameter values from the DETAIL line are never stored. "
+                      + "get_pg_top_queries is still the per-shape aggregate these lines sharpen.",
             Recommended: "A millisecond threshold sized to the workload, never 0 - 1000 is a common starting "
                          + "point on an OLTP workload; lower it as the volume proves tolerable. "
                          + "auto_explain.log_min_duration is the separate threshold for PLANS and is judged by "
@@ -330,9 +266,10 @@ public static class DarlingPgLoggingAudit
                      + "the ENGINE-recorded record of lock waits. What this product has instead is get_pg_blocking "
                      + "from pg_blocking, which SAMPLES pg_locks and pg_stat_activity on a cadence: a wait that "
                      + "starts and ends between two samples is invisible to it and would be in this line.",
-            Consumer: "PLANNED - the log pipeline names lock-wait reports among the families the log pipeline would "
-                      + "classify. get_pg_blocking is the sampled read that exists today, and its own response "
-                      + "says how many samples its 'no blocking' rests on.",
+            Consumer: "SHIPPED - get_pg_log_events with family lock_wait stores one event per lock-wait line "
+                      + "the server wrote, so a wait that starts and ends between two samples is still in it. "
+                      + "get_pg_blocking is the sampled read, and its own response says how many samples its "
+                      + "'no blocking' rests on.",
             Recommended: "on.",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "One line per wait longer than deadlock_timeout - negligible on a workload that is not "
@@ -406,10 +343,8 @@ public static class DarlingPgLoggingAudit
     private const int SplitAutovacuumLoggingVersionNum = 190000;
 
     /// <summary>
-    /// Whether the snapshot is from a PostgreSQL that logs automatic analyze runs under their own setting
-    /// (19 and later). <c>server_version_num</c> is a <c>pg_settings</c> row, so the stored snapshot carries
-    /// it and decides; a snapshot without a readable one falls back to the analyze setting's own presence,
-    /// which no earlier major has.
+    /// Whether the snapshot is from PostgreSQL 19 or later, which logs automatic analyze under its own setting. <c>server_version_num</c> decides,
+    /// and a snapshot without a readable one falls back to the analyze setting's presence, which no earlier major has.
     /// </summary>
     private static bool LogsAnalyzeSeparately(
         IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName)
@@ -428,9 +363,8 @@ public static class DarlingPgLoggingAudit
             : Partial;
 
     /// <summary>
-    /// One verdict for the two settings: both agreeing is that verdict; an instrumented half beside one that
-    /// is not in the snapshot is <c>unknown</c>, because the missing half is not inferred; every other mix
-    /// is <c>partial</c>, because some automatic runs write a line and some do not.
+    /// One verdict for the two settings. Agreement is that verdict, an instrumented half beside one absent from the snapshot is <c>unknown</c>
+    /// (the missing half is not inferred), and every other mix is <c>partial</c>.
     /// </summary>
     private static string CombineVerdicts(string vacuum, string analyze) =>
         vacuum == analyze ? vacuum
@@ -575,7 +509,9 @@ public static class DarlingPgLoggingAudit
                      + "checkpoint. What this product has instead is get_pg_write_stats over the checkpointer "
                      + "counters: timed versus requested and buffers written across a window, never the "
                      + "duration of one checkpoint.",
-            Consumer: "PLANNED - the log pipeline. get_pg_write_stats reads the checkpoint counters today.",
+            Consumer: "SHIPPED - get_pg_log_events with family checkpoint stores the checkpoint lines the "
+                      + "server wrote, one event per line, as recognised but not parsed into fields. "
+                      + "get_pg_write_stats still reads the checkpoint counters for timed versus requested.",
             Recommended: "on - PostgreSQL 15 made it the default.",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "One or two lines per checkpoint, and a checkpoint happens at most every "
@@ -611,7 +547,11 @@ public static class DarlingPgLoggingAudit
                      + "product has instead is pg_stat_database's numbackends, a gauge, and its sessions "
                      + "counter, a cumulative total: neither says who connected when, or that 400 connections "
                      + "arrived in the minute before the incident.",
-            Consumer: "PLANNED - the log pipeline names connection churn among the log pipeline's families.",
+            Consumer: "SHIPPED - get_pg_log_events with family connection stores one event per connection "
+                      + "line the server wrote, so connection churn is in it with the time it happened (a failed "
+                      + "authentication is FATAL and lands in family error, whatever this setting says). "
+                      + "pg_stat_database's numbackends and sessions counters stay the "
+                      + "gauge and the cumulative total.",
             Recommended: "on (PostgreSQL 18: 'all', or a list such as receipt,authentication).",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "On a POOLED workload connections are rare and this costs nothing. On an unpooled one - a "
@@ -640,7 +580,9 @@ public static class DarlingPgLoggingAudit
             Unlocks: "A LOG line per session end WITH the session's duration - the half that turns connection "
                      + "lines into session lifetimes, so a churning application shows as thousands of "
                      + "two-second sessions rather than as a connection count that looks stable.",
-            Consumer: "PLANNED - the log pipeline, beside log_connections.",
+            Consumer: "SHIPPED - get_pg_log_events with family connection stores one event per disconnection "
+                      + "line the server wrote, with the session's duration, beside the lines log_connections "
+                      + "writes.",
             Recommended: "on, together with log_connections.",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "The same profile as log_connections: one line per session end, nothing on a pooled "
@@ -658,12 +600,8 @@ public static class DarlingPgLoggingAudit
         + "default, not inferred from the major version. get_pg_server_config shows what the snapshot holds.";
 
     /// <summary>
-    /// The two ways a verdict is <c>unknown</c>, told apart on the row: the setting is not in the snapshot at
-    /// all, or it is there with a value this audit cannot read as the boolean or integer PostgreSQL renders
-    /// for it. The second is close to unreachable — <c>pg_settings</c> renders well-formed values — but a
-    /// message that said "not in the snapshot" about a row that is plainly in it would be false, and the
-    /// contract this type's header states ("unknown means the setting is not in the stored snapshot") is
-    /// what the first sentence below keeps true by naming the exception.
+    /// The two ways a verdict is <c>unknown</c>, told apart on the row: the setting is absent from the snapshot, or present with a value this audit
+    /// cannot read as the boolean or integer PostgreSQL renders. The second is close to unreachable, but "not in the snapshot" about a present row would be false.
     /// </summary>
     private static string UnknownNote(DarlingPgLoggingAuditReader.PgLoggingSettingRow? row) => row is null
         ? NotInSnapshot
@@ -691,9 +629,8 @@ public static class DarlingPgLoggingAudit
     }
 
     /// <summary>
-    /// The integer a threshold GUC holds. <c>pg_settings.setting</c> renders integers in the setting's base
-    /// unit with no suffix (<c>600000</c> with <c>unit = ms</c>), so this is a plain parse; anything else is
-    /// null and the caller says <c>unknown</c> rather than guessing.
+    /// The integer a threshold GUC holds. <c>pg_settings.setting</c> renders integers in the base unit with no suffix, so this is a plain parse.
+    /// Anything else is null and the caller says <c>unknown</c>.
     /// </summary>
     private static long? Threshold(DarlingPgLoggingAuditReader.PgLoggingSettingRow? row)
     {
@@ -767,9 +704,8 @@ public static class DarlingPgLoggingAudit
     };
 
     /// <summary>
-    /// A per-role or per-database override resolved on the MONITORING connection is not the server's value —
-    /// the limit the readiness collector states for <c>lc_messages</c>, and it holds for every GUC here. A
-    /// log line is written by the backend that raised it, under THAT backend's resolved value.
+    /// A per-role or per-database override resolved on the MONITORING connection is not the server's value, as for <c>lc_messages</c> in the readiness
+    /// collector. A log line is written under THAT backend's resolved value.
     /// </summary>
     private static string? ScopeNote(DarlingPgLoggingAuditReader.PgLoggingSettingRow? row) => row?.Source switch
     {
@@ -782,13 +718,9 @@ public static class DarlingPgLoggingAudit
     };
 
     /// <summary>
-    /// <c>pending_restart</c> is the one row where the value judged is provably NOT the value the server will
-    /// have: postgresql.conf (or ALTER SYSTEM's file) already holds something else and the running server
-    /// has not restarted. get_pg_server_config reports it loudly for the same reason; here it matters twice
-    /// over, because the remedy is written against the running value and a restart may deliver the change,
-    /// or a different one, with no deployment to explain it. Which value the file holds is not in the
-    /// snapshot - pg_settings does not carry it - so the note says the disagreement exists and where to look,
-    /// and does not guess the direction.
+    /// <c>pending_restart</c> is the one row where the value judged is provably NOT the value the server will have. The remedy is written against
+    /// the running value and a restart may deliver a different one. <c>pg_settings</c> does not carry the file's value, so the note says the
+    /// disagreement exists and where to look, without guessing the direction.
     /// </summary>
     private static string? RestartNote(DarlingPgLoggingAuditReader.PgLoggingSettingRow? row)
     {
@@ -807,10 +739,8 @@ public static class DarlingPgLoggingAudit
     }
 
     /// <summary>
-    /// The change in the hosting flavour's own syntax, or the reason none is needed. <c>alreadyRight</c> is
-    /// the caller's judgment that the current value is the recommended posture — which for a threshold
-    /// setting can be a <c>partial</c> verdict — so the remedy does not tell somebody to change a value that
-    /// is already right.
+    /// The change in the hosting flavour's syntax, or the reason none is needed. <c>alreadyRight</c> is the caller's judgment that the current value
+    /// is the recommended posture (for a threshold setting that can be <c>partial</c>), so the remedy never says to change a right value.
     /// </summary>
     private static string Remedy(
         string setting, string recommendedLiteral,
@@ -829,10 +759,8 @@ public static class DarlingPgLoggingAudit
     }
 
     /// <summary>
-    /// The change for one or more settings that take the same value, in one statement list: a facet that rests
-    /// on two settings names both when both fall short, so one reload reaches every run. The wording around
-    /// the statements is the single-setting wording, and the restart and per-backend notes apply when any of
-    /// the settings needs them.
+    /// The change for one or more settings that take the same value, in one statement list, so a facet resting on two settings reaches both with one
+    /// reload. The restart and per-backend notes apply when any of the settings needs them.
     /// </summary>
     private static string Remedy(
         IReadOnlyList<(string Setting, DarlingPgLoggingAuditReader.PgLoggingSettingRow? Row)> settings,

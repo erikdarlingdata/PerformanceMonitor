@@ -44,11 +44,15 @@ public sealed class PgTargetSampledWaitTests
         Assert.NotNull(sql);
         Assert.Contains("FROM pg_wait_sampling", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("FROM pg_wait_stats", sql, StringComparison.Ordinal);   /* never pooled with the measured series */
-        Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
+        /* #12233: the scan starts a lookback before $2 (bases for each series' first difference), so the window's start is the collections filter. */
+        Assert.Contains("server_id = $1 AND ", sql, StringComparison.Ordinal);
+        Assert.Contains("AND collection_time < $3", sql, StringComparison.Ordinal);
+        Assert.Contains("WHERE collection_time >= $2", sql, StringComparison.Ordinal);
         Assert.EndsWith(PgBaselineProvider.RobustTierScaffold, sql, StringComparison.Ordinal);
         Assert.Contains("clean AS (", sql, StringComparison.Ordinal);
-        /* The reader's reset rule (newest whole, never GREATEST), the series identity, the CPU exclusion, the V133 denominator. */
-        Assert.Contains("LAG(sample_count) OVER (PARTITION BY event_type, event, query_id ORDER BY collection_time)", sql, StringComparison.Ordinal);
+        /* The reader's reset rule (newest whole, never GREATEST), the CPU exclusion, the V133 denominator. The series identity of the LAG
+           is not asserted by spelling (#12055 moved it onto the aliased table): PgTargetSampledWaitLiveTests and
+           PgTargetSampledWaitFirstSeenLiveTests difference real series. */
         Assert.Contains("WHEN sample_count < prev_count THEN sample_count", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("GREATEST(", sql, StringComparison.Ordinal);
         Assert.Contains("FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu')", sql, StringComparison.Ordinal);

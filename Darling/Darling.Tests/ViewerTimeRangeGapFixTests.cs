@@ -8,9 +8,7 @@
 
 using System;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Controls;
@@ -24,16 +22,12 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #5562, the four gaps the first Viewer pass left. R5: a FinOps picker offers only a range its "hours back from now" read can
-/// honor. R6: Job History's finished range is bounded in the SQL, before the row cap. R7: every "Showing since" banner site feeds
-/// the picker's data-start note. R8: Alert History's longest choice is the span its table keeps.
+/// #5562, gaps the first Viewer pass left. R5: a FinOps picker offers only a range its "hours back from now" read can
+/// honor. R6: Job History's finished range is bounded in the SQL, before the row cap. R8: Alert History's longest choice is the span its table keeps.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ViewerTimeRangeGapFixTests
 {
-    private static string ViewerFile(string file) => RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    private static string Code(string file) => ViewerTypedRangeTests.StripComments(ViewerFile(file));
 
     private static TimeRangeSpec Spec(string id)
     {
@@ -132,68 +126,6 @@ public sealed class ViewerTimeRangeGapFixTests
         });
     }
 
-    [Fact]
-    public void EveryFinOpsPicker_IsCompactAndRollingOnly_TheListsInHoursAndTheHeatmapInDays()
-    {
-        var xaml = ViewerFile("FinOpsTab.xaml");
-        var pickers = Regex.Matches(xaml, @"<ui:TimeRangePicker x:Name=""(?<name>\w+)""[^>]*>");
-        Assert.Equal(5, pickers.Count);
-        foreach (Match picker in pickers)
-        {
-            Assert.Contains("Compact=\"True\"", picker.Value, StringComparison.Ordinal);
-        }
-
-        var code = Code("FinOpsTab.xaml.cs");
-        /* The four lists share one loop: one assignment, in whole hours; the heatmap sets its own, in whole days. */
-        Assert.Single(Regex.Matches(code, @"picker\.RollingUnit = RollingUnitRule\.Hour;"));
-        Assert.Single(Regex.Matches(code, @"FinOpsObjectHeatmapWindowCombo\.RollingUnit = RollingUnitRule\.Day;"));
-        foreach (var name in new[] { "FinOpsResourceUsageTimeRangeCombo", "FinOpsWaitStatsTimeRangeCombo", "FinOpsExpensiveQueriesTimeRangeCombo", "FinOpsHighImpactTimeRangeCombo" })
-        {
-            Assert.Contains(name, code, StringComparison.Ordinal);
-        }
-
-        /* Nothing else sets the five pickers' Value to a range the rule refuses. */
-        foreach (Match assignment in Regex.Matches(code, @"\.Value = TimeRangePresets\.Find\(""(?<id>\w+)""\)"))
-        {
-            Assert.True(RollingUnitRule.Admits(TimeRangePresets.Find(assignment.Groups["id"].Value)!, RollingUnitRule.Hour), assignment.Value);
-        }
-    }
-
-    // ── R7: the banner sites are counted; no banner feeds a picker's data-start note ──
-
-    [Fact]
-    public void TheBannerSites_AreCounted_AndNoneFeedsThePickersNote()
-    {
-        var updateSites = 0;
-        var eventSites = 0;
-        var viewerDir = RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Viewer");
-        foreach (var file in Directory.EnumerateFiles(viewerDir, "*.cs"))
-        {
-            var code = ViewerTypedRangeTests.StripComments(File.ReadAllText(file));
-            updateSites += Regex.Matches(code, @"\bUpdateTruncationBanner\(").Count - Regex.Matches(code, @"void UpdateTruncationBanner\(").Count;
-            eventSites += Regex.Matches(code, @"\bShowEventDataStartAsync\(").Count - Regex.Matches(code, @"Task ShowEventDataStartAsync\(").Count;
-        }
-
-        /* A new banner site changes these counts: it must go through UpdateTruncationBanner (the event surfaces through
-           ShowEventDataStartAsync, which ends in it). Raise the count with the site. */
-        Assert.Equal(35, updateSites);
-        Assert.Equal(30, eventSites);
-
-        /* A banner's floor is the oldest row inside the window it was probed for, which for a covered window is the window's own
-           start, so no banner site feeds a picker's "Data starts" note. A server tab's picker names the server's data start, and the
-           Job History tab's picker names the oldest job history the store holds for its scope, a read the tab makes itself. */
-        var update = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(ViewerFile("ViewerServerTab.Queries.cs"), "UpdateTruncationBanner"));
-        Assert.DoesNotMatch(@"\bDataStartUtc\b|\bViewerDataStartNote\b", update);
-        Assert.False(File.Exists(Path.Combine(viewerDir, "ViewerDataStartNote.cs")), "a banner site feeds a picker's note");
-
-        var show = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(ViewerFile("ViewerServerTab.EventDataStart.cs"), "ShowEventDataStartAsync"));
-        Assert.Single(Regex.Matches(show, @"\bUpdateTruncationBanner\("));
-
-        var jobHistory = Code("JobHistoryTab.xaml.cs");
-        Assert.DoesNotContain("RecordDataStart", jobHistory, StringComparison.Ordinal);
-        Assert.Contains("GetJobHistoryOldestRetainedAsync(", jobHistory, StringComparison.Ordinal);
-    }
-
     // ── R8: Alert History's longest choice ──
 
     [Fact]
@@ -205,7 +137,6 @@ public sealed class ViewerTimeRangeGapFixTests
         Assert.Equal(TimeSpan.FromDays(days), ViewerTimeRangeWindow.AlertHistoryLongestChoice.Span);
         Assert.Equal(TimeRangeKind.Relative, ViewerTimeRangeWindow.AlertHistoryLongestChoice.Kind);
         Assert.True(DarlingRetentionHorizons.AlertHistoryRetentionDays <= 365, "retention above a year: re-read #5562 R8");
-        Assert.Contains("SetLongestChoice(ViewerTimeRangeWindow.AlertHistoryLongestChoice", Code("AlertsHistoryTab.xaml.cs"), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -14,40 +14,22 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6211: which of one database's Query Store plans get their XML and statement text fetched this run.
-///
-/// <para><b>Why.</b> Since 3.9.0 (#4875) every <c>query_store</c> run fetched the text and plan of every plan Darling had not stored yet.
-/// On a churny database 63% of new plans ran once and 80-87% of the fetch cost went on plans nobody opens. The fetch now follows the
-/// plans that cost something: in each database and each Query Store interval (hour), the top N plans on each of seven metrics.</para>
-///
-/// <para><b>The seven metrics</b> (the seat measured the coverage with exactly these rules, in the issue's last comment): CPU, duration,
-/// physical reads and writes as TOTALS (the interval's average times its execution count, summed over the slices and execution types
-/// of the plan), memory grant and tempdb as the MAX, and executions as the count. <b>Logical reads are not a metric</b> (Erik: not a
-/// useful one). A plan with a zero value on a metric is not ranked on it, so a database-hour with few busy plans selects few plans.
-/// Ties at the boundary break on the lower plan id, so the same rows always pick the same plans.</para>
-///
-/// <para><b>Where it runs: the service, over the rows the run already read.</b> The ranking needs the interval's per-plan totals, which
-/// are the runtime-stats rows in the batch. Ranking them here adds no statement on the monitored server, and it cannot break the rule
-/// that no statement joins two <c>sys.query_store_*</c> views (#2673, #2764, #6221): this class reads no Query Store view at all.</para>
-///
-/// <para><b>Always fetched, whatever the rank:</b> a forced plan (<c>is_forced_plan</c> on its row, or named by the forced-plans
-/// collector), every other plan of a query that has a forced plan (#6221 judges a force by the stored XML of its variants), and the
-/// plans the plan-correction collector names (the engine's own tuning recommendations: the regressed plan and the last good plan).
-/// Darling collects no other "regressed" flag. The two store-side sets arrive as arguments; this class does not read the store.</para>
-///
-/// <para><b>Nothing to carry.</b> A plan that does not rank is still "not stored yet" to the next run, so a plan that ranks later
-/// (its interval grew, or a later hour) is fetched then. Only selected plans enter the fetch's debt, so the candidate list is bounded by
-/// 7 x N plans per database-hour plus the always-fetched sets, and an unranked plan never grows it.</para>
-///
-/// <para><b>Persistent plans (#11334).</b> A cheap plan that runs every hour never ranks on a database with thousands of peers, so under the
-/// rule above it would never be fetched at all. A plan seen in <see cref="PersistentMinIntervals"/> distinct intervals within
-/// <see cref="PersistentWindow"/> is offered to the fetch anyway (<see cref="QueryStorePersistentPlans"/> counts them in memory), a few per run
-/// (<see cref="MaxPersistentPerRun"/>). After this change a plan with no map row is either pending (it ranked, or it qualifies as persistent)
-/// or left out by the rule (unranked and seen in fewer than <see cref="PersistentMinIntervals"/> intervals).</para>
+/// #6211: which of one database's Query Store plans get XML and statement text fetched this run: the top N in each
+/// database and interval (hour) on each of CPU, duration, physical reads, writes, memory grant, tempdb and executions
+/// (not logical reads). Most new plans are never opened (#4875).
+/// <para>CPU, duration, reads and writes are totals over slices and execution types, memory grant and tempdb the max. A
+/// plan with zero on a metric is not ranked on it. Ties take the lower plan id.</para>
+/// <para>It ranks runtime-stats rows already read, so it adds no statement on the monitored server and never joins two
+/// <c>sys.query_store_*</c> views (#2673, #2764, #6221).</para>
+/// <para>Always fetched: a forced plan, every other plan of a query with a forced plan (#6221), and plan-correction's
+/// plans. An unranked plan stays "not stored yet" and is fetched when it ranks. Only selected plans enter the fetch
+/// debt, which bounds the candidate list.</para>
+/// <para>A plan seen in <see cref="PersistentMinIntervals"/> intervals within <see cref="PersistentWindow"/> is offered
+/// anyway (#11334, <see cref="QueryStorePersistentPlans"/>), up to <see cref="MaxPersistentPerRun"/> per run.</para>
 /// </summary>
 internal static class QueryStoreFetchSelection
 {
-    /// <summary>The setting's default: top 100 per database-hour on each metric (the measured knee: 86% of new plans' CPU for about a third of the fetches).</summary>
+    /// <summary>The setting's default top N per database-hour on each metric, chosen from a measurement (#6211).</summary>
     internal const int DefaultTopN = 100;
 
     /// <summary>The largest N the service honours; a larger value reads as this one. Anything at or below zero means "fetch every new plan".</summary>
@@ -66,19 +48,18 @@ internal static class QueryStoreFetchSelection
     internal static readonly TimeSpan PersistentWindow = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// #11334: the most persistent plans one run adds, and only into the room the run's fetch cap has left after the owed and ranked plans.
-    /// One busy target qualifies about 3,500 plans on its first day. At 10 per run and about 12 runs an hour that backlog drains in about 30 hours,
-    /// where an uncapped add would pile it all into one run's plan fetch.
+    /// #11334: the most persistent plans one run adds, and only into the room the fetch cap has left after the owed and ranked
+    /// plans. One busy target qualifies about 3,500 plans on its first day, so an uncapped add would pile them into one run.
     /// </summary>
     internal const int MaxPersistentPerRun = 10;
 
     /// <summary>
-    /// What a run selected: the plan ids to fetch the XML of, and the query ids to fetch the text of.
-    /// <paramref name="PersistentPlanIds"/> (#11334) are the unranked plans that qualify as persistent (those of this batch, and #11365 the ones the store is known to lack that no batch holds), oldest qualification first, and
-    /// are NOT in <paramref name="PlanIds"/>: the plan fetch admits them under <see cref="MaxPersistentPerRun"/> (<see cref="OrderForFetch"/>).
-    /// <paramref name="PersistentQueryIds"/> maps each to its query so the text of an admitted plan is fetched with it.
-    /// <paramref name="PersistentIdlePlanIds"/> (#11365) are the members of <paramref name="PersistentPlanIds"/> that this run's batch does not hold and that the store is
-    /// known to lack: no probe will report on them, so the fetch owes them on the tracker's word (<see cref="OwedPersistent"/>).
+    /// What a run selected. <paramref name="PersistentPlanIds"/> are the unranked persistent plans (#11334: this batch's, and
+    /// #11365: those the store lacks that no batch holds), oldest qualification first. They are NOT in
+    /// <paramref name="PlanIds"/>: the fetch admits them under <see cref="MaxPersistentPerRun"/> (<see cref="OrderForFetch"/>).
+    /// <paramref name="PersistentQueryIds"/> maps each to its query, for its text. <paramref name="PersistentIdlePlanIds"/>
+    /// (#11365) are those this batch does not hold and the store is known to lack: no probe reports on them, so the fetch
+    /// owes them on the tracker's word (<see cref="OwedPersistent"/>).
     /// </summary>
     internal sealed record Selection(
         HashSet<long> PlanIds,
@@ -90,9 +71,9 @@ internal static class QueryStoreFetchSelection
         IReadOnlySet<long>? PersistentIdlePlanIds = null);
 
     /// <summary>
-    /// #11365: the persistent plans a pass owes, in the order they are offered: a plan of the batch only when the probe reported it missing
-    /// (<paramref name="probedMissing"/>), a plan the batch does not hold when the tracker knows the store lacks it. Counted pending and offered by one rule, so the
-    /// head of the pending set is a plan the fetch can take.
+    /// #11365: the persistent plans a pass owes, in offer order: a batch plan only when the probe reported it missing
+    /// (<paramref name="probedMissing"/>), a plan the batch lacks when the tracker knows the store lacks it. Counted pending
+    /// and offered by one rule, so the head of the pending set is a plan the fetch can take.
     /// </summary>
     internal static List<long> OwedPersistent(Selection selection, IReadOnlySet<long> probedMissing) =>
         selection.PersistentPlanIds is not { } offered
@@ -103,9 +84,9 @@ internal static class QueryStoreFetchSelection
     internal sealed record FetchOrder(List<long> Attempt, List<long> PersistentAdmitted, List<long> Owed);
 
     /// <summary>
-    /// #11334: the order a plan fetch takes its ids in, cut at <paramref name="cap"/>: the debt carried from earlier runs first (in the order it
-    /// was carried), then this run's ranked plans (ascending plan id), then the persistent adds. The persistent adds take only the room the cap
-    /// has left and never more than <see cref="MaxPersistentPerRun"/>. <paramref name="owed"/> is the carried debt plus this run's ranked plans.
+    /// #11334: the order a plan fetch takes its ids in, cut at <paramref name="cap"/>: carried debt first (in carried order),
+    /// then this run's ranked plans (ascending plan id), then the persistent adds, which take only the room the cap has left
+    /// and never more than <see cref="MaxPersistentPerRun"/>. <paramref name="owed"/> is the carried debt plus this run's ranked plans.
     /// </summary>
     internal static FetchOrder OrderForFetch(
         IReadOnlyList<long> carried, IReadOnlySet<long> owed, IReadOnlyList<long> persistent, int cap)

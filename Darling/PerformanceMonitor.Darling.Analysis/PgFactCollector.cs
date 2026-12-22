@@ -17,45 +17,22 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Collects facts from Darling's Postgres store for the analysis engine — Lite's
-/// <c>DuckDbFactCollector</c> ported method-for-method (Phase-5 analysis slice AN2a): the same
-/// collect methods across the same seven partial files (thirty-one fact readers plus the #3538
-/// coverage witness, censused by name in <c>PgFactCollectorTests</c>), the same fact keys / values /
-/// metadata shapes, the same emission order, and the same per-method degrade-to-no-facts error
-/// posture — a missing table or empty store yields "no facts", never an exception. Since #2826
-/// that degradation is REPORTED rather than silent on both sides (see
-/// <see cref="ReportCollectionFailure"/> and Lite's counterpart): the catches used to be empty,
-/// which made a query cancelled by its command timeout byte-identical to a server that genuinely
-/// had nothing to report, and on the dogfood box that hid 325 cancellations in one day. Lite's analysis SQL was
-/// deliberately written in the PG-shared dialect and the V4 passthrough <c>v_&lt;table&gt;</c>
-/// views exist precisely so these queries run VERBATIM — every query string here is
-/// byte-identical to Lite's.
+/// Collects facts from Darling's Postgres store for the analysis engine: Lite's <c>DuckDbFactCollector</c> ported
+/// method-for-method, with the same fact keys, metadata, emission order and degrade-to-no-facts posture (the failure is
+/// REPORTED, #2826). The <c>v_&lt;table&gt;</c> views let Lite's SQL run verbatim, so query strings are identical.
 ///
 /// <para>
-/// The documented PG-port deviations, none of which touch a query's text:
+/// Port deviations, none in query text:
 /// <list type="bullet">
-/// <item><description>/* PG port: Lite wraps every read in <c>_duckDb.AcquireReadLock()</c> —
-/// DuckDB is a single-writer embedded file and Lite serializes readers against the writer.
-/// Postgres is MVCC; no read lock exists or is needed, so the lock line is dropped from every
-/// method. */</description></item>
-/// <item><description>/* PG port: parameters bind positionally as <c>$N</c> exactly like Lite's
-/// DuckDB SQL already did, via Npgsql's positional <c>AddWithValue</c> (the PgFindingStore
-/// pattern); every <see cref="DateTime"/> is bound naive-UTC Kind-Unspecified — the
-/// PgCollectorRowWriter discipline, because Npgsql 6+ maps Kind-Utc to <c>timestamptz</c> and
-/// rejects it against the store's naive <c>timestamp</c> columns. AnalysisContext times are
-/// used as-is (host-UTC window semantics — no offset math). */</description></item>
-/// <item><description>/* PG port: Lite's BigInteger-tolerant <c>ToInt64</c> exists because
-/// DuckDB hands wide aggregates back boxed as <see cref="System.Numerics.BigInteger"/>; Npgsql
-/// never does — Postgres returns <c>numeric</c> aggregates as <see cref="decimal"/>, which
-/// <see cref="Convert.ToInt64(object)"/> already handles — so the BigInteger branch is dropped
-/// (see <see cref="PgBlockingPairRowQuery.ToInt64"/>). */</description></item>
-/// <item><description>/* PG port: the SQL moves from inline literals to <c>public const</c>
-/// fields (text unchanged) so Darling.Tests can pin the dialect ungated — the
-/// PgFindingStore/DarlingAlertReadAdapter convention. */</description></item>
+/// <item><description>No read lock: Postgres is MVCC.</description></item>
+/// <item><description>Every <see cref="DateTime"/> is bound naive-UTC Kind-Unspecified, because Npgsql rejects Kind-Utc for
+/// <c>timestamp</c> columns.</description></item>
+/// <item><description>No BigInteger branch: Npgsql returns <c>numeric</c> as <see cref="decimal"/>
+/// (<see cref="PgBlockingPairRowQuery.ToInt64"/>).</description></item>
+/// <item><description>The SQL is <c>public const</c> so Darling.Tests can pin the dialect.</description></item>
 /// </list>
-/// No query used <c>NOW()</c>/<c>CURRENT_TIMESTAMP</c> (every window bound is a parameter), no
-/// <c>QUALIFY</c> appears (that lives in BaselineProvider, a different slice), and no read picks
-/// a plan_id's hash with <c>any_value()</c> (#10200) — all pinned by <c>PgFactCollectorTests</c>.
+/// No <c>NOW()</c>/<c>CURRENT_TIMESTAMP</c>, no <c>QUALIFY</c>, and no <c>any_value()</c> pick of a plan hash (#10200).
+/// <c>PgFactCollectorTests</c> pins all three.
 /// </para>
 /// </summary>
 public sealed partial class PgFactCollector : IFactCollector
@@ -64,45 +41,21 @@ public sealed partial class PgFactCollector : IFactCollector
     private readonly ILogger? _logger;
 
     /// <summary>
-    /// #4535: the plan analyzer's per-rule config (darling.json's optional "analyzer" section).
-    /// Same optional-and-defaulted pattern as <see cref="_logger"/>: a caller that constructs this
-    /// collector without one gets <c>AnalyzerConfig.Default</c> — today's behavior, byte-for-byte.
+    /// #4535: the plan analyzer's per-rule config (darling.json's optional "analyzer" section). Optional and defaulted like
+    /// <see cref="_logger"/>: a caller that constructs this collector without one gets <c>AnalyzerConfig.Default</c>.
     /// </summary>
     private readonly PerformanceMonitor.PlanAnalysis.AnalyzerConfig _analyzerConfig;
 
     /// <summary>
-    /// The per-command deadline for every fact read in this collector (#2810), set explicitly so the
-    /// value is a deliberate choice rather than Npgsql's undocumented 30 s default — the #2795 lesson.
-    ///
-    /// <para><b>Why 30 s was wrong.</b> Nobody ever chose it; it was inherited. Measured on the
-    /// production store AFTER retention was restored (#2809) and after #2827's dedup rewrite, the
-    /// heaviest servers still cross it on a COLD run — 34.7 s and 32.4 s on the two largest, against
-    /// 10.6-21.2 s for the same servers warm. That few-second overshoot is the whole defect: the read
-    /// fails only on the cold/large combination, which is why it looked intermittent rather than
-    /// broken, and why the two changes before it did not fix it. #2827 made the query 2.4x faster and
-    /// #2826 made the failure visible; neither touched the ceiling it was failing against.</para>
-    ///
-    /// <para><b>Why not simply raise it further.</b> The whole analysis pass gets 120 s
-    /// (<c>DarlingWorker.s_analysisTimeout</c>) and THIRTY collect methods share it. A per-command
-    /// timeout at or near that figure would let one stalled read consume the entire pass and cost the
-    /// server its other twenty-nine facts — strictly worse than today's failure, which loses one. At
-    /// 60 s a timing-out read still leaves half the pass for everything else, while clearing the
-    /// measured cold worst case by 1.7x. That headroom is the growth margin: when a store outgrows it
-    /// the read starts warning (#2826) instead of failing silently, which is the signal to look at the
-    /// scanned window rather than at the ceiling.</para>
-    ///
-    /// <para>Applied to EVERY command in this collector, not just the plan-regression read that
-    /// exposed it. All thirty-one share the same pass budget and had the same missing value, and
-    /// pinning one site while leaving thirty identical ones is the enumerated-list mistake this repo
-    /// has already paid for twice (#2344, <c>PgStatementText</c>). A generous ceiling is inert on a
-    /// query that returns in milliseconds, so uniformity costs nothing and removes the trap.</para>
+    /// The deadline for every fact read (#2810), explicit so it is not Npgsql's default 30 s (#2795), which cold reads on the
+    /// largest servers exceed (#2809). The whole pass gets 120 s (<c>DarlingWorker.s_analysisTimeout</c>), so a much larger value
+    /// would let one stalled read consume it. A read that outgrows this warns (#2826).
     /// </summary>
     internal const int FactCommandTimeoutSeconds = 60;
 
     /// <summary>
-    /// The logger is OPTIONAL and defaulted, matching <see cref="PgBaselineProvider"/>,
-    /// <see cref="PgAnomalyDetector"/> and <see cref="PgPlanFetcher"/> in this project — so #2826
-    /// cost no call-site churn, and a test constructing a collector without one still compiles.
+    /// The logger is OPTIONAL and defaulted, matching <see cref="PgBaselineProvider"/>, <see cref="PgAnomalyDetector"/> and
+    /// <see cref="PgPlanFetcher"/>, so a test can construct a collector without one (#2826).
     /// </summary>
     public PgFactCollector(NpgsqlDataSource postgres, ILogger? logger = null, PerformanceMonitor.PlanAnalysis.AnalyzerConfig? analyzerConfig = null)
     {
@@ -112,47 +65,17 @@ public sealed partial class PgFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Reports a fact-collection failure that is being swallowed, so a collector that CANNOT run is
-    /// distinguishable from one that ran and found nothing (#2826).
-    ///
-    /// <para>Every collect method here ends in a catch that degrades to "no facts". That is the right
-    /// behaviour — one unavailable table must not lose a server its other twenty-seven facts — but
-    /// until now the catch body was empty, so a <c>PlanRegressionSql</c> cancelled by its inherited
-    /// 30 s Npgsql deadline produced output byte-identical to <c>if (offenderCount == 0) return;</c>.
-    /// On the dogfood box that happened 325 times in one day and plan-regression detection was, in
-    /// effect, off. The collected data is unaffected either way, which is exactly why nothing else
-    /// noticed.</para>
-    ///
-    /// <para>Three outcomes, three levels, because they need three different reactions:</para>
+    /// Reports a swallowed fact-collection failure, so a collector that cannot run differs from one that found nothing (#2826).
+    /// Every collect method degrades to "no facts" so one bad table does not lose the rest.
     /// <list type="bullet">
-    /// <item><description><b>Command timeout</b> — WARNING. The query outgrew its deadline, which is
-    /// a growth signal and the thing #2826 exists to surface. Classified by
-    /// <see cref="PgBaselineProvider.IsCommandTimeout"/> — the house discipline of detecting this
-    /// STRUCTURALLY (57014, or a <see cref="TimeoutException"/> in the chain) rather than by message
-    /// text, because Npgsql renders its own client-side deadline as "Exception while reading from
-    /// stream", which read literally says the network broke.</description></item>
-    /// <item><description><b>The schema does not have what the query asked for</b> — DEBUG. Two
-    /// SQLSTATEs, and BOTH are needed: 42P01 undefined_table and 42703 undefined_column. This is the
-    /// case the original comments were actually written for, and they name both shapes —
-    /// "Table may not exist" at most sites, "Columns may not exist yet (pre-migration)" at
-    /// <c>CollectServerMetadataFactsAsync</c>, whose <c>engine_edition</c> / <c>product_version</c>
-    /// arrived in a later migration rung. A rolling deploy that puts the analysis service ahead of a
-    /// not-yet-migrated store (or the reverse) raises 42703 there, NOT 42P01, and classifying only
-    /// the table case would log an ERROR every pass for the whole migration window — for exactly the
-    /// transient, self-resolving condition this arm exists to keep quiet. It stays quiet by default;
-    /// quiet is not the same as invisible, so it is still emitted and can be turned up.</description></item>
-    /// <item><description><b>Anything else</b> — ERROR. Assuming a fault is a missing table is what
-    /// produced this defect; an unrecognised failure is a fault until someone says otherwise.</description></item>
+    /// <item><description><b>Command timeout</b>: WARNING, a growth signal. Classified structurally
+    /// (<see cref="PgBaselineProvider.IsCommandTimeout"/>), not by message text.</description></item>
+    /// <item><description><b>Missing schema</b> (42P01, 42703): DEBUG, since a rolling deploy can put the analysis service ahead of
+    /// an unmigrated store.</description></item>
+    /// <item><description><b>Anything else</b>: ERROR.</description></item>
     /// </list>
-    ///
-    /// <para>The site names itself via <see cref="CallerMemberNameAttribute"/> rather than a literal,
-    /// so a renamed or copy-pasted collect method cannot report under the wrong name.</para>
-    ///
-    /// <para>#3691: the failure is also RECORDED on the context, beside the log line, under the same
-    /// three-way classification (<see cref="ClassifyOutcome"/>) plus <c>cancelled</c> for a stray
-    /// <see cref="OperationCanceledException"/> in the ERROR arm — so the pass and the tool payloads learn
-    /// what only the log knew: a pass whose families failed used to score an empty fact list and render as
-    /// the <c>empty</c> all-clear. The log levels are unchanged.</para>
+    /// <para>The site is named by <see cref="CallerMemberNameAttribute"/>. #3691: the failure is also recorded on the context
+    /// (<see cref="ClassifyOutcome"/>, plus <c>cancelled</c>), so failed families differ from the <c>empty</c> all-clear.</para>
     /// </summary>
     private void ReportCollectionFailure(
         Exception ex,
@@ -190,13 +113,10 @@ public sealed partial class PgFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// The recorded outcome for a swallowed failure (#3691): the same three arms the reporter above logs by,
-    /// in the same order and through the same structural classifier — timeout via
-    /// <see cref="PgBaselineProvider.IsCommandTimeout"/> (never message text), 42P01 / 42703 as
-    /// <see cref="CollectionFailureOutcome.MissingSchema"/> — with the ERROR arm split once more so an
-    /// <see cref="OperationCanceledException"/> that was not the pass's own abandonment reads as
-    /// <c>cancelled</c> rather than as a fault. Shared with <see cref="PgTargetFactCollector"/> so the two
-    /// PostgreSQL-store collectors cannot classify the same exception two ways.
+    /// The recorded outcome for a swallowed failure (#3691): the same three arms the reporter above logs by, through the same structural
+    /// classifier (<see cref="PgBaselineProvider.IsCommandTimeout"/>, never message text), with 42P01 / 42703 as
+    /// <see cref="CollectionFailureOutcome.MissingSchema"/>. The ERROR arm splits once more so an <see cref="OperationCanceledException"/>
+    /// that was not the pass's own abandonment reads as <c>cancelled</c>, not a fault. Shared with <see cref="PgTargetFactCollector"/>.
     /// </summary>
     internal static CollectionFailureOutcome ClassifyOutcome(Exception ex)
     {
@@ -318,17 +238,9 @@ public sealed partial class PgFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// audit_config's own collection (#4192): exactly the config, hardware, memory and database-size
-    /// families — CONFIG_CTFP/MAXDOP/MAX_MEMORY_MB/MAX_WORKER_THREADS, SERVER_EDITION, SERVER_HARDWARE,
-    /// MEMORY_TOTAL_PHYSICAL_MB, DATABASE_TOTAL_SIZE_MB — none of the other ~28 families
-    /// <see cref="CollectFactsAsync"/> runs (wait stats, blocking, query stats, plan regression, …), and no
-    /// anomaly detector or scorer after it. Those are exactly the 8 point-in-time facts audit_config projects;
-    /// the full pass answered them at the cost of every other family too — on one busy store the plan-regression
-    /// read alone measured 4.8 s mean / 6.5 s max per call. No coverage witness runs here either: every fact
-    /// below is a latest-snapshot read, which is why audit_config already discards WindowCoverage.
-    /// <see cref="PgLatestValueBounds.EnsureAsync"/> still runs, so the two latest-value reads
-    /// (<see cref="CollectMemoryFactsAsync"/>, <see cref="CollectDatabaseSizeFactAsync"/>) bind the same
-    /// per-collector cadence bound the full pass gives them, not the flat 24-hour fallback.
+    /// audit_config's collection (#4192): only the config, hardware, memory and database-size families, since the full pass pays
+    /// for reads it discards. No coverage witness, as every fact is a latest-snapshot read. <see cref="PgLatestValueBounds.EnsureAsync"/>
+    /// still runs, so the latest-value reads bind the per-collector cadence bound, not the flat 24-hour fallback.
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(AnalysisContext context)
     {
@@ -343,12 +255,10 @@ public sealed partial class PgFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Every query this collector executes, for the ungated dialect/hygiene pins in
-    /// Darling.Tests (no QUALIFY, no bare NOW()/CURRENT_TIMESTAMP, no read_parquet, $N
-    /// positional parameters only, and every FROM/JOIN target resolves to a V4 passthrough
-    /// view or a V1/V2 table). Built on each read, not once at type initialization: <see cref="RunnableTaskStatsSql"/> is a
-    /// static readonly (it composes the #5710 combine text) and the order static fields initialize in across the
-    /// partial files is not defined, so a once-built list could capture it as null.
+    /// Every query this collector executes, for the ungated dialect/hygiene pins in Darling.Tests (no QUALIFY, no bare NOW()/CURRENT_TIMESTAMP,
+    /// no read_parquet, $N positional parameters only, every FROM/JOIN target a V4 passthrough view or a V1/V2 table). Built on each read, not
+    /// at type initialization: <see cref="RunnableTaskStatsSql"/> is a static readonly (it composes the #5710 combine text) and static field
+    /// initialization order across partial files is undefined, so a once-built list could capture it as null.
     /// </summary>
     public static IReadOnlyList<string> AllSql => new[]
     {

@@ -131,8 +131,8 @@ public sealed class DarlingMcpPlanCorrectionToolsTests
 
         var row = array[0]!.AsObject();
         Assert.Equal("db", (string?)row["database_name"]);
-        Assert.Equal(newest.ToString("o"), (string?)row["last_seen"]);
-        Assert.Equal(oldest.ToString("o"), (string?)row["first_seen"]);
+        Assert.Equal(McpHelpers.FormatUtcInstant(newest), (string?)row["last_seen"]);
+        Assert.Equal(McpHelpers.FormatUtcInstant(oldest), (string?)row["first_seen"]);
         Assert.Equal(17L, (long?)row["capture_count"]);
     }
 
@@ -271,6 +271,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)",
             Assert.False(root.TryGetProperty("status", out _));
             Assert.Equal(0, root.GetProperty("recommendations_returned").GetInt32());
             Assert.Equal(1, root.GetProperty("automatic_tuning").GetArrayLength());
+            /* #11922: the snapshot's as_of is a UTC instant, so it ends in Z. */
+            Assert.EndsWith("Z", root.GetProperty("automatic_tuning")[0].GetProperty("as_of").GetString(), StringComparison.Ordinal);
             /* Probed though the window is one hour: the start is the floor, not the asked start. */
             Assert.Equal(McpHelpers.FormatEffectiveStart(began), root.GetProperty("effective_start").GetString());
         });

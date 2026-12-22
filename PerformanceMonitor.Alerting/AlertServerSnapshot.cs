@@ -13,67 +13,30 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The per-server input to one <see cref="AlertEngine.EvaluateServerAsync"/> sweep — the fields
-/// Lite's <c>ServerSummaryItem</c> fed <c>CheckPerformanceAlerts</c>, minus everything the engine
-/// now derives itself through <see cref="IAlertReadAdapter"/> (blocking/deadlock counts) and minus
-/// the UI-only members (display brushes, badges). The host builds one per server per sweep.
+/// The per-server input to one <see cref="AlertEngine.EvaluateServerAsync"/> sweep, built by the host per server per sweep.
 /// </summary>
 /// <param name="ServerKey">
-/// The engine's stable identity for the server — the same key convention as
-/// <see cref="IAlertStateStore"/>/<see cref="IAlertReadAdapter"/> (Lite/Darling: the deterministic
-/// storage-name hash rendered as a string). All engine state dictionaries key on it.
+/// The engine's stable identity for the server, the same key as <see cref="IAlertStateStore"/> and
+/// <see cref="IAlertReadAdapter"/>.
 /// </param>
 /// <param name="ServerName">Display name rendered in notifications and matched by mute rules.</param>
-/// <param name="IsOnline">
-/// Whether the monitored server is currently reachable. Gates ONLY the live failed-jobs check
-/// (Lite gates it on <c>connStatus.IsOnline == true</c>); every collected-store check evaluates
-/// regardless, exactly like Lite's loop.
-/// </param>
-/// <param name="SqlCpuPercent">
-/// Latest collected SQL Server scheduler ProcessUtilization %, or null when no sample exists
-/// (mirrors <c>ServerSummaryItem.CpuPercent</c>).
-/// </param>
-/// <param name="TotalCpuPercent">
-/// Latest total non-idle CPU % (SQL process + other processes), or null when the SQL sample is
-/// null (mirrors <c>ServerSummaryItem.TotalCpuPercent</c> = CpuPercent + (OtherProcessCpuPercent ?? 0)).
-/// </param>
-/// <param name="IsAzureSqlDb">
-/// True for Azure SQL DB — skips the failed-jobs check (no SQL Agent), mirroring Lite's
-/// <c>SqlEngineEdition != 5</c> call-site gate.
-/// </param>
+/// <param name="IsOnline">Whether the server is reachable. Gates ONLY the live failed-jobs check.</param>
+/// <param name="SqlCpuPercent">Latest scheduler ProcessUtilization %, or null when no sample exists.</param>
+/// <param name="TotalCpuPercent">Latest total non-idle CPU % (SQL plus other processes), null when the SQL sample is.</param>
+/// <param name="IsAzureSqlDb">True for Azure SQL DB, which skips the failed-jobs check (no SQL Agent).</param>
 /// <param name="CpuSampleTimeUtc">
-/// The instant of the CPU sample <paramref name="SqlCpuPercent"/>/<paramref name="TotalCpuPercent"/> came
-/// from, or null when the host has no sample instant for it. This is the CPU check's persistence-gate
-/// observation identity (#3282), not display data: the gate counts consecutive breaching SAMPLES, and the
-/// alert sweep is twice as fast as the samples arrive, so without it a re-read of one sample would count as
-/// a second observation of the condition.
-/// <para><b>Which clock (#3744).</b> The row's <c>sample_time_utc</c> twin where the store has one — every
-/// <c>cpu_utilization_stats</c> row written since Darling V134 / Lite v63 (#3730), so on any live store the
-/// name is true within one collector poll of the upgrade — and otherwise the row's <c>sample_time</c>, which
-/// on the ring-buffer arm is the MONITORED SERVER'S LOCAL wall clock (<c>CollectorTimestampFrameTests</c> pins
-/// that frame). Both hosts resolve it the same way, <c>sample_time_utc ?? sample_time</c>, at the read: Darling
-/// in <c>DarlingWorker.ReadLatestCpuAsync</c>, Lite in <c>MainWindow.AlertEngine</c> off the overview read's
-/// two columns. There is no frame field beside this one, deliberately: the gate compares identities for
-/// EQUALITY (<c>AlertEngine.ObservePersistenceAsync</c>), so which clock stamped the value is not an input
-/// to any decision the engine makes — the local→UTC switch at the upgrade reads as one new sample, once, and
-/// the fall-back's repeated hour as an hour of new samples, exactly as it should. A field nothing reads is a
-/// field that drifts. Before #3744 the name was a lie on every row (the value was always the local stamp);
-/// it is now true wherever the store can say the instant, and documented-local where it cannot.</para>
-/// <para>No default, so every host states it. A null degrades the gate to counting SWEEPS rather than
-/// samples — weaker persistence, but the alert still fires, which is the correct direction for a monitoring
-/// product where silence is indistinguishable from health. The opposite default (treat an unknown instant as
-/// stale and never count it) would make the alert silent on a host that forgot to wire this, and nothing
-/// would say so.</para>
+/// The CPU sample's instant, or null. It is the persistence gate's observation identity (#3282): the sweep runs faster
+/// than samples arrive, so a re-read sample must not count twice. It is <c>sample_time_utc ?? sample_time</c> (#3744). The
+/// ring-buffer fallback is the server's LOCAL clock, which is safe because identities are only compared for equality.
+/// <para>No default, so every host states it. A null makes the gate count SWEEPS, which is weaker but still fires.</para>
 /// </param>
 /// <param name="Suppressed">
-/// Suppression is an INPUT (Phase-5 review): true = evaluate-but-don't-deliver, exactly Lite's
-/// <c>suppressPopups</c> — edge-trigger watermarks don't advance where Lite's don't. Lite forwards
-/// its per-server acknowledge/silence state here; Darling always passes false.
+/// Evaluate but don't deliver, like Lite's <c>suppressPopups</c>: edge-trigger watermarks don't advance. Darling passes
+/// false.
 /// </param>
 /// <param name="SeparatelyMonitoredDatabases">
-/// The databases monitored as their own targets on this target's server. Non-empty only for an Azure SQL
-/// Database <c>master</c> target: those databases' blocking and deadlock events alert on their own targets,
-/// so this target skips them. Null or empty changes nothing.
+/// Databases monitored as their own targets, non-empty only for an Azure SQL Database <c>master</c> target, which skips
+/// their blocking and deadlock events because they alert on their own targets.
 /// </param>
 public sealed record AlertServerSnapshot(
     string ServerKey,
@@ -98,19 +61,15 @@ public sealed record AlertServerSnapshot(
     /// null means "no newest-sample age line", never "age unknown".</summary>
     public DateTime? CpuSampleUtcOnly { get; init; }
 
-    /// <summary>Recent CPU samples, OLDEST FIRST, UTC (#5642): the PostgreSQL check's window (look back 15
-    /// minutes, at most 32 samples). The engine feeds each one through the persistence gate in order instead of
-    /// counting only the latest row per sweep. Null or empty = no list, and the engine uses the single latest
-    /// sample (<see cref="SqlCpuPercent"/>/<see cref="TotalCpuPercent"/>/<see cref="CpuSampleTimeUtc"/>) as
-    /// before. A sample later than the engine's clock is ignored.</summary>
+    /// <summary>Recent CPU samples, OLDEST FIRST, UTC (#5642): the PostgreSQL check's window (15 minutes, at most
+    /// 32 samples). The engine feeds each through the persistence gate in order. Null or empty = the engine uses
+    /// the single latest sample. A sample later than the engine's clock is ignored.</summary>
     public IReadOnlyList<AlertCpuSample>? RecentCpuSamples { get; init; }
 
-    /// <summary>The instant (naive UTC) the CURRENT connection/runtime for this server began collecting
-    /// (#5642). A service restart and a reconnect after a drop each set a new value; a server evaluated from
-    /// its last known target after its runtime dropped keeps the last value. The engine feeds individually only
-    /// the samples at or after this instant; older (backfilled) samples collapse to the newest one, so a spike
-    /// that ended while nobody was watching never alerts. Null = unknown, and the engine collapses the list to
-    /// the single newest sample (the path a missing list takes), never treating every sample as eligible.</summary>
+    /// <summary>The instant (naive UTC) the CURRENT connection/runtime for this server began collecting (#5642).
+    /// The engine feeds individually only samples at or after it. Older (backfilled) samples collapse to the
+    /// newest, so a spike that ended while nobody was watching never alerts. Null = unknown, and the list
+    /// collapses to the newest sample.</summary>
     public DateTime? WatchingSinceUtc { get; init; }
 
     /// <summary>True when another registration carries the same display name (ordinal), blank-on-host, host-equal

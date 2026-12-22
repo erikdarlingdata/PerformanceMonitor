@@ -18,24 +18,19 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// Raises or hides the "Showing since" banner of an EVENT surface (#4966): a grid that filters on the event's own
-    /// time (blocked process reports, deadlocks), where a server's first collection stores the server's history, so a
-    /// row can carry an event time from before the coverage the probe found. The banner names the earlier of the
-    /// probe's answer and the earliest event the grid shows (<see cref="ViewerEventDataStart.Of"/>), never a time later
-    /// than a row on screen, including when the probe found no coverage in the window (a range that ends before the server's
-    /// first collection lists the history that collection stored). The probe is awaited through
-    /// <see cref="DataStartAnswerAsync"/>, so a probe that throws costs this banner and nothing after it.
+    /// Raises or hides the "Showing since" banner of an event surface (#4966), a grid filtered on the event's own time. A server's
+    /// first collection stores history, so a row can predate coverage, and the banner names the earlier of the probe's answer and
+    /// the earliest event shown (<see cref="ViewerEventDataStart.Of"/>). A probe that throws costs only this banner.
     /// </summary>
     /// <param name="banner">The surface's banner.</param>
     /// <param name="probe">The surface's data-start probe, started beside its read.</param>
-    /// <param name="surface">The surface's name, for the log line a failed probe writes.</param>
+    /// <param name="surface">The surface's name, for a failed probe's log line.</param>
     /// <param name="startUtc">The start of the window the grid just drew.</param>
-    /// <param name="shownEventTimesUtc">The event time of each row the grid shows (naive UTC; null when a row has none).</param>
-    /// <param name="rowCap">The newest-first row cap of the grid's read, or null for a read with none. A read that returned that
-    /// many rows names its oldest row, whatever the store covers (<see cref="ViewerEventDataStart.ReadHitCap"/>).</param>
-    /// <param name="cappedSourceOldestUtc">For a grid merged from several reads, the oldest row of the one that filled its own
-    /// cap (<see cref="ViewerEventDataStart.CappedSourceStart"/>), or null when none did: the merge can hold fewer rows than
-    /// <paramref name="rowCap"/> while that read left older rows out. It bounds the grid like the cap above, with no slack.</param>
+    /// <param name="shownEventTimesUtc">Each shown row's event time (naive UTC, null when none).</param>
+    /// <param name="rowCap">The newest-first row cap of the grid's read, or null. A read at the cap names its oldest row,
+    /// whatever the store covers (<see cref="ViewerEventDataStart.ReadHitCap"/>).</param>
+    /// <param name="cappedSourceOldestUtc">For a merged grid, the oldest row of the read that filled its own cap
+    /// (<see cref="ViewerEventDataStart.CappedSourceStart"/>), or null. It bounds the grid like the cap, with no slack.</param>
     internal static async Task ShowEventDataStartAsync(
         TextBlock banner, Task<DateTime?> probe, string surface, DateTime startUtc, IEnumerable<DateTime?> shownEventTimesUtc, int? rowCap = null,
         DateTime? cappedSourceOldestUtc = null)

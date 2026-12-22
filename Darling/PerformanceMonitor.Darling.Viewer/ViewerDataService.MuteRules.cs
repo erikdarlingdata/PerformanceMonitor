@@ -19,30 +19,15 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's user-initiated writes to <c>config_mute_rules</c> — the alert mute-rule CRUD the
-/// Alerts tab's "Manage Mute Rules" surface drives. This goes STRAIGHT to Postgres (the store is
-/// the coordination point; the running Darling service's shared
-/// <see cref="MuteRuleService"/>/<c>PgMuteRuleStore</c> re-reads it on its next load), so there is
-/// no IPC to the service.
+/// The viewer's writes to <c>config_mute_rules</c>. The service re-reads them on its next load.
 ///
-/// <para>
-/// The SQL mirrors the service's <c>PerformanceMonitor.Darling.Service.PgMuteRuleStore</c>
-/// statement-for-statement — same columns, same $N positional parameters, same naive-UTC timestamp
-/// discipline (Npgsql 6+ rejects Kind=Utc against <c>timestamp</c>). That store lives in the Service
-/// project, which the viewer does not (and should not) reference, so the shape is duplicated here
-/// rather than shared; the ungated <c>ViewerMuteRuleSqlTests</c> pin the two in lockstep.
-/// </para>
+/// <para>The SQL mirrors the service's <c>PgMuteRuleStore</c> statement for statement (the viewer cannot reference it),
+/// pinned by <c>ViewerMuteRuleSqlTests</c>. Timestamps are naive UTC: Npgsql 6+ rejects Kind=Utc against
+/// <c>timestamp</c>.</para>
 ///
-/// <para>
-/// Scope note: <c>config_mute_rules</c> carries an optional <c>server_id</c> (V157). A rule WITH it matches only
-/// the server whose store id it names, and its <see cref="MuteRule.ServerName"/> is then only a label (a display
-/// name is not an identity: a blank name falls back to the host, so two registrations on one logical server
-/// shared a key). A rule WITHOUT it (NULL) is a legacy name-keyed rule: it scopes by <c>server_name</c> text
-/// (nullable = all servers) exactly as Lite's <c>DuckDbMuteRuleStore</c>/<c>MuteRule.Matches</c> do, and Lite
-/// never sets the id. The separate ANALYSIS-FINDING mute path (<c>analysis_muted</c>) keys on its own integer
-/// <c>server_id</c> where NULL = all servers; its MCP "all servers" tool path persists NULL and honors legacy
-/// <c>server_id = 0</c> rows as global (see <see cref="PerformanceMonitor.Darling.Analysis.PgFindingStore.GetMutedStoriesAsync"/>).
-/// </para>
+/// <para>A rule with <c>server_id</c> (V157) matches only that id and <see cref="MuteRule.ServerName"/> is a label. Without
+/// it, the legacy rule is scoped by <c>server_name</c> (null = all). In <c>analysis_muted</c>, NULL <c>server_id</c> means
+/// all servers and legacy 0 rows are global.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -140,16 +125,8 @@ WHERE id = $1";
     public const string ServerSilenceReason = "Silenced from server list";
 
     /// <summary>
-    /// Builds the whole-server silence rule the sidebar's "Silence This Server" writes: a <see cref="MuteRule"/>
-    /// keyed on the server's store id with every pattern field left null, so it matches EVERY alert for that
-    /// server (<see cref="MuteRule.Matches"/> only filters on the fields that are set). No expiry: a silence
-    /// stays until "Unsilence" removes it, mirroring Lite's indefinite per-server silence.
-    ///
-    /// <para>The rule carries <paramref name="serverId"/> because the display name is not unique: a blank name
-    /// falls back to the host, so two Azure SQL Database registrations on one logical server share a name, and a
-    /// name-keyed silence on one would silence both. A rule with an id matches only a context with that id, so
-    /// <paramref name="displayName"/> is only the label the Manage Mute Rules list shows. The service's alert
-    /// engine puts the server's id in its mute context and the alert rows carry the same id.</para>
+    /// The "Silence This Server" rule: every pattern null, no expiry. Keyed on <paramref name="serverId"/> because the display
+    /// name is not unique (two Azure SQL Database registrations on one logical server share one).
     /// </summary>
     public static MuteRule BuildServerSilenceRule(int serverId, string displayName) => new()
     {
@@ -166,20 +143,10 @@ WHERE id = $1";
     public const string TraySnoozeReasonPrefix = "Snoozed from tray";
 
     /// <summary>
-    /// Builds the temporary rule a tray toast's Snooze writes (#3570): scoped to the toasted alert's server +
-    /// metric exactly as the alert row spells them, keyed on <paramref name="serverId"/> when the row has one (the name is not unique), expiring <paramref name="duration"/> after
-    /// <paramref name="nowUtc"/>, every pattern field left null. Lite's <c>SnoozeBalloon</c> semantics, as a
-    /// pure function so the shape can be pinned without WPF.
+    /// A tray toast's Snooze rule (#3570): the alert's server and metric, expiring after <paramref name="duration"/>.
     ///
-    /// <para><paramref name="serverName"/> is the toasted row's STORED <c>server_name</c>
-    /// (<see cref="ViewerAlertRow.StoredServerName"/>, falling back to <see cref="ViewerAlertRow.ServerName"/>
-    /// when empty) — not the display name the grid shows — and that is what makes the rule match. Alert rows on this store spell a server two
-    /// ways (the self-alert family and the shared engine each write the name they evaluate with), and a rule
-    /// keyed on the row's spelling matches that row's producer by construction, because the producer's mute
-    /// context and its history row carry the same string. It is also the spelling
-    /// <see cref="ViewerAlertRow.ToMuteContext"/> feeds the viewer's own toast filter, so the rule stops the
-    /// tray on the next poll too. An empty name (a row with none) becomes null = every server, which is the
-    /// only honest scope for a row that did not say.</para>
+    /// <para><paramref name="serverName"/> is the row's stored <c>server_name</c>, not the display name: alert rows spell a
+    /// server two ways, and the producer's mute context carries the same string. Empty becomes null (every server).</para>
     /// </summary>
     public static MuteRule BuildTraySnoozeRule(string? serverName, string metricName, TimeSpan duration, DateTime nowUtc, int? serverId = null) => new()
     {
@@ -199,12 +166,10 @@ WHERE id = $1";
         d.TotalHours >= 1 ? $"{(int)d.TotalHours}h" : $"{(int)d.TotalMinutes}m";
 
     /// <summary>
-    /// True when <paramref name="rule"/> is a WHOLE-SERVER silence for this server, with no narrowing pattern on
-    /// any other field. A rule with a <see cref="MuteRule.ServerId"/> applies iff it equals
-    /// <paramref name="serverId"/> (the name is a label and two servers can share it); a legacy rule without
-    /// one matches by <paramref name="displayName"/>, case-insensitive, as it always did. This is the shape
-    /// <see cref="BuildServerSilenceRule"/> writes and the predicate "Unsilence" uses, so it never touches a
-    /// specific metric/query/db mute. Enabled/expiry are not part of the match.
+    /// True when <paramref name="rule"/> is a whole-server silence for this server with no narrowing pattern. A rule with a
+    /// <see cref="MuteRule.ServerId"/> applies iff it equals <paramref name="serverId"/>, and a legacy rule without one matches
+    /// <paramref name="displayName"/> case-insensitively. This is the shape <see cref="BuildServerSilenceRule"/> writes, so
+    /// "Unsilence" never touches a metric, query or db mute. Enabled and expiry are not part of the match.
     /// </summary>
     public static bool IsWholeServerSilence(MuteRule rule, int serverId, string displayName) =>
         rule is not null
@@ -232,9 +197,9 @@ WHERE id = $1";
         bool ServerListIncomplete = false);
 
     /// <summary>
-    /// Plans "Unsilence" for one server. Every whole-server silence for it is deleted. A legacy (name-keyed)
-    /// rule also silenced every OTHER server with the same display name, so deleting it would unsilence them
-    /// too: for each such server one id-keyed silence is created, copying Reason, Enabled and expiry.
+    /// Plans "Unsilence" for one server: every whole-server silence for it is deleted. A legacy name-keyed rule also silenced
+    /// every other server with the same display name, so for each such server one id-keyed silence is created, copying Reason,
+    /// Enabled and expiry.
     /// </summary>
     public static UnsilencePlan PlanUnsilence(IReadOnlyList<MuteRule> rules, int serverId, string displayName,
         IReadOnlyList<(int ServerId, string DisplayName)> servers, DateTime? nowUtc = null)
@@ -545,10 +510,8 @@ WHERE id = $1";
     }
 
     /// <summary>
-    /// Deletes every currently-expired rule (the "Purge Expired" action). Returns the number
-    /// removed. Expiry is evaluated in memory from the read (matching Lite's
-    /// <see cref="MuteRuleService.PurgeExpiredRulesAsync"/> flow: load, pick expired, delete).
-    /// Signals the reload beacon once if anything was removed so the service drops the rules live (F16).
+    /// Deletes every expired rule (the "Purge Expired" action) and returns the count. Expiry is evaluated in memory from the
+    /// read. Signals the reload beacon once if anything was removed so the service drops the rules live (F16).
     /// </summary>
     public async Task<int> PurgeExpiredMuteRulesAsync(CancellationToken cancellationToken = default)
     {

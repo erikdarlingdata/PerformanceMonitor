@@ -13,20 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The pure, headlessly-testable reference implementation of the §2 plan-cache anomaly
-/// detector's correctness rules. The production detector runs the equivalent logic as a
-/// single T-SQL statement against <c>collect.query_stats</c> (it cannot be unit-tested
-/// against a live server here); this class encodes the SAME row-level exclusion + per-exec
-/// anomaly math so the catastrophic correctness rules (§2a) are guarded by headless tests.
-///
-/// <para>
-/// The two raw-total contamination arms the delta framework (install/05_delta_framework.sql)
-/// injects — first-collection-of-a-plan_handle and the first-post-restart row — are excluded
-/// at the ROW level (R2-MOD-A / R2-MOD-B): a row is a REAL inter-collection delta only when
-/// an EARLIER collection exists for the same (sql_handle, offsets, plan_handle) whose
-/// collection_time is BOTH before this row AND after this row's server_start_time. The
-/// per-exec figures and the materiality CPU sum use ONLY real-delta rows.
-/// </para>
+/// The pure reference of the plan-cache anomaly detector's rules, for headless tests: production runs the same logic as one
+/// T-SQL statement against <c>collect.query_stats</c>.
+/// <para>A plan_handle's first collection and the first post-restart row are raw totals, not deltas, so they are excluded per
+/// row. Per-exec figures and the materiality CPU sum use only real-delta rows (<see cref="IsRealDeltaRow"/>).</para>
 /// </summary>
 public static class PlanCacheAnomalyDetector
 {
@@ -61,23 +51,11 @@ public static class PlanCacheAnomalyDetector
         double TotalCpuMs);
 
     /// <summary>
-    /// True when this row is a REAL inter-collection delta (NOT a first-collection or
-    /// first-post-restart raw-total row), i.e. some earlier collection exists for the same
-    /// (sql_handle, offsets, plan_handle) whose collection_time is &lt; this row's AND
-    /// &gt; this row's server_start_time. This single predicate drops BOTH contamination
-    /// arms by row, without using sample_interval_seconds.
-    ///
-    /// <para><b>Where this predicate belongs, and where it does not (#3653 A10).</b> It is the restart test
-    /// for rows held IN MEMORY with their <c>server_start_time</c> beside them, which is what this detector
-    /// has, and it stays the reference statement of the rule here. The SQL baseline tiers (Lite's
-    /// <c>BaselineProvider</c>, Darling's <c>PgBaselineProvider</c> over the interval-honest aggregates) do
-    /// NOT restate it in SQL: the collector already answered the same question at write time — a counter that
-    /// went backwards is stored as delta 0 with <c>sample_interval_seconds = 0</c>
-    /// (<c>CollectorDeltaCalculator</c>: interval 0 &lt;=&gt; no delta knowable) — and that stored verdict is
-    /// the stronger witness, since the collector SAW the reset where a prior-row test can only infer it and
-    /// needs <c>server_start_time</c> joined in to do so. Those tiers read the column and keep their
-    /// <c>LAG &gt; N</c> magnitude heuristic only for pre-column rows whose interval was never recorded. Two
-    /// statements of one rule, each in the tier that has the inputs for it; neither is an orphan.</para>
+    /// True when the row is a real inter-collection delta: an earlier collection of the same (sql_handle, offsets, plan_handle)
+    /// is after this row's server_start_time. This drops both contamination arms without sample_interval_seconds.
+    /// <para>The SQL baseline tiers (Lite's <c>BaselineProvider</c>, Darling's <c>PgBaselineProvider</c>) do not restate it:
+    /// <c>CollectorDeltaCalculator</c> stores a backwards counter as delta 0 with <c>sample_interval_seconds = 0</c>. They keep a
+    /// <c>LAG &gt; N</c> heuristic only for rows with no interval recorded (#3653).</para>
     /// </summary>
     public static bool IsRealDeltaRow(StatRow row, IReadOnlyList<StatRow> all) =>
         all.Any(prior =>
@@ -90,10 +68,9 @@ public static class PlanCacheAnomalyDetector
             prior.CollectionTime > row.ServerStartTime);
 
     /// <summary>
-    /// Evaluates the detector over a set of collected rows and returns one anomaly per
-    /// qualifying query_hash. <paramref name="currentStart"/> splits the window: rows at or
-    /// after it are the current window, earlier real-delta rows are the baseline. Only
-    /// real-delta rows (§2a) feed the per-exec math AND the materiality sum.
+    /// Evaluates the detector over collected rows and returns one anomaly per qualifying query_hash.
+    /// <paramref name="currentStart"/> splits the window: rows at or after it are current, earlier real-delta rows are
+    /// the baseline. Only real-delta rows (2a) feed the per-exec math and the materiality sum.
     /// </summary>
     public static IReadOnlyList<AnomalyResult> Evaluate(
         IReadOnlyList<StatRow> rows,

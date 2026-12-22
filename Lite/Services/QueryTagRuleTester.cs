@@ -47,9 +47,8 @@ public sealed record QueryTagTestResult(
 }
 
 /// <summary>
-/// The one dry run of a query-tag rule, shared by the Manage Query Tags window's Test button and <c>test_query_tag_rule</c>:
-/// the shared <see cref="QueryTagResolver"/> over the stored sightings, the same call the map builder makes. There is no
-/// second matcher or second sightings read. The rule is tested as if enabled; a draft ranks last among equals.
+/// The dry run of a query-tag rule, shared by the Manage Query Tags Test button and <c>test_query_tag_rule</c>.
+/// It runs the shared <see cref="QueryTagResolver"/> over the stored sightings. The rule is tested as if enabled.
 /// </summary>
 public static class QueryTagRuleTester
 {
@@ -130,7 +129,7 @@ public static class QueryTagRuleTester
     }
 
     /// <summary>The first <see cref="MaxSightingRows"/> rows of a read that was cut, less every row of the key the cut landed in: that
-    /// key's older sightings were not read, so resolving it would judge it on a partial set. The rows come newest first.</summary>
+    /// key's older sightings were not read, so resolving it would judge it on a partial set. A key's rows come together.</summary>
     private static List<QueryTagSightingRow> CutAtKeyBoundary(List<QueryTagSightingRow> fetched)
     {
         var edge = fetched[MaxSightingRows];

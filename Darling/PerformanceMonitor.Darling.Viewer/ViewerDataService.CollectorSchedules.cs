@@ -18,41 +18,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane writes to <c>config.config_collector_schedules</c> — the SPARSE per-collector
-/// override table (absent row / NULL column = the shared <c>CollectorScheduleDefaults</c> code default;
-/// <c>server_id</c> NULL = fleet-wide) the Stage-1 <c>StoreConfigProvider.ResolveSchedule</c> layers over the
-/// code defaults (per-server override &gt; fleet override &gt; default, per column). This restores Lite's
-/// per-server/per-collector schedule editor + presets, now writing the store the running service honors.
-///
-/// <para>Same discipline as the sibling write partials: public-const SQL (Darling.Tests pin the dialect + the
-/// two ON CONFLICT arbiters against V17's partial-unique indexes AND the service's own
-/// <c>DarlingCommandExecutor.ResolveCollectorToggle</c> upsert shape), bound <c>$N</c> parameters, routed
-/// through <see cref="ExecuteWriteAsync"/> so a read-only seat degrades to <see cref="ViewerReadOnlyException"/>.
-/// A PRIMARY KEY cannot span the nullable <c>server_id</c>, so the fleet upsert arbitrates on
-/// <c>(collector_name) WHERE server_id IS NULL</c> and the per-server upsert on
-/// <c>(server_id, collector_name) WHERE server_id IS NOT NULL</c>.</para>
-///
-/// <para>A whole-scope Save is atomic: the replace deletes the scope's rows and re-inserts its overrides
-/// inside ONE transaction, so a mid-save failure never leaves a half-written schedule, and the many
-/// per-collector writes collapse into a single service reload (the worker reads the latest
-/// <c>config_version</c> once per sweep). The fleet scope stays sparse (only collectors that differ from the
-/// code default get a row); a per-server "custom" scope writes an explicit row per collector, matching Lite's
-/// full-snapshot per-server override so the grid is WYSIWYG regardless of the fleet layer.</para>
-///
-/// <para><b>A collector's run time is not a column of these rows (#4938).</b> It lives in its own table,
-/// <c>config.config_collector_run_times</c>, because the whole-scope Save above deletes a scope's rows and inserts them
-/// again with a fixed column list: a viewer that did not know the column would clear it on every Save. This partial reads
-/// that table with <see cref="GetCollectorRunTimesAsync"/> and writes it with <see cref="SaveCollectorRunTimesAsync"/>,
-/// each change its own statement (an upsert of one row, or the delete of the row for "no run time"). The schedule
-/// statements never name the run time, so a Save here leaves every run time as it was.</para>
-///
-/// <para><b>A schedule Reset also deletes that scope's run times, in the same transaction as the schedule rows (#4938).</b> A
-/// reset means back to the shipped defaults, and they have no fixed time. The window's "Reset to Defaults" and a server's "Use
-/// default schedule" Save through <see cref="SaveCollectorScheduleAsync(int?, IEnumerable{CollectorScheduleRow}, IReadOnlyList{CollectorRunTimeChange}, bool, CancellationToken)"/>
-/// with the scope's run-time rows cleared first, and "Apply Default to All Servers" is the single call
-/// <see cref="ResetAllServerSchedulesAsync"/>, which deletes every server's schedule rows and run times together. A viewer
-/// released before the run-time table existed resets the schedule rows only, so a run time set by this viewer survives a Reset
-/// done in an older one.</para>
+/// The viewer's writes to <c>config.config_collector_schedules</c>, the sparse per-collector override table (absent
+/// row or NULL = default, <c>server_id</c> NULL = fleet-wide), layered per-server &gt; fleet &gt; default per column.
+/// <para>SQL is public-const (Darling.Tests pin it) and written through <see cref="ExecuteWriteAsync"/> so a
+/// read-only seat throws <see cref="ViewerReadOnlyException"/>. A primary key cannot span the nullable
+/// <c>server_id</c>, so the two upserts arbitrate on partial unique indexes.</para>
+/// <para>A whole-scope Save deletes and re-inserts in one transaction.</para>
+/// <para>Run times live in <c>config.config_collector_run_times</c> (#4938), because a fixed-column delete and
+/// re-insert would clear a column an older viewer does not know. A Reset deletes them too.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -165,12 +138,10 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     }
 
     /// <summary>
-    /// Every run-time row in the store, both scopes (#4938), read from <c>config.config_collector_run_times</c>. A store
-    /// below V160 has no such table, and that is "no run times", which is what every collector had before it existed: the
-    /// 42P01 is answered with an empty list. The viewer's connect gate normally refuses such a store first, but its schema
-    /// probe fails open when it throws, so a store below V160 can still reach the editor, and the editor must open on it.
-    /// Matched on the state code, not the message text, because lc_messages is not always English. Any other failure
-    /// propagates.
+    /// Every run-time row in the store, both scopes (#4938), from <c>config.config_collector_run_times</c>. A store below
+    /// V160 has no such table, so 42P01 returns an empty list: the connect gate's schema probe fails open when it throws, so
+    /// such a store can reach the editor, which must open on it. Matched on the state code because lc_messages is not always
+    /// English. Any other failure propagates.
     /// </summary>
     public async Task<List<CollectorRunTimeRow>> GetCollectorRunTimesAsync(CancellationToken cancellationToken = default)
     {
@@ -198,19 +169,10 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     }
 
     /// <summary>
-    /// Writes run-time changes on their own (#4938), each one a statement of its own against
-    /// <c>config.config_collector_run_times</c>: a value upserts the row for its scope and collector, and null deletes it.
-    /// Never the schedule rows' delete-and-reinsert Save, so a run time is never carried through (or cleared by) that
-    /// statement. The changes share one transaction, so a failure leaves none of them written; the table's own
-    /// statement-level trigger bumps <c>config_version</c>, so a running service reloads.
-    ///
-    /// <para>The schedule window's Save does not call this: it calls <see cref="SaveCollectorScheduleAsync"/>, which writes the
-    /// run times and the schedule rows in ONE transaction, so a Save that fails part way leaves neither.</para>
-    ///
-    /// <para>A read-only seat (42501) throws <see cref="ViewerReadOnlyException"/>. A store below V160 (42P01 undefined_table)
-    /// throws <see cref="ViewerSchemaSkewException"/>, the message that says the store is older than this viewer and the
-    /// service must migrate it, and not the raw error: the connect gate refuses such a store first, but its probe fails open
-    /// when it throws, so the save has to say it itself.</para>
+    /// Writes run-time changes on their own (#4938) in one transaction: a value upserts, null deletes. A trigger bumps
+    /// <c>config_version</c>. The schedule window's Save uses <see cref="SaveCollectorScheduleAsync"/> instead.
+    /// <para>Read-only seat (42501): <see cref="ViewerReadOnlyException"/>. Store below V160 (42P01):
+    /// <see cref="ViewerSchemaSkewException"/>, since the connect probe fails open.</para>
     /// </summary>
     public async Task SaveCollectorRunTimesAsync(IReadOnlyList<CollectorRunTimeChange> changes, CancellationToken cancellationToken = default)
     {
@@ -234,17 +196,10 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     }
 
     /// <summary>
-    /// The schedule window's Save as ONE transaction on one connection (#4938): the run-time changes first (the statements
-    /// <see cref="SaveCollectorRunTimesAsync"/> runs), then the scope's schedule rows, which are the delete-and-reinsert
-    /// <see cref="ReplaceFleetSchedulesAsync"/> (<paramref name="serverId"/> null) and <see cref="ReplaceServerSchedulesAsync"/>
-    /// run, statement for statement. A schedule write that fails therefore leaves the run times unsaved too, and a run-time
-    /// write that fails leaves the schedule rows as they were: a failed Save leaves neither.
-    ///
-    /// <para>No run-time change means no run-time statement, so a Save that changed no run time still saves its schedules on a
-    /// store below V160, which has no run-time table. Errors map as the two writes always did: a read-only seat (42501) throws
-    /// <see cref="ViewerReadOnlyException"/>, and a run-time statement that finds the table (42P01) or a column (42703) missing
-    /// throws <see cref="ViewerSchemaSkewException"/>. The schedule statements are exactly the ones a released viewer runs, and
-    /// a released viewer never writes a run time, so nothing older is affected.</para>
+    /// The Save as one transaction (#4938): run-time changes first, then the scope's delete-and-reinsert. A failure
+    /// leaves neither. With no run-time change there is no run-time statement, so a store below V160 still saves.
+    /// <para>42501 throws <see cref="ViewerReadOnlyException"/>, 42P01 or 42703
+    /// <see cref="ViewerSchemaSkewException"/>.</para>
     /// </summary>
     public Task SaveCollectorScheduleAsync(
         int? serverId, IEnumerable<CollectorScheduleRow> rows, IReadOnlyList<CollectorRunTimeChange> runTimeChanges,
@@ -252,16 +207,9 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
         SaveCollectorScheduleAsync(serverId, rows, runTimeChanges, clearScopeRunTimes: false, cancellationToken);
 
     /// <summary>
-    /// The same ONE-transaction Save for a schedule that is being reset (#4938): with <paramref name="clearScopeRunTimes"/> the scope's
-    /// run-time rows are deleted FIRST, in the same transaction, whatever collector they are for and whether or not the window ever
-    /// showed them, and then <paramref name="runTimeChanges"/> are written as the statements they are, so a time the grid holds
-    /// after the reset is inserted anew. A reset means back to the shipped defaults, which have no fixed time, and the window's
-    /// "Reset to Defaults" and a server's "Use default schedule" are that reset. The scope is the fleet's rows when
-    /// <paramref name="serverId"/> is null and that server's rows otherwise; no other scope is touched.
-    ///
-    /// <para>A store below V160 has no run-time table and so no run times to delete: the clear is skipped there (asked of the
-    /// catalog first, because a failed statement would abort the transaction), and a Save with no run-time change still saves its
-    /// schedules.</para>
+    /// The Save for a schedule being reset (#4938): with <paramref name="clearScopeRunTimes"/> the scope's run-time rows
+    /// are deleted first, then <paramref name="runTimeChanges"/> written. A null <paramref name="serverId"/> is the fleet
+    /// scope. Below V160 the clear is skipped, checked in the catalog since a failed statement aborts the transaction.
     /// </summary>
     public Task SaveCollectorScheduleAsync(
         int? serverId, IEnumerable<CollectorScheduleRow> rows, IReadOnlyList<CollectorRunTimeChange> runTimeChanges,
@@ -320,8 +268,8 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     }
 
     /// <summary>
-    /// Atomically replaces the FLEET scope's overrides: delete every fleet row, then upsert the supplied ones
-    /// (pass only collectors that differ from the code default to keep the table sparse). Read-only seats throw
+    /// Atomically replaces the fleet scope's overrides: delete every fleet row, then upsert the supplied ones (pass only
+    /// collectors that differ from the code default to keep the table sparse). Read-only seats throw
     /// <see cref="ViewerReadOnlyException"/>.
     /// </summary>
     public Task ReplaceFleetSchedulesAsync(IEnumerable<CollectorScheduleRow> rows, CancellationToken cancellationToken = default) =>
@@ -335,22 +283,10 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
         ReplaceScheduleScopeAsync(serverId, rows, Array.Empty<CollectorRunTimeChange>(), clearScopeRunTimes: false, cancellationToken);
 
     /// <summary>
-    /// Reverts EVERY server's per-server schedule override back to the fleet/default schedule (the "Apply Default to All" bulk
-    /// reset) — the fleet-scale shortcut over reverting one server at a time. Deletes all per-server schedule rows AND all
-    /// per-server run times (#4938), in ONE transaction, and leaves the fleet-wide (<c>server_id IS NULL</c>) rows of both tables
-    /// in place: a server's run time is part of its override, and a reset means back to the shipped defaults, which have no
-    /// fixed time. Returns the rows removed from each table, counted apart (<see cref="CollectorScheduleResetCounts"/>), so the
-    /// editor can say how many schedule overrides and how many run times it reset. The schedule rows go first, so a failure
-    /// in the run-time delete leaves the schedule rows in place too. The V17 <c>trg_bump_collector_schedules</c> trigger and the
-    /// run-time table's own bump <c>config_version</c> on the DELETE, so the service re-resolves schedules on its next sweep
-    /// (same reload path as <see cref="ReplaceServerSchedulesAsync"/>).
-    ///
-    /// <para>A read-only seat (42501) throws <see cref="ViewerReadOnlyException"/>, and a missing table or column (42P01,
-    /// 42703) throws <see cref="ViewerSchemaSkewException"/>. A store below V160 has no run-time table and so no run times to
-    /// remove: that half is skipped there and the schedule rows are still reset.</para>
-    ///
-    /// <para>A viewer released before the run-time table existed deletes the schedule rows only, so a run time set by this
-    /// viewer survives a reset done in an older one.</para>
+    /// "Apply Default to All": deletes all per-server schedule rows and run times (#4938) in one transaction, schedule
+    /// rows first, keeping fleet rows. Returns the rows removed from each table.
+    /// <para>42501 throws <see cref="ViewerReadOnlyException"/>, 42P01 or 42703 <see cref="ViewerSchemaSkewException"/>.
+    /// Below V160 only the schedule rows reset. An older viewer's reset leaves run times in place.</para>
     /// </summary>
     public async Task<CollectorScheduleResetCounts> ResetAllServerSchedulesAsync(CancellationToken cancellationToken = default)
     {
@@ -382,12 +318,10 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
         }
     }
 
-    /// <summary>One run-time delete on the caller's connection and transaction (#4938), for a scope, one server or every server
-    /// (<paramref name="deleteSql"/>, with <paramref name="serverId"/> bound as $1 when the statement takes it), and the rows it
-    /// removed. A store below V160 has no run-time table, which is no run times to remove: the table is asked of the catalog first
-    /// (<see cref="CollectorRunTimeTableExistsSql"/>), because a failed statement would abort the caller's transaction and the
-    /// 42P01 could not be caught and carried on from, and a store without it removes 0. Every other failure propagates for the
-    /// caller's own mapping.</summary>
+    /// <summary>One run-time delete on the caller's connection and transaction (#4938), for a scope
+    /// (<paramref name="deleteSql"/>, with <paramref name="serverId"/> bound as $1 when it takes one), returning the rows removed.
+    /// A store below V160 removes 0: the table is asked of the catalog first (<see cref="CollectorRunTimeTableExistsSql"/>)
+    /// because a failed statement would abort the transaction and the 42P01 could not be caught. Any other failure propagates.</summary>
     private static async Task<int> DeleteRunTimesAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string deleteSql, int? serverId, CancellationToken cancellationToken)
     {
@@ -414,11 +348,9 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
         return await delete.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>One scope's schedule rows, and with <paramref name="runTimeChanges"/> the run times too (#4938), in ONE transaction
-    /// on one connection. The schedule statements are the released viewers' own, unchanged; the run-time statements run first
-    /// and only when there are changes, so a store without the run-time table still saves a Save that changed no run time. A
-    /// schedule Reset (<paramref name="clearScopeRunTimes"/>) deletes the scope's run-time rows ahead of those changes, in the same
-    /// transaction.</summary>
+    /// <summary>One scope's schedule rows, and with <paramref name="runTimeChanges"/> the run times too (#4938), in one
+    /// transaction. Run-time statements run first and only when there are changes, so a store without the run-time table still
+    /// saves a Save that changed no run time. <paramref name="clearScopeRunTimes"/> deletes the scope's run-time rows ahead of them.</summary>
     private async Task ReplaceScheduleScopeAsync(
         int? serverId, IEnumerable<CollectorScheduleRow> rows, IReadOnlyList<CollectorRunTimeChange> runTimeChanges,
         bool clearScopeRunTimes, CancellationToken cancellationToken)
@@ -504,13 +436,9 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
 }
 
 /// <summary>
-/// One <c>config.config_collector_schedules</c> override row as the viewer authors + reads it — the twin of
-/// the service's <c>ScheduleOverride</c>. <see cref="ServerId"/> NULL = fleet-wide; a NULL
-/// <see cref="FrequencyMinutes"/>/<see cref="RetentionDays"/> falls through to the next resolution level (the
-/// service's per-column layering). The editor works in effective values and only emits rows for collectors
-/// that carry an actual override. <see cref="Databases"/> is the V125 per-collector allow-list (#3477):
-/// null = column NULL (falls through), empty = the explicit "no scope" that stops the fall-through,
-/// non-empty = collect only those databases (<c>excludedDatabases</c> still wins downstream).
+/// One override row, the twin of the service's <c>ScheduleOverride</c>. <see cref="ServerId"/> NULL = fleet-wide.
+/// A NULL value falls through. <see cref="Databases"/> (#3477): null falls through, empty stops the fall-through,
+/// else only those databases (<c>excludedDatabases</c> still wins).
 /// </summary>
 public sealed record CollectorScheduleRow(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RetentionDays, bool? Enabled, IReadOnlyList<string>? Databases = null, int? RunAtMinute = null)
     : PerformanceMonitor.Collectors.IScheduleFrequencyOverride;
@@ -518,8 +446,8 @@ public sealed record CollectorScheduleRow(int? ServerId, string CollectorName, i
 /// <summary>
 /// One <c>config.config_collector_run_times</c> row as the viewer reads it (#4938): the time of day a collector that runs
 /// once a day or less often starts. <see cref="ServerId"/> NULL = fleet-wide. <see cref="RunAtMinute"/> is minutes after
-/// midnight on the monitored server's own clock (0-1439), or -1 on a server row for "no fixed time on this server", which
-/// stops a fleet-wide time for that server only. No row is no run time at that level.
+/// midnight on the monitored server's clock (0-1439), or -1 on a server row for "no fixed time on this server", which stops
+/// a fleet-wide time for that server only. No row is no run time at that level.
 /// </summary>
 public sealed record CollectorRunTimeRow(int? ServerId, string CollectorName, int RunAtMinute);
 
@@ -530,9 +458,8 @@ public sealed record CollectorRunTimeRow(int? ServerId, string CollectorName, in
 public sealed record CollectorRunTimeChange(int? ServerId, string CollectorName, int? RunAtMinute);
 
 /// <summary>
-/// What "Apply Default to All Servers" removed (#4938), each kind counted on its own: <see cref="ScheduleOverrides"/> is the
-/// per-server rows of <c>config.config_collector_schedules</c> and <see cref="RunTimes"/> the per-server rows of
-/// <c>config.config_collector_run_times</c> (0 on a store below V160, which has no such table). The editor's status line
-/// names each, so a reset of run times alone does not read as a reset of schedule overrides.
+/// What "Apply Default to All Servers" removed (#4938): <see cref="ScheduleOverrides"/> counts per-server rows of
+/// <c>config.config_collector_schedules</c> and <see cref="RunTimes"/> per-server rows of <c>config.config_collector_run_times</c>
+/// (0 on a store below V160). Counted apart so the status line can name each.
 /// </summary>
 public sealed record CollectorScheduleResetCounts(int ScheduleOverrides, int RunTimes);

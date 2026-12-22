@@ -26,17 +26,13 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The alert admin writes an operator used to do only in the Viewer or the web dashboard (#6231 part C): create and edit a
-/// notification route, dismiss alert history, and the restore that undoes a dismiss. A route is written through the store's own
-/// <c>config.create_notification_route</c>, <c>config.update_notification_route</c> and <c>config.set_notification_route_destinations</c>
-/// functions, because the <c>mcp</c> login holds no INSERT on the table and no read or write on a destination column. Both tools can set
-/// a route's own destinations (Slack, Teams, a generic webhook, PagerDuty, email recipients), with the Viewer's own rules
-/// (<see cref="NotificationRouteWriter"/>): the service seals each webhook value for the route's own row, in the transaction that creates
-/// or edits the route. Update changes the match or scope only on a route with no explicit agent setting; the store function refuses the
-/// rest, in plain words. An answer shows a route the way <c>get_notification_routes</c> does (channels by name) and a destination as saved
-/// or none (with the host for Teams and Slack only) and the recipient list in full, never a URL or key. Every tool here is in
-/// <see cref="DarlingMcpWritePolicy.WriteTools"/> (served only with <c>mcp.allowWrites</c> and a token) and in
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/> (an agent working an alert can never call it).
+/// The alert admin writes (#6231): create and edit a notification route, dismiss alert history, and restore a dismiss. A route is
+/// written through <c>config.create_notification_route</c>, <c>config.update_notification_route</c> and
+/// <c>config.set_notification_route_destinations</c>, because the <c>mcp</c> login holds no INSERT on the table and no access to a
+/// destination column. The service seals each webhook value for the route's own row (<see cref="NotificationRouteWriter"/>) in the
+/// transaction that writes the route. Update changes the match or scope only on a route with no explicit agent setting.
+/// An answer never shows a URL or key. Every tool here is in <see cref="DarlingMcpWritePolicy.WriteTools"/> (served only with
+/// <c>mcp.allowWrites</c> and a token) and <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
 /// </summary>
 public sealed partial class DarlingMcpAlertTools
 {
@@ -181,6 +177,8 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", ex.Message);
             }
 
+            /* #12001: after the write, so a refusal costs no read and a failed read cannot fail a write that went through. */
+            var matchNote = await UnknownMatchNoteAsync(postgres, match, cancellationToken);
             var fields = "metric_match, enabled, scope, send_resolutions, fallback_route_id, severities, report_notice, slack_bot_channel" + (change is { Fields.Count: > 0 } ? ", " + DestinationFieldNames(change) : "")
                 + (agent.Any ? ", " + string.Join(", ", agent.Columns) : "");
             LogRouteWrite(logger, "create_notification_route", CallerOf(), routeId, fields);
@@ -195,7 +193,7 @@ public sealed partial class DarlingMcpAlertTools
                     ? "The route sends to the destinations set on it. A channel it sets nothing for goes where it went before: to the next matching route that sets that channel, else to the channels configured in Settings > Notifications."
                     : "The route has no destinations of its own, so each channel goes where it went before: to the next matching route that sets that channel, else to the channels configured in Settings > Notifications. Set the route's own destinations with update_notification_route or in the Viewer.",
                 undo = new { tool = "delete_notification_route", arguments = new { route_id = routeId } },
-                note = "The service picks the route up on its next collection sweep.",
+                note = "The service picks the route up on its next collection sweep." + (matchNote is null ? "" : " " + matchNote),
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -535,6 +533,8 @@ public sealed partial class DarlingMcpAlertTools
 
             var changedFields = columns.Concat(change is { Fields.Count: > 0 } ? change.Fields : Array.Empty<string>()).Concat(agent.Columns).ToList();
             LogRouteWrite(logger, "update_notification_route", CallerOf(), route_id, string.Join(", ", changedFields));
+            /* #12001: only when this call changed the match, and after the write (see the create). */
+            var matchNote = columns.Contains("metric_match") ? await UnknownMatchNoteAsync(postgres, match, cancellationToken) : null;
             var stored = (await store.LoadSummariesAsync(cancellationToken)).FirstOrDefault(r => r.RouteId == route_id);
             return JsonSerializer.Serialize(new
             {
@@ -543,6 +543,7 @@ public sealed partial class DarlingMcpAlertTools
                 previous = RouteWritePayload(existing),
                 changed = changedFields,
                 destinations = DestinationsPayload(change),
+                note = matchNote,
                 undo = new
                 {
                     tool = "update_notification_route",
@@ -562,11 +563,10 @@ public sealed partial class DarlingMcpAlertTools
         }
     }
 
-    /// <summary>The agent fields a route write carries (#6542 part 2): each null keeps the stored value. The fallback goes through
-    /// config.update_notification_route with the match, scope and flags. <paramref name="ClearLevel"/> (L5 of the #6593 review) puts the
-    /// level back to Inherit (NULL) and keeps the limits, as the Viewer's route window saves an Inherit.</summary>
-    /// <para><paramref name="ActionApproval"/> and <paramref name="SinglePerson"/> (#7109) are the route's approval columns: MCP sets the first only
-    /// to required and the second only to false (<see cref="ApprovalRouteRefusal"/>, and the agent function again under the row's lock).</para>
+    /// <summary>The agent fields a route write carries (#6542): each null keeps the stored value.
+    /// <paramref name="ClearLevel"/> puts the level back to Inherit (NULL) and keeps the limits, as the Viewer's route window does.
+    /// <paramref name="ActionApproval"/> and <paramref name="SinglePerson"/> (#7109) are the route's approval columns: MCP sets the first only
+    /// to required and the second only to false (<see cref="ApprovalRouteRefusal"/>, and the agent function again under the row's lock).</summary>
     internal sealed record RouteAgentRequest(int? Level, int? PerHour, int? PerDay, int? LeaseMinutes, int? ExpiryMinutes, bool ClearLevel = false,
         string? ActionApproval = null, bool? SinglePerson = null)
     {
@@ -617,9 +617,9 @@ public sealed partial class DarlingMcpAlertTools
         Outcome("refused", $"{tool} sets a route's agent fields only for an operator token (a named operator token, or the single token with mcp.allowWrites). Set them in the Viewer's Settings window or on the web dashboard.");
 
     /// <summary>
-    /// The check an operator token's agent fields get before anything is written (#6542 part 2): a named operator token only (MCP is full
-    /// admin, so it sets levels 0 to 3 and changes a route at any level), then <see cref="NotificationRouteWriter.Validate"/> (the Viewer's save rules) over the route as it would be.
-    /// Null when the write may go on. The agent function checks the same again under the row's lock.
+    /// The check an operator token's agent fields get before anything is written (#6542): a named operator token only (MCP sets levels 0 to 3
+    /// at any level), then <see cref="NotificationRouteWriter.Validate"/> over the route as it would be. Null when the write may go on.
+    /// The agent function checks the same again under the row's lock.
     /// </summary>
     internal static string? AgentFieldRefusal(RouteAgentRequest agent, NotificationRouteDraft draft, string? operatorActor, string tool)
     {
@@ -792,6 +792,29 @@ public sealed partial class DarlingMcpAlertTools
     /// any spelling of the every-analysis-finding match is <c>Analysis: *</c> (#7999).</summary>
     internal static string NormalizeRouteMatch(string? match) => NotificationRouteKinds.MatchToSave(null, match);
 
+    /// <summary>#12001: the sentence a route write adds when its exact-name match is no known metric and no stored custom rule's
+    /// <c>Custom:&lt;id&gt;</c> name, or null. The route is saved either way: a custom rule or an external source can use any name. The
+    /// rules are read only for a <c>Custom:</c> match, the one shape the store decides. Called after the write has committed: a read that
+    /// fails (not a cancellation) gives no note, never a failed write.</summary>
+    internal static async Task<string?> UnknownMatchNoteAsync(NpgsqlDataSource postgres, string match, CancellationToken cancellationToken)
+    {
+        try
+        {
+            IEnumerable<string>? customNames = null;
+            if (match.TrimStart().StartsWith("Custom:", StringComparison.OrdinalIgnoreCase))
+            {
+                var rules = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListAsync(cancellationToken);
+                customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
+            }
+
+            return NotificationRouteKinds.UnknownMetricNote(match, customNames);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     private const string SeveritiesHelp = "critical, warning or both; both is the default and takes every alert. An alert that is not Critical counts as Warning, except a recovery delivered as an alert of its own (Server Restored, AG Replica Reconnected), which is routed at the tier of the firing it closes. A route whose filter excludes an alert does not match it, and matching goes on to the next route and ends at the default channels";
 
     /// <summary>The severity filter word (#6928): critical, warning or both, any case. Blank is both. Anything else is refused with the sentence returned.</summary>
@@ -945,9 +968,8 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The status a dismiss answers with (#6455): <c>dismissed</c> only when it dismissed a row. A call whose keys name no row is
-    /// <c>not_found</c>, and one whose rows were all dismissed already is <c>unchanged</c>, so a success word never sits on a call that
-    /// changed nothing.
+    /// The status a dismiss answers with (#6455): <c>dismissed</c> only when it dismissed a row, <c>not_found</c> when the keys name no row,
+    /// and <c>unchanged</c> when all were dismissed already.
     /// </summary>
     internal static string DismissStatus(AlertDismissOutcome outcome) =>
         outcome.Dismissed > 0 ? "dismissed" : outcome.Known == 0 ? "not_found" : "unchanged";

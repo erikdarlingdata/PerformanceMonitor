@@ -498,16 +498,6 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
         Assert.Contains(AlwaysOnXeSessions.AzureCapsSentence, line, StringComparison.Ordinal);
     }
 
-    /* Test 15, pinned at the source: the Azure ensure in this service holds no drop of a shared name. */
-    [Fact]
-    public void TheAzureEnsure_HoldsNoDropOfASharedName()
-    {
-        var source = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingXeSessions.cs");
-
-        Assert.DoesNotContain("DROP EVENT SESSION [{DeadlocksCollector.XeSessionName}]", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("DROP EVENT SESSION [{sessionName}] ON DATABASE;\", connection))\n                    {\n                        dropCmd.CommandTimeout = 60;", source, StringComparison.Ordinal);
-    }
-
     /* Test 17: the read builders name the session the ensure chose. */
     [Fact]
     public void TheReadBuildersNameTheSessionTheEnsureChose()

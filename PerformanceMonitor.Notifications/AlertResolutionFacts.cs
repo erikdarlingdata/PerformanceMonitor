@@ -13,10 +13,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// What one alert resolution says on every channel (#5825): the server, the alert that cleared, when it fired and
-/// cleared, how long it lasted, the last value its fire sent, the resolution's own message and the fire's triage link.
-/// The email renders <see cref="Rows"/> as its data table; Teams, Slack, the generic webhook and the PagerDuty resolve
-/// carry <see cref="DetailText"/> as their detail prose, beside the card's own Server fact.
+/// What one alert resolution says on every channel (#5825). Email renders <see cref="Rows"/> as its table. Teams, Slack, the
+/// generic webhook and the PagerDuty resolve carry <see cref="DetailText"/>.
 /// </summary>
 /// <param name="Title">The resolution's own name, such as "CPU Resolved": the headline.</param>
 /// <param name="AlertName">The alert that cleared, as it fired (its firing metric name).</param>

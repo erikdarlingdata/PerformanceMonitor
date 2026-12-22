@@ -20,45 +20,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's OWN per-statement timings (#3899): <c>pg_stat_statements</c> in the store's database, and the
-/// reader functions the least-privilege roles call to rank them. Field reports that "the web viewer / MCP
-/// tools are slow" could not be answered from anything the product recorded; with this they are a ranked list
-/// split by the role that ran each statement. On a managed or compose store those roles are the surfaces:
-/// <c>viewer</c> is the web viewer, remote read-only Darling Viewer seats and the service's custom-alert rule
-/// evaluation, <c>mcp</c> is MCP tools, <c>admin</c> is the local Darling Viewer and its Settings window, and the
-/// owner is the service's collection, maintenance and alerting. A bring-your-own store runs a web or MCP host
-/// without a login of its own (#3914) as the owner, so there everything it ran is counted under the owner.
-///
-/// <para><b>Runtime setup, not a migration.</b> The same posture as <see cref="TimescaleSupport"/>: the store
-/// must work with or without the module, so nothing here bumps the schema version or gates a viewer. The
-/// managed store preloads the library through the conf's v13 block. <see cref="EnsureAsync"/> is a step of the
-/// store-object convergence list (#3817), so it runs at every start and again on the hourly store-maintenance
-/// tick, on every store shape (#3913). It is idempotent, and it leaves any store that cannot have the module in a named state that
-/// <c>get_store_query_stats</c> reports with its remedy.</para>
-///
-/// <para><b>Why a SECURITY DEFINER function.</b> The view shows every role's statement statistics to anyone,
-/// but the TEXT only to superusers, members of <c>pg_read_all_stats</c>, or the role that ran it. Granting
-/// <c>pg_read_all_stats</c> to the reader roles would also hand them every live session's query text in
-/// <c>pg_stat_activity</c>. The function returns only this database's statements, normalized (constants are
-/// replaced with <c>$n</c> in the text the view stores), and shows the text only of normalized DML
-/// (<see cref="ReadableStatementPattern"/>, #3915) that <see cref="SensitiveStatementPattern"/> does not name,
-/// so the one thing the reader roles gain is the ranking this exists for. The definer needs the
-/// text itself: a store owner that is neither a superuser nor a <c>pg_read_all_stats</c> member reads other
-/// roles' rows as <c>&lt;insufficient privilege&gt;</c>, which <c>get_store_query_stats</c> reports. The #3334
-/// resolve function is the precedent for the shape.</para>
-///
-/// <para><b>Secrets never reach the reader.</b> The module records a utility statement's text without
-/// normalizing its literals (measured on the bundled 18.4 / 1.12), so an <c>ALTER ROLE ... PASSWORD '...'</c>
-/// is kept verbatim. The service's own provisioning sends SCRAM-SHA-256 verifiers rather than passwords
-/// (#3910), but an operator's role DDL, or a bring-your-own store's provisioning script, can still carry
-/// one. The conf's v13 block sets
-/// <c>pg_stat_statements.track_utility = off</c>, so a managed store records no utility statement at all. Two
-/// guards stand behind it, for a store that tracks utility statements anyway: the reader shows the text of
-/// normalized DML only (every other statement keeps its timings and reads as <see cref="WithheldText"/>), and
-/// every pass that may reset entries removes the ones <see cref="SensitiveStatementPattern"/> names from the
-/// view. The pattern holds no backslash and both functions pin <c>standard_conforming_strings</c>, because a
-/// string-body SQL function is parsed when it is CALLED, under the caller's settings: #3904's review showed a
-/// backslash pattern switched off by one <c>SET standard_conforming_strings = off</c> from any grantee.</para>
+/// The store's own per-statement timings (#3899): <c>pg_stat_statements</c> and the reader functions the least-privilege roles call,
+/// split by role. Runtime setup, not a migration: <see cref="EnsureAsync"/> runs at every start and hourly, and an unavailable
+/// module is left in a named state (#3817, #3913).
+/// <para>A SECURITY DEFINER function, because granting <c>pg_read_all_stats</c> would also expose every session's query text. It shows
+/// text only for normalized DML (<see cref="ReadableStatementPattern"/>, #3915) that <see cref="SensitiveStatementPattern"/> does not
+/// name.</para>
+/// <para>Secrets: utility statements keep their literals, including passwords, so the conf turns <c>track_utility</c> off and the reader
+/// and
+/// scrub guard stores that track them anyway. The pattern holds no backslash and both functions pin <c>standard_conforming_strings</c>,
+/// because a caller's <c>SET</c> would otherwise disable a backslash pattern at call time (#3904).</para>
 /// </summary>
 public static class StoreStatementStats
 {
@@ -74,10 +45,8 @@ public static class StoreStatementStats
     public const string InfoFunctionName = "store_statement_stats_info";
 
     /// <summary>
-    /// The reader the store's own statement history takes its snapshot from (#9410): the same rows as <see cref="FunctionName"/>, without the
-    /// statement text, plus the four write counters. A new function beside the old one because <c>CREATE OR REPLACE</c> cannot change a function's
-    /// result columns, so widening the old one would make an older build's setup fail until someone dropped it by hand. The older build keeps
-    /// calling the old function, which this one never touches.
+    /// The reader the store's statement history snapshots from (#9410): the rows of <see cref="FunctionName"/> without text, plus the four
+    /// write counters. It is a new function because <c>CREATE OR REPLACE</c> cannot change result columns, and an older build keeps calling the old one.
     /// </summary>
     public const string WriteCounterFunctionName = "store_statement_stats_v2";
 
@@ -92,26 +61,17 @@ public static class StoreStatementStats
     public static readonly Version InfoViewVersion = new(1, 9);
 
     /// <summary>
-    /// The only statements whose TEXT the reader returns (#3915): normalized DML. After any leading whitespace
-    /// and parentheses, the statement is a SELECT, INSERT, UPDATE, DELETE, MERGE, WITH, VALUES or TABLE, and
-    /// pg_stat_statements has replaced every constant in it with <c>$n</c>, so its text carries no value. A
-    /// statement that OPENS with a comment is not shown (#3920's review): a comment-aware pattern read a DML
-    /// keyword inside the comment (<c>-- update settings</c> then <c>ALTER SYSTEM ...</c>) and could not follow
-    /// PostgreSQL's nested block comments, and no statement the service sends opens with one. Every other statement (a utility statement, recorded only while <c>track_utility</c> is on, whose
-    /// literals are kept as typed) keeps its timings in the ranking and reads as <see cref="WithheldText"/>.
-    /// An ALLOWLIST since #3915's review: the blocklist before it missed comment-split role DDL
-    /// (<c>ALTER/**/ROLE</c>), connection strings in a DO body, and secret settings that are not called
-    /// "password". A case-insensitive PostgreSQL regular expression with no backslash, so it means the same
-    /// under either <c>standard_conforming_strings</c> setting.
+    /// The only statements whose TEXT the reader returns (#3915): normalized DML, after leading whitespace and parentheses. A statement
+    /// that opens with a comment is withheld, since a pattern cannot follow nested comments (#3920). An allowlist because a blocklist
+    /// misses comment-split role DDL, DO-body connection strings and oddly named secrets. No backslash, so it is setting-independent.
     /// </summary>
     public const string ReadableStatementPattern =
         "^[[:space:](]*(select|insert|update|delete|merge|with|values|table)[[:>:]]";
 
     /// <summary>
-    /// A SELECT ... INTO, which is <c>CREATE TABLE AS</c>: a utility statement that pg_stat_statements before
-    /// PostgreSQL 16 records with its constants as typed (measured on 18: <c>SELECT $1 AS pw INTO TEMP t</c>).
-    /// The reader withholds a SELECT- or WITH-led statement naming <c>INTO</c> on a server older than 16, which
-    /// also withholds a <c>WITH ... INSERT INTO</c> there; its timings still rank.
+    /// A SELECT ... INTO, which is <c>CREATE TABLE AS</c>: before PostgreSQL 16 pg_stat_statements records it as a utility statement
+    /// with its constants as typed (measured on 18: <c>SELECT $1 AS pw INTO TEMP t</c>). The reader withholds a SELECT- or WITH-led
+    /// statement naming <c>INTO</c> on a server older than 16, which also withholds <c>WITH ... INSERT INTO</c> there. Timings still rank.
     /// </summary>
     public const string SelectIntoPattern =
         "^[[:space:](]*(select|with)[[:>:]].*[[:<:]]into[[:>:]]";
@@ -125,15 +85,10 @@ public static class StoreStatementStats
     public const string InsufficientPrivilegeText = "<insufficient privilege>";
 
     /// <summary>
-    /// The statements whose text can carry a credential, as a case-insensitive PostgreSQL regular expression.
-    /// The SCRUB removes these from the view, for every other reader of it on the cluster; the reader function
-    /// uses <see cref="ReadableStatementPattern"/>, an allowlist, and this as a second guard on DML whose
-    /// comments carry one (pg_stat_statements keeps comments verbatim).
-    ///
-    /// <para><b>The one definition, shared (#4348).</b> This is <see cref="PgSensitiveStatementFilter.SensitiveStatementPattern"/>
-    /// — the same rule <c>PgStatementText</c> and <c>PgBlockingCollector</c> apply to a monitored target's
-    /// statement text, so the store and every collector agree on what counts as sensitive. This alias exists so
-    /// existing call sites and tests naming <c>StoreStatementStats.SensitiveStatementPattern</c> keep working.</para>
+    /// The statements whose text can carry a credential, as a case-insensitive PostgreSQL regular expression. The SCRUB removes these from the
+    /// view, and the reader uses it as a second guard beside <see cref="ReadableStatementPattern"/> for DML whose comments carry one
+    /// (pg_stat_statements keeps comments verbatim). It is <see cref="PgSensitiveStatementFilter.SensitiveStatementPattern"/>, shared with
+    /// <c>PgStatementText</c> and <c>PgBlockingCollector</c> so the store and collectors agree (#4348).
     /// </summary>
     public const string SensitiveStatementPattern = PerformanceMonitor.Collectors.PgSensitiveStatementFilter.SensitiveStatementPattern;
 
@@ -163,16 +118,9 @@ public static class StoreStatementStats
     }
 
     /// <summary>
-    /// Whether the module ships with this installation, whether the extension is installed, whether this role
-    /// is a superuser (needed to install it and to scrub) or can read every role's statement text, whether the
-    /// library is loaded, and whether utility statements are tracked.
-    ///
-    /// <para>"Loaded" is read from <c>pg_settings</c>: the module's own settings appear there only once the
-    /// library is loaded, and a placeholder that a conf line or a <c>SET</c> made before it loaded is hidden
-    /// from the view (measured on 18.4). That works for any role. The first version read
-    /// <c>shared_preload_libraries</c> instead, which needs <c>pg_read_all_settings</c>, and a <c>CASE</c> did
-    /// not protect the read: the planner evaluates it while estimating <c>unnest</c>'s rows, so a role without
-    /// that membership failed the whole probe (#3904's review).</para>
+    /// Whether the module ships and is installed, whether this role can install, scrub or read all text, whether the library is loaded and
+    /// utility tracking is on. "Loaded" comes from <c>pg_settings</c>, which any role can read. <c>shared_preload_libraries</c> needs
+    /// <c>pg_read_all_settings</c>, and a <c>CASE</c> does not protect the read from the planner (#3904).
     /// </summary>
     public const string ProbeSql = @"
 SELECT
@@ -218,23 +166,12 @@ JOIN pg_catalog.pg_namespace AS n
 WHERE e.extname = 'pg_stat_statements'";
 
     /// <summary>
-    /// The reader function (#3899) and its <see cref="InfoFunctionName"/> companion, each with the mandatory
-    /// <c>REVOKE ... FROM PUBLIC</c> (a new function is executable by PUBLIC by default). Definer-safe by
-    /// construction: owned by whoever runs it (the store owner), <c>search_path</c> pinned to
-    /// <c>pg_catalog, pg_temp</c> with every other reference schema-qualified, <c>standard_conforming_strings</c>
-    /// pinned on (the body is parsed at call time under the caller's settings otherwise), no dynamic SQL, and no
-    /// parameters. Scoped to the current database. EVERY row is returned, so every statement's timings rank;
-    /// the TEXT is returned only for normalized DML (<see cref="ReadableStatementPattern"/>) that
-    /// <see cref="SensitiveStatementPattern"/> does not name, and reads as <see cref="WithheldText"/> otherwise.
-    /// A row whose text is NULL (the module could not read its text file) stays NULL; a row whose role has
-    /// since been dropped is kept under the role's oid. The dollar-quote tags are chosen so no schema name can
-    /// close a body early.
-    ///
-    /// <para><paramref name="withInfoView"/> is false on extension 1.8, which has no
-    /// <c>pg_stat_statements_info</c>: the info reader then answers nulls rather than failing the batch, and
-    /// the next pass after <c>ALTER EXTENSION ... UPDATE</c> replaces it with the real body. Column names are
-    /// the reader's contract; <c>total_plan_ms</c> is zero unless <c>pg_stat_statements.track_planning</c> is
-    /// on, which the store leaves at its default.</para>
+    /// The reader function (#3899) and its <see cref="InfoFunctionName"/> companion, each with the mandatory <c>REVOKE ... FROM PUBLIC</c>,
+    /// since new functions are executable by PUBLIC. Definer-safe: pinned <c>search_path</c> and <c>standard_conforming_strings</c>,
+    /// no dynamic SQL, no parameters. Every row is returned, but TEXT only for normalized DML that
+    /// <see cref="SensitiveStatementPattern"/> does not name, else <see cref="WithheldText"/>. Dollar-quote tags are chosen so no schema
+    /// name can close a body early.
+    /// <para><paramref name="withInfoView"/> is false on extension 1.8, which has no <c>pg_stat_statements_info</c>.</para>
     /// </summary>
     public static string BuildFunctionSql(string configSchema, string extensionSchema, bool withInfoView = true)
     {
@@ -323,9 +260,8 @@ REVOKE ALL ON FUNCTION {config}.{InfoFunctionName}() FROM PUBLIC;";
     }
 
     /// <summary>
-    /// The write-counter reader (<see cref="WriteCounterFunctionName"/>, #9410), built with the same guards as <see cref="BuildFunctionSql"/>: owned by
-    /// whoever runs it, <c>search_path</c> and <c>standard_conforming_strings</c> pinned, scoped to the current database, every row returned.
-    /// It returns no statement text, so it needs no text filter. Call counts and times are the extension's own, summed by the history snapshot.
+    /// The write-counter reader (<see cref="WriteCounterFunctionName"/>, #9410), built with the same guards as <see cref="BuildFunctionSql"/>.
+    /// It returns no statement text, so it needs no text filter.
     /// </summary>
     public static string BuildWriteCounterFunctionSql(string configSchema, string extensionSchema)
     {
@@ -385,9 +321,8 @@ REVOKE ALL ON FUNCTION {config}.{WriteCounterFunctionName}() FROM PUBLIC;";
     }
 
     /// <summary>
-    /// <c>GRANT EXECUTE</c> on the reader functions to each of <paramref name="roles"/> that EXISTS. A BYO store
-    /// has no <c>mcp</c> role and may have renamed the others, so a missing role is skipped rather than failing
-    /// the grant for the rest.
+    /// <c>GRANT EXECUTE</c> on the reader functions to each of <paramref name="roles"/> that EXISTS. A BYO store has no <c>mcp</c> role and may
+    /// have renamed the others, so a missing role is skipped and does not fail the grant for the rest.
     /// </summary>
     public static string BuildGrantSql(string configSchema, IReadOnlyList<string> roles)
     {
@@ -395,12 +330,10 @@ REVOKE ALL ON FUNCTION {config}.{WriteCounterFunctionName}() FROM PUBLIC;";
     }
 
     /// <summary>
-    /// Takes from PUBLIC the SELECT the extension's install script gives on its views, and EXECUTE on the functions behind them
-    /// (#5654), so a login that holds nothing else (an external alert source login) cannot read every role's statement
-    /// statistics, then gives the same SELECT and EXECUTE to <c>pg_read_all_stats</c>, which <c>pg_monitor</c> includes. A
-    /// login with that role keeps reading the statistics of the database this store lives in when it monitors that database as
-    /// a PostgreSQL target. The readers are the SECURITY DEFINER functions above, run as their owner, so they are unaffected. A
-    /// role that may not revoke or grant them (not the extension's owner) gets a warning from the server and changes nothing.
+    /// Takes from PUBLIC the SELECT the extension's install script gives on its views and EXECUTE on the functions behind them (#5654), so a
+    /// login that holds nothing else (an external alert source login) cannot read every role's statement statistics, then gives the same
+    /// to <c>pg_read_all_stats</c>, which <c>pg_monitor</c> includes. The readers are SECURITY DEFINER and unaffected. A role that may not revoke
+    /// or grant (not the extension's owner) gets a server warning and changes nothing.
     /// </summary>
     public static string BuildRevokePublicSql(string extensionSchema, bool withInfoView)
     {
@@ -420,23 +353,16 @@ GRANT EXECUTE ON FUNCTION {schema}.pg_stat_statements_info() TO pg_read_all_stat
     }
 
     /// <summary>
-    /// The text of the warning the service logs, and <c>tools/provision-roles.sql</c> raises, when PUBLIC still reads
-    /// <c>pg_stat_statements</c> after the revoke (#5654). A <c>pg_catalog.format</c> string: the extension's schema, its
-    /// owner twice, then the statements that owner runs. Both sides build it from this text, so the two say the same.
+    /// The warning the service logs, and <c>tools/provision-roles.sql</c> raises, when PUBLIC still reads <c>pg_stat_statements</c> after the
+    /// revoke (#5654). A <c>pg_catalog.format</c> string: the extension's schema, its owner twice, then the statements that owner runs.
     /// </summary>
     public const string PublicReadsWarningFormat =
         "Statement statistics: PUBLIC can still read %s.pg_stat_statements, so every login that may connect to this database reads the statement statistics of every role, the external alert source logins included. Only the owner of the extension, %s, or a superuser can revoke that. Have %s run, in this database: %s";
 
     /// <summary>
-    /// One row about the extension's grants (#5654), or no row when it is not installed. <c>may_change</c>: this role may
-    /// revoke and grant on the view (a superuser, or a role with the privileges of the view's owner); any other role gets an
-    /// ERROR from REVOKE when it holds nothing on the view, so the setup leaves the grants alone. <c>statements</c>: the
-    /// revoke from PUBLIC and the grants to <c>pg_read_all_stats</c> and to every store owner that is not a superuser and
-    /// does not own the view (the owner of <c>config.config_monitored_servers</c> and of the reader functions, which run as
-    /// their owner and read the view with its privileges). <c>warning</c>: <see cref="PublicReadsWarningFormat"/> filled
-    /// in when PUBLIC still holds SELECT on either view or EXECUTE on either function behind them, else NULL. $1 is the
-    /// config schema. Every name is <c>pg_catalog</c>-qualified, and the objects are found by name in <c>pg_class</c>, not
-    /// with <c>to_regclass</c>, which needs USAGE on the schema it looks in.
+    /// One row about the extension's grants (#5654), or none when it is not installed. <c>may_change</c>: this role may REVOKE and GRANT on
+    /// the view (others get an ERROR). <c>warning</c> is filled when PUBLIC still holds rights on a view or function. $1 is the config
+    /// schema. Objects are found in <c>pg_class</c>, not <c>to_regclass</c>, which needs USAGE on the schema.
     /// </summary>
     public const string PublicReadsSql = @"
 WITH ext AS
@@ -574,13 +500,10 @@ DO {tag}{body}{tag};";
     }
 
     /// <summary>
-    /// Removes this database's statements that <see cref="SensitiveStatementPattern"/> names from the view and
-    /// returns how many entries went: the scrub behind <c>track_utility = off</c>, for a store that tracks
-    /// utility statements anyway (a bring-your-own store's default, or one that loaded the module before the
-    /// v13 block). Scoped to the CURRENT database like the reader, so a superuser service login on a shared
-    /// cluster never resets another database's entries. An entry whose query id is 0 is left alone, because a
-    /// reset with query id 0 means "every statement of that role", and the reader refuses its text anyway. Needs
-    /// the library loaded and the right to call <c>pg_stat_statements_reset</c> (superuser by default).
+    /// Removes this database's statements that <see cref="SensitiveStatementPattern"/> names from the view and returns how many went: the
+    /// scrub behind <c>track_utility = off</c>, for a store that tracks utility statements anyway. Scoped to the CURRENT database, so a
+    /// superuser login on a shared cluster never resets another database's entries. An entry whose query id is 0 is left alone, because a
+    /// reset with query id 0 means "every statement of that role". Needs the library loaded and the right to call <c>pg_stat_statements_reset</c>.
     /// </summary>
     public static string BuildScrubSql(string extensionSchema)
     {
@@ -606,9 +529,8 @@ FROM
     public static readonly string ScrubSql = BuildScrubSql("public");
 
     /// <summary>
-    /// Whether an <c>extversion</c> string is at least <paramref name="minimum"/>. A version that does not parse
-    /// (a development build's suffix) is treated as current: refusing to build the readers over a spelling would
-    /// be the worse failure, and a genuinely old version parses.
+    /// Whether an <c>extversion</c> string is at least <paramref name="minimum"/>. A version that does not parse (a development build's suffix)
+    /// counts as current, since refusing to build the readers over a spelling is the worse failure.
     /// </summary>
     public static bool ExtensionVersionAtLeast(string? extensionVersion, Version minimum)
     {
@@ -617,14 +539,9 @@ FROM
     }
 
     /// <summary>
-    /// Creates the extension (when the installation ships it and this role may), the reader functions and their
-    /// grants, and scrubs sensitive statements once the library is loaded. Idempotent; a step of the store-object
-    /// convergence list, so it runs at every start and, on a TimescaleDB store, again on the hourly
-    /// store-maintenance tick, where an extension a DBA creates by hand, or a function or grant that was dropped,
-    /// heals within the hour. Every steady state logs at Debug, because the hourly pass would otherwise repeat the
-    /// same line all day; <c>get_store_query_stats</c> is the surface that says which state a store is in and
-    /// what fixes it. The one Warning a steady state earns, utility tracking left on, is written once per process.
-    /// An unexpected failure THROWS for the convergence runner to tally and log.
+    /// Creates the extension, reader functions and grants, and scrubs sensitive statements once the library is loaded. Idempotent. Steady
+    /// states log at Debug, and the utility-tracking Warning is written once per process. An unexpected failure THROWS for the
+    /// convergence runner to log.
     /// </summary>
     public static async Task<SetupOutcome> EnsureAsync(
         NpgsqlConnection connection,
@@ -753,10 +670,10 @@ FROM
     }
 
     /// <summary>
-    /// Takes <c>pg_stat_statements</c> from PUBLIC (#5654) when this role may (<see cref="PublicReadsSql"/>), granting it to
-    /// <c>pg_read_all_stats</c> and to each store owner that is not a superuser, so the reader functions keep reading it.
-    /// Then reads the grants again: when PUBLIC still holds them (the extension belongs to a superuser and this role is not
-    /// one), logs a warning, once per process, that names the extension's owner and the statements it runs.
+    /// Takes <c>pg_stat_statements</c> from PUBLIC (#5654) when this role may (<see cref="PublicReadsSql"/>) and grants it to
+    /// <c>pg_read_all_stats</c> and each non-superuser store owner so the reader functions keep reading it. Then rereads the grants and, when
+    /// PUBLIC still holds them (the extension belongs to a superuser and this role is not one), logs a warning once per process naming the
+    /// extension's owner and the statements it runs.
     /// </summary>
     private static async Task RevokeFromPublicAsync(NpgsqlConnection connection, string configSchema, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -810,17 +727,9 @@ FROM
     public const int SetupTimeoutSeconds = 60;
 
     /// <summary>
-    /// A statement's text as one line: comments removed, whitespace collapsed, cut at
-    /// <paramref name="maxLength"/> with "..." when it was longer. The product's SQL carries long comment
-    /// blocks, which is most of what this removes. A single-quoted literal is copied through untouched, so a
-    /// <c>--</c> inside one survives. The one comment KEPT is PostgreSQL 18's normalized IN-list marker
-    /// (<c>IN ($1 /*, ... */)</c>, measured on 18.4): it is part of what the normalized text says, and stripping
-    /// it leaves <c>IN ($1 )</c>, which reads as a one-element list.
-    ///
-    /// <para>Shared by <c>get_store_query_stats</c>' preview and the store log's slow-statement entries
-    /// (<see cref="StoreLogClassifier"/>), which run this BEFORE masking literals: the product's SQL comments
-    /// carry apostrophes, and a literal mask run over them first would swallow the SQL between one apostrophe
-    /// and the next quote.</para>
+    /// A statement's text as one line: comments removed, whitespace collapsed, cut at <paramref name="maxLength"/> with "...". Quoted
+    /// literals are copied untouched. PostgreSQL 18's IN-list marker comment is kept, else the list reads as one element. Callers run this
+    /// BEFORE masking literals, because apostrophes in comments would make a mask swallow SQL.
     /// </summary>
     public static string CompactStatementText(string? text, int maxLength)
     {
@@ -924,9 +833,8 @@ FROM
     }
 
     /// <summary>
-    /// A dollar-quote tag (<c>$fn$</c>, then <c>$fn1$</c>, ...) that occurs in none of <paramref name="bodies"/>,
-    /// so a schema or role name interpolated into a body can never close it early and run the rest as the
-    /// definer (#3915's review). Quoting an identifier protects its double quotes, not a dollar sequence.
+    /// A dollar-quote tag (<c>$fn$</c>, then <c>$fn1$</c>, ...) that occurs in none of <paramref name="bodies"/>, so an interpolated schema or
+    /// role name can never close a body early and run the rest as the definer (#3915). Quoting an identifier protects its double quotes, not a dollar sequence.
     /// </summary>
     private static string DollarTag(string stem, params string[] bodies)
     {
@@ -951,14 +859,10 @@ FROM
     }
 
     /// <summary>
-    /// A regular expression as the right-hand side of <c>~*</c> / <c>!~*</c> in DDL, with its text hex-encoded
-    /// and decoded by the server (an InitPlan, so once per call). The reader function is a utility statement, and
-    /// pg_stat_statements records a utility statement's body as typed while <c>track_utility</c> is on; the shared
-    /// statement filter names a few procedure and function names on their own (the keyword-only alternatives), so
-    /// a body that carried the pattern as a literal was named by the very pattern it carries. Every pass then
-    /// re-created the function, recorded it, and removed it again with the removal step's warning
-    /// (#5320). Hex digits spell none of the filter's words, so the recorded text stays clean whatever the pattern
-    /// holds, and the regular expression the function evaluates is byte-identical to the shared one.
+    /// A regular expression as the right-hand side of <c>~*</c> / <c>!~*</c> in DDL, hex-encoded and decoded by the server (an InitPlan, once per
+    /// call). The reader function is a utility statement and pg_stat_statements records its body as typed while <c>track_utility</c> is on, so a
+    /// body carrying the pattern as a literal was named by the pattern it carries, and every pass re-created, recorded and removed the function (#5320).
+    /// Hex digits spell none of the filter's words, and the decoded expression is byte-identical to the shared one.
     /// </summary>
     private static string RegexOperand(string pattern) =>
         $"(SELECT pg_catalog.convert_from(pg_catalog.decode('{Convert.ToHexStringLower(Encoding.UTF8.GetBytes(pattern))}', 'hex'), 'UTF8'))";

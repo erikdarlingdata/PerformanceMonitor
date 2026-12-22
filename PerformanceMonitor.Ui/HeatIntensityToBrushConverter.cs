@@ -15,13 +15,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Turns a 0..1 heat intensity into a themed cell-background brush for the Locking &amp; Contention
-    /// grid (#1138 §3B). The <c>ConverterParameter</c> names the wait category whose hue to use — its color
-    /// comes from <see cref="ChartPalette.WaitColor"/> (the shared wait taxonomy) so the four wait-type
-    /// columns read as their kind (Lock / Buffer Latch / Buffer IO), and the hue is alpha-scaled by the
-    /// intensity so a quiet cell fades to the theme background and the numeric value stays readable in every
-    /// theme. The light/CoolBreeze hue override is honored via <see cref="ThemeManager.HasLightBackground"/>.
-    /// Shared in .Ui so both apps color cells identically.
+    /// Turns a 0..1 heat intensity into a themed cell-background brush for the Locking &amp; Contention grid (#1138).
+    /// The <c>ConverterParameter</c> names the wait category whose hue (<see cref="ChartPalette.WaitColor"/>) to use.
+    /// The hue is alpha-scaled by intensity so a quiet cell fades to the theme background.
+    /// The light/CoolBreeze override is honored via <see cref="ThemeManager.HasLightBackground"/>.
     /// </summary>
     public sealed class HeatIntensityToBrushConverter : IValueConverter
     {

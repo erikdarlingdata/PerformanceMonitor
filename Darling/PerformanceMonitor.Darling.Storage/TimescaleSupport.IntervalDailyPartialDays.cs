@@ -17,20 +17,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #10775: the days the interval daily built from only part of a day.
-/// <para><b>Why.</b> With no interval daily row for the interval hourly's partial first day D, the interval daily's own repair builds D
-/// from the hours the interval hourly still holds, so the interval daily's D is partial. The day-grain daily's refresh skips D so it does
-/// not read that partial row as a whole day (#10720). It found D from the interval hourly's oldest bucket as it is now, and once the
-/// interval hourly's retention moves on that bucket falls on a later day, so the old D was no longer found and a later forced refresh
-/// replaced the day-grain daily's totals for D with the partial ones. The skip needs every such day, not only the current one.</para>
-/// <para><b>The record.</b> One <c>collect.collector_state</c> row (server 0, <see cref="IntervalDailyPartialDaysOwner"/>, key
-/// <see cref="IntervalDailyPartialDaysKey"/>) holds the days as comma-joined <c>yyyy-MM-dd</c> text, so no store migration is needed. A
-/// day is added by <see cref="RecordIntervalDailyPartialDayAsync"/> before the interval daily's refresh that builds it (the refresh is a
-/// <c>CALL</c> that cannot run inside a transaction block, so the record cannot share a transaction with the build: written first, a
-/// build that is cut short leaves a recorded day that is at worst skipped, never an unrecorded partial one). A day is cleared by
-/// <see cref="ClearIntervalDailyWholeDaysAsync"/> when a later forced refresh rebuilds it from an interval hourly that holds the whole day, or
-/// pruned by <see cref="ReadIntervalDailyPartialDaysAsync"/> once the interval daily no longer holds it. The row holds at most the days
-/// inside the interval daily's retention.</para>
+/// The days the interval daily built from only part of a day (#10775).
+/// <para>The repair builds the interval hourly's partial first day from the hours still held, and the day-grain daily's
+/// refresh must skip it (#10720). It cannot be found again once retention moves on, so every such day is recorded in one
+/// <c>collect.collector_state</c> row (server 0, <see cref="IntervalDailyPartialDaysOwner"/>).</para>
+/// <para><see cref="RecordIntervalDailyPartialDayAsync"/> writes before the refresh <c>CALL</c>, which cannot share a
+/// transaction, so a cut build is at worst skipped. <see cref="ClearIntervalDailyWholeDaysAsync"/> clears a rebuilt day.
+/// </para>
 /// </summary>
 public static partial class TimescaleSupport
 {
@@ -70,10 +63,9 @@ SELECT state_value FROM collect.collector_state
 WHERE server_id = 0 AND collector_name = '{IntervalDailyPartialDaysOwner}' AND state_key = '{IntervalDailyPartialDaysKey}'";
 
     /// <summary>
-    /// The days recorded as built from part of a day, oldest first. A day is dropped from the record here once it is both older than the
-    /// interval daily's retention as of <paramref name="utcNow"/> (the wall clock when null) and below the interval daily's oldest
-    /// bucket: retention drops whole chunks, so a day past the span can still be held and still be partial. A day built now comes from
-    /// the interval hourly's 7 days, so it is never old enough to be dropped while its build runs.
+    /// The days recorded as built from part of a day, oldest first. A day is dropped once it is older than the interval daily's retention as of
+    /// <paramref name="utcNow"/> (the wall clock when null) and below the interval daily's oldest bucket: retention drops whole chunks, so a day past the
+    /// span can still be held and still be partial. A day built now comes from the interval hourly's 7 days, so it is never old enough to drop mid-build.
     /// </summary>
     public static async Task<IReadOnlyList<DateTime>> ReadIntervalDailyPartialDaysAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken, DateTime? utcNow = null)
@@ -113,11 +105,9 @@ WHERE server_id = 0 AND collector_name = '{IntervalDailyPartialDaysOwner}' AND s
     }
 
     /// <summary>
-    /// Before the interval daily's refresh of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>): records the interval hourly's partial
-    /// first day D when the range reaches it, because the refresh then builds D from the hours the interval hourly holds (#10775). Returns
-    /// true for the interval daily over a non-empty interval hourly, so the caller clears days after the refresh (see
-    /// <see cref="ClearIntervalDailyWholeDaysAsync"/>), and false for another view. A range that starts above D builds nothing of it (the
-    /// floor skips D when the interval daily holds a row for it), so nothing is recorded then.
+    /// Before the interval daily's refresh, records the interval hourly's partial first day when the range reaches it (#10775).
+    /// Returns true for the interval daily over a non-empty interval hourly, so the caller clears days afterwards
+    /// (<see cref="ClearIntervalDailyWholeDaysAsync"/>).
     /// </summary>
     internal static async Task<bool> RecordIntervalDailyPartialDayAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken, DateTime? utcNow = null)
@@ -141,12 +131,8 @@ WHERE server_id = 0 AND collector_name = '{IntervalDailyPartialDaysOwner}' AND s
     }
 
     /// <summary>
-    /// After a FORCED interval daily refresh of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>): clears the recorded days in that
-    /// range the interval hourly holds whole now (#10775). The interval hourly's oldest bucket is read here, after the refresh, because
-    /// the retention only moves it up: a day the hourly holds whole after the refresh was held whole while the refresh built it, while a
-    /// read taken before the refresh can sit below a chunk the retention dropped under a refresh that ran for hours, and would clear a day
-    /// built from part of its hours. A plain refresh is never asked: with no invalidation over the range it rebuilds nothing, so it
-    /// proves nothing about a day. The partial day D (the day of a non-midnight oldest bucket) is below that bucket and stays recorded.
+    /// After a forced interval daily refresh, clears the recorded days the interval hourly now holds whole (#10775). The oldest
+    /// bucket is read after the refresh, since a chunk dropped during a long refresh would otherwise clear a partial day.
     /// </summary>
     internal static async Task ClearIntervalDailyWholeDaysAsync(
         NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken, DateTime? utcNow = null)

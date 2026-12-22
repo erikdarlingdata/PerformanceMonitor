@@ -20,24 +20,15 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_host</c> (#4214 part 2): the store host profile over MCP/web — the same model
-/// <c>--check-settings</c> prints (part 1, #4271), reached without a shell on the store's own host. Reuses
-/// <see cref="DarlingStoreHostProfile.GatherAsync"/> rather than a second copy (ruling 1): host facts (OS,
-/// CPUs, RAM with its cgroup/authoritative reading, the data volume), the store facts (PostgreSQL/TimescaleDB
-/// versions, size, lifetime buffer hit, lifetime temp bytes, the #4211 uncompressed-chunks-vs-RAM figure), and
-/// a verdict per sizing-relevant setting: <c>matches</c>, <c>stale-after-hardware-change</c>,
-/// <c>operator-override</c> or <c>not-managed</c>.
+/// <c>get_store_host</c> (#4214): the store host profile, the same model <c>--check-settings</c> prints (#4271), through
+/// <see cref="DarlingStoreHostProfile.GatherAsync"/>. It carries host facts, store facts, and a verdict per sizing-relevant setting:
+/// <c>matches</c>, <c>stale-after-hardware-change</c>, <c>operator-override</c> or <c>not-managed</c>.
 ///
-/// <para>Deliberately NOT a block on <c>get_store_metrics</c> (ruling 1): that tool is sized to
-/// <see cref="McpResponseBudget.DefaultBytes"/> already, and every one of its calls would pay for a read that
-/// most questions about the store never need. Lite has no managed PostgreSQL store, so this tool has no Lite
-/// twin.</para>
+/// <para>Not a block on <c>get_store_metrics</c>, which is already sized to <see cref="McpResponseBudget.DefaultBytes"/>. Lite has no
+/// managed PostgreSQL store, so there is no Lite twin.</para>
 ///
-/// <para>The <c>mcp</c> role reads this exactly as least-privilege as every other MCP read (ruling 2) —
-/// nothing here widens it. The settings' FILE attribution is read off local disk by the service process
-/// itself (<see cref="DarlingStoreHostProfile.AttributeManagedSetting"/>), the same as part 1, needing no
-/// PostgreSQL privilege at all; only the LIVE <c>pg_settings</c> values and the store facts travel over the
-/// <c>mcp</c> role's connection.</para>
+/// <para>The settings' FILE attribution is read off local disk by the service (<see cref="DarlingStoreHostProfile.AttributeManagedSetting"/>)
+/// and needs no PostgreSQL privilege. Only the live <c>pg_settings</c> values and store facts use the <c>mcp</c> role.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreHostTools
@@ -111,7 +102,7 @@ public sealed class DarlingMcpStoreHostTools
         + "store's file is read on every call. A handshake result is kept for 10 minutes per store connection, so the "
         + "store's log does not record a failed TLS handshake on every call, and a changed certificate shows within that time. "
         + "postgres_owner says who owns the PostgreSQL "
-        + "process: owner is started_by_this_service (stopping the service stops PostgreSQL), adopted_running (it leaves PostgreSQL running), "
+        + "process: owner is started_by_this_service (stopping the service stops PostgreSQL), adopted_and_owned (an earlier run of the service started PostgreSQL and is gone, and stopping the service stops it), adopted_running (it leaves PostgreSQL running), "
         + "not_managed or not_yet_known (still starting), with the sentence in on_service_stop. "
         + "growth_forecast says how long the data volume's free space lasts: growth_bytes_per_day_7d is the store's average "
         + "daily growth over the last 7 full days (the same daily history get_store_metrics returns as daily_growth), free_floor_percent "
@@ -131,9 +122,8 @@ public sealed class DarlingMcpStoreHostTools
         GetStoreHostAt(postgres, postgresConfig, cache, ownership, free_floor_percent, forecastAtUtc: null, cancellationToken);
 
     /// <summary>
-    /// <see cref="GetStoreHost"/> with the growth forecast's "now" given by the caller (#9429), so a test that seeds the history on one
-    /// UTC day anchors the reader's window on that same day instead of on a second read of the clock. The tool passes null and gets
-    /// the current UTC time.
+    /// <see cref="GetStoreHost"/> with the growth forecast's "now" given by the caller (#9429), so a test can anchor the reader's
+    /// window on the day it seeded. The tool passes null and gets the current UTC time.
     /// </summary>
     internal static async Task<string> GetStoreHostAt(
         NpgsqlDataSource postgres, PostgresConfig? postgresConfig, StoreHostProfileCache cache,
@@ -355,9 +345,8 @@ public sealed class DarlingMcpStoreHostTools
     }
 
     /// <summary>
-    /// The store's daily growth points (<see cref="DarlingStoreMetricsReader.ComputeDailyGrowth"/>, the series
-    /// <c>get_store_metrics</c> returns as <c>daily_growth</c>) over the last days, or null with a sentence when the history could not
-    /// be read. The window starts nine days back so the 7 full days before today each have a predecessor.
+    /// The store's daily growth points (<see cref="DarlingStoreMetricsReader.ComputeDailyGrowth"/>) over the last days, or null with a
+    /// sentence when the history could not be read. The window starts nine days back so the 7 full days before today each have a predecessor.
     /// </summary>
     private static async Task<(System.Collections.Generic.List<DarlingStoreMetricsReader.DailyGrowthPoint>? Points, string? Failure)> ReadStoreGrowthAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken)
@@ -380,13 +369,11 @@ public sealed class DarlingMcpStoreHostTools
     }
 
     /// <summary>
-    /// The days until the data volume's free space falls to the floor at the 7-day growth rate (#9429). Pure, so the arithmetic is
-    /// tested without a store.
+    /// The days until the data volume's free space falls to the floor at the 7-day growth rate (#9429). Pure.
     ///
-    /// <para>The rate is the mean of the net daily byte deltas of the <see cref="ForecastWindowDays"/> full days before today (today's
-    /// partial point is left out). A history with fewer such days has no 7-day rate, and the answer says how many days it has, never a
-    /// guess from fewer. A volume already at or below the floor answers 0 days whatever the history, because that needs no rate.
-    /// A store that did not grow over the window has no days figure: it is not on its way to the floor.</para>
+    /// <para>The rate is the mean net daily byte delta of the <see cref="ForecastWindowDays"/> full days before today. Fewer such days
+    /// give no rate, and the answer says how many days it has. A volume already at or below the floor answers 0 days. A store that did
+    /// not grow has no days figure.</para>
     /// </summary>
     internal static StoreGrowthForecast ForecastDaysUntilFloor(
         System.Collections.Generic.IReadOnlyList<DarlingStoreMetricsReader.DailyGrowthPoint> growth,
@@ -487,11 +474,9 @@ public sealed class DarlingMcpStoreHostTools
     }
 
     /// <summary>
-    /// The exception whose message the error envelope carries for a failure that escaped the gather (#5718).
-    /// The two slow size facts fail alone and never get here; what can still arrive is a timeout in one of the
-    /// cheap reads (version, buffer hit, <c>pg_settings</c>). Npgsql words that "Exception while reading from
-    /// stream", which reads as a dropped connection; this says it timed out and after how long. Anything else
-    /// keeps its own message. The envelope itself is still built by <c>McpHelpers.FormatError</c> at the catch.
+    /// The exception whose message the error envelope carries for a failure that escaped the gather (#5718). What can still arrive is a
+    /// timeout in one of the cheap reads. Npgsql words that as "Exception while reading from stream", which reads as a dropped
+    /// connection, so this says it timed out and after how long. Anything else keeps its own message.
     /// </summary>
     internal static Exception FailureFor(Exception ex) =>
         DarlingStoreHostProfile.IsReadTimeout(ex)

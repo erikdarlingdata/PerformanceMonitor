@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -17,9 +18,8 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Imports historical data from a previous Lite install by flushing the old DuckDB
-/// hot tables to parquet, copying parquet files to the current archive folder,
-/// and refreshing archive views.
+/// Imports a previous Lite install's data: flushes the old hot tables to parquet, copies the files to the current
+/// archive folder, and refreshes the archive views.
 /// </summary>
 public class DataImportService
 {
@@ -43,9 +43,8 @@ public class DataImportService
         public string? ErrorMessage { get; init; }
 
         /// <summary>
-        /// True when the archive views were rebuilt over the imported files: after a full import, and after a partial
-        /// one whose old hot database could not be read. The window then re-reads the store. False when the import
-        /// was cancelled at the retry prompt or failed before the copy.
+        /// True when the archive views were rebuilt over the imported files: after a full import and after a partial one
+        /// whose old hot database could not be read. False when cancelled at the retry prompt or failed before the copy.
         /// </summary>
         public bool ViewsRefreshed { get; init; }
     }
@@ -59,12 +58,10 @@ public class DataImportService
     }
 
     /// <summary>
-    /// What a flush reads from <paramref name="table"/> of the old store (#9241). A store at schema 85 or later keeps the query
-    /// text of a diverted table once in a text table and leaves the row's own text NULL, so the flush reads the <c>vh_</c> view,
-    /// which resolves the text and leaves the digest columns out: the Parquet file then has the text on every row and the shape
-    /// of a file written before the change. A store older than that has no view and no digest column, and is read as the table.
-    /// A store that has its digest column but no view (a view build that failed and is retried at the next start) is read as the
-    /// table without the digest column, which is every row's inline text and nothing the file must not carry.
+    /// What a flush reads from <paramref name="table"/> of the old store (#9241). A store at schema 85 or later keeps a
+    /// diverted table's query text once in a text table and leaves the row's own text NULL, so the flush reads the
+    /// <c>vh_</c> view, which resolves the text and leaves the digest columns out. An older store, or one with the digest
+    /// column but no view (a failed view build retried at next start), is read as the table.
     /// </summary>
     internal static string SelectForFlush(DuckDBConnection connection, string table)
     {
@@ -93,9 +90,8 @@ SELECT
     }
 
     /// <summary>
-    /// Opens the old DuckDB in read-write mode to flush hot table data to parquet. <c>Failure</c> says why the open
-    /// failed, <see cref="DataImportOpenFailure.None"/> when it opened, and <c>OpenError</c> is the exception behind a
-    /// failure, whose text the caller's message carries.
+    /// Opens the old DuckDB read-write to flush hot tables to parquet. <c>Failure</c> says why the open failed
+    /// (<see cref="DataImportOpenFailure.None"/> when it opened), and <c>OpenError</c> is the exception behind it.
     /// </summary>
     public static (DataImportOpenFailure Failure, int TablesFlushed, Exception? OpenError) FlushOldDatabase(string folderPath)
     {
@@ -177,9 +173,8 @@ SELECT
     }
 
     /// <summary>
-    /// Copies all parquet files from the old install's archive folder to the current archive folder.
-    /// Files are prefixed with "imported_" to avoid naming collisions.
-    /// Returns the count of files copied.
+    /// Copies parquet files from the old install's archive folder, prefixed "imported_" to avoid name collisions.
+    /// Returns the count copied.
     /// </summary>
     public int CopyParquetFiles(string sourceFolder)
     {
@@ -219,8 +214,18 @@ SELECT
                     fileName = $"imported_{fileName}";
                 }
 
+                /* A copied Query Store file is read through the archive views' globs at once. The generation moves before the copy and
+                   again when the file is placed, so a get_object_usage read that spans the placement runs again (#12731, #12743). */
+                var queryStore = fileName.Contains("_query_store_stats", StringComparison.OrdinalIgnoreCase);
                 var destPath = Path.Combine(_currentArchivePath, fileName);
-                File.Copy(sourceFile, destPath, overwrite: true);
+                if (queryStore)
+                {
+                    _duckDb.BumpArchiveViewGeneration();
+                }
+
+                CopyStepForTests?.Invoke(ImportCopyStep.Begun);
+                CopyIntoPlace(sourceFile, destPath, queryStore);
+
                 copied++;
             }
             catch (Exception ex)
@@ -231,6 +236,73 @@ SELECT
 
         AppLogger.Info("DataImport", $"Copied {copied} parquet files to current archive");
         return copied;
+    }
+
+    /* A file is copied under its final name plus a segment unique to the copy and this ending, then moved into place when whole. No archive view
+       glob matches that name, so a read never meets a half-written file, and a copy never shares a name with a leftover of a killed import (#12743). */
+    internal const string StagedCopySuffix = ".importing";
+
+    private static readonly ConcurrentDictionary<string, byte> s_staging = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True while an import copies or places the file staged at <paramref name="path"/> (#12743), so the archive sweep leaves it.</summary>
+    internal static bool IsStaging(string path) => s_staging.ContainsKey(Path.GetFullPath(path));
+
+    /// <summary>The points of one file's copy at which a test can hold it (#12743): after the first generation move, with the file whole under its staged name, and with the file in place after the second move.</summary>
+    internal enum ImportCopyStep
+    {
+        Begun,
+        Staged,
+        Placed,
+    }
+
+    internal Action<ImportCopyStep>? CopyStepForTests { get; set; }
+
+    private void CopyIntoPlace(string sourceFile, string destPath, bool queryStore)
+    {
+        var staged = $"{destPath}.{Guid.NewGuid().ToString("N")[..8]}{StagedCopySuffix}";
+        var placed = false;
+        s_staging[Path.GetFullPath(staged)] = 0;
+        try
+        {
+            File.Copy(sourceFile, staged);
+            CopyStepForTests?.Invoke(ImportCopyStep.Staged);
+
+            /* A Query Store file is placed under the write lock together with the second generation move: a read that holds the read lock
+               over several statements sees the store before the file or after it, never both (#12743). The byte copy is outside it. */
+            using (queryStore ? _duckDb.AcquireWriteLock() : null)
+            {
+                try
+                {
+                    File.Move(staged, destPath, overwrite: true);
+                    placed = true;
+                }
+                finally
+                {
+                    if (queryStore)
+                    {
+                        _duckDb.BumpArchiveViewGeneration();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (!placed)
+            {
+                try
+                {
+                    File.Delete(staged);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    AppLogger.Warn("DataImport", $"Could not remove {Path.GetFileName(staged)}: {ex.Message}");
+                }
+            }
+
+            s_staging.TryRemove(Path.GetFullPath(staged), out _);
+        }
+
+        CopyStepForTests?.Invoke(ImportCopyStep.Placed);
     }
 
     /// <summary>
@@ -247,9 +319,8 @@ SELECT
     internal Func<string, (DataImportOpenFailure Failure, int TablesFlushed, Exception? OpenError)>? FlushOldDatabaseForTests { get; set; }
 
     /// <summary>
-    /// Runs the full import pipeline: flush old DB, copy parquet files, refresh views.
-    /// This method is designed to be called from a background thread via Task.Run.
-    /// The tryLockOldDb callback handles the retry/cancel dialog on the UI thread.
+    /// Runs the full import: flush the old DB, copy parquet files, refresh views. Called from a background thread, and
+    /// the tryLockOldDb callback shows the retry/cancel dialog on the UI thread.
     /// </summary>
     public async Task<ImportResult> RunImportAsync(string sourceFolder, Func<string, Task<bool>> tryLockOldDb)
     {
@@ -293,7 +364,7 @@ SELECT
                without its file is read whole, so a failure here costs the compare read time and nothing else. */
             try
             {
-                var derived = await QueryStoreDerivedFiles.ReconcileAsync(_currentArchivePath, logger: null, CancellationToken.None);
+                var derived = await QueryStoreDerivedFiles.ReconcileAsync(_currentArchivePath, logger: null, CancellationToken.None, buildDayFiles: false);
                 if (derived.Built > 0 || derived.Swept > 0 || derived.Failed > 0)
                 {
                     AppLogger.Info("DataImport", $"Query Store derived files: built {derived.Built}, removed {derived.Swept}, failed {derived.Failed}");

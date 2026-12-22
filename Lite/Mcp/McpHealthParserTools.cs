@@ -9,46 +9,23 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The system_health parse-on-read MCP tools — get_health_parser_system_health / _severe_errors /
-/// _io_issues / _scheduler_issues / _memory_conditions / _cpu_tasks / _memory_broker / _memory_node_oom /
-/// _significant_waits — served over Lite's DuckDB store. Each wraps the existing System Events reader,
-/// which shreds the raw
-/// system_health event_xml with the shared PerformanceMonitor.Common.SystemHealthParser and gates it through
-/// SystemHealthSignificance (the SAME significant set the viewer's System Events tab shows). System Health
-/// is the one UNGATED category (its corruption/contention counter series returns every snapshot). STORED
-/// reads, no live monitored-server hit; windowed on the XE event_time. Each tool caps output at limit.
+/// The system_health parse-on-read MCP tools over Lite's DuckDB store. Each shreds raw event_xml with
+/// <c>SystemHealthParser</c> and gates it through <c>SystemHealthSignificance</c> (the viewer's System Events set, System Health
+/// alone ungated), windowed on the XE event_time and capped at limit.
 ///
-/// <para>
-/// Every one of the nine publishes its SOURCE WITNESS (#3541 A12): <c>source_observed</c> — whether the
-/// collector has ever stored a system_health event of any type for this server, i.e. whether the ring buffer
-/// has ever been read into the store — and <c>last_captured_at</c>, the collector's newest capture. A zero-row
-/// window is then one of four nothings (<see cref="EmptyAsync"/>) and says which; a server whose session has
-/// never been read answers <c>unavailable</c>, never <c>empty</c>. Before this, eight of the nine answered a
-/// dead session with the same word a healthy quiet hour earns. Darling's twin does the same.
-/// </para>
+/// <para>Each publishes <c>source_observed</c> and <c>last_captured_at</c> (#3541), and a server whose session has never been
+/// read answers <c>unavailable</c>, never <c>empty</c> (<see cref="EmptyAsync"/>). Darling's twin does the same.</para>
 ///
-/// <para>
-/// #4966: each data answer also says where the data starts (<c>effective_start</c>, <c>window_truncated</c>,
-/// <c>truncation_note</c>, right after <c>hours_back</c>), and each <c>empty</c> answer carries the same three keys
-/// under <c>hints</c>. The probe is the shared coverage floor (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>)
-/// over <c>v_system_health_events</c>: the earlier of the first stored event and the collector's first logged run
-/// inside the window, both read on <c>event_time</c>, the column the nine reads window on. It counts events of
-/// every type, because one collector stores them all, so it describes where the session's capture starts and not
-/// where one category's first hit sits. The event-time form (<see cref="McpQueryTools.EventWindowNoticeAsync"/>) is
-/// not used: a first run of this collector stores events from up to
-/// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before itself, but the probe
-/// already reads <c>event_time</c>, so it names such an event itself and no row a page shows can be older than its floor.
-/// <c>not_collected</c> and <c>unavailable</c> answers keep their shape and carry no keys.
-/// </para>
+/// <para>#4966: data answers carry <c>effective_start</c>, <c>window_truncated</c> and <c>truncation_note</c> (under
+/// <c>hints</c> when <c>empty</c>), from the coverage floor over all event types on <c>event_time</c>, so no shown row is older
+/// than its floor. <c>not_collected</c> and <c>unavailable</c> answers carry no keys.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpHealthParserTools
 {
     /// <summary>
-    /// The collector every one of these nine reads is served by. Named once so the #2511 capability probe
-    /// asks about the same collector on every read and on both SKUs; a test scans both MCP trees for the
-    /// names passed to the probe and holds them to <c>CollectorCatalog</c>, because an unknown name would
-    /// answer "supported" and silently restore the old wrong message.
+    /// The collector every one of these nine reads is served by. Named once so the #2511 capability probe asks about the same collector
+    /// on both SKUs. A test holds the names passed to the probe to <c>CollectorCatalog</c>, because an unknown name answers "supported".
     /// </summary>
     private const string SystemHealthCollectorName = "system_health_events";
 
@@ -56,9 +33,8 @@ public sealed class McpHealthParserTools
     private const string SystemHealthTable = "system_health_events";
 
     /// <summary>
-    /// #4966: the window notice of one of the nine reads. The window is the one the read took (<paramref name="windowEnd"/>
-    /// minus <paramref name="hoursBack"/>, which is what <c>GetTimeRange</c> gives for an <c>as_of</c> anchor). A data
-    /// answer over a window of 90 minutes or less starts no probe; an empty one always does.
+    /// #4966: the window notice of one of the nine reads, over the window the read took. A data answer over a window of
+    /// 90 minutes or less starts no probe, an empty one always does.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> WindowNoticeAsync(
         LocalDataService dataService, int serverId, int hoursBack, DateTime windowEnd, bool emptyAnswer = false)
@@ -520,9 +496,8 @@ public sealed class McpHealthParserTools
 
     /// <summary>
     /// #11244: one Information line when a <c>get_health_parser_memory_broker</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
-    /// the way <c>get_query_store_regressions</c> writes its own: the store's read lock wait added up over the call and the time of each phase
-    /// in the order it ran (the store read, the count, the shred of the events the reply can show, the last-capture probe and the window
-    /// notice). "other" is what no phase accounts for.
+    /// like <c>get_query_store_regressions</c>: the store's read lock wait over the call and the time of each phase in order.
+    /// "other" is what no phase accounts for.
     /// </summary>
     private static void ReportSlowMemoryBrokerRead(string serverName, int serverId, int hoursBack, ReadPhaseSplit phases, ReadLockWaitTally lockWaits)
     {
@@ -680,42 +655,20 @@ public sealed class McpHealthParserTools
     /* ─────────────────────────── the four nothings (#3541 A12) ─────────────────────────── */
 
     /// <summary>
-    /// What zero rows means for one system_health category, which is four different things — and only the
-    /// first two are good news. Modelled on get_health_parser_significant_waits' three-way ladder (#2484),
-    /// which was the ONE read of the nine that refused to call a never-read session a clean bill; the other
-    /// eight answered <c>empty</c> to everything, so a dead <c>system_health</c> session, a collector that
-    /// never ran, and a healthy quiet hour all read as "no severe errors". Contract rule 5: zero is a
-    /// measurement, and an absence must say what it is an absence OF.
-    ///
-    /// <para><b>Rung 1 — captured and gated out.</b> Events of the type WERE stored in the window; the
-    /// shred + significance gate kept none. Healthy. The waits reader returns the count with its rows; the
-    /// other eight return survivors only, so the count is a bounded second read over the same window,
-    /// taken here only once the rows came back empty. <b>Rung 2 — captured before, not in this window.</b>
-    /// Quiet window; widening reaches the most recent events, and the message says when the last one was
-    /// stored so the caller knows how far. <b>Rung 3 — this type never, but the session IS being read.</b>
-    /// Other categories have been stored, so the ring buffer is reachable and the engine has simply never
-    /// recorded one of these — for a memory-node OOM or a severe error that is the healthy measurement, not a
-    /// blind spot, and it must not be called unavailable. <b>Rung 4 — nothing of any type, ever.</b> When the collector's newest run is SUCCESS and read the live
-    /// session through its event_file target (<c>SystemHealthSourceNote.ReadThroughEventFile</c>, #6453) the session was read to the
-    /// end and held nothing: <c>empty</c>, a true negative. Otherwise a dead
-    /// session or a collector that never ran: <c>unavailable</c>, the #3524 shape, never <c>empty</c>. The
-    /// #2511 engine-capability probe goes first on this rung because it is the stronger claim (an Azure SQL
-    /// Database has no session to start), and its text stays exactly right for every engine that does
-    /// collect this.</para>
-    ///
-    /// <para>#4966: the three <c>empty</c> rungs also carry the window-floor keys under <c>hints</c> (an empty answer over
-    /// a window the store does not reach back to is not a true negative); the <c>unavailable</c> and <c>not_collected</c>
-    /// rung stays bare.</para>
-    ///
-    /// <para>Every rung carries the same two witness keys the data envelope carries
-    /// (<c>source_observed</c>, <c>last_captured_at</c>) plus the rung's own evidence, at the top level
-    /// beside <c>status</c> — the trend family's precedent (#3541 A2): a caller reads the witness without
-    /// first checking which branch answered. Darling's <c>DarlingMcpHealthParserTools.EmptyAsync</c> is the
-    /// twin, sentence for sentence; <c>McpMissMessageParityPinTests</c> holds the shared ones.</para>
-    ///
-    /// <para>#7167: this ladder answers <c>empty</c> as a true negative only while the server is being collected, so each of the nine
-    /// reads wraps its call in <c>McpQueryTools.OfflineInsteadOfEmptyAsync</c>, which turns an <c>empty</c> from an offline server into <c>unavailable</c>.
-    /// The wrap sits at the call sites so the capability question stays inside this method, where the wiring scan reads it.</para>
+    /// What zero rows means for one system_health category. An absence must say what it is an absence of (#2484).
+    /// <list type="number">
+    /// <item>Events of the type stored in the window, none past the significance gate: healthy.</item>
+    /// <item>Captured before but not in this window: quiet, with the last capture time.</item>
+    /// <item>This type never, but the session is read (other categories stored): healthy for a memory-node OOM or severe error.</item>
+    /// <item>Nothing ever: <c>empty</c> only when the newest run is SUCCESS and read the live session through its event_file target
+    /// (<c>SystemHealthSourceNote.ReadThroughEventFile</c>, #6453), else <c>unavailable</c> (#3524). The engine-capability probe
+    /// (#2511) goes first, because an Azure SQL Database has no session to start.</item>
+    /// </list>
+    /// <para>Every rung carries <c>source_observed</c> and <c>last_captured_at</c> (#3541). The <c>empty</c> rungs also carry the
+    /// window-floor keys under <c>hints</c> (#4966). Darling's <c>DarlingMcpHealthParserTools.EmptyAsync</c> is the twin, and
+    /// <c>McpMissMessageParityPinTests</c> holds the shared sentences.</para>
+    /// <para>The offline wrap (<c>McpQueryTools.OfflineInsteadOfEmptyAsync</c>, #7167) sits at the call sites, so the capability
+    /// question stays inside this method, where the wiring scan reads it.</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         LocalDataService dataService, int serverId, string serverName, int hoursBack, DateTime windowEnd, string eventType,
@@ -831,11 +784,9 @@ public sealed class McpHealthParserTools
     }
 
     /// <summary>
-    /// <see cref="McpHelpers.Status"/> with the source witness beside <c>status</c> and <c>message</c>: the
-    /// same <c>source_observed</c> / <c>last_captured_at</c> pair the data envelope carries, plus what this
-    /// rung measured (<c>last_captured_of_type_at</c>, <c>events_in_window</c>). Top-level rather than under
-    /// <c>hints</c> so the keys sit in one place whichever branch answered. The one thing under <c>hints</c> is the #4966
-    /// window-floor trio, which an <c>empty</c> rung passes in and the <c>unavailable</c> rung leaves out.
+    /// <see cref="McpHelpers.Status"/> with the source witness beside <c>status</c> and <c>message</c>: <c>source_observed</c> and
+    /// <c>last_captured_at</c> plus what this rung measured (<c>last_captured_of_type_at</c>, <c>events_in_window</c>), at the top
+    /// level. Only the #4966 window-floor trio goes under <c>hints</c>, which an <c>empty</c> rung passes in.
     /// </summary>
     private static string WitnessStatus(
         string status, string message, bool sourceObserved, DateTime? lastCapturedAt, DateTime? lastCapturedOfTypeAt, int eventsInWindow,

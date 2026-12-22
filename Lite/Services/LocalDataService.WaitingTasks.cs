@@ -20,20 +20,15 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Gets recent waiting task snapshots for a server: the waiting tasks captured over the window, newest capture first then longest wait, capped at
-    /// <paramref name="limit"/> when one is given.
-    ///
-    /// <para>#5633 item 18: one row per session and wait type per snapshot, with <c>ThreadCount</c>; a blocker equal to the session is
-    /// <c>IntraQueryParallelism</c>, not a blocker. Darling's twin is <c>DarlingSessionReader.WaitingTasksSql</c>.</para>
-    /// <para>#5633 review L-a: <c>WaitDurationMs</c>, <c>ResourceDescription</c> and <c>BlockingSessionId</c> are the LONGEST-waiting thread's
-    /// (an ordered <c>first</c>), not three independent MAXes; when that thread waits on its own session the blocker is the longest-waiting thread
-    /// blocked by another session. Review round 2 Low-2: every column takes its thread through the SAME ordering as Darling's ordered
-    /// <c>array_agg</c> (wait DESC NULLS LAST, then the blocker ASC NULLS LAST, then the resource DESC NULLS LAST), the fallback blocker
-    /// included, so equal waits and NULL waits give the row PostgreSQL gives; <c>arg_max</c> picked an arbitrary tie and ignored NULL waits. <c>BlockingSessionIds</c> lists every distinct other blocker, only when there is more than one.</para>
-    /// <para>The cap is a PARAMETER (#3541 A3), null for the grid callers that read the whole window as they
-    /// always did. <c>get_waiting_tasks</c> read this UNBOUNDED and then took <c>limit</c> rows in C#, so a busy
-    /// window materialised every waiting-task row to return thirty, and the envelope stated no bound at all.
-    /// The tool now passes <c>limit + 1</c> and reads the extra row as truncation.</para>
+    /// Recent waiting task snapshots, newest capture then longest wait, capped at <paramref name="limit"/> (null for the grids).
+    /// <para>One row per session and wait type per snapshot. A blocker equal to the session is <c>IntraQueryParallelism</c>, not a blocker
+    /// (#5633). Darling's twin is <c>DarlingSessionReader.WaitingTasksSql</c>.</para>
+    /// <para><c>WaitDurationMs</c>, <c>ResourceDescription</c> and <c>BlockingSessionId</c> come from the longest-waiting thread, not
+    /// independent MAXes. If it waits on its own session, the blocker comes from the longest-waiting thread blocked by another session.
+    /// Ties and NULL waits follow Darling's <c>array_agg</c> order (wait DESC NULLS LAST, blocker ASC NULLS LAST, resource DESC NULLS
+    /// LAST).
+    /// <c>BlockingSessionIds</c> lists the distinct other blockers, only when more than one.</para>
+    /// <para><c>get_waiting_tasks</c> passes <c>limit + 1</c> and reads the extra row as truncation (#3541).</para>
     /// </summary>
     public async Task<List<WaitingTaskRow>> GetWaitingTasksAsync(int serverId, int hoursBack = 1, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int? limit = null, bool includeMonitor = false)
     {
@@ -111,10 +106,10 @@ ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC{limitClause}";
     }
 
     /// <summary>
-    /// How many series <c>get_current_waits_trend</c> will draw in the window (#7904): the wait types, and the databases with
-    /// blocked sessions under <paramref name="databaseNames"/>. The bucket width is sized for their sum, because the point budget
-    /// counts points across every series. Same filters as <see cref="GetCurrentWaitsWaitPointsAsync"/> and
-    /// <see cref="GetCurrentWaitsBlockedPointsAsync"/>; Darling's twin is <c>DarlingDataReader.CountWaitingTaskSeriesAsync</c> plus <c>CountBlockedSessionSeriesAsync</c>.
+    /// How many series <c>get_current_waits_trend</c> draws in the window (#7904): the wait types, and the databases with
+    /// blocked sessions under <paramref name="databaseNames"/>. The bucket width is sized for their sum. Same filters as
+    /// <see cref="GetCurrentWaitsWaitPointsAsync"/> and <see cref="GetCurrentWaitsBlockedPointsAsync"/>. Darling's twin is
+    /// <c>DarlingDataReader.CountWaitingTaskSeriesAsync</c> plus <c>CountBlockedSessionSeriesAsync</c>.
     /// </summary>
     public async Task<int> CountCurrentWaitsSeriesAsync(int serverId, int hoursBack, DateTime? asOfUtc, IReadOnlyList<string>? databaseNames)
     {
@@ -166,13 +161,10 @@ AND   database_name IS NOT NULL";
     }
 
     /// <summary>
-    /// <c>get_current_waits_trend</c>'s waiting-task series (#7877): per wait type, bucketed to <paramref name="bucketMinutes"/>. The inner read keeps the
-    /// per-collection total (the wait type's summed duration in ONE collection); the outer read averages those over EVERY collection
-    /// that ran in the bucket (#7974), a collection in which the wait type was absent counting 0, and keeps the largest as the peak, so a wide bucket never reads as a bigger wait
-    /// than one collection and a wait type seen in 1 of 60 collections reads 1/60 of one seen in all 60. The run count M is the bucket's SUCCESS runs of the
-    /// <c>waiting_tasks</c> collector in <c>v_collection_log</c> (a run that found nothing waiting writes no row but is logged), floored at the series' own row
-    /// count so a log older than the data never divides by fewer collections than the series was seen in; <c>collection_count</c> is M. (The desktop chart's
-    /// <see cref="GetWaitingTaskTrendAsync"/> sums per bucket on purpose and is not this read.) Darling's twin is <c>DarlingDataReader.GetWaitingTaskTrendAsync</c>.
+    /// <c>get_current_waits_trend</c>'s waiting-task series (#7877), per wait type and bucket: per-collection totals averaged over every
+    /// collection that ran (#7974, absent counts 0), and the largest as the peak. The run count is the bucket's SUCCESS
+    /// <c>waiting_tasks</c> runs in <c>v_collection_log</c> (a run that found nothing writes no row), floored at the series' row count.
+    /// Not <see cref="GetWaitingTaskTrendAsync"/>, which sums. Darling's twin is <c>DarlingDataReader.GetWaitingTaskTrendAsync</c>.
     /// </summary>
     internal async Task<List<CurrentWaitsWaitPoint>> GetCurrentWaitsWaitPointsAsync(int serverId, int hoursBack, DateTime? asOfUtc, int bucketMinutes)
     {
@@ -258,10 +250,9 @@ ORDER BY
     }
 
     /// <summary>
-    /// <c>get_current_waits_trend</c>'s blocked-session series (#7877): per database, bucketed to <paramref name="bucketMinutes"/>. The inner read is
-    /// <see cref="GetBlockedSessionTrendAsync"/>'s per-collection distinct blocked sessions (#7577); the outer read averages them over EVERY collection that ran
-    /// in the bucket (a gauge is never summed, #4349; a collection with none blocked for the database counts 0, #7974, over the same run count as
-    /// <see cref="GetCurrentWaitsWaitPointsAsync"/>) and keeps the most any one collection saw as the peak. Darling's twin is
+    /// <c>get_current_waits_trend</c>'s blocked-session series (#7877), per database and bucket: per-collection distinct blocked sessions
+    /// (#7577) averaged over every collection that ran (never summed, #4349, and none blocked counts 0, #7974, run count as in
+    /// <see cref="GetCurrentWaitsWaitPointsAsync"/>), with the largest as the peak. Darling's twin is
     /// <c>DarlingDataReader.GetBlockedSessionTrendAsync</c>.
     /// </summary>
     internal async Task<List<CurrentWaitsBlockedPoint>> GetCurrentWaitsBlockedPointsAsync(
@@ -353,13 +344,10 @@ ORDER BY
     }
 
     /// <summary>
-    /// Whether the waiting-task collector has EVER sampled this server, ignoring any window.
-    /// <para>Separates an all-clear from missing data. The wrong answer here is the REASSURING one:
-    /// "nothing was waiting" stops a caller looking, where "never collected" sends them to check the
-    /// collector. Darling's twin is <c>DarlingDataReader.HasAnyWaitingTaskSampleAsync</c>.</para>
-    /// <para>Reads <c>v_waiting_tasks</c>, the same source every other reader in this file uses. A probe
-    /// on the base table could report that a server has been sampled for rows the trend itself cannot
-    /// see, which would pick the wrong branch in exactly the case this exists to get right.</para>
+    /// Whether the waiting-task collector has EVER sampled this server, ignoring any window, to tell an all-clear from missing data.
+    /// Darling's twin is <c>DarlingDataReader.HasAnyWaitingTaskSampleAsync</c>.
+    /// <para>Reads <c>v_waiting_tasks</c> like every other reader here, since a probe on the base table could report
+    /// rows the trend itself cannot see.</para>
     /// </summary>
     public async Task<bool> HasAnyWaitingTaskSampleAsync(int serverId)
     {
@@ -377,13 +365,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Gets waiting task duration trend grouped by wait type for charting.
-    /// <para>#4349: bucketed (matching #4234/#4340's shape). A waiting-task snapshot carries no delta or
-    /// sample interval, so unlike the #3540 trend family every row is unconditionally "rated" — a bucket's
-    /// total is the SUM of its rows' durations, and <c>collection_count</c> is a plain <c>COUNT(*)</c>.
-    /// Buckets to <see cref="TrendBudget.Chart"/>'s point budget per wait type; when every bucket the call
-    /// returns holds exactly one physical collection, every point is stamped at its own raw collection time
-    /// instead of the <c>time_bucket</c> grid line.</para>
+    /// Waiting task duration trend grouped by wait type for charting (#4349). A waiting-task snapshot carries no delta or
+    /// sample interval, so every row is "rated": a bucket's total is the SUM of its rows' durations and <c>collection_count</c>
+    /// is a plain <c>COUNT(*)</c>. Buckets to <see cref="TrendBudget.Chart"/>'s point budget per wait type. When every bucket
+    /// holds exactly one collection, points are stamped at the raw collection time instead of the <c>time_bucket</c> grid line.
     /// </summary>
     public async Task<List<WaitingTaskTrendPoint>> GetWaitingTaskTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -454,16 +439,9 @@ ORDER BY
     }
 
     /// <summary>
-    /// Gets blocked session count trend grouped by database for charting.
-    /// <para>#7577: counts DISTINCT sessions with a waiting task blocked by ANOTHER session (<c>blocking_session_id &lt;> session_id</c>);
-    /// a parallel query's exchange threads wait on their own session and are not blocked.</para>
-    /// <para>#4349: bucketed (matching #4234/#4340's shape). A blocked-session count is a PER-SNAPSHOT
-    /// gauge, not a delta — a bucket's value is the AVERAGE of the per-collection counts it covers
-    /// (rounded, matching the CPU tab's gauge-averaging idiom), never their SUM: summing would double (or
-    /// N-tuple) the count purely because a wide bucket merged N snapshots, with no more blocking having
-    /// happened. The inner per-collection subquery keeps the pre-bucket per-collection count exactly as the
-    /// un-bucketed read computed it; <c>collection_count</c> is the number of distinct physical collections
-    /// the bucket merged.</para>
+    /// Blocked session count trend by database. Counts DISTINCT sessions blocked by ANOTHER session, since a parallel query's exchange
+    /// threads wait on their own session (#7577). The count is a per-snapshot gauge, so a bucket takes the rounded AVERAGE of the
+    /// per-collection counts, never their SUM (#4349).
     /// </summary>
     public async Task<List<BlockedSessionTrendPoint>> GetBlockedSessionTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {

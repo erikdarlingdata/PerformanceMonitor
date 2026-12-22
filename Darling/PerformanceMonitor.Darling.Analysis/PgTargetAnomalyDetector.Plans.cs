@@ -21,37 +21,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The window's per-call mean execution ms PER FLIPPED STATEMENT, per <c>pg_statement_stats</c> collection — the
-    /// candidate set of <c>PG_PLAN_REGRESSION</c> itself (a statement captured under two or more distinct
-    /// <c>plan_hash</c> values inside the window: <c>PgTargetFactCollector.PgTargetPlanFlipSql</c>'s
-    /// <c>hash_count &gt;= 2</c>, the same orphan exclusion — <c>query_id &lt;&gt; 0</c>, no <c>%Q</c>), bounded to
-    /// <c>$4</c> statements by execution time so the keyed baseline population this detector asks for is bounded
-    /// exactly as lane 33's cardinality note asks. Per candidate: the peak and mean of its per-collection per-call
-    /// mean, the sample count, and the collection the peak fell in (for the advice's age clause).
-    ///
-    /// <para><b>The same quantity and the same sample rule as the KEYED bucket arm</b>
-    /// (<c>PgTargetBaselineProvider.Statements.cs</c>' <c>pg_statement_mean_ms</c> keyed arm): Σ
-    /// <c>delta_total_exec_time_ms</c> over Σ <c>delta_calls</c> across that <c>queryid</c>'s rows stamped with one
-    /// <c>collection_time</c> — the collector's STORED deltas, pooled to the <c>queryid</c> grain the fact family,
-    /// the plan captures and the text store share — and a collection in which the statement made no calls is NOT a
-    /// sample (<c>HAVING SUM(delta_calls) &gt; 0</c>): a mean over no calls is undefined, not zero. The window side
-    /// and the bucket side therefore exclude the statement's idle minutes the same way, which is what lets the #3653
-    /// pair gate compare like with like.</para>
-    ///
-    /// <para><b>Why the flip set and not the top statements.</b> The anomaly folds onto <c>PG_PLAN_REGRESSION</c>, and
-    /// the reconciler's fold is by KEY, not by statement (<c>PgTargetFactKeys.AnomalyToFamilies</c>) — so the honest
-    /// way to keep the two facts about one statement is to draw both from the same population: the statements whose
-    /// plan actually changed in this window. A statement that got slower without a captured flip is the regular
-    /// family's <c>PG_BAD_ACTOR</c> / its own-normal anomaly (lane 34), not a plan regression.</para>
-    ///
-    /// <para><b>The peak's collection time skips a collection with no mean (#4731).</b> <c>mean_ms</c> is NULL when
-    /// every row in a collection has a NULL <c>delta_total_exec_time_ms</c> (the <c>HAVING</c> guards only
-    /// <c>delta_calls</c>), a NULL sorts first under <c>DESC</c> and <c>MAX(mean_ms)</c> ignores it. The peak-time
-    /// ORDER BY therefore ends <c>DESC NULLS LAST, collection_time DESC</c>: such a collection is never reported as
-    /// the peak time (it feeds <c>peak_age_s</c>), and a tie reports the later collection.</para>
-    ///
-    /// <para><c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, the closed PostgreSQL fact-read shape),
-    /// <c>$4</c> the candidate count.</para>
+    /// The window's per-call mean execution ms per flipped statement per collection, over the <c>PG_PLAN_REGRESSION</c>
+    /// candidates so both facts share a population. Same sample rule as the keyed <c>pg_statement_mean_ms</c> arm (#3653):
+    /// a collection with no calls is not a sample. The peak time ORDER BY ends <c>NULLS LAST</c> because a NULL mean sorts
+    /// first under <c>DESC</c> (#4731). $1 server_id, $2/$3 window (naive UTC), $4 candidate count.
     /// </summary>
     public const string StatementMeanKeyedWindowSql = @"
 WITH flipped AS (
@@ -63,6 +36,7 @@ WITH flipped AS (
     AND   query_id IS NOT NULL
     AND   query_id <> 0
     AND   plan_hash IS NOT NULL
+    AND   plan_source = 'auto_explain'
     GROUP BY query_id
     HAVING COUNT(DISTINCT plan_hash) >= 2
 ),
@@ -91,15 +65,9 @@ ORDER BY SUM(stmt_ms) DESC
 LIMIT $4";
 
     /// <summary>
-    /// The window's SERVER-WIDE mean execution ms per statement call, per <c>pg_statement_stats</c> collection — peak,
-    /// mean and count — at the SAME grain and under the SAME rule as the <c>pg_statement_mean_ms</c> baseline arm
-    /// (<c>PgTargetBaselineProvider.Plans.cs</c>): Σ <c>delta_total_exec_time_ms</c> over Σ <c>delta_calls</c> across
-    /// every statement row of one <c>collection_time</c>, the collector's STORED deltas; a collection with no calls
-    /// is not a sample (a mean over no calls is undefined, not zero), so the mean here and the bucket's both exclude
-    /// idle minutes and the #3653 pair gate compares like with like. The peak's collection time rides along for the
-    /// advice's age clause; as in <see cref="StatementMeanKeyedWindowSql"/> its ORDER BY ends
-    /// <c>DESC NULLS LAST, collection_time DESC</c>, so a collection whose every <c>delta_total_exec_time_ms</c> is NULL
-    /// (a NULL mean) is never the peak time (#4731). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// The window's server-wide per-call mean execution ms per collection, at the grain and sample rule of the
+    /// <c>pg_statement_mean_ms</c> baseline arm (#3653). The ORDER BY ends <c>NULLS LAST</c> as in
+    /// <see cref="StatementMeanKeyedWindowSql"/> (#4731). $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string StatementMeanWindowSql = @"
 WITH per_collection AS (
@@ -118,93 +86,13 @@ SELECT MAX(mean_ms) AS peak_mean_ms,
 FROM per_collection";
 
     /// <summary>
-    /// <c>ANOMALY_PG_PLAN_REGRESSION</c>: the window's peak per-call statement mean (ms) against the
-    /// <c>pg_statement_mean_ms</c> bucket — the z-score shape, graded by the shared deviation ramp (registered in
-    /// <c>PgTargetScorer.IsDeviationScoredAnomalyKey</c> by the v3 plumbing). Folds onto <c>PG_PLAN_REGRESSION</c>.
-    ///
-    /// <para><b>TWO SERIES, and the keyed one is the instrument (#3691 lane 39, on calibration D's evidence).</b>
-    /// Lane 27 wrote this detector on the SERVER-WIDE mean because the baseline seam keyed one series per
-    /// (server, metric); the keyed seam exists since #3810 and the third fleet calibration read both series over the
-    /// same 50 Aurora PostgreSQL clusters (28 days, fenced at 2026-09-19 16:40Z — measurements-3691.md §D5) and
-    /// settled which one to grade on. The server-wide per-call mean's hour-of-week ratio reached a maximum of 4.4 in
-    /// a week across the whole fleet and NEVER reached the 3.0 multiple (p99 2.05; its level is p50 1.0 ms, p99
-    /// 12 ms): a per-statement 90× step is diluted to nothing at the server's mean, which is what a weak instrument
-    /// looks like when you finally measure it. The KEYED per-<c>queryid</c> series has the tail the finding needs
-    /// (ratio p99 2.0, p99.9 57, maximum 90; level p50 8 ms, p99 1,092 ms). So the detector now reads the keyed
-    /// series for every FLIPPED statement (<see cref="StatementMeanKeyedWindowSql"/>) and names ONE statement; the
-    /// server-wide arm is retained ONLY as the cold fallback for a server with no trustworthy keyed bucket yet.
-    /// <c>series = 1</c> keyed / <c>0</c> server-wide is stamped on every fact, beside the shipped
-    /// <c>server_wide</c> flag (the complement, kept because <c>server_wide = 1</c> is what the v3 fact has said
-    /// since #3798 and a saved query may ask for it).</para>
-    ///
-    /// <para><b>The keyed arm.</b> For each candidate — the flip set, bounded to
-    /// <c>PgTargetFactCollector.TopStatementCount</c> by execution time — the statement's window peak and mean
-    /// per-call cost are graded against ITS OWN hour-of-week bucket, every candidate's read in one keyed
-    /// <c>GetBaselinesAsync(serverId, pg_statement_mean_ms, keys: the queryids, …)</c> (#3901). Lane 34's shape, file for file: the
-    /// trust check PRECEDES the gate (an untrustworthy own-normal is recorded as <c>own_normal_&lt;queryid&gt; = 0</c>
-    /// and never graded, so no statement is silently handed the server's grade), the absolute-fallback bar is
-    /// <c>double.PositiveInfinity</c> — unreachable by construction on this arm — and the #3653 pair gate asks the
-    /// peak AND the window mean, because a per-collection per-call mean over a one-minute delta is spiky by nature
-    /// (one minute whose only call was a report's is a mean of seconds against a baseline of milliseconds). ONE fact
-    /// is emitted, for the statement furthest beyond its normal (largest peak sigma, ties to the larger peak), with
-    /// its <c>queryid</c> on <see cref="Fact.ObjectName"/>; every candidate's verdict rides in metadata under
-    /// <see cref="OwnNormalMetadataPrefix"/>. A story needs one leaf.</para>
-    ///
-    /// <para><b>The fold, and its honest limit.</b> <c>PgTargetFactKeys.AnomalyToFamilies</c> folds this key onto
-    /// <c>PG_PLAN_REGRESSION</c> and the reconciler matches on (family key, database) — it cannot see a statement,
-    /// and the reconciler root is not this lane's to edit. What makes the fold land on the SAME statement is the
-    /// population: both facts are drawn from the flip set and both are one per pass, so the anomaly names a
-    /// statement whose plan changed in this window, as the regular fact does. When the two nonetheless name
-    /// different statements (two flips, one worst by ratio and another worst by sigma) the incident carries both
-    /// cards and each names its own <c>queryid</c> — and the graph edge, which DOES compare the ids
-    /// (<c>PgTargetRelationshipGraph.Plans.cs</c>), stays shut, so no story claims the deviation belongs to the
-    /// statement the regression named. A reconciler arm that resolves the family per story from the anomaly's
-    /// <c>queryid</c> is the follow-up filed with lane 34's.</para>
-    ///
-    /// <para><b>The cold fallback.</b> When NO candidate has a trustworthy keyed bucket — a young store, a server
-    /// whose flipped statements are all first-seen, or no captured flip at all — the server-wide arm runs exactly as
-    /// #3798 shipped it, stamped <c>series = 0</c> / <c>server_wide = 1</c>, and the advice says it cannot name a
-    /// statement. When at least one candidate HAS a trustworthy bucket the keyed arm decides, fire or silence: a
-    /// series measured to be blind must not get a second vote after the sighted one said no.</para>
-    ///
-    /// <para><b>The PAIR gate (#3653), peak AND window mean.</b> A per-collection mean over a one-minute delta is
-    /// spiky by nature — one minute in which the only calls were a report's is a mean of seconds against a baseline
-    /// of milliseconds — and the peak alone would fire on every such minute. Requiring the window's MEAN to clear the
-    /// same cutoff (trusted path) or the magnitude floor (fallback path) makes the finding "calls were slower for much
-    /// of this window", which is what a plan regression on a hot statement looks like from the server's mean. The
-    /// consequence is stated: a short regression inside a long anchored pass may not fire here — the regular fact
-    /// grades the flip regardless, and this anomaly folds into that story when both fire.</para>
-    ///
-    /// <para><b>The robust cutoff is the heavy-tail one, by reference — on both arms.</b> A per-call mean is a
-    /// query-duration quantity — the SQL Server fleet measured that family at 3.13× mean-over-median, which is why
-    /// <c>MetricNames.QueryDuration</c> takes <see cref="AnomalyThresholds.HeavyTailModifiedZThreshold"/> — and the
-    /// PostgreSQL population is unmeasured, so this detector passes the heavy-tail cutoff explicitly (lane 9's
-    /// wait-profile shape) rather than registering the metric in <c>ModifiedZThresholdFor</c>'s switch (a shared
-    /// file). The magnitude floor and fallback are <see cref="AnomalyThresholds.PgStatementMeanMsFloor"/> /
-    /// <see cref="AnomalyThresholds.PgStatementMeanMsFallback"/>.</para>
-    ///
-    /// <para><b>The lineage stamp: <c>threshold_lineage = 0</c> on both arms, and exactly why.</b> Calibration D
-    /// measured the hour-of-week RATIO distributions of both series and the LEVEL distribution of each (§D5, 28 days
-    /// × 50 Aurora PostgreSQL clusters, fenced at 2026-09-19 16:40Z) — which is what places the CHOICE of series and
-    /// retires the server-wide one. It did not place the sigma cutoffs this arm grades on: those are the shared
-    /// classical default and the SQL Server fleet's heavy-tail robust cutoff, reused BY NAME, and
-    /// <c>PgStatementMeanMsFloor</c> / <c>Fallback</c> are still chosen numbers (the read now gives the level
-    /// distribution a future calibration would place them on — stated on the constants). A measured ratio
-    /// distribution does not make a sigma bar measured, so the flag stays 0 on both arms and the advice keeps
-    /// saying the bars are chosen.</para>
-    ///
-    /// <para><b>Silent by design</b> when no statement flipped and the server-wide bucket has no samples (no
-    /// <c>pg_statement_stats</c> rows in the 30 days before the window — no <c>pg_stat_statements</c> on the target,
-    /// or a young store), or the window has none.</para>
-    ///
-    /// <para>/* filled by lane 27, switched to the keyed series by lane 39 — the marker stays, as v1's did. The body
-    /// copies the five v1 detectors in the root file: its own <c>try</c> / <c>catch (Exception ex) when
-    /// (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))</c> fence — ONE fence over both arms, the
-    /// fallback being an arm of this detector and not a detector of its own — the buckets through
-    /// <see cref="Baselines"/>, the window reads over collector tables (the detector census reflects both),
-    /// <c>CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c> (through <c>WindowCommand</c>), the
-    /// token on every call, the #3653 PAIR gate, and <c>AnomalyGate</c>'s metadata plus <c>threshold_lineage = 0</c>.
-    /// The bars are in the <c>AnomalyThresholds</c> PostgreSQL block WITH their lineage markers (the lane 27 block). */</para>
+    /// <c>ANOMALY_PG_PLAN_REGRESSION</c>: peak per-call statement mean against the <c>pg_statement_mean_ms</c> bucket,
+    /// folding onto <c>PG_PLAN_REGRESSION</c> (#3691, #3798).
+    /// <para>Keyed per <c>queryid</c> because the server-wide mean dilutes a per-statement step to nothing. It runs only as
+    /// the cold fallback when no candidate has a trustworthy keyed bucket, else the keyed verdict stands, fire or silence.
+    /// The peak AND the window mean must clear the bar (#3653), since a one-minute delta mean is spiky. One fact, for the
+    /// statement furthest beyond normal. The fold matches on family and database, not statement, so the graph edge compares
+    /// the ids. <c>threshold_lineage = 0</c> because the sigma bars are chosen, not measured.</para>
     /// </summary>
     private async partial Task DetectPlanRegressionAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -299,12 +187,8 @@ FROM per_collection";
     }
 
     /// <summary>
-    /// The keyed arm's fact: the statement furthest beyond its OWN per-call normal, <c>queryid</c> on
-    /// <see cref="Fact.ObjectName"/> (the string seam — a 64-bit id is not exact in a double, lane 7's rule) and
-    /// <c>series = 1</c>. <c>ratio</c> is the peak over the bucket mean, the "200 ms against its routine 20 ms" the
-    /// advice states; <c>candidates_*</c> count the flip set, how many of them were beyond their normal and how many
-    /// had no trustworthy bucket to be judged against, so a reader can tell "one statement of six" from "the only
-    /// one we could judge".
+    /// The keyed arm's fact. <c>queryid</c> goes on <see cref="Fact.ObjectName"/> because a 64-bit id is not exact in a
+    /// double. <c>candidates_*</c> tell "one statement of six" from "the only one we could judge".
     /// </summary>
     private void EmitKeyedPlanRegressionAnomaly(
         AnalysisContext context,
@@ -343,15 +227,8 @@ FROM per_collection";
     }
 
     /// <summary>
-    /// The COLD FALLBACK arm, #3798's detector unchanged in arithmetic and stamped <c>series = 0</c>: the window's
-    /// peak server-wide per-call statement mean against the unkeyed <c>pg_statement_mean_ms</c> bucket. It runs only
-    /// when no flipped statement had a trustworthy keyed bucket, and it says the SERVER's statements got slower per
-    /// call than this hour usually sees — not that one statement did. §D5 measured it to be a weak instrument (its
-    /// hour-of-week ratio never reached 3.0 across 50 clusters in a week; a per-statement 90× step dilutes to
-    /// nothing in the server's mean), which is exactly why it is retained here and nowhere else: on a young server
-    /// a blunt reading is better than no reading, and the fact says which it is. No own fence — it runs inside the
-    /// caller's, being an arm of one detector. <c>candidates_without_baseline</c> rides along so a reader sees WHY
-    /// the blunt arm answered.
+    /// The cold fallback arm (#3798, <c>series = 0</c>): the server-wide per-call mean against the unkeyed bucket, a blunt
+    /// reading for a young server. It runs inside the caller's catch. <c>candidates_without_baseline</c> says why it answered.
     /// </summary>
     private async Task DetectServerWidePlanRegressionAnomaly(AnalysisContext context, List<Fact> anomalies, int candidateCount, int withoutBaseline)
     {

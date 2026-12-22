@@ -234,7 +234,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,FALSE,0)",
             Assert.Equal("UNKNOWN_PLAN_NOT_COLLECTED", force.GetProperty("state").GetString());
             Assert.Equal(12, Assert.Single(force.GetProperty("unknown_plans").EnumerateArray()).GetProperty("plan_id").GetInt64());
             Assert.Contains("not known", force.GetProperty("unknown_reason").GetString(), StringComparison.Ordinal);
-            Assert.Equal(1, doc.RootElement.GetProperty("state_counts").GetProperty("UNKNOWN_PLAN_NOT_COLLECTED").GetInt32());
+            Assert.Equal(1, doc.RootElement.GetProperty("state_counts_returned").GetProperty("UNKNOWN_PLAN_NOT_COLLECTED").GetInt32());
         });
     }
 

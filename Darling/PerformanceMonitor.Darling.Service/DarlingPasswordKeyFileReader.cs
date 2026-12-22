@@ -19,34 +19,31 @@ using Microsoft.Win32.SafeHandles;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>What the <c>passwordKey</c> file checks look at (#8006 review, request 1). Every field that cannot be told
-/// on this platform is null, empty or false, and then decides nothing.</summary>
-/// <param name="RegularFile">Whether the target, every link followed, is a regular file; null when that cannot be told
-/// before it is opened (Windows tells it from the open handle).</param>
+/// <summary>What the <c>passwordKey</c> file checks look at (#8006). A field that cannot be told on this platform is null, empty
+/// or false and decides nothing.</summary>
+/// <param name="RegularFile">Whether the target, links followed, is a regular file. Null when only the open handle can tell
+/// (Windows).</param>
 /// <param name="Length">Its size in bytes, when it is a file.</param>
 /// <param name="Mode">Its Unix permission bits.</param>
 /// <param name="Owner">Its Unix owner and link count.</param>
-/// <param name="EffectiveUserId">The user id the service runs as, compared with <see cref="UnixFileOwner.UserId"/>.</param>
-/// <param name="DirectoryModes">The Unix modes of the directory the path is written in and of the one the file really
-/// is in.</param>
+/// <param name="EffectiveUserId">The service's user id, compared with <see cref="UnixFileOwner.UserId"/>.</param>
+/// <param name="DirectoryModes">Unix modes of the directory the path is written in and of the one the file really is in.</param>
 /// <param name="WritableByOrdinaryUsers">Windows: Users, Authenticated Users, Everyone or INTERACTIVE can write it.</param>
 /// <param name="ReadableByOrdinaryUsers">Windows: one of those groups can read it.</param>
-/// <param name="UntrustedWindowsOwner">Windows: its owner is not SYSTEM, Administrators or the service account.</param>
-/// <param name="UntrustedWindowsFolder">Windows: the folder the path is written in, or the one the file really is in,
-/// that fails the default key file's folder check; null when neither does.</param>
-/// <param name="UnresolvedWindowsPath">Windows: the file opens through links that cannot all be followed to it, so the
-/// folder it really is in is not known.</param>
+/// <param name="UntrustedWindowsOwner">Windows: owner is not SYSTEM, Administrators or the service account.</param>
+/// <param name="UntrustedWindowsFolder">Windows: the written or real folder that fails the default key file's folder check.
+/// Null when neither does.</param>
+/// <param name="UnresolvedWindowsPath">Windows: links cannot all be followed, so the real folder is unknown.</param>
 internal readonly record struct PasswordKeyFileFacts(
     bool? RegularFile, long? Length, UnixFileMode? Mode, UnixFileOwner? Owner, uint EffectiveUserId,
     IReadOnlyList<UnixFileMode> DirectoryModes, bool WritableByOrdinaryUsers, bool ReadableByOrdinaryUsers,
     bool UntrustedWindowsOwner = false, PasswordKeyFolderProblem? UntrustedWindowsFolder = null,
     bool UnresolvedWindowsPath = false);
 
-/// <summary>A folder a Windows <c>passwordKey</c> file is in that fails the default key file's folder check
-/// (<see cref="DarlingFileSecurity.WriteAccessBeyondTrusted(string)"/>): <paramref name="Writers"/> are the accounts
-/// beyond SYSTEM, Administrators and the service account that can write to it, delete from it or change who may, as that
-/// check names them (an owner among them marked "(the owner)"); or, when its ACL cannot be read,
-/// <paramref name="Unreadable"/> says why. One of the two is set.</summary>
+/// <summary>A folder of a Windows <c>passwordKey</c> file that fails the default key file's folder check
+/// (<see cref="DarlingFileSecurity.WriteAccessBeyondTrusted(string)"/>). <paramref name="Writers"/> names the accounts
+/// beyond SYSTEM, Administrators and the service account that can change it, or <paramref name="Unreadable"/> says why its
+/// ACL cannot be read. One of the two is set.</summary>
 internal readonly record struct PasswordKeyFolderProblem(string Folder, string? Writers, string? Unreadable);
 
 /// <summary>A check a <c>passwordKey</c> file failed that does not stop it loading: a log message template whose one
@@ -65,21 +62,13 @@ internal readonly record struct PasswordKeyFileVerdict(string? Refusal, IReadOnl
 internal readonly record struct PasswordKeyFileRead(string? Text, string? Refusal, IReadOnlyList<PasswordKeyFileWarning> Warnings);
 
 /// <summary>
-/// Reads a <c>passwordKey</c> <c>file:</c> key (#8006 review, request 1) with the checks the default key file gets
-/// (<see cref="DarlingServiceKeyFile"/>), made to fit a secret the service did not write. What anyone could use to
-/// swap the key, or what is no key file at all, is refused: a target that is not a regular file (checked before it is
-/// opened, both where its links lead by their text and where the kernel's own links lead, so a FIFO or a pipe behind
-/// <c>/dev/stdin</c> is never waited on), one larger than the key file's limit (refused before any of it is read, and
-/// the read itself is never more than the limit plus one byte), and on Unix one its group or other users can write,
-/// on Windows one ordinary users can write, or one in a folder that accounts beyond SYSTEM, Administrators and the
-/// service account can change: the default key file's folder rule, held to both the folder the path is written in and
-/// the folder the file really is in (and a file whose real path cannot be followed is refused, as that folder is then
-/// unknown). What a mounted Kubernetes secret can be by design (0644 by default, reached
-/// through <c>..data</c>) only warns, naming the path and the check: on Unix an owner that is neither root nor the
-/// service's user, a second name, read access for others, and a directory its group or others can write to that has no
-/// sticky bit; on Windows read access for ordinary users, and an owner that is not SYSTEM, Administrators or the service
-/// account. A root-owned file gives no owner warning: root can replace any file anyway, and every Kubernetes or Swarm
-/// secret is root-owned.
+/// Reads a <c>passwordKey</c> <c>file:</c> key (#8006) with the default key file's checks (<see cref="DarlingServiceKeyFile"/>),
+/// fitted to a secret the service did not write.
+/// Refused: not a regular file (checked before opening, so a FIFO is never waited on), over the size limit, a real path that
+/// cannot be followed, on Unix group- or other-writable, on Windows writable by ordinary users or in a folder (written or real)
+/// that others than SYSTEM, Administrators and the service account can change.
+/// Warned only, because a mounted Kubernetes secret looks like this: on Unix a foreign non-root owner, a second name, read access
+/// for others or a group- or other-writable directory without a sticky bit, on Windows ordinary-user read or a foreign owner.
 /// </summary>
 internal static class DarlingPasswordKeyFileReader
 {
@@ -119,8 +108,7 @@ internal static class DarlingPasswordKeyFileReader
 
     /// <summary>
     /// Decides on <paramref name="facts"/> alone: the first refusal that applies, or every warning that does. A refusal
-    /// starts <c>passwordKey: file '&lt;path&gt;'</c>; a warning is a template on the same path. Neither names any
-    /// contents.
+    /// starts <c>passwordKey: file '&lt;path&gt;'</c>. Neither names any contents.
     /// </summary>
     internal static PasswordKeyFileVerdict Judge(string path, PasswordKeyFileFacts facts)
     {
@@ -214,10 +202,9 @@ internal static class DarlingPasswordKeyFileReader
     }
 
     /// <summary>
-    /// Checks and reads the key file <paramref name="path"/> names, as written in the setting. Never throws for what
-    /// the file system or the file can do: a file that cannot be opened or read is a refusal naming the path, as
-    /// <see cref="DarlingSecretSource.Resolve"/> words it. The text is the caller's to parse; the bytes it was decoded
-    /// from are zeroed.
+    /// Checks and reads the key file <paramref name="path"/> names. Never throws for file-system problems: a file that cannot
+    /// be opened or read is a refusal naming the path, as <see cref="DarlingSecretSource.Resolve"/> words it. The bytes are
+    /// zeroed after decoding.
     /// </summary>
     internal static PasswordKeyFileRead Read(string path)
     {
@@ -268,11 +255,9 @@ internal static class DarlingPasswordKeyFileReader
     }
 
     /// <summary>
-    /// The facts <see cref="Judge"/> decides on, for the file <paramref name="path"/> names, every link followed. On Unix
-    /// (and under a test's stand-in) through <see cref="ComposeCredentialDirectoryGuard"/>'s mode calls, which the
-    /// default key file's owner check uses too; on Windows from the file's ACL and owner, and from its folders' ACLs
-    /// (<see cref="UntrustedFolder"/>). A target that is not there gives facts that decide nothing, so the open reports
-    /// it.
+    /// The facts <see cref="Judge"/> decides on, every link followed. On Unix (and under a test's stand-in) through
+    /// <see cref="ComposeCredentialDirectoryGuard"/>'s mode calls, on Windows from the ACLs of the file and its folders
+    /// (<see cref="UntrustedFolder"/>). A missing target gives facts that decide nothing, so the open reports it.
     /// </summary>
     private static PasswordKeyFileFacts Gather(string path)
     {
@@ -336,12 +321,10 @@ internal static class DarlingPasswordKeyFileReader
     }
 
     /// <summary>
-    /// Windows (#8006 review): the first of the folder <paramref name="full"/> is written in and the folder
-    /// <paramref name="real"/> is in that fails <see cref="DarlingFileSecurity.WriteAccessBeyondTrusted(string)"/>, the
-    /// check the default key file's folder gets: accounts beyond SYSTEM, Administrators and the service account can write
-    /// to it, delete from it or change who may, or its ACL cannot be read. Null when neither fails. Whoever can change the
-    /// folder the file is in can put another file in its place. The folder as written is judged by the ACL read at its own
-    /// name, which for a junction is the junction's own: whoever can change that can point the path at another folder.
+    /// Windows (#8006): the first of the folder <paramref name="full"/> is written in and the folder
+    /// <paramref name="real"/> is in that fails <see cref="DarlingFileSecurity.WriteAccessBeyondTrusted(string)"/>, or null.
+    /// Whoever can change the folder can swap the file. The written folder is judged by the ACL at its own name, which for a
+    /// junction is the junction's, since whoever can change that can repoint the path.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private static PasswordKeyFolderProblem? UntrustedFolder(string full, string real)
@@ -378,12 +361,10 @@ internal static class DarlingPasswordKeyFileReader
     }
 
     /// <summary>
-    /// The refusal for a key file that could not be opened or read, as <see cref="DarlingSecretSource.Resolve"/> words it.
-    /// When the read was denied on Unix and another user owns the file (#8141: a compose secret keeps its host owner, and
-    /// the service runs as 1654), it also names both users and the <c>chown</c> that gives the file to the service's
-    /// user, which for a compose secret runs on the host file the secret is made from. When the file is not there on Unix
-    /// (#9793) it says so and gives the same compose advice as <see cref="DarlingSecretSource.CouldNotRead"/>, which words
-    /// every other <c>file:</c> secret.
+    /// The refusal for a key file that could not be opened or read, worded as <see cref="DarlingSecretSource.Resolve"/> does.
+    /// On Unix, when the read was denied and another user owns the file (#8141), it names both users and the <c>chown</c> that
+    /// gives the file to the service's user. When the file is missing on Unix (#9793) it gives the compose advice of
+    /// <see cref="DarlingSecretSource.CouldNotRead"/>.
     /// </summary>
     internal static string CouldNotRead(string path, Exception ex)
     {

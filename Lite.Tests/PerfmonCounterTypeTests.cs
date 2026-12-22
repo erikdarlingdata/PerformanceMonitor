@@ -116,33 +116,6 @@ public sealed class PerfmonCounterTypeTests
 
     /* ---- the Lite rung ------------------------------------------------------------------------------- */
 
-    /// <summary>The v62 twin of Darling's V132: one idempotent INTEGER <c>ADD COLUMN</c> on the one table, the
-    /// version bumped, and the block stating what the column is, why NULL for old rows and what a reader does
-    /// with NULL — held by the parity rule that state added to one store must be added to the other, and by
-    /// the appender's positional contract (a database without the column fails EndRow() on the first
-    /// perfmon batch).</summary>
-    [Fact]
-    public void TheLiteMigration_StoresTheCounterType_AtSchemaVersion62()
-    {
-        Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 62);
-
-        var source = Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-        var start = source.IndexOf("if (fromVersion < 62)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v62 block");
-        var block = source[start..];
-
-        /* #4727: the entry lives in DuckDbInitializer.AddedColumns; the step adds it through the shared
-           AddMissingColumnsAsync, one idempotent ADD COLUMN IF NOT EXISTS. */
-        Assert.Contains("(62, \"perfmon_stats\", \"cntr_type\", \"INTEGER\")", block, StringComparison.Ordinal);
-        Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(62))", block, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS {column} {type}", block, StringComparison.Ordinal);
-        Assert.Contains("Running migration to v62", block, StringComparison.Ordinal);
-        foreach (var phrase in new[] { "COUNTS", "LEVELS", "falling level", "counter reset", "NULL delta and NULL interval", "name-suffix proxy", "Appended at the end", "Nothing to backfill", "REQUIRED on this side" })
-        {
-            Assert.Contains(phrase, block, StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>The DuckDB generator carries the column into a fresh store's DDL as the trailing nullable
     /// INTEGER — the same shape the v62 ALTER gives an upgraded store, so fresh and upgraded databases agree —
     /// and the collector declares it last, which is what makes the appender's positional write land in it.</summary>

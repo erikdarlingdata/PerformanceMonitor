@@ -29,10 +29,9 @@ public interface IViewerServerSecretStore
 }
 
 /// <summary>
-/// Production secret store: the shared <see cref="CredentialStore"/> with the Darling-specific prefix, so
-/// viewer per-server secrets never collide with Lite's, the Dashboard's, or the viewer's SMTP/webhook
-/// secrets (<see cref="ViewerSecretStore"/>). Failures fail safe to no-op/null — a server-management
-/// action must never crash because the credential vault is unavailable.
+/// Production secret store: the shared <see cref="CredentialStore"/> with the Darling prefix, so per-server secrets
+/// never collide with Lite's, the Dashboard's or the viewer's SMTP/webhook secrets (<see cref="ViewerSecretStore"/>).
+/// Failures are no-ops or null, since a server-management action must not crash when the vault is unavailable.
 /// </summary>
 public sealed class WindowsCredentialServerSecretStore : IViewerServerSecretStore
 {
@@ -76,17 +75,10 @@ public sealed class WindowsCredentialServerSecretStore : IViewerServerSecretStor
 }
 
 /// <summary>
-/// The viewer's own registry of monitored-server DEFINITIONS — the Darling analog of Lite's
-/// <c>ServerManager</c>, backing the Add / Manage / Edit / Remove surfaces. Persists a list of
-/// <see cref="ViewerServerEntry"/> as indented JSON in the viewer's per-user directory
-/// (%APPDATA%\PerformanceMonitorDarling\viewer-servers.json), mirroring
-/// <see cref="ViewerPreferencesStore"/> / <see cref="ViewerAppSettingsStore"/>. Secrets go to Windows
-/// Credential Manager (keyed by <see cref="ViewerServerEntry.Id"/>), never to the JSON file.
-///
-/// <para>Both the on-disk path and the secret store are injectable so tests round-trip against a temp
-/// file and an in-memory secret fake without touching the real profile or vault. As with the rest of the
-/// Lite→Darling port, this persists faithfully; the running SERVICE honoring these definitions is a
-/// separate wiring concern (see the PR).</para>
+/// The viewer's registry of monitored-server definitions, the analog of Lite's <c>ServerManager</c>. Persists
+/// <see cref="ViewerServerEntry"/> as JSON at %APPDATA%\PerformanceMonitorDarling\viewer-servers.json, like
+/// <see cref="ViewerPreferencesStore"/> and <see cref="ViewerAppSettingsStore"/>. Secrets go to Windows Credential Manager
+/// keyed by <see cref="ViewerServerEntry.Id"/>, never to the JSON. The path and secret store are injectable for tests.
 /// </summary>
 public sealed class ViewerServerStore
 {
@@ -112,10 +104,9 @@ public sealed class ViewerServerStore
     public string FilePath => _filePath;
 
     /// <summary>
-    /// What the load in the constructor found. <see cref="SettingsFileState.Absent"/> is a first run and
-    /// says nothing; <see cref="SettingsFileState.Unreadable"/> means the operator's registry is on disk,
-    /// could not be read, and is being ignored — which is the difference between "you have not added any
-    /// servers yet" and "your servers are still in that file" (#2434).
+    /// What the constructor's load found. <see cref="SettingsFileState.Absent"/> is a first run and says nothing.
+    /// <see cref="SettingsFileState.Unreadable"/> means the registry is on disk, unreadable and ignored, which differs from
+    /// "no servers added yet" (#2434).
     /// </summary>
     public SettingsFileState LastLoadState { get; private set; } = SettingsFileState.Absent;
 
@@ -123,24 +114,17 @@ public sealed class ViewerServerStore
     public string? LastLoadProblem { get; private set; }
 
     /// <summary>
-    /// Present so all three stores answer the same three questions, and ALWAYS empty here — which is the
-    /// point rather than an oversight. The member recovery #2456 added only edits a root JSON object, and
-    /// this file's root is an array: dropping a bad element would silently delete a monitored server from
-    /// the operator's registry, which is the data loss #2434 exists to prevent wearing a repair's clothes.
-    /// The registry stays all-or-nothing, and the guard has a control test that pins it.
+    /// Always empty here, so all three stores answer the same questions. The member recovery of #2456 only edits a root
+    /// JSON object and this file's root is an array, so dropping a bad element would silently delete a monitored server
+    /// (the loss #2434 prevents). The registry stays all-or-nothing, pinned by a control test.
     /// </summary>
     public IReadOnlyList<SettingsMemberProblem> LastLoadUnreadableMembers { get; private set; } =
         Array.Empty<SettingsMemberProblem>();
 
     /// <summary>
-    /// Whether the last write of the registry reached disk (#2434). Every mutator here ends in the same
-    /// <see cref="Save"/>, and several of them keep return types that already mean something else —
-    /// <c>ToggleFavorite</c> answers "is it favourite now", <c>ImportServersFromFile</c> answers with
-    /// counts — so the answer lives here rather than being crammed into those. A caller that is about to
-    /// tell the user something happened can ask; one doing incidental cleanup need not.
-    ///
-    /// <para>True until a write is attempted, so "nothing has failed" is the starting position rather
-    /// than a claim about a write nobody made.</para>
+    /// Whether the last write of the registry reached disk (#2434). Every mutator ends in <see cref="Save"/> and several
+    /// already return something else (<c>ToggleFavorite</c>, <c>ImportServersFromFile</c>), so the answer lives here.
+    /// True until a write is attempted.
     /// </summary>
     public bool LastSaveSucceeded { get; private set; } = true;
 
@@ -164,19 +148,17 @@ public sealed class ViewerServerStore
             .ToList();
 
     /// <summary>
-    /// The first registered entry whose server name matches (case-insensitive), or null. Only for an entry filed
-    /// under a key that is one server's alone (a <see cref="FavoriteKey"/>, or the collected server name the
-    /// database filter is filed under). It is not a way to find a server by its host: several databases on one
-    /// Azure SQL Database server share a host and are separate servers, so a host name does not pick one of them.
+    /// The first registered entry whose server name matches (case-insensitive), or null. Only for an entry filed under a
+    /// key that is one server's alone (a <see cref="FavoriteKey"/>, or the collected server name the database filter uses).
+    /// Not a way to find a server by host: databases on one Azure SQL Database server share a host.
     /// </summary>
     public ViewerServerEntry? GetByServerName(string serverName) =>
         _servers.FirstOrDefault(s => string.Equals(s.ServerName, serverName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// The registered entry that is the same server as <paramref name="entry"/>, or null: the same host, database and
-    /// read-only intent, in any letter case (a missing database only equals a missing database). The host alone is not
-    /// enough, because databases on one Azure SQL Database server share a host and are separate servers. Used by the
-    /// import, so a second database on a host already in the registry is not dropped as a duplicate.
+    /// The registered entry that is the same server as <paramref name="entry"/>, or null: same host, database and read-only
+    /// intent, any letter case (a missing database only equals a missing database). The host alone is not enough, since
+    /// databases on one Azure SQL Database server share a host. Used by the import so a second database is not dropped as a duplicate.
     /// </summary>
     private ViewerServerEntry? FindSameServer(ViewerServerEntry entry) =>
         _servers.FirstOrDefault(s =>
@@ -188,8 +170,7 @@ public sealed class ViewerServerStore
             && s.ReadOnlyIntent == entry.ReadOnlyIntent);
 
     /// <summary>
-    /// Whether the registry entry filed under this name (case-insensitive) is marked favorite. It reads one entry
-    /// by its name, so it says nothing about a server: to ask about a server use
+    /// Whether the entry filed under this name (case-insensitive) is a favorite. It says nothing about a server: use
     /// <see cref="IsFavorite(int, string[])"/>, which reads the entry filed under the server's id (#4768).
     /// </summary>
     public bool IsFavorite(string serverName) => GetByServerName(serverName)?.IsFavorite == true;
@@ -235,15 +216,10 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Imports server definitions from another viewer's registry file. A server the registry already holds — the
-    /// same host, database and read-only intent — is skipped (Lite's "skipped duplicate" behavior); another
-    /// database on a host the registry holds is a different server and is imported. Each imported entry gets a fresh id
-    /// because secrets never cross machines (they live in the source machine's Credential Manager). Returns
-    /// the imported and skipped counts.
-    ///
-    /// <para>A <see cref="FavoriteKey"/> entry is a server's star, not a server definition (#4768), so it is in
-    /// neither count. It still rides along, which keeps the star: it is added when this registry holds no entry
-    /// under that key, and an entry that is already here is left as it is, so an unpin made here is not undone.</para>
+    /// Imports another viewer's registry file and returns the counts. A server already held (same host, database and read-only
+    /// intent) is skipped. Each import gets a fresh id, since secrets never cross machines.
+    /// <para>A <see cref="FavoriteKey"/> entry is a star (#4768), in neither count. It is added only when absent, so a local unpin
+    /// stands.</para>
     /// </summary>
     public (int Imported, int Skipped) ImportServersFromFile(string path)
     {
@@ -303,12 +279,10 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Sets the flag on the entry filed under <paramref name="serverName"/> in memory, creating a minimal entry
-    /// when a favorite has none yet. Returns whether anything changed, for the caller to save.
-    ///
-    /// <para>Favorites are the one thing this store keeps after Stage 3 moved server DEFINITIONS to
-    /// <c>config.config_monitored_servers</c> — they are viewer-local (the service never reads them), so they
-    /// legitimately stay in viewer-servers.json.</para>
+    /// Sets the flag on the entry filed under <paramref name="serverName"/> in memory, creating a minimal entry when a
+    /// favorite has none yet. Returns whether anything changed, for the caller to save. Favorites are viewer-local (the
+    /// service never reads them), so they stay in viewer-servers.json while definitions live in
+    /// <c>config.config_monitored_servers</c>.
     /// </summary>
     private bool ApplyFavorite(string serverName, bool isFavorite)
     {
@@ -345,16 +319,9 @@ public sealed class ViewerServerStore
     private const string FavoriteKeyPrefix = "server-id:";
 
     /// <summary>
-    /// The ONE key a server's favorite flag is filed under (#4768). The sidebar, the Add/Edit dialog and Manage
-    /// Servers all reach the flag through <see cref="IsFavorite(int, string[])"/>,
-    /// <see cref="SetFavorite(int, bool, string[])"/> and <see cref="ToggleFavorite(int, string[])"/>, which take
-    /// their key from here, so the three cannot file it under different names again.
-    ///
-    /// <para>The server's id is the key because it is the one identifier all three surfaces hold and the one an
-    /// edit of the address keeps (#2158: the row keeps its <c>server_id</c> when its host changes). The names they
-    /// used before do not survive that: the dialog and Manage Servers filed the flag under the host and the
-    /// sidebar under the collected server name, so an edit of the host left the old entry set, that entry starred
-    /// any server added later at the old address, and unchecking the box in the same edit did not clear it.</para>
+    /// The one key a server's favorite flag is filed under (#4768), shared by <see cref="IsFavorite(int, string[])"/>,
+    /// <see cref="SetFavorite(int, bool, string[])"/> and <see cref="ToggleFavorite(int, string[])"/>.
+    /// <para>Keyed by id, which survives an address edit (#2158). A host or name key would star a later server at the old address.</para>
     /// </summary>
     public static string FavoriteKey(int serverId) =>
         FavoriteKeyPrefix + serverId.ToString(CultureInfo.InvariantCulture);
@@ -367,11 +334,9 @@ public sealed class ViewerServerStore
         serverName is not null && serverName.StartsWith(FavoriteKeyPrefix, StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether the server with this id is a favorite (#4768). Earlier versions filed the flag under a name, the
-    /// host or the collected server name. <paramref name="legacyNames"/> are the names this caller knows the
-    /// server by: a flag found under any of them is carried over to the server's <see cref="FavoriteKey"/> on
-    /// this read, once, and the old entry is dropped (or only un-starred, when it also holds something else) so
-    /// nothing keeps starring the old name.
+    /// Whether the server with this id is a favorite (#4768). <paramref name="legacyNames"/> are the names the caller knows
+    /// the server by: a flag found under any is carried over to the <see cref="FavoriteKey"/> on this read, once, and the
+    /// old entry is dropped (or un-starred when it holds something else).
     /// </summary>
     public bool IsFavorite(int serverId, params string?[] legacyNames)
     {
@@ -385,10 +350,9 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Sets (not toggles) the favorite flag of the server with this id, and clears any flag left under
-    /// <paramref name="legacyNames"/>, so a save that changes the host (pass the old and the new one) leaves the
-    /// flag on the server's <see cref="FavoriteKey"/> and no entry set under either address (#4768). Unchecking in
-    /// the same save leaves no entry set to true anywhere. Returns the resulting state.
+    /// Sets (not toggles) the favorite flag of the server with this id and clears any flag under
+    /// <paramref name="legacyNames"/>, so a host change (pass the old and new host) leaves the flag only on the
+    /// <see cref="FavoriteKey"/> (#4768). Returns the resulting state.
     /// </summary>
     public bool SetFavorite(int serverId, bool isFavorite, params string?[] legacyNames)
     {
@@ -406,20 +370,16 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Flips the favorite flag of the server with this id (carrying over a flag an earlier version filed under
-    /// <paramref name="legacyNames"/> first, so the flip starts from what the operator was seeing) and persists,
-    /// returning the new state (#4768).
+    /// Flips the favorite flag of the server with this id, carrying over a flag filed under
+    /// <paramref name="legacyNames"/> first so the flip starts from what the operator saw, and persists. Returns the new state (#4768).
     /// </summary>
     public bool ToggleFavorite(int serverId, params string?[] legacyNames) =>
         SetFavorite(serverId, !IsFavorite(serverId, legacyNames), legacyNames);
 
     /// <summary>
-    /// Moves a flag an earlier version filed under one of <paramref name="legacyNames"/> to <paramref name="key"/>
-    /// and drops the old entry. Returns whether the registry changed, for the caller to save.
-    ///
-    /// <para>A star under an old name is consumed either way, but it only sets the key when the key has no entry
-    /// yet: an entry that exists was written under the new scheme, so it records what the operator chose since,
-    /// and a leftover star under another name must not undo an unpin.</para>
+    /// Moves a flag filed under one of <paramref name="legacyNames"/> to <paramref name="key"/>. Returns whether the registry
+    /// changed, for the caller to save.
+    /// <para>An existing key entry wins, so a leftover star cannot undo an unpin.</para>
     /// </summary>
     private bool CarryOverLegacyFavorites(string key, string?[]? legacyNames)
     {
@@ -437,12 +397,8 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Un-stars every entry filed under one of <paramref name="legacyNames"/>, and removes the ones that held
-    /// nothing but the star. Returns whether any entry was starred (which is also whether the registry changed).
-    ///
-    /// <para>An entry that also holds something else is only un-starred: the sidebar's database filter (#1319) is
-    /// filed under the same collected name, and a definition an earlier version saved under it is what the
-    /// one-time import reads, so deleting either would lose more than the star.</para>
+    /// Un-stars every entry under <paramref name="legacyNames"/>, removing those that held only the star. True if any was starred.
+    /// <para>Others stay: the database filter (#1319) and the one-time import's definition are filed under the same name.</para>
     /// </summary>
     private bool ClearLegacyFavorites(string key, string?[]? legacyNames)
     {
@@ -479,9 +435,8 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// The properties of a <see cref="ViewerServerEntry"/> that say nothing about which server it is, so an old
-    /// entry may differ from a bare favorite in these and still be treated as one (#4768). Every other public
-    /// property counts, see <see cref="HoldsNothingButAFavoriteFlag"/>.
+    /// The properties of a <see cref="ViewerServerEntry"/> that say nothing about which server it is, so an old entry may
+    /// differ from a bare favorite in these and still count as one (#4768). See <see cref="HoldsNothingButAFavoriteFlag"/>.
     /// </summary>
     private static readonly HashSet<string> NotPartOfTheServer = new(StringComparer.Ordinal)
     {
@@ -498,13 +453,9 @@ public sealed class ViewerServerStore
         .ToArray();
 
     /// <summary>
-    /// Whether an entry is what <see cref="NewFavoriteEntry"/> builds for its server name, and nothing has been
-    /// set on it since. It is compared with a fresh one over every public property of
-    /// <see cref="ViewerServerEntry"/> except <see cref="NotPartOfTheServer"/>, found by reflection, so a setting
-    /// added to the entry later is covered without anyone listing it: the entry is removed only when every
-    /// compared property matches. Lists match by count and sequence, everything else by <c>Equals</c>.
-    /// A definition with nothing set beyond its name and the defaults looks the same, and is treated the same:
-    /// there is nothing to lose.
+    /// Whether an entry is what <see cref="NewFavoriteEntry"/> builds for its name and nothing has been set since. Compared
+    /// over every public property of <see cref="ViewerServerEntry"/> except <see cref="NotPartOfTheServer"/>, found by
+    /// reflection so a later setting is covered. Lists match by count and sequence, the rest by <c>Equals</c>.
     /// </summary>
     private static bool HoldsNothingButAFavoriteFlag(ViewerServerEntry entry)
     {
@@ -531,9 +482,8 @@ public sealed class ViewerServerStore
         => GetByServerName(serverName)?.ViewFilterDatabases ?? new List<string>();
 
     /// <summary>
-    /// #1319: persists the per-server display database filter, adopting a minimal viewer-local registry
-    /// entry when the server has none yet (same adopt-on-write rule as <see cref="SetFavorite(int, bool, string[])"/>). An empty
-    /// list clears the filter (and writes no new entry for a server that had none).
+    /// #1319: persists the per-server display database filter, adopting a minimal registry entry when the server has none
+    /// (as <see cref="SetFavorite(int, bool, string[])"/>). An empty list clears the filter and writes no new entry.
     /// </summary>
     public void SetViewFilterDatabases(string serverName, List<string> databases)
     {
@@ -596,11 +546,9 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Reads the registry, beginning empty when there is nothing usable to read — a corrupt registry must
-    /// never block startup. What changed with #2434 is what happens NEXT: beginning empty and then writing
-    /// that empty list back over the file was how an unreadable registry became a lost one, and the very
-    /// first Add Server did it. The state is recorded, the failure is reported to the viewer's log, and
-    /// <see cref="Save"/> copies the file aside before it replaces it.
+    /// Reads the registry, starting empty when nothing usable is there so a corrupt registry never blocks startup. The
+    /// state and failure are recorded and logged, and <see cref="Save"/> copies the file aside before replacing it, so an
+    /// unreadable registry is not overwritten by an empty list (#2434).
     /// </summary>
     private List<ViewerServerEntry> LoadFromDisk()
     {
@@ -612,9 +560,8 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Persists the registry, and reports whether it reached disk. Every mutator here calls it — Add, Edit,
-    /// Delete, favourite, tag, import — so this is the whole-file replacement that stands behind an
-    /// ordinary click, exactly as the display-mode dropdown does for viewer-settings.json.
+    /// Persists the registry and reports whether it reached disk. Every mutator calls it, so it is the whole-file
+    /// replacement behind an ordinary click.
     /// </summary>
     private bool Save()
     {

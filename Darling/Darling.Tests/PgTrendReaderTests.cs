@@ -16,39 +16,8 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgTrendReaderTests
 {
-    /// <summary>
-    /// A trend differences CONSECUTIVE snapshots. That is the whole difference from the window reads next
-    /// door, which want one number and take newest-minus-oldest — taking the window's ends here would
-    /// produce a single point and call it a shape.
-    /// </summary>
-    [Fact]
-    public void TheWaitTrendDifferencesConsecutiveSnapshots()
-    {
-        var sql = DarlingPgTrendReader.WaitTrendSql;
-
-        Assert.Contains("LAG(samples) OVER (ORDER BY collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE prev_samples IS NOT NULL", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A counter going backwards is a RESET, not negative work.
-    /// <c>pg_wait_sampling_reset_profile()</c> and a server restart both zero the profile, and the second
-    /// happens without anyone deciding to. <c>GREATEST(delta, 0)</c> would report a QUIET interval across a
-    /// restart — the one reading that is definitely wrong, because the server was not idle. The interval
-    /// takes the new value whole, which is everything since the reset.
-    /// </summary>
-    [Fact]
-    public void AWaitCounterGoingBackwardsIsAResetRatherThanClampedToZero()
-    {
-        var sql = DarlingPgTrendReader.WaitTrendSql;
-
-        Assert.Contains("CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END", sql, StringComparison.Ordinal);
-        Assert.Contains("(samples < prev_samples)            AS counter_reset", sql, StringComparison.Ordinal);
-
-        /* The clamp this read must NOT use on the sample counter. It is right for a per-interval difference
-           that cannot legitimately go negative and wrong here, where the negative IS the signal. */
-        Assert.DoesNotContain("GREATEST(samples", sql, StringComparison.Ordinal);
-    }
+    /* The wait trend's differencing is covered by PgWaitSamplingSparseRowsLiveTests, which runs the trend over dense and sparse histories
+       (consecutive captures, a series that sat a capture out, a counter that went backwards and is taken whole). */
 
     /// <summary>
     /// Per SECOND, because collection intervals are not uniform: a restart or a slow cycle stretches one,
@@ -159,7 +128,6 @@ public sealed class PgTrendReaderTests
     {
         var sql = Code(DarlingPgTrendReader.IoTrendSql);
 
-        Assert.Contains("CASE WHEN raw_reads         < 0 THEN reads         ELSE raw_reads         END", sql, StringComparison.Ordinal);
         Assert.Contains("AS counter_reset", sql, StringComparison.Ordinal);
 
         /* The clamp belongs to the single-window read and to the subject CHOICE, never to a reported
@@ -169,24 +137,14 @@ public sealed class PgTrendReaderTests
     }
 
     /// <summary>
-    /// The same rule on the database trend, with BOTH reset signals, because neither one sees every reset.
-    ///
-    /// <para>The explicit <c>stats_reset</c> move is the only thing that can see a reset followed by enough
-    /// activity to climb back PAST the old value inside one interval — every difference is positive there
-    /// and the arithmetic sees an ordinary busy minute. The implicit rewind is the only thing that catches a
-    /// crash restart, where <c>stats_reset</c> can stay NULL through a genuine loss. And the first-sample
-    /// guard is <c>ROW_NUMBER() OVER series &gt; 1</c>, not a test on <c>LAG(stats_reset)</c>: LAG is NULL
-    /// both when there is no previous row and when the previous row's own <c>stats_reset</c> was NULL, and
-    /// the second is the COMMON state, so a LAG guard misses a server's first reset entirely.</para>
+    /// The database trend flags a counter below its predecessor, the only signal for a crash restart, where <c>stats_reset</c> can stay
+    /// NULL, and never clamps a difference to zero.
     /// </summary>
     [Fact]
-    public void TheDatabaseTrendCarriesBothResetSignals_AndGuardsOnRowNumber()
+    public void TheDatabaseTrendCarriesTheRewindSignal_AndClampsNothing()
     {
         var sql = Code(DarlingPgTrendReader.DatabaseTrendSql);
 
-        Assert.Contains("CASE WHEN raw_xact_commit   < 0 THEN xact_commit   ELSE raw_xact_commit   END", sql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER() OVER series > 1", sql, StringComparison.Ordinal);
-        Assert.Contains("stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("LEAST(raw_xact_commit", sql, StringComparison.Ordinal);
 
         Assert.DoesNotContain("GREATEST(raw_", sql, StringComparison.Ordinal);
@@ -252,7 +210,7 @@ public sealed class PgTrendReaderTests
     /// series is read as last minus first, and it reports <c>any_rewound</c> — a moved <c>stats_reset</c>, a
     /// partly-NULL counter, a counter below its first value or ending below its peak — so the reader can hand a
     /// rewound window to the LAG form rather than trust the endpoints. A NULL comparison (a counter NULL on every
-    /// row) must NOT flag: the live DARLING01 run found half the series flagged for exactly that until the
+    /// row) must NOT flag: a live run found half the series flagged for exactly that until the
     /// comparisons were coalesced.
     /// </summary>
     [Fact]

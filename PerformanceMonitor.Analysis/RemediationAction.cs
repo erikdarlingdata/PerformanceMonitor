@@ -11,19 +11,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Structured, typed remediation payload persisted alongside the rendered
-/// preview SQL so an Apply action executes from typed parameters, never by
-/// parsing the preview text. Built by <see cref="FactRemediation.BuildAction"/>
-/// from the same drill-down extraction that renders the preview, and round-trips
-/// through the alert context (PerformanceMonitor.Notifications) so the in-app
-/// dialog can drive a structured, parameterised execution.
-///
-/// <para>
-/// This is data only — it carries no execution authority. The privileged
-/// execution path (Dashboard) re-derives its own gate (permission, freshness,
-/// correct-database) immediately before each mutation and never trusts these
-/// values as anything but typed inputs.
-/// </para>
+/// Typed remediation payload persisted beside the preview SQL, so Apply runs from typed parameters and never parses
+/// preview text. <see cref="FactRemediation.BuildAction"/> builds it, and it round-trips through the alert context.
+/// <para>Data only, no execution authority: the Dashboard re-checks permission, freshness and database before each
+/// mutation and treats these values as typed inputs only.</para>
 /// </summary>
 public sealed record RemediationAction(
     string FactKey,                              // "PLAN_REGRESSION" | "DB_CONFIG" | "RCSI" | "FILE_AUTOGROWTH_PERCENT" — handler-registry key
@@ -36,41 +27,19 @@ public sealed record RemediationAction(
     IReadOnlyList<MissingIndexTarget>? MissingIndexTargets = null); // WS4: missing-index CREATE statements — COPY-PASTE ONLY (no handler -> never Apply); carried so the reader can render the CREATE on read (the drill-down is ephemeral)
 
 /// <summary>
-/// One per-database RCSI target — a (database, inaction-figures) pair carried on the
-/// DB_CONFIG <see cref="RemediationAction.RcsiTargets"/> list PURELY so the Recommendations
-/// reader can fan one per-database RCSI card on read (the <c>config_issues</c> drill-down they
-/// were collected from is ephemeral and is NOT returned by the store read-back).
-///
-/// <para>
-/// These are NEVER executed from the DB_CONFIG action: <c>DbConfigHandler</c> only ever
-/// executes the always-safe <see cref="RemediationAction.DbConfigTargets"/> and ignores this
-/// list entirely, so no destructive RCSI change can ride the safe action. For each target the
-/// reader reconstructs a DISTINCT <c>FactKey="RCSI"</c> <see cref="RemediationAction"/> (a single
-/// <see cref="DbConfigSetting.ReadCommittedSnapshotOn"/> target + these <see cref="Figures"/>),
-/// which is what runs through <c>RcsiHandler</c> (IsDestructive == true) behind the two-sided
-/// informed-consent gate — identical to the action <see cref="FactRemediation.BuildRcsiAction"/>
-/// produces for the alert path. <see cref="Figures"/> is carried so that reconstructed action's
-/// consent dialog renders the REAL blocking/deadlock/reader-writer numbers.
-/// </para>
+/// One per-database RCSI target on <see cref="RemediationAction.RcsiTargets"/>, so the Recommendations reader can fan one
+/// card per database (the <c>config_issues</c> drill-down is not in the store read-back).
+/// <para>Never executed from the DB_CONFIG action, whose handler runs only <see cref="RemediationAction.DbConfigTargets"/>.
+/// The reader rebuilds an <c>RCSI</c> action per target (<see cref="DbConfigSetting.ReadCommittedSnapshotOn"/> plus
+/// <see cref="Figures"/>) that runs through <c>RcsiHandler</c> (IsDestructive) behind the informed-consent gate.</para>
 /// </summary>
 public sealed record RcsiTarget(string Database, RcsiInactionFigures Figures);
 
 /// <summary>
-/// The risk-of-NOT-changing monitoring figures for a destructive RCSI action
-/// (B3 Phase 3), captured at <see cref="FactRemediation.BuildRcsiAction"/> time when
-/// the finding (and its drill-down enrichment) IS available, and CARRIED on the
-/// persisted <see cref="RemediationAction"/> so the informed-consent dialog renders
-/// the REAL figures at apply time — when only the persisted action survives (the UI
-/// apply call site has no finding). <see cref="FactRiskDisclosure.GetForAction"/>
-/// reads these in preference to the (often-null at apply time) finding, falling back
-/// to the weak-case baseline only when they are genuinely absent.
-///
-/// <para>
-/// These are DISPLAY/disclosure values only — never an execution input. The mirror
-/// the §3.3 drill-down enrichment fields: per-database blocked-process event count,
-/// deadlock count, and reader-vs-writer share (0–100, null when no reader/writer
-/// blocked-process rows were captured).
-/// </para>
+/// Risk-of-not-changing figures for the destructive RCSI action, captured at <see cref="FactRemediation.BuildRcsiAction"/>
+/// time and persisted, as only the action survives to apply time. <see cref="FactRiskDisclosure.GetForAction"/> prefers
+/// these to the finding and falls back to the weak-case baseline only when absent. Display only, never an execution
+/// input: blocked-process events, deadlocks and reader/writer share per database (0-100, null when none captured).
 /// </summary>
 public sealed record RcsiInactionFigures(
     int BlockingEvents,
@@ -78,13 +47,10 @@ public sealed record RcsiInactionFigures(
     int? ReaderWriterPct);
 
 /// <summary>
-/// The fixed, hardcoded set of database settings B3 can apply. This enum — NOT any
-/// data/operator-supplied string — selects the SET clause literal in the executor
-/// (see DatabaseService.Remediation DB-config arm). The first three are ALWAYS-SAFE
-/// online metadata changes (Phase 2). <see cref="ReadCommittedSnapshotOn"/> (Phase 3)
-/// is DESTRUCTIVE — it is routed through the distinct "RCSI" fact key + RcsiHandler
-/// (IsDestructive == true) behind the informed-consent gate, NEVER through the
-/// always-safe DbConfigHandler.
+/// The fixed set of database settings that can be applied. This enum, not any operator-supplied string, selects the SET clause
+/// literal in the executor (DatabaseService.Remediation DB-config arm). The first three are always-safe online metadata changes.
+/// <see cref="ReadCommittedSnapshotOn"/> is destructive and routes through the "RCSI" fact key and RcsiHandler behind the
+/// informed-consent gate, never through the always-safe DbConfigHandler.
 /// </summary>
 public enum DbConfigSetting
 {
@@ -98,22 +64,17 @@ public enum DbConfigSetting
     PageVerifyChecksum,
 
     /// <summary>
-    /// ALTER DATABASE [db] SET READ_COMMITTED_SNAPSHOT ON; — DESTRUCTIVE (B3 Phase 3).
-    /// Takes a brief exclusive DB lock to enable, adds tempdb version-store load, and
-    /// changes reader/writer concurrency semantics. Routed only through the "RCSI"
-    /// fact key + RcsiHandler behind the informed-consent gate.
+    /// ALTER DATABASE [db] SET READ_COMMITTED_SNAPSHOT ON; destructive: takes a brief exclusive DB lock, adds tempdb version-store
+    /// load, and changes reader/writer concurrency semantics. Routed only through the "RCSI" fact key and RcsiHandler behind the
+    /// informed-consent gate.
     /// </summary>
     ReadCommittedSnapshotOn
 }
 
 /// <summary>
-/// One always-safe database-config target: a (database, setting) pair. Each maps
-/// 1:1 onto an independent ALTER DATABASE statement, an audit row, and a confirm
-/// row. <see cref="Database"/> is validated non-empty by the extractor and
-/// re-validated against sys.databases at apply time; <see cref="Setting"/> is the
-/// hardcoded-literal selector (NOT free text). <see cref="CurrentValue"/> is a
-/// possibly-stale display/audit prior-value snapshot ONLY — it is never an
-/// execution input (the live apply-time sys.databases read drives the skip).
+/// One always-safe database setting change, each its own ALTER DATABASE, audit row and confirm row.
+/// <see cref="Database"/> is re-validated against sys.databases at apply time. <see cref="Setting"/> is a hardcoded
+/// selector, not free text. <see cref="CurrentValue"/> is a possibly stale display value, never an execution input.
 /// </summary>
 public sealed record DbConfigTarget(
     string Database,
@@ -121,36 +82,24 @@ public sealed record DbConfigTarget(
     string? CurrentValue = null);
 
 /// <summary>
-/// One percent-autogrowth file target (WS3): a large data/log file set to grow in
-/// PERCENTAGE steps, which on a big file is a single huge allocation that stalls
-/// writes. This is an APPLY-able payload (FileAutogrowthHandler runs one
-/// <c>ALTER DATABASE [db] MODIFY FILE (NAME = [logical], FILEGROWTH = N MB)</c> per
-/// target — a metadata-only, online, non-destructive change, same safety class as
-/// AUTO_SHRINK OFF) AND a copy-paste payload (the reader renders the same statement).
-/// <see cref="Database"/> and <see cref="LogicalFileName"/> are the execution inputs
-/// (each re-validated against sys.databases / sys.master_files at apply time, then
-/// bracketed); <see cref="RecommendedGrowthMb"/> is the already-computed fixed-MB step
-/// (1024 for data/ROWS files, 64 for LOG files) used verbatim as the FILEGROWTH literal.
-/// <see cref="CurrentSizeMb"/> / <see cref="CurrentGrowthPercent"/> are display only.
+/// A large file growing by percent, whose single huge allocations stall writes (WS3). Apply (FileAutogrowthHandler,
+/// <c>ALTER DATABASE ... MODIFY FILE (FILEGROWTH = N MB)</c>, online metadata only) or copy-paste.
+/// <see cref="Database"/> and <see cref="LogicalFileName"/> are execution inputs, re-validated and bracketed at apply.
+/// <see cref="RecommendedGrowthMb"/> is used verbatim. <see cref="CurrentSizeMb"/> and
+/// <see cref="CurrentGrowthPercent"/> are display only.
 /// </summary>
 public sealed record FileGrowthTarget(
     string Database,                            // user DB name (validated + bracketed at apply)
     string LogicalFileName,                     // sys.database_files.name (validated + bracketed at apply)
     double CurrentSizeMb,                       // total_size_mb — display only
     int CurrentGrowthPercent,                   // growth_pct — display only
-    int RecommendedGrowthMb);                   // already-computed fixed-MB FILEGROWTH (1024 data / 64 log)
+    int RecommendedGrowthMb);                   // already-computed fixed-MB FILEGROWTH (by file size and type)
 
 /// <summary>
-/// One missing-index suggestion (WS4): the SQL Server-generated <c>CREATE INDEX</c> statement
-/// for a query plan's missing-index request, surfaced as COPY-PASTE ONLY. Unlike
-/// <see cref="FileGrowthTarget"/>, this carries NO handler and is NEVER Apply-able — creating an
-/// index is a judgement call (over-indexing, write/storage cost), so the operator copies the
-/// suggested statement and decides. It rides the persisted <see cref="RemediationAction"/> (FactKey
-/// "MISSING_INDEX") purely so the Recommendations reader can render <see cref="CreateStatement"/>
-/// on read; the drill-down it was extracted from (<c>missing_indexes</c>) is ephemeral. The reader
-/// surfaces the statement as the card's copy-paste SQL and leaves the card's <c>Remediation</c>
-/// null so no Apply button appears. <see cref="Table"/> (schema-qualified) and <see cref="Impact"/>
-/// are display only.
+/// SQL Server's missing-index <c>CREATE INDEX</c> for a plan (WS4). Copy-paste only, never Apply-able, as indexing is a
+/// judgement call. It rides the persisted action (FactKey "MISSING_INDEX") because the drill-down is ephemeral, and the
+/// reader leaves the card's <c>Remediation</c> null so no Apply button appears. <see cref="Table"/> and
+/// <see cref="Impact"/> are display only.
 /// </summary>
 public sealed record MissingIndexTarget(
     string Table,                               // "schema.table" (display)
@@ -158,12 +107,9 @@ public sealed record MissingIndexTarget(
     string CreateStatement);                    // the SQL Server-suggested CREATE INDEX — the copy-paste payload
 
 /// <summary>
-/// One force-plan target. <see cref="Database"/>, <see cref="QueryId"/> and
-/// <see cref="PlanId"/> are the only execution inputs (database is applied solely
-/// as the connection's InitialCatalog; the IDs are passed as typed BigInt
-/// parameters to sys.sp_query_store_force_plan). The remaining members are
-/// carried for the freshness re-check and operator display only — they are NOT
-/// execution inputs.
+/// One force-plan target. <see cref="Database"/>, <see cref="QueryId"/> and <see cref="PlanId"/> are the only execution inputs
+/// (database is applied solely as the connection's InitialCatalog, the IDs are passed as typed BigInt parameters to
+/// sys.sp_query_store_force_plan). The rest is for the freshness re-check and display.
 /// </summary>
 public sealed record ForcePlanTarget(
     string Database,                            // user DB name (validated non-empty by the extractor)

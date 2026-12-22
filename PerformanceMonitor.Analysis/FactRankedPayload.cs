@@ -14,42 +14,21 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// How a fact's <see cref="Fact.Ranked"/> list reaches an MCP caller (#3691 lane 43) — the payload half of the
-/// seam whose model half is <see cref="RankedObject"/>. Split out of <c>AnalysisModels.cs</c> so the models file
-/// stays models: this half knows about <see cref="JsonObject"/> and the tools' serializer options, which is the
-/// same reason <see cref="StorySideLeaves"/> is its own file rather than a method on <c>AnalysisStory</c>.
-///
-/// <para><b>Two or more, or nothing at all.</b> A fact that ranks ONE object says everything it has to say in
-/// <see cref="Fact.ObjectName"/> and <see cref="Fact.Value"/>, which every payload already carries — a
-/// <c>ranked</c> array of one would be a second spelling of the subject, and every card in the product would
-/// grow a property for it. So <see cref="ToPayload"/> returns null below two entries and
-/// <see cref="Attach"/> then hands back the caller's own payload object, unserialized and untouched.</para>
-///
-/// <para><b>Why attach rather than a property.</b> The tools' options
-/// (<c>McpHelpers.JsonOptions</c>) do NOT ignore nulls — the payload's <c>leaf_fact</c> renders as
-/// <c>null</c> on a one-node story, which is the proof — so <c>ranked = ToPayload(...)</c> spelled as an
-/// anonymous-object property would write <c>"ranked": null</c> onto every card of every pass on both engines,
-/// for a thing that did not happen. The SQL Server exit checks pin those bytes. This follows
-/// <see cref="StorySideLeaves.Attach"/> and <c>CollectionCaveats.Attach</c> exactly, deliberately: a third way
-/// of doing the same thing is how three renderers drift apart.</para>
+/// How a fact's <see cref="Fact.Ranked"/> list reaches an MCP caller (#3691), the payload half of <see cref="RankedObject"/>.
+/// Separate from <c>AnalysisModels.cs</c> because it knows <see cref="JsonObject"/> and the tools' serializer options.
+/// <para><see cref="ToPayload"/> returns null below two entries (<see cref="Fact.ObjectName"/> and <see cref="Fact.Value"/> say
+/// it all), and <see cref="Attach"/> then leaves the payload untouched. Attach rather than a property: <c>McpHelpers.JsonOptions</c>
+/// keeps nulls, so an anonymous-object <c>ranked = ToPayload(...)</c> would write <c>"ranked": null</c> on every card, and the SQL
+/// Server exit checks pin those bytes. Same pattern as <see cref="StorySideLeaves.Attach"/> and <c>CollectionCaveats.Attach</c>.</para>
 /// </summary>
 public static partial class FactRanked
 {
     /// <summary>
-    /// The <c>ranked</c> array — <c>[{ object_name, database_name, value, figures }]</c>, worst first, the
-    /// collector's own rank order — or null when there are fewer than two objects to rank (see this class's
-    /// summary for why null and not an empty array).
-    ///
-    /// <para><b>Entry [0] is the subject, and it is emitted.</b> It repeats <c>ObjectName</c> / <c>value</c>
-    /// that the enclosing payload already carries, on purpose: a client that reads <c>ranked</c> as "the objects
-    /// this card is about, ranked" must not have to prepend the subject itself to get a list, and a list whose
-    /// first element is silently elsewhere is the kind of shape that produces off-by-one client code. The
-    /// invariant (<see cref="RankedObject"/>) is what makes the repetition safe — the two cannot disagree.</para>
-    ///
-    /// <para><see cref="RankedObject.Figures"/> passes through as the family's own un-prefixed metadata names
-    /// with no rounding: these are the numbers the card's prose was composed from, and a caller comparing the
-    /// two should not have to account for two different roundings. The enclosing payloads round their own
-    /// scalars where they always did.</para>
+    /// The <c>ranked</c> array <c>[{ object_name, database_name, value, figures }]</c>, worst first in the collector's rank order, or
+    /// null when fewer than two objects are ranked.
+    /// <para>Entry [0] is the subject, repeating the payload's <c>ObjectName</c> and <c>value</c> so a client need not prepend it (the
+    /// <see cref="RankedObject"/> invariant keeps them in step). <see cref="RankedObject.Figures"/> passes through unrounded, matching
+    /// the numbers in the card's prose.</para>
     /// </summary>
     public static object? ToPayload(IReadOnlyList<RankedObject>? ranked)
     {
@@ -79,26 +58,30 @@ public static partial class FactRanked
 
     /// <summary>
     /// #6640: adds <c>object_name</c> to a <c>get_analysis_facts</c> entry for the facts <see cref="NamesItsSubjectInPayload"/>
-    /// lists, when the fact has one. Any other fact, or a fact with no name, gets its own payload reference back.
+    /// lists, when the fact has one, and <c>query_id</c> (as text, so a JSON reader cannot round it) to a fact with a
+    /// <see cref="Fact.QueryId"/>. Any other fact gets its own payload reference back.
     /// </summary>
     public static object AttachSubject(object payload, Fact fact, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentNullException.ThrowIfNull(fact);
-        if (!NamesItsSubjectInPayload(fact.Key) || string.IsNullOrEmpty(fact.ObjectName))
+        var named = NamesItsSubjectInPayload(fact.Key) && !string.IsNullOrEmpty(fact.ObjectName);
+        if (!named && fact.QueryId is null)
             return payload;
 
         var node = JsonSerializer.SerializeToNode(payload, options)?.AsObject()
             ?? throw new InvalidOperationException("the fact payload did not serialize to a JSON object");
-        node["object_name"] = fact.ObjectName;
+        if (named)
+            node["object_name"] = fact.ObjectName;
+        if (fact.QueryId is { } queryId)
+            node["query_id"] = queryId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return node;
     }
 
     /// <summary>
-    /// Adds <c>ranked</c> to one card's payload object ONLY when the fact ranks two or more objects. With fewer
-    /// the very same <paramref name="payload"/> reference comes back, so a card this does not concern is
-    /// byte-for-byte what it was; with more, the payload is serialized to a <see cref="JsonObject"/> with the
-    /// caller's options and the array is appended as the LAST property.
+    /// Adds <c>ranked</c> to one card's payload only when the fact ranks two or more objects. With fewer, the same
+    /// <paramref name="payload"/> reference comes back. With more, the payload is serialized to a
+    /// <see cref="JsonObject"/> with the caller's options and the array is appended as the last property.
     /// </summary>
     public static object Attach(object payload, IReadOnlyList<RankedObject>? ranked, JsonSerializerOptions options)
     {

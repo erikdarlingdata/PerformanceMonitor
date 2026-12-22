@@ -18,6 +18,7 @@ on:
     paths:
       - 'Darling/helm/**'
       - '.github/workflows/darling-helm.yml'
+      - '.github/scripts/pull-hub-image.sh'
       - 'Darling/compose/docker-compose.yml'
       - 'Darling/Dockerfile'
       - 'Darling/tools/provision-roles.sql'
@@ -125,8 +126,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      # The BuildKit image is pulled here, from Docker Hub or its mirror when Hub refuses, and the action runs that reference (#11895).
+      - name: Pull the BuildKit image
+        id: buildkit
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          buildkit_image="$(bash .github/scripts/pull-hub-image.sh moby/buildkit:buildx-stable-1)"
+          echo "image=${buildkit_image}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
 
       - name: Build container image
         timeout-minutes: 12
@@ -173,6 +185,10 @@ jobs:
         timeout-minutes: 15
         shell: bash
         env:
-          KIND_PG_IMAGE: postgres:15
           KIND_CASES: external_provision_roles provision_roles_fails_the_release
-        run: bash "${CHART_DIR}/tests/kind-tests.sh" performancemonitor-darling:pr
+        run: |
+          set -euo pipefail
+          # The pods pull this reference: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          KIND_PG_IMAGE="$(bash .github/scripts/pull-hub-image.sh postgres:15)"
+          export KIND_PG_IMAGE
+          bash "${CHART_DIR}/tests/kind-tests.sh" performancemonitor-darling:pr

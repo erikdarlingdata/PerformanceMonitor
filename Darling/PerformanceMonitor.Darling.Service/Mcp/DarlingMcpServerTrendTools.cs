@@ -25,17 +25,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_server_trend</c> (#4843): the per-server instance trends the desktop viewer charts on its CPU, Memory and
-/// Overview, Activity, Latch / Spinlock and Collection Health, tempdb and File I/O tabs, behind one tool with a <c>metric</c> switch: <c>total_waits</c>,
-/// <c>cpu_scheduler</c>, <c>memory_clerks</c>, <c>plan_cache</c>, <c>latch</c>, <c>spinlock</c>, <c>session_stats</c> and
-/// <c>collector_duration</c>, <c>tempdb_file_io</c>, <c>tempdb_size</c> and <c>file_io_throughput</c>. Every metric reads the same SQL the viewer's chart reads
-/// (<see cref="ServerTrendSql"/>), windowed on both sides, bucketed to the same width ladder as the other trend tools
-/// (<see cref="TrendBuckets"/>), and ends with the shared <c>discontinuities[]</c> block.
+/// <c>get_server_trend</c> (#4843): the per-server instance trends the desktop viewer charts, behind one tool with a
+/// <c>metric</c> switch. Every metric reads the viewer's SQL (<see cref="ServerTrendSql"/>), windowed on both sides and
+/// bucketed by <see cref="TrendBuckets"/>.
 ///
 /// <para>Points are stamped at the bucket's start. A field with no value is omitted rather than written as null,
-/// except a cpu_scheduler count, which the shared SQL averages as 0 when a collection did not report it.
-/// An empty window is a status envelope that tells a quiet window from a collector that never ran, and a
-/// gated engine from both.</para>
+/// except a cpu_scheduler count, which the shared SQL averages as 0 when a collection did not report it.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServerTrendTools
@@ -561,6 +556,6 @@ public sealed class DarlingMcpServerTrendTools
         return Math.Round(value, places);
     }
 
-    private static string Stamp(DateTime value) =>
-        DateTime.SpecifyKind(value, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
+    /* #11922: the store's collection_time is UTC, so a point's time carries the Z like every other instant in the reply. */
+    private static string Stamp(DateTime value) => McpHelpers.FormatUtcInstant(value);
 }

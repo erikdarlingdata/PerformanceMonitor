@@ -16,22 +16,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The two automatic plan correction reads (#1952) — Lite's <c>LocalDataService.PlanCorrection.cs</c> ported
-/// to Postgres. Both hit the BASE <c>plan_correction</c> table (a post-V14 collector has no <c>v_*</c>
-/// passthrough view); Lite reads its <c>v_plan_correction</c> archive union view, which is the only
-/// difference between the two files. One collector writes two grids because it writes two layers in one row:
-/// the per-database FORCE_LAST_GOOD_PLAN enablement state repeats on every one of that database's
-/// recommendation rows, and a database with nothing to recommend lands a single enablement-only row whose
-/// <c>recommendation_name</c> is NULL. The Plan Corrections read drops that row; the Automatic Tuning read
-/// keeps exactly one per database.
+/// The two automatic plan correction reads (#1952), ported from Lite. They read the base <c>plan_correction</c> table.
+/// Each recommendation row repeats the per-database enablement state, and a database with nothing to recommend has one
+/// enablement-only row with a NULL <c>recommendation_name</c>: Plan Corrections drops it, Automatic Tuning keeps one per database.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The engine's automatic plan correction recommendations for one server over the window.
-    /// <c>recommendation_name IS NOT NULL</c> drops the enablement-only rows. Same windowed shape as the
-    /// long-query read (LIMIT 200); the grid applies a view-only DESCENDING-by-score sort, so the SQL keeps
-    /// the chronological ORDER BY. $1 server_id, $2 window start, $3 window end (naive UTC), $4 db filter.
+    /// Engine plan correction recommendations over the window. The SQL keeps the chronological ORDER BY because the grid sorts by score.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 db filter.
     /// </summary>
     public const string PlanCorrectionsSql = """
         SELECT
@@ -73,9 +66,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The latest FORCE_LAST_GOOD_PLAN enablement snapshot per database. The enablement columns repeat on
-    /// every one of a database's recommendation rows, so this takes the newest capture for the server and
-    /// DISTINCTs it back to one row per database. $1 server_id, $2 db filter.
+    /// The latest FORCE_LAST_GOOD_PLAN enablement snapshot per database: the newest capture, DISTINCTed to one row per database.
+    /// $1 server_id, $2 db filter.
     /// </summary>
     public const string AutomaticTuningSql = """
         SELECT * FROM (
@@ -103,13 +95,10 @@ public sealed partial class ViewerDataService
     public const int PlanCorrectionsRowCap = 200;
 
     /// <summary>
-    /// Where this server's plan_correction coverage starts for the window (#4966), through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its first row in
-    /// the window if that is earlier. The grid windows on <c>collection_time</c> and shows it, the probe's own column, so every
-    /// row it shows was collected at or after this start. The collector re-captures every open recommendation on each cycle, so
-    /// a few recommendations fill <see cref="PlanCorrectionsRowCap"/> within hours and a wide range is answered from its newest
-    /// hours: the caller names the oldest row when the read hit that cap (<see cref="ViewerEventDataStart.ReadHitCap"/>), whatever
-    /// the store covers. Null when the window holds no row and no logged run, and when it lies wholly before the coverage.
+    /// Where this server's plan_correction coverage starts for the window (#4966), through <see cref="DataWindowFloor"/>.
+    /// The collector re-captures every open recommendation each cycle, so a few of them fill <see cref="PlanCorrectionsRowCap"/>
+    /// within hours: the caller names the oldest row when the read hit the cap (<see cref="ViewerEventDataStart.ReadHitCap"/>).
+    /// Null when the window holds no row and no logged run, and when it lies wholly before the coverage.
     /// </summary>
     public Task<DateTime?> GetPlanCorrectionsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("plan_correction"), serverId, startUtc, endUtc,
@@ -193,10 +182,8 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// One automatic plan correction recommendation grid row (#1952): the engine's own regression finding for a
-/// Query Store query — its state, the regressed and last-good plans with their per-execution CPU, and what
-/// the engine did or could do about it. Mirrors Lite's <c>PlanCorrectionRow</c>; the timestamps are stored
-/// naive-UTC, so the display properties convert via <see cref="ViewerTimeHelper.ForDisplay"/>.
+/// One automatic plan correction recommendation grid row (#1952). Timestamps are stored naive UTC and
+/// convert for display via <see cref="ViewerTimeHelper.ForDisplay"/>.
 /// </summary>
 public class PlanCorrectionRow
 {

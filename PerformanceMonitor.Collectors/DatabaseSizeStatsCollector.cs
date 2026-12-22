@@ -17,24 +17,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-file database sizes for growth trending and capacity planning. Extracted verbatim from
-/// Lite's RemoteCollectorService.DatabaseSize.cs. On-prem: one batch stages per-database
-/// FILEPROPERTY(SpaceUsed) via a server-side cursor + nested sp_executesql into #file_space, then
-/// joins sys.master_files + sys.dm_os_volume_stats (the exclusion filter splices at BOTH the
-/// cursor and outer SELECT — same parameters referenced twice).
-///
-/// <para>Azure SQL DB takes an entirely database-scoped query, run once per database (#5498,
-/// <see cref="RunsPerDatabase"/>): the connected database's own <c>sys.database_files</c> and
-/// <c>FILEPROPERTY(SpaceUsed)</c>, which MS Learn documents as the canonical way to read file space on that
-/// platform and which need only the <c>public</c> role. Nothing on that path reads <c>master</c>,
-/// <c>sys.master_files</c> (not documented for Azure SQL DB at all) or <c>sys.dm_os_volume_stats</c> (SQL
-/// Server only).</para>
-///
-/// <para>Deliberately NOT <c>sys.dm_db_file_space_usage</c>, which looks like the natural Azure
-/// choice: on Basic/S0/S1 service objectives AND on any database in an elastic pool it requires
-/// server-admin, Entra-admin or <c>##MS_ServerStateReader##</c> rather than
-/// <c>VIEW DATABASE STATE</c>, so it would fail for exactly the reporter's configuration while
-/// appearing to work everywhere else.</para>
+/// Per-file database sizes. On-prem: a server-side cursor stages <c>FILEPROPERTY(SpaceUsed)</c> per database, and the exclusion filter
+/// splices at both the cursor and the outer SELECT. Azure SQL DB runs once per database (#5498) over <c>sys.database_files</c>, which needs
+/// only <c>public</c>: <c>sys.master_files</c> and <c>sys.dm_os_volume_stats</c> do not exist there. Not <c>sys.dm_db_file_space_usage</c>:
+/// on Basic/S0/S1 and elastic pools it needs server admin, Entra admin or <c>##MS_ServerStateReader##</c>.
 /// </summary>
 public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<DatabaseSizeStatsCollector.Row>
 {
@@ -45,25 +31,12 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
     }
 
     /// <summary>
-    /// <c>DatabaseId</c>, <c>FileId</c> and <c>PhysicalName</c> are nullable because the Azure
-    /// sibling arm (#2643, removed by #5498; stored rows keep the shape) deliberately emitted them as NULL: <c>sys.resource_stats</c> has no
-    /// per-file breakdown, so a sibling row carries a database name and a total size and honestly
-    /// nothing else. Both stores hold the columns nullable (#3262).
-    ///
-    /// <para><c>TotalSizeMb</c> is nullable for one row: the LOG file of an Azure SQL Database Hyperscale
-    /// database, whose size is not allocated storage (the log lives in the log service). See
-    /// <see cref="PerformanceMonitor.Common.HyperscaleLogSize"/>.</para>
-    ///
-    /// <para><c>IsAutogrowAllFiles</c> (#8882) is tempdb's DATA-file rows only: whether the file's filegroup grows all
-    /// its files together (<c>sys.filegroups.is_autogrow_all_files</c>). NULL on the log file, on every other
-    /// database, and where the column does not exist (before SQL Server 2016).</para>
-    ///
-    /// <para><c>ServiceObjective</c> and <c>MaxSizeBytes</c> (#10597) are the Azure SQL Database arm's
-    /// <c>DATABASEPROPERTYEX(DB_NAME(), 'ServiceObjective')</c> and <c>'MaxSizeInBytes'</c>, read in the same statement as the file rows so
-    /// the objective, the max size and the files are one snapshot. Every other engine, and a result set from an older query shape, leaves
-    /// both NULL. Neither is a payload column: <see cref="PayloadColumns"/> is shared with Lite's DuckDB schema and its positional
-    /// appender, which have neither, so <see cref="WritePayload"/> leaves them out and Darling stamps them onto the stored rows after its
-    /// COPY (<c>DatabaseSizeStatsObjective</c>, the way #10573 stamps <c>server_properties</c>).</para>
+    /// <c>DatabaseId</c>, <c>FileId</c> and <c>PhysicalName</c> are nullable: stored Azure rows from <c>sys.resource_stats</c> (#2643,
+    /// #5498) carry only a name and total size (#3262). <c>TotalSizeMb</c> is NULL for an Azure Hyperscale LOG file,
+    /// see <see cref="PerformanceMonitor.Common.HyperscaleLogSize"/>. <c>IsAutogrowAllFiles</c> (#8882) is set on
+    /// tempdb data files only, from SQL Server 2016. <c>ServiceObjective</c> and <c>MaxSizeBytes</c> (#10597) are Azure
+    /// SQL Database only and are not payload columns, because <see cref="PayloadColumns"/> is shared with Lite's DuckDB
+    /// schema: Darling stamps them after its COPY.
     /// </summary>
     public readonly record struct Row(
         string DatabaseName,
@@ -96,6 +69,10 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
     private const string OnPremQueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SET NOCOUNT ON;
+
+/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
+DROP TABLE IF EXISTS #file_space;
+DROP TABLE IF EXISTS #tempdb_filegroups;
 
 CREATE TABLE #file_space
 (
@@ -142,11 +119,13 @@ SELECT /* PerformanceMonitorLite */
     CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)
 FROM sys.database_files AS PerformanceMonitorLite;';
 
+/* #12635: database snapshots are left out here and below. sys.master_files gives their sparse files the source's size. */
 DECLARE db_cursor CURSOR LOCAL FAST_FORWARD FOR
     SELECT
         d.name
     FROM sys.databases AS d
     WHERE d.state_desc = N'ONLINE'
+    AND   d.source_database_id IS NULL
     AND   d.database_id > 0
         /*EXCLUSION_FILTER_CURSOR*/
     ORDER BY
@@ -262,6 +241,7 @@ LEFT JOIN #tempdb_filegroups AS tfg
   ON  tfg.data_space_id = mf.data_space_id
   AND mf.database_id = 2
 WHERE d.state_desc = N'ONLINE'
+AND   d.source_database_id IS NULL
 /*EXCLUSION_FILTER_OUTER*/
 ORDER BY
     d.name,
@@ -276,7 +256,10 @@ SELECT /* PerformanceMonitorLite */
     error_text
 FROM @probe_failures
 ORDER BY
-    name;";
+    name;
+
+DROP TABLE IF EXISTS #tempdb_filegroups;
+DROP TABLE IF EXISTS #file_space;";
 
     /* sys.database_files is database-scoped, so this query reports the CONNECTED database and nothing else.
        That is by design since #5498: the host runs it once per database (RunsPerDatabase), so every database
@@ -352,6 +335,19 @@ BEGIN CATCH
     SET @database_guid = NULL;
 END CATCH;
 
+/* #12635: sys.dm_db_log_info can be refused where the file catalog is not, so it is read the same way as the guid above. */
+DECLARE
+    @vlf_counts TABLE (file_id integer NOT NULL, vlf_count integer NOT NULL);
+
+BEGIN TRY
+    INSERT @vlf_counts (file_id, vlf_count)
+    EXECUTE sys.sp_executesql
+        N'SELECT /* PerformanceMonitorLite */ li.file_id, CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(DB_ID()) AS li GROUP BY li.file_id;';
+END TRY
+BEGIN CATCH
+    /* Refused: vlf_count stays NULL. */
+END CATCH;
+
 INSERT
     @database_sizes
 SELECT /* PerformanceMonitorLite */
@@ -413,7 +409,7 @@ SELECT /* PerformanceMonitorLite */
             ELSE NULL
         END,
     vlf_count =
-        CASE WHEN df.type = 1 /*LOG*/ THEN (SELECT CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(DB_ID()) AS li WHERE li.file_id = df.file_id) ELSE NULL END,
+        CASE WHEN df.type = 1 /*LOG*/ THEN (SELECT v.vlf_count FROM @vlf_counts AS v WHERE v.file_id = df.file_id) ELSE NULL END,
     is_autogrow_all_files =
         CONVERT(bit, NULL),
     /* #10597: this database's own service objective and max size, in the SAME statement as its file rows, so the objective, the max
@@ -479,9 +475,9 @@ ORDER BY
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
-    /// (sys.dm_db_log_info), so on a target below the supported floor the collector does not run and reads as not collected, instead of failing
-    /// every cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
+    /// Whole-collector version floor (#9099): the SQL reads sys.dm_db_log_info, which SQL Server 2014 and older lack, so below the
+    /// floor the collector reads as not collected instead of failing every cycle. Unknown version (0) assumes newest, and Azure SQL
+    /// Database and Managed Instance are never version-gated.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);
@@ -491,33 +487,16 @@ OPTION(RECOMPILE);";
     public override string TargetTable => "database_size_stats";
 
     /// <summary>
-    /// Per-database on Azure SQL DB (#5498), the same gate database_scoped_config, index_object_stats and
-    /// query_store use. The query is database-scoped, so one connection to master reported master's two files
-    /// and nothing else: the siblings came from master's <c>sys.resource_stats</c>, which ingests a new
-    /// database only about an hour after it exists (#3262), so a fresh logical server stored master alone (the
-    /// 3.10 Azure release test). Connecting to each database reports every database's real files at once.
-    ///
-    /// <para>#1631 made this false because the enumeration connects to <c>master</c>, which a login admitted by a
-    /// DATABASE-level firewall rule cannot open (error 40615). That is handled by the host now: a
-    /// registration that names a database sweeps that database alone and never touches master (#2220), and a
-    /// logical-server registration is connected to master anyway, so it had nothing to lose.</para>
-    ///
-    /// <para>On every other target the one connection reads every database through the cursor.</para>
+    /// Per-database on Azure SQL DB (#5498). The query is database-scoped, so one connection to master reported only master's two
+    /// files, and master's <c>sys.resource_stats</c> ingests a new database about an hour late (#3262). On every other target one
+    /// connection reads every database through the cursor.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
     /// <summary>
-    /// This collector's on-prem batch returns its per-database probe failures after the payload (#1851).
-    /// Its cursor probes every ONLINE database it can enter with a cross-database
-    /// <c>[db].sys.sp_executesql</c>, and that probe is exactly what fails for a database that goes
-    /// mid-restore or offline between the cursor and the call: before this, the CATCH was empty, so that
-    /// database's files landed in the payload with <c>used_size_mb</c> NULL — indistinguishable from a
-    /// file whose space was genuinely unreadable — under a SUCCESS row that said nothing had happened.
-    ///
-    /// <para>Declared unconditionally, including for Azure SQL DB, whose query is a single cursor-less
-    /// statement that emits no such set. The contract treats an absent trailing set as zero failures, so
-    /// the flag needs no target branch and the Azure path is byte-for-byte unchanged — see
-    /// <see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>.</para>
+    /// Returns per-database probe failures after the payload (#1851), else a database that goes mid-restore or offline after the cursor
+    /// lists it lands with <c>used_size_mb</c> NULL, like unreadable space. Azure SQL DB emits no such set, which counts as zero failures
+    /// (<see cref="ICollectorDefinition{TRow}.EmitsProbeFailures"/>).
     /// </summary>
     public override bool EmitsProbeFailures => true;
 

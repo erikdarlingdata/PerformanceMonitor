@@ -39,10 +39,8 @@ public static class Planner
 
     /// <summary>
     /// The whole-UTC-hour windows due for one family, oldest first. Fresh: [h, h+1) is due at h+1h15m. Query Store: due at
-    /// h+lag+15m, and lag 1 uses a 45-minute margin (h+1h45m). Fresh ignores the lag. The hours whose end is older than
-    /// now - maxAgeHours are ONE gap entry, returned first, which does not count toward <paramref name="maxWindows"/>;
-    /// at most <paramref name="maxWindows"/> exportable windows follow it. The cap covers only hours a run can still
-    /// export, so a run after an outage never spends its slots recording gaps while recoverable hours age out.
+    /// h+lag+15m, with a 45-minute margin when lag is 1. Hours ending before now - maxAgeHours are ONE gap entry, returned first
+    /// and not counted toward <paramref name="maxWindows"/>, so a run after an outage does not spend its slots on gaps.
     /// </summary>
     public static IReadOnlyList<Window> DueWindows(string family, DateTime? lastTo, DateTime now, int maxWindows = 6, int maxAgeHours = 20, int lagHours = 3)
     {
@@ -75,9 +73,9 @@ public static class Planner
     // ---- R3, R4: fresh_fast windows ----
 
     /// <summary>
-    /// The fresh_fast family's due calls, oldest first. Boundaries are N-aligned from UTC midnight; a boundary b is due at b+lateMinutes.
-    /// One call covers at most 60 minutes and at most <paramref name="maxCalls"/> calls come back. The range older than
-    /// now - maxAgeHours is ONE gap entry, returned first, which does not count toward the cap.
+    /// The fresh_fast family's due calls, oldest first. Boundaries are N-aligned from UTC midnight, and a boundary b is due at
+    /// b+lateMinutes. One call covers at most 60 minutes. The range older than now - maxAgeHours is ONE gap entry, returned
+    /// first and not counted toward <paramref name="maxCalls"/>.
     /// </summary>
     public static IReadOnlyList<Window> FastDueWindows(DateTime? lastTo, DateTime now, int windowMinutes, int maxCalls = 6, int maxAgeHours = 20, int lateMinutes = DefaultLateMargin)
     {

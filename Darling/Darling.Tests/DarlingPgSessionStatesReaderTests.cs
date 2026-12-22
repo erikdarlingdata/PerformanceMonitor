@@ -285,7 +285,9 @@ public class DarlingPgSessionStatesReaderTests
         var unread = PgSessionStatesCollector.Instance.PayloadColumns
             .Select(c => c.Name)
             .Where(name => !Sql.Contains(name, StringComparison.Ordinal)
-                           && !CountsSql.Contains(name, StringComparison.Ordinal))
+                           && !CountsSql.Contains(name, StringComparison.Ordinal)
+                           /* #12363: the statement-comment tags are read by the tag rollup, the read that matches a comment rule against them. */
+                           && !PerformanceMonitor.Darling.Storage.QueryTagRollupSql.PgSessionSamplesSql.Contains(name, StringComparison.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();
 
@@ -350,6 +352,7 @@ public class DarlingPgSessionStatesReaderTests
             IdleInTransactionSamples: idleInTransactionSamples,
             HorizonHolderSamples: horizonHolderSamples,
             PeakStateDurationMs: peakStateDurationMs,
+            PeakIdleInTransactionDurationMs: idleInTransactionSamples > 0 ? peakStateDurationMs : -1,
             PeakXactDurationMs: peakStateDurationMs,
             PeakQueryDurationMs: peakStateDurationMs,
             PeakBackendDurationMs: peakStateDurationMs + 1_000,

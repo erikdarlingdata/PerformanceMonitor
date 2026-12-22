@@ -14,23 +14,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The default per-collector cadence and retention — the shared source both SKUs schedule by,
-/// so portable Lite and the Darling service collect on identical rhythms out of the box. Lite's
-/// ScheduleManager carries the same table (user-editable per install) and an identity-pin test
-/// asserts the two cannot drift; Darling consumes this directly (no schedule knobs until someone
-/// needs them — defaults over speculative config). FrequencyMinutes 0 = collect once on server
-/// load only (config snapshots).
+/// The default per-collector cadence and retention, shared by both SKUs. Lite's ScheduleManager carries the same table and
+/// an identity-pin test keeps them equal. FrequencyMinutes 0 = collect once on server load only.
 /// </summary>
 public static class CollectorScheduleDefaults
 {
     /// <summary>
-    /// Per-collector cadence + retention, plus the collector's default enabled state. Nearly every
-    /// collector ships ENABLED (<see cref="DefaultEnabled"/> = true); a collector that must ship OFF
-    /// and be opted into (long_query_completions — a completion trace is not free on a busy server,
-    /// #1496) sets it false. Both SKUs consult this: Lite's ScheduleManager seeds its per-install
-    /// enabled flag from it, and Darling's <c>StoreConfigProvider.ResolveSchedule</c> falls back to it
-    /// when no <c>config_collector_schedules</c> override row exists — so "reset to defaults" (which
-    /// deletes override rows) returns a default-off collector to OFF, not ON.
+    /// Per-collector cadence, retention and default enabled state. A collector that must be opted into (#1496) ships with it
+    /// false. Darling's <c>StoreConfigProvider.ResolveSchedule</c> falls back to it when no override row exists, so "reset to
+    /// defaults" returns a default-off collector to OFF.
     /// </summary>
     public sealed record Entry(int FrequencyMinutes, int RetentionDays, bool DefaultEnabled = true);
 
@@ -113,6 +105,9 @@ public static class CollectorScheduleDefaults
            in-memory AG metadata. On an AG-less server every cycle is a zero-row read. */
         ["ag_replica_states"] = new(1, 30),
         ["ag_database_replica_states"] = new(1, 30),
+        /* #12342 distributed availability group link health, on the cadence of the ordinary AG collectors: the same DMVs, and a zero-row read on a server with no DAG. */
+        ["dag_link_states"] = new(1, 30),
+        ["dag_link_db_states"] = new(1, 30),
         /* #1952 automatic plan correction. Deliberately NOT the FrequencyMinutes 0 (on-load) tier the
            other per-database config snapshots use, even though half of what it reads is enablement
            state: sys.dm_db_tuning_recommendations is documented as living only until the instance
@@ -382,8 +377,9 @@ public static class CollectorScheduleDefaults
            selects the file's size, so a stored previous size would make the skipped span a measurement
            instead of an absence. Until then a self-hosted operator lowers this per server. */
         /* #3604: FIVE MINUTES, split off the hourly trio above. Both halves of the hourly argument stopped
-           applying to this collector when it grew its sampler arm. The skip-row half: it is gated off Aurora
-           now and takes the sampler arm everywhere else, so it records EXTENSION_MISSING on no target at all.
+           applying to this collector when it grew its sampler arm. The skip-row half: it runs on every PostgreSQL
+           target, Aurora included (#12055), and takes the sampler arm wherever the extension is absent or
+           cannot load, so it records EXTENSION_MISSING on no target at all.
            The loses-nothing half is true of the extension arm's cumulative counters but false of the sampler
            arm, whose window is thirty one-second snapshots per cycle - there the cadence IS the duty cycle
            (30 s in 300 s, 10%), and an hour would make it 0.8%. Five minutes rather than one for two reasons
@@ -404,6 +400,7 @@ public static class CollectorScheduleDefaults
            snapshot aggregates by (database, locktype, mode, granted, relation) - an idle server produces a
            handful of rows. */
         ["pg_lock_stats"] = new(1, 30),
+        ["pg_connection_stats"] = new(1, 30),
         /* #2543 column statistics. DAILY and a year, because these change only when ANALYZE runs - which is
            autovacuum's cadence, not a minute's - and the question they answer is asked retrospectively:
            "n_distinct on this column moved on the day the plan changed" needs a year of history and gains
@@ -416,6 +413,10 @@ public static class CollectorScheduleDefaults
            and only a fine grain tells them apart. Row count is the number of connected standbys, so single
            digits on any real topology. */
         ["pg_replication_stats"] = new(1, 30),
+        /* #12099: the standby's own side of replication, on the cadence of pg_replication_stats. One row per cycle on a replica. */
+        ["pg_standby_stats"] = new(1, 30),
+        /* #12136: the SLRU caches, five minutes is enough for a share over a window of hours. */
+        ["pg_slru_stats"] = new(5, 30),
         /* #2544 buffer pool contents. HOURLY, for two reasons that point the same way. The full
            pg_buffercache view is a scan of every buffer - measured at 6.1 ms for a 512 MB pool, which scales
            linearly to roughly 780 ms at 64 GB of shared_buffers - so it is affordable hourly and not per
@@ -431,6 +432,20 @@ public static class CollectorScheduleDefaults
            pgstatindex), so one run is cheap, but bloat accumulates over days and a finer grain would pay
            repeatedly for an answer that had not moved. */
         ["pg_index_bloat"] = new(1440, 90),
+        /* #12052 sequence headroom. DAILY and 90 days: a sequence moves slowly, and the days-to-exhaustion estimate compares two daily values, so a quarter of days is the history it reads. */
+        ["pg_sequence_capacity"] = new(1440, 90),
+        /* #12103 pg_cron job outcomes. Every 5 minutes, 30 days: a failed nightly job is read the next morning, and a run row is small. */
+        ["pg_cron_job_runs"] = new(5, 30),
+        /* #12137 duplicate indexes and foreign keys without an index. DAILY, like pg_sequence_capacity: both change only with DDL, the read takes the newest run, and one run per database per day is one catalog read per connection. 30 days keeps a month of runs to show when a finding appeared. */
+        ["pg_index_gaps"] = new(1440, 30),
+        /* #12757 time per function, a counter read like pg_statement_stats but per database and capped, so five minutes. */
+        ["pg_function_stats"] = new(5, 30),
+        /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
+        ["pg_subscription_stats"] = new(5, 90),
+        /* #12133 the relations that hold the wraparound floor. HOURLY and 30 days: the oldest relation changes at the pace autovacuum freezes, not by the minute, and a few rows per database an hour is nothing to store. The server-level pg_wraparound_stats keeps its own finer cadence for the alert. */
+        ["pg_wraparound_tables"] = new(60, 30),
+        /* #12100 host CPU, memory, load and free disk through system_stats. FIVE MINUTES: the CPU figure is a sample of a fraction of a second, so a coarser cadence would miss a spike, and the extension's CPU read sleeps about 150 ms. One row per server per cycle. THIRTY DAYS of retention, the same as the other five-minute plain tables. */
+        ["pg_host_stats"] = new(5, 30),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server
            ring-buffer route uses for cpu_utilization. That route reads a local DMV for free; this one is an
            outbound AWS Performance Insights API call per server per cycle, and a fleet of ~50 Aurora
@@ -447,19 +462,44 @@ public static class CollectorScheduleDefaults
            ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
            beside any per-minute family. One read of a shared catalog per cycle, no per-database fan-out. */
         ["pg_database_size_stats"] = new(60, 365),
+        /* #12056 control-plane events. FIFTEEN MINUTES, because one outbound DescribeEvents call per server per cycle is the whole cost and a
+           failover or restart needs a timeline entry within the quarter hour, not within the minute. A cycle asks for what is new since the
+           newest stored event, so a missed cycle is backfilled (the reader caps the window at one day). A YEAR of retention beside the
+           PostgreSQL configuration snapshots: an instance reports a handful of events a day, and "when did it last fail over" is asked
+           months later. */
+        /* #12055 Performance Insights load by statement and wait event. FIVE MINUTES like pg_cpu_utilization, which reads the same service: Performance Insights samples every
+           second, so one DescribeDimensionKeys call per cycle covers the whole window and a missed cycle is backfilled (up to 24 hours, one call per fifteen minutes).
+           FOURTEEN DAYS: up to 25 statements by a few wait events each is a few hundred rows a cycle, so a short window is a trend and not a record. */
+        ["pg_wait_insights"] = new(5, 14),
+        ["pg_instance_events"] = new(15, 365),
+        /* #12056 CloudWatch instance signals. FIVE MINUTES, because RDS publishes most of these metrics at a one or five minute period and a
+           local disk filling is a minutes-scale event, and one GetMetricData call per server per cycle is the whole cost. THIRTY DAYS of
+           retention: a signal is read as the newest value, and the table holds a handful of rows per cycle, so the history is a short
+           trend rather than a record. */
+        ["pg_instance_metrics"] = new(5, 30),
+        /* #12056 cluster shape and pending maintenance. FIFTEEN MINUTES: the members come from the answer the endpoint check already holds (up to an hour
+           old, so each row carries the time AWS was asked) and one DescribePendingMaintenanceActions call per server per cycle is the whole new cost. A
+           snapshot is a handful of rows and a reboot or an apply date is a day-scale matter. THIRTY DAYS of retention: the read takes the newest snapshot. */
+        ["pg_instance_cluster"] = new(15, 30),
+        /* #12096, #12097 WAL archiving and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces). FIVE MINUTES: a failing archive_command
+           or a stuck slot fills pg_wal in minutes to hours, and the alert compares the archiver's failed count between two snapshots. One row per server per cycle. THIRTY
+           DAYS of retention: the growth fact reads a day and the read shows a short trend. */
+        ["pg_disk_usage"] = new(5, 30),
+        /* #12132 the autovacuum workers running now and how far each has got. ONE MINUTE, the autovacuum naptime and the cadence of pg_session_states: a worker that stays on one
+           table for hours shows as the same pid and relation in every sample, and a shorter run still shows when it overlaps a sample. A few rows per server per cycle. THIRTY DAYS
+           of retention: the facts read a day and the read shows the last samples. */
+        ["pg_autovacuum_workers"] = new(1, 30),
+        /* #12756 running index builds, ANALYZEs, CLUSTERs, base backups and COPYs. ONE MINUTE so a stall shows within a few samples. A sample with nothing running
+           stores no row. SEVEN DAYS of retention: the read shows running and recent operations. */
+        ["pg_progress"] = new(1, 7),
     };
 
     /// <summary>
-    /// The cadence a collector actually runs at: the per-server override, else the fleet-wide one, else the
-    /// <see cref="All"/> default. An override that cannot be honoured falls through to the next level rather
-    /// than drive the schedule — a negative frequency, or a delta-family cadence past
-    /// <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> (#3532: past the gap policy every cycle
-    /// re-baselines and stores a zero delta forever). 0 is honoured: on-load only.
-    ///
-    /// <para>One rule for two consumers that must agree (#3896): Darling's scheduler resolves the cadence it
-    /// RUNS a collector at through this, and the analysis pass resolves the cadence it BOUNDS that collector's
-    /// latest-value reads by through it. A pass that read a cadence the scheduler did not honour would bound
-    /// a daily collector's reads to a day and lose its facts every other pass.</para>
+    /// The cadence a collector runs at: the per-server override, else the fleet-wide one, else the <see cref="All"/> default.
+    /// A negative frequency, or a delta cadence past <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> (#3532),
+    /// falls through to the next level. 0 means on-load only.
+    /// <para>Darling's scheduler and the analysis pass must both use this (#3896), or the pass bounds a collector's
+    /// latest-value reads by a cadence it does not run at.</para>
     /// </summary>
     public static int ResolveFrequencyMinutes(string collectorName, int? perServerOverride, int? fleetOverride) =>
         HonouredFrequency(collectorName, perServerOverride)
@@ -467,11 +507,9 @@ public static class CollectorScheduleDefaults
         ?? All[collectorName].FrequencyMinutes;
 
     /// <summary>
-    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?)"/> for a collector that may carry a run time of day.
-    /// <c>server_config</c> was on-load (0, so daily) until #11009 made it hourly, and a row that set only a run time of day
-    /// ran it once a day at that time. Hourly would refuse that time (a run time needs a whole number of days), so a
-    /// <c>server_config</c> row that sets a run time and no frequency at either level still resolves to 0, as before.
-    /// A row with an explicit frequency, and every other collector, resolves as <see cref="ResolveFrequencyMinutes(string, int?, int?)"/>.
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?)"/> for a collector with a run time of day.
+    /// A <c>server_config</c> row with a run time and no frequency resolves to 0 (daily), because a run time needs a whole
+    /// number of days and its hourly default would refuse it.
     /// </summary>
     /// <param name="runAtSet">The run time layered for this server is a time of day (see <see cref="HasLayeredRunAt"/>).</param>
     public static int ResolveFrequencyMinutes(string collectorName, int? perServerOverride, int? fleetOverride, bool runAtSet) =>
@@ -509,12 +547,9 @@ public static class CollectorScheduleDefaults
         : null;
 
     /// <summary>
-    /// #4999: picks the override rows that apply to one collector on one server: the row for that server and the
-    /// fleet-wide one (<see cref="IScheduleFrequencyOverride.ServerId"/> null), matched on the collector name without
-    /// regard to case, as the store's schedule table is. A row for another server never applies, and when a level has
-    /// more than one row for the collector the last one wins. This is the ONE place the rows are picked: the worker's
-    /// <c>StoreConfigProvider.ResolveSchedule</c> picks its per-server and fleet rows through it, and so does every
-    /// collection-health surface, so none of them can pick a different row.
+    /// #4999: picks the override rows for one collector on one server: that server's row and the fleet-wide one
+    /// (<see cref="IScheduleFrequencyOverride.ServerId"/> null), name matched ignoring case, last row winning per level.
+    /// The worker and every collection-health surface must pick through here so none picks a different row.
     /// </summary>
     /// <param name="collectorName">The collector.</param>
     /// <param name="serverId">The server the cadence is wanted for, or null for no server: only the fleet-wide row applies.</param>
@@ -548,15 +583,9 @@ public static class CollectorScheduleDefaults
     }
 
     /// <summary>
-    /// #4999: the interval, in minutes, a collector is scheduled at on one server, which is the interval every
-    /// collection-health surface judges it against: the per-server override, else the fleet-wide one, else the shipped
-    /// default (<see cref="ResolveFrequencyMinutes"/>, with an override that cannot be honoured falling through),
-    /// then <see cref="EffectiveRecurringIntervalMinutes"/>, so an on-load collector reads as its daily recapture
-    /// exactly as the worker's dispatch schedules it. Null for a name the catalog does not know, which has no
-    /// shipped interval to fall back to and keeps the classifier's floor thresholds.
-    /// <para>It lives here, in the project the service and the viewer both reference, because the viewer cannot
-    /// reach the service's <c>StoreConfigProvider</c>. The service's own resolution is the same two steps over the same
-    /// picked rows (<see cref="SelectScheduleOverrides{T}"/>, <see cref="ResolveFrequencyMinutes"/>).</para>
+    /// #4999: the interval every collection-health surface judges a collector against on one server:
+    /// <see cref="ResolveFrequencyMinutes"/> then <see cref="EffectiveRecurringIntervalMinutes"/>. Null for a name the catalog
+    /// does not know. It lives here because the viewer cannot reach the service's <c>StoreConfigProvider</c>.
     /// </summary>
     /// <param name="collectorName">The collector.</param>
     /// <param name="serverId">The server the cadence is wanted for, or null for no server: only the fleet-wide row applies.</param>
@@ -574,12 +603,8 @@ public static class CollectorScheduleDefaults
     }
 
     /// <summary>
-    /// #3929/#3930 (Erik, ruled 2026-09-23): an on-load collector (<see cref="ResolveFrequencyMinutes"/> = 0 -
-    /// server_config, database_config, database_scoped_config, trace_flags, server_properties) captures on
-    /// every connect, but nothing re-ran it on a long, healthy connection. A server connected 30+ days lost its
-    /// config snapshot to retention entirely (#3930), and a state that clears — a trace flag turned off — had
-    /// no later row to overwrite the stale ON one until the next reconnect (#3929). Both SKUs now ALSO re-run
-    /// every on-load collector on this cadence, in addition to on connect.
+    /// #3929/#3930: every on-load collector (frequency 0) also re-runs on this cadence, so a long connection does not lose its
+    /// config snapshot to retention or keep a cleared state such as a turned-off trace flag.
     /// </summary>
     public const int OnLoadRecaptureMinutes = 1440;
 
@@ -607,13 +632,9 @@ public static class CollectorScheduleDefaults
     public const int CpuReadingFreshnessFloorMinutes = 15;
 
     /// <summary>
-    /// The one place "on-load" (frequency 0) becomes a concrete periodic interval (#3929/#3930):
-    /// <paramref name="frequencyMinutes"/> itself, or <see cref="OnLoadRecaptureMinutes"/> when it resolved to
-    /// 0. Both Darling's worker (the connect seed, the reload recompute, and the due-collector sweep) and
-    /// Lite's <c>ScheduleManager</c> call this instead of special-casing the five on-load collectors by name,
-    /// so an operator's own override (any frequency &gt; 0) still wins — this only substitutes for the
-    /// unscheduled "0" default, never an explicit choice. The analysis pass uses it too, to bound the
-    /// TRACE_FLAGS read the same way (see <c>PgLatestValueBounds</c> / Lite's <c>LatestValueBounds</c>).
+    /// The one place on-load (frequency 0) becomes a periodic interval (#3929/#3930): <paramref name="frequencyMinutes"/>, or
+    /// <see cref="OnLoadRecaptureMinutes"/> for 0. An operator's override still wins. Darling's worker, Lite's
+    /// <c>ScheduleManager</c> and the analysis pass (TRACE_FLAGS bound) all call it.
     /// </summary>
     public static int EffectiveRecurringIntervalMinutes(int frequencyMinutes) =>
         frequencyMinutes == 0 ? OnLoadRecaptureMinutes : Math.Min(frequencyMinutes, MaxFrequencyMinutes);

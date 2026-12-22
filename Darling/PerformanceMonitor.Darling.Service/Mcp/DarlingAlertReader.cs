@@ -20,36 +20,19 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the alerts MCP tools (<see cref="DarlingMcpAlertTools"/>) — the alert-history log
-/// (<c>config_alert_log</c>), the single global alert-settings row (<c>config_alert_settings</c>), and the
-/// delivery cooldown that lives on <c>config_notification</c> instead, all STORED reads (no live
-/// monitored-server hit). Each SQL is reproduced from the viewer's proven read
-/// (<c>ViewerDataService.AlertHistory.cs</c> / <c>.AlertSettings.cs</c>) rather than referenced — the MCP
-/// host is in the Service assembly and cannot reference the WPF Viewer, the same reason
-/// <see cref="DarlingConfigHistoryReader"/> reproduces the viewer's config SQL. The reads live in public
-/// constants so Darling.Tests can pin the dialect + columns without a live Postgres.
-///
-/// <para>The alert-history read has the viewer's two shapes: one scoped to a server, one across ALL servers
-/// (the fleet default) — both exclude dismissed rows, newest first, windowed on the naive-UTC
-/// <c>alert_time</c>. The settings read is the single id=1 desired-state row the service hot-swaps into its
-/// running <c>DarlingAlertSettings</c>, so it reports the alert engine + analysis config the service is
-/// actually using (matching the viewer's Settings-window prefill), or null when the store has not seeded it
-/// yet.</para>
-///
-/// <para>The delivery cooldown is the one alert-control-plane value on a DIFFERENT table, which is why it
-/// gets its own read rather than another column on the settings SELECT — see
-/// <see cref="DeliveryCooldownSelectSql"/> for why the SELECT list is deliberately one column wide.</para>
+/// Stored reads for the alerts MCP tools (<see cref="DarlingMcpAlertTools"/>): <c>config_alert_log</c>,
+/// <c>config_alert_settings</c> and the <c>config_notification</c> cooldown
+/// (<see cref="DeliveryCooldownSelectSql"/>). Each SQL mirrors the viewer's read because the MCP host cannot
+/// reference the WPF Viewer. History excludes dismissed rows, newest first, on naive-UTC <c>alert_time</c>.
 /// </summary>
 internal static class DarlingAlertReader
 {
     /* ─────────────────────────── alert history ─────────────────────────── */
 
-    /// <summary><paramref name="Dismissed"/> is the operator's Viewer acknowledgement (#3541 A3): a row the
-    /// operator hid from the Alert History grid. Always false on the default read, which excludes those rows;
-    /// carried so a read that INCLUDES them can label each one.
-    /// <para><paramref name="ContextJson"/> (#3539 A8e) is the persisted context, read so the tool can report
-    /// the tier the alert FIRED at through <c>AlertHistoryRowSeverity</c> rather than the colour its name
-    /// implies; null on resolution rows and rows written with no context.</para></summary>
+    /// <summary><paramref name="Dismissed"/> is the operator's Viewer acknowledgement (#3541): a row hidden from the Alert
+    /// History grid. Always false on the default read, which excludes those rows.
+    /// <para><paramref name="ContextJson"/> (#3539) is the persisted context, read so the tool reports the tier the alert fired
+    /// at through <c>AlertHistoryRowSeverity</c>. Null on resolution rows and rows written with no context.</para></summary>
     public sealed record AlertHistoryReadRow(
         DateTime AlertTime, int ServerId, string ServerName, string MetricName,
         double CurrentValue, double ThresholdValue, bool AlertSent, string NotificationType,
@@ -84,22 +67,12 @@ internal static class DarlingAlertReader
     a.resolution_outcome,
     a.dismissed";
 
-    /// <summary>Per-server alert history — the viewer's <c>AlertHistorySql</c>. $1 window start, $2 window
-    /// end, $3 server_id, $4 limit, $5 include-dismissed (naive UTC / naive UTC / int / int / bool).
-    ///
-    /// <para>The upper edge is bounded rather than open (#2495): the row cap is applied by the database, so
-    /// trimming after the read would spend the whole LIMIT on rows newer than the anchor and hand back an
-    /// empty window that looks like a quiet one.</para>
-    ///
-    /// <para><b>The <c>dismissed = FALSE</c> filter is now a caller's choice rather than a hidden one (#3541
-    /// A3).</b> Dismissal is the Viewer operator's acknowledgement — "I have seen this row, hide it from the
-    /// grid" — and hiding it from the grid is the right default for a person at the grid. It is NOT a fact
-    /// about whether the alert fired, and an agent reconstructing an incident from <c>get_alert_history</c>
-    /// was handed a window with its acknowledged criticals silently removed, under a field that called the
-    /// remainder <c>total_alerts</c>. The default stays the grid's (so a caller who never sends the flag reads
-    /// what they always read), the payload now SAYS the filter applied and how many rows it removed, and
-    /// <c>$5 = TRUE</c> switches it off. Spelled <c>(dismissed = FALSE OR $5)</c> rather than as two more
-    /// consts so the pinned exclusion literal stays one string in one place.</para></summary>
+    /// <summary>Per-server alert history. $1 window start, $2 window end (naive UTC), $3 server_id, $4 limit,
+    /// $5 include-dismissed.
+    /// <para>The upper edge is bounded in SQL (#2495): the database applies the row cap, so trimming afterwards would
+    /// spend the LIMIT on rows newer than the anchor.</para>
+    /// <para>Dismissal is a Viewer operator hiding a row, not a fact about the alert, so <c>$5 = TRUE</c> shows
+    /// dismissed rows (#3541). Keep <c>(dismissed = FALSE OR $5)</c> one string, a test pins it.</para></summary>
     public const string AlertHistorySql = @"
 SELECT" + AlertHistorySelectColumns + @"
 FROM config_alert_log a
@@ -155,13 +128,12 @@ AND   ($3::text IS NULL OR lower(metric_name) = lower($3))
 AND   ($4::integer[] IS NULL OR server_id = ANY($4))
 AND   TRUE /* family */";
 
-    /// <summary>#8551: what the web sidebar's alert badge needs, grouped in the store: the actionable rows (not muted, not
-    /// dismissed) of the window, one group per server, metric and fired tier, with the group's size and newest time. $1 window
-    /// start, $2 window end (naive UTC), $3 the caller's server grant (null = every server). No row cap, so a window busier than
-    /// any page still counts every actionable row, and no detail_text or context_json leaves the store. The tier is read off the
-    /// stored context's own <c>Severity</c> member (the serializer writes it compact and as a name, and no nested member is
-    /// called that, so the text only matches the member itself); a row with none is decided by its metric name, as
-    /// <see cref="PerformanceMonitor.Alerting.AlertHistoryRowSeverity.DescribeFired"/> does. Negative server ids are real ids and are kept.</summary>
+    /// <summary>#8551: what the web sidebar's alert badge needs: the actionable rows (not muted, not dismissed) of the window,
+    /// one group per server, metric and fired tier, with size and newest time. $1 window start, $2 window end (naive UTC), $3
+    /// the caller's server grant (null = every server). No row cap, so a busy window still counts every row, and no
+    /// detail_text or context_json leaves the store. The tier is read off the stored context's <c>Severity</c> member (written
+    /// compact, as a name, with no nested member of that name). A row with none is decided by its metric name, as
+    /// <see cref="PerformanceMonitor.Alerting.AlertHistoryRowSeverity.DescribeFired"/> does. Negative server ids are real ids.</summary>
     public const string AlertBadgeGroupsSql = @"
 SELECT a.server_id,
        a.metric_name,
@@ -203,11 +175,9 @@ GROUP BY a.server_id, a.metric_name, 3";
     }
 
     /// <summary>
-    /// Recent alerts newest first, excluding dismissed rows — the Alert History read. With no
-    /// <paramref name="serverId"/> it aggregates ALL servers (the fleet default); with one it scopes to that
-    /// server. Mirrors the viewer's optional-serverId <c>GetAlertHistoryAsync</c>. The grid's semantics,
-    /// kept for the callers that want the grid's answer (the triage endpoint); the MCP tool reads through
-    /// <see cref="GetAlertHistoryPageAsync"/> so it can also ask for the dismissed rows.
+    /// Recent alerts newest first, excluding dismissed rows: the Alert History grid's read, mirroring the viewer's
+    /// <c>GetAlertHistoryAsync</c>. With no <paramref name="serverId"/> it covers all servers. The MCP tool reads through
+    /// <see cref="GetAlertHistoryPageAsync"/> so it can also ask for dismissed rows.
     /// </summary>
     public static Task<List<AlertHistoryReadRow>> GetAlertHistoryAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, DateTime untilUtc, int? serverId, int limit, CancellationToken cancellationToken = default) =>
@@ -270,11 +240,11 @@ GROUP BY a.server_id, a.metric_name, 3";
         return rows;
     }
 
-    /// <summary>#6261: every fire of the page's (server, metric) pairs in the span the page's streaks look at: $1 server ids, $2
-    /// metric names (parallel arrays, one entry per distinct pair), $3 window start (the oldest row's time minus
-    /// <see cref="InvestigationAlertRecurrence.Days"/> days), $4 window end (the newest row's time), naive UTC. Muted and dismissed
-    /// rows are in: they fired. Exact metric name, like the brief's recurrence read, so a resolution row ("X Resolved") never
-    /// matches a firing metric. The <c>(server_id, metric_name, alert_time)</c> index serves it, one seek per pair.</summary>
+    /// <summary>#6261: every fire of the page's (server, metric) pairs in the span its streaks look at: $1 server ids, $2 metric
+    /// names (parallel arrays, one entry per pair), $3 window start (oldest row's time minus
+    /// <see cref="InvestigationAlertRecurrence.Days"/> days), $4 window end (newest row's time), naive UTC. Muted and dismissed
+    /// rows are in because they fired. Exact metric name, so a resolution row ("X Resolved") never matches. The
+    /// <c>(server_id, metric_name, alert_time)</c> index serves it, one seek per pair.</summary>
     public const string AlertStreakFiresSql = @"
 SELECT a.server_id, a.metric_name, a.alert_time
 FROM unnest($1::int[], $2::text[]) AS p(server_id, metric_name)
@@ -328,11 +298,10 @@ AND   a.alert_time <= $4";
         return streaks;
     }
 
-    /// <summary>The stored context of ONE alert, by the page's own row identity (#5241): $1 server_id, $2 metric_name
-    /// (exact), $3 alert_time (naive UTC). <c>config_alert_log</c> has no surrogate key, and the
-    /// <c>(server_id, metric_name, alert_time)</c> index serves this. Dismissed rows are included: a row the operator
-    /// hid from the grid is still a row whose advice they may have open. One row; the key is not unique in the
-    /// schema, and any match carries the same advice.</summary>
+    /// <summary>The stored context of one alert by the page's row identity (#5241): $1 server_id, $2 metric_name (exact),
+    /// $3 alert_time (naive UTC). <c>config_alert_log</c> has no surrogate key and the <c>(server_id, metric_name, alert_time)</c>
+    /// index serves this. Dismissed rows are included, since their advice may still be open. The key is not unique in the
+    /// schema and any match carries the same advice.</summary>
     public const string AlertContextByKeySql = @"
 SELECT context_json
 FROM config_alert_log
@@ -362,10 +331,9 @@ LIMIT 1";
     public sealed record AttachedFindingRead(DateTime AlertTimeUtc, string MetricName, string? Reason);
 
     /// <summary>
-    /// The findings attached to one engine alert, oldest first (#7084 part 4). Read when the alert's detail opens, by the
-    /// alert's own identity (<paramref name="serverId"/>, <paramref name="metricName"/>, <paramref name="alertTimeUtc"/>): a
-    /// finding is a digest row on the same server inside the window after the fire, whose stored context names that metric
-    /// and time (<see cref="OpenEngineAlerts.Names"/>). Empty for a metric no finding attaches to, with no read.
+    /// The findings attached to one engine alert, oldest first (#7084), read when the alert's detail opens. A finding is a
+    /// digest row on the same server inside the window after the fire whose stored context names that metric and time
+    /// (<see cref="OpenEngineAlerts.Names"/>). Empty, with no read, for a metric no finding attaches to.
     /// </summary>
     public static async Task<List<AttachedFindingRead>> GetAttachedFindingsAsync(
         NpgsqlDataSource postgres, int serverId, string metricName, DateTime alertTimeUtc, CancellationToken cancellationToken = default)
@@ -427,11 +395,9 @@ LIMIT 1";
 
     /* ─────────── the first row after an alert (#4755) ─────────── */
 
-    /// <summary>The fixed head of the two "first row after an alert" reads (#4755): rows STRICTLY after the
-    /// anchor ($1), no later than the read's "now" ($2), whose stored <c>metric_name</c> is one of the names in
-    /// $3 (a <c>text[]</c>, matched exactly as the product writes them). Dismissed rows are INCLUDED: the
-    /// viewer's "Dismiss all" marks resolution rows dismissed too, so the grid's <c>dismissed = FALSE</c> filter
-    /// hid the very row these reads look for.</summary>
+    /// <summary>The fixed head of the two "first row after an alert" reads (#4755): rows strictly after the anchor ($1), no
+    /// later than the read's now ($2), whose <c>metric_name</c> is in $3 (<c>text[]</c>, exact). Dismissed rows are included
+    /// because the viewer's "Dismiss all" also dismisses resolution rows, which the grid's <c>dismissed = FALSE</c> would hide.</summary>
     private const string FirstAlertAfterHead = @"
 SELECT" + AlertHistorySelectColumns + @"
 FROM config_alert_log a
@@ -447,13 +413,11 @@ AND   a.metric_name = ANY($3)";
 ORDER BY alert_time
 LIMIT 1";
 
-    /// <summary>The "first row after an alert" read (#4755): $1 anchor (exclusive), $2 read-time now
-    /// (inclusive), $3 the metric names, then <c>server_id = $4</c> when <paramref name="serverScoped"/> (a
-    /// fleet-level alert has no server id, so the read spans every server), then <c>alert_time &lt;&gt; $N</c>
-    /// with the next free number when <paramref name="excludesAlertTime"/> (the re-fire read skips the matched
-    /// row itself). Naive UTC / naive UTC / text[] / int / naive UTC. The index on
-    /// <c>(server_id, metric_name, alert_time)</c> serves the server-scoped shape.</summary>
-    public static string FirstAlertAfterSql(bool serverScoped, bool excludesAlertTime)
+    /// <summary>The "first row after an alert" read (#4755): $1 anchor (exclusive), $2 now (inclusive), $3 metric names, then
+    /// <c>server_id = $4</c> when <paramref name="serverScoped"/> (a fleet-level alert has no server id), then
+    /// <c>alert_time &lt;&gt; $N</c> (next free number) when <paramref name="excludesAlertTime"/>, so the re-fire read skips
+    /// the matched row. The <c>(server_id, metric_name, alert_time)</c> index serves the server-scoped shape.</summary>
+    public static string FirstAlertAfterSql(bool serverScoped, bool excludesAlertTime, bool sameKey = false)
     {
         var sql = FirstAlertAfterHead;
         var next = 4;
@@ -466,35 +430,154 @@ LIMIT 1";
         if (excludesAlertTime)
         {
             sql += "\nAND   a.alert_time <> $" + next.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            next++;
+        }
+
+        if (sameKey)
+        {
+            sql += SameAlertKeyClause(next);
+        }
+
+        return sql + FirstAlertAfterTail;
+    }
+
+    /// <summary>A row of the same <c>alert_key</c> as the row named by parameters $n to $n+2 (server_id, metric_name,
+    /// alert_time). The store-wide alerts keyed by job or policy share one metric name, and the key tells them apart. A row
+    /// with no key, on either side, matches.</summary>
+    private static string SameAlertKeyClause(int first)
+    {
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        return "\nAND   (a.alert_key IS NULL OR a.alert_key = COALESCE((SELECT k.alert_key FROM config_alert_log k WHERE k.server_id = $"
+            + first.ToString(culture) + " AND k.metric_name = $" + (first + 1).ToString(culture) + " AND k.alert_time = $"
+            + (first + 2).ToString(culture) + " AND k.alert_key IS NOT NULL LIMIT 1), a.alert_key))";
+    }
+
+    private static void BindSameAlertKey(NpgsqlCommand command, AlertHistoryReadRow row)
+    {
+        DarlingMcpReadParameters.AddInt(command, row.ServerId);
+        DarlingMcpReadParameters.AddText(command, row.MetricName);
+        DarlingMcpReadParameters.AddTimestamp(command, row.AlertTime);
+    }
+
+    /// <summary>The first row after an alert that resolves a metric: $1 anchor (exclusive), $2 now (inclusive), $3 the
+    /// <c>"Resolves":"metric"</c> text of that metric, $4 the resolution names that count for a row with no such member, then
+    /// <c>server_id = $5</c> when <paramref name="serverScoped"/>, then the alert key of the fired row.</summary>
+    private static string FirstResolutionSql(bool serverScoped, bool sameKey)
+    {
+        var sql = @"
+SELECT" + AlertHistorySelectColumns + @"
+FROM config_alert_log a
+LEFT JOIN servers s ON s.server_id = a.server_id
+WHERE a.alert_time > $1
+AND   a.alert_time <= $2
+AND
+(
+    strpos(lower(COALESCE(a.context_json, '')), lower($3)) > 0
+    OR (a.metric_name = ANY($4) AND strpos(COALESCE(a.context_json, ''), '""Resolves"":') = 0)
+)";
+        var next = 5;
+        if (serverScoped)
+        {
+            sql += "\nAND   a.server_id = $5";
+            next++;
+        }
+
+        if (sameKey)
+        {
+            sql += SameAlertKeyClause(next);
         }
 
         return sql + FirstAlertAfterTail;
     }
 
     /// <summary>
-    /// The FIRST resolution row after an alert (#4755): the earliest row after <paramref name="anchorUtc"/> (and
-    /// no later than <paramref name="untilUtc"/>) whose stored name is one of <paramref name="resolutionNames"/>,
-    /// dismissed rows included, scoped to <paramref name="serverId"/> only when it is known. Null when there is
-    /// none (or when no name was given). The notebook's status arm 1 reads this instead of scanning a 24-hour,
-    /// 200-row, dismissed-excluded window, which missed a resolution that landed later than that, sat behind
-    /// other servers' newer rows, or had been dismissed.
+    /// The first resolution row after an alert (#4755), between <paramref name="anchorUtc"/> and
+    /// <paramref name="untilUtc"/>: its context resolves <paramref name="firingMetricName"/>, or it states no resolved
+    /// metric and its name is in <paramref name="resolutionNames"/>. Dismissed rows included. Scoped to
+    /// <paramref name="serverId"/> when known and to the alert key of <paramref name="fired"/> when it has one.
     /// </summary>
-    public static Task<AlertHistoryReadRow?> GetFirstResolutionAfterAsync(
-        NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId,
-        IReadOnlyList<string> resolutionNames, CancellationToken cancellationToken = default) =>
-        ReadFirstAlertAfterAsync(postgres, anchorUtc, untilUtc, serverId, resolutionNames, excludedAlertTimeUtc: null, cancellationToken);
+    public static async Task<AlertHistoryReadRow?> GetFirstResolutionAfterAsync(
+        NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId, string firingMetricName,
+        IReadOnlyList<string> resolutionNames, AlertHistoryReadRow? fired = null, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(FirstResolutionSql(serverId.HasValue, fired is not null));
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddTimestamp(command, anchorUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, untilUtc);
+        DarlingMcpReadParameters.AddText(command,
+            "\"" + PerformanceMonitor.Alerting.AlertResolutionRecords.ResolvesMember + "\":"
+            + System.Text.Json.JsonSerializer.Serialize(firingMetricName));
+        var names = new string[resolutionNames.Count];
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = resolutionNames[i];
+        }
+
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+        if (serverId.HasValue)
+        {
+            DarlingMcpReadParameters.AddInt(command, serverId.Value);
+        }
+
+        if (fired is not null)
+        {
+            BindSameAlertKey(command, fired);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadHistoryRow(reader) : null;
+    }
+
+    /// <summary>The one server a link's <c>server</c> text names exactly, for a server the enabled registry does not resolve
+    /// (disabled or removed): a registry row, or a stored history row in the match window, whose name or id is that text.
+    /// Null when none, or when more than one server carries it. $1 the text, $2 window start, $3 window end.</summary>
+    private const string LinkedServerSql = @"
+SELECT linked.server_id
+FROM
+(
+    SELECT server_id
+    FROM servers
+    WHERE lower(server_name) = lower($1)
+    OR    lower(display_name) = lower($1)
+    OR    server_id::text = $1
+    UNION
+    SELECT server_id
+    FROM config_alert_log
+    WHERE alert_time > $2
+    AND   alert_time <= $3
+    AND   server_id <> 0
+    AND  (lower(server_name) = lower($1) OR server_id::text = $1)
+) AS linked
+LIMIT 2";
+
+    public static async Task<int?> FindLinkedServerIdAsync(
+        NpgsqlDataSource postgres, string linkServer, DateTime sinceUtc, DateTime untilUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(LinkedServerSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddText(command, linkServer.Trim());
+        DarlingMcpReadParameters.AddTimestamp(command, sinceUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, untilUtc);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var serverId = reader.GetInt32(0);
+        return await reader.ReadAsync(cancellationToken) ? null : serverId;
+    }
 
     /// <summary>
-    /// The FIRST later firing of a metric (#4755): the earliest row after <paramref name="anchorUtc"/> whose
-    /// stored name is exactly <paramref name="firingMetricName"/> and whose time is not
-    /// <paramref name="matchedAlertTimeUtc"/> (the alert the page is about is not its own re-fire). Same
-    /// unwindowed, dismissed-included shape as <see cref="GetFirstResolutionAfterAsync"/>; the notebook's
-    /// status arm 2.
+    /// The first later firing of a metric (#4755): the earliest row after <paramref name="anchorUtc"/> named exactly
+    /// <paramref name="firingMetricName"/> other than <paramref name="matched"/>, with its alert key (an alert is not its own re-fire).
+    /// Same unwindowed, dismissed-included shape as <see cref="GetFirstResolutionAfterAsync"/>.
     /// </summary>
     public static Task<AlertHistoryReadRow?> GetFirstRefireAfterAsync(
         NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId,
-        string firingMetricName, DateTime? matchedAlertTimeUtc, CancellationToken cancellationToken = default) =>
-        ReadFirstAlertAfterAsync(postgres, anchorUtc, untilUtc, serverId, new[] { firingMetricName }, matchedAlertTimeUtc, cancellationToken);
+        string firingMetricName, AlertHistoryReadRow? matched, CancellationToken cancellationToken = default) =>
+        ReadFirstAlertAfterAsync(postgres, anchorUtc, untilUtc, serverId, new[] { firingMetricName }, matched, cancellationToken);
 
     /// <summary>The "newest firing at or before an alert" read (#8095): the LATEST row no later than the anchor ($1) whose stored
     /// <c>metric_name</c> is exactly $2, dismissed rows included, then <c>server_id = $3</c> when the server is known. The notebook
@@ -511,17 +594,19 @@ ORDER BY alert_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// The NEWEST firing of a metric at or before an alert (#8095): the latest row no later than <paramref name="anchorUtc"/> whose
-    /// stored name is exactly <paramref name="firingMetricName"/>, dismissed rows included, scoped to <paramref name="serverId"/> only
-    /// when it is known. Null when there is none. The notebook's status reads it for a row that is itself a resolution ("Blocking
-    /// Cleared", "Server Restored"), whose only row of interest is the firing it closed.
+    /// The newest firing of a metric at or before an alert (#8095): the latest row no later than <paramref name="anchorUtc"/>
+    /// named exactly <paramref name="firingMetricName"/>, dismissed rows included, scoped to <paramref name="serverId"/> only
+    /// when known. Null when none. Used for a row that is itself a resolution ("Blocking Cleared", "Server Restored"), where
+    /// the firing it closed is the row of interest.
     /// </summary>
     public static async Task<AlertHistoryReadRow?> GetNewestFiringAtOrBeforeAsync(
-        NpgsqlDataSource postgres, DateTime anchorUtc, int? serverId, string firingMetricName, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, DateTime anchorUtc, int? serverId, string firingMetricName,
+        AlertHistoryReadRow? resolution = null, CancellationToken cancellationToken = default)
     {
-        var sql = serverId.HasValue
-            ? NewestFiringAtOrBeforeHead + "\nAND   a.server_id = $3" + NewestFiringAtOrBeforeTail
-            : NewestFiringAtOrBeforeHead + NewestFiringAtOrBeforeTail;
+        var sql = NewestFiringAtOrBeforeHead
+            + (serverId.HasValue ? "\nAND   a.server_id = $3" : "")
+            + (resolution is null ? "" : SameAlertKeyClause(serverId.HasValue ? 4 : 3))
+            + NewestFiringAtOrBeforeTail;
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddTimestamp(command, anchorUtc);
@@ -531,38 +616,33 @@ LIMIT 1";
             DarlingMcpReadParameters.AddInt(command, serverId.Value);
         }
 
+        if (resolution is not null)
+        {
+            BindSameAlertKey(command, resolution);
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadHistoryRow(reader) : null;
     }
 
     private static async Task<AlertHistoryReadRow?> ReadFirstAlertAfterAsync(
         NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId,
-        IReadOnlyList<string> metricNames, DateTime? excludedAlertTimeUtc, CancellationToken cancellationToken)
+        string[] metricNames, AlertHistoryReadRow? matched, CancellationToken cancellationToken)
     {
-        if (metricNames.Count == 0)
-        {
-            return null;
-        }
-
-        await using var command = postgres.CreateCommand(FirstAlertAfterSql(serverId.HasValue, excludedAlertTimeUtc.HasValue));
+        await using var command = postgres.CreateCommand(FirstAlertAfterSql(serverId.HasValue, matched is not null, matched is not null));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddTimestamp(command, anchorUtc);
         DarlingMcpReadParameters.AddTimestamp(command, untilUtc);
-        var names = new string[metricNames.Count];
-        for (var i = 0; i < names.Length; i++)
-        {
-            names[i] = metricNames[i];
-        }
-
-        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = metricNames });
         if (serverId.HasValue)
         {
             DarlingMcpReadParameters.AddInt(command, serverId.Value);
         }
 
-        if (excludedAlertTimeUtc.HasValue)
+        if (matched is not null)
         {
-            DarlingMcpReadParameters.AddTimestamp(command, excludedAlertTimeUtc.Value);
+            DarlingMcpReadParameters.AddTimestamp(command, matched.AlertTime);
+            BindSameAlertKey(command, matched);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -729,13 +809,9 @@ LIMIT 1";
         bool ReportFailureEnabled = false,
         int ReportFailureLookbackMinutes = ReportFailureAlert.DefaultLookbackMinutes);
 
-    /// <summary>The single global alert-settings row (id=1) — the viewer's <c>AlertSettingsSelectSql</c>. The
-    /// columns are read in the SAME order the service reads them (<c>StoreConfigProvider</c>), and
-    /// <c>AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead</c> pins how many against the positional
-    /// read — so the count lives there, derived, rather than as a numeral here that a new rung leaves
-    /// behind. This had
-    /// stopped at 36, so <c>get_alert_settings</c> reported a store whose newest five knobs did not exist:
-    /// an MCP client could not see the V33 connection opt-ins or the V35 Availability Group family at all.</summary>
+    /// <summary>The single global alert-settings row (id=1), the viewer's <c>AlertSettingsSelectSql</c>. Columns are in the
+    /// order the service reads them (<c>StoreConfigProvider</c>). <c>AlertSettingsColumnReadLiveTests</c>
+    /// checks each column against the positional read, so no numeral is kept here.</summary>
     public const string AlertSettingsSelectSql = @"
 SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, blocking_count_threshold,
        deadlock_enabled, deadlock_count_threshold, poison_wait_enabled, poison_wait_threshold_ms,
@@ -880,23 +956,12 @@ WHERE id = 1";
 
     /* ─────────────────────── delivery cooldown (a SECOND config table) ─────────────────────── */
 
-    /// <summary>The per-fingerprint DELIVERY cooldown the shared notification paths throttle on
-    /// (<c>WebhookAlertService</c> and <c>EmailSendCore</c> both pass it to <c>IncidentCooldown</c>), stored
-    /// as <c>config_notification.email_cooldown_minutes</c>. Reported and accepted under the channel-neutral
-    /// name <c>delivery.cooldown_minutes</c>: the column predates the webhook channels and one number now
-    /// governs Slack, Teams, PagerDuty, the generic webhook AND email, so a headless deployment with no SMTP
-    /// at all is still throttled by it.
-    ///
-    /// <para>A SEPARATE read because this is the ONE column of the alert control plane that does not live on
-    /// <c>config_alert_settings</c> — which is also why it reached 3.5.0 reachable only from the WPF Settings
-    /// window. The SELECT list is exactly one non-secret column, deliberately: <c>config_notification</c>
-    /// holds the SMTP password and the Teams/Slack/generic/PagerDuty bearer URLs, and the section-6 ACL
-    /// (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>) SELECT-carves every one of them from
-    /// <c>mcp</c> — while column-level denial answers for the whole TABLE, so naming a single carved column
-    /// here would 42501 the entire read. That is the #2293/#2298 failure exactly, and it is why the host's
-    /// own whole-row <c>LoadViewAsync</c> was removed rather than made to skip rows; a tool-time read of
-    /// columns the carve GRANTS is the shape that survives. <c>McpConfigReadAvoidsSecretColumnsTests</c>
-    /// pins that this SELECT names no carved column.</para></summary>
+    /// <summary>The per-fingerprint delivery cooldown (<c>IncidentCooldown</c>), stored as
+    /// <c>config_notification.email_cooldown_minutes</c> and reported as <c>delivery.cooldown_minutes</c>. It governs
+    /// every channel.
+    /// <para>A separate read that names only non-secret columns: <c>config_notification</c> holds the SMTP password and
+    /// bearer URLs, which the ACL carves from <c>mcp</c>, and naming one carved column fails the whole table read with
+    /// 42501 (#2293/#2298). <c>McpConfigReadAvoidsSecretColumnsTests</c> pins it.</para></summary>
     public const string DeliveryCooldownSelectSql = @"
 SELECT email_cooldown_minutes,
        slack_send_resolutions, teams_send_resolutions, generic_send_resolutions, email_send_resolutions
@@ -936,22 +1001,9 @@ WHERE id = 1";
     public sealed record AlertConfigurationRead(AlertSettingsReadRow? Settings, DeliveryRead? Delivery);
 
     /// <summary>
-    /// The alert configuration across BOTH config tables, under one snapshot.
-    ///
-    /// <para>Two independent reads would let an <c>update_alert_settings</c> commit land between them and
-    /// hand the caller a payload mixing pre- and post-update state across the two tables — a stale
-    /// <c>cooldown_minutes</c> beside a fresh <c>delivery.cooldown_minutes</c>, or the reverse. The write
-    /// path already refuses to leave a half-landed state; a read that can REPORT one puts the asymmetry
-    /// back, and the post-write re-read is described to the caller as the authoritative merged state, which
-    /// it would not be.</para>
-    ///
-    /// <para><b>REPEATABLE READ, and the level is the whole mechanism.</b> PostgreSQL takes a FRESH snapshot
-    /// per statement under READ COMMITTED, so wrapping these two SELECTs in a default transaction reads
-    /// exactly like a fix and changes nothing at all. The two single-table reads are private and take this
-    /// method's connection and transaction, so the split cannot be reintroduced by calling one of them
-    /// alone — a stronger guarantee than a test, since it does not compile.</para>
-    ///
-    /// <para>Read-only, so the transaction is disposed rather than committed; nothing here writes.</para>
+    /// The alert configuration across both config tables under one snapshot, so an <c>update_alert_settings</c> commit
+    /// cannot land between the reads. Needs REPEATABLE READ: READ COMMITTED takes a fresh snapshot per statement.
+    /// Read-only, so the transaction is disposed, not committed.
     /// </summary>
     public static async Task<AlertConfigurationRead> GetAlertConfigurationAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken = default)
@@ -967,15 +1019,8 @@ WHERE id = 1";
     }
 
     /// <summary>
-    /// The same two-table read over a transaction the CALLER owns (#6403): update_alert_settings reads what its sent fields hold
-    /// inside its own write transaction, after it has locked the rows it is about to update, so the <c>previous</c> it reports is
-    /// exactly what the write replaced. The single-table reads stay private; this and the entry point above are the only ways in.
-    ///
-    /// <para>This is NOT one snapshot: the caller's transaction is plain READ COMMITTED, so the two reads can see different commits
-    /// (the entry point above reads both under one REPEATABLE READ snapshot). That is correct here only because the caller locks
-    /// (FOR UPDATE) the tables its write targets and projects only fields drawn from what it updates, so a value that could be read
-    /// stale is never one that reaches <c>previous</c>. If a caller ever reports a field from a table it did not lock, this stops
-    /// being true.</para>
+    /// The same read over the caller's transaction (#6403). It is READ COMMITTED, not one snapshot, so this is correct
+    /// only because the caller locks (FOR UPDATE) the tables it writes and reports only fields from what it locked.
     /// </summary>
     public static async Task<AlertConfigurationRead> GetAlertConfigurationAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)

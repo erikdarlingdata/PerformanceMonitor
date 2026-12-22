@@ -17,18 +17,9 @@ namespace PerformanceMonitor.Darling.Storage;
 public static partial class TimescaleSupport
 {
     /// <summary>
-    /// The hypertable conversion, compression settings and compression policy of the two per-snapshot object usage chain tables
-    /// (<see cref="ObjectUsageChain.PerSnapshotTables"/>, #9349). They sit outside the collector catalog, so
-    /// <see cref="ConvertToHypertablesAsync"/> and <see cref="ApplyCompressionPolicyAsync"/> never reach them, and they are not a migration's
-    /// work either: a migration runs before the extension is created on a fresh store, and a store without TimescaleDB keeps them plain (the
-    /// retention pass then purges them with the time-sliced DELETE). The same three idempotent statements the collector tables get, as
-    /// <see cref="EnsureCollectionLogHypertableAsync"/> runs them: <c>create_hypertable</c> on <c>collection_time</c> at
-    /// <see cref="ChunkIntervalDays"/> (a table the V299 rung created is empty, so nothing moves), the compression enable with
-    /// <see cref="ObjectUsageChain.CompressionSegmentBy"/> (the reader filters on server and database, then a time range) and the policy at
-    /// <see cref="CompressAfterDays"/>, the same chunk width and age as <c>index_object_stats</c>. The ALTER takes an ACCESS EXCLUSIVE lock even
-    /// when it changes nothing (#3817), so it runs only for a table whose settings differ, in its own transaction, waiting at most
-    /// <see cref="HourlyDdlLockTimeout"/>. A table that cannot be converted keeps its current form and the next pass tries again.
-    ///
+    /// Hypertable conversion, compression settings and policy for the object usage chain tables (#9349), which are outside
+    /// the collector catalog and can migrate before the extension exists. The ALTER takes ACCESS EXCLUSIVE even when it
+    /// changes nothing (#3817), so it is conditional and bounded by <see cref="HourlyDdlLockTimeout"/>.
     /// <para>Returns true only when both tables are hypertables with the settings and the policy in place.</para>
     /// </summary>
     public static async Task<bool> EnsureObjectUsageHypertablesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)

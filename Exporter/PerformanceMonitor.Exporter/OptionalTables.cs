@@ -1,9 +1,8 @@
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// How an optional table's rows relate to the export window. A window table is filtered on its time column for every
-/// export window. A snapshot table carries no per-row time column of its own; the exporter stamps one on the way out
-/// and the table is read whole, once a day.
+/// How an optional table's rows relate to the export window. A window table is filtered on its time column. A snapshot
+/// table has no per-row time column: the exporter stamps one on the way out and the table is read whole, once a day.
 /// </summary>
 public enum OptionalTableKind
 {
@@ -11,18 +10,17 @@ public enum OptionalTableKind
     Snapshot,
 
     /// <summary>
-    /// A content dimension keyed by <see cref="OptionalTable.KeyColumns"/>, fed by another table's already- streamed
-    /// rows in the same run rather than its own window/snapshot read. The only entry today is
-    /// <c>pg_statement_text</c>, routed to <c>PgStatementTextExporter</c> and never through the generic
+    /// A content dimension keyed by <see cref="OptionalTable.KeyColumns"/>, fed by another table's streamed rows in the same
+    /// run. Only <c>pg_statement_text</c> uses it, routed to <c>PgStatementTextExporter</c> and never through the generic
     /// <c>OptionalTableExporter</c> path.
     /// </summary>
     Dimension,
 }
 
 /// <summary>
-/// Where an optional table sits in the offer pipeline. Every registry entry starts life as <see cref="Candidate"/>.
-/// The coordinator moves an entry to <see cref="Offered"/> once its EXPLAIN gate and verification runs pass, or to
-/// <see cref="Blocked"/> if the gate fails (for example, a Seq Scan on a table too large to accept one).
+/// Where an optional table sits in the offer pipeline: <see cref="Candidate"/> to start, <see cref="Offered"/> once its
+/// EXPLAIN gate and verification pass, <see cref="Blocked"/> if the gate fails (for example a Seq Scan on a table too large
+/// to accept one).
 /// </summary>
 public enum OptionalTableStatus
 {
@@ -32,9 +30,8 @@ public enum OptionalTableStatus
 }
 
 /// <summary>
-/// How an optional table's rows relate to a collection cycle. Every registry entry defaults to <see cref="Event"/>
-/// (today's plain per-window path); the other three grains are pinned in the registry now but not yet run through the
-/// export path.
+/// How an optional table's rows relate to a collection cycle. Entries default to <see cref="Event"/>, the plain per-window
+/// path. The other grains are pinned in the registry but not yet run through the export path.
 /// </summary>
 public enum ExportGrain
 {
@@ -52,31 +49,23 @@ public enum ExportGrain
 }
 
 /// <summary>
-/// Change-only settings. <paramref name="Key"/> is the identity columns -- always includes <c>server_name</c>.
-/// <paramref name="Ignore"/> is carried in the emitted row but not compared: volatile gauges, and ids Darling assigns
-/// afresh on every collection. <c>config_id</c> is one: a plain <c>bigint NOT NULL</c> with no identity or
-/// <c>nextval</c> default, so column discovery keeps it. If it were compared, each config re-collection (every Darling
-/// restart) would come out as "changed" with identical values. <paramref name="EmitOnce"/> true means a key is emitted
-/// the first time it is seen and never again (the tracked set is effectively empty). <paramref name="KeyOnly"/> names key
-/// columns that identify a row but are not exported: they are read from the store and hashed into the key, then left out of
-/// the Parquet file even when a column policy would otherwise drop them from the read.
+/// Change-only settings. <paramref name="Key"/> always includes <c>server_name</c>. <paramref name="Ignore"/> is emitted but not
+/// compared: gauges and ids Darling reassigns, such as <c>config_id</c>. <paramref name="EmitOnce"/> emits a key once.
+/// <paramref name="KeyOnly"/> columns are hashed into the key but never written to Parquet.
 /// </summary>
 public sealed record ChangeSpec(IReadOnlyList<string> Key, IReadOnlyList<string> Ignore, bool EmitOnce = false, IReadOnlyList<string>? KeyOnly = null);
 
 /// <summary>
-/// One entry in the optional-tables registry. Immutable: a change of <see cref="Status"/> means building a new record,
-/// never mutating one in place.
+/// One entry in the optional-tables registry. A change of <see cref="Status"/> builds a new record.
 /// </summary>
-/// <param name="Name">The bare table name, as it appears in <paramref name="Schema"/> — never qualified, and never
-/// colliding with <see cref="ExportOptions.AllTables"/>.</param> <param name="Schema">The store schema the table lives
-/// in: <c>collect</c> or <c>config</c>.</param> <param name="TimeColumn">The column a window table is filtered on.
-/// Null for a snapshot table, which has no time column of its own.</param> <param name="Kind">Window or snapshot (see
-/// <see cref="OptionalTableKind"/>).</param> <param name="KeyColumns">The dimension key columns, for a future
-/// dimension-kind entry. Empty for every window and snapshot table in this registry.</param> <param name="Group">The
-/// roadmap grouping: <c>7a</c> (plain SQL Server/Darling tables), <c>7b</c> (query_snapshots), or <c>7c</c> (the
-/// Postgres store's pg_* tables).</param> <param name="Status">Where the table sits in the offer pipeline (see <see
-/// cref="OptionalTableStatus"/>). Every entry below starts as <see cref="OptionalTableStatus.Candidate"/>.</param>
-/// <param name="Note">A one-line note: why the table is here, or what makes it unusual.</param>
+/// <param name="Name">Bare table name, never colliding with <see cref="ExportOptions.AllTables"/>.</param>
+/// <param name="Schema"><c>collect</c> or <c>config</c>.</param>
+/// <param name="TimeColumn">A window table's filter column. Null for a snapshot.</param>
+/// <param name="Kind">See <see cref="OptionalTableKind"/>.</param>
+/// <param name="KeyColumns">A dimension entry's key columns, else empty.</param>
+/// <param name="Group">Roadmap group: <c>7a</c> (plain tables), <c>7b</c> (query_snapshots), <c>7c</c> (pg_*).</param>
+/// <param name="Status">See <see cref="OptionalTableStatus"/>.</param>
+/// <param name="Note">Why the table is here, or what makes it unusual.</param>
 public sealed record OptionalTable(
     string Name,
     string Schema,
@@ -109,32 +98,30 @@ public sealed record OptionalTable(
     public bool StampSchemaVersion { get; init; }
 
     /// <summary>
-    /// True for a table that carries <c>server_id</c> but no <c>server_name</c> of its own. Column discovery never
-    /// reads <c>server_id</c> (it is local to one store), so without this the rows would leave the store with no server
-    /// identity. The read adds <c>server_name</c>, looked up by primary key in <c>collect.servers</c>. A row whose
-    /// <c>server_id</c> is NULL, or names a server no longer in <c>collect.servers</c>, gets a NULL <c>server_name</c>.
+    /// True for a table that carries <c>server_id</c> but no <c>server_name</c>. Column discovery never reads <c>server_id</c>
+    /// (local to one store), so without this the rows would leave with no server identity. The read adds <c>server_name</c>
+    /// by primary key in <c>collect.servers</c>, NULL when <c>server_id</c> is NULL or names a server missing from it.
     /// </summary>
     public bool ResolveServerName { get; init; }
 
     /// <summary>
-    /// True for a table whose identity or serial columns are real keys that other exported rows point at (for example
-    /// <c>config.query_tags.id</c>, which <c>query_tag_map.tag_id</c> names). Column discovery normally leaves those
-    /// out as store-local row numbers; here it keeps them.
+    /// True for a table whose identity or serial columns are real keys other exported rows point at (for example
+    /// <c>config.query_tags.id</c>, named by <c>query_tag_map.tag_id</c>). Column discovery otherwise drops those as
+    /// store-local row numbers.
     /// </summary>
     public bool KeepIdentityColumns { get; init; }
 
     /// <summary>
-    /// True when <see cref="TimeColumn"/> is <c>timestamptz</c>. The window bounds are sent as timestamps with no zone,
-    /// and a <c>timestamptz</c> column compared to one is read in the session's TimeZone setting. This flag makes the
-    /// read take the bounds as UTC instead, so the window does not move with a store's TimeZone.
+    /// True when <see cref="TimeColumn"/> is <c>timestamptz</c>. The window bounds are zone-less timestamps, which a
+    /// <c>timestamptz</c> column compares in the session's TimeZone. This flag binds the bounds as UTC so the window does not
+    /// move with a store's TimeZone.
     /// </summary>
     public bool TimeColumnHasTimeZone { get; init; }
 }
 
 /// <summary>
-/// The optional-tables registry. Off by default: none of these tables are in <see cref="ExportOptions.AllTables"/> or
-/// the no-<c>--tables</c> default. They run only when named by a future <c>--also</c> flag (a), or by <c>--tables</c>
-/// on a manual run.
+/// The optional-tables registry. Off by default: none of these tables are in <see cref="ExportOptions.AllTables"/> or the
+/// no-<c>--tables</c> default. They run only when named by <c>--also</c> or by <c>--tables</c> on a manual run.
 /// </summary>
 public static class OptionalTables
 {
@@ -154,17 +141,17 @@ public static class OptionalTables
     private const string Group7c = "7c";
 
     /// <summary>
-    /// The oldest store schema whose <c>pg_log_events</c> rows the export trusts. The parsing rewrite (#4501) merged at
-    /// rung 152, a named <c>log_timezone</c> fix (#6866) at rung 221, and the RDS stderr portion carry (#7186) at rung
-    /// 239, the newest change to how the collector parses a log line. A store below 239 is skipped by the schema gate.
+    /// The oldest store schema whose <c>pg_log_events</c> rows the export trusts. Rung 239 carries the RDS stderr portion fix
+    /// (#7186), the newest change to how the collector parses a log line, after the parsing rewrite (#4501) and the named
+    /// <c>log_timezone</c> fix (#6866). The schema gate skips a store below it.
     /// </summary>
     public const int PgLogEventsMinSchema = 239;
 
     /// <summary>
     /// The oldest store schema whose <c>pg_server_config</c> rows went through <c>PgSettingRedactor</c> (#4348). The redactor,
-    /// the collector wiring and the one-time background scrub of older rows shipped together in a build whose schema was 145
-    /// and added no rung of its own (#4351); 146 (V146, the first rung after it) is the first schema version only a build that has them can stamp. A store below it
-    /// can hold plaintext passwords in setting, boot_val and reset_val, so the export skips it.
+    /// collector wiring and one-time scrub of older rows shipped together at schema 145 with no rung of their own (#4351), so
+    /// 146 is the first version only a build that has them can stamp. A store below it can hold plaintext passwords in setting,
+    /// boot_val and reset_val, so the export skips it.
     /// </summary>
     public const int PgServerConfigMinSchema = 146;
 
@@ -545,6 +532,11 @@ public static class OptionalTables
             Grain = ExportGrain.Hourly,
             RollupName = "pg_io_stats_hourly",
         },
+        new("pg_connection_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
+            "Connection counts per state, database, user, application and client; every column is exported, including username and client_addr as pg_session_states does.")
+        {
+            MinDarlingSchemaVersion = 400,
+        },
         new("pg_lock_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
             "Numeric/state only, small. A one-hour read uses the collection_time index."),
         new("pg_log_events", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
@@ -617,7 +609,9 @@ public static class OptionalTables
             RollupName = "pg_xmin_horizon_hourly",
         },
         new("pg_wait_sampling", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
-            "Wait events attributed to a query id (pg_wait_sampling profile deltas); numbers and event names, no query text and no people columns. " +
+            "Wait events attributed to a query id, as cumulative sample counts per series, not deltas. The service sampler writes a series when it moved, " +
+            "every series once an hour, and one heartbeat row when nothing moved, so a window can hold a series' first row late or not at all. " +
+            "Numbers and event names, no query text and no people columns. " +
             "Index idx_pg_wait_sampling_time (server_id, collection_time) serves the window read.")
         {
             MinDarlingSchemaVersion = 96,
@@ -654,9 +648,8 @@ public static class OptionalTables
     public static IReadOnlyList<OptionalTable> ByGroup(string group) => [.. All.Where(t => t.Group == group)];
 
     /// <summary>
-    /// Throws if any entry names a denied table. Runs once against <see cref="All"/>, from a static field initializer,
-    /// so a denied entry stops the process at start. The overload here is the testable seam: it takes an arbitrary
-    /// entry list.
+    /// Throws if any entry names a denied table. It runs once against <see cref="All"/> from a static field initializer, so a
+    /// denied entry stops the process at start. This overload takes an arbitrary list so a test can call it.
     /// </summary>
     public static void ValidateRegistry(IEnumerable<OptionalTable> entries)
     {

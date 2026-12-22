@@ -23,9 +23,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_setting_changes</c> (#9427): the changes to the monitoring store's own PostgreSQL settings between service starts, newest first.
-/// The service compares the store's <c>pg_settings</c> with its last capture once a minute (<see cref="StoreSettingChanges"/>). Darling only, on the
-/// central store host like the other <c>get_store_*</c> reads: Lite has no PostgreSQL store.
+/// <c>get_store_setting_changes</c> (#9427): changes to the monitoring store's own PostgreSQL settings between service starts
+/// (<see cref="StoreSettingChanges"/>). Darling only.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreSettingChangesTools
@@ -62,11 +61,10 @@ public sealed class DarlingMcpStoreSettingChangesTools
         "Lists changes to the monitoring STORE's own PostgreSQL settings between service starts, newest first (not a monitored server's). "
         + "No server_name. Each row: the setting, old and new value, where the new value came from (source, source file and line), pending_restart, "
         + "when it was seen and when the server reloaded its configuration. Status empty: watching, no change. Status unavailable: no baseline yet. "
-        + "<<GUIDE>> The service reads pg_settings once a minute on the store host and compares it with the last capture. A row means the value, the source or "
-        + "pending_restart of a setting differed from that capture, and its changed list names which of value, source and pending_restart moved. A row with the same old and new value is a source or pending_restart change. "
+        + "<<GUIDE>> The service reads pg_settings once a minute on the store host and compares it with the last capture. A row means the value, the source or pending_restart of a setting differed from that capture, and its changed list names which of value, source and pending_restart moved. A row with the same old and new value is a source change or the pending_restart turn-on described below. "
         + "A move of the source between session and override with the value and pending_restart unchanged is not a change, since those two sources vary by connection, so it writes no row and stored rows of that kind are not listed. "
-        + "A move of pending_restart alone is a row only when the server reloaded its configuration since the setting's last row (conf_load_time is later), because the flag is read per connection, so one reload gives one row and stored rows without a reload between them are not listed. "
-        + "A row that records only a pending_restart change records what the answering backend saw at that reload, not whether a restart is still due. "
+        + "A move of pending_restart alone is a row only when it turns on after the server reloaded its configuration since the setting's last row (conf_load_time is later) for a setting the command line does not fix: a restart-only setting whose file value now waits for a restart. "
+        + "The flag turning off, and the flag turning on for a command-line setting (a managed store flips it at every service start), are not listed, and stored rows of that kind are not listed. The flag of a real change is on its row, in old_pending_restart and new_pending_restart. A listed pending_restart turn-on does not mean the flag is still on, because its clearing is not listed: pg_settings.pending_restart on the store gives the current answer. "
         + "The first capture on a store, including the first after the upgrade that adds this record, stores a baseline and writes no row. A later upgrade keeps the last capture, so changes made around it are still rows. "
         + "A move of the source file or line alone writes no row. Values that can hold a credential are masked. seen_at is when the capture saw the change, up to a minute "
         + "after the reload, and conf_load_time is when the server last loaded its configuration (pg_conf_load_time). A value is in the setting's own unit (the unit field), "

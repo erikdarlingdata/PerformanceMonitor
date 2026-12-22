@@ -18,6 +18,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using Xunit;
 
 namespace Darling.Tests;
@@ -891,7 +892,7 @@ public sealed class AlertReadFailureSurfaceTests
             "not measured over the trailing seven",   /* the disclaimed window, named */
             "counting_since",                        /* the floor under the zero */
             "restart takes it to zero",              /* why the zero can be small */
-            "deliberately not persisted",            /* and why it is in memory */
+            "not persisted",                       /* and that it is in memory */
             "failed to DELIVER",                     /* the claim it refuses to make */
             "fleet-scoped conditions",              /* what the instance total covers */
             "collector-cost regression",            /* named because it is counted and was omitted */
@@ -936,6 +937,7 @@ public sealed class AlertReadFailureSurfaceTests
         "EvaluatePgBlockingAsync",
         "EvaluatePgLongRunningQueryAsync",
         "EvaluatePgPoisonWaitAsync",
+        "EvaluatePgStandingFamilyAsync",
         "EvaluateCompressionJobHealthAsync",
         "EvaluateStoreDiskPressureAsync",
         "TryReadStoreVolumeSpace",
@@ -982,6 +984,7 @@ public sealed class AlertReadFailureSurfaceTests
         ["Could not save the High CPU incident's opening instant"] = "a write (#7085): the opened-at instant a restart bounds its seed with; a failed save costs the restart bound (the seed then reads unbounded, as for a legacy incident) and never the opening page",
         ["The tempdb file read for the TempDB Space context failed for {Server}: {Message}"] = "#8882: a footnote read that runs only when the TempDB Space alert is about to fire, after the condition was read and counted; a failure leaves the alert context as it was",
         ["Could not save what the {Metric} alert fired for"] = "a write (#8884): the newest restart or dump instant the Instance Restarted and Memory Dumps alerts fired for; the record was read and counted before the alert was judged, and a dropped save costs only a repeat page for that one event after a restart, never a missed one",
+        ["Report Failure could not read its last fire for server {Key}; starting from the lookback"] = "bookkeeping about an alert (the Report Failure seed read from the alert history); a failure falls back to the lookback window and costs at most one repeat announcement after a restart, never a missed one",
         ["Alert resolution callback failed"] = "the delivery path",
         ["Connection-change self-alert delivery failed"] = "the delivery path",
         ["Store disk-pressure self-alert failed"] = "handed its evidence as parameters; the read is counted in DarlingWorker",
@@ -1085,9 +1088,8 @@ public sealed class AlertReadFailureSurfaceTests
     /// <para>Read off the product rather than restated — a literal copy here would let the pin agree with
     /// itself while the shipped name drifted, which is the #3060 shape.</para>
     /// </summary>
-    /// <para>Resolved from the SOURCE declaration rather than from the compiled constant, because this
-    /// whole file is a source census over files in a project it does not reference by type — so the value
-    /// is read out of the same text every other assertion here reads.</para>
+    /// <para>The worker's constants are resolved from the SOURCE declaration, because this whole file is a source
+    /// census; the evaluator's come off the compiled type, which spans its partial files (#12489).</para>
     private static readonly Dictionary<string, string> s_readNameConstants = LoadReadNameConstants();
 
     /// <summary>
@@ -1098,18 +1100,21 @@ public sealed class AlertReadFailureSurfaceTests
     {
         var constants = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        foreach (var relative in new[]
+        /* The evaluator's constants come off the compiled type, which spans its partial files (#12489). */
+        foreach (var field in typeof(DarlingSelfAlertEvaluator).GetFields(
+                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
         {
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"),
-        })
-        {
-            foreach (Match m in Regex.Matches(
-                ReadSource(relative),
-                @"const\s+string\s+(?<id>\w*ReadName)\s*=\s*""(?<value>[^""]*)""\s*;"))
+            if (field.IsLiteral && field.FieldType == typeof(string) && field.Name.EndsWith("ReadName", StringComparison.Ordinal))
             {
-                constants[m.Groups["id"].Value] = m.Groups["value"].Value;
+                constants[field.Name] = (string)field.GetRawConstantValue()!;
             }
+        }
+
+        foreach (Match m in Regex.Matches(
+            ReadSource(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")),
+            @"const\s+string\s+(?<id>\w*ReadName)\s*=\s*""(?<value>[^""]*)""\s*;"))
+        {
+            constants[m.Groups["id"].Value] = m.Groups["value"].Value;
         }
 
         Assert.NotEmpty(constants);
@@ -1281,6 +1286,18 @@ public sealed class AlertReadFailureSurfaceTests
             var raw = ReadSource(relative);
             foreach (Match m in Regex.Matches(raw, s_recordCall))
             {
+                /* #12303: EvaluatePgStandingFamilyAsync records its failure under the name its caller passes as 'alertReadName', so each of its three families
+                   has its own. The name is a parameter, so it is read off the three call sites, which each pass a literal right after the cleared title. */
+                if (m.Groups["nameConst"].Value == "alertReadName")
+                {
+                    foreach (Match family in Regex.Matches(raw, @"ClearedTitle,\s+""(?<n>PostgreSQL [^""]+ alert read)"","))
+                    {
+                        names.Add((family.Groups["n"].Value, relative));
+                    }
+
+                    continue;
+                }
+
                 names.Add((ResolveReadName(m), relative));
             }
         }
@@ -2293,14 +2310,23 @@ public sealed class AlertReadFailureSurfaceTests
         Assert.Contains("resolved." + invariant, tool, StringComparison.Ordinal);
         Assert.Contains("runtime." + invariant, worker, StringComparison.Ordinal);
 
-        /* The self-alert half renders the same key through its own helper, so pin the helper rather than
-           its call sites. */
-        var evaluator = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs"));
-        Assert.Contains(
-            "private static string Key(int serverId) => serverId.ToString(CultureInfo.InvariantCulture);",
-            evaluator,
-            StringComparison.Ordinal);
+        /* The self-alert half renders the same key through its own helper (in a partial file, #12489), so
+           call the helper under a culture whose negative sign is not "-": an invariant key is "-5" there. */
+        var key = typeof(DarlingSelfAlertEvaluator).GetMethod(
+            "Key", BindingFlags.NonPublic | BindingFlags.Static, [typeof(int)]);
+        Assert.NotNull(key);
+
+        var saved = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("sv-SE");
+            Assert.Equal("-5", key!.Invoke(null, [-5]));
+            Assert.Equal("1234567", key.Invoke(null, [1234567]));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
 
         /* The control: the same Contains form finds a deliberately WRONG spelling nowhere, so its silence
            above is a real absence and not a matcher that never matches. */

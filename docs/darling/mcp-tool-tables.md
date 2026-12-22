@@ -25,6 +25,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 
 | Tool | Store objects |
 |---|---|
+| `analyze_pg_plan` | `collect.pg_plan_capture` (only when no `plan_json` is passed)<br>`collect.pg_plan_capture_readiness` (only when no plan is found) |
 | `analyze_procedure_plan` | `collect.procedure_stats`<br>`collect.query_plan_dim`<br>`collect.server_properties`<br>`collect.server_config` |
 | `analyze_query_plan` | `collect.query_stats` (through the view `collect.v_query_stats`)<br>`collect.query_plan_dim`<br>`collect.server_properties`<br>`collect.server_config`<br>`collect.database_config` |
 | `analyze_query_store_plan` | `collect.query_store_plan_map`<br>`collect.query_plan_dim`<br>`collect.query_store_stats`<br>`collect.server_properties`<br>`collect.server_config`<br>`collect.database_config`<br>`config.config_service` |
@@ -33,6 +34,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `audit_config` | *SQL Server targets:*<br>`collect.server_config`<br>`collect.server_properties`<br>`collect.memory_stats`<br>`collect.file_io_stats`<br>*PostgreSQL targets:*<br>`collect.pg_server_config`<br>`collect.pg_autovacuum_stats` |
 | `backtest_custom_alert_rule` | The table that the rule's measure names. Also its hourly or daily aggregate, when the window uses one.<br>`config.custom_alert_rules` (when rule_id given)<br>`config.server_tags`<br>`config.server_tag_map`<br>`config.config_collector_schedules` |
 | `compare_analysis` | *SQL Server targets:*<br>`collect.wait_stats`<br>`collect.deadlocks`<br>`collect.blocked_process_reports`<br>`collect.dmv_blocking_snapshots`<br>`collect.query_stats`<br>`collect.query_store_stats`<br>`collect.query_store_interval_wide`<br>`collect.query_store_interval_latest`<br>`collect.query_store_text`<br>`collect.query_store_plan_map`<br>`collect.query_plan_dim`<br>`collect.query_text_dim`<br>`collect.plan_regression_daily`<br>`collect.procedure_stats`<br>`collect.plan_cache_stats`<br>`collect.query_snapshots`<br>`collect.running_jobs`<br>`collect.session_stats`<br>`collect.cpu_utilization_stats`<br>`collect.memory_stats`<br>`collect.memory_grant_stats`<br>`collect.memory_clerks`<br>`collect.memory_pressure_events`<br>`collect.perfmon_stats`<br>`collect.file_io_stats`<br>`collect.tempdb_stats`<br>`collect.database_size_stats`<br>`collect.database_config`<br>`collect.server_config`<br>`collect.server_properties`<br>`collect.trace_flags`<br>`collect.index_object_stats`<br>`collect.default_trace_events`<br>`collect.collection_log`<br>`collect.ag_replica_states`<br>`collect.ag_database_replica_states`<br>`collect.v_wait_stats`<br>`collect.v_deadlocks`<br>`collect.v_blocked_process_reports`<br>`collect.v_dmv_blocking_snapshots`<br>`collect.v_query_stats`<br>`collect.v_query_store_stats`<br>`collect.v_query_snapshots`<br>`collect.v_session_stats`<br>`collect.v_cpu_utilization_stats`<br>`collect.v_memory_stats`<br>`collect.v_memory_grant_stats`<br>`collect.v_perfmon_stats`<br>`collect.v_file_io_stats`<br>`collect.v_tempdb_stats`<br>`collect.v_database_size_stats`<br>`collect.v_database_config`<br>`collect.v_index_object_stats`<br>*Anomaly baselines:*<br>`collect.wait_stats` (through the continuous aggregate `collect.wait_stats_interval_baseline`)<br>`collect.wait_stats_baseline` (a retired continuous aggregate)<br>`collect.perfmon_stats` (through the continuous aggregate `collect.perfmon_interval_baseline`)<br>`collect.perfmon_baseline` (a retired continuous aggregate)<br>`collect.session_stats` (through the continuous aggregate `collect.session_stats_baseline`)<br>`collect.query_stats` (through the continuous aggregate `collect.query_stats_baseline`)<br>`collect.memory_stats` (through the continuous aggregate `collect.memory_baseline`)<br>`collect.blocked_process_reports` (through the continuous aggregate `collect.blocked_process_baseline`)<br>`collect.deadlock_baseline`<br>`collect.cpu_utilization_stats`<br>`collect.file_io_stats`<br>*PostgreSQL targets:*<br>`collect.pg_server_config`<br>`collect.pg_statement_stats`<br>`collect.pg_statement_text`<br>`collect.pg_database_stats`<br>`collect.pg_database_size_stats`<br>`collect.pg_wait_stats`<br>`collect.pg_wait_sampling`<br>`collect.pg_cpu_utilization`<br>`collect.pg_session_states`<br>`collect.pg_write_stats`<br>`collect.pg_extension_availability`<br>`collect.pg_plan_capture`<br>`collect.pg_plan_capture_readiness`<br>`collect.pg_io_stats`<br>`collect.pg_replication_stats`<br>`collect.pg_replication_slot_stats`<br>`collect.pg_log_events`<br>`collect.pg_kernel_stats`<br>`collect.pg_buffer_usage`<br>`collect.pg_blocking_edges`<br>`collect.pg_xmin_horizon`<br>`collect.pg_wraparound_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.pg_index_bloat`<br>`collect.pg_predicate_stats`<br>`collect.pg_deadlocks`<br>`collect.pg_column_stats`<br>`collect.pg_autovacuum_stats` |
+| `compare_pg_plans` | `collect.pg_plan_capture` |
 | `find_database` | `collect.database_states`<br>`collect.servers` |
 | `find_hotspots` | `collect.tempdb_stats` (through `collect.v_tempdb_stats`)<br>`collect.database_size_stats` (through `collect.v_database_size_stats`)<br>`collect.perfmon_stats` (through `collect.v_perfmon_stats`, when `auto_analyze_single=true`)<br>`collect.query_snapshots` (through `collect.v_query_snapshots`, when `auto_analyze_single=true`)<br>`collect.default_trace_events` (when `auto_analyze_single=true`)<br>`collect.server_properties` (when `auto_analyze_single=true`) |
 | `find_queries_by_text` | `collect.query_store_text`<br>`collect.query_store_text_seen`<br>`collect.query_stats`<br>`collect.query_text_dim`<br>`collect.servers` |
@@ -110,35 +112,55 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_buffer_usage` | `collect.pg_buffer_usage` |
 | `get_pg_column_stats` | `collect.pg_column_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.collection_log` |
 | `get_pg_cpu_utilization` | `collect.pg_cpu_utilization` |
+| `get_pg_cron_jobs` | `collect.pg_cron_job_runs`<br>`collect.pg_extension_availability`<br>`collect.collection_log` |
 | `get_pg_database_stats` | `collect.pg_database_stats` |
 | `get_pg_database_trend` | `collect.pg_database_stats` |
+| `get_pg_server_trend` | `collect.pg_database_stats` |
+| `get_pg_checkpoint_trend` | `collect.pg_write_stats` |
 | `get_pg_deadlock_detail` | `collect.pg_deadlocks` |
 | `get_pg_deadlocks` | `collect.pg_deadlocks` |
+| `get_pg_disk_usage` | `collect.pg_disk_usage`<br>`collect.collection_log` |
+| `get_pg_autovacuum_workers` | `collect.pg_autovacuum_workers`<br>`collect.collection_log` |
+| `get_pg_progress` | `collect.pg_progress`<br>`collect.collection_log` |
 | `get_pg_extensions` | `collect.pg_extension_availability` |
 | `get_pg_index_bloat` | `collect.pg_index_bloat`<br>`collect.collection_log` |
 | `get_pg_index_usage` | `collect.pg_index_usage_stats` |
+| `get_pg_instance_events` | `collect.pg_instance_events`<br>`collect.pg_instance_metrics`<br>`collect.pg_instance_cluster` |
 | `get_pg_io_stats` | `collect.pg_io_stats`<br>`collect.pg_io_stats_hourly`<br>`collect.pg_io_stats_hourly_state`<br>`collect.pg_server_config` |
 | `get_pg_io_trend` | `collect.pg_io_stats`<br>`collect.pg_server_config` |
 | `get_pg_kernel_stats` | `collect.pg_kernel_stats` |
+| `get_pg_connections` | `collect.pg_connection_stats` |
+| `get_pg_connection_trend` | `collect.pg_connection_stats` |
 | `get_pg_lock_stats` | `collect.pg_lock_stats` |
 | `get_pg_log_events` | `collect.pg_log_events` |
 | `get_pg_logging_audit` | `collect.pg_server_config` |
 | `get_pg_plan_capture_readiness` | `collect.pg_plan_capture_readiness` |
 | `get_pg_plans` | `collect.pg_plan_capture`<br>`collect.pg_plan_capture_readiness` |
+| `get_pg_query_detail` | `collect.pg_statement_stats`<br>`collect.pg_statement_text`<br>`collect.pg_kernel_stats`<br>`collect.pg_plan_capture`<br>`collect.pg_predicate_stats`<br>`collect.pg_wait_sampling`<br>`collect.collection_log` |
 | `get_pg_predicate_stats` | `collect.pg_predicate_stats` |
 | `get_pg_query_duration_trend` | `collect.pg_statement_stats` |
-| `get_pg_replication_slots` | `collect.pg_replication_slot_stats` |
+| `get_pg_replication_slots` | `collect.pg_replication_slot_stats` (with the logical slot decoding counters on PostgreSQL 14 and later) |
 | `get_pg_replication_stats` | `collect.pg_replication_stats` |
+| `get_pg_subscriptions` | `collect.pg_subscription_stats`<br>`collect.collection_log` |
+| `get_pg_index_gaps` | `collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.collection_log` |
+| `get_pg_top_functions` | `collect.pg_function_stats`<br>`collect.pg_server_config`<br>`collect.collection_log` |
+| `get_pg_index_candidates` | `collect.pg_predicate_stats`<br>`collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.collection_log` |
+| `get_pg_capacity_forecast` | `collect.pg_host_stats`<br>`collect.pg_instance_metrics`<br>`collect.pg_database_size_stats`<br>`collect.pg_database_stats`<br>`collect.pg_server_config`<br>`collect.pg_wraparound_stats`<br>`collect.pg_sequence_capacity`<br>`collect.servers`<br>`collect.collection_log` |
+| `get_pg_sequence_capacity` | `collect.pg_sequence_capacity`<br>`collect.collection_log` |
+| `get_pg_host_stats` | `collect.pg_host_stats`<br>`collect.collection_log` |
 | `get_pg_server_config` | `collect.pg_server_config` |
 | `get_pg_server_config_changes` | `collect.pg_server_config`<br>`collect.darling_schema_version` |
 | `get_pg_session_states` | `collect.pg_session_states`<br>`collect.collection_log` |
+| `get_pg_standby_stats` | `collect.pg_standby_stats`<br>`collect.collection_log` |
 | `get_pg_table_bloat` | `collect.pg_table_bloat_stats` |
 | `get_pg_top_queries` | `collect.pg_statement_stats`<br>`collect.pg_statement_text`<br>`collect.pg_server_config`<br>`collect.collection_log`<br>`collect.v_collection_log` |
-| `get_pg_wait_sampling` | `collect.pg_wait_sampling`<br>`collect.collector_state` |
+| `get_pg_wait_load_trend` | `collect.pg_wait_sampling`<br>`collect.pg_wait_stats`<br>`collect.collector_state` |
+| `get_pg_wait_sampling` | `collect.pg_wait_sampling`<br>`collect.pg_wait_insights`<br>`collect.collector_state` |
 | `get_pg_wait_stats` | `collect.pg_wait_stats` |
 | `get_pg_wait_trend` | `collect.pg_wait_sampling`<br>`collect.pg_wait_stats`<br>`collect.collector_state` |
 | `get_pg_wraparound_risk` | `collect.pg_wraparound_stats` |
-| `get_pg_write_stats` | `collect.pg_write_stats` |
+| `get_pg_wraparound_tables` | `collect.pg_wraparound_tables`<br>`collect.collection_log` |
+| `get_pg_write_stats` | `collect.pg_write_stats`<br>`collect.pg_slru_stats` |
 | `get_pg_xmin_horizon` | `collect.pg_xmin_horizon`<br>`collect.collection_log` |
 | `get_plan_cache_bloat` | `collect.plan_cache_stats` (through the view `collect.v_plan_cache_stats`) |
 | `get_plan_corrections` | `collect.plan_correction` |

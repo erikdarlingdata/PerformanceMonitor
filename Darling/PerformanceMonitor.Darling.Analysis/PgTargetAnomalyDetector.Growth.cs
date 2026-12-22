@@ -20,18 +20,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The window's instance-growth rate per <c>pg_database_size_stats</c> collection — peak, mean and count of the
-    /// per-day-rated <c>total_bytes</c> differences — at the SAME grain and under the SAME rules as the
-    /// <c>pg_database_growth_bytes_per_day</c> baseline arm (<c>PgTargetBaselineProvider.Growth.cs</c>): one total per
-    /// collection time, NULL totals excluded, shrinks clamped to zero, the difference over the samples' own gap
-    /// scaled to a day. The window read reaches ONE sample before the window start (<c>LAG</c> over a set that begins
-    /// an hour early) so the first in-window sample has a predecessor to difference against — otherwise a one-hour
-    /// window over an hourly series would hold zero deltas and the detector would be silent on every default pass.
-    /// The peak sample's time rides along for the advice's age clause; its ORDER BY ends
-    /// <c>DESC NULLS LAST, collection_time DESC</c> like every peak-time sort (#4731). <c>bytes_per_day</c> is not NULL
-    /// in <c>rated</c> today (it keeps only samples with a growth difference and a positive gap), so the clause
-    /// changes no result here and keeps the one shape.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// The window's per-day growth rate of <c>total_bytes</c> (peak, mean, count), computed by the same rules as the baseline arm in
+    /// <c>PgTargetBaselineProvider.Growth.cs</c>. The read starts before the window so the first in-window sample has a predecessor,
+    /// else a short window over an hourly series holds no delta. The peak-time sort ends
+    /// <c>DESC NULLS LAST, collection_time DESC</c> (#4731). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
     /// </summary>
     public const string DatabaseGrowthWindowSql = @"
 WITH totals AS (
@@ -62,34 +54,12 @@ SELECT MAX(bytes_per_day) AS peak_bytes_per_day,
 FROM rated";
 
     /// <summary>
-    /// <c>ANOMALY_PG_DATABASE_GROWTH</c>: the window's peak instance-growth rate (bytes per day per collection, from
-    /// <c>pg_database_size_stats</c>' <c>total_bytes</c>) against the <c>pg_database_growth_bytes_per_day</c> bucket —
-    /// the z-score shape, graded by the shared deviation ramp (registered in <c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>
-    /// by this lane). Folds onto <c>PG_DATABASE_GROWTH</c>.
-    /// <para>/* filled by lane 38 of #3691 — declared and filled by the content lane (no stub existed). The body copies
-    /// the filled detectors: its own <c>try</c> / <c>catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex,
-    /// context.CancellationToken))</c> fence, the bucket through <see cref="Baselines"/>, the window read
-    /// <see cref="DatabaseGrowthWindowSql"/> over the collector table, <c>CommandTimeout =
-    /// DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c> (through <c>WindowCommand</c>), the token on every call,
-    /// and <c>AnomalyGate</c>'s metadata plus <c>threshold_lineage = 0</c> on the fact (both bars unmeasured —
-    /// <see cref="AnomalyThresholds.PgDatabaseGrowthFloorBytesPerDay"/> / <see cref="AnomalyThresholds.PgDatabaseGrowthFallbackBytesPerDay"/>). */</para>
-    ///
-    /// <para><b>The PAIR gate</b>, like the blocking and CPU-burn detectors: an hourly growth series is spiky by nature
-    /// — one COPY, one index build, one <c>VACUUM</c> that could not truncate — and a window of two or three hourly
-    /// deltas would fire on any one of them from the peak alone. Requiring the window's MEAN to clear the same cutoff
-    /// (trusted path) or the magnitude floor (fallback path) makes the finding "the instance was growing fast for
-    /// this whole window". The consequence is stated honestly: a one-hour load inside a 24-hour anchored pass may not
-    /// fire here — the regular <c>PG_DATABASE_GROWTH</c> fact grades the fortnight regardless, and this anomaly folds
-    /// into that story when both fire.</para>
-    ///
-    /// <para><b>Silent by design</b> where the instance total is NULL (a database the role may not size — on a managed
-    /// service, typically the vendor's own; the trend fact still speaks for the databases it can see and says why the
-    /// total is missing), when the bucket has no samples (a store younger than the collector's first hour), and when the
-    /// window holds no delta. A zero-activity bucket (thirty days of an instance that never grew — the routine shape of
-    /// a read-mostly server) is untrustworthy by <c>EffectiveStdDev</c>'s contract and takes the absolute-fallback path,
-    /// so such a server's first real load still fires at the fallback bar. The bucket is THIN by construction (hourly
-    /// → about four samples per hour-of-week bucket over 30 days) and will grade at the hour-only or flat tier for
-    /// months; the advice states the tier.</para>
+    /// <c>ANOMALY_PG_DATABASE_GROWTH</c>: the window's peak growth rate against the <c>pg_database_growth_bytes_per_day</c> bucket.
+    /// Folds onto <c>PG_DATABASE_GROWTH</c>. Both bars are unmeasured (<c>threshold_lineage = 0</c>).
+    /// <para>PAIR gate: hourly growth is spiky and a short window would fire on one COPY or index build, so the window MEAN must also
+    /// clear the cutoff (trusted path) or the magnitude floor (fallback path).</para>
+    /// <para>Silent when the instance total is NULL (a database the role may not size), the bucket has no samples or the window has no
+    /// delta. A never-grown bucket is untrustworthy and takes the fallback path, so its first real load still fires.</para>
     /// </summary>
     private async partial Task DetectDatabaseGrowthAnomalies(AnalysisContext context, List<Fact> anomalies)
     {

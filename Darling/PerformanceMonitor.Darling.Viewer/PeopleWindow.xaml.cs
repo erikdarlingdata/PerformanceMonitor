@@ -16,9 +16,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The People screen (#7107): the people, their identities and their grants, read from the store and changed through the service.
-/// A store below V237 shows that it needs an upgrade and offers no buttons. A read-only seat sees the lists and none of the write buttons.
-/// The sentence of every command goes to the status line, a refusal included, in the service's own words.
+/// The People screen (#7107): people, identities and grants, read from the store and changed through the service. A store
+/// below V237 shows that it needs an upgrade and offers no buttons. A read-only seat sees no write buttons.
 /// </summary>
 public partial class PeopleWindow : Window
 {

@@ -7,11 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.ObjectReferences;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -127,7 +129,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     private async Task InsertStatementAsync(
-        DateTime collected, string database, long queryId, long intervalId, long executions, DateTime intervalStart, string? text)
+        DateTime collected, string database, long queryId, long intervalId, long executions, DateTime intervalStart, string? text, int? serverId = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
@@ -137,7 +139,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
              execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
             VALUES ($1,$2,$3,$4,$5,$6,1,'Regular','Adhoc',$7,$8,$9,$10,$10,$11)";
         void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
-        P(_nextId--); P(collected); P(_serverId); P(ServerName); P(database); P(queryId); P(executions); P(collected); P(intervalId); P(intervalStart); P(text);
+        P(_nextId--); P(collected); P(serverId ?? _serverId); P(ServerName); P(database); P(queryId); P(executions); P(collected); P(intervalId); P(intervalStart); P(text);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -267,6 +269,35 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Contains("before memory-optimized tables were marked", Obj(root, "Orders").GetProperty("caveat").GetString(), StringComparison.Ordinal);
     }
 
+    private static IEnumerable<(string Name, string? Value)> UtcNamedFields(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in node.EnumerateObject())
+            {
+                if (property.Name.EndsWith("_utc", StringComparison.Ordinal) && property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null)
+                {
+                    yield return (property.Name, property.Value.GetString());
+                }
+
+                foreach (var inner in UtcNamedFields(property.Value))
+                {
+                    yield return inner;
+                }
+            }
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in node.EnumerateArray())
+            {
+                foreach (var inner in UtcNamedFields(item))
+                {
+                    yield return inner;
+                }
+            }
+        }
+    }
+
     [Fact]
     public async Task PagingWithTheCache_ReadsTheStoreOnce_AndKeepsOneWindow()
     {
@@ -279,6 +310,12 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         var first = JsonDocument.Parse(await McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, 60, 1, 0, Now, cache)).RootElement;
         Assert.Equal(1, first.GetProperty("next_offset").GetInt32());
 
+        /* #11913: a field named _utc ends in Z wherever it sits in the reply (coverage bounds, last_read_utc, window_start_utc). */
+        var utcFields = UtcNamedFields(first).ToList();
+        Assert.Contains(utcFields, f => f.Name == "covered_from_utc");
+        Assert.Contains(utcFields, f => f.Name == "covered_to_utc" && f.Value is not null);
+        Assert.All(utcFields.Where(f => f.Value is not null), f => Assert.EndsWith("Z", f.Value, StringComparison.Ordinal));
+
         /* A collection lands between the two pages. The second page is the same reply's next rows, not a different window's. */
         await InsertIndexAsync(DateTime.SpecifyKind(Now.AddHours(-1), DateTimeKind.Unspecified), StartA, "NODE1", 300, "Arrived", 0, 0);
         var second = JsonDocument.Parse(await McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, 60, 1, 1, Now.AddMinutes(2), cache)).RootElement;
@@ -290,6 +327,67 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         /* Without the cache the store is read again. */
         var uncached = JsonDocument.Parse(await McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, 60, 100, 0, Now)).RootElement;
         Assert.Equal(3, uncached.GetProperty("summary").GetProperty("objects").GetInt32());
+    }
+
+    /// <summary>Ten closed days for the tool's server and, with three times the source rows each, for two other servers, whose lower ids come first in the order when
+    /// no server was asked about.</summary>
+    private async Task SeedThreeServersAsync()
+    {
+        foreach (var (server, snapshots) in new[] { (_serverId, 1), (_serverId - 1, 3), (_serverId - 2, 3) })
+        {
+            for (var d = 2; d <= 11; d++)
+            {
+                for (var i = 0; i < snapshots; i++)
+                {
+                    await InsertStatementAsync(Day(d).AddMinutes(i), Database, i, d * 100L, 5, Day(d), "select 1 from dbo.Orders", server);
+                }
+            }
+        }
+    }
+
+    /// <summary>One pass of two days, fewer than the servers, so with no server asked about both go to the other servers. A CHECKPOINT follows.</summary>
+    private async Task BuildTwoDaysAsync()
+    {
+        await ObjectUsageDaySums.BuildAsync(_duckDb, logger: null, maxDays: 2, nowUtc: Now, cancellationToken: TestContext.Current.CancellationToken);
+        using var readLock = _duckDb.AcquireReadLock();
+        var conn = await SeedConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "CHECKPOINT";
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static void AssertReadFromSums(JsonElement reply)
+    {
+        var tables = reply.GetProperty("coverage")[0].GetProperty("tables");
+        Assert.True(tables.GetProperty("day_sums").GetInt32() > 0);
+        Assert.True(tables.TryGetProperty("day_sums_of", out _));
+    }
+
+    [Fact]
+    public async Task AServerThatWasRead_HasItsDaysBuiltFirst_ThoughOtherServersAreLarger()
+    {
+        await SeedThreeServersAsync();
+        await CallAsync(daysBack: 30);
+
+        await BuildTwoDaysAsync();
+
+        AssertReadFromSums(await CallAsync(daysBack: 30));
+    }
+
+    [Fact]
+    public async Task AReplyFromTheCache_CountsAsARead()
+    {
+        await SeedThreeServersAsync();
+        var cache = new ObjectUsageEvidenceCache();
+        Task<string> CallAt(DateTime now) => McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, 30, 100, 0, now, cache);
+
+        /* The read of the store is too long ago to count; the answer from the cache is what counts. */
+        await CallAt(Now.AddDays(-40));
+        await CallAt(Now);
+
+        await BuildTwoDaysAsync();
+
+        AssertReadFromSums(await CallAsync(daysBack: 30));
     }
 
     [Fact]
@@ -365,6 +463,48 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     [Fact]
+    public async Task TheStatementRead_FindsAnotherDatabasesMentionsOfTheName_AsALiteralIgnoringCase()
+    {
+        /* #11909: the other-database test is a literal, case-insensitive text match. A name holding _ % . and ( is read as written,
+           so a text that fits only if _ or . were a wildcard is not a mention. */
+        const string name = "Sa_es%.(x)";
+        var interval = Day(3);
+        await InsertStatementAsync(interval.AddMinutes(10), "Reports", 1, 601, 1, interval, "SELECT 1 FROM Sa_es%.(x).dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(11), "Reports", 2, 601, 1, interval, "SELECT 1 FROM sA_ES%.(X).dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(12), "Reports", 3, 601, 1, interval, "SELECT 1 FROM [Sa_es%.(x)].dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(13), "Reports", 4, 601, 1, interval, "SELECT 2 FROM SaXes%.(x).dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(14), "Reports", 5, 601, 1, interval, "SELECT 3 FROM Sa_es%Zx.dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(15), "Reports", 6, 601, 1, interval, "SELECT 4 FROM Sa_es.dbo.t");
+        await InsertStatementAsync(interval.AddMinutes(16), name, 7, 601, 1, interval, "SELECT 5 FROM dbo.own");
+
+        var texts = new List<string>();
+        using (var readLock = _duckDb.AcquireReadLock())
+        {
+            var conn = await SeedConnectionAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = LocalDataService.ObjectUsageStatementsSql;
+            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = name });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(Day(60), DateTimeKind.Unspecified) });
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                texts.Add(reader.GetString(3));
+            }
+        }
+
+        Assert.Equal(
+            new[]
+            {
+                "SELECT 1 FROM Sa_es%.(x).dbo.t",
+                "SELECT 1 FROM sA_ES%.(X).dbo.t",
+                "SELECT 1 FROM [Sa_es%.(x)].dbo.t",
+                "SELECT 5 FROM dbo.own",
+            }.OrderBy(t => t, StringComparer.Ordinal),
+            texts.OrderBy(t => t, StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task NothingStored_IsEmpty_NotAnAllClear()
     {
         await LogRunAsync("index_object_stats", 9_000_101L);
@@ -395,6 +535,36 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v });
         P(_nextId--); P(capture); P(_serverId); P(ServerName); P(database); P(mode);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task TheStatementAndExecutionReads_SplitTheirTimeIntoExecuteAndFetch_AndTheSplitAccountsForTheCall()
+    {
+        /* #11909: the slow-read line used to show one "statement read" figure that held the engine's run and the row loop together.
+           Each read now names its execute (to the first row) and its fetch (the rest of the loop), and the line names each part. */
+        var interval = Day(3);
+        await InsertStatementAsync(interval.AddMinutes(10), Database, 1, 601, 2, interval, "(@p1 int)SELECT * FROM dbo.vReport WHERE a = @p1");
+        await InsertStatementAsync(interval.AddMinutes(20), Database, 2, 601, 4, interval, "SELECT * FROM dbo.Orders");
+
+        var windowStart = Day(60);
+        var phases = new ReadPhaseSplit();
+        var executions = await _dataService.GetObjectExecutionsAsync(_serverId, Database, windowStart, phases);
+        var references = await _dataService.GetObjectReferencesAsync(_serverId, Database, windowStart, executions, phases, new QueryTextScanCache());
+        var line = phases.Describe(phases.Total);
+
+        Assert.Equal(2, references.Statements);
+        long Ms(string phase)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(line, "(?:^|, )" + phase + @" (\d+) ms");
+            Assert.True(m.Success, phase + " is missing from: " + line);
+            return long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /* Each part is named. No time bound: a bound on the remainder measures the runner, not the split. */
+        foreach (var phase in new[] { "statement open", "statement execute", "statement fetch", "statement parse", "executions execute", "executions fetch", "executions" })
+        {
+            _ = Ms(phase);
+        }
     }
 
     [Fact]

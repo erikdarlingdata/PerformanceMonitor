@@ -16,15 +16,13 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #9879: what an on-demand <c>analyze_server</c> reply says about the family reads its time budget stopped. Over a long
-/// window on a busy server the query-history families (parameter sensitivity, plan advisory, bad actor, procedure stats)
-/// each read every row of the window, and on a store that answers slowly any family's read can take as long. The pass
-/// gives the family stage a stated time: on a SQL Server target every family reads under it. One that has not finished is
-/// stopped, and the reply names it in <c>families_left_out</c>, in the style of <c>findings_left_out</c>: which family,
-/// why, and where its findings can still be read.
+/// #9879: what an on-demand <c>analyze_server</c> reply says about the family reads its time budget stopped. The
+/// query-history families (parameter sensitivity, plan advisory, bad actor, procedure stats) each read every row of the
+/// window, so on a SQL Server target every family reads under the budget. One that has not finished is stopped and
+/// named in <c>families_left_out</c>, in the style of <c>findings_left_out</c>: which family, why, and where its
+/// findings can still be read.
 ///
-/// <para>#9966: a PostgreSQL target has two families under the same budget, <c>queries</c> (every statement-history row
-/// of the window) and <c>io</c> (every I/O counter row of the window), named the same way.</para>
+/// <para>#9966: a PostgreSQL target has two families under the same budget, <c>queries</c> and <c>io</c>.</para>
 /// </summary>
 public static class FamilyTimeBudget
 {
@@ -63,6 +61,7 @@ public static class FamilyTimeBudget
 
         var reply = payload as JsonObject ?? JsonSerializer.SerializeToNode(payload, options)!.AsObject();
         var seconds = Math.Round((budget ?? OnDemand).TotalSeconds, 1);
+        var timings = timeline?.Snapshot();
         reply["families_left_out"] = new JsonArray(leftOut.Select(family =>
         {
             var entry = new JsonObject
@@ -74,9 +73,17 @@ public static class FamilyTimeBudget
             };
 
             /* #11356: whether the read had started when the budget ended: false is a family that never had a slot, true one
-               the deadline stopped part way. Absent when the reply has no timeline to say. */
-            if (timeline?.WasStarted(ReadTimeline.FamilyStage, family) is { } started)
-                entry["started"] = started;
+               the deadline stopped part way. Absent when the reply has no timeline to say. #11977: a family that started says
+               when (start_ms, from the call's start) and how long it had run when the budget ended (elapsed_ms). */
+            if (timings?.FirstOrDefault(t => t.Stage == ReadTimeline.FamilyStage && t.Name == family) is { } timing)
+            {
+                entry["started"] = timing.Started;
+                if (timing is { Started: true, StartOffsetMs: { } startMs, ElapsedMs: { } elapsedMs })
+                {
+                    entry["start_ms"] = startMs;
+                    entry["elapsed_ms"] = elapsedMs;
+                }
+            }
             return (JsonNode)entry;
         }).ToArray());
         return reply;
@@ -84,8 +91,7 @@ public static class FamilyTimeBudget
 
     /// <summary>
     /// The sentences for a <c>compare_analysis</c> reply's caveat (#10096), or null when neither window left a family
-    /// out. <see cref="Describe"/> names the families, and the rest says which window left each out and that the
-    /// comparison holds none of them on either side.
+    /// out. <see cref="Describe"/> names the families, and the rest says which window left each out.
     /// </summary>
     public static string? DescribeComparison(ComparisonFamilyCuts cuts)
     {
@@ -155,8 +161,8 @@ public static class FamilyTimeBudget
 
 /// <summary>
 /// #10096: the families an on-demand comparison of two windows left out for time. <see cref="Families"/> names each
-/// once, the baseline window's first. <see cref="Baseline"/> and <see cref="Comparison"/> are the ones each window's own
-/// read left out, in family order. The comparison holds no fact of any of them on either side.
+/// once, the baseline window's first. <see cref="Baseline"/> and <see cref="Comparison"/> are each window's own cuts, in
+/// family order. The comparison holds no fact of any of them on either side.
 /// </summary>
 public sealed record ComparisonFamilyCuts(
     IReadOnlyList<string> Families, IReadOnlyList<string> Baseline, IReadOnlyList<string> Comparison, TimeSpan? Budget)
@@ -180,9 +186,9 @@ public sealed record ComparisonFamilyCuts(
     public bool EveryFamilyLeftOut => Any && !FamiliesRanOutsideBudget && FamiliesUnderBudget > 0 && Families.Count >= FamiliesUnderBudget;
 
     /// <summary>
-    /// #10454: the baseline metrics the comparison needed whose read had not finished when the budget ended, in ordinal
-    /// order. Their keys are banded by the absolute rule, and <see cref="ComparisonBanding.BandRulesPayloadFor"/> names them.
-    /// Empty when every read finished, and always empty for a comparison with no budget.
+    /// #10454: the baseline metrics whose read had not finished when the budget ended, in ordinal order. Their keys are
+    /// banded by the absolute rule (<see cref="ComparisonBanding.BandRulesPayloadFor"/>). Always empty for a comparison
+    /// with no budget.
     /// </summary>
     public IReadOnlyList<string> BaselinesLeftOut { get; init; } = [];
 }

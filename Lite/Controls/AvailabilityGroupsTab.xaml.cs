@@ -102,6 +102,17 @@ public partial class AvailabilityGroupsTab : UserControl
             var dataService = _dataService;
             var cards = await Task.Run(() => dataService.GetAgTopologyAsync());
 
+            /* #12342: the distributed AG links render on their own, before the cards' unchanged-digest return below. A failed
+               link read leaves the grid as it was and never blanks the cards. */
+            try
+            {
+                RenderDagLinks(await Task.Run(() => dataService.GetDagLinksAsync()));
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Debug("AvailabilityGroups", $"Failed to load distributed AG links: {ex.Message}");
+            }
+
             /* Same rows as the last render — skip reconciling and re-binding entirely (#4238). */
             var digest = AgTopology.ComputeDigest(cards);
             if (_lastDigest == digest)
@@ -121,6 +132,26 @@ public partial class AvailabilityGroupsTab : UserControl
         {
             _loading = false;
         }
+    }
+
+    /// <summary>The links last bound, and the fingerprint they were bound under (<see cref="DagLinkTopology.ComputeDigest"/>).</summary>
+    private int? _lastDagDigest;
+
+    /// <summary>Binds the distributed AG grid and shows or hides its section (#12342). <c>internal</c> so a test drives it with constructed links.
+    /// A server with no link collapses the section: a distributed AG is rare, and a permanently empty grid is noise.</summary>
+    internal void RenderDagLinks(List<DagLinkView> links)
+    {
+        DagSection.Visibility = links.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        DagSummaryText.Text = DagLinkTopology.BuildSummary(links);
+
+        var digest = DagLinkTopology.ComputeDigest(links);
+        if (_lastDagDigest == digest)
+        {
+            return;
+        }
+
+        _lastDagDigest = digest;
+        DagGrid.ItemsSource = links;
     }
 
     /// <summary>Applies a freshly read topology to the tab. <c>internal</c> so tests can drive it directly with

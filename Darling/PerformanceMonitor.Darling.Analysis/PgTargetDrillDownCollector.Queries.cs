@@ -20,10 +20,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetDrillDownCollector
 {
     /// <summary>
-    /// How much of the normalised statement text the drill-down carries. Longer than the SQL Server
-    /// <c>BadActorDetailSql</c>'s 500 because the PostgreSQL text is already NORMALISED at capture (literals
-    /// replaced by <c>$1</c>-style placeholders, whitespace collapsed) and carries no literal a privacy cut
-    /// would want removed; the cap is the finding row's size, not the reader's eyes.
+    /// How much of the normalised statement text the drill-down carries. The PostgreSQL text is already normalised at capture (literals
+    /// replaced by placeholders, whitespace collapsed), so no privacy cut is needed and the cap is the finding row's size.
     /// </summary>
     internal const int StatementTextCap = 2000;
 
@@ -32,24 +30,11 @@ public sealed partial class PgTargetDrillDownCollector
     internal const int TempSpillStatementCap = 5;
 
     /// <summary>
-    /// The statements that wrote the most temp blocks in the window, for a <c>PG_TEMP_SPILL</c> root (lane 6 of
-    /// #3542): <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the row cap. The text comes back whole and the reader judges it, then cuts it to
-    /// <see cref="StatementTextCap"/> (#5320). <c>temp_blks_written</c> is a lifetime counter on <c>pg_statement_stats</c>, so it is
-    /// differenced inside the window — <c>GREATEST(x − LAG(x), 0)</c> over the full series identity — and summed per
-    /// <c>queryid</c>; this list ranks offenders and is not seeded the way <see cref="PgTargetBadActorDetailSql"/> is. The calls
-    /// and time beside it are the stored deltas, so the reader can see whether the spill is one heavy report or
-    /// a hot statement spilling a little every call. <c>temp_blks_read</c> rides along: a statement that writes
-    /// temp blocks and reads them back is a sort or hash that overflowed; one that only writes is a
-    /// materialize. Blocks are 8 kB pages, and the C# states bytes beside them.
-    ///
-    /// <para>The text is <c>pg_statement_text</c>'s — normalised, captured hourly, never live SQL (the V86
-    /// privacy design) — NULL when none has been captured yet. Only shapes that wrote at least one temp block
-    /// in the window are returned (<c>HAVING</c>): a statement with no spill is not an offender.</para>
-    ///
-    /// <para>#8054: the text is joined AFTER the ranking and the cap, in a wrapper over the ranked offenders, so the
-    /// store is read once per returned row, never once per sample. The text store is keyed on
-    /// <c>(server_id, queryid)</c>, the list's own grain, so the join is one primary-key lookup per row and cannot
-    /// multiply one. The hash is <c>hashtext()</c> over that whole text, the figure the detail read also computes.</para>
+    /// The top temp-block writers in the window for a <c>PG_TEMP_SPILL</c> root: $1 server_id, $2/$3 window (naive UTC), $4 row cap.
+    /// The reader cuts the text to <see cref="StatementTextCap"/> (#5320). <c>temp_blks_written</c> is a lifetime counter, differenced
+    /// inside the window. Written and read back means a sort or hash overflowed, only written means a materialize.
+    /// <para>Text is <c>pg_statement_text</c>'s, never live SQL, NULL when not captured. It is joined after the cap (#8054) on the
+    /// list's own grain, so the join cannot multiply rows.</para>
     /// </summary>
     public const string PgTargetTempSpillStatementsSql = @"
 WITH stmt_series AS (
@@ -102,29 +87,17 @@ ORDER BY r.temp_blks_written DESC
 LIMIT $4";
 
     /// <summary>
-    /// One statement's window, for a <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> root or leaf: the deltas the fact was
-    /// graded on, the block figures the fact does not carry, the per-database breakdown, and the normalised
-    /// text with its hash. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> queryid. The text comes back whole and the reader judges it, then cuts it to
-    /// <see cref="StatementTextCap"/> (#5320).
-    ///
-    /// <para>The same differencing as <c>DarlingPgStatementReader.PgTopQueriesSql</c> (#7909), so a statement reads
-    /// the same block and WAL figures here as in <c>get_pg_top_queries</c>: stored deltas for calls / time / rows,
-    /// high-water marks as <c>MAX</c>, and for the block and WAL counters each series' first in-window sample is
-    /// differenced against the series' latest stored row before the window (the <c>seed</c> CTE, bounded to
-    /// <see cref="DarlingPgStatementReader.SeedLookbackSql"/> before the window start), a sample the collector stored
-    /// with <c>delta_calls = calls</c> contributes its cumulative figure, one stored with <c>delta_calls = 0</c>
-    /// contributes nothing, and otherwise the increment is <c>GREATEST(x − LAG(x), 0)</c> over the full series
-    /// identity. The seed rows are the baseline and are dropped before the aggregates, so <c>snapshot_count</c>, the
-    /// first and last snapshot and the per-database rows cover the window's rows alone. The per-database rows are an
-    /// ARRAY aggregate over the same grouped result so the detail is one row and one statement, and so the
-    /// <c>database_id</c> OIDs (the collector's key; #3540 A11c — an OID is reused across DROP / CREATE and this
-    /// read reproduces the key as written) are listed rather than summed away.</para>
-    ///
-    /// <para><b>The text is what <c>pg_statement_text</c> holds — normalised, captured hourly, keyed on
-    /// <c>(server_id, queryid)</c>, never live SQL</b> (V73 / the V86 privacy design). NULL when none has been
-    /// captured yet, and the JSON then says <c>null</c> rather than an empty string. <c>hashtext()</c> of it is
-    /// the breadcrumb that survives the <c>queryid</c> re-key a major upgrade performs; <c>first_seen</c> is the
-    /// one record of when the shape first appeared on this server that survives the same re-key.</para>
+    /// One statement's window for a <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> fact: deltas, block figures, per-database breakdown, text and hash.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 queryid. The reader cuts the text to <see cref="StatementTextCap"/> (#5320).
+    /// <para>Differencing matches <c>DarlingPgStatementReader.PgTopQueriesSql</c> (#7909), so figures agree with <c>get_pg_top_queries</c>:
+    /// block and WAL counters seed each series from its latest row before the window
+    /// (<see cref="DarlingPgStatementReader.SeedLookbackSql"/>), and seed rows are dropped before aggregating. A sample with
+    /// <c>delta_calls = calls</c> counts its cumulative figure, one with <c>delta_calls = 0</c> counts nothing.
+    /// <c>database_id</c> OIDs are listed, not summed away, as an OID is reused (#3540).</para>
+    /// <para><c>wal_bytes</c> is NULL when no statement in the window has WAL above zero (#12244), asked over every statement, where
+    /// <c>get_pg_top_queries</c> asks only its ranked ones.</para>
+    /// <para>Text is normalised, never live SQL. Its <c>hashtext()</c> and <c>first_seen</c> survive the <c>queryid</c> re-key of a major
+    /// upgrade.</para>
     /// </summary>
     public const string PgTargetBadActorDetailSql = @"
 WITH in_window AS (
@@ -209,6 +182,16 @@ differenced AS (
         ORDER BY collection_time
     )
 ),
+/* #12244: the flag WalBytesWindowSql reads. The probe is server-wide, not limited to this queryid: it ends at the first row with a WAL figure above zero,
+   and on a server with none (stored zeros, read as NULL) it reads the server's statement rows of the window. */
+wal_signal AS (
+    SELECT EXISTS (SELECT 1
+                   FROM pg_statement_stats
+                   WHERE server_id = $1
+                   AND   collection_time >= $2
+                   AND   collection_time <= $3
+                   AND   " + DarlingPgStatementReader.WalReportedRowSql + @") AS window_reports_wal
+),
 /* The seed rows are the baseline for the first in-window sample and are not samples of the window. */
 stmt_series AS (
     SELECT *
@@ -243,30 +226,16 @@ SELECT
     hashtext(MAX(t.query_text))                                  AS text_hash,
     MAX(t.first_seen)                                            AS text_first_seen
 FROM stmt_series AS s
+CROSS JOIN wal_signal
 LEFT JOIN pg_statement_text AS t
        ON  t.server_id = $1
        AND t.queryid = $4
 HAVING COUNT(*) > 0";
 
     /// <summary>
-    /// The statement leaf (filled by lane 7): for every <c>PG_BAD_ACTOR_*</c> key on the story path — the root
-    /// on a standalone card, the leaf when lane 6's or lane 9's edge led here — one detail object under
-    /// <c>pg_bad_actor_statements</c>, keyed by the fact key, from <see cref="PgTargetBadActorDetailSql"/>.
-    /// The <c>queryid</c> is parsed back out of the key with the invariant culture, the inverse of
-    /// <see cref="PgTargetFactKeys.BadActorKey"/>; a key that does not parse is skipped, never guessed.
-    ///
-    /// <para>Every command sets <c>CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c>
-    /// and every store call passes <c>context.CancellationToken</c>; the window binds naive-UTC via
-    /// <c>AsNaive</c>. No <c>DeSkew</c>: <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC
-    /// (<c>CreationTimeClockFrameDisciplineTests</c> lists the SQL Server twins by path and not these files,
-    /// and that is correct).</para>
-    ///
-    /// <para><c>PG_TEMP_SPILL</c> on the path: the per-statement <c>temp_blks_written</c> offenders are lane 6's
-    /// arm of this method (filled by lane 6 of #3542) — one list under <c>pg_temp_spill_statements</c>, heaviest
-    /// first, from <see cref="PgTargetTempSpillStatementsSql"/>. It runs whenever the spill is on the path,
-    /// beside any bad-actor detail rather than instead of it: the two answer different questions ("what is this
-    /// statement's window" and "which statements spilled"), and a story that has both deserves both. "Offender"
-    /// means wrote at least one temp block in the window; an empty list is not written.</para>
+    /// One detail object per <c>PG_BAD_ACTOR_*</c> key on the story path, under <c>pg_bad_actor_statements</c> keyed by fact key
+    /// (<see cref="PgTargetBadActorDetailSql"/>). An unparseable key is skipped. No <c>DeSkew</c>: <c>pg_statement_stats</c> stamps
+    /// <c>collection_time</c> in host UTC. A <c>PG_TEMP_SPILL</c> path adds <c>pg_temp_spill_statements</c>, omitted when empty.
     /// </summary>
     private async partial Task CollectTopStatementsAsync(AnalysisFinding finding, AnalysisContext context, HashSet<string> pathKeys)
     {
@@ -374,7 +343,7 @@ HAVING COUNT(*) > 0";
             shared_blks_read = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5)),
             temp_blks_read = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6)),
             temp_blks_written = reader.IsDBNull(7) ? 0L : Convert.ToInt64(reader.GetValue(7)),
-            /* Null, not 0, when the target never reported WAL (#6836): a zero here reads as a measurement. */
+            /* Null, not 0, when the target never reported WAL (#6836) or no statement of the window carries any (#12244): a zero here reads as a measurement. */
             wal_bytes = reader.IsDBNull(8) ? (long?)null : Convert.ToInt64(reader.GetValue(8)),
             snapshot_count = reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),
             first_snapshot = reader.IsDBNull(10) ? null : reader.GetDateTime(10).ToString("o", CultureInfo.InvariantCulture),

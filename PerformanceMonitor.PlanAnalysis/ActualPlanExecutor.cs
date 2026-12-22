@@ -16,27 +16,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Executes a query against SQL Server with SET STATISTICS XML ON to capture the actual execution plan with
-/// runtime statistics. All data result sets are consumed and discarded — only the plan XML is returned.
-///
-/// <para>Shared by every edition (Lite, the deprecated Dashboard, and the Darling service) — it lives next to
-/// <see cref="ReproScriptBuilder"/>, which it uses to build the repro, and is parameterized by
-/// <c>productName</c> for the repro header. RE-EXECUTING the query is how an ACTUAL plan (with runtime stats)
-/// is obtained; this ALWAYS runs the query and applies its side effects, so callers must gate it behind
-/// informed consent (see <see cref="QueryModificationDetector"/> for the data-modification flag).</para>
+/// Runs a query with SET STATISTICS XML ON and returns only the actual plan XML, discarding the data result sets.
+/// <para>Shared by every edition. It ALWAYS re-runs the query and applies its side effects, so callers must gate it
+/// behind informed consent (see <see cref="QueryModificationDetector"/>).</para>
 /// </summary>
 public static class ActualPlanExecutor
 {
     /// <summary>The repro-header product name used when a caller does not pass one (the Dashboard's original value).</summary>
     public const string DefaultProductName = "SQL Server Performance Monitor";
 
-    /// <summary>
-    /// Executes the given query text and captures the actual execution plan XML.
-    /// </summary>
+    /// <summary>Executes the query text and captures the actual execution plan XML.</summary>
     /// <param name="connectionString">Connection string to the target server.</param>
     /// <param name="databaseName">Database context for execution.</param>
     /// <param name="queryText">The query text to execute.</param>
-    /// <param name="planXml">Optional estimated plan XML (used to extract SET options and parameters).</param>
+    /// <param name="planXml">Optional estimated plan XML, for SET options and parameters.</param>
     /// <param name="isolationLevel">Optional transaction isolation level.</param>
     /// <param name="isAzureSqlDb">If true, skips USE [database] in the repro script.</param>
     /// <param name="timeoutSeconds">Command timeout in seconds (0 = no timeout).</param>
@@ -131,11 +124,9 @@ public static class ActualPlanExecutor
     }
 
     /// <summary>
-    /// Walks every result set the SET-STATISTICS-XML batch produces, discarding the data rows and capturing the
-    /// single-column row whose value begins with <c>&lt;ShowPlanXML</c> (the plan result set SQL Server appends
-    /// after each statement). Pure over an <see cref="IActualPlanResultReader"/> so Darling.Tests can pin the
-    /// capture-vs-discard logic with a scripted reader and no live SQL Server. The LAST plan result set wins
-    /// (a multi-statement batch's final actual plan), matching the original Lite/Dashboard loop verbatim.
+    /// Walks every result set of the SET-STATISTICS-XML batch, discarding data rows and capturing the single-column row
+    /// that begins with <c>&lt;ShowPlanXML</c>. The last plan result set wins. Pure over an
+    /// <see cref="IActualPlanResultReader"/> so tests use a scripted reader.
     /// </summary>
     internal static async Task<string?> CapturePlanXmlAsync(IActualPlanResultReader reader, CancellationToken cancellationToken)
     {

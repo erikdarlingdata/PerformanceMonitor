@@ -49,7 +49,8 @@ public static class DarlingPgIndexUsageReader
         DateTime FirstSeenAt,
         int SampleCount,
         bool StatsWereResetInWindow,
-        bool IsUnscannedCandidate = false);
+        bool IsUnscannedCandidate = false,
+        bool? IsAttached = null);
 
     /// <summary>
     /// Below this many samples the read has not watched the index long enough to say anything about disuse. Two is the floor: the
@@ -68,7 +69,7 @@ public static class DarlingPgIndexUsageReader
                 index_scans, tuples_read, tuples_fetched, blocks_read, blocks_hit,
                 index_bytes, table_bytes, is_unique, is_primary_key, is_valid, is_ready,
                 is_replica_identity, is_partial, is_expression, supports_constraint,
-                index_method, column_count, index_definition, last_scan, stats_reset
+                index_method, column_count, index_definition, last_scan, stats_reset, is_attached
             FROM pg_index_usage_stats
             WHERE server_id = $1
             AND   collection_time > $2
@@ -106,13 +107,9 @@ public static class DarlingPgIndexUsageReader
         """;
 
     /// <summary>
-    /// The join of the two sets, one row per index. Aliases <c>l</c> and <c>e</c>. The IS NOT DISTINCT FROM lines say what
-    /// matches (a NULL name matches a NULL name); the COALESCE equalities beside them change no row but give the planner a key it can
-    /// HASH or MERGE (#7575). IS NOT DISTINCT FROM alone cannot be hashed or merged, and the planner priced the join at one row, so a
-    /// third set joined after it ran as a nested loop that re-ran its aggregate once per index: 150 seconds for 3,000 indexes, past the
-    /// read's deadline. There are two sets now, joined once, so no plan can repeat a set per row. A real name is never the empty
-    /// string (PostgreSQL rejects a zero-length identifier), so the COALESCE default cannot equal a real value, and the IS NOT DISTINCT
-    /// FROM lines stay beside it: the two conditions together match exactly the rows the IS NOT DISTINCT FROM lines alone matched.
+    /// The join of the two sets, one row per index, aliases <c>l</c> and <c>e</c>. IS NOT DISTINCT FROM says what matches (NULL matches NULL).
+    /// The COALESCE equalities change no row but give the planner a key it can HASH or MERGE (#7575): IS NOT DISTINCT FROM alone cannot be
+    /// hashed, and the plan then re-ran an aggregate per index. A real identifier is never empty, so the COALESCE default cannot equal a real value.
     /// </summary>
     public const string WindowJoinSql = """
         FROM latest AS l
@@ -128,61 +125,38 @@ public static class DarlingPgIndexUsageReader
         """;
 
     /// <summary>
-    /// A reset inside the window, over the <c>l</c> and <c>e</c> aliases. IS DISTINCT FROM, not &lt;&gt;, because stats_reset is NULL
-    /// until a database's statistics are reset for the first time: the first reset a database ever has moves the column NULL -> timestamp,
-    /// and &lt;&gt; would evaluate to NULL and miss precisely the case the counters also cannot see. The flag is also set when the index's
-    /// own counter fell between two samples (#7456).
+    /// A reset inside the window, over the <c>l</c> and <c>e</c> aliases. IS DISTINCT FROM and not &lt;&gt;, because stats_reset is NULL until the
+    /// first reset and &lt;&gt; would miss that NULL to timestamp move. Also set when the index's own counter fell between two samples (#7456).
     /// </summary>
     public const string StatsResetConditionSql = "(l.stats_reset IS DISTINCT FROM e.first_stats_reset OR e.counter_fell)";
 
     /// <summary>
-    /// The unscanned rule as SQL, the one copy the page's classing and the whole-window tiles both splice in (#7575; the pattern of
-    /// <see cref="DarlingPgTableBloatReader.UnpublishableConditionSql"/>): no scans in the window, no reset, valid, nothing structural
-    /// holding it, and enough samples to claim disuse. $4 is <see cref="MinimumSamplesForADisuseClaim"/>, bound by every reader that runs this
-    /// condition so the floor has one definition. A NULL maps the way the row reader maps it: valid when NULL, a blocker when
-    /// <c>supports_constraint</c> is NULL, not a blocker for the other flags.
+    /// The unscanned rule as SQL, spliced into the page's classing and the whole-window tiles (#7575): no scans in the window, no reset, valid,
+    /// nothing structural holding it, and enough samples to claim disuse. $4 is <see cref="MinimumSamplesForADisuseClaim"/>. A NULL
+    /// <c>is_valid</c> reads as valid and a NULL <c>supports_constraint</c> as a blocker, as the row reader maps them.
+    /// An attached partition index is a blocker. A NULL <c>is_attached</c> is unknown and blocks nothing, and the row's finding says it is unknown.
     /// </summary>
     public const string UnscannedConditionSql =
         "(GREATEST(l.index_scans - e.first_scans, 0) = 0 AND NOT " + StatsResetConditionSql
         + " AND COALESCE(l.is_valid, TRUE) AND NOT COALESCE(l.is_primary_key, FALSE) AND NOT COALESCE(l.supports_constraint, TRUE)"
-        + " AND NOT COALESCE(l.is_unique, FALSE) AND NOT COALESCE(l.is_replica_identity, FALSE)"
+        + " AND NOT COALESCE(l.is_unique, FALSE) AND NOT COALESCE(l.is_replica_identity, FALSE) AND l.is_attached IS NOT TRUE"
         + " AND e.sample_count >= $4)";
 
     /// <summary>The invalid rule as SQL: an index whose <c>is_valid</c> is false. A NULL reads as valid, as the row reader does.</summary>
     public const string InvalidConditionSql = "NOT COALESCE(l.is_valid, TRUE)";
 
     /// <summary>
-    /// Latest state per index, joined to that index's EARLIEST reading in the window.
-    ///
-    /// <para><b>Two different "unused" claims come out of this, and they are not the same claim.</b>
-    /// <c>total_scans</c> is the server's own lifetime counter since its statistics were reset — the only
-    /// number <c>pg_stat_user_indexes</c> can give anyone. <c>scans_in_window</c> is the difference across
-    /// the stored samples, which is the more useful of the two and exists only because the store keeps
-    /// history the server does not: an index with nine million lifetime scans and zero in ninety days is
-    /// dead weight today, and no query against the live catalog can see that.</para>
-    ///
-    /// <para><c>scans_in_window</c> is <c>GREATEST(last - first, 0)</c>. The clamp is not decoration: a
-    /// statistics reset inside the window makes the counter go backwards and an unclamped difference would
-    /// report a NEGATIVE scan count, which would sort to the very top of a list whose whole purpose is to
-    /// rank least-used first. The clamp alone would then hide the reset, so <c>stats_were_reset_in_window</c>
-    /// travels beside it, taken from the server's own <c>stats_reset</c> timestamp moving between the two
-    /// samples rather than inferred from the counters — a reset followed by enough scans to climb back past
-    /// the old value leaves every difference positive and is invisible to the arithmetic. The timestamp is
-    /// NULL before and after a crash restart, which discards the counters without recording a reset (#7456),
-    /// so the flag is also set when the index's own counter fell between two consecutive samples.</para>
-    ///
-    /// <para><b><c>first_seen_at</c> and <c>sample_count</c> are what make the answer honest rather than
-    /// confident.</b> An index created twenty minutes ago has zero scans for the same reason a genuinely
-    /// dead one does, and PostgreSQL records no creation time anywhere — so the only available evidence is
-    /// how long WE have been watching, which is exactly what these two columns are. The tool refuses to call
-    /// anything unused on the strength of a window it has only one sample of.</para>
-    ///
-    /// <para>Ordered by the bytes of an index nothing scanned in the window, largest first, because the
-    /// finding is the space and write cost being paid for nothing — and an index nobody has scanned is
-    /// interesting in proportion to its size, not its name. Indexes that WERE scanned sort below all of
-    /// them regardless of size.</para>
-    ///
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the disuse sample floor (<see cref="MinimumSamplesForADisuseClaim"/>), $5 row limit.</para>
+    /// Latest state per index, joined to its EARLIEST reading in the window.
+    /// <para><c>total_scans</c> is lifetime since the statistics reset. <c>scans_in_window</c> is
+    /// <c>GREATEST(last - first, 0)</c>, so a reset cannot sort a negative count to the top.
+    /// <c>stats_were_reset_in_window</c> follows the <c>stats_reset</c> timestamp moving (enough later scans keep the
+    /// difference positive), or the index's counter falling, since the timestamp is NULL across a crash restart
+    /// (#7456).</para>
+    /// <para>PostgreSQL records no index creation time, so <c>first_seen_at</c> and <c>sample_count</c> are the only age
+    /// evidence, and nothing is called unused on one sample.</para>
+    /// <para>Order: invalid indexes, then unscanned ones with enough samples by size, then the rest by size.</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the disuse sample floor
+    /// (<see cref="MinimumSamplesForADisuseClaim"/>), $5 row limit.</para>
     /// </summary>
     public const string PgIndexUsageSql = $"""
         {WindowCtesSql}
@@ -219,7 +193,8 @@ public static class DarlingPgIndexUsageReader
             e.sample_count,
             {StatsResetConditionSql} AS stats_were_reset_in_window,
             /* The page's own class of the row, from the one shared rule (#7575): the tiles tally the same condition over every index. */
-            {UnscannedConditionSql} AS is_unscanned_candidate
+            {UnscannedConditionSql} AS is_unscanned_candidate,
+            l.is_attached
         {WindowJoinSql}
         /* Biggest unscanned index first. An INVALID index sorts above everything: it is the one case where
            "unused" and "safe to drop" genuinely coincide (the planner will not use it, writes still
@@ -288,22 +263,17 @@ public static class DarlingPgIndexUsageReader
                 reader.GetDateTime(26),
                 reader.IsDBNull(27) ? 0 : (int)reader.GetInt64(27),
                 !reader.IsDBNull(28) && reader.GetBoolean(28),
-                !reader.IsDBNull(29) && reader.GetBoolean(29)));
+                !reader.IsDBNull(29) && reader.GetBoolean(29),
+                reader.IsDBNull(30) ? null : reader.GetBoolean(30)));
         }
 
         return rows;
     }
 
     /// <summary>
-    /// How many index snapshots exist for this server in the window, and whether any exist at all — the
-    /// honest-empty denominator.
-    /// <para><c>pg_index_usage_stats</c> is a PERIODIC surface: the collector writes a row per index every
-    /// cycle whatever the server is doing, so the presence of any stored sample is proof somebody looked.
-    /// That is the opposite of the blocking and deadlock edge tables, where a row exists only because
-    /// something went wrong and a data probe would report a healthy server as uncollected (#2508).</para>
-    /// <para>It reads the same relation the main read walks and deliberately WITHOUT that read's ordering
-    /// or limit, so it can neither report "collected" for rows the read cannot see nor report
-    /// "uncollected" for a server whose indexes are simply all in use.</para>
+    /// How many index snapshots exist for this server in the window, the honest-empty denominator. The collector is
+    /// periodic, so any sample proves somebody looked (blocking and deadlock edge tables differ, #2508). Same relation as
+    /// the main read, without ordering or limit, so the two cannot disagree.
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgIndexUsageProbeSql = """
@@ -336,10 +306,9 @@ public static class DarlingPgIndexUsageReader
     }
 
     /// <summary>
-    /// The whole window's tiles for the page (#7575), over every index the window held and not the listed page: the unscanned count and
-    /// the bytes those indexes hold, the invalid count, and whether any index saw a reset. It splices in the same
-    /// <see cref="UnscannedConditionSql"/> and <see cref="InvalidConditionSql"/> the page selects, over the same latest and
-    /// earliest sets, so the two cannot disagree. An unmeasured size (NULL) adds nothing, as the page's -1 did.
+    /// The whole window's tiles for the page (#7575), over every index the window held and not the listed page: unscanned count and bytes,
+    /// invalid count, and whether any index saw a reset. It splices in the same <see cref="UnscannedConditionSql"/> and
+    /// <see cref="InvalidConditionSql"/> the page selects, so the two cannot disagree. An unmeasured size (NULL) adds nothing.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the disuse sample floor (<see cref="MinimumSamplesForADisuseClaim"/>).</para>
     /// </summary>
     public const string PgIndexUsageTotalsSql = $"""
@@ -373,5 +342,86 @@ public static class DarlingPgIndexUsageReader
         }
 
         return new PgIndexUsageTotals(0, 0, 0, 0, false);
+    }
+
+    /// <summary>
+    /// #12131: an index that is invalid in its database's newest sample AND in an older sample at least half a collection interval before it. <c>CollectedAt</c> is the
+    /// newest sample, <c>InvalidSince</c> the oldest invalid sample inside the window, <c>IsReady</c> is read from the newest sample.
+    /// </summary>
+    public sealed record PgInvalidIndexRow(
+        string? DatabaseName, string? SchemaName, string? TableName, string? IndexName, bool IsReady, long IndexBytes, DateTime CollectedAt, DateTime InvalidSince, bool? IsAttached = null);
+
+    /// <summary>
+    /// #12131: a server's invalid indexes, by <see cref="InvalidConditionSql"/>. NULL <c>is_valid</c> and <c>is_ready</c>
+    /// read as valid and ready.
+    /// <para>A running <c>CREATE INDEX CONCURRENTLY</c> is also invalid, so an index counts only when invalid in the newest
+    /// sample of its database (sampled per connection, so a dropped index never counts) and in a sample at least half of
+    /// <c>$4</c> minutes older, both in the window. Half, because <c>collection_time</c> is the real start and consecutive
+    /// samples are often under one interval apart.</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the collection interval in minutes.</para>
+    /// </summary>
+    public const string InvalidIndexesSql = """
+        WITH newest AS (
+            SELECT database_name, max(collection_time) AS collection_time
+            FROM pg_index_usage_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            GROUP BY database_name
+        ),
+        invalid AS (
+            SELECT l.database_name, l.schema_name, l.table_name, l.index_name, l.collection_time, l.is_ready, l.index_bytes, l.is_attached
+            FROM pg_index_usage_stats AS l
+            WHERE l.server_id = $1
+            AND   l.collection_time > $2
+            AND   l.collection_time <= $3
+            AND   NOT COALESCE(l.is_valid, TRUE)
+        )
+        SELECT c.database_name, c.schema_name, c.table_name, c.index_name,
+               COALESCE(c.is_ready, TRUE) AS is_ready, c.index_bytes, c.collection_time, o.invalid_since, c.is_attached
+        FROM invalid AS c
+        JOIN newest AS n
+          ON  n.database_name IS NOT DISTINCT FROM c.database_name
+          AND n.collection_time = c.collection_time
+        CROSS JOIN LATERAL (
+            SELECT min(i.collection_time) AS invalid_since
+            FROM invalid AS i
+            WHERE i.database_name IS NOT DISTINCT FROM c.database_name
+            AND   i.schema_name   IS NOT DISTINCT FROM c.schema_name
+            AND   i.table_name    IS NOT DISTINCT FROM c.table_name
+            AND   i.index_name    IS NOT DISTINCT FROM c.index_name
+            AND   i.collection_time <= c.collection_time - make_interval(mins => $4) / 2
+        ) AS o
+        WHERE o.invalid_since IS NOT NULL
+        ORDER BY c.index_bytes DESC NULLS LAST, c.database_name, c.schema_name, c.table_name, c.index_name
+        """;
+
+    public static async Task<List<PgInvalidIndexRow>> GetInvalidIndexesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int intervalMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = new List<PgInvalidIndexRow>();
+        await using var command = postgres.CreateCommand(InvalidIndexesSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(intervalMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgInvalidIndexRow(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.GetBoolean(4),
+                reader.IsDBNull(5) ? -1 : reader.GetInt64(5),
+                reader.GetDateTime(6),
+                reader.GetDateTime(7),
+                reader.IsDBNull(8) ? null : reader.GetBoolean(8)));
+        }
+
+        return rows;
     }
 }

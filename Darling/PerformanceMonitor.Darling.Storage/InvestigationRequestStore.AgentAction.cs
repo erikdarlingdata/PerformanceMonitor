@@ -42,12 +42,9 @@ public static class AgentActionEvents
 public sealed record AgentActionContext(AgentActionCall Call, int RequestServerId, string RequestServerName, int ClaimNo);
 
 /// <summary>
-/// The tool's part of a Level 2 change (#5912). <see cref="LoadRoutes"/> reads the live routes ONCE, on the gate's own
-/// connection and transaction, and answers a resolver over that one list (the route <c>NotificationRouter.ResolveAgent</c> picks
-/// for a metric, null when no route sends it to an agent). <see cref="KindRule"/> is
-/// check 7, run inside the gate's transaction; null has none. <see cref="ReadBefore"/> reads the before image (JSON, or
-/// null when the object does not exist yet) inside the gate's transaction. <see cref="Write"/> makes the change inside
-/// the write's own transaction and answers the after image.
+/// The tool's part of a Level 2 change (#5912). <see cref="LoadRoutes"/> reads the live routes ONCE on the gate's transaction
+/// and answers the agent route per metric (null when none). <see cref="KindRule"/> (check 7) and <see cref="ReadBefore"/>
+/// (before image JSON, null if absent) run in that transaction. <see cref="Write"/> changes in its own and answers the after image.
 /// </summary>
 public sealed class AgentActionHooks
 {
@@ -58,11 +55,10 @@ public sealed class AgentActionHooks
     public ServerChangeSignal? ServerChange { get; init; }
 
     /// <summary>
-    /// Reads the live routes once, inside the gate's own transaction (check 5), and answers the resolver every metric of the
-    /// request is read against: the route <c>NotificationRouter.ResolveAgent</c> picks for <c>metric</c> on server <c>serverId</c>,
-    /// null when none sends it to an agent. Its level is the level, and its <c>action_approval</c> decides whether a Level 3 action
-    /// needs a person's approval (#7109). Called at most once per gate pass, so a request with several metrics does not read the
-    /// route table (and its scope inputs) again for each one.
+    /// Reads the live routes once, inside the gate's transaction (check 5), and answers the resolver every metric of the
+    /// request is read against: the route <c>NotificationRouter.ResolveAgent</c> picks for <c>metric</c> on server
+    /// <c>serverId</c>, null when none sends it to an agent. Its <c>action_approval</c> decides whether a Level 3 action needs
+    /// a person's approval (#7109). Called at most once per gate pass.
     /// </summary>
     public required Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<Func<string, int, AlertSeverityLevel?, NotificationRoute?>>> LoadRoutes { get; init; }
 
@@ -77,9 +73,9 @@ public sealed class AgentActionHooks
 }
 
 /// <summary>
-/// The moment a tool's <see cref="AgentActionHooks.Write"/> knows the monitored server accepted the change (#5632, step 13). The tool
-/// calls <see cref="MarkServerChanged"/> right after its executor says it wrote, before any later read. From then on the change happened
-/// whatever the store does, so the gate never journals <c>action_failed</c> for the call. One signal per call.
+/// The moment a tool's <see cref="AgentActionHooks.Write"/> knows the monitored server accepted the change (#5632). The
+/// tool calls <see cref="MarkServerChanged"/> right after its executor says it wrote, before any later read, so the gate
+/// never journals <c>action_failed</c> for the call. One signal per call.
 /// </summary>
 public sealed class ServerChangeSignal
 {
@@ -97,9 +93,9 @@ public sealed class ServerChangeSignal
     public bool OutcomeUnknown => _unknown;
 
     /// <summary>
-    /// The write was sent to the server and its reply was lost, so nobody knows whether the server did it (#5632). The gate then writes no
-    /// result row: the call keeps its <c>action_called</c> alone, which the agent changes list reads as "result unknown". Never
-    /// <c>action_failed</c>, which would say nothing changed, and never <c>action_done</c>, which would say it did.
+    /// The write was sent and its reply was lost, so nobody knows whether the server did it (#5632). The gate writes no result
+    /// row: the call keeps its <c>action_called</c> alone, which the agent changes list reads as "result unknown". Never
+    /// <c>action_failed</c> (nothing changed) and never <c>action_done</c> (it did).
     /// </summary>
     public void MarkOutcomeUnknown() => _unknown = true;
 }
@@ -188,19 +184,15 @@ RETURNING journal_id";
     internal const int AgentActionJournalRows = 2;
 
     /// <summary>
-    /// The one gate every Level 2 change goes through (#5912). Checks, in order, in one transaction with the request row
-    /// taken <c>FOR SHARE</c>: 2 <c>actions_off</c>, 3 <c>claim_not_live</c> (one message for every cause), 4 <c>practice</c>,
-    /// 5 <c>not_level_2</c> (the stamped level, and every metric of the request re-resolved over the live routes; the lowest
-    /// wins), 6 <c>other_server</c>, 7 the kind rule, 8 <c>journal_capped</c>. Check 1 (the argument) is the caller's, through
-    /// <c>InvestigationToolCore.ParseAgentAction</c>, before the gate. The first failing check answers its refusal, changes
-    /// nothing, and is journaled <c>refused</c> at most once per request, verified token, tool, code and hour. On a pass the gate reads the
-    /// before image and commits <c>action_called</c> first, which drops the lock; the change then runs in its own
-    /// transaction, which takes the row <c>FOR SHARE</c> again and re-checks 3, 5 and 6 before it writes, and journals
-    /// <c>action_done</c> with it, or <c>action_failed</c>. No row holds the claim id: the journal names the claim by its
-    /// number (<c>claim_no</c>). Every transaction here, and the late <c>action_done</c>, runs on the store owner's data source
-    /// when the store was given one (#6569): the journal keeps <see cref="AgentActionEvents"/> to the owner, so the checks, the
-    /// store change a tool's write hook makes and the rows stay in one transaction on the login that may write them. The agent's
-    /// own identity checks (token, claim, request) are the same; only the login that writes changed.
+    /// The one gate every Level 2 change goes through (#5912): one transaction, the request row taken <c>FOR SHARE</c>, checks in
+    /// order 2 <c>actions_off</c>, 3 <c>claim_not_live</c>, 4 <c>practice</c>, 5 <c>not_level_2</c> (stamped level and every metric
+    /// re-resolved over live routes, lowest wins), 6 <c>other_server</c>, 7 the kind rule, 8 <c>journal_capped</c>. Check 1 is the
+    /// caller's (<c>InvestigationToolCore.ParseAgentAction</c>). The first failure changes nothing and is journaled
+    /// <c>refused</c> at most once per request, verified token, tool, code and hour. A pass reads the before image and commits
+    /// <c>action_called</c>, dropping the lock. The change runs in its own transaction, which retakes the row
+    /// <c>FOR SHARE</c>, re-checks 3, 5 and 6, and journals <c>action_done</c> or <c>action_failed</c>. The journal names the
+    /// claim by <c>claim_no</c>. All of it, the late <c>action_done</c> included, runs on the store owner's data source when
+    /// given one (#6569): the journal keeps <see cref="AgentActionEvents"/> to the owner.
     /// </summary>
     public async Task<AgentActionResult> RunAgentActionAsync(AgentActionCall call, AgentActionHooks hooks,
         CancellationToken cancellationToken = default)
@@ -373,8 +365,8 @@ RETURNING journal_id";
 
     /// <summary>
     /// Records <c>action_done</c> with <c>recorded_late</c> for a change the server accepted, on a fresh connection with no
-    /// cancellation, at most <see cref="AgentActionLateAttempts"/> times (#5632, step 13). True when the call has its
-    /// <c>action_done</c> afterwards; false when both attempts failed and the call is left with no result row.
+    /// cancellation, at most <see cref="AgentActionLateAttempts"/> times (#5632). True when the call has its <c>action_done</c>;
+    /// false when both attempts failed and the call has no result row.
     /// </summary>
     private async Task<bool> RecordLateDoneAsync(Guid requestId, int serverId, string actor, long calledId, string? after,
         string storeError, DateTime at)
@@ -409,12 +401,10 @@ RETURNING journal_id";
     }
 
     /// <summary>
-    /// Journals a refusal the gate's caller made before the gate (#5912, check 1, or the tool's own refusal): <c>refused</c>,
-    /// at most once per request, verified token, tool, code and hour. An unparsed request id journals with no request, once per verified
-    /// token, tool, code and hour. The key is the named agent token's name (<paramref name="tokenName"/>), else <see cref="RefusalUnboundKey"/>, never the
-    /// agent id the caller typed: with no named token a new agent id is free text, and a key built on it would write a new row on every call.
-    /// The row's actor is the agent id (the token's name when there is one). An actor the agent id rule refuses is journaled as
-    /// <see cref="InvestigationRules.InvalidAgentId"/>.
+    /// Journals a <c>refused</c> made before the gate (#5912), at most once per request, verified token, tool, code and hour
+    /// (no request when the id is unparsed). Keyed on <paramref name="tokenName"/>, else <see cref="RefusalUnboundKey"/>, never
+    /// the caller-typed agent id, which is free text and would write a new row every call. The actor is the agent id (the
+    /// token's name when there is one), or <see cref="InvestigationRules.InvalidAgentId"/> when the id rule refuses it.
     /// </summary>
     public async Task RecordAgentActionRefusalAsync(Guid? requestId, string? agentId, string tool, string code, string? tokenName,
         CancellationToken cancellationToken = default)
@@ -439,9 +429,9 @@ RETURNING journal_id";
     }
 
     /// <summary>
-    /// The re-check in the write's own transaction (#5632): every condition the gate checked that a person can change in between, with the
-    /// service row held <c>FOR SHARE</c> (<c>FOR NO KEY UPDATE</c> for a store write) and the advisory lock for the server's switch, until the write ends. A server action also needs Level 3
-    /// and this server's switch for its action, through the same code the gate runs.
+    /// The re-check in the write's own transaction (#5632): every condition the gate checked that a person can change in
+    /// between, with the service row held <c>FOR SHARE</c> (<c>FOR NO KEY UPDATE</c> for a store write) and the advisory lock
+    /// for the server's switch until the write ends. A server action also needs Level 3 and this server's switch for its action.
     /// </summary>
     private async Task<AgentActionRefusal?> WriteTimeRefusalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         AgentActionRequest? request, AgentActionCall call, AgentActionHooks hooks, DateTime now, CancellationToken cancellationToken)
@@ -525,11 +515,10 @@ RETURNING journal_id";
     }
 
     /// <summary>
-    /// The level the request holds now: its stamp, lowered to the level the live routes send each of its metrics on, and whether a Level 3
-    /// action on it needs a person's approval (#7109, <see cref="ActionApprovalRules.ForRequest"/> over the same routes). The routes
-    /// are read once per pass, and only when the stamp is at least <paramref name="floor"/>. A metric whose route was deleted
-    /// after the request opened resolves to null and lowers the request to 0: fail closed (pinned live). The approval is read only
-    /// when the level holds: below it the action is refused anyway.
+    /// The level the request holds now: its stamp, lowered to the level the live routes send each of its metrics on, and
+    /// whether a Level 3 action needs a person's approval (#7109, <see cref="ActionApprovalRules.ForRequest"/>). The routes are
+    /// read once per pass, and only when the stamp is at least <paramref name="floor"/>. A metric whose route was deleted
+    /// resolves to null and lowers the request to 0 (fail closed). The approval is read only when the level holds.
     /// </summary>
     private static async Task<RequestRouteView> ResolveRequestRoutesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         AgentActionRequest request, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<Func<string, int, AlertSeverityLevel?, NotificationRoute?>>> loadRoutes,
@@ -624,20 +613,18 @@ RETURNING journal_id";
     }
 
     /// <summary>
-    /// Journals a store change a tool made on the writes arm (#7185), where no investigation request, claim or agent is behind it: an
-    /// <c>action_called</c> row with the tool, the kind, the target and no before image (the change created the row), then the
-    /// <c>action_done</c> row with the after image, in the caller's transaction so the change and its journal commit together. The Agent
-    /// changes list then shows it and its undo works, exactly as for a gated change. Both rows carry no request id. The connection must be
-    /// the store owner's: the journal keeps these events to it. Answers the <c>action_called</c> journal id.
+    /// Journals a store change made on the writes arm (#7185), with no request, claim or agent: <c>action_called</c> (no before
+    /// image) then <c>action_done</c> with the after image, in the caller's transaction, so both commit with the change. The
+    /// Agent changes list and its undo see it. The connection must be the store owner's. Answers the <c>action_called</c> id.
     /// </summary>
     public static Task<long> JournalDirectChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         int? serverId, string actor, string reason, string tool, string kind, string targetId, string afterJson, CancellationToken cancellationToken) =>
         JournalDirectChangeAsync(connection, transaction, now, serverId, actor, reason, tool, kind, targetId, null, afterJson, cancellationToken);
 
     /// <summary>
-    /// The same two rows with a before image (#7414): an agent that changes or deletes a rule with no claim behind it journals the rule as it
-    /// was, so the Agent changes list shows what moved and its undo puts the rule back. A null <paramref name="beforeJson"/> is a change that
-    /// created the row. <paramref name="actor"/> is <c>agent:&lt;id&gt;</c> there. Both rows carry no request id, so no new column is needed.
+    /// The same two rows with a before image (#7414), so the Agent changes list shows what moved and its undo puts a changed
+    /// or deleted rule back. A null <paramref name="beforeJson"/> is a change that created the row.
+    /// <paramref name="actor"/> is <c>agent:&lt;id&gt;</c> there.
     /// </summary>
     public static async Task<long> JournalDirectChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         int? serverId, string actor, string reason, string tool, string kind, string targetId, string? beforeJson, string afterJson,
@@ -657,9 +644,9 @@ RETURNING journal_id";
     }
 
     /// <summary>
-    /// The service's agent switch for a change that has no request behind it (#7414), read in the change's own transaction and held
-    /// <c>FOR NO KEY UPDATE</c> to its end, as the gate holds it for a store write: a person turning agent changes off waits for the
-    /// change in flight, and a change that starts after it reads it off. Null when agent changes are on (a store with no row reads as on).
+    /// The service's agent switch for a change with no request behind it (#7414), read in the change's transaction and held
+    /// <c>FOR NO KEY UPDATE</c> to its end, as the gate does for a store write: a person turning agent changes off waits for
+    /// the change in flight. Null when agent changes are on (a store with no row reads as on).
     /// </summary>
     public static async Task<AgentActionRefusal?> DirectChangeSwitchRefusalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         CancellationToken cancellationToken)

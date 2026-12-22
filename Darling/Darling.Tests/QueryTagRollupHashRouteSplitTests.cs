@@ -68,6 +68,20 @@ public sealed class QueryTagRollupHashRouteSplitTests
         Assert.Equal("[2,3) [4,6)", Ranges(plan));
     }
 
+    [Theory]
+    /* The first whole hour is a table hour: the partial hour is a wide range of its own. */
+    [InlineData(new[] { 2, 3, 4 }, "2,3,4", "[1.25,2) [5,6)")]
+    /* The first whole hour is not built: one wide range covers the partial hour and it, with no overlap. */
+    [InlineData(new[] { 3, 4 }, "3,4", "[1.25,3) [5,6)")]
+    public void ExactStarts_KeepThePartialFirstHour_AndReadEachInstantOnce(int[] builtHours, string hours, string ranges)
+    {
+        var plan = QueryTagRollupHashRoute.Split(
+            new Dictionary<int, DateTime> { [1] = T(1, 15) }, T(5, 20), builtHours.Select(h => T(h)).ToHashSet(), new HashSet<(DateTime Hour, int ServerId)>(), exactStarts: true);
+        Assert.Equal(hours, Hours(plan));
+        Assert.Equal(ranges, Ranges(plan));
+        Assert.Equal(T(1, 15), plan.Starts[1]);
+    }
+
     [Fact]
     public void AStalePairOfAnotherServer_DoesNotMoveThisServer_AndNothingBuiltMeansNoTableHour()
     {

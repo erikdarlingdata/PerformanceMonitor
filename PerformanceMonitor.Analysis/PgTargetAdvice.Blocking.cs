@@ -13,22 +13,16 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the blocking / active-query family (design §2a). Value-stated from the facts — the root blocker's state, application and role, how many sessions were behind it and in how many captures, the lock-wait event rate, the long-running statement's duration against its bars — and a remedy per ROOT STATE, because an <c>idle in transaction</c> root is an application defect while an <c>active</c> root is a query-tuning problem and the two need opposite responses (the <c>get_pg_blocking</c> tool's own rule). Never a <c>CREATE INDEX</c> statement (D8); the sample caveat is stated on every chain card (filled by lane 17 of #3691).
-///
-/// <para><b>Levers, each with its counter-objective (OtterTune doctrine).</b> <c>lock_timeout</c> makes the WAITER
-/// fail its statement rather than wait — the application must handle the error. <c>idle_in_transaction_session_timeout</c>
-/// ends a parked holder and ROLLS ITS WORK BACK. <c>deadlock_timeout</c> is a logging-versus-detection trade: lower
-/// it and deadlocks are found sooner and more waits are logged, at the cost of more frequent deadlock checks on
-/// every wait. <c>log_lock_waits = on</c> costs one log line per wait past the timeout — cheap on any server that
-/// is not already blocking constantly, and the only way to see waits the one-minute sample misses. The ordering
-/// lever — every code path takes its locks in the same order — is the application's and the only one that removes
-/// the wait instead of moving it. None of these is a performance setting.</para>
-///
-/// <para><b>What the card cannot state.</b> A fact's metadata is doubles; the head's statement text, the
-/// lock-wait line's relation and fingerprint are strings. The head's application and role ride the fact's two
-/// string seams (<see cref="Fact.ObjectName"/> / <see cref="Fact.DatabaseName"/>); the statement text is one
-/// <c>get_pg_blocking</c> call away and the card says so instead of paraphrasing a query it does not have.</para>
+/// Advice for the blocking / active-query family, with a remedy per ROOT STATE: an <c>idle in transaction</c> root is an
+/// application defect, an <c>active</c> root is query tuning (the <c>get_pg_blocking</c> rule). Never a <c>CREATE INDEX</c>
+/// statement. Every chain card states the sample caveat.
 /// </summary>
+/// <remarks>
+/// Counter-objectives: <c>lock_timeout</c> fails the WAITER's statement. <c>idle_in_transaction_session_timeout</c> ends the
+/// holder and ROLLS ITS WORK BACK. <c>deadlock_timeout</c> trades detection speed for check frequency.
+/// <c>log_lock_waits = on</c> costs a log line per wait. Only consistent lock order removes the wait instead of moving it.
+/// Metadata is doubles, so application and role ride <see cref="Fact.ObjectName"/> / <see cref="Fact.DatabaseName"/>.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /* filled by lane 17 of #3691 — the family's four composers and their static blocks. The marker stays, as v1's did. */
@@ -39,7 +33,7 @@ public static partial class PgTargetAdvice
             "pg_blocking_edges stores, once a minute, every (blocked, blocking) pair pg_blocking_pids() reported, " +
             "with both sides' state and duration. The analysis reconstructs each capture into chains: a HEAD is a " +
             "blocker that is not itself blocked, the sessions behind it are every waiter reachable through the " +
-            "edges, depth is the longest such path. The chain is graded on the blocked side's OWN statement duration " +
+            "edges, depth is the longest such path. The chain is graded on how long the blocked side had waited, by its own clock " +
             "(30 s WARNING, 5 min CRITICAL, unmeasured bars, chosen not read from the fleet; threshold_lineage = 0) " +
             "and never on how many captures saw it: the collector SAMPLES, so a wait shorter than the cadence is " +
             "invisible and one seen three times was blocked for at least what its own clock says, not three " +
@@ -192,7 +186,7 @@ public static partial class PgTargetAdvice
         if (lockWaitFired)
             inv.Append(" Lock waits crossed their own bar in the wait profile for the same window: the measured time waited and the sampled chain are two readings of one contention.");
         inv.Append(CultureInfo.InvariantCulture,
-            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked statement duration: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
+            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked wait: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
 
         var rem = new StringBuilder();
         if (headIdle)
@@ -298,7 +292,6 @@ public static partial class PgTargetAdvice
     {
         var queryMs = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryMaxMsKey);
         var pid = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryPidKey);
-        var queryId = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryIdKey);
         var runnerCaptures = fact.Metadata.GetValueOrDefault("runner_captures_seen");
         var recurring = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryCapturesKey);
         var waiting = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryWaitingKey) > 0;
@@ -311,7 +304,7 @@ public static partial class PgTargetAdvice
 
         var inv = new StringBuilder();
         inv.Append(CultureInfo.InvariantCulture,
-            $"The longest-running active statement in the window: {runner}{database}, pid {pid:0}{(queryId != 0 ? $", query_id {queryId:0}" : ", no query_id on the row")}, had been running for {FormatDuration(queryMs)} at its longest sighting{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}, over the {FormatDuration(PgTargetScorer.LongRunningQueryWarningMs)} floor in {runnerCaptures:0} {(runnerCaptures == 1 ? "capture" : "captures")}; {runners:0} distinct {(runners == 1 ? "runner was" : "runners were")} over the floor across {capturesWithRunners:0} {(capturesWithRunners == 1 ? "capture" : "captures")}.");
+            $"The longest-running active statement in the window: {runner}{database}, pid {pid:0}{(fact.QueryId is { } queryId ? $", query_id {queryId}" : ", no query_id on the row")}, had been running for {FormatDuration(queryMs)} at its longest sighting{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}, over the {FormatDuration(PgTargetScorer.LongRunningQueryWarningMs)} floor in {runnerCaptures:0} {(runnerCaptures == 1 ? "capture" : "captures")}; {runners:0} distinct {(runners == 1 ? "runner was" : "runners were")} over the floor across {capturesWithRunners:0} {(capturesWithRunners == 1 ? "capture" : "captures")}.");
         inv.Append(waiting
             ? " Its sightings carried a wait event other than Lock: it was waiting on I/O, IPC or a lightweight lock at least once, not only burning CPU."
             : " Its sightings carried no wait event: it was on CPU each time it was sampled.");
@@ -328,7 +321,7 @@ public static partial class PgTargetAdvice
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture,
-            $"Find the statement: get_pg_session_states shows pid {pid:0}'s row with its wait event and query_id{(queryId != 0 ? ", and pg_statement_stats joins on that query_id for the normalised text and the plan-level counters" : string.Empty)}. A statement holds every lock it has taken and pins the xmin horizon for its whole life, so shortening it pays twice: smaller batches with a commit between them, a plan check for the scan it should not be doing (an index is a possibility to verify, not DDL to paste), or a job scheduler for work that was never interactive.");
+            $"Find the statement: get_pg_session_states shows pid {pid:0}'s row with its wait event and query_id{(fact.QueryId is not null ? ", and pg_statement_stats joins on that query_id for the normalised text and the plan-level counters" : string.Empty)}. A statement holds every lock it has taken and pins the xmin horizon for its whole life, so shortening it pays twice: smaller batches with a commit between them, a plan check for the scan it should not be doing (an index is a possibility to verify, not DDL to paste), or a job scheduler for work that was never interactive.");
         rem.Append(" statement_timeout ends any statement past the interval and ROLLS IT BACK, so set it above the longest statement the application runs on purpose; pg_cancel_backend(pid) does the same to this one now.");
         if (chain is not null && chain.BaseSeverity > 0)
             rem.Append(" get_pg_blocking shows the chain behind it.");

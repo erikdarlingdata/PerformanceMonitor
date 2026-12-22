@@ -20,9 +20,9 @@ namespace PerformanceMonitorLite.Controls;
 public partial class ServerTab
 {
     /// <summary>
-    /// The disabled-trace banner for an Azure SQL Database target or any other: where the switch is, then where the
-    /// session lives (<see cref="LongQueryCompletionsCollector.SessionScopeSentence"/>). On Azure SQL Database the
-    /// session is per monitored database, so the banner must not say it is on the server.
+    /// The disabled-trace banner: where the switch is, then where the session lives
+    /// (<see cref="LongQueryCompletionsCollector.SessionScopeSentence"/>). On Azure SQL Database the session is per monitored
+    /// database, so the banner must not say it is on the server.
     /// </summary>
     internal static string LongQueriesDisabledText(bool isAzureSqlDatabase) =>
         "The long-query completion trace is OFF for this server. It is opt-in because a completion trace adds overhead "
@@ -31,32 +31,23 @@ public partial class ServerTab
         + LongQueryCompletionsCollector.SessionScopeSentence(isAzureSqlDatabase);
 
     /// <summary>
-    /// The instant the Long Queries grid's "Showing since" notice compares (#4989): the completion's own time,
-    /// <c>event_time</c>, the XE <c>@timestamp</c>, which is UTC (the grid shows it through the server's clock, and the
-    /// read orders and caps on it), and not the time a run stored the row. A completion without an event time falls back to
-    /// the time its run was collected, which is UTC too. The Default Trace is the one grid whose time is the server's wall
-    /// clock (<see cref="LocalDataService.QueryWindowRelationTimeIsServerLocal"/>); this one needs no conversion.
+    /// The instant the Long Queries grid's "Showing since" notice compares (#4989): the completion's <c>event_time</c>, the XE
+    /// <c>@timestamp</c>, which is UTC, not the time a run stored the row. A completion without an event time falls back to its
+    /// collection time, also UTC. Unlike the Default Trace grid (<see cref="LocalDataService.QueryWindowRelationTimeIsServerLocal"/>),
+    /// it needs no conversion.
     /// </summary>
     internal static DateTime LongQueryRowTimeUtc(LongQueryCompletionRow row) => row.EventTime ?? row.CollectionTime;
 
     /// <summary>
-    /// Tab 20 — Long Queries (#1496): completed long-running queries (rpc/batch over the duration
-    /// threshold) plus attentions (cancels/timeouts) from the opt-in XE session. Because the collector
-    /// is default OFF, an explicit empty-state banner is shown while it is disabled, pointing the
-    /// operator at the exact switch (Settings → Collector Schedules → Edit → the Enabled box). The
-    /// enabled state is read live each refresh so toggling it updates the banner without reopening.
-    ///
-    /// <para>The grid reads only the newest <see cref="LocalDataService.LongQueryGridCap"/> completions, so its "Showing
-    /// since" notice goes through the cap-aware step (#4989): a read that hit the cap is worded from the oldest completion
-    /// it returned, even where the store covers the range, and with no slack (the notice shows whenever that completion is
-    /// later than the range's start, on a range of an hour too). A read under the cap keeps the coverage notice, unless a
-    /// completion it shows has an earlier event time: a server's first run stores completions up to
-    /// <see cref="CollectorContext.EventFallbackWindow"/> older than itself, and the grid shows each at its event time
-    /// (<see cref="LongQueryRowTimeUtc"/>), so the notice then names the oldest completion shown
-    /// (<see cref="EarlierOfFloorAndRowShown"/>), the same rule the Darling viewer's event grids follow.</para>
+    /// Long Queries tab (#1496): completions and attentions from the opt-in XE session. The collector is off by default, so a banner
+    /// shows while it is disabled, read live each refresh.
+    /// <para>The grid reads only the newest <see cref="LocalDataService.LongQueryGridCap"/> completions, so "Showing since" is cap-aware
+    /// (#4989): a capped read is worded from its oldest completion, with no slack. An uncapped read keeps the coverage notice unless a
+    /// shown completion has an earlier event time (a first run stores completions up to
+    /// <see cref="CollectorContext.EventFallbackWindow"/> older), then it names the oldest shown (<see cref="EarlierOfFloorAndRowShown"/>), as the viewer's event grids do.</para>
     /// </summary>
-    /// <summary>#7416 item 11: the grid leaves the monitor's own statements out until the box is ticked (on an idle server every long
-    /// completion is the monitor's). A change reads the tab's data again; before the control has loaded there is nothing to redo.</summary>
+    /// <summary>#7416: the monitor's own statements stay hidden until the box is ticked (on an idle server they are every long completion).
+    /// A change rereads, unless the control has not loaded.</summary>
     private async void LongQueriesIncludeMonitorCheckBox_Changed(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded)

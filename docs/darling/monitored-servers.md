@@ -122,7 +122,7 @@ Every collector declares its own applicability in code (`AppliesTo(CollectorTarg
 |---|---|---|
 | Everything | wait stats, CPU utilization, memory (stats/clerks/grants), file I/O, tempdb, latches, spinlocks, plan cache, session summary, plus blocking, deadlocks, blocked-process reports, DMV blocking snapshots, perfmon, query snapshots, procedure stats, index/object stats, long-query completions, client timeouts (`attention`), database config/scoped-config/size, server properties, session stats, waiting tasks, identity capacity (on Azure SQL Database it reads one database at a time), database protection (backups and CHECKDB, labelled by platform) | no gate |
 | Everything except Amazon RDS Web and Express editions | schema tracking (`schema_objects`, Darling only, off by default: versioned table and view definitions kept in the store, see [Schema tracking](../how-collection-works.md#schema-tracking)) | `XeSessionSupported` |
-| On-prem, Managed Instance, RDS — **not** Azure SQL DB | CPU scheduler stats, default trace events, memory pressure events, server config, system health events, trace flags, database states, Availability Group replica states, Availability Group database replica states, job history | `!IsAzureSqlDb` |
+| On-prem, Managed Instance, RDS — **not** Azure SQL DB | CPU scheduler stats, default trace events, memory pressure events, server config, system health events, trace flags, database states, Availability Group replica states, Availability Group database replica states, job history, Resource Governor stats, report server executions (`ssrs_execution_log`, off by default) | `!IsAzureSqlDb` |
 | On-prem and Managed Instance, **not** RDS | agent status, running jobs | `!IsAzureSqlDb && !IsAwsRds` |
 | On-prem only, **not** Managed Instance, RDS or Azure SQL DB | Agent alerts | `!IsAzureSqlDb && !IsAwsRds && !IsAzureManagedInstance` |
 | SQL Server 2016+ (or any Azure flavour) | query stats, Query Store stats, Query Store health, Query Store forced plans | `SqlMajorVersion >= 13 \|\| IsAzureSqlDb \|\| IsAzureManagedInstance` |
@@ -132,7 +132,7 @@ Every collector declares its own applicability in code (`AppliesTo(CollectorTarg
 
 Notes:
 
-- **Azure SQL DB** is the most restricted target: the ten `!IsAzureSqlDb` collectors above read server-scoped DMVs or on-disk artifacts that do not exist there, and the SQL Agent collectors have no Agent to read. Nothing about that is a permission problem, so it is not reported as one.
+- **Azure SQL DB** is the most restricted target: the twelve `!IsAzureSqlDb` collectors above read server-scoped DMVs or on-disk artifacts that do not exist there, and the SQL Agent collectors have no Agent to read. Nothing about that is a permission problem, so it is not reported as one.
 - **AWS RDS** refuses most `msdb` reads to its master user. Agent status, running jobs and Agent alerts do not run there. Job history still does. The database protection collector runs on RDS and labels its rows by platform.
 - **Azure SQL Managed Instance** refuses `sp_add_alert`, so its `sysalerts` is always empty and the Agent alerts collector does not run there. Database protection shows backup and CHECKDB ages on Managed Instance and on Azure SQL Database, and never calls them overdue.
 - **Availability Groups:** register each replica as its own server, by node, not by the listener. CHECKDB for a database in an Availability Group is judged from that replica's own error log. See [CHECKDB Overdue and Availability Groups](alerts-and-notifications.md#checkdb-overdue-and-availability-groups).

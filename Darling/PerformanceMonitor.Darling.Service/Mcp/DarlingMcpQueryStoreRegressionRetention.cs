@@ -17,14 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6829: the cause sentence of get_query_store_regressions' no-baseline answers when retention is what removed the baseline.
-/// The answer's two stock causes (the server's whole history sits inside the window, or it has nothing older than the baseline
-/// lookback) are both false for a server whose collector ran before the baseline window began and whose Query Store data starts after it: on a store that keeps 4 days of raw <c>query_store_stats</c> a 168 hour read compares a baseline of days 14 to 7
-/// back, which the store dropped. The collection log says whether the collector ran then; the floor is where the read's data starts
-/// (the same instant the answer's <c>effective_start</c> reports). The floor is the oldest surviving row, which equals the store's
-/// retention only on unbroken collection, so the sentences report where the data starts and never a retention figure. Both checks
-/// allow <see cref="DurationTrendRouting.TruncationSlack"/> (90 minutes): the floor may sit that much before the baseline window's end
-/// and still count as after it, and a collector run that much after the baseline window's start still counts as before it.
+/// #6829: the cause sentence of get_query_store_regressions' no-baseline answers when retention removed the baseline: the collector ran before the
+/// baseline window began and the Query Store data starts after it. The floor is the oldest surviving row, so the sentences report where data starts
+/// and never a retention figure. Both checks allow <see cref="DurationTrendRouting.TruncationSlack"/> (90 minutes).
 /// </summary>
 internal static class RetentionCause
 {
@@ -50,12 +45,9 @@ internal static class RetentionCause
             + $"so there is no baseline to compare against. An hours_back shorter than the span from {Date(kept)} to the window's end moves the baseline's end past that date, and the read then compares against the partial baseline from {Date(kept)} to that end.";
     }
 
-    /// <summary>#6877: the answer for a window that holds nothing on either side because it ENDS before the kept data starts, which an
-    /// <c>as_of</c> replay can ask for. Null (keep the first-interval and never-collected answers) unless the data starts at or after
-    /// the window's end (less the slack) and the server was being monitored before the window began. The sentence says where the kept
-    /// data starts and that the window's data may have been dropped by retention, never that it was: the evidence is a productive run
-    /// at or before the window's start (or, past the collection log's horizon, the registration date), not one inside the window.
-    /// The caller carries the same window-floor hints.</summary>
+    /// <summary>#6877: the answer for a window that ENDS before the kept data starts, which an <c>as_of</c> replay can ask for. Null unless the data
+    /// starts at or after the window's end (less the slack) and the server was monitored before the window began. The sentence says the window's data
+    /// may have been dropped by retention, never that it was.</summary>
     internal static async Task<(string Message, DateTime Floor)?> ForWindowAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowStart, DateTime windowEnd, DateTime? floor, bool fromTables,
         CancellationToken cancellationToken)
@@ -93,7 +85,7 @@ internal static class RetentionCause
         NpgsqlDataSource postgres, int serverId, DateTime baselineStart, DateTime baselineEnd, DateTime? floor, bool fromTables,
         bool singleDatabase, CancellationToken cancellationToken)
     {
-        if (!RawWindowFloor.IsTruncated(floor, baselineStart) || floor is not { } kept)
+        if (!RawWindowFloor.IsTruncated(floor, baselineStart, QueryStoreRegressionRules.WindowFloorSlack) || floor is not { } kept)
         {
             return null;
         }
@@ -112,15 +104,11 @@ internal static class RetentionCause
 
     private static string Date(DateTime value) => value.ToString("MMM d", CultureInfo.InvariantCulture);
 
-    /// <summary>True when the collection log holds a successful query_store run that collected rows at or before the baseline window's
-    /// start plus the shared slack: Query Store was being collected then, so data from the baseline window existed and retention is
-    /// what removed it. Registration is not enough, because Query Store can be turned on weeks after a server is registered. The log
-    /// keeps 60 days (<see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/>), so it reaches back past any baseline window
-    /// a read without as_of asks for.
-    /// <para>#6877: <paramref name="registrationStandsIn"/> is true only for <see cref="ForWindowAsync"/>, whose sentence claims no more
-    /// than "monitored before the window": for a window older than the log's horizon the registration date then stands in for the
-    /// aged-out log. <see cref="ForServerAsync"/> and <see cref="ForDatabaseAsync"/> say retention dropped the baseline, which
-    /// registration does not support, so they pass false and keep #6829's log-only answer however old the replay is.</para></summary>
+    /// <summary>True when the collection log holds a successful query_store run that collected rows at or before the baseline window's start plus
+    /// the slack. Registration is not enough, because Query Store can be turned on weeks after a server is registered. The log keeps 60 days
+    /// (<see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/>).
+    /// <para>#6877: <paramref name="registrationStandsIn"/> is true only for <see cref="ForWindowAsync"/>, whose sentence claims no more than
+    /// "monitored before the window". The other two say retention dropped the baseline, which registration does not support.</para></summary>
     private static async Task<bool> CollectedBeforeAsync(NpgsqlDataSource postgres, int serverId, DateTime baselineStart, bool registrationStandsIn, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(CollectedBeforeSql);

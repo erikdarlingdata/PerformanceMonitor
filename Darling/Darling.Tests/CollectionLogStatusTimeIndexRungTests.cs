@@ -69,7 +69,7 @@ public sealed class CollectionLogStatusTimeIndexRungTests
         Assert.Equal("hasCollectionLogStatusTimeIndex", parameters[ProbeOrdinal].Name);
 
         var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(PgMigrations.Scripts[^1].Version, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();

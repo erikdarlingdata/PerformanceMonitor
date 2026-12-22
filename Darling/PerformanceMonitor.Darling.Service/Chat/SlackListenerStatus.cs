@@ -38,9 +38,8 @@ public sealed record SlackListenerSnapshot(
     DateTime? LastErrorUtc);
 
 /// <summary>
-/// #7657: the listener's counters, written by its connection and consumer tasks and read as one <see cref="SlackListenerSnapshot"/>
-/// by the host's supervisor, which logs them and writes them for the diagnostics bundle. The clock is injected so a test pins the
-/// times it records.
+/// #7657: the listener's counters, written by its connection and consumer tasks and read as one
+/// <see cref="SlackListenerSnapshot"/> by the host's supervisor. The clock is injected so a test pins the times.
 /// </summary>
 public sealed class SlackListenerStatus(Func<DateTime>? nowUtc = null)
 {
@@ -247,8 +246,8 @@ public sealed class SlackListenerStatus(Func<DateTime>? nowUtc = null)
 
 /// <summary>
 /// #7657: the listener's status as a file beside the service log, so the diagnostics bundle (a separate process) reads what the
-/// service holds in memory. The host writes it when the snapshot changes and once more at stop; the bundle reads it into its
-/// <c>slack_listener</c> section. A missing file means the listener never ran on this host, or the service is older.
+/// service holds in memory. The host writes it when the snapshot changes and at stop. A missing file means the listener never
+/// ran on this host, or the service is older.
 /// </summary>
 public static class SlackListenerStatusFile
 {

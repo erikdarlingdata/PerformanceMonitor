@@ -18,28 +18,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time heal of the daily rollup days an earlier hourly hole repair left short (#4716). Before the fix that
-/// refreshes a daily's days whenever a repair closes the hourly range under them, a repaired hourly hole left
-/// the day above it partial in every daily that already held a bucket for that day; a day older than the daily
-/// policy's window is never refreshed again, so it stayed short, and it becomes the only copy when the hourly
-/// ages out. The fix stops new cases. This checks the existing ones, once per daily.
-///
-/// <para><b>The work is in <see cref="TimescaleSupport.HealPartialDailyAsync"/>:</b> per daily, walk each
-/// complete day older than the daily policy's window, compare <c>sum(sample_count)</c> on the daily against the
-/// relation it is built on, and rebuild each day the daily holds fewer samples for, one at a time. This class
-/// orders the dailies (<see cref="TimescaleSupport.PartialDailyHealOrder"/>: a daily built on another daily
-/// after that daily), keeps the per-daily marker, and adds up the run.</para>
-///
-/// <para><b>The marker</b> reuses <c>collect.collector_state</c> under the fleet-sentinel <c>server_id</c>
-/// (<see cref="DarlingObservability.FleetServerId"/>), the same store-wide one-shot shape
-/// <see cref="PlanForceActionDetailScrub"/> uses — no migration. One row per daily: <c>state_key</c> is the
-/// daily's view name, <c>state_value</c> is <see cref="DoneStateValue"/>. It is written for a daily ONLY when
-/// its whole walk and every refresh in it succeeded, so a daily that failed, or a run that was cancelled, is
-/// walked again on the next start; a daily whose marker is set is skipped without touching the rollups.</para>
-///
-/// <para><b>Failure is isolated per daily.</b> A daily that fails is logged once at Warning by the walk, counted
-/// in <see cref="Summary.Failures"/>, and the next daily still runs. Cancellation propagates and writes no
-/// marker.</para>
+/// One-time heal of daily rollup days an earlier hourly hole repair left short (#4716). A day older than the daily policy's
+/// window is never refreshed again, so it would become the only, short, copy when the hourly ages out.
+/// <para><see cref="TimescaleSupport.HealPartialDailyAsync"/> compares <c>sum(sample_count)</c> with the source for each complete
+/// old day and rebuilds short ones one at a time. This class orders the dailies (<see cref="TimescaleSupport.PartialDailyHealOrder"/>),
+/// keeps the markers and totals the run.</para>
+/// <para>The marker is in <c>collect.collector_state</c> under the fleet <c>server_id</c>
+/// (<see cref="DarlingObservability.FleetServerId"/>), as in <see cref="PlanForceActionDetailScrub"/>: <c>state_key</c> is the view, <c>state_value</c> is <see cref="DoneStateValue"/>.
+/// It is written only after the whole walk and every refresh succeed, else the daily is walked again next start.</para>
+/// <para>A failed daily logs one Warning, counts in <see cref="Summary.Failures"/> and the next runs. Cancellation propagates
+/// and writes no marker.</para>
 /// </summary>
 public static class PartialDailyHeal
 {
@@ -65,19 +53,16 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
 
-    /// <summary>What one run found and did, across every daily. <see cref="DailiesChecked"/> is every daily the
-    /// run looked at; <see cref="DailiesAlreadyDone"/> those whose marker was already set. A day is
-    /// <em>compared</em> when both the daily and its source hold rows for it, <em>partial</em> when the daily
-    /// holds fewer samples, and <em>refreshed</em> when its rebuild succeeded; <see cref="DaysChained"/> is the
-    /// days those rebuilds were chained on to the dailies built on the healed daily.</summary>
+    /// <summary>What one run found and did, across every daily. A day is <em>compared</em> when both the daily and its source hold rows for it,
+    /// <em>partial</em> when the daily holds fewer samples, and <em>refreshed</em> when its rebuild succeeded. <see cref="DaysChained"/> is the days
+    /// those rebuilds were chained on to the dailies built on the healed daily.</summary>
     public sealed record Summary(
         int DailiesChecked, int DailiesAlreadyDone, int DaysCompared, int DaysPartial, int DaysRefreshed, int DaysChained,
         int Failures, TimeSpan Elapsed, string? FailureCode = null, bool CopyLockReleaseClosedSession = false);
 
     /// <summary>
-    /// Runs the heal once on <paramref name="connection"/> (the hole repair's own connection, while its
-    /// running flag is still set, so no other repair refreshes the same aggregate at the same time) and returns
-    /// the tally — always, including the run that found nothing to do.
+    /// Runs the heal once on <paramref name="connection"/> (the hole repair's own connection, while its running flag is set, so no other repair refreshes
+    /// the same aggregate) and returns the tally, including for a run that found nothing to do.
     /// </summary>
     public static async Task<Summary> RunAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,

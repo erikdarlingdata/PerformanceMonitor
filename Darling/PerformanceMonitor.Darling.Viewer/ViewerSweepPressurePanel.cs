@@ -52,9 +52,8 @@ internal sealed record HeaviestCollectorGridRow(HeaviestCollectorRow Source)
 }
 
 /// <summary>
-/// The Collection Health tab's Sweep Pressure and Heaviest Collectors panels (#6384): the same figures, in the same order, units and
-/// wording, the web's panels show from <c>get_collection_health</c> (<c>SWEEP_STATS</c> and <c>HEAVIEST_COLUMNS</c> in server-tabs.js).
-/// The data is <see cref="ViewerDataService.GetSweepPressureAsync"/>; this class only words it.
+/// The Collection Health tab's Sweep Pressure and Heaviest Collectors panels (#6384): the web's figures, order, units and wording
+/// from <c>get_collection_health</c>. The data is <see cref="ViewerDataService.GetSweepPressureAsync"/>. This class only words it.
 /// </summary>
 internal static class SweepPressurePanel
 {

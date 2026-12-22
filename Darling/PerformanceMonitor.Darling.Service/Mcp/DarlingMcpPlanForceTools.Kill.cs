@@ -20,14 +20,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The kill tool as a prepare step and a write step (#7108, child of #6980). The prepare step runs every check that follows the gate, and the
-/// dry run, and takes stored facts (the server id and the parsed target fields), never <c>agent_action</c>. The write step takes the binding the
-/// prepare step returned and sends the kill. <c>kill_session</c> calls the two in order, so its answers are what they were.
-/// <para>The permit is the one proof a caller brings in: the executor refuses a call without it, and the gate that issues it needs the agent's
-/// request. The write checks the binding (#7109): on SQL Server and Azure the kill batch compares the session id, the login time and
-/// <c>last_request_end_time</c>, and on PostgreSQL the statement compares the pid, the start second, <c>xact_start</c> and <c>state_change</c>. A
-/// session that ran something new since the dry run is refused as <c>session_changed</c> and nothing is killed. On an idle session the prepare and the
-/// write in one call see the same values, so the agent's path answers as it did.</para>
+/// The kill tool as a prepare step and a write step (#7108, child of #6980). The prepare step runs every check after the gate and the dry run from stored
+/// facts, never <c>agent_action</c>. The write step takes the returned binding and sends the kill. <c>kill_session</c> calls both in order.
+/// <para>The executor refuses a call without the permit. The write checks the binding (#7109): SQL Server and Azure compare the session id, login time and
+/// <c>last_request_end_time</c>, PostgreSQL compares the pid, start second, <c>xact_start</c> and <c>state_change</c>. A session that ran something new since
+/// the dry run is refused as <c>session_changed</c> and nothing is killed.</para>
 /// </summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
@@ -39,9 +36,8 @@ public sealed partial class DarlingMcpPlanForceTools
     }
 
     /// <summary>
-    /// The facts that decide a SQL Server or Azure kill. Times are UTC, with the server-local value the kill batch compares kept beside it.
-    /// <see cref="LoginTimeServerLocal"/> is the value the dry run matched, and the write sends it unchanged. <see cref="DatabaseId"/> is the database the
-    /// dry run read the session in; the write sends it too, so a session whose running request moved it to another database is refused by the batch.
+    /// The facts that decide a SQL Server or Azure kill. Times are UTC, with the server-local value the kill batch compares beside it. The write sends
+    /// <see cref="LoginTimeServerLocal"/> unchanged and <see cref="DatabaseId"/> too, so a session whose request moved it to another database is refused by the batch.
     /// </summary>
     internal sealed record SqlKillBinding(int SessionId, DateTime LoginTimeUtc, DateTime LoginTimeServerLocal, DateTime? LastRequestEndTimeUtc,
         DateTime? LastRequestEndTimeServerLocal, string? Status, int? OpenTransactionCount, int? DatabaseId = null);
@@ -76,14 +72,13 @@ public sealed partial class DarlingMcpPlanForceTools
 
     /// <summary>
     /// One row when the session is part of what Darling collected for the server since the request's window opened. $1 server_id, $2 request_id, $3 session id,
-    /// $4 login_time as the server's own clock stored it, $5 login_time in UTC, $6 the database an Azure SQL Database kill is aimed at, or NULL for SQL Server. The window opens a day before the request did (the lookback the request grouping uses) and the
-    /// request row is read for it, so a call whose request is unknown falls back to the last day. <c>opened_at</c> is a timestamptz, so the window start is converted
-    /// to a UTC timestamp once, whatever the session's TimeZone is; <c>collection_time</c> is a naive UTC timestamp. A head blocker counts when its stored sign-in
-    /// time is the one named, which is the value <c>get_blocking</c> hands out as blocking_login_time. A blocked session, a blocked-process report's blocked side and an
-    /// active query count by session id: the collectors store no sign-in time for them, so only a row collected at or after the named session's login counts, and a
-    /// row an earlier holder of the same id left cannot vouch for this one. The kill batch still compares the login time named with the engine's.
-    /// On Azure SQL Database one server_id covers many databases and a session id is only unique inside one, so every arm also needs the row's <c>database_name</c> to be the target
-    /// database ($6); a row with no database_name cannot be placed there and does not count. All three tables store <c>database_name</c>, so no arm goes unfiltered.
+    /// $4 login_time as the server's clock stored it, $5 login_time in UTC, $6 the Azure SQL Database the kill is aimed at, or NULL for SQL Server.
+    /// <para>The window opens a day before the request (falling back to the last day when the request is unknown). <c>opened_at</c> is a timestamptz, so the
+    /// start is converted to UTC once, while <c>collection_time</c> is a naive UTC timestamp.</para>
+    /// <para>A head blocker counts when its stored sign-in time is the one named (the <c>blocking_login_time</c> from <c>get_blocking</c>). Blocked sessions,
+    /// blocked-process reports and active queries store no sign-in time, so they count by session id and only a row collected at or after the login, so an
+    /// earlier holder of the same id cannot vouch. The kill batch still compares the login time with the engine's.</para>
+    /// <para>On Azure SQL Database a session id is unique only inside one database, so every arm also needs <c>database_name</c> to equal $6. A row with none cannot be placed.</para>
     /// </summary>
     internal const string SessionCollectedSql = @"
 WITH w AS (SELECT (COALESCE((SELECT r.opened_at FROM config.investigation_requests AS r WHERE r.request_id = $2), now()) AT TIME ZONE 'UTC') - interval '1 day' AS since)
@@ -96,9 +91,9 @@ SELECT EXISTS (SELECT 1 FROM collect.dmv_blocking_snapshots AS b, w
                WHERE q.server_id = $1 AND q.collection_time >= w.since AND q.collection_time >= $5 AND q.session_id = $3 AND ($6::text IS NULL OR q.database_name = $6))";
 
     /// <summary>
-    /// True when <see cref="SessionCollectedSql"/> finds the session. <paramref name="loginServerLocal"/> is the login time on the monitored server's own clock, the
-    /// frame <c>blocking_login_time</c> is stored in. <paramref name="loginUtc"/> is the same instant in UTC, the frame every <c>collection_time</c> is stored in
-    /// (the collector runner stamps each run with <c>DateTime.UtcNow</c> before it reads the DMV, so a row stamped at or after a login was read after it).
+    /// True when <see cref="SessionCollectedSql"/> finds the session. <paramref name="loginServerLocal"/> is the login time in the server's clock (the frame
+    /// <c>blocking_login_time</c> is stored in). <paramref name="loginUtc"/> is the same instant in UTC, the frame of every <c>collection_time</c>: the runner stamps
+    /// each run with <c>DateTime.UtcNow</c> before it reads the DMV, so a row stamped at or after a login was read after it.
     /// <paramref name="azureDatabase"/> is the Azure SQL Database the kill is aimed at, null on SQL Server.
     /// </summary>
     internal static async Task<bool> SessionIsCollectedAsync(NpgsqlDataSource owner, int serverId, Guid requestId, int sessionId, DateTime loginServerLocal, DateTime loginUtc, string? azureDatabase, CancellationToken ct)
@@ -120,9 +115,8 @@ SELECT EXISTS (SELECT 1 FROM collect.dmv_blocking_snapshots AS b, w
 
     /// <summary>
     /// One row when the backend is part of what Darling collected for a PostgreSQL server since the request's window opened (#11727). $1 server_id, $2 request_id,
-    /// $3 the backend_id the collectors store (the start second and the pid, <see cref="PostgresBackendId.Pack"/>), $4 the backend's start time in UTC. The window is the one
-    /// <see cref="SessionCollectedSql"/> uses. Both collectors store the backend_id, so a row names the pid and its start second together, and only a row collected at or
-    /// after the start counts.
+    /// $3 the backend_id the collectors store (start second and pid, <see cref="PostgresBackendId.Pack"/>), $4 the backend's start time in UTC. The window is the one
+    /// <see cref="SessionCollectedSql"/> uses. Only a row collected at or after the start counts.
     /// </summary>
     internal const string BackendCollectedSql = @"
 WITH w AS (SELECT (COALESCE((SELECT r.opened_at FROM config.investigation_requests AS r WHERE r.request_id = $2), now()) AT TIME ZONE 'UTC') - interval '1 day' AS since)
@@ -161,9 +155,8 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
 
     /// <summary>
     /// The Azure SQL Database kill's database refusals (<c>database_excluded</c>, <c>database_not_monitored</c>) as a stop the caller records and answers, or null
-    /// when the database passes (#11770). They read only the store: the server's entry and the database names Darling collected. The kill tool asks them before the
-    /// collected-session check, so a database the target may not act in is refused as such rather than as an uncollected session. <paramref name="clock"/> rides
-    /// along on the stop for a caller that has it.
+    /// when the database passes (#11770). They read only the store and are asked before the collected-session check, so a database the target may not act in is
+    /// refused as such rather than as an uncollected session.
     /// </summary>
     private static async Task<SqlKillPrepared?> AzureKillDatabaseStopAsync(NpgsqlDataSource postgres, int serverId, ServerRow row, string database,
         ServerClock? clock, CancellationToken ct)
@@ -177,11 +170,9 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
     /// <summary>
     /// Prepare step, SQL Server and Azure SQL Database: the server's clock, its settings row, the Azure database checks, the dry-run batch and, on SQL Server, the
     /// exclusion list against the database the batch read the session in.
-    /// <paramref name="postgres"/> is the store's read data source and <paramref name="owner"/> the store owner's. The caller records
-    /// <see cref="KillPrepareStop.RecordReason"/> as a refusal on its request, then answers <see cref="KillPrepareStop.FixedAnswer"/>, or renders
-    /// <see cref="KillPrepareStop.NotDone"/> with its own dry-run flag. <paramref name="knownClock"/> is the server's clock when the caller already read it.
-    /// <paramref name="azureDatabaseChecked"/> is true when the caller already ran the Azure database checks (<see cref="AzureKillDatabaseStopAsync"/>) and they
-    /// passed, so this step does not run them again (#11770).
+    /// The caller records <see cref="KillPrepareStop.RecordReason"/> as a refusal on its request, then answers <see cref="KillPrepareStop.FixedAnswer"/>, or renders
+    /// <see cref="KillPrepareStop.NotDone"/> with its own dry-run flag. <paramref name="knownClock"/> is the clock when the caller already read it.
+    /// <paramref name="azureDatabaseChecked"/> is true when the caller already ran and passed the Azure database checks (#11770).
     /// </summary>
     internal static async Task<SqlKillPrepared> PrepareKillSessionAsync(NpgsqlDataSource postgres, NpgsqlDataSource owner, ILogger logger, ServerActionPermit permit,
         int serverId, string displayName, bool azure, int sessionId, DateTime loginUtc, string? targetDatabase, CancellationToken ct, ServerClock? knownClock = null,
@@ -244,10 +235,9 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
     }
 
     /// <summary>
-    /// SQL Server: the refusal the session's current database earns, or null when the kill may go on. A database on the server's exclusion list is one
-    /// Darling does not act in (<c>database_excluded</c>). A database the remediation login cannot name (<c>DB_NAME</c> is NULL when VIEW ANY DATABASE is
-    /// denied and the login has no user there) is refused whenever the entry excludes any database (<c>session_database_unknown</c>): the kill cannot show
-    /// that the database is not an excluded one, so it does not run. With no exclusions there is nothing the name could be on, and the kill goes on.
+    /// SQL Server: the refusal the session's current database earns, or null when the kill may go on. An excluded database is refused
+    /// (<c>database_excluded</c>). A database the login cannot name (<c>DB_NAME</c> is NULL without VIEW ANY DATABASE or a user there) is refused whenever the
+    /// entry excludes any database (<c>session_database_unknown</c>), because the kill cannot show it is not an excluded one. With no exclusions the kill goes on.
     /// </summary>
     internal static AgentActionRefusal? SqlKillDatabaseRefusal(string[]? excludedDatabases, KillSessionFacts? facts, int sessionId)
     {
@@ -269,9 +259,8 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
     }
 
     /// <summary>
-    /// Write step, SQL Server and Azure SQL Database: sends the kill batch for the session the binding names. The batch checks the session id, the
-    /// login time, <c>last_request_end_time</c> and the session's <c>database_id</c> (a NULL equals only a NULL), and kills nothing when the last end
-    /// time or the database changed. The caller wraps this in its journal.
+    /// Write step, SQL Server and Azure SQL Database: sends the kill batch for the session the binding names. The batch checks the session id, login time,
+    /// <c>last_request_end_time</c> and <c>database_id</c> (a NULL equals only a NULL), and kills nothing when the end time or database changed.
     /// </summary>
     internal static Task<RemediationResult> WriteKillSessionAsync(SqlServerRemediationExecutor executor, ServerActionPermit permit, bool azure,
         SqlKillBinding binding, CancellationToken ct) =>

@@ -14,21 +14,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's typed wrappers over the Stage-2 command plane (<see cref="EnqueueCommandAsync"/> /
-/// <see cref="RunCommandAsync"/>) for the operator's imperative actions: <c>pause</c>/<c>resume</c> the whole
-/// service (the Settings window's Data Collection toggle), <c>snapshot_now</c> for one server (the "Latest
-/// Snapshot" button), <c>analyze_now</c> for one server (the Recommendations "Generate now" button), and
-/// <c>purge_now</c> fleet-wide (the Collection Health "Purge Now" button). The
-/// command TYPES match <c>DarlingCommandExecutor.ResolvePlan</c> exactly so the two ends agree; Darling.Tests
-/// pin the constants against the executor's cases.
-///
-/// <para>Each is a write (enqueue), so a read-only <c>viewer</c> seat throws
-/// <see cref="ViewerReadOnlyException"/> from <see cref="EnqueueCommandAsync"/> — correct: a read-only seat
-/// can neither pause the service nor command a capture. Pause/resume only WRITE <c>config_service.paused</c>
-/// (the service's reconcile applies it) so a 45s wait is ample; <c>snapshot_now</c>/<c>analyze_now</c> drive
-/// the running collection/analysis loop for a server and can run a full sweep, so they use a longer
-/// <see cref="ImperativeCommandTimeout"/>. <c>snapshot_now</c> runs EVEN WHILE PAUSED (explicit operator
-/// intent — the service honors it), so the button stays enabled while paused.</para>
+/// The viewer's typed wrappers over the command plane (<see cref="EnqueueCommandAsync"/>, <see cref="RunCommandAsync"/>) for
+/// operator actions: <c>pause</c>/<c>resume</c> the service (Settings Data Collection toggle), <c>snapshot_now</c> and
+/// <c>analyze_now</c> for one server ("Latest Snapshot", Recommendations "Generate now") and fleet-wide <c>purge_now</c>
+/// (Collection Health "Purge Now"). Command types match <c>DarlingCommandExecutor.ResolvePlan</c>, and Darling.Tests pin
+/// the constants against the executor's cases.
+/// <para>Each enqueue is a write, so a read-only <c>viewer</c> seat throws <see cref="ViewerReadOnlyException"/>. Pause/resume
+/// only write <c>config_service.paused</c> (the service's reconcile applies it), so a 45s wait is ample.
+/// <c>snapshot_now</c> and <c>analyze_now</c> can run a full sweep, so they use the longer <see cref="ImperativeCommandTimeout"/>.
+/// <c>snapshot_now</c> runs even while paused (explicit operator intent), so its button stays enabled.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -73,13 +67,11 @@ public sealed partial class ViewerDataService
     public Task<CommandResult?> RequestAnalyzeNowAsync(int serverId, CancellationToken cancellationToken = default) =>
         RunCommandAsync(CommandAnalyzeNow, serverId, argsJson: null, RequestedBy(), ImperativeCommandTimeout, cancellationToken);
 
-    /// <summary>Enqueues a <c>purge_now</c> (start the retention purge over the shared store now) and waits for
-    /// the terminal result. A current service starts the purge in the background, paced, and answers at once with
-    /// <c>started</c> or <c>alreadyRunning</c> (#4825); an older one runs it inline and answers with the totals.
-    /// Fleet-wide over the shared tables, so NO server id. <paramref
-    /// name="customRetentionDays"/> (when set) purges every collector to that horizon instead of the configured
-    /// fleet retention; null = the configured horizons. Returns null on timeout. Read-only seats throw
-    /// <see cref="ViewerReadOnlyException"/> (a purge is a config-write command, like Pause).</summary>
+    /// <summary>Enqueues a <c>purge_now</c> (the retention purge over the shared store) and waits for the terminal result. A
+    /// current service starts the purge in the background, paced, and answers at once with <c>started</c> or
+    /// <c>alreadyRunning</c> (#4825). An older one runs it inline and answers with the totals. Fleet-wide, so no server id.
+    /// <paramref name="customRetentionDays"/>, when set, purges every collector to that horizon instead of the configured
+    /// retention. Returns null on timeout. Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
     public Task<CommandResult?> RequestPurgeNowAsync(int? customRetentionDays = null, CancellationToken cancellationToken = default)
     {
         var argsJson = customRetentionDays is int days ? BuildPurgeNowArgs(days) : null;

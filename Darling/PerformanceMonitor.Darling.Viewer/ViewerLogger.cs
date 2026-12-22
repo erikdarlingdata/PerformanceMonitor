@@ -7,31 +7,24 @@
  */
 
 using System;
-using System.Collections.Concurrent;
 using System.IO;
-using System.Text;
 using System.Threading;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's minimal file-based application logger — a faithful port of Lite's front-end
-/// <c>AppLogger</c> (buffered, thread-safe, daily-rotated), added so the sidebar's "View Log" /
-/// "Open Log Folder" buttons have a real target. Before this the viewer wrote no application log of
-/// its own (diagnostics went to <see cref="System.Diagnostics.Debug"/> output), which is invisible to
-/// an operator collecting logs for a bug report. Writes one file per day under the viewer's per-user
-/// directory (%APPDATA%\PerformanceMonitorDarling\logs\darling-viewer_yyyyMMdd.log) — the same
-/// Darling-branded Roaming folder <see cref="ViewerPreferencesStore"/> and
-/// <see cref="ViewerAppSettingsStore"/> already use — so all viewer state sits in one place.
+/// The viewer's minimal file-based application logger, a port of Lite's front-end <c>AppLogger</c> (buffered, thread-safe,
+/// daily-rotated). Writes one file per day under %APPDATA%\PerformanceMonitorDarling\logs\darling-viewer_yyyyMMdd.log, the same
+/// Roaming folder <see cref="ViewerPreferencesStore"/> and <see cref="ViewerAppSettingsStore"/> use.
 /// </summary>
 public static class ViewerLogger
 {
-    private static readonly ConcurrentQueue<string> s_buffer = new();
+    private static readonly SharedLogFile s_logFile = new(message => FormatLine("WARN", "ViewerLogger", message));
     private static readonly Timer s_flushTimer;
     private static string s_logDirectory = "";
     private static bool s_initialized;
-    private static readonly object s_flushLock = new();
 
     static ViewerLogger()
     {
@@ -45,9 +38,8 @@ public static class ViewerLogger
         "logs");
 
     /// <summary>
-    /// Points the logger at a directory (default <see cref="DefaultLogDirectory"/>) and starts the 5-second
-    /// flush timer. Safe to call once on startup; a failure to create the directory leaves the logger a
-    /// silent no-op rather than crashing the app.
+    /// Points the logger at a directory (default <see cref="DefaultLogDirectory"/>) and starts the flush timer. A failure to create
+    /// the directory leaves the logger a silent no-op rather than crashing the app.
     /// </summary>
     public static void Initialize(string? logDirectory = null)
     {
@@ -98,10 +90,8 @@ public static class ViewerLogger
     }
 
     /// <summary>
-    /// The one sink every method here, an exception's <c>Stack:</c> and <c>Inner[...]</c> lines included, funnels through. The
-    /// whole assembled line is cleaned with the rule Lite's <c>AppLogger</c> and Darling's file log apply
-    /// (<see cref="LogLineText.Clean"/>, #9768): a message's continuation lines are written indented rather than in column 0,
-    /// and any other control character a server's text carries is written as '.', so no text can start a forged entry.
+    /// The one sink every method here funnels through. The whole line is cleaned with <see cref="LogLineText.Clean"/> (#9768):
+    /// continuation lines are indented and other control characters written as '.', so no text can start a forged entry.
     /// </summary>
     private static void Log(string level, string source, string message)
     {
@@ -110,38 +100,27 @@ public static class ViewerLogger
             return;
         }
 
-        s_buffer.Enqueue(LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}"));
+        s_logFile.Enqueue(FormatLine(level, source, message));
     }
 
-    /// <summary>Drains the buffer to today's log file. Serialized so the timer and shutdown never collide.</summary>
+    private static string FormatLine(string level, string source, string message) =>
+        LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}");
+
+    /// <summary>Appends the buffer to today's log file. A failed write keeps its lines for the next flush (#12590).</summary>
     public static void Flush()
     {
-        if (!s_initialized || s_buffer.IsEmpty)
-        {
-            return;
-        }
+        if (!s_initialized || s_logFile.HasNothingToWrite) return;
 
-        lock (s_flushLock)
-        {
-            try
-            {
-                var sb = new StringBuilder();
-                while (s_buffer.TryDequeue(out var line))
-                {
-                    sb.AppendLine(line);
-                }
+        s_logFile.Write(GetCurrentLogFile());
+    }
 
-                if (sb.Length > 0)
-                {
-                    /* #4281 review: AppendAllText's strict UTF-8 encoder throws on a lone surrogate, dropping the whole batch. */
-                    File.AppendAllText(GetCurrentLogFile(), sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                }
-            }
-            catch
-            {
-                /* Never let a logging failure crash the app. */
-            }
-        }
+    /// <summary><see cref="Flush"/> for a process about to exit: a failed write is tried again, because there is no
+    /// next flush (#12590). It waits for a flush that is mid-write.</summary>
+    public static void FlushBeforeExit()
+    {
+        if (!s_initialized) return;
+
+        s_logFile.WriteBeforeExit(GetCurrentLogFile());
     }
 
     /// <summary>Stops the flush timer, writes what is queued and stops logging until the next <see cref="Initialize"/>. The timer is
@@ -150,7 +129,7 @@ public static class ViewerLogger
     public static void Shutdown()
     {
         s_flushTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        Flush();
+        FlushBeforeExit();
         s_initialized = false;
     }
 

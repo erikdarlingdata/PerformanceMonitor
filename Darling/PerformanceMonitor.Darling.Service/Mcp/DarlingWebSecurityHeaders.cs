@@ -18,48 +18,29 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Stamps the browser-facing headers on EVERY response the web host sends: the HTML shell, a static asset, an
-/// API JSON reply, and every refusal or error page. It registers the stamp with <c>OnStarting</c>, so it
-/// decides nothing about the request (no refusal, no read of the body) and it still lands on a response a gate
-/// or the failure observer writes after this middleware has returned.
+/// Stamps browser headers on every response, refusals and error pages included, through <c>OnStarting</c>, so a response a
+/// gate or failure observer writes later still gets them.
 ///
-/// <para><b>The policy matches the single-page app as shipped.</b> The shell loads one module script and four
-/// stylesheets from its own origin, talks only to its own origin (<c>fetch</c> to <c>/api/*</c>), and
-/// builds every other piece of markup in script. The directives, and the one place each loosens the strictest
-/// form, are:</para>
+/// <para>The policy matches the single-page app (own-origin script, styles and <c>/api/*</c> fetches, no inline script or
+/// <c>eval</c>). Where it loosens:</para>
 /// <list type="bullet">
-/// <item><c>default-src 'self'</c>: nothing loads from another origin.</item>
-/// <item><c>script-src 'self'</c>: no inline script, no <c>eval</c>. The pre-sign-in pages that must carry a
-/// small inline script (the login form, the signed-in landing page) get a policy of their own through
-/// <see cref="PolicyForInlinePage"/>: the same policy with the SHA-256 of exactly the inline blocks that page
-/// holds, so a block is allowed by its text and nothing else inline is.</item>
-/// <item><c>style-src 'self'</c> plus <c>style-src-attr 'unsafe-inline'</c>: style blocks and stylesheets are
-/// same-origin only, but the page sets <c>style="..."</c> attributes on elements it builds (chart sizes, hidden
-/// markers, colour swatches), and an inline style attribute cannot run script. Only the attribute form is
-/// loosened.</item>
-/// <item><c>img-src 'self' data:</c>: the notification-bell icon in <c>css/app.css</c> is a <c>data:</c> SVG
-/// mask, and the chart image export draws its SVG from a <c>data:</c> URL.</item>
-/// <item><c>connect-src 'self'</c>: the page fetches only its own <c>/api/*</c>.</item>
-/// <item><c>object-src 'none'</c>, <c>base-uri 'none'</c>: no plugin content, no <c>&lt;base&gt;</c>.</item>
-/// <item><c>form-action 'self'</c>: the login form submits to the same address.</item>
-/// <item><c>frame-ancestors 'none'</c> (with <c>X-Frame-Options: DENY</c> for browsers that read only that
-/// one): the dashboard is never shown inside another page.</item>
+/// <item>Pre-sign-in pages with inline blocks get <see cref="PolicyForInlinePage"/>, which adds exactly their hashes.</item>
+/// <item><c>style-src-attr 'unsafe-inline'</c>: built elements set <c>style</c> attributes, which cannot run script.</item>
+/// <item><c>img-src data:</c>: the bell icon in <c>css/app.css</c> and chart image export.</item>
 /// </list>
 ///
-/// <para>A browser download made from a <c>blob:</c> link (plan, CSV and chart exports) is a navigation, which
-/// none of these directives govern, so <c>blob:</c> is not listed.</para>
+/// <para><c>X-Frame-Options: DENY</c> repeats <c>frame-ancestors 'none'</c> for browsers that read only that.
+/// <c>blob:</c> downloads are navigations these directives do not govern, so it is not listed.</para>
 /// </summary>
 internal sealed class DarlingWebSecurityHeaders
 {
     internal const string ContentSecurityPolicyHeader = "Content-Security-Policy";
 
-    /// <summary>One year of HSTS, no subdomains, sent only when <c>web.network.hsts</c> is true (it is off by
-    /// default, because a browser keeps it for a year and it cannot be recalled). HSTS is kept per HOST NAME and ignores the port (RFC 6797):
-    /// once a browser has reached the dashboard over HTTPS by name, it uses HTTPS for every port of that same
-    /// name for a year, including any other service on that name that speaks plain HTTP. It covers no
-    /// subdomain, because <c>includeSubDomains</c> is not sent. Sent only on a response to a request that came
-    /// over HTTPS (the connection's own scheme, or a configured proxy's forwarded scheme): over plain HTTP a
-    /// browser ignores it, and the loopback listeners are plain HTTP by design.</summary>
+    /// <summary>One year of HSTS, no subdomains, sent only when <c>web.network.hsts</c> is true (off by default, because
+    /// a browser keeps it for a year and it cannot be recalled). HSTS is per host name and ignores the port (RFC 6797):
+    /// once a browser has reached the dashboard over HTTPS by name, it uses HTTPS for every port of that name, including
+    /// another service speaking plain HTTP. Sent only on a response to an HTTPS request (the connection's scheme, or a
+    /// configured proxy's forwarded scheme). A browser ignores it over plain HTTP, and the loopback listeners are plain.</summary>
     internal const string StrictTransportSecurityValue = "max-age=31536000";
 
     internal const string ContentSecurityPolicy =
@@ -129,11 +110,10 @@ internal sealed class DarlingWebSecurityHeaders
     }
 
     /// <summary>
-    /// Whether a browser treats the request's origin as trustworthy (a "potentially trustworthy origin" in the Secure
-    /// Contexts specification), which is the only place it honours <c>Cross-Origin-Opener-Policy</c>: https (the
-    /// connection's own scheme, or a configured proxy's forwarded scheme), or a loopback host (<c>localhost</c>,
-    /// <c>127.0.0.1</c>, <c>::1</c>), which a browser treats as secure over plain http. The loopback listeners are
-    /// plain http by design, so the policy still reaches the default dashboard address.
+    /// Whether a browser treats the request's origin as trustworthy (Secure Contexts), the only place it honours
+    /// <c>Cross-Origin-Opener-Policy</c>: https (the connection's scheme, or a configured proxy's forwarded scheme), or a
+    /// loopback host (<c>localhost</c>, <c>127.0.0.1</c>, <c>::1</c>) over plain http. The loopback listeners are plain
+    /// http, so the policy still reaches the default dashboard address.
     /// </summary>
     internal static bool IsTrustworthyOrigin(HttpRequest request)
     {
@@ -147,19 +127,15 @@ internal sealed class DarlingWebSecurityHeaders
     }
 
     /// <summary>
-    /// #8323: <see cref="IsTrustworthyOrigin(HttpRequest)"/> judged together with the configured public origin
-    /// (<c>web.publicBaseUrl</c>), when there is one: the header is sent only when BOTH are trustworthy.
+    /// <see cref="IsTrustworthyOrigin(HttpRequest)"/> plus the configured <c>web.publicBaseUrl</c>, when set: the header is sent
+    /// only when both are trustworthy (#8323).
     ///
-    /// <para>Behind a reverse proxy that rewrites <c>Host</c> to its upstream address (nginx's <c>proxy_pass</c> does by
-    /// default), the service sees <c>Host: 127.0.0.1:port</c> for every browser on the LAN, so the request alone reads as
-    /// trustworthy while the browser's own origin, the proxy's plain-http name, is what decides whether the header is
-    /// honoured. <paramref name="publicOrigin"/> is that name, so a plain-http public origin withholds the header whatever
-    /// <c>Host</c> says. The other way round, a browser that reaches the network listener directly over plain http at a
-    /// LAN address is untrustworthy whatever the public origin says, so the request side keeps its own veto.</para>
+    /// <para>A proxy that rewrites <c>Host</c> to its upstream (nginx <c>proxy_pass</c> by default) makes every LAN browser look
+    /// like loopback, while the proxy's plain-http name decides what the browser honours. A plain-http LAN request is
+    /// untrustworthy whatever the public origin says.</para>
     ///
-    /// <para>A trusted proxy's forwarded scheme and host (<c>web.network.trustedProxies</c>, the forwarded-headers middleware
-    /// ahead of this one) have already replaced the request's own by the time this runs, so they are what the request side
-    /// judges. A forwarded header from any other address is never read, by that middleware or here.</para>
+    /// <para>A trusted proxy's forwarded scheme and host have already replaced the request's own. Other forwarded headers are
+    /// never read.</para>
     /// </summary>
     internal static bool IsTrustworthyOrigin(HttpRequest request, Uri? publicOrigin) =>
         IsTrustworthyOrigin(request) && (publicOrigin is null || IsTrustworthyPublicOrigin(publicOrigin));
@@ -195,16 +171,9 @@ internal sealed class DarlingWebSecurityHeaders
     }
 
     /// <summary>
-    /// The default policy with the SHA-256 of every inline <c>&lt;script&gt;</c> and <c>&lt;style&gt;</c> block
-    /// in <paramref name="html"/> added to <c>script-src</c> and <c>style-src</c>. A browser compares the hash
-    /// with the block's exact text, so the pages that build their own markup (the login form and the
-    /// signed-in landing page, which render before the gated stylesheets and scripts are reachable) keep
-    /// working while every other inline block stays blocked.
-    ///
-    /// <para>A browser hashes a block's text after its HTML parser has turned every line ending into LF, so the
-    /// hash is taken over the LF form of the text, whatever line endings the source file was checked out with.
-    /// Call this once per page, on constant text, and keep the result: the policy never depends on a value
-    /// put into a particular response.</para>
+    /// The default policy plus the SHA-256 of every inline <c>&lt;script&gt;</c> and <c>&lt;style&gt;</c> block in
+    /// <paramref name="html"/>, so only those inline blocks run. The hash is over the LF form, since the browser's parser
+    /// normalizes line endings first. Call once per page on constant text and keep the result.
     /// </summary>
     internal static string PolicyForInlinePage(string html)
     {

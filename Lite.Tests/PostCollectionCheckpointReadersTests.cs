@@ -7,12 +7,9 @@
  */
 
 using System;
-using System.Collections.Concurrent;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -20,9 +17,10 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11264: the CHECKPOINT after a collection round used to hold the store's write lock for the whole statement, so every UI read that started
-/// inside it waited it out (field hold: about 1.4 s typical, up to 7.3 s). It now holds the checkpoint lock, which keeps every writer out and lets
-/// reads run beside it. These tests hold the CHECKPOINT open at a gate inside its hold, so the order of events is the test's, not the machine's.
+/// #12041: DuckDB 1.5.6 on Windows can cut the database file short when a read runs beside the truncate that ends a CHECKPOINT (duckdb#29206).
+/// #11264 let reads run beside the post-collection CHECKPOINT, and a field store was cut that way and lost. The CHECKPOINT holds the write lock
+/// again, so no read starts inside it. These tests hold the CHECKPOINT open at a gate inside its hold, so the order of events is the test's,
+/// not the machine's.
 ///
 /// <para>In the reset-gate collection because the write lock is one per process: a test that takes it with a timeout should not run beside the
 /// tests that hold a read lock for a moment.</para>
@@ -61,26 +59,30 @@ public sealed class PostCollectionCheckpointReadersTests : IDisposable
     }
 
     [Fact]
-    public async Task AReadStartedInsideTheCheckpointHold_FinishesBeforeTheHoldEnds()
+    public async Task AReadStartedInsideTheCheckpointHold_WaitsForTheHoldAndDoesNotRunBesideIt()
     {
         var collector = await OpenAsync();
         var data = new LocalDataService(_duckDb!);
         var (checkpoint, gate) = await CheckpointHeldOpenAsync(collector);
+        Task read;
         try
         {
-            var read = Task.Run(() => data.ReadRunningJobsAsync(serverId: 1));
-
-            /* The CHECKPOINT is held at the gate, so the read finishing at all means it did not wait for the hold. On a build whose CHECKPOINT holds
-               the write lock, the read waits for a gate that opens only after this wait, so the wait times out and the test fails. */
-            var finished = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
-            Assert.True(ReferenceEquals(finished, read), "a read that started inside the CHECKPOINT's hold was still waiting 30 seconds later");
-            await read;
+            /* The Running Jobs read says the store is busy when its read lock is refused for 150 ms, then goes on waiting for it. The CHECKPOINT
+               is held at the gate, which opens only after the notice, so a read that finishes first was let in beside the statement: that is
+               the #11264 behaviour, and a read on an empty store finishes in milliseconds on it. */
+            var busy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            read = Task.Run(() => data.ReadRunningJobsAsync(serverId: 1, onStoreBusy: () => busy.TrySetResult()));
+            var first = await Task.WhenAny(read, busy.Task, Task.Delay(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            Assert.True(ReferenceEquals(first, busy.Task), "a read started inside the CHECKPOINT's hold was not made to wait for it");
+            Assert.False(read.IsCompleted, "a read finished inside the CHECKPOINT's hold");
         }
         finally
         {
             gate.Set();
         }
 
+        /* The hold ended, so the read gets its lock and finishes. */
+        await read.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.True(await checkpoint);
     }
 
@@ -103,133 +105,5 @@ public sealed class PostCollectionCheckpointReadersTests : IDisposable
 
         /* The lock is thread-affine, so the writer takes it and lets it go on the one thread. */
         await Task.Run(() => { using var writeLock = _duckDb!.AcquireWriteLock(TimeSpan.FromSeconds(30)); });
-    }
-
-    /// <summary>
-    /// The write lock came off this statement because the engine's checkpoint does not need the readers gone. This runs reads through checkpoints
-    /// that follow appends and DELETEs (the archive's shape: the write lock covers the DELETE, the next CHECKPOINT writes it out), with a second
-    /// table taking appends beside them, and fails on any read that errors or sees a torn snapshot. It passes on the write lock as well, because
-    /// it guards the new overlap: it goes red if a DuckDB bump brings back the "Reached the end of the file" failure #218 feared.
-    /// </summary>
-    [Fact]
-    public async Task ReadsRunningThroughCheckpoints_AfterAppendsAndDeletes_NeverFailOrSeeATornSnapshot()
-    {
-        const int Blocks = 12;
-        const int BlockRows = 20_000;
-        const int PadLength = 200;
-        var collector = await OpenAsync();
-        using (var setupLock = _duckDb!.AcquireWriteLock(TimeSpan.FromSeconds(30)))
-        using (var setup = _duckDb.CreateConnection())
-        {
-            await setup.OpenAsync(TestContext.Current.CancellationToken);
-            foreach (var sql in new[] { "CREATE TABLE ckpt_probe (id BIGINT, pad VARCHAR)", "CREATE TABLE ckpt_side (n BIGINT)" })
-            {
-                using var create = setup.CreateCommand();
-                create.CommandText = sql;
-                await create.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-            }
-        }
-
-        var done = new CancellationTokenSource();
-        var failures = new ConcurrentQueue<string>();
-        long reads = 0;
-        long sideAppends = 0;
-
-        Task Reader() => Task.Run(async () =>
-        {
-            while (!done.IsCancellationRequested)
-            {
-                try
-                {
-                    using var readLock = _duckDb!.AcquireReadLock();
-                    using var conn = _duckDb.CreateConnection();
-                    await conn.OpenAsync();
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "SELECT count(*), min(id), max(id), sum(id), sum(length(pad)) FROM ckpt_probe";
-                    using var reader = await cmd.ExecuteReaderAsync();
-                    Assert.True(await reader.ReadAsync());
-                    var count = reader.GetInt64(0);
-                    if (count > 0)
-                    {
-                        var lo = reader.GetInt64(1);
-                        var hi = reader.GetInt64(2);
-                        var expectedSum = (lo + hi) * count / 2;
-                        if (hi - lo + 1 != count || count % BlockRows != 0 || reader.GetInt64(3) != expectedSum || reader.GetInt64(4) != count * PadLength)
-                        {
-                            failures.Enqueue($"a torn snapshot: {count} rows, ids {lo} to {hi}, sum {reader.GetInt64(3)}, pad total {reader.GetInt64(4)}");
-                        }
-                    }
-
-                    Interlocked.Increment(ref reads);
-                }
-                catch (Exception ex)
-                {
-                    failures.Enqueue("a read failed: " + ex.Message);
-                }
-            }
-        });
-
-        var appender = Task.Run(async () =>
-        {
-            while (!done.IsCancellationRequested)
-            {
-                try
-                {
-                    using var readLock = _duckDb!.AcquireReadLock();
-                    using var conn = _duckDb.CreateConnection();
-                    await conn.OpenAsync();
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "INSERT INTO ckpt_side SELECT range FROM range(100)";
-                    await cmd.ExecuteNonQueryAsync();
-                    Interlocked.Increment(ref sideAppends);
-                }
-                catch (Exception ex)
-                {
-                    failures.Enqueue("a side append failed: " + ex.Message);
-                }
-            }
-        });
-
-        var readers = new[] { Reader(), Reader(), Reader() };
-        try
-        {
-            for (var block = 0; block < Blocks; block++)
-            {
-                using (var readLock = _duckDb!.AcquireReadLock())
-                using (var conn = _duckDb.CreateConnection())
-                {
-                    await conn.OpenAsync(TestContext.Current.CancellationToken);
-                    using var insert = conn.CreateCommand();
-                    insert.CommandText = $"INSERT INTO ckpt_probe SELECT {block} * {BlockRows} + range, repeat('p', {PadLength}) FROM range({BlockRows})";
-                    await insert.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-                }
-
-                if (block % 3 == 2)
-                {
-                    using var writeLock = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(60));
-                    using var conn = _duckDb.CreateConnection();
-                    await conn.OpenAsync(TestContext.Current.CancellationToken);
-                    using var delete = conn.CreateCommand();
-                    delete.CommandText = $"DELETE FROM ckpt_probe WHERE id < {(block - 1) * BlockRows}";
-                    await delete.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-                }
-
-                Assert.True(await collector.RunPostCollectionCheckpointAsync(TimeSpan.FromSeconds(60), CancellationToken.None), "a CHECKPOINT beside readers did not run");
-            }
-        }
-        finally
-        {
-            done.Cancel();
-            await Task.WhenAll(readers.Append(appender));
-        }
-
-        Assert.Empty(failures);
-        Assert.True(Interlocked.Read(ref reads) > 0, "no read ran beside the checkpoints");
-        using var finalLock = _duckDb!.AcquireReadLock();
-        using var finalConn = _duckDb.CreateConnection();
-        await finalConn.OpenAsync(TestContext.Current.CancellationToken);
-        using var side = finalConn.CreateCommand();
-        side.CommandText = "SELECT count(*) FROM ckpt_side";
-        Assert.Equal(Interlocked.Read(ref sideAppends) * 100, Convert.ToInt64(await side.ExecuteScalarAsync(TestContext.Current.CancellationToken)));
     }
 }

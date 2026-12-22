@@ -7,17 +7,8 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Greedy traversal engine that builds analysis stories from scored facts
-/// and the relationship graph.
-///
-/// Algorithm:
-/// 1. Start at the highest-severity fact as entry point
-/// 2. Evaluate all edge predicates from current node
-/// 3. Follow edge to highest-severity destination (that hasn't been visited)
-/// 4. Repeat until leaf (no active edges or all destinations visited)
-/// 5. The path IS the story
-/// 6. Mark traversed facts as consumed, repeat from next highest-severity
-/// 7. Stop when remaining facts are below 0.5 severity
+/// Greedy traversal engine: roots a story at the highest-severity fact and follows the highest-severity unvisited edge
+/// to a leaf. Traversed facts are consumed and it repeats until severity falls below 0.5.
 /// </summary>
 public class InferenceEngine
 {
@@ -30,13 +21,9 @@ public class InferenceEngine
     internal const int MaxPathDepth = 10;
 
     /// <summary>
-    /// Config-advisory fact keys that root a finding at ANY positive severity, bypassing the
-    /// MinimumSeverityThreshold. A standing misconfiguration (RCSI off, auto-shrink on, MAXDOP at
-    /// a silly default) is an advisory the operator should see regardless of current load — unlike
-    /// an incident fact, which must clear 0.5 to be worth surfacing. The existing severity-ordered
-    /// <c>consumed</c> traversal still suppresses duplicates: a higher-severity incident story that
-    /// consumes the config fact (e.g. CXPACKET → CONFIG_MAXDOP, or LCK_M_S → DB_CONFIG) wins, and
-    /// only an UN-consumed config fact roots a standalone recommendation.
+    /// Config-advisory fact keys that root a finding at any positive severity, bypassing MinimumSeverityThreshold. A
+    /// higher-severity incident story that consumes the config fact (CXPACKET to CONFIG_MAXDOP) wins, so only an
+    /// unconsumed one roots a standalone recommendation.
     /// </summary>
     private static readonly HashSet<string> ConfigAdvisoryRootKeys = new(StringComparer.Ordinal)
     {
@@ -68,20 +55,13 @@ public class InferenceEngine
         // missing indexes and actionable plan warnings each root their own standalone advisory card.
         "MISSING_INDEX",
         "PLAN_WARNING",
-        // Tier-2: plan-cache single-use bloat is a STANDING cache-composition state (not a momentary
-        // incident), so it roots its own standalone advisory card at any positive severity — it should
-        // surface on a quiet, healthy server the same way a standing misconfig does. The FactScorer only
-        // scores it at >= 0.5 (MEDIUM+) behind a size guard, so this is belt-and-suspenders with the 0.5
-        // incident threshold, and keeps the standing-state key in the same rooting set as the others.
+        // Tier-2: plan-cache single-use bloat is a standing cache-composition state, so it roots its own advisory card at
+        // any positive severity, like a standing misconfig. FactScorer scores it at >= 0.5 behind a size guard.
         "PLAN_CACHE_BLOAT",
-        // #3653 A10 (Q2): a server configuration change observed inside the pass window, with the ±4 h
-        // before/after compare frozen on the fact. Rooted at ConfigChangeAttribution.InformationSeverity
-        // (0.25) — INFO by the readers' band table, below every standing-misconfiguration advisory — so
-        // it can NEVER reach the 0.5 incident threshold and must be listed here to become a story at all.
-        // Explicitly, not by a prefix rule: the fact is built after ScoreAll (the scorer would zero an
-        // unknown "config" key) with its severity preset, and this line is the one that says "and it
-        // roots". It has no graph edges, so it is always a one-node story and its own incident; the
-        // finding attributes, it does not accuse, and nothing folds onto it.
+        // #3653 A10 (Q2): a server configuration change observed inside the pass window, with the +-4 h before/after
+        // compare frozen on the fact. Rooted at ConfigChangeAttribution.InformationSeverity (0.25), below the 0.5 incident
+        // threshold, so it must be listed here to become a story. The fact is built after ScoreAll with its severity
+        // preset. It has no graph edges, so it is always a one-node story and its own incident.
         ConfigChangeAttribution.FactKey,
     };
 
@@ -104,11 +84,9 @@ public class InferenceEngine
             .ToFactLookup();
         var consumed = new HashSet<string>();
 
-        // Process facts in severity order. Incident facts must clear the 0.5 threshold to root;
-        // config-advisory facts (DB_CONFIG/SERVER_CONFIG) root at any positive severity so a
-        // standing misconfig surfaces on a quiet, healthy server (it would otherwise never reach
-        // 0.5 without contention — e.g. RCSI-off is base 0.3). Severity ordering + `consumed`
-        // (below) keep an incident story from being shadowed by, or duplicating, its config leaf.
+        // Process facts in severity order. Incident facts must clear 0.5 to root. Config-advisory facts root at any
+        // positive severity so a standing misconfig (RCSI-off is base 0.3) surfaces on a quiet server. Severity ordering
+        // and `consumed` keep an incident story from being shadowed by, or duplicating, its config leaf.
         /* #3542: the PostgreSQL-target advisory roots live in PgTargetFactKeys.ConfigAdvisoryRoots (the
            CONFIG_PG_* convention checks and the pg_posture keys, D5/D6) and are consulted through this one
            delegating check, so the content lanes register a root in the shared keys file and never edit
@@ -202,75 +180,29 @@ public class InferenceEngine
     }
 
     /// <summary>
-    /// Whether a fact key roots a standalone advisory card at ANY positive severity — the union of this engine's
-    /// <see cref="ConfigAdvisoryRootKeys"/> and the PostgreSQL-target arm
-    /// (<see cref="PgTargetFactKeys.IsConfigAdvisoryRoot"/>). This is the ENTRY-POINT question only: may this fact
-    /// root below the 0.5 incident line? <see cref="IsConfigAdvisoryFact"/> is the different, wider question the
-    /// side-leaf sweep asks.
+    /// Whether a fact key roots a standalone advisory card at any positive severity: this engine's
+    /// <see cref="ConfigAdvisoryRootKeys"/> plus the PostgreSQL arm (<see cref="PgTargetFactKeys.IsConfigAdvisoryRoot"/>).
+    /// Entry point only: <see cref="IsConfigAdvisoryFact"/> is the wider question the side-leaf sweep asks.
     /// </summary>
     internal static bool IsConfigAdvisoryRoot(string key) =>
         ConfigAdvisoryRootKeys.Contains(key) || PgTargetFactKeys.IsConfigAdvisoryRoot(key);
 
     /// <summary>
-    /// Whether a fact is a CONFIG ADVISORY — a standing setting whose card recommends changing a knob — as opposed
-    /// to an incident fact, which reports something that happened. This is the class
-    /// <see cref="SweepSideLeaves"/> may consume, and it is deliberately WIDER than
-    /// <see cref="IsConfigAdvisoryRoot"/>.
-    ///
-    /// <para><b>Why the two differ, which is the subtle part of this change.</b> The root set answers "may this
-    /// fact root BELOW 0.5?" and its membership follows D5: a CONVENTION check (a knob at its shipped default) may
-    /// root a card on a quiet server; an EVIDENCE-gated check (<c>work_mem</c>, <c>maintenance_work_mem</c>) may
-    /// not, because it scores above zero only when its workload co-fire exists. But an evidence-gated knob that
-    /// DID get its evidence is exactly the orphan this lane exists to fix:
-    /// <c>CONFIG_PG_MAINT_WORK_MEM</c> takes the 0.4 advisory base from the stamped backlog ratio and the backlog
-    /// co-fire amplifier lifts it to 0.6 — past the ORDINARY 0.5 threshold — so it roots its own one-node card
-    /// without ever consulting the advisory-root set, which is why the defect in the face shows that key and not a
-    /// convention one. Testing membership of the root set here would have missed the reported scenario entirely.</para>
-    ///
-    /// <para><b>The test used instead, and why it is safe.</b> An advisory fact is one whose SOURCE is a
-    /// settings source — <see cref="PgTargetSources.ConfigSource"/> (<c>pg_config</c>),
-    /// <see cref="PgTargetSources.PostureSource"/> (<c>pg_posture</c>), or the SQL Server <c>config</c> /
-    /// <c>database_config</c> collectors — UNION the advisory-root set, which catches the keys whose card is an
-    /// advisory but whose fact rides a measurement source (<c>MISSING_INDEX</c> and <c>PLAN_WARNING</c> on
-    /// <c>queries</c>, <c>PLAN_CACHE_BLOAT</c> on <c>memory</c>, <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> on
-    /// <c>pg_vacuum</c>). A source is the collector's own statement about what kind of thing it read, so this
-    /// cannot drift the way a hand-maintained key list does — and it cannot capture an incident by accident: no
-    /// measured symptom is emitted on a settings source (verified over every emission site).</para>
+    /// Whether a fact is a config advisory (a standing setting whose card recommends changing a knob), the class
+    /// <see cref="SweepSideLeaves"/> may consume. Wider than <see cref="IsConfigAdvisoryRoot"/>: an evidence-gated knob
+    /// such as <c>CONFIG_PG_MAINT_WORK_MEM</c> can root a one-node card once its evidence lifts it. The test is by
+    /// source (a settings source, or an advisory-root key on a measurement source) because a source cannot drift like a key list.
     /// </summary>
     private static bool IsConfigAdvisoryFact(Fact fact) =>
         FactKinds.IsSettingsSource(fact.Source)
         || IsConfigAdvisoryRoot(fact.Key);
 
     /// <summary>
-    /// Collects the CONFIG-ADVISORY facts that hang off any node on <paramref name="path"/> by an ACTIVE edge the
-    /// greedy walk did not follow, and marks them consumed so they no longer root a card of their own (#3691).
-    ///
-    /// <para><b>The defect this closes.</b> <see cref="Traverse"/> follows the SINGLE highest-severity active edge
-    /// from each node. A node mid-path can have two: the vacuum backlog reaches the wraparound trend (higher, and
-    /// the rest of the chain behind it) and also <c>CONFIG_PG_MAINT_WORK_MEM</c> — the dead-tuple memory that bounds
-    /// how much of the backlog one pass can clear, i.e. the lever that would relieve the very thing the story is
-    /// about. The walk never visits the lever, so nothing consumes it, and because a config-advisory key roots at
-    /// any positive severity (<see cref="IsConfigAdvisoryRoot"/>) it then rooted its own one-node story at 0.6 NEXT
-    /// TO the incident. The reader saw two cards where the truth is one story with a lever.</para>
-    ///
-    /// <para><b>Why only config-advisory destinations</b> (<see cref="IsConfigAdvisoryFact"/>, whose doc explains
-    /// why that test is by SOURCE and not by advisory-root membership). An incident-class side destination is a
-    /// DIFFERENT story that must keep its own root — it has its own symptom, its own advice and its own occurrence
-    /// history, and <see cref="ClusterIntoIncidents"/> is the mechanism that re-merges it into one incident without
-    /// taking its card away. A config advisory has no incident of its own: it is a standing setting whose whole
-    /// claim to a card was that nobody else had said it. Widening this to any destination would silently delete
-    /// findings, which is why the class test is the one thing in this method that must not be loosened casually.</para>
-    ///
-    /// <para><b>What it does not do.</b> It does not extend the path (the story's
-    /// <see cref="AnalysisStory.StoryPath"/> and its hash are untouched, so incident identity is stable and every
-    /// existing pin holds), it does not lift severity or confidence (context, not corroboration), and it follows no
-    /// edges OUT of a side leaf — a lever is a leaf by construction, and a walk from it would be the second path
-    /// this method exists to avoid inventing. Edge activity is read through
-    /// <see cref="RelationshipGraph.GetActiveEdges"/>, the same call the traversal makes, so the bad-actor alias
-    /// resolution and every predicate behave identically here.</para>
-    ///
-    /// <para>Returns highest severity first, ties by ordinal key, so a pass is deterministic. Empty — the common
-    /// case — leaves the story byte-identical to what it was.</para>
+    /// Collects the config-advisory facts hanging off a node on <paramref name="path"/> by an active edge the greedy walk
+    /// did not follow, and marks them consumed so they do not root a card of their own (#3691).
+    /// <para>Only config-advisory destinations (<see cref="IsConfigAdvisoryFact"/>): an incident-class side destination
+    /// keeps its root and <see cref="ClusterIntoIncidents"/> re-merges it. Widening this would delete findings.</para>
+    /// <para>The path, severity and confidence are untouched. Returns highest severity first, ties by ordinal key.</para>
     /// </summary>
     private List<string> SweepSideLeaves(List<string> path,
         Dictionary<string, Fact> factsByKey,
@@ -318,12 +250,10 @@ public class InferenceEngine
         var leafKey = path.Count > 1 ? path[^1] : null;
         var leafFact = leafKey != null ? factsByKey.GetValueOrDefault(leafKey) : null;
 
-        // Attribute THREADPOOL (thread exhaustion) by its co-elevated cause, so the finding's ROOT
-        // KEY — the thing that persists and that FactAdvice is keyed on — carries parallel-vs-blocking.
-        // Only parallel-driven exhaustion is a MAXDOP/CTFP problem; blocking-driven exhaustion pins
-        // workers on blocked (not running) sessions and is fixed by clearing the blocking. The fact
-        // object keeps its "THREADPOOL" key (relationship graph + amplifiers untouched); only the
-        // finding's root key and story path are relabeled to the attribution variant.
+        // Attribute THREADPOOL by its co-elevated cause so the finding's root key, which persists and which FactAdvice is
+        // keyed on, carries parallel-vs-blocking. Only parallel-driven exhaustion is a MAXDOP/CTFP problem. Blocking-driven
+        // exhaustion pins workers on blocked sessions and is fixed by clearing the blocking. The fact keeps its "THREADPOOL"
+        // key (graph and amplifiers untouched). Only the finding's root key and story path are relabeled.
         var rootKey = path[0] == "THREADPOOL" ? ClassifyThreadpool(factsByKey) : path[0];
         var effectivePath = rootKey == path[0]
             ? path
@@ -365,11 +295,9 @@ public class InferenceEngine
         return new AnalysisStory
         {
             RootFactKey = rootKey,
-            // RootFactValue/LeafFactValue carry the fact's RAW collected value (the setting/metric —
-            // MAXDOP 0, a wait's fraction-of-period, etc.), NOT its severity. Severity has its own
-            // field below. These feed the MCP root_fact.value / leaf_fact.value contract and the
-            // notification headline; conflating them with severity made an MCP payload report
-            // "MAXDOP is 0" next to value 0.4 (the severity).
+            // RootFactValue/LeafFactValue carry the fact's raw collected value (MAXDOP 0, a wait's fraction-of-period),
+            // not its severity, which has its own field. They feed the MCP root_fact.value / leaf_fact.value contract and
+            // the notification headline.
             RootFactValue = rootFact?.Value ?? 0,
             Severity = rootFact?.Severity ?? 0,
             Confidence = confidence,
@@ -398,14 +326,9 @@ public class InferenceEngine
     }
 
     /// <summary>
-    /// Classifies a THREADPOOL (thread-exhaustion) root by its co-elevated cause so the persisted,
-    /// read-back root key carries the attribution that FactAdvice routes on. Parallel-driven
-    /// (CXPACKET / high-DOP co-fired) is the only flavor MAXDOP/CTFP fixes; blocking-driven
-    /// (blocked sessions pinning workers) is fixed by clearing the blocking. Mirrors the THREADPOOL
-    /// amplifier peers (CXPACKET, blocking/LCK). Returns the generic "THREADPOOL" when neither
-    /// co-fired (unattributed — the advice then tells the operator how to tell which it is).
-    /// factsByKey here contains only facts that scored above zero. A fact counts as co-fired only when it also clears the root bar
-    /// (<see cref="FactElevated"/>), so being in the dictionary is not enough.
+    /// Classifies a THREADPOOL root by its co-elevated cause so the persisted root key carries the attribution FactAdvice
+    /// routes on (parallel-driven, blocking-driven, or the generic "THREADPOOL"). A fact counts as co-fired only when it
+    /// clears the root bar (<see cref="FactElevated"/>), since factsByKey holds every fact that scored above zero.
     /// </summary>
     private static string ClassifyThreadpool(Dictionary<string, Fact> factsByKey)
     {
@@ -432,19 +355,11 @@ public class InferenceEngine
         => factsByKey.TryGetValue(key, out var fact) && FactScorer.ClearsRootBar(fact);
 
     /// <summary>
-    /// Groups a run's stories into INCIDENTS — sets of stories that are causally related — via
-    /// connected components over the relationship graph's ACTIVE edges (correlate-and-focus). The
-    /// greedy traversal in <see cref="BuildStories"/> only follows the single highest-severity edge
-    /// from each node, so it splits one root cause across several stories (e.g. a PLAN_REGRESSION that
-    /// is really a facet of the CPU incident); this re-merges them. Two graph families merge only when
-    /// a bridge edge actually fires (THREADPOOL→LCK when both are elevated = one blocking-driven
-    /// thread-exhaustion incident), and a genuinely-independent finding (a standalone disk advisory
-    /// with no active edge to anything present) stays its own incident.
-    ///
-    /// <para>Absolution stories are excluded. Returns one list per incident; a lone story is a
-    /// one-member incident. The fact a story OWNS is its <see cref="AnalysisStory.Path"/> keys,
-    /// normalized for the THREADPOOL relabel (the story path carries THREADPOOL_PARALLEL etc. while
-    /// the graph + facts use the base THREADPOOL key — see <see cref="ClassifyThreadpool"/>).</para>
+    /// Groups stories into incidents by connected components over the relationship graph's active edges. It re-merges
+    /// root causes the one-edge greedy traversal in <see cref="BuildStories"/> split across stories. Graph families merge
+    /// only when a bridge edge fires (THREADPOOL to LCK when both are elevated). Absolution stories are excluded.
+    /// <para>A story's facts are its <see cref="AnalysisStory.Path"/> keys, normalized for the THREADPOOL relabel
+    /// (see <see cref="ClassifyThreadpool"/>).</para>
     /// </summary>
     public List<List<AnalysisStory>> ClusterIntoIncidents(IReadOnlyList<AnalysisStory> stories, List<Fact> facts)
     {
@@ -487,13 +402,8 @@ public class InferenceEngine
     }
 
     /// <summary>
-    /// Guards the incident union against merging two DB-scoped findings from DIFFERENT databases
-    /// (correlate-and-focus DB-awareness — vetted option i). A server-scoped story (no DatabaseName)
-    /// bridges freely, so a server-wide symptom (CPU, waits) still correlates with a db-scoped cause;
-    /// only two stories that EACH name a database, and name DIFFERENT ones, are held apart. This is
-    /// the structural fix that stops a db1 finding and a db2 finding from being fingerprinted into one
-    /// cross-database incident (the anomaly-fold reconciler is DB-aware for the same reason). It does
-    /// not over-fragment same-database incidents: same-DB and server-scoped pairs still union.
+    /// Stops the incident union merging two stories that name different databases. A server-scoped story (no
+    /// DatabaseName) bridges freely, so a server-wide symptom still correlates with a db-scoped cause.
     /// </summary>
     private static bool CanUnionAcrossDatabase(AnalysisStory a, AnalysisStory b)
     {
@@ -503,9 +413,8 @@ public class InferenceEngine
     }
 
     /// <summary>
-    /// Maps a relabeled THREADPOOL story root (THREADPOOL_PARALLEL / _BLOCKING / _MIXED) back to the
-    /// base THREADPOOL key the relationship graph and fact set use, so clustering sees its edges.
-    /// Every other key passes through unchanged.
+    /// Maps a relabeled THREADPOOL story root (THREADPOOL_PARALLEL, _BLOCKING, _MIXED) back to the base THREADPOOL key
+    /// so clustering sees its edges.
     /// </summary>
     private static string NormalizeKey(string key) =>
         key.StartsWith("THREADPOOL_", StringComparison.Ordinal) ? "THREADPOOL" : key;

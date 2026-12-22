@@ -17,38 +17,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Execution plans captured by <c>auto_explain</c>, read out of the server log (#2566, part of #2538).
-///
-/// <para><b>Why the log at all.</b> <c>auto_explain</c> has no view, no function and no table — it writes to
-/// the server log and nowhere else. #2565 settled that it is nonetheless the right mechanism: on-demand
-/// <c>EXPLAIN ANALYZE</c> was rejected because it EXECUTES the statement (demonstrated there against a
-/// DELETE), and plain <c>EXPLAIN</c> returns estimates with no actual rows, which is the information a plan
-/// is opened for.</para>
-///
-/// <para><b>This is a SELF-HOSTED capability and the collector says so rather than failing vaguely.</b>
-/// Reading the log needs an explicit <c>GRANT EXECUTE ON FUNCTION pg_read_file(text, bigint, bigint)</c> on top
-/// of <c>pg_monitor</c>, because <c>pg_read_file</c>'s ACL is <c>postgres=X/postgres</c> and <c>pg_monitor</c> does not
-/// carry EXECUTE. That grant alone reads any file under the data directory or under an absolute <c>log_directory</c>,
-/// so <c>pg_read_server_files</c> is not needed (#9723), except for a relative <c>log_directory</c> that leads out of
-/// the data directory, which PostgreSQL reads only for that role. On Aurora and RDS there is no filesystem to read; logs
-/// come from the RDS API, which is a different integration entirely (#2538). Where the grant is absent this
-/// degrades to a named non-fatal skip, which is the honest outcome — not a hidden failure.</para>
-///
-/// <para><b>No query text, and no literals anywhere. This is the part to not undo.</b> <c>auto_explain</c>
-/// emits <c>Query Text</c> verbatim — <c>WHERE datname = 'postgres'</c> — and
-/// <c>auto_explain.log_parameter_max_length = 0</c> does NOT suppress it (that setting only covers bind
-/// parameters; measured on #2565). Literals also appear INSIDE the plan tree, in <c>Filter</c> and its
-/// relatives: <c>(datname = 'postgres'::name)</c>. So <c>Query Text</c> is dropped entirely — the statement
-/// identity is <c>query_id</c>, and its normalised text already lives in <c>pg_statement_stats</c> — and
-/// every remaining string is redacted before it reaches the store. That matches what this product does
-/// everywhere else: <c>pg_session_states</c> carries no query text and <c>pg_column_stats</c> drops
-/// <c>most_common_vals</c>, both for this reason.</para>
-///
-/// <para><b>Redaction is deliberately asymmetric.</b> Quoted literals are stripped from EVERY string, which
-/// is safe because relation and alias names are not quoted. Bare numbers are stripped only inside known
-/// condition fields, because a blanket numeric strip would rewrite a table genuinely named
-/// <c>transactionitems1</c> into <c>transactionitems?</c> — mangling identity to hide a value that was
-/// never there.</para>
+/// Execution plans captured by <c>auto_explain</c> from the server log (#2566, #2538). The log is its only output, and
+/// <c>EXPLAIN ANALYZE</c> was rejected because it executes the statement (#2565).
+/// <para>Needs <c>GRANT EXECUTE ON FUNCTION pg_read_file(text, bigint, bigint)</c> (#9723). Aurora and RDS logs come from the
+/// RDS API (#2538). Without the grant this is a named non-fatal skip.</para>
+/// <para><b>No query text and no literals.</b> <c>auto_explain</c> emits both, and
+/// <c>log_parameter_max_length = 0</c> does not suppress them (#2565). <c>Query Text</c> is dropped and every other string redacted.</para>
+/// <para>Quoted literals are stripped from every string, bare numbers only in condition fields, so a table name containing
+/// digits is not mangled.</para>
 /// </summary>
 public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgPlanCaptureCollector.Row>
 {
@@ -58,22 +34,20 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
     {
     }
 
-    /// <param name="QueryId">From <c>%Q</c> in <c>log_line_prefix</c>, which is the ONLY place auto_explain
-    /// exposes it — the plan JSON contains no identifier of its own, even with <c>compute_query_id</c> on.
-    /// Joins <c>pg_statement_stats</c>. Zero means no id was available (a csvlog record from PostgreSQL 13, which
-    /// has no query_id column, or <c>compute_query_id</c> off), and the plan is an orphan. A stderr target whose prefix
-    /// lacks <c>%Q</c> in the readable shape stores no plan at all
-    /// (<c>pg_plan_capture_readiness</c> reports this as the <c>plan_attribution</c> facet).</param>
-    /// <param name="PlanHash">Of the REDACTED plan, so the same shape recurs to the same hash regardless of
-    /// the values it ran with — which is what makes dedup work at all.</param>
+    /// <param name="QueryId">From <c>%Q</c> in <c>log_line_prefix</c>, the only place auto_explain exposes it. Zero means none
+    /// (csvlog on PG13, or <c>compute_query_id</c> off). A stderr prefix lacking <c>%Q</c> stores no plan.</param>
+    /// <param name="PlanHash">Of the REDACTED plan, so dedup works across values.</param>
     /// <param name="PlanJson">Redacted. See the type header.</param>
+    /// <param name="Estimated">#12361: an <c>EXPLAIN (GENERIC_PLAN)</c> estimate. <see cref="WritePayload"/> stores
+    /// <c>duration_ms</c> as NULL. The writer names <c>plan_source</c>, so auto_explain rows keep the default.</param>
     public readonly record struct Row(
         long QueryId,
         string PlanHash,
         double DurationMs,
         int NodeCount,
         string? TopNodeType,
-        string PlanJson);
+        string PlanJson,
+        bool Estimated = false);
 
     /* What the shared tail size means for this collector (PgServerLogTail.TailBytes and TailBytesLiteral, spliced into the query
        text as a literal so QueryText stays a compile-time constant, in ONE place):
@@ -130,8 +104,16 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
        PgNoStderrLogFileException, and the two arms are mutually exclusive by construction (one needs the
        setting off, the other needs it on). */
     /* The marker text the regexp anchors on, spliced as its own literal so the binary-route amplification
-       guard below (item 1, #4058) and the pattern's own literal stay ONE spelling. */
-    private const string PlanMarkerLiteral = "LOG:  duration: ";
+       guard below (item 1, #4058) and the pattern are built from the same constants. */
+    private const string PlanSeverityLiteral = "LOG:  ";
+    private const string PlanDurationLiteral = "duration: ";
+    private const string PlanMarkerLiteral = PlanSeverityLiteral + PlanDurationLiteral;
+
+    /* log_error_verbosity = verbose writes the SQLSTATE and ': ' after the severity (#12065). auto_explain
+       writes at LOG, whose SQLSTATE is always 00000, so the pattern accepts that fixed literal and nothing
+       wider. The binary-route pre-filter below passes a tail that holds either spelling. */
+    private const string PlanSqlStateLiteral = "00000: ";
+    private const string PlanMarkerVerboseLiteral = PlanSeverityLiteral + PlanSqlStateLiteral + PlanDurationLiteral;
 
     /* The block pattern both pg_read_file route statements splice (#7182): ONE spelling, so the two copies
        cannot drift apart, and the SAME pattern as PgPlanLogParser.s_planBlock (the RDS API route's) rather
@@ -150,7 +132,8 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
     internal const string PlanBlockPatternSql =
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? "
         + @"(?:[^ [\n]+ (?:[^[\n]|\[local\])*\[\d+\]|[^ :\n]+:(?:[^[\n]|\[local\])*\[\d+\])"
-        + @"[ :](-?\d+) " + PlanMarkerLiteral + @"([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)";
+        + @"[ :](-?\d+) " + PlanSeverityLiteral + "(?:" + PlanSqlStateLiteral + ")?" + PlanDurationLiteral
+        + @"([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)";
 
     /* The csvlog twin of PlanMarkerLiteral (#4053 part b2): csvlog's own "message" field never carries the
        severity label — that is its own column — so a captured record's message reads "duration: N ms
@@ -175,7 +158,76 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
     private const int RowLimit = 2000;
     private const string MatchFetchLiteral = "2001";
 
-    private const string QueryText = PgServerLogTail.TailCteSql + @"
+    /* #12641: the next read covers the last read's overlap again, and a plan row carries nothing that identifies one execution,
+       so an entry the last read already saw whole is not stored again. "Seen" is the file bytes before the end that read
+       reached, proven to be the same bytes by a hash of the last part of them: a recycled file matches nothing. */
+    private const string SeenWindowLiteral = "65536";
+
+    private const string SeenBytesSql = @",
+seen AS (
+    SELECT t.part,
+           CASE WHEN t.name = s.file AND t.read_from <= s.end_at - s.len
+                     AND pg_catalog.octet_length(t.body) >= s.end_at - t.read_from
+                THEN CASE WHEN pg_catalog.hashtext(pg_catalog.encode(pg_catalog.substring(
+                                   b.bytes, (s.end_at - s.len - t.read_from + 1)::integer, s.len::integer), 'hex'))::bigint = s.hash
+                          THEN (s.end_at - t.read_from)::integer ELSE 0 END
+                ELSE 0 END AS seen_bytes
+    FROM tail AS t
+    CROSS JOIN (SELECT CAST(@log_seen_file AS text) AS file, CAST(@log_seen_end AS bigint) AS end_at,
+                       CAST(@log_seen_length AS bigint) AS len, CAST(@log_seen_hash AS bigint) AS hash) AS s
+    CROSS JOIN LATERAL (SELECT ";
+
+    /* What this read reached and the hash that proves it: "pm-log-seen|end|length|hash|file". The hashed part never starts before
+       the next read's own start, so that read holds all of it. */
+    private const string SeenStateSql = @" AS bytes) AS b
+),
+reached AS (
+    SELECT 'pm-log-seen|' || (t.read_from + pg_catalog.octet_length(b.bytes)) || '|' || w.len || '|'
+           || pg_catalog.hashtext(pg_catalog.encode(pg_catalog.substring(
+                  b.bytes, (pg_catalog.octet_length(b.bytes) - w.len + 1)::integer, w.len::integer), 'hex'))
+           || '|' || t.name AS state
+    FROM tail AS t
+    CROSS JOIN resume AS r
+    CROSS JOIN LATERAL (SELECT ";
+
+    private const string SeenWindowSql = @" AS bytes) AS b
+    CROSS JOIN LATERAL (SELECT least(t.read_from + pg_catalog.octet_length(b.bytes) - r.next_offset, " + SeenWindowLiteral + @") AS len) AS w
+    WHERE t.part = 2
+)";
+
+    private const string TextBytesSql = "pg_catalog.convert_to(t.body, pg_catalog.current_setting('server_encoding'))";
+
+    private const string SeenTextSql = SeenBytesSql + TextBytesSql + SeenStateSql + TextBytesSql + SeenWindowSql;
+
+    private const string SeenBinarySql = SeenBytesSql + "t.body" + SeenStateSql + "t.body" + SeenWindowSql;
+
+    /* The seen prefix of a text body, as text. */
+    private const string SeenPrefixTextSql =
+        "pg_catalog.convert_from(pg_catalog.substring(pg_catalog.convert_to(t.body, pg_catalog.current_setting('server_encoding')), 1, v.seen_bytes), "
+        + "pg_catalog.current_setting('server_encoding'))";
+
+    private const string SeenPrefixEscapedSql = "pg_catalog.encode(pg_catalog.substring(t.body, 1, v.seen_bytes), 'escape')";
+
+    private const string OldMatchesHeadSql = @",
+old_matches AS (
+    SELECT t.part, mm.ord, mm.m
+    FROM seen AS v
+    JOIN tail AS t ON t.part = v.part
+    CROSS JOIN LATERAL regexp_matches(
+         ";
+
+    private const string OldMatchesTailSql = @",
+         '" + PlanBlockPatternSql + @"',
+         'gn') WITH ORDINALITY AS mm(m, ord)
+    WHERE v.seen_bytes > 0
+)";
+
+    private const string SeenRowSql = @"
+UNION ALL
+SELECT NULL::bigint, NULL::double precision, x.state, NULL
+FROM reached AS x";
+
+    private const string QueryText = PgServerLogTail.TailCteSql + SeenTextSql + OldMatchesHeadSql + SeenPrefixTextSql + OldMatchesTailSql + @"
 SELECT NULL::bigint AS query_id, NULL::double precision AS duration_ms, " + PgServerLogTail.ResumeRowSql + @" AS plan_json, NULL AS line_prefix
 FROM resume AS r
 UNION ALL
@@ -192,6 +244,8 @@ FROM (
          tail.body,
          '" + PlanBlockPatternSql + @"',
          'gn') WITH ORDINALITY AS mm(m, ord)
+    LEFT JOIN old_matches AS o ON o.part = tail.part AND o.ord = mm.ord
+    WHERE o.m IS DISTINCT FROM mm.m
     ORDER BY tail.part DESC, mm.ord DESC
     LIMIT " + MatchFetchLiteral + @"
 ) AS x
@@ -200,7 +254,7 @@ SELECT NULL::bigint, NULL::double precision, '" + PgLoggingCollectorOffException
 WHERE " + PgServerLogTail.LoggingCollectorOffMarkerSql + @"
 UNION ALL
 SELECT NULL::bigint, NULL::double precision, '" + PgNoStderrLogFileException.Marker + @"', NULL
-WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
+WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
 
     /* The csvlog pair (#4053 part b2), sent instead of QueryText/BinaryQueryText once
        context.PgLogUsesCsvlog says the target's log_destination includes csvlog — the same flag
@@ -213,37 +267,47 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
        PgNoCsvlogFileException.Marker, not PgNoStderrLogFileException.Marker, so the fault this route
        throws names csvlog rather than stderr — PgLogEventsCollector's csv branch makes the identical
        choice. */
-    private const string CsvQueryText = PgServerLogTail.TailCsvCteSql + @"
-SELECT " + PgServerLogTail.ResumeRowSql + @" AS log_body, NULL AS log_timezone
+    private const string CsvQueryText = PgServerLogTail.TailCsvCteSql + SeenTextSql + @"
+SELECT " + PgServerLogTail.ResumeRowSql + @" AS log_body, NULL AS log_timezone, NULL AS seen_body
 FROM resume AS r
 UNION ALL
-SELECT tail.body AS log_body,
-       " + PgServerLogTail.LogTimezoneSql + @" AS log_timezone
-FROM tail
+SELECT x.state, NULL, NULL
+FROM reached AS x
 UNION ALL
-SELECT '" + PgLoggingCollectorOffException.Marker + @"', NULL
+SELECT t.body AS log_body,
+       " + PgServerLogTail.LogTimezoneSql + @" AS log_timezone,
+       " + SeenPrefixTextSql + @" AS seen_body
+FROM tail AS t
+JOIN seen AS v ON v.part = t.part
+UNION ALL
+SELECT '" + PgLoggingCollectorOffException.Marker + @"', NULL, NULL
 WHERE " + PgServerLogTail.LoggingCollectorOffMarkerSql + @"
 UNION ALL
-SELECT '" + PgNoCsvlogFileException.Marker + @"', NULL
+SELECT '" + PgNoCsvlogFileException.Marker + @"', NULL, NULL
 WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
     /* The binary-route twin of CsvQueryText (#4053 part b2), the same shape BinaryQueryText is to
        QueryText: pg_read_binary_file in place of pg_read_file, sent only once
        PgReadBinaryFileCapability.IsGrantedAsync finds the grant. tail.body is bytea here, so the marker
        arms are cast through convert_to, the same reason PgLogEventsCollector's own binary-route csv pair
-       gives. */
-    private const string CsvBinaryQueryText = PgServerLogTail.TailCsvCteBinarySql + @"
-SELECT pg_catalog.convert_to(" + PgServerLogTail.ResumeRowSql + @", pg_catalog.current_setting('server_encoding')), NULL
+       gives. UNION types columns two arms at a time, so the first arm casts the bytea column: two untyped NULLs make it text. */
+    private const string CsvBinaryQueryText = PgServerLogTail.TailCsvCteBinarySql + SeenBinarySql + @"
+SELECT pg_catalog.convert_to(" + PgServerLogTail.ResumeRowSql + @", pg_catalog.current_setting('server_encoding')), NULL, NULL::bytea
 FROM resume AS r
 UNION ALL
-SELECT tail.body AS log_body,
-       " + PgServerLogTail.LogTimezoneSql + @" AS log_timezone
-FROM tail
+SELECT pg_catalog.convert_to(x.state, pg_catalog.current_setting('server_encoding')), NULL, NULL
+FROM reached AS x
 UNION ALL
-SELECT pg_catalog.convert_to('" + PgLoggingCollectorOffException.Marker + @"', 'UTF8'), NULL
+SELECT t.body AS log_body,
+       " + PgServerLogTail.LogTimezoneSql + @" AS log_timezone,
+       pg_catalog.substring(t.body, 1, v.seen_bytes) AS seen_body
+FROM tail AS t
+JOIN seen AS v ON v.part = t.part
+UNION ALL
+SELECT pg_catalog.convert_to('" + PgLoggingCollectorOffException.Marker + @"', 'UTF8'), NULL, NULL
 WHERE " + PgServerLogTail.LoggingCollectorOffMarkerSql + @"
 UNION ALL
-SELECT pg_catalog.convert_to('" + PgNoCsvlogFileException.Marker + @"', 'UTF8'), NULL
+SELECT pg_catalog.convert_to('" + PgNoCsvlogFileException.Marker + @"', 'UTF8'), NULL, NULL
 WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
     /* The guarded duration shape, in C# (#4053 part b2): the same "^[0-9]{1,15}(\.[0-9]{1,9})?$" the two
@@ -278,7 +342,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
        This is an OPTIMIZATION, not a bound: an attacker can plant the marker the same way #4008 planted a
        whole block, and plan capture needs no plant at all — the marker is present on every cycle wherever
        auto_explain logs anything. See the type header's #4058 M1 remarks (still open on the issue). */
-    private const string BinaryQueryText = PgServerLogTail.TailCteBinarySql + @"
+    private const string BinaryQueryText = PgServerLogTail.TailCteBinarySql + SeenBinarySql + OldMatchesHeadSql + SeenPrefixEscapedSql + OldMatchesTailSql + @"
 SELECT NULL::bigint AS query_id, NULL::double precision AS duration_ms, " + PgServerLogTail.ResumeRowSql + @" AS plan_json, NULL AS line_prefix
 FROM resume AS r
 UNION ALL
@@ -295,7 +359,10 @@ FROM (
          pg_catalog.encode(tail.body, 'escape'),
          '" + PlanBlockPatternSql + @"',
          'gn') WITH ORDINALITY AS mm(m, ord)
-    WHERE pg_catalog.position(tail.body, '" + PlanMarkerLiteral + @"'::bytea) > 0
+    LEFT JOIN old_matches AS o ON o.part = tail.part AND o.ord = mm.ord
+    WHERE (pg_catalog.position(tail.body, '" + PlanMarkerLiteral + @"'::bytea) > 0
+           OR pg_catalog.position(tail.body, '" + PlanMarkerVerboseLiteral + @"'::bytea) > 0)
+      AND o.m IS DISTINCT FROM mm.m
     ORDER BY tail.part DESC, mm.ord DESC
     LIMIT " + MatchFetchLiteral + @"
 ) AS x
@@ -304,36 +371,75 @@ SELECT NULL::bigint, NULL::double precision, '" + PgLoggingCollectorOffException
 WHERE " + PgServerLogTail.LoggingCollectorOffMarkerSql + @"
 UNION ALL
 SELECT NULL::bigint, NULL::double precision, '" + PgNoStderrLogFileException.Marker + @"', NULL
-WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
+WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
 
     public override string Name => "pg_plan_capture";
 
     public override string TargetTable => "pg_plan_capture";
 
     /// <summary>
-    /// Every PostgreSQL target — including Aurora and RDS, which reach the same table by a different road.
-    ///
-    /// <para><b>This deliberately does NOT gate on the engine, and the reason is worth stating.</b> Gating
-    /// here would make the capability model report plan capture as a PERMANENT GAP on Aurora, which is a
-    /// lie: those targets do capture plans, through the RDS log API (<c>RdsPlanIngestor</c>, #2538). The
-    /// route is chosen at dispatch, so this definition never actually executes against a managed target and
-    /// cannot produce the permission failure that gating was meant to avoid.</para>
-    ///
-    /// <para>An absent grant, an unloaded module or an unlistable log directory all raise errors the host
-    /// classifies as non-fatal skips, and <c>pg_plan_capture_readiness</c> already reports which
-    /// precondition is missing.</para>
+    /// Every PostgreSQL target except Azure. Aurora and RDS are not gated: they capture via the RDS log API
+    /// (<c>RdsPlanIngestor</c>, #2538), and gating would report a false permanent gap. Missing preconditions are non-fatal skips.
+    /// <para>Azure is excluded (#12297): its server log is not reachable from SQL and no grant changes that.</para>
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => true;
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
     /// <summary>Server-wide: one log holds every database's plans.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
-    public override IReadOnlyList<string> StateKeys => PgServerLogTail.ResumeStateKeys;
+    /// <summary>The state key for what the stderr route's last read saw (#12641): <c>"end|length|hash|file"</c>.</summary>
+    internal const string SeenStateKey = "log_seen";
 
-    public override CollectorQuery BuildQuery(CollectorContext context) =>
-        context.PgLogUsesCsvlog
-            ? PgServerLogTail.WithResume(context.PgReadBinaryFileGranted ? CsvBinaryQueryText : CsvQueryText, context, RouteKey(context))
-            : PgServerLogTail.WithResume(context.PgReadBinaryFileGranted ? BinaryQueryText : QueryText, context, RouteKey(context));
+    /// <summary>The csvlog route's twin of <see cref="SeenStateKey"/>.</summary>
+    internal const string SeenStateKeyCsv = "log_seen_csv";
+
+    private const string SeenRowPrefix = "pm-log-seen|";
+
+    public override IReadOnlyList<string> StateKeys { get; } = [.. PgServerLogTail.ResumeStateKeys, SeenStateKey, SeenStateKeyCsv];
+
+    public override CollectorQuery BuildQuery(CollectorContext context)
+    {
+        var text = context.PgLogUsesCsvlog
+            ? context.PgReadBinaryFileGranted ? CsvBinaryQueryText : CsvQueryText
+            : context.PgReadBinaryFileGranted ? BinaryQueryText : QueryText;
+        var query = PgServerLogTail.WithResume(text, context, RouteKey(context));
+
+        string? file = null;
+        long? end = null;
+        long? length = null;
+        long? hash = null;
+
+        if (context.State.TryGetValue(SeenKey(context), out var state) && state.Split('|', 4) is { Length: 4 } part
+            && long.TryParse(part[0], NumberStyles.None, CultureInfo.InvariantCulture, out var e)
+            && long.TryParse(part[1], NumberStyles.None, CultureInfo.InvariantCulture, out var l)
+            && long.TryParse(part[2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var h))
+        {
+            (end, length, hash, file) = (e, l, h, part[3]);
+        }
+
+        return new CollectorQuery(query.Text,
+        [
+            .. query.Parameters,
+            new CollectorParameter("@log_seen_file", file, CollectorParameterType.NVarChar260),
+            new CollectorParameter("@log_seen_end", end, CollectorParameterType.BigInt),
+            new CollectorParameter("@log_seen_length", length, CollectorParameterType.BigInt),
+            new CollectorParameter("@log_seen_hash", hash, CollectorParameterType.BigInt),
+        ]);
+    }
+
+    private static string SeenKey(CollectorContext context) => context.PgLogUsesCsvlog ? SeenStateKeyCsv : SeenStateKey;
+
+    /// <summary>True when <paramref name="text"/> is the row that says how far this read saw; it is staged, never parsed as log.</summary>
+    private static bool TryConsumeSeenRow(string? text, bool fillColumnIsNull, CollectorContext context)
+    {
+        if (!fillColumnIsNull || text is null || !text.StartsWith(SeenRowPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        context.PendingState[SeenKey(context)] = text[SeenRowPrefix.Length..];
+        return true;
+    }
 
     /// <summary>The resume-marker key for the route <see cref="BuildQuery"/> sends and the read stages under: csvlog or stderr, never jsonlog (this collector has no json route).</summary>
     internal static string RouteKey(CollectorContext context)
@@ -356,13 +462,8 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     };
 
     /// <summary>
-    /// The count a consumer records on its collection-log row when a capture's query id OR duration came
-    /// back NULL from the guarded CASE chain — a forged capture (#4058 L1), never a real one: <c>%Q</c>
-    /// always prints an in-range signed int64 (0 when <c>compute_query_id</c> is off) and the duration is
-    /// always <c>%.3f</c>, so neither can fail the CASE's shape check on a genuine auto_explain line. Before
-    /// this, a forged row's NULL columns were passed to <see cref="PgPlanLogParser.FromBlock"/> as literal
-    /// 0s, which stored the forgery under query id 0 with a 0 ms duration instead of dropping it — the same
-    /// pattern <see cref="PgServerLogTail.ForeignZoneLinesMeasurement"/> follows for its own skip.
+    /// Collection-log count of captures whose query id or duration came back NULL from the guarded CASE (#4058). A genuine
+    /// auto_explain line never fails that shape, so the row is forged and is dropped, not stored under query id 0.
     /// </summary>
     public const string ForgedCaptureMeasurement = "forged_captures_skipped";
 
@@ -377,6 +478,14 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
         + "echoes attacker-chosen text back into the log (#4058); a capture raised by a PL/pgSQL RAISE "
         + "rather than auto_explain is also counted here (#4058). The read went on without them";
 
+    /// <summary>The count of whole plans that could not be read (#12641), for the collection-log row.</summary>
+    public const string UnreadablePlanMeasurement = "unreadable_plans_skipped";
+
+    /// <summary>The sentence beside <see cref="UnreadablePlanMeasurement"/>.</summary>
+    public const string UnreadablePlanNote =
+        "Skipped complete auto_explain plans that could not be read: the JSON is not valid or is nested past the depth "
+        + "limit (#12641). The read went on without them";
+
     /// <summary>
     /// The count a consumer records on its collection-log row when the csvlog parser discarded a record
     /// (#4053 part b2), following <see cref="PgLogEventsCollector.CsvRecordsDiscardedMeasurement"/>'s exact
@@ -387,21 +496,15 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public const string CsvRecordsDiscardedMeasurement = "csv_records_discarded";
 
     /// <summary>
-    /// The csvlog branch (#4053 part b2): <c>PgServerLogCsvParser.Parse</c> on the raw body — the same call
-    /// <see cref="PgLogEventsCollector"/>'s own csv branch makes — then keeps only the records whose
-    /// <c>Message</c> is an auto_explain duration-plan message, verified on the rig: csvlog quotes the
-    /// entire "duration: N ms  plan:\n{...}" text, tabs and all, inside the record's own <c>message</c>
-    /// field, and PostgreSQL's own <c>query_id</c> column (PG14+) carries the identity — preferred over
-    /// parsing it out of any prefix text, because csvlog has no <c>%Q</c>-in-prefix text to parse at all.
-    /// The duration is taken from the message with the SAME guarded shape the stderr SQL casts under a CASE
-    /// chain (<see cref="s_csvDurationShape"/>), so a forged duration in a planted message is skipped and
-    /// counted under <see cref="ForgedCaptureMeasurement"/> exactly as the stderr route's guarded cast
-    /// would null it, rather than parsed by double.TryParse's own more permissive grammar.
+    /// The csvlog branch (#4053): keeps auto_explain duration-plan records from <c>PgServerLogCsvParser.Parse</c>, preferring the
+    /// <c>query_id</c> column (PG14+). The duration uses the same guarded shape as the stderr SQL, so a forged one is skipped and
+    /// counted rather than accepted by double.TryParse.
     /// </summary>
     private async ValueTask<List<Row>> ReadCsvAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var rows = new List<Row>();
         var forgedCaptures = 0;
+        var unreadablePlans = 0;
         var totalRecordsDiscarded = 0;
 
         while (await reader.ReadAsync(cancellationToken))
@@ -426,6 +529,11 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                 continue;
             }
 
+            if (TryConsumeSeenRow(body, reader.FieldCount > 1 && reader.IsDBNull(1), context))
+            {
+                continue;
+            }
+
             if (string.Equals(body, PgNoCsvlogFileException.Marker, StringComparison.Ordinal))
             {
                 throw new PgNoCsvlogFileException();
@@ -434,13 +542,41 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             var entries = PgServerLogCsvParser.Parse(body ?? string.Empty, out var recordsDiscarded);
             totalRecordsDiscarded += recordsDiscarded;
 
-            rows.AddRange(PlanRowsFromCsvEntries(entries, out var forgedInThisBatch));
+            var batch = PlanRowsFromCsvEntries(entries, out var forgedInThisBatch, out var unreadableInThisBatch);
+
+            /* #12641: what the last read already saw of this file is taken out, one stored row per row it stored, so two
+               executions that read the same stay two rows. */
+            var seenBody = reader.FieldCount < 3 || reader.IsDBNull(2)
+                ? null
+                : context.PgReadBinaryFileGranted
+                    ? PgBinaryTailText.DecodeWhole(reader.GetFieldValue<byte[]>(2), context.PgLogEncoding ?? System.Text.Encoding.UTF8)
+                    : reader.GetString(2);
+
+            if (!string.IsNullOrEmpty(seenBody))
+            {
+                var seenRows = PlanRowsFromCsvEntries(PgServerLogCsvParser.Parse(seenBody, out _), out var forgedSeen, out var unreadableSeen);
+                foreach (var seen in seenRows)
+                {
+                    batch.Remove(seen);
+                }
+
+                forgedInThisBatch = Math.Max(forgedInThisBatch - forgedSeen, 0);
+                unreadableInThisBatch = Math.Max(unreadableInThisBatch - unreadableSeen, 0);
+            }
+
+            rows.AddRange(batch);
             forgedCaptures += forgedInThisBatch;
+            unreadablePlans += unreadableInThisBatch;
         }
 
         if (forgedCaptures > 0)
         {
             context.Measure(ForgedCaptureMeasurement, forgedCaptures);
+        }
+
+        if (unreadablePlans > 0)
+        {
+            context.Measure(UnreadablePlanMeasurement, unreadablePlans);
         }
 
         if (totalRecordsDiscarded > 0)
@@ -452,28 +588,24 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     }
 
     /// <summary>
-    /// The per-entry half of <see cref="ReadCsvAsync"/> (#4053 part c3): classify csvlog entries into plan
-    /// rows, with no reader and no context — a shared step the RDS/Aurora plan ingestor can call over
-    /// entries the RDS log API handed it, rather than a second copy of the marker check, the LOG-severity
-    /// gate, the query-id and duration guards and <see cref="PgPlanLogParser.FromBlock"/>. Internal, visible
-    /// to the Darling service (that caller's assembly) and nothing else (#4053 c3 review).
-    /// <para><b>Precondition: csv-parser entries only.</b> The query id is <see cref="PgLogEntry.QueryIdText"/>,
-    /// which only <see cref="PgServerLogCsvParser"/> fills, from the record's own <c>query_id</c> column. It is null
-    /// on a 24-field PostgreSQL 13 record, which has no such column, and null on every entry from the stderr
-    /// assembler or the jsonlog parser too, so an entry from those would read as an unattributable capture. Never
-    /// pass those entries here.</para>
-    /// <para>No foreign-zone filter, on either route: plan rows are stamped with the collection time, never a
-    /// log timestamp, and the stderr plan routes never filtered either.</para>
+    /// Classifies csvlog entries into plan rows, shared with the RDS/Aurora ingestor (#4053).
+    /// <para><b>Csv-parser entries only:</b> only <see cref="PgServerLogCsvParser"/> fills <see cref="PgLogEntry.QueryIdText"/>,
+    /// so others would read as unattributable captures.</para>
+    /// <para>No foreign-zone filter: rows are stamped with collection time.</para>
     /// </summary>
-    /// <param name="forgedCaptures">The count this batch of entries added to
-    /// <see cref="ForgedCaptureMeasurement"/> — a query id or duration that did not match the guarded shape
-    /// a real capture always has (#4058 L1).</param>
-    internal static List<Row> PlanRowsFromCsvEntries(IEnumerable<PgLogEntry> entries, out int forgedCaptures)
+    /// <param name="forgedCaptures">Added to <see cref="ForgedCaptureMeasurement"/>: a query id or duration that failed the
+    /// guarded shape (#4058).</param>
+    internal static List<Row> PlanRowsFromCsvEntries(IEnumerable<PgLogEntry> entries, out int forgedCaptures) =>
+        PlanRowsFromCsvEntries(entries, out forgedCaptures, out _);
+
+    /// <summary>The same, also counting the whole plans that could not be read.</summary>
+    internal static List<Row> PlanRowsFromCsvEntries(IEnumerable<PgLogEntry> entries, out int forgedCaptures, out int unreadablePlans)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
         var rows = new List<Row>();
         forgedCaptures = 0;
+        unreadablePlans = 0;
 
         foreach (var entry in entries)
         {
@@ -554,7 +686,8 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                 continue;
             }
 
-            var parsed = PgPlanLogParser.FromBlock(queryId, durationMs, planJson);
+            var parsed = PgPlanLogParser.FromBlock(queryId, durationMs, planJson, out var unreadable);
+            unreadablePlans += unreadable ? 1 : 0;
 
             if (parsed is not null)
             {
@@ -575,6 +708,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     {
         var rows = new List<Row>();
         var forgedCaptures = 0;
+        var unreadablePlans = 0;
 
         if (context.PgLogUsesCsvlog)
         {
@@ -594,6 +728,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                 && PgServerLogTail.TryConsumeResumeRow(reader.IsDBNull(2) ? null : reader.GetString(2), true, context, out var staged))
             {
                 nextMarker ??= staged;
+                continue;
+            }
+
+            if (reader.FieldCount > 3 && reader.IsDBNull(0)
+                && TryConsumeSeenRow(reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3), context))
+            {
                 continue;
             }
 
@@ -662,7 +802,9 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             var parsed = PgPlanLogParser.FromBlock(
                 queryId,
                 reader.GetDouble(1),
-                planJson);
+                planJson,
+                out var unreadable);
+            unreadablePlans += unreadable ? 1 : 0;
 
             /* Null is a block the bounded tail read cut in half, which is ordinary rather than
                exceptional: the window can begin mid-plan. Skipped, not stored half-parsed. */
@@ -695,6 +837,11 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             context.Measure(ForgedCaptureMeasurement, forgedCaptures);
         }
 
+        if (unreadablePlans > 0)
+        {
+            context.Measure(UnreadablePlanMeasurement, unreadablePlans);
+        }
+
         return rows;
     }
 
@@ -703,7 +850,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
         writer
             .Value(row.QueryId)
             .Value(row.PlanHash)
-            .Value(row.DurationMs)
+            .Value(row.Estimated ? null : (double?)row.DurationMs)
             .Value(row.NodeCount)
             .Value(row.TopNodeType)
             .Value(row.PlanJson);

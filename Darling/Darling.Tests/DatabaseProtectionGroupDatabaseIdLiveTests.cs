@@ -59,7 +59,7 @@ public sealed class DatabaseProtectionGroupDatabaseIdLiveTests
             Assert.Equal(2L, await ScalarAsync(connection, "SELECT count(*) FROM collect.database_protection", ct));
             Assert.Equal(2L, await ScalarAsync(connection, "SELECT count(*) FROM collect.database_protection WHERE group_database_id IS NULL", ct));
             Assert.Equal("uuid", await ScalarAsync(connection, "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'collect.database_protection'::regclass AND attname = 'group_database_id'", ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* A value written after the rung survives the rung running again. */
             await ExecAsync(connection, "UPDATE collect.database_protection SET group_database_id = '6f2a1c3e-0b6d-4f0e-9a54-3c1d2e7b8a90' WHERE database_name = 'Sales'", ct);

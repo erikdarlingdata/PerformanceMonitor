@@ -18,51 +18,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The staged, disk-preflighted backfill of the query-acceleration rollups (#1759 Phase 2) — the capacity
-/// operation that turns Phase 1's correct-but-slow raw fallback back into an accelerated read, and lets the
-/// #1680 arming gate release the held raw purges by itself.
-///
-/// <para><b>Why this is an operator verb and not a startup step.</b> The arming gate is all-or-nothing: a rollup
-/// either covers raw or it does not, so a store that has been collecting for a year has to materialize the WHOLE
-/// history before the first purge arms and reclaims anything. Peak disk therefore comes BEFORE any relief. Doing
-/// that automatically at service start, on the exact stores worst affected — one of which was already down to
-/// roughly 150 GB free — is a plausible disk-exhaustion event. So: explicit invocation, a preflight that refuses
-/// with numbers rather than filling the volume, and progress an operator can watch.</para>
-///
-/// <para><b>Slicing is supervision, not re-implementation.</b> A manual <c>refresh_continuous_aggregate</c>
-/// already batches internally (2.28.1 defaults: 10 buckets per batch, each committing via
-/// <c>SPI_commit_and_chain</c>), so the memory and lock-duration arguments for hand-rolled slicing are already
-/// handled upstream. The outer slices here exist for three things the engine's batching does not give: progress
-/// an operator can see on a multi-hour run, a resume point, and a lock window bounded to ONE source chunk (the
-/// concurrent-compression deadlock watch from #1778). A batch cap hit is LOG-only and silent to the client, so
-/// a returned success proves nothing — convergence is judged from data, once, at the end.</para>
-///
-/// <para><b>Slices run NEWEST-FIRST, and that direction is a data-safety property.</b> See
-/// <see cref="Slices"/>: <c>min(bucket)</c> is the resume point, the completion verdict, AND what the #1680
-/// arming gate reads before it lets a raw purge drop chunks. Oldest-first drove that one number to its final
-/// value on the first slice, so an interrupted run left holes that were invisible to all three — the next run
-/// reported DONE and the gate armed over a window raw held the only copy of. Descending makes
-/// <c>floor &lt;= source_oldest</c> imply completeness by construction.</para>
-///
-/// <para><b>Convergence is SOURCE-relative, not raw-relative (#1798).</b> Each rollup is backfilled down to
-/// the oldest row its own SOURCE holds — raw for the hourlies, the HOURLY VIEW for every daily, since all four
-/// dailies are hierarchical. Converging the dailies to raw instead looked equivalent and is not: the #1680
-/// gate for an hourly-tier policy asks whether the daily covers what the HOURLY holds, and on a store whose
-/// raw purges are already armed the hourlies hold weeks while raw holds days. A daily converged "to raw" stops
-/// short, the gate correctly refuses, and the verb reported DONE over it. Worse, a hierarchical daily added
-/// after its hourly on such a store enters a hold nothing can clear, because the pre-raw region exists only in
-/// the hourly and a verb aiming at raw never targets it. Aiming at the source makes the DONE contract's
-/// promise of zero held policies true on every store shape rather than only on the held-purge one.</para>
+/// The staged, disk-preflighted backfill of the rollups (#1759), an operator verb that releases the #1680 arming gate. Peak
+/// disk comes before relief, so it refuses rather than fill the volume.
+/// <para>Slices keep a lock window to one source chunk (#1778) and run newest-first, because <c>min(bucket)</c> is the
+/// resume point and what the gate reads. Each rollup backfills to its own source's oldest row (#1798).</para>
 /// </summary>
 public static class RollupBackfill
 {
-    /// <summary>How much history one refresh call covers. Deliberately <see cref="TimescaleSupport.ChunkIntervalDays"/>
-    /// wide — the ladder's CEILING since #4211, not every source table's actual chunk width: on a table
-    /// <see cref="RawChunkIntervalPlanner"/> has narrowed, one slice now spans at most a few of that table's
-    /// chunks rather than exactly one, but it is still bounded to at most a day, which is what keeps the lock
-    /// window short enough not to sit across a compression job (#1778). Slices are midnight-aligned, so they
-    /// always land on bucket boundaries for both the hourly and daily grains — an unaligned window would be
-    /// silently widened to bucket boundaries by TimescaleDB anyway, making progress arithmetic lie.</summary>
+    /// <summary>How much history one refresh call covers: <see cref="TimescaleSupport.ChunkIntervalDays"/>, the ladder's ceiling
+    /// (#4211), so a slice spans at most a day and the lock window stays short of a compression job (#1778). Midnight-aligned so
+    /// slices land on bucket boundaries for both grains, since TimescaleDB widens an unaligned window anyway.</summary>
     public static readonly TimeSpan SliceWidth = TimeSpan.FromDays(TimescaleSupport.ChunkIntervalDays);
 
     /// <summary>Measured compression throughput on the field host class this verb exists for (~16 MB/s). Used
@@ -80,34 +45,8 @@ public static class RollupBackfill
     public const long ReserveBytes = 10L * 1024 * 1024 * 1024;
 
     /// <summary>
-    /// The rollups to backfill, in DEPENDENCY ORDER: every hourly rollup first, then the dailies that are
-    /// sourced FROM those hourlies.
-    ///
-    /// <para>The order is load-bearing, not cosmetic. A daily continuous aggregate reads its hourly one, so
-    /// refreshing a daily over a range whose hourly has not been materialized reads an empty source and
-    /// materializes nothing — while REPORTING success, and while CONSUMING the invalidation records that
-    /// covered the range. A later correct-order pass then no-ops over the hole. Inverting this list does not
-    /// merely reorder work; it can leave permanent under-coverage that looks like completion.</para>
-    ///
-    /// <para>DERIVED from <see cref="TimescaleSupport.RollupViews"/> rather than restated. That list already
-    /// carries every rollup's raw table, source relation, source time column and bucket width; a second
-    /// hand-kept copy here is a drift surface, and #1798 is what drift between two notions of "covered"
-    /// costs.</para>
-    ///
-    /// <para><b>Hierarchy and grain are two facts, not one (#1849).</b> They used to be derived from the same
-    /// test — a rollup whose source is keyed on <c>bucket</c> reads another rollup, and every such rollup was
-    /// a daily — so one boolean served as both the ordering key and the bucket width.
-    /// <c>query_store_stats_corrected_hourly</c> is the counter-example: hierarchical, but bucketed in HOURS.
-    /// The width is read from the source list.</para>
-    ///
-    /// <para><b>Ordering is by DEPTH from raw, not by the hierarchical flag (#1869).</b> The flag sorts a chain
-    /// only two levels tall. <c>query_store_stats_daygrain_daily</c> reads
-    /// <c>query_store_stats_interval_daily</c>, which itself reads a rollup — the first three-level chain here
-    /// — and both are "hierarchical", so the boolean cannot separate them. It happened to work while
-    /// <see cref="TimescaleSupport.RollupViews"/> declared them in the right order and LINQ's sort is stable,
-    /// which is a silent dependency on the ORDER OF A LIST for a property the type comments call a correctness
-    /// invariant. Depth reads the edge itself, so a future rollup declared anywhere still lands after its
-    /// source.</para>
+    /// The rollups to backfill in dependency order, by depth from raw (#1849, #1869). Refreshing a daily before its hourly
+    /// reports success and consumes the invalidation records, so a later pass no-ops over the hole (#1798).
     /// </summary>
     public static readonly RollupBackfillTarget[] Targets =
         TimescaleSupport.RollupViews
@@ -131,10 +70,8 @@ public static class RollupBackfill
             .ToArray();
 
     /// <summary>
-    /// The rollups the operator verbs (the Query Store slice repair and <c>--backfill-rollups</c>) refresh on a store whose legacy Query
-    /// Store hourly freeze reads <paramref name="freeze"/> (#10227): <see cref="Targets"/> without the legacy hourly when it is
-    /// <see cref="LegacyQueryStoreFreeze.Frozen"/>, since refreshing a frozen rollup is what its freeze stops. Every other verdict keeps
-    /// it: an operator verb is explicit, and <see cref="LegacyQueryStoreFreeze.Unknown"/> may be a read that failed.
+    /// <see cref="Targets"/> without the legacy Query Store hourly when it is <see cref="LegacyQueryStoreFreeze.Frozen"/>
+    /// (#10227). <see cref="LegacyQueryStoreFreeze.Unknown"/> keeps it, since it may be a failed read.
     /// </summary>
     public static IReadOnlyList<RollupBackfillTarget> TargetsFor(LegacyQueryStoreFreeze freeze)
         => freeze == LegacyQueryStoreFreeze.Frozen
@@ -148,11 +85,9 @@ public static class RollupBackfill
             ? $"{TimescaleSupport.QueryStoreStatsHourlyView}: frozen (#10227), the corrected Query Store pair replaced it, so it is not refreshed."
             : null;
 
-    /// <summary>How many rollups sit between <paramref name="target"/> and the raw table underneath it: 0 for a
-    /// raw-sourced rollup, 1 for one reading a raw-sourced rollup, and so on. The backfill's ordering key —
-    /// refreshing a rollup before its source materializes nothing while REPORTING success (see
-    /// <see cref="Targets"/>). Walking stops at the first source that is not itself a rollup, and the hop count
-    /// is bounded by the list length so a malformed list cannot spin here.</summary>
+    /// <summary>How many rollups sit between <paramref name="target"/> and the raw table: 0 for a raw-sourced rollup, 1 for one
+    /// reading a raw-sourced rollup, and so on. The backfill's ordering key (see <see cref="Targets"/>). The hop count is bounded
+    /// by the list length so a malformed list cannot spin.</summary>
     private static int SourceDepth(RollupBackfillTarget target)
     {
         var depth = 0;
@@ -179,23 +114,9 @@ public static class RollupBackfill
     /* ─────────────────────────── the probe ─────────────────────────── */
 
     /// <summary>
-    /// One round trip per rollup answering everything the plan needs: how far back raw reaches (the target),
-    /// how far back the rollup has materialized (the resume point), and the size + bucket count of what it HAS
-    /// materialized (the calibration sample for the estimate).
-    ///
-    /// <para>The size comes from the MATERIALIZATION hypertable, resolved through
-    /// <c>timescaledb_information.continuous_aggregates</c>, because <c>pg_total_relation_size</c> on a
-    /// hypertable's parent reports almost nothing — the chunks are separate relations. Reached through a
-    /// scalar subquery over the information view rather than a direct reference, so a store without the
-    /// extension fails the whole probe cleanly instead of erroring halfway.</para>
-    ///
-    /// <para><b><c>count(DISTINCT bucket)</c>, NOT <c>count(*)</c>, and the difference is the whole estimate.</b>
-    /// This column is divided into <c>materialized_bytes</c> to get bytes-per-BUCKET, which is then multiplied
-    /// by a count of TIME BUCKETS. A plain <c>count(*)</c> counts ROWS, and a rollup holds one row per
-    /// (server, database, query_hash, sql_handle, BUCKET) — so the two units differ by the number of distinct
-    /// queries seen per hour, and the estimate comes out under by exactly that factor. Measured 205x under on a
-    /// 200-row/hour store; a real fleet box is far worse. Under-estimating is the one direction this whole
-    /// preflight exists to prevent, so the units have to match here or the refusal never fires.</para>
+    /// One probe per rollup: source reach, coverage, and materialized size and buckets. Size comes from the materialization
+    /// hypertable, since the parent reports almost nothing. <c>count(DISTINCT bucket)</c>, because a bucket holds many rows
+    /// and <c>count(*)</c> would badly under-estimate the preflight.
     /// </summary>
     public static string ProbeSql(string view, string source, string sourceTimeColumn) => $@"
 SELECT
@@ -207,11 +128,8 @@ SELECT
      WHERE c.view_schema = 'collect' AND c.view_name = '{view}') AS materialized_bytes";
 
     /// <summary>
-    /// The rollup's own row filter as a <c>WHERE</c> clause for the oldest source row the backfill aims at (#10530), set for the rollups on
-    /// <see cref="TimescaleSupport.OffGridBackfillRollups"/> and read from their CREATE in <see cref="TimescaleSupport.OffGridAggregates"/>.
-    /// Their sources hold rows the rollup never admits: the CPU rollups skip a row with no sample stamp, which every row stored before V134
-    /// is. Measured against the unfiltered oldest row, the rollup's coverage could never reach it, and <c>--backfill-rollups</c> and the
-    /// #10320 refill would report it short on every run. Empty for every other rollup.
+    /// The rollup's row filter applied to the source's oldest row (#10530), or empty. Without it, rows the rollup never
+    /// admits make every run report it short (#10320).
     /// </summary>
     public static string SourceOldestFilterFor(string view)
     {
@@ -226,40 +144,9 @@ SELECT
     }
 
     /// <summary>
-    /// A BOUNDED refresh over one slice. Both bounds are bound parameters and explicitly cast:
-    /// <c>window_start</c>/<c>window_end</c> are declared <c>"any"</c> on the 2.28.1 signature, so an untyped
-    /// literal leaves PostgreSQL with no type to resolve the polymorphic argument against.
-    ///
-    /// <para>Deliberately the NON-forced form. On an aggregate created <c>WITH NO DATA</c> the plain refresh is
-    /// enough — creation writes an infinite <c>[-infinity, +infinity]</c> invalidation ("initially, everything
-    /// is invalid") that <c>WITH NO DATA</c> does not skip — and <c>force</c> only exists from TimescaleDB
-    /// 2.18, so an older bring-your-own store raises 42883 on the 4-argument call. Where force IS needed is
-    /// REPAIR, and the caller escalates to it only on a MEASURED shortfall (see
-    /// <see cref="RunSliceAsync"/>), never speculatively: a refresh consumes invalidations, so a pass cut short
-    /// leaves a region whose entries are gone and a later plain refresh no-ops over the hole while reporting
-    /// success.</para>
-    ///
-    /// <para><b><c>refresh_newest_first</c> IS PASSED EXPLICITLY where the engine accepts it.</b> The resume
-    /// story depends on newest-first batching: a killed slice is safe to resume from the measured floor with
-    /// no bookkeeping ONLY because the batches that committed inside it were the NEWEST ones, leaving the
-    /// floor inside that slice for the next run's top slice to re-cover. That behaviour is NOT a GUC — there
-    /// is no such setting in <c>pg_settings</c> — it rides the <c>options</c> jsonb, so omitting the parameter
-    /// means inheriting an UNSTATED ENGINE DEFAULT. Declaring it is strictly stronger than trusting it: a
-    /// declared option can only be broken by an engine ignoring its own documented contract, where an
-    /// undeclared default can flip in a release note.</para>
-    ///
-    /// <para><paramref name="withOptions"/> is the compatibility half. <c>options</c> arrived in TimescaleDB
-    /// 2.21 while <c>force</c> goes back to 2.18, and nothing in this product gates a bring-your-own store's
-    /// version, so an older store answers 42883 to the 5-argument call. Hard-failing there would withhold the
-    /// remedy from a store that is BY DEFINITION already in the broken #1759 state, so the run degrades to the
-    /// shape that was shipped and safe before — LATCHED ONCE per run in
-    /// <see cref="RefreshDisclosure"/>, not retried per slice, and DISCLOSED to the operator, because on that
-    /// store the guarantee really is an inherited default and saying otherwise would be the very failure this
-    /// change removes.</para>
-    ///
-    /// <para>The degraded path is not left unguarded either: it is exactly what
-    /// <c>MidSliceCancellation_LeavesTheFloorInsideTheRange_WithNoGapsAbove</c> tests, since that pin asserts
-    /// the BEHAVIOUR without naming the option and therefore holds on engines that never receive it.</para>
+    /// A bounded refresh of one slice. Bounds are cast because TimescaleDB declares them <c>"any"</c>. <c>force</c> is used
+    /// only on a measured shortfall, and <c>refresh_newest_first</c> is explicit because a resume depends on it.
+    /// <paramref name="withOptions"/> false is for engines below 2.21, which answer 42883 to the options argument.
     /// </summary>
     public static string RefreshSliceSql(string view, bool force = false, bool withOptions = true)
     {
@@ -287,15 +174,8 @@ SELECT
     /* ─────────────────────────── the plan + preflight (pure) ─────────────────────────── */
 
     /// <summary>
-    /// What one rollup needs, from its probe row. Returns a plan with <see cref="RollupBackfillPlan.IsComplete"/>
-    /// when there is nothing to do — an empty raw table (a fresh store), or coverage that already reaches raw
-    /// (which is what makes re-running this verb converge to a no-op instead of re-materializing forever).
-    ///
-    /// <para>The estimate is CALIBRATED from what the rollup has already materialized (bytes per bucket, scaled
-    /// by the buckets to add) whenever there is a sample — which on the stores this exists for there always is,
-    /// since their refresh policies have been materializing a trailing start-offset window all along. With no sample at
-    /// all it falls back to a fraction of raw's own bytes over the same span and says so, so an operator can
-    /// tell a measured number from a bounding one.</para>
+    /// What one rollup needs, from its probe row. Complete when raw is empty or coverage already reaches it. The estimate
+    /// uses bytes per materialized bucket, else a fraction of raw's bytes, and says so.
     /// </summary>
     public static RollupBackfillPlan Plan(
         string view,
@@ -377,10 +257,8 @@ SELECT
     }
 
     /// <summary>
-    /// The bounding fraction of raw's own bytes used when a rollup has materialized NOTHING to calibrate
-    /// against. Deliberately generous: an over-estimate refuses a backfill that would in fact have fit (the
-    /// operator grows the disk or re-runs after the policy has materialized a sample), while an under-estimate
-    /// fills a production volume. Those two mistakes are not symmetric.
+    /// The bounding fraction of raw's bytes used when a rollup has materialized nothing to calibrate against. Generous on purpose:
+    /// an over-estimate refuses a backfill that would have fit, while an under-estimate fills a production volume.
     /// </summary>
     public const double UncalibratedFractionOfRaw = 0.5;
 
@@ -408,30 +286,10 @@ SELECT
     /* ─────────────────────────── the slice runner ─────────────────────────── */
 
     /// <summary>
-    /// Refreshes ONE slice and returns the rollup's measured coverage floor afterwards, for progress output.
-    ///
-    /// <para><b>Deliberately no per-slice verdict.</b> The obvious check — "did the floor move to at or before
-    /// this slice's start?" — is WRONG, and the gated live leg caught it: a slice's range can legitimately hold
-    /// no source rows (raw's oldest row lands partway into the first slice, and any collection gap does the same
-    /// mid-run), so the floor correctly stops short and the check reads a healthy slice as a failure. It fired
-    /// on the very first slice of every run. A global <c>min(bucket)</c> simply cannot answer a question about
-    /// one slice.</para>
-    ///
-    /// <para>Convergence is judged ONCE, at the end, against the only target that means anything — raw's oldest
-    /// row (<see cref="RepairAsync"/>). That is the same shape #1762 settled on: re-probe coverage after
-    /// refreshing and escalate only on a MEASURED shortfall.</para>
-    ///
-    /// <para><paramref name="force"/> (#7981) runs the slice as a forced refresh from the start. The caller sets
-    /// it for a slice the engine already counts as built (<see cref="CountedAsBuilt"/>): a plain refresh over
-    /// such a slice does nothing, so running it plain only to escalate at the end wastes every slice.</para>
-    ///
-    /// <para><paramref name="budgetLeft"/>, when given, bounds the <see cref="ConcurrentRefreshSqlState"/> wait by what is left
-    /// of the caller's own time budget (#10320): a wait that would run past it is not started, and the 55P03 propagates, so a
-    /// caller with a short budget hears "the policy is refreshing this aggregate, not now" instead of being cut mid-wait.</para>
-    ///
-    /// <para><paramref name="concurrentWait"/>, when given, hears the time of each attempt that answered 55P03 plus the wait after it,
-    /// also when a cancellation ends that wait, so a caller timing the slice can tell its own run from the time it spent waiting
-    /// on another refresh (#10320).</para>
+    /// Refreshes one slice and returns the rollup's coverage floor. There is no per-slice verdict, since a slice can hold no
+    /// source rows (#1762).
+    /// <para><paramref name="force"/> (#7981) is for a slice <see cref="CountedAsBuilt"/>. <paramref name="budgetLeft"/>
+    /// bounds the <see cref="ConcurrentRefreshSqlState"/> wait, and <paramref name="concurrentWait"/> reports it (#10320).</para>
     /// </summary>
     public static async Task<DateTime?> RunSliceAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
@@ -462,21 +320,8 @@ SELECT
     /* ─────────────────────────── what the engine counts as built ─────────────────────────── */
 
     /// <summary>
-    /// The ranges TimescaleDB still has to materialize for <paramref name="view"/>: the entries of its
-    /// materialization invalidation log, in the engine's internal time (microseconds since the Unix epoch),
-    /// each closed at both ends. A plain <c>refresh_continuous_aggregate</c> materializes only the part of its
-    /// window these entries cover, so a window no entry overlaps is one the engine counts as built, and a plain
-    /// refresh over it does nothing (#7981).
-    ///
-    /// <para>The log, not the chunks, because the chunks cannot tell a range that was never built from one that
-    /// was built and then dropped: both are empty. The log can. Creation writes one [-infinity, +infinity]
-    /// entry, every refresh cuts its window out of the entries it overlaps, and dropping the materialization's
-    /// chunks writes nothing back. So a range the rollup's own retention dropped has no entry, and only a forced
-    /// refresh rebuilds it. Measured on TimescaleDB 2.30.1 and 2.31.0: after the retention run, a plain refresh
-    /// over the dropped range left the floor where it was, and the forced form rebuilt every bucket.</para>
-    ///
-    /// <para><c>_timescaledb_catalog</c>, because no information view exposes the log. Both tables are readable
-    /// by PUBLIC, as <c>continuous_agg</c> already is for <see cref="TimescaleSupport.WatermarkSql"/>.</para>
+    /// The ranges TimescaleDB still has to materialize, in microseconds since the Unix epoch. A plain refresh over a range
+    /// with no entry does nothing (#7981). Read from the log because dropping a materialization's chunks writes nothing back.
     /// </summary>
     public static string InvalidationLogSql(string view) => $@"
 SELECT l.lowest_modified_value, l.greatest_modified_value
@@ -512,10 +357,8 @@ AND   ca.user_view_name = '{view}'";
     public static long ToInternalMicroseconds(DateTime utc) => (utc - DateTime.UnixEpoch).Ticks / 10;
 
     /// <summary>
-    /// Does the engine count [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) as built? True when no entry
-    /// of <paramref name="invalidations"/> (see <see cref="ReadInvalidationLogAsync"/>) overlaps the window. For a
-    /// slice below the rollup's coverage floor that means its buckets were built and then dropped, by the
-    /// rollup's own retention or by an earlier run cut short, and a plain refresh over it does nothing (#7981).
+    /// True when no invalidation entry overlaps the window. Below the coverage floor that means built then dropped, so a
+    /// plain refresh does nothing (#7981).
     /// </summary>
     public static bool CountedAsBuilt(IReadOnlyList<(long Lowest, long Greatest)> invalidations, DateTime fromUtc, DateTime toUtc)
     {
@@ -536,18 +379,8 @@ AND   ca.user_view_name = '{view}'";
     }
 
     /// <summary>
-    /// The escalation, run ONLY on a measured shortfall: a FORCED refresh over the whole planned range, which
-    /// ignores the invalidation log and re-batches every bucket in it. Returns the floor afterwards, so the
-    /// caller still judges the outcome from data.
-    ///
-    /// <para>This is what a plain refresh cannot do, and the reason a shortfall is not simply retried: a
-    /// refresh CONSUMES invalidation records as it goes, so a pass cut short by a shutdown (or by a batch cap,
-    /// which is logged server-side and completely silent to the client) leaves a region whose entries are
-    /// already gone — and a later plain refresh no-ops straight over that hole while reporting success.</para>
-    ///
-    /// <para>Never speculative: it is strictly more work, and <c>force</c> only exists from TimescaleDB 2.18,
-    /// so on an older bring-your-own store this raises 42883 — which the caller reports rather than crashing
-    /// the run, and which never happens at all unless a shortfall was already measured.</para>
+    /// A forced refresh of the whole range, only on a measured shortfall: a refresh cut short has consumed its invalidations,
+    /// so a plain one no-ops over the hole. Raises 42883 before TimescaleDB 2.18.
     /// </summary>
     public static async Task<DateTime?> RepairAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
@@ -620,19 +453,8 @@ AND   ca.user_view_name = '{view}'";
             : "it lies below its refresh floor of " + floor.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// TimescaleDB serializes refreshes of the same aggregate and raises <see cref="ConcurrentRefreshSqlState"/>
-    /// (<c>55P03 lock_not_available</c>) rather than waiting. This verb runs while the SERVICE IS UP, so the
-    /// aggregate's own refresh policy — which fires roughly hourly over a trailing
-    /// <see cref="TimescaleSupport.HourlyRefreshStartOffset"/> window — will
-    /// eventually land on top of a slice. Caught live on the gated PostgreSQL 18.4 / TimescaleDB 2.28.1 leg:
-    /// <c>EnsureContinuousAggregatesAsync</c> attaches the policy, the policy runs immediately, and the very
-    /// next slice failed.
-    ///
-    /// <para>Retried rather than reported, because it is neither an error nor an ambiguous state: the policy's
-    /// run is short and bounded, the collision says only "not now", and letting it abort the rollup would make
-    /// a multi-hour backfill fail on a store doing exactly what it is supposed to be doing. Bounded and
-    /// transient-only — every other SQLSTATE still propagates on the first occurrence, so a permission problem
-    /// or a missing relation still fails fast instead of being retried into a timeout.</para>
+    /// TimescaleDB raises this rather than wait when another refresh of the aggregate is running, such as the policy. Only
+    /// this state is retried.
     /// </summary>
     public const string ConcurrentRefreshSqlState = "55P03";
 
@@ -644,13 +466,9 @@ AND   ca.user_view_name = '{view}'";
     internal static readonly TimeSpan ConcurrentRefreshDelay = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Every slice and repair refresh runs here. For the Query Store corrected daily (#10227) the range is clamped to start no lower
-    /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync"/>): the days below it are copied from the
-    /// legacy daily and have no source rows, so any refresh over them deletes them. A frozen store whose raw table still holds days
-    /// below the copy's floor is the exception (#10343): those days have source rows, so the floor drops to the first day the source and raw hold whole. Every store with a copy marker also raises the floor above the copy's floor to the first midnight at or after the source's oldest row (#10626), so a day the source holds only in part is not rebuilt from it. A range
-    /// wholly below the floor is refused (nothing runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
-    /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
-    /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
+    /// Every slice and repair refresh runs here. The corrected daily's range is clamped to its copy floor, because days below
+    /// it have no source rows and a refresh deletes them (#10227, #10343, #10626). It holds the copy lock and reads the floor
+    /// under it. <paramref name="beforeCopyLock"/> is for tests.
     /// </summary>
     private static async Task<(DateTime? SkippedBelowFloor, DateTime RefreshedFrom, IReadOnlyList<DateTime> SkippedDays)> RefreshAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
@@ -745,23 +563,14 @@ AND   ca.user_view_name = '{view}'";
     }
 
     /// <summary>
-    /// #10645: how long the corrected daily copy lock's release may take. The release runs in the <c>finally</c> of a refresh that a
-    /// cut (the retention pass's capped step) has just ended, on <see cref="CancellationToken.None"/> so the cut cannot skip it, which
-    /// leaves the command timeout as its only bound. It was <c>ProbeTimeoutSeconds</c>, 300 s, as long as the retention pass itself.
-    /// A <c>pg_advisory_unlock</c> never waits on another session, so 10 s is far past a healthy store. The pass counts it in
-    /// <c>DarlingWorker.RetentionCleanupAllowance</c>.
+    /// #10645: the bound on the copy lock's release, which runs on <see cref="CancellationToken.None"/> so a cut cannot skip
+    /// it. <c>DarlingWorker.RetentionCleanupAllowance</c> counts it.
     /// </summary>
     public static readonly TimeSpan CopyLockReleaseTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// #10645: releases the corrected daily copy's session lock within <see cref="CopyLockReleaseTimeout"/>. A release that fails (the
-    /// timeout, a connection already broken) is told to <paramref name="disclosure"/> with the exception's type and message and is
-    /// returned, not thrown, so it cannot replace the cut's own exception on its way out of the <c>finally</c>, and the session is
-    /// closed (<see cref="CloseSessionAsync"/>) because a session lock that was not released stays held until the session ends, and
-    /// every copy pass would answer Busy until then. The caller decides whether the returned failure is thrown: the retention pass's
-    /// reopen right after opens a new session on the Closed connection. A connection that is not Open on entry (#10824) is returned as a failure too, but is only a <see cref="RefreshDisclosure.Notice"/>, never <see cref="RefreshDisclosure.CopyLockReleaseFailed"/>, because the release did not close it. Null when the lock was released. On the service path,
-    /// <c>dataSource.Clear()</c> turns over the service's whole shared pool (idle sessions close now, leased ones close when
-    /// returned), which is acceptable because a failed unlock is rare and the pool refills on demand (#10645).
+    /// #10645: releases the copy's session lock. A failure is returned, not thrown, so it cannot replace the cut's exception,
+    /// and the session is closed or the lock stays held. A connection already not Open is only a notice (#10824).
     /// </summary>
     internal static async Task<Exception?> ReleaseCopyLockAsync(
         NpgsqlConnection connection, RefreshDisclosure disclosure, NpgsqlDataSource? dataSource = null)
@@ -800,12 +609,8 @@ AND   ca.user_view_name = '{view}'";
     }
 
     /// <summary>
-    /// #10645: ends the server session behind <paramref name="connection"/>, which frees every session lock it holds. A plain
-    /// <c>Close</c> returns the physical connection to its pool still holding them (the pool resets a session when it is next
-    /// used), so the pool is cleared first: its idle sessions close, and this one closes when it is returned. A connection leased
-    /// from a data source is cleared through <paramref name="dataSource"/> (<c>NpgsqlConnection.ClearPool</c> clears only the pools
-    /// of connection strings, never a data source's, as <c>AgentChangeUndo</c> says). Only a connection with no data source is
-    /// cleared with <c>ClearPool</c>. A connection that is no longer Open has had its session dropped already.
+    /// #10645: ends the server session, freeing its locks. <c>Close</c> alone returns it to the pool still holding them, and
+    /// <c>ClearPool</c> does not clear data-source pools, hence <paramref name="dataSource"/>.
     /// </summary>
     internal static async Task CloseSessionAsync(NpgsqlConnection connection, NpgsqlDataSource? dataSource = null)
     {
@@ -839,16 +644,9 @@ AND   ca.user_view_name = '{view}'";
         => await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken, utcNow: utcNow, toUtc: toUtc) ?? fromUtc;
 
     /// <summary>
-    /// The refresh of every view but the Query Store corrected daily with a copy marker. #10684: the interval daily, the day-grain daily,
-    /// the corrected hourly and an unmarked corrected daily outlive their source, so the range starts no lower than the first day (the
-    /// first bucket, for the corrected hourly) the source holds whole, and a range wholly below it runs nothing. Every other view has
-    /// no such floor: its source is raw or a view that keeps as much as it does.
-    /// <para>#10720: the day-grain daily also skips the day the interval hourly holds in part when it already holds that day, so the range
-    /// is split around it (the shape the corrected daily's heal cut uses). A lock retry reads the floor again, see
-    /// <see cref="RefreshUnclampedAsync"/>.</para>
-    /// <para>#10692: the result says whether anything ran. A range the floor left empty, a range that lies wholly inside the skipped
-    /// partial day, and a lock retry whose floor read left nothing are skips, so a caller does not log or chain them as refreshed.
-    /// With the split, <c>RefreshedFrom</c> is the start of the first part that ran.</para>
+    /// The refresh of every view but the marked corrected daily. These outlive their source, so the range starts at the first
+    /// whole day the source holds (#10684). The day-grain daily also splits around a partly held day (#10720).
+    /// <c>SkippedBelowFloor</c> and <c>SkippedDays</c> say what did not run (#10692).
     /// </summary>
     private static async Task<(DateTime? SkippedBelowFloor, DateTime RefreshedFrom, IReadOnlyList<DateTime> SkippedDays)> RefreshAboveSourceFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
@@ -1001,13 +799,9 @@ AND   ca.user_view_name = '{view}'";
         return run.Ran ? (null, run.From, leftAlone.ToList()) : (run.From, run.From, leftAlone.ToList());
     }
 
-    /// <summary>Runs the refresh of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>), reading the floor again through
-    /// <paramref name="floorFrom"/> before each lock retry. <c>Ran</c> is false when a retry's floor left nothing to refresh, and
-    /// <c>From</c> is then that floor. Otherwise <c>From</c> is the start the refresh ran from (#10692). A retry also reads the partial
-    /// days again through <paramref name="readPartialDays"/> (#10720, #10775): when one the range reaches is not in
-    /// <paramref name="knownPartialDays"/>, nothing runs and <c>PartialDayMoved</c> is true, with <c>From</c> the floor read on that retry,
-    /// so the caller plans the range again around the days it found. The interval daily's refresh records the partial day it builds
-    /// before it runs, and clears the days it builds whole after it (#10775).</summary>
+    /// <summary>Runs the refresh, reading the floor again before each lock retry. <c>Ran</c> is false when nothing was left, or
+    /// when a partial day outside <paramref name="knownPartialDays"/> appeared (<c>PartialDayMoved</c>), so the caller plans
+    /// again (#10692, #10720, #10775).</summary>
     private static async Task<(bool Ran, DateTime From, bool PartialDayMoved)> RefreshUnclampedAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
@@ -1144,14 +938,7 @@ AND   ca.user_view_name = '{view}'";
     }
 
     /// <summary>
-    /// The oldest instant a relation holds — used to bound a hierarchical rollup's PREFLIGHT estimate against
-    /// where its source will end up, not merely where the source starts today.
-    ///
-    /// <para>The preflight has to total the whole job BEFORE any slice runs, but a daily's source is an hourly
-    /// that this same run deepens first. Estimating the daily from the hourly's pre-backfill floor would
-    /// under-count exactly the region the run then writes — the same "the printed number must bound the whole
-    /// job" invariant as the rows-per-bucket under-estimate, and it fails on the store shape where disk is
-    /// tightest.</para>
+    /// The oldest instant a relation holds.
     /// </summary>
     public static async Task<DateTime?> OldestInstantAsync(
         NpgsqlConnection connection, string relation, string timeColumn, CancellationToken cancellationToken, string sourceFilter = "")
@@ -1169,14 +956,8 @@ AND   ca.user_view_name = '{view}'";
     }
 
     /// <summary>
-    /// The floor a rollup's backfill will EVENTUALLY be aimed at, given that its source may itself be deepened
-    /// earlier in the same run. The deeper of the two candidates wins, because the run converges to whichever
-    /// the source ends up holding: the source's floor as it stands now, or the root raw table's oldest row,
-    /// which is as far as backfilling that source can ever take it.
-    ///
-    /// <para>For an HOURLY this is a no-op — its source IS raw, so both candidates are the same instant. It
-    /// matters only for the hierarchical dailies, and only in the direction that makes the preflight bound
-    /// LARGER, which is the safe direction for a disk gate.</para>
+    /// The deeper of the source's floor and raw's oldest row, since this run deepens the source first. It only raises the
+    /// disk preflight's bound.
     /// </summary>
     public static DateTime? EventualSourceFloor(DateTime? sourceOldestUtc, DateTime? rootRawOldestUtc)
     {
@@ -1280,30 +1061,9 @@ AND   ca.user_view_name = '{view}'";
     }
 
     /// <summary>
-    /// The bucket-aligned slices of [from, to), <b>NEWEST FIRST</b> — walking DOWN from the current coverage
-    /// floor toward raw's oldest row.
-    ///
-    /// <para><b>The direction is a data-safety property, not a preference, and oldest-first was actively
-    /// dangerous.</b> <c>min(bucket)</c> is this verb's resume point AND its completion verdict, and it is also
-    /// what the #1680 arming gate reads to decide a raw purge is safe. Running oldest-first drove that floor to
-    /// its FINAL value on the very first slice, which made every later slice invisible to all three: an
-    /// interrupted run left holes in the un-run region, the next run re-planned from a floor that already
-    /// looked complete and reported "nothing to do — DONE", and the arming gate then armed the 4-day raw purge
-    /// over a window whose only remaining copy was the raw rows about to be dropped. Proven by execution on a
-    /// live store: killed at slice 32 of 43, 47 of 264 buckets missing, re-run exited 0 claiming success.</para>
-    ///
-    /// <para>Descending inverts that into a guarantee. The floor can only reach raw's oldest row once the
-    /// LAST, oldest slice has run, so <c>floor &lt;= raw_oldest</c> implies completeness BY CONSTRUCTION — in
-    /// any interleaving, under any interruption. A run that stops early leaves the floor visibly above the
-    /// target, which is a truthful SHORT rather than a false DONE, and the gate stays closed because it reads
-    /// the same honest number. The slice-failure path lands in the same safe state for the same reason, where
-    /// oldest-first would have reported success over a hole.</para>
-    ///
-    /// <para>Mid-slice interruption needs no extra bookkeeping, because a refresh commits per batch and
-    /// <c>refresh_newest_first</c> is on: a killed slice leaves its NEWER portion materialized and the floor
-    /// somewhere inside it, so re-planning from the measured floor makes the next run's top slice re-cover that
-    /// remainder. Re-refreshing an already-materialized range is near-free, and the overlap is what closes the
-    /// partial-slice seam.</para>
+    /// The bucket-aligned slices of [from, to), NEWEST FIRST. The direction is a data-safety property:
+    /// <c>min(bucket)</c> is the resume point, completion verdict and #1680 arming gate, so an interrupted run must
+    /// leave it visibly above the target. A killed slice is re-covered by the next run (<c>refresh_newest_first</c>).
     /// </summary>
     public static IEnumerable<(DateTime FromUtc, DateTime ToUtc)> Slices(DateTime fromUtc, DateTime toUtc)
     {
@@ -1328,19 +1088,8 @@ AND   ca.user_view_name = '{view}'";
 }
 
 /// <summary>
-/// Carries the run's refresh-option capability AND the sink that tells the operator when it is missing.
-///
-/// <para>Two jobs in one object because they are the same fact. <c>options</c> is 2.21+, so a pre-2.21 store
-/// answers 42883 once; from then on the run must (a) stop re-attempting the 5-argument form, and (b) have
-/// already SAID so. Latching without disclosing is degrade-and-be-silent — the operator reads a call site and
-/// a test both asserting <c>refresh_newest_first</c> is guaranteed, on a store where it silently is not.</para>
-///
-/// <para><b>Deliberately a REQUIRED constructor argument and a REQUIRED parameter on the refresh entry
-/// points.</b> An earlier cut made the sink a trailing optional <c>Action&lt;string&gt;?</c>; both production
-/// call sites simply omitted it, the null-conditional invoke became a no-op, and a green suite plus green CI
-/// plus a self-review all missed it, because nothing anywhere had to acknowledge it existed. Required, the
-/// compiler forces every caller — tests included — to decide where the disclosure goes. Enforce with the
-/// compiler, not with a test that has to be remembered.</para>
+/// Says once when the store lacks refresh <c>options</c> (TimescaleDB before 2.21 raises 42883) and so the
+/// <c>refresh_newest_first</c> guarantee. The sink is a REQUIRED argument so every caller decides where it goes.
 /// </summary>
 public sealed class RefreshDisclosure
 {
@@ -1393,13 +1142,12 @@ public sealed class RefreshDisclosure
 public sealed record RollupBackfillTarget(
     string View, string RawTable, string Source, string SourceTimeColumn, bool IsHierarchical, TimeSpan BucketWidth);
 
-/// <summary>What a slice or repair refresh did (#10692). <see cref="SkippedBelowFloor"/> is the Query Store corrected daily's refresh floor
-/// when the floor moved the range's start to or past its end, so nothing was refreshed. It is null when the refresh ran. It is
-/// <see cref="DateTime.MaxValue"/> for a rollup whose source holds no row at all (the interval daily or the day-grain daily over an empty
-/// source), which is no date a caller should print. It is the day after the partial day D for a day-grain daily range that lies wholly inside
-/// D (#10720), and a range whose lock retry read a floor past its end is a skip at that floor. <see cref="RefreshedFrom"/> is the start the
-/// refresh ran from after the floor clamped it (the range's own start when no clamp applied, the day after D when the day-grain daily's
-/// split ran only the part past D), so a caller reports the bounds it actually refreshed.</summary>
+/// <summary>What a slice or repair refresh did (#10692). <see cref="SkippedBelowFloor"/> is the Query Store corrected daily's refresh
+/// floor when it moved the range's start to or past its end, so nothing was refreshed. It is null when the refresh ran,
+/// <see cref="DateTime.MaxValue"/> for a rollup whose source holds no row at all (no date to print), and the day after the partial
+/// day D for a day-grain daily range wholly inside D (#10720). A range whose lock retry read a floor past its end is a skip at that
+/// floor. <see cref="RefreshedFrom"/> is the start the refresh ran from after the floor clamped it, so a caller reports the
+/// bounds it refreshed.</summary>
 public sealed record RefreshResult(
     DateTime? CoverageFloor, DateTime? SkippedBelowFloor, DateTime? RefreshedFrom = null, IReadOnlyList<DateTime>? SkippedDays = null)
 {
@@ -1427,9 +1175,8 @@ public sealed record RollupBackfillProbe(
     DateTime? SourceOldestUtc, DateTime? CoverageOldestUtc, long MaterializedBuckets, long MaterializedBytes);
 
 /// <summary>
-/// What one rollup's backfill will do: the window, its size in buckets and slices, and the disk it is estimated
-/// to cost. <see cref="IsComplete"/> means there is nothing to do and <see cref="SkipReason"/> says why — which
-/// is the normal outcome on a fresh store and on every re-run after a successful pass.
+/// What one rollup's backfill will do: the window, its size in buckets and slices, and its estimated disk cost.
+/// <see cref="IsComplete"/> means nothing to do and <see cref="SkipReason"/> says why.
 /// </summary>
 public sealed record RollupBackfillPlan(
     string View,
@@ -1447,10 +1194,9 @@ public sealed record RollupBackfillPlan(
         new(view, default, default, 0, 0, 0, Calibrated: true, IsComplete: true, SkipReason: reason);
 
     /// <summary>
-    /// A plan the store's own data makes nonsense of — today, a source timestamp so old that the span is
-    /// corruption rather than history. Distinct from <see cref="Complete"/> on purpose: "nothing to do" is a
-    /// success an operator can ignore, this is a REFUSAL that names a row someone has to go and look at, and
-    /// collapsing the two would bury it in the [OK] lines.
+    /// A plan the store's own data makes nonsense of, such as a source timestamp so old the span is corruption. Distinct from
+    /// <see cref="Complete"/>: that is a success an operator can ignore, this is a REFUSAL naming a row to look at, and merging
+    /// them would bury it in the [OK] lines.
     /// </summary>
     public static RollupBackfillPlan Absurd(string view, string refusal) =>
         new(view, default, default, 0, 0, 0, Calibrated: true, IsComplete: true, SkipReason: null, Refusal: refusal);

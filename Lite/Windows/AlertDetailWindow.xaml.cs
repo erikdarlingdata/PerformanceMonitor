@@ -27,10 +27,10 @@ public partial class AlertDetailWindow : Window
 
     /// <param name="item">The alert-history row.</param>
     /// <param name="openFullChain">Opens the server's Blocking or Deadlocks view at the alert's time (#5847); null hides
-    /// the link (an alert with no such view, or an opener that cannot navigate there).</param>
+    /// the link.</param>
     /// <param name="sizeStore">Where the window's last size is kept (#5847); null keeps no size.</param>
-    /// <param name="attachedFindings">The findings held back from paging because this engine alert was open (#7084 part 4), one
-    /// display line each, read by the caller when the window opens; null or empty hides the row.</param>
+    /// <param name="attachedFindings">The findings held back from paging because this engine alert was open (#7084 part 4),
+    /// one display line each; null or empty hides the row.</param>
     public AlertDetailWindow(AlertHistoryRow item, Action? openFullChain = null, ISizeStore? sizeStore = null,
         IReadOnlyList<string>? attachedFindings = null)
     {
@@ -152,9 +152,9 @@ public partial class AlertDetailWindow : Window
     }
 
     /// <summary>
-    /// #7554: the link's action, held back until the dialog is gone. Run right after <c>Close()</c> inside the dialog's click
-    /// handler, it selected the server tab and then lost the selection to the Alert History grid getting its keyboard focus back.
-    /// The caller runs it once <c>ShowDialog</c> has returned.
+    /// #7554: the link's action, held back until the dialog is gone. Run right after <c>Close()</c> in the click handler, it
+    /// selected the server tab and then lost the selection to the Alert History grid regaining focus. The caller runs it once
+    /// <c>ShowDialog</c> has returned.
     /// </summary>
     internal Action? DeferredOpen { get; private set; }
 

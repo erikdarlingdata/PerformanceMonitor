@@ -116,6 +116,25 @@ public sealed class PlanRegressionReadLockTests : IDisposable
             line);
     }
 
+    /// <summary>#11246: the slow line names the pass thread's time (the window resolve, the failures read or the wait for the one beside the cost read, the cost read in all) and what none of them names.</summary>
+    [Theory]
+    [InlineData(1, "failures read")]
+    [InlineData(4, "wait for the failures read beside the cost read")]
+    public async Task ASlowPass_NamesTheWholeOfTheTimeOfItsThread(int familyParallelism, string failuresPart)
+    {
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+
+        var context = Context();
+        context.FamilyParallelism = familyParallelism;
+        await new DuckDbFactCollector(_duckDb).CollectPlanRegressionFactsAsync(context, new List<Fact>());
+
+        var line = Assert.Single(PassLines());
+        Assert.Matches(
+            @"plan fetches, pass thread: window resolve \d+ ms, " + failuresPart + @" \d+ ms, cost read in all \d+ ms \(before its holds \d+ ms[^)]*\), unaccounted \d+ ms",
+            line);
+    }
+
     [Fact]
     public async Task AFastPass_LogsNothing()
     {

@@ -125,7 +125,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
         {
             await SeedStatesAsync(rig.Connection, ct);
 
-            var capped = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 3, null, 30, null, ct);
+            var capped = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 3, null, 30, null, null, ct);
             Assert.True(capped.ReadCapped);
             Assert.Equal(3, capped.Plans.Count);
             var kept = capped.Plans.Select(p => (p.DatabaseName, p.PlanId)).ToHashSet();
@@ -133,7 +133,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             Assert.DoesNotContain(("StateDb", 51L), kept);
             Assert.DoesNotContain(("OlderDb", 62L), kept);
 
-            var whole = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 7, null, 30, null, ct);
+            var whole = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 7, null, 30, null, null, ct);
             Assert.False(whole.ReadCapped);
             Assert.Equal(7, whole.Plans.Count);
 
@@ -171,7 +171,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
                 await CaptureAsync(rig.Connection, ct, db, T0.AddMinutes(5 * c), forced.ToArray());
             }
 
-            var read = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 50, null, 30, null, ct);
+            var read = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 50, null, 30, null, null, ct);
             Assert.False(read.ReadCapped);
             var expected = new List<long> { 7, 30 };
             expected.AddRange(Enumerable.Range(1, forces).Select(p => (long)p).Where(p => p is not (7 or 30 or 39)));
@@ -186,7 +186,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             Assert.Equal(ForcedPlanState.Removed, facts[39].State);
 
             /* A cap of 5 keeps the two failing forces and the first three others, and reads one row past it to know it cut. */
-            var capped = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 5, null, 30, null, ct);
+            var capped = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, DatabaseFilter.All, null, T0.AddHours(-1), AsOf, 5, null, 30, null, null, ct);
             Assert.True(capped.ReadCapped);
             Assert.Equal(new long[] { 7, 30, 1, 2, 3 }, capped.Plans.Select(p => p.PlanId).ToArray());
             return 0;
@@ -239,7 +239,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
 
             async Task<Dictionary<string, int>> CountsAsync(DatabaseFilter databases, long? queryId, long? planId)
             {
-                var read = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, databases, queryId, T0.AddHours(-1), AsOf, null, 30, planId, ct);
+                var read = await DarlingForcedPlanStateReader.ReadAsync(rig.Postgres, ServerId, databases, queryId, T0.AddHours(-1), AsOf, null, 30, planId, null, ct);
                 return read.Captures.ToDictionary(c => c.DatabaseName, c => c.ForcedPlanCount);
             }
 
@@ -336,7 +336,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             Assert.Equal(
                 new Dictionary<long, string?> { [11] = "WORKING", [21] = "NOT_EXERCISED", [31] = "IGNORED", [41] = "FAILING", [51] = "REMOVED" },
                 states);
-            Assert.Equal("FAILING", doc.RootElement.GetProperty("forced_plans")[0].GetProperty("state").GetString());
+            /* #12395, #12554: the page is cut before the runs evidence is read, so the list is FAILING first, then the forces still in effect, then REMOVED, each in database and plan order. */
+            Assert.Equal([41L, 11, 21, 31, 51], doc.RootElement.GetProperty("forced_plans").EnumerateArray().Select(e => e.GetProperty("plan_id").GetInt64()).ToArray());
             Assert.Contains("up to one collector pass earlier", doc.RootElement.GetProperty("note").GetString());
             Assert.Equal(5, doc.RootElement.GetProperty("total_forces").GetInt32());
             return 0;

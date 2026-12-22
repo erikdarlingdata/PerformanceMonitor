@@ -109,9 +109,8 @@ public sealed record RunSettings
     }
 
     /// <summary>
-    /// Settings that are usable but worth a line in the run output. Today: an optional-registry table in
-    /// `families.fresh.tables`, which the export routes through the optional path (column policy, schema gate, chunk
-    /// guard, the optional manifest) exactly as if it were in `optional_tables`.
+    /// Settings that are usable but worth a line in the run output: an optional-registry table in `families.fresh.tables`,
+    /// which the export routes through the optional path as if it were in `optional_tables`.
     /// </summary>
     public IReadOnlyList<string> Warnings()
     {

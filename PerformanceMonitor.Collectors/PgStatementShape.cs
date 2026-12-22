@@ -12,34 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The shape of a SQL statement, for telling the text <c>pg_stat_statements</c> stored from the text the service sent (#7681).
-///
-/// <para><b>Why a tokenizer.</b> <c>pg_stat_statements</c> stores the statement as the first call wrote it, with every literal
-/// replaced by a numbered placeholder. The service's C# source has the literals, or its own <c>$n</c> parameters, so the two
-/// strings are never equal. Both sides go through the one tokenizer below and the token lists are compared, so there is no
-/// second set of rules to drift.</para>
-///
-/// <para><b>What the tokens ignore</b> (each measured on PostgreSQL 18.6): whitespace and comments, including a comment inside
-/// the statement, which the server keeps, and the <c>/*, ... */</c> it writes into a squashed constant list; the case of an
-/// unquoted identifier or keyword (a quoted identifier keeps its case); a trailing semicolon, which the server cuts from the
-/// text of a statement in a batch.</para>
-///
-/// <para><b>What every literal becomes.</b> One wildcard token: a number, a string (with <c>''</c> escapes, <c>E''</c>, <c>B''</c>,
-/// <c>X''</c>, <c>N''</c>), a dollar-quoted string, a <c>$n</c> parameter, and <c>true</c>, <c>false</c> and <c>null</c> (PostgreSQL
-/// turns all three into placeholders too, so they are the wildcard on both sides). A <c>-</c> before a wildcard is dropped: the
-/// server folds a unary minus into its constant (<c>-2</c> is stored as <c>$2</c>) and keeps a binary one (<c>5 - -4</c> is
-/// <c>$6 - $7</c>), and a source text cannot tell the two apart without a keyword list, so neither side keeps a minus there.
-/// Two wildcards in a row are one wildcard (adjacent string literals are one literal). The one exception is the dollar-quoted
-/// body of a <c>DO</c> statement, which the server does not normalize: each body is its own entry (measured on 18.6), so the
-/// body stays in the shape.</para>
-///
-/// <para><b>What a constant list becomes.</b> PostgreSQL 18 squashes a list of constants to <c>($1 /*, ... */)</c>, and earlier
-/// versions write every element out. Only the two lists it squashes are collapsed here, to one wildcard: the parentheses after
-/// <c>IN</c> and the brackets after <c>ARRAY</c> (<c>= ANY (ARRAY[...])</c> is the same list). Everywhere else a comma stays a
-/// comma, so <c>SELECT 1</c> and <c>SELECT 1, 2</c>, or <c>f($1)</c> and <c>f($1, $2)</c>, are different shapes, as they are
-/// different entries in <c>pg_stat_statements</c> (measured on 18.6: a <c>VALUES</c> row list, a function's arguments and a
-/// select list are all written out). A statement with a <c>;</c> in it is several statements, which the server stores one by one
-/// (<see cref="Keys"/>).</para>
+/// A statement's token shape, to match <c>pg_stat_statements</c> text against the text the service sent (#7681). Ignored: whitespace,
+/// comments (including <c>/*, ... */</c> in squashed lists), unquoted case, a trailing semicolon. Literals, <c>$n</c>,
+/// <c>true</c>, <c>false</c> and <c>null</c> are one wildcard and adjacent ones merge. A <c>-</c> before one is dropped, as source text cannot
+/// tell a unary minus the server folds from a binary one it keeps. A <c>DO</c> body is kept. PostgreSQL 18 squashes only <c>IN (</c> and <c>ARRAY [</c> lists, so
+/// only those collapse. A <c>;</c> splits into separately stored statements (<see cref="Keys"/>).
 /// </summary>
 public static class PgStatementShape
 {
@@ -50,10 +27,9 @@ public static class PgStatementShape
     public static string Key(string sql) => string.Join('\0', Tokenize(sql));
 
     /// <summary>
-    /// The shape of each statement in <paramref name="sql"/>, split at the <c>;</c> tokens (#7681). <c>pg_stat_statements</c> stores
-    /// a statement of a multi-statement string on its own, so the shape of the whole string matches no stored text. A <c>;</c>
-    /// inside a string literal or a dollar-quoted body is part of that one wildcard token, not a split point. An empty statement
-    /// (a doubled or trailing semicolon) has no shape and is left out.
+    /// The shape of each statement in <paramref name="sql"/>, split at the <c>;</c> tokens (#7681).
+    /// <c>pg_stat_statements</c> stores each statement of a multi-statement string on its own. A <c>;</c> inside a string
+    /// literal or dollar-quoted body is part of one wildcard token. An empty statement has no shape and is left out.
     /// </summary>
     public static List<string> Keys(string sql)
     {

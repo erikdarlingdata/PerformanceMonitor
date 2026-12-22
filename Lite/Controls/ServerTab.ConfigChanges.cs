@@ -17,15 +17,12 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Configuration Changes tab (Tier-1 parity) — the Lite port of the Darling viewer's Configuration Changes
-/// tab. Three sub-tab GRIDS show server-config / database-config / trace-flag DRIFT over the toolbar window,
-/// COMPUTED by diffing the store's append-only config snapshots via the shared
-/// <c>PerformanceMonitor.Common.ConfigChangeDiff</c> (never re-implemented here — the reader
-/// <see cref="LocalDataService.GetServerConfigChangesAsync"/> etc. fetch the DuckDB snapshots and call it).
-/// Loads the ACTIVE sub-tab only (Lite's visible-only rule) via the RefreshVisibleTabAsync switch (case 19); a
-/// sub-tab switch reloads through MainTabControl_SelectionChanged (ConfigChangesSubTabControl is in its
-/// e.Source allow-list). Config is captured on connect/restart (not a timer), so a category needs &gt;= 2
-/// captures bracketing a change to appear — each grid shows an honest no-data hint otherwise.
+/// The Configuration Changes tab, the Lite port of the Darling viewer's. Three sub-tab grids show server-config, database-config
+/// and trace-flag drift over the toolbar window, computed by diffing the store's append-only config snapshots with the shared
+/// <c>PerformanceMonitor.Common.ConfigChangeDiff</c> (via <see cref="LocalDataService.GetServerConfigChangesAsync"/> etc.).
+/// Only the active sub-tab loads (RefreshVisibleTabAsync case 19), and a sub-tab switch reloads through
+/// MainTabControl_SelectionChanged. Config is captured on connect and restart, so a change shows only once two captures
+/// bracket it, and each grid shows a no-data hint otherwise.
 /// </summary>
 public partial class ServerTab : UserControl
 {

@@ -17,30 +17,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Resource Governor workload group and resource pool counters (#10539), one row per workload group with its pool's counters
-/// beside it, so a workload group can be a PerfCast growth unit. One statement over three DMVs and one catalog view. The DMVs
-/// <c>sys.dm_resource_governor_workload_groups</c>, <c>sys.dm_resource_governor_resource_pools</c> and
-/// <c>sys.dm_resource_governor_configuration</c> need VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE from SQL Server 2022), the
-/// permission wait_stats and cpu_scheduler_stats already take. The catalog view <c>sys.resource_governor_configuration</c> needs VIEW ANY
-/// DEFINITION and returns no row to a login without it, so the statement reads it through an OUTER APPLY and
-/// <c>resource_governor_enabled</c> is NULL for that login while every group row still comes back.
-///
-/// <para><b>Rows.</b> One row per workload group, joined to its pool. A pool with no workload group has no row.</para>
-///
-/// <para><b>Pool columns repeat per group row.</b> The pool columns (<c>pool_name</c>, <c>pool_statistics_start_time</c>,
-/// <c>pool_total_cpu_usage_ms</c>, <c>min_cpu_percent</c>, <c>max_cpu_percent</c>, <c>cap_cpu_percent</c>, <c>max_memory_kb</c>,
-/// <c>used_memory_kb</c>, <c>out_of_memory_count</c>), the pool delta <c>delta_pool_cpu_usage_ms</c> included, are the pool's and repeat
-/// on every group row of that pool. A reader takes them once per <c>(server_id, pool_id, collection_time)</c> and never sums them over
-/// rows. A group new in an existing pool is a baseline row (<c>sample_interval_seconds</c> 0) that still carries the pool's delta.</para>
-///
-/// <para><b>Deltas.</b> The cumulative counters count from the DMV's <c>statistics_start_time</c>, which <c>ALTER RESOURCE GOVERNOR RESET
-/// STATISTICS</c> and a Database Engine start set. The group families key on (group_id, group name, statistics_start_time) and the pool
-/// family on (pool_id, pool name, pool statistics_start_time), so a reset, a restart, a new group or pool, and a group re-created under a
-/// reused id each start a new series: that row is a first sighting, written as a baseline with <c>sample_interval_seconds</c> 0. A counter
-/// that reads lower under one key is a reset the calculator reports the same way, so no delta is ever negative.</para>
-///
-/// <para>The pool counter is differenced once per pool per run (<see cref="PoolCounter"/>) and written on each of the pool's group rows,
-/// so two groups in one pool never split or double its delta.</para>
+/// Resource Governor group and pool counters (#10539), one row per workload group with its pool's beside it. Needs VIEW
+/// SERVER STATE (VIEW SERVER PERFORMANCE STATE from 2022). <c>sys.resource_governor_configuration</c> needs VIEW ANY
+/// DEFINITION and returns no row without it, so an OUTER APPLY leaves <c>resource_governor_enabled</c> NULL.
+/// <para><b>Pool columns repeat on every group row</b>, <c>delta_pool_cpu_usage_ms</c> included. Read them once per
+/// <c>(server_id, pool_id, collection_time)</c>, never summed. A new group in an existing pool is a baseline row
+/// (<c>sample_interval_seconds</c> 0) that still carries the pool delta. A pool with no group has no row.</para>
+/// <para><b>Deltas.</b> Groups key on (group_id, name, statistics_start_time), pools on (pool_id, name, pool
+/// statistics_start_time), so a reset, restart, new object or reused id starts a baseline series. The pool counter is
+/// differenced once per pool per run (<see cref="PoolCounter"/>).</para>
 /// </summary>
 public sealed class ResourceGovernorStatsCollector : CollectorDefinitionBase<ResourceGovernorStatsCollector.Row>
 {
@@ -132,18 +117,18 @@ public sealed class ResourceGovernorStatsCollector : CollectorDefinitionBase<Res
     }
 
     /// <summary>
-    /// The series key: the id, the name and the counter epoch, so a reset or a re-created object under a reused id is a new series. The epoch
-    /// is a datetime (1/300 s ticks) that the store keeps to the microsecond, so the key carries it to the millisecond: the restart seed in
-    /// DarlingDeltaCalculator builds the same key from the stored row.
+    /// The series key: the id, the name and the counter epoch, so a reset or a re-created object under a reused id is a new
+    /// series. The epoch is a datetime (1/300 s ticks) that the store keeps to the microsecond, so the key carries it to
+    /// the millisecond. The restart seed in DarlingDeltaCalculator builds the same key from the stored row.
     /// </summary>
     public static string SeriesKey(int id, string? name, DateTime? statisticsStartTime)
         => id.ToString(CultureInfo.InvariantCulture) + ":" + (name ?? string.Empty) + ":"
            + (statisticsStartTime?.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture) ?? "none");
 
     /// <summary>
-    /// The workload group's per-request memory grant cap, as a double either way (#11042). SQL Server 2019 and later, and Managed Instance, carry
-    /// <c>request_max_memory_grant_percent_numeric</c>, which holds a fractional cap such as 12.5 that the integer column rounds. An older server
-    /// has only the integer column. Both are compile-time constants swapped into the text, never collected text.
+    /// The workload group's per-request memory grant cap, as a double either way (#11042). SQL Server 2019 and later, and
+    /// Managed Instance, carry <c>request_max_memory_grant_percent_numeric</c>, which holds a fractional cap such as 12.5
+    /// that the integer column rounds. Both are compile-time constants swapped into the text.
     /// </summary>
     private const string GrantPercentToken = "{grant_percent}";
 
@@ -215,16 +200,14 @@ OPTION(RECOMPILE);";
     public override bool IsDarlingOnly => true;
 
     /// <summary>
-    /// A plain table on every store: one row per workload group per run, a few hundred rows a day per server, so it stays off the
-    /// hypertable grid and the grid's compression band and refresh watch lines do not move. The retention purge deletes it one day at a
-    /// time through its <c>(server_id, collection_time)</c> index (<c>DarlingRetention.DeleteSqlFor</c>).
+    /// A plain table on every store: a few hundred rows a day per server. The retention purge deletes it one day at a time
+    /// through its <c>(server_id, collection_time)</c> index (<c>DarlingRetention.DeleteSqlFor</c>).
     /// </summary>
     public override bool StaysPlainTable => true;
 
     /// <summary>
-    /// Azure SQL Database has no user-configured workload groups or pools (MS Learn), so the engine gap reads as not_collected there.
-    /// Managed Instance, RDS for SQL Server and boxed SQL Server run it: every edition exposes the DMVs, and an edition without user groups
-    /// returns only internal and default.
+    /// Azure SQL Database has no user-configured workload groups or pools (MS Learn), so it reads as not_collected there.
+    /// Every other target exposes the DMVs, and an edition without user groups returns only internal and default.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => target is null || !target.IsAzureSqlDb;
 

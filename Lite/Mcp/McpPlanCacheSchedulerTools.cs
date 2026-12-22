@@ -8,12 +8,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The plan-cache + CPU-scheduler snapshot MCP tools — get_plan_cache_bloat, get_cpu_scheduler_pressure —
-/// served over Lite's DuckDB store. get_plan_cache_bloat folds the true (uncapped) plan-count summary
-/// (GetPlanCacheSummaryAsync) with the per-(cacheobjtype,objtype) composition breakdown (GetPlanCacheSnapshotAsync)
-/// and the shared ClassifyPlanCacheBloat banding; get_cpu_scheduler_pressure returns the latest
-/// cpu_scheduler_stats snapshot (GetCpuSchedulerSnapshotAsync) with the collector's warning flags. STORED
-/// reads, no live monitored-server hit.
+/// The plan-cache and CPU-scheduler snapshot MCP tools, get_plan_cache_bloat and get_cpu_scheduler_pressure, over Lite's DuckDB
+/// store. Stored reads, no live monitored-server hit.
 /// </summary>
 [McpServerToolType]
 public sealed class McpPlanCacheSchedulerTools
@@ -58,6 +54,10 @@ public sealed class McpPlanCacheSchedulerTools
                 server = resolved.DisplayName,
                 captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(capturedAt, windowEnd),
+                /* #11913: the plan creation stamp below is the monitored server's own clock, as the CPU read's stamp is (#11487).
+                   It stays zone-less, and the reply says so. */
+                time_basis = TrendPayloads.ServerLocalBasis,
+                time_basis_note = TrendPayloads.PlanCacheServerClockNote,
                 summary = new
                 {
                     total_plans = summary.TotalPlans,
@@ -94,10 +94,8 @@ public sealed class McpPlanCacheSchedulerTools
     }
 
     /// <summary>
-    /// get_cpu_scheduler_pressure's description, VERBATIM the text Darling's twin carries (#3541 A10): the same
-    /// tool name described two ways on two servers was half of the drift that lane closed, and a shared const
-    /// cannot be shared across the two assemblies, so the cross-SKU description census pins the two strings
-    /// equal instead. Change one, change both.
+    /// get_cpu_scheduler_pressure's description, verbatim the text Darling's twin carries (#3541 A10). The two assemblies cannot share
+    /// a const, so the cross-SKU description census pins the strings equal. Change one, change both.
     /// </summary>
     internal const string CpuSchedulerPressureDescription =
         "Gets CPU scheduler pressure from the latest snapshot: runnable task queue depth, worker thread utilization, queued/blocked requests, the collector's pressure warning flags, and the banded pressure_level verdict with its recommendation. Shows whether the server has enough worker threads and if tasks are queuing for CPU time. Worker thread exhaustion is a task waiting for a worker: tasks_waiting_for_worker above 0. workers counts idle pooled workers and the workers of system tasks too, so workers can pass max_workers and worker_utilization_percent can pass 100 on an idle server. LATEST IS A TIME: this is the newest scheduler snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant it was collected and age_seconds its distance from the window's end; the verdict is that instant's, so read age_seconds before reading pressure_level as current. Every stamp here is UTC, not the monitored server's clock (get_server_properties has its utc_offset_minutes).";

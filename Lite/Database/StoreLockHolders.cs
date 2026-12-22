@@ -9,24 +9,20 @@ using System.Threading;
 
 namespace PerformanceMonitorLite.Database;
 
-/// <summary>
-/// One holder of the process-wide store lock, as the registry saw it at a moment (#5650).
-/// </summary>
+/// <summary>One holder of the process-wide store lock at a moment (#5650).</summary>
 /// <param name="Name">The caller, as <c>File.Method</c> (for example <c>ArchiveService.ExportAsync</c>).</param>
 /// <param name="Write">True for the write lock, false for a read lock.</param>
 /// <param name="Held">How long it had held the lock when the snapshot was taken.</param>
 public sealed record StoreLockHolder(string Name, bool Write, TimeSpan Held);
 
 /// <summary>
-/// Who holds <c>DuckDbInitializer</c>'s process-wide lock right now (#5650). The lock is one
-/// <see cref="ReaderWriterLockSlim"/> and carries no owner, so a timeout could say only "something holds it".
-/// Every acquisition registers its caller here (the name comes from the compiler through
-/// <c>[CallerMemberName]</c>, so no call site changed) and the release removes it, which lets a timeout name the
-/// holders and how long each has held. Read-only bookkeeping: it never decides anything about the lock itself.
+/// Who holds <c>DuckDbInitializer</c>'s process-wide lock (#5650). The lock is one <see cref="ReaderWriterLockSlim"/> with no owner,
+/// so every acquisition registers its caller here (named by <c>[CallerMemberName]</c>) and the release removes it,
+/// which lets a timeout name the holders and how long each held. Read-only bookkeeping.
 /// </summary>
 internal static class StoreLockHolders
 {
-    private sealed record Entry(string Name, bool Write, long StartedTimestamp, string Label, bool BlocksReaders);
+    private sealed record Entry(string Name, bool Write, long StartedTimestamp, string Label);
 
     private static readonly ConcurrentDictionary<long, Entry> s_holds = new();
     private static long s_nextId;
@@ -41,29 +37,23 @@ internal static class StoreLockHolders
     }
 
     /// <summary>
-    /// A hold older than this is almost certainly a leaked <c>LockReleaser</c> (a release that never ran), not a real
-    /// hold: the longest real ones, an archive export or a compaction, run for minutes. The registry cannot tell the two
-    /// apart, so it does not delete the entry; it marks it and lists it after every fresher holder, so a phantom cannot
-    /// take the first place in a timeout's blame while a real holder exists.
+    /// A hold older than this is almost certainly a leaked <c>LockReleaser</c>, since real holds (an archive export, a compaction) run for minutes.
+    /// The registry cannot tell the two apart, so it marks the entry and lists it after every fresher holder, so a phantom is not blamed first.
     /// </summary>
     internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(10);
 
     /// <summary>The mark added to a stale holder's name.</summary>
     internal const string StaleMark = " (stale?)";
 
-    /// <summary>
-    /// The upgradeable read lock is registered as a write hold, since it excludes every writer, but it admits readers, so it is
-    /// not what a waiting reader is behind (#11654). <paramref name="upgradeable"/> keeps it out of the read wait's attribution.
-    /// </summary>
-    internal static long Register(string? member, string? file, bool write, bool upgradeable = false)
-        => Register(member, file, write, Stopwatch.GetTimestamp(), upgradeable);
+    internal static long Register(string? member, string? file, bool write)
+        => Register(member, file, write, Stopwatch.GetTimestamp());
 
     /// <summary>The start time is a parameter so a test can register an entry that is already old.</summary>
-    internal static long Register(string? member, string? file, bool write, long startedTimestamp, bool upgradeable = false)
+    internal static long Register(string? member, string? file, bool write, long startedTimestamp)
     {
         var id = Interlocked.Increment(ref s_nextId);
         var name = Name(member, file);
-        s_holds[id] = new Entry(name, write, startedTimestamp, Label(member, file), write && !upgradeable);
+        s_holds[id] = new Entry(name, write, startedTimestamp, Label(member, file));
         if (!write)
         {
             foreach (var watch in Volatile.Read(ref s_watches)) watch.Opened(id, name);
@@ -76,11 +66,9 @@ internal static class StoreLockHolders
     private static readonly object s_watchGate = new();
 
     /// <summary>
-    /// A test seam: counts the read holds opened from now whose registered name <paramref name="match"/> accepts, how many of them
-    /// are still open, and the most of them open at once. Dispose it to stop counting. A hold that opened before the watch started is
-    /// never counted, so the open count and the peak are the watch's own. With <paramref name="thisFlowOnly"/>, it counts only the holds
-    /// opened on the caller's execution context from the call on (its awaits, and the tasks and timers it starts), so a hold that code
-    /// running on another context opens, such as another test class's, is not counted.
+    /// Test seam: counts the read holds opened from now whose registered name <paramref name="match"/> accepts, how many are still open,
+    /// and the most open at once. Dispose it to stop counting. With <paramref name="thisFlowOnly"/>, only holds opened on the caller's
+    /// execution context count, so another test class's holds are not counted.
     /// </summary>
     internal static ReadHoldWatch WatchReadHoldsForTests(Func<string, bool> match, bool thisFlowOnly = false)
     {
@@ -144,13 +132,13 @@ internal static class StoreLockHolders
     /// </summary>
     internal static string Label(string? member, string? file) => string.IsNullOrEmpty(member) ? Name(member, file) : member;
 
-    /// <summary>The holds now open that keep a new reader out: the write holds, not the upgradeable one (#11654).</summary>
+    /// <summary>The holds now open that keep a new reader out: the write holds (#11654).</summary>
     internal static List<(long Id, string Label, long Start)> OpenReaderBlockingHolds()
     {
         var open = new List<(long, string, long)>();
         foreach (var (id, e) in s_holds)
         {
-            if (e.BlocksReaders) open.Add((id, e.Label, e.StartedTimestamp));
+            if (e.Write) open.Add((id, e.Label, e.StartedTimestamp));
         }
 
         return open;
@@ -159,7 +147,7 @@ internal static class StoreLockHolders
     internal static void Unregister(long id)
     {
         /* #11654: a write hold leaves its span in the read wait history before the registry drops it, so a reader that asks in between finds it in one place or the other. */
-        if (s_holds.TryGetValue(id, out var ended) && ended.BlocksReaders)
+        if (s_holds.TryGetValue(id, out var ended) && ended.Write)
         {
             StoreLockWaitHistory.RecordHold(id, ended.Label, ended.StartedTimestamp, Stopwatch.GetTimestamp());
         }
@@ -186,10 +174,8 @@ internal static class StoreLockHolders
 }
 
 /// <summary>
-/// The write lock was not free within the caller's budget (#5650). Still a <see cref="TimeoutException"/>, so every
-/// existing catch keeps working; it adds what the old text could not say: how long the caller waited, and who held
-/// the lock then and for how long. The message says nothing the code does not know: with no registered holder it
-/// states only that the lock was not free.
+/// The write lock was not free within the caller's budget (#5650). Still a <see cref="TimeoutException"/>, so existing catches work.
+/// The message says how long the caller waited and who held the lock and for how long, or only that the lock was not free when no holder is registered.
 /// </summary>
 public sealed class StoreLockTimeoutException : TimeoutException
 {

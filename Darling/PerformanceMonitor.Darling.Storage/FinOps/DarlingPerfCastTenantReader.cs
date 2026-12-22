@@ -25,45 +25,34 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// counted row for the database, never 0.</summary>
 public sealed record PerfCastTenantDatabaseCpu(string DatabaseName, IReadOnlyList<double?> QueryStatsCpuMs);
 
-/// <summary>One database's data size now and its growth per day (#10528), from the storage section's own read and engine
-/// (<see cref="DarlingPerfCastStorageReader"/> and <see cref="StorageHeadroomProjection"/>): <paramref name="DataUsedBytes"/> is the
-/// sum of its projected data files' <c>CurrentUsedMb</c>, and <paramref name="DataGrowthBytesPerDay"/> the sum of their 14-day slopes
-/// (<c>Slope14dMbPerDay</c>), both in bytes. Each is null where it was not measured: a database with no projected data file, or with
-/// one whose 14-day line has too few samples. <paramref name="DataFiles"/> is the projected data files counted.
-/// <paramref name="SizeBytes"/> is what a new database like it takes on disk: its data files' allocated size plus its log files' when the
-/// size read holds them (<paramref name="LogFiles"/> counts those), null where the read gives none.</summary>
+/// <summary>One database's data size now and its growth per day (#10528), from <see cref="DarlingPerfCastStorageReader"/> and <see cref="StorageHeadroomProjection"/>:
+/// <paramref name="DataUsedBytes"/> is the sum of its projected data files' <c>CurrentUsedMb</c>, and <paramref name="DataGrowthBytesPerDay"/> the sum of their 14-day slopes
+/// (<c>Slope14dMbPerDay</c>), both in bytes and null where not measured (no projected data file, or a 14-day line with too few samples).
+/// <paramref name="DataFiles"/> is the projected data files counted. <paramref name="SizeBytes"/> is what a new database like it takes on disk: its data files'
+/// allocated size plus its log files' when the size read holds them (<paramref name="LogFiles"/> counts those), null where the read gives none.</summary>
 public sealed record PerfCastTenantDatabaseSize(
     string DatabaseName, double? DataUsedBytes, double? DataGrowthBytesPerDay, int DataFiles, double? SizeBytes = null, int LogFiles = 0);
 
 /// <summary>
-/// What the query stats collection left out of this window (#10528), as facts the attributed share can be stated beside. The collector
-/// never writes a row stamped before its own run, so no hour is backfilled: a gap of up to an hour lands its CPU in the next
-/// collection's hour, and a longer gap's CPU is lost to a baseline row. Its fixed filters are <see cref="DarlingPerfCastTenantReader.CollectorFixedFilters"/>.
+/// What query stats collection left out of this window (#10528), stated beside the attributed share. No row is stamped before
+/// its run, so a gap of up to an hour puts its CPU in the next hour and a longer one loses it to a baseline row. Fixed filters
+/// are <see cref="DarlingPerfCastTenantReader.CollectorFixedFilters"/>.
 /// <list type="bullet">
-/// <item><see cref="BaselineRows"/>: <c>collect.query_stats</c> rows with <c>sample_interval_seconds = 0</c> (a first sighting, a
-/// counter reset or a gap over an hour), whose delta is not an interval's work, left out of the raw hours. <c>get_cpu_by_database</c>
-/// and the interval and io hourlies leave them out too. The legacy hourly (<c>collect.query_stats_hourly</c>) has no sample interval
-/// filter, so an hour read from it may include them: <see cref="LegacyHourlyHoursUtc"/> names those hours.</item>
-/// <item><see cref="NegativeDeltaRows"/>: rows whose <c>delta_worker_time</c> is below 0, left out of their hour (the collector clamps a
-/// drop to 0, so a store it wrote holds none).</item>
-/// <item><see cref="GapHoursUtc"/>: hours holding a row whose sample interval is longer than <see cref="DarlingPerfCastTenantReader.GapIntervalSeconds"/>,
-/// where CPU done in the hour before can be counted.</item>
-/// <item><see cref="UnnamedDatabaseCpuMs"/>: statement CPU with no database name, read under the name '' as <c>get_cpu_by_database</c> names it.</item>
-/// <item><see cref="RawHours"/> and <see cref="RollupHours"/>: how many of <see cref="PerfCastTenantRead.HoursUtc"/> each tier served,
-/// from the read's plan, whether or not an hour holds a row. On the raw and stitched routes the two add up to the window's hours. The
-/// rollup alone (coverage not measured) reads buckets [start, as_of's hour), so a start inside an hour and as_of's own hour each leave
-/// their hour unread by either tier. The baseline, negative delta and gap
-/// facts count the raw hours only, since the rollup holds no per-row detail. The unnamed database CPU counts both tiers.</item>
-/// <item><see cref="LegacyHourlyHoursUtc"/>: the rollup hours read from the legacy hourly, whose sums may include baseline rows. Empty
-/// where the read took no hour from it.</item>
-/// <item><see cref="ExcludedDatabases"/>: the server's <c>config.config_monitored_servers.excluded_databases</c>, names and patterns the
-/// collector never reads. Null where the server has no registry row.</item>
-/// <item><see cref="RunsCut"/> and <see cref="RowsCut"/>: <c>collect.collection_log</c> query_stats runs in the window whose
-/// <c>drain_rows_read</c> exceeds <c>rows_collected</c>, and the rows between them: statements read from the server and not stored (idle
-/// rows and the per-ranking cut). <see cref="RunsAtCandidateCap"/>: runs that read the collector's own candidate cap, its TOP, which
-/// each read passes (<see cref="DarlingPerfCastTenantReader.CandidateCap"/> for query stats, the procedure stats collector's for the
-/// schema read), so rows past it were not read at all. <see cref="RunsWithoutDrainCount"/>: runs with no drain count,
-/// whose cut is not known.</item>
+/// <item><see cref="BaselineRows"/>: rows with <c>sample_interval_seconds = 0</c>, left out of raw and io hourly hours. The
+/// legacy hourly has no such filter (<see cref="LegacyHourlyHoursUtc"/>).</item>
+/// <item><see cref="NegativeDeltaRows"/>: rows with negative <c>delta_worker_time</c>, left out.</item>
+/// <item><see cref="GapHoursUtc"/>: hours with a sample interval over <see cref="DarlingPerfCastTenantReader.GapIntervalSeconds"/>,
+/// where the previous hour's CPU can be counted.</item>
+/// <item><see cref="UnnamedDatabaseCpuMs"/>: CPU with no database name, read as ''.</item>
+/// <item><see cref="RawHours"/> and <see cref="RollupHours"/>: hours of <see cref="PerfCastTenantRead.HoursUtc"/> per tier by the
+/// read's plan, rows or not. The rollup-only route skips a partial first hour and as_of's own hour. Baseline, negative delta
+/// and gap facts cover raw hours only, unnamed CPU both tiers.</item>
+/// <item><see cref="LegacyHourlyHoursUtc"/>: rollup hours from the legacy hourly, whose sums may include baseline rows.</item>
+/// <item><see cref="ExcludedDatabases"/>: the server's <c>excluded_databases</c>, never collected. Null with no registry row.</item>
+/// <item><see cref="RunsCut"/> and <see cref="RowsCut"/>: query_stats runs that read more rows than they stored, and the difference.
+/// <see cref="RunsAtCandidateCap"/>: runs at or near the candidate cap (<see cref="DarlingPerfCastTenantReader.CandidateCap"/>,
+/// the procedure stats collector's for the schema read), so rows past it were not read.
+/// <see cref="RunsWithoutDrainCount"/>: runs whose cut is unknown.</item>
 /// </list>
 /// </summary>
 public sealed record PerfCastTenantCollectorFacts(
@@ -81,11 +70,9 @@ public sealed record PerfCastTenantCollectorFacts(
     IReadOnlyList<DateTime> LegacyHourlyHoursUtc);
 
 /// <summary>
-/// The tenant read for one server (#10528): every UTC hour the window (as_of minus lookback, as_of] touches, oldest first, each database's
-/// statement CPU per hour, each database's data size and growth, and what the collector left out. <see cref="CpuSource"/> names the
-/// relations read, joined by "+": "query_stats" for the raw rows, then each rollup relation the read's FROM item names (the io hourly,
-/// or the legacy, interval or io hourlies a stitch joins). A database seen in either source is in both lists, with nulls
-/// where the other source has nothing.
+/// The tenant read for one server (#10528): every UTC hour the window (as_of minus lookback, as_of] touches, oldest first, each database's statement CPU per hour,
+/// each database's data size and growth, and what the collector left out. <see cref="CpuSource"/> names the relations read, joined by "+": "query_stats" for the raw rows,
+/// then each rollup relation the read's FROM item names. A database seen in either source is in both lists, with nulls where the other source has nothing.
 /// </summary>
 public sealed record PerfCastTenantRead(
     IReadOnlyList<DateTime> HoursUtc,
@@ -99,11 +86,10 @@ public sealed record PerfCastTenantRead(
 }
 
 /// <summary>
-/// The store read behind PerfCast's tenants-as-databases growth unit (#10528). CPU per database is the statement CPU
-/// <c>get_cpu_by_database</c> ranks (<c>collect.query_stats</c> and its io hourly rollup), never the procedure stats, which count the
-/// same work again. The window is split the way <see cref="PerfCastConsumerReader.PlanHourly"/> splits it: the rollup's whole hours
-/// between its floor and ceiling, and the raw rows at the edges, so each hour is read from one tier. Sizes come from the storage
-/// section's read. The clock reading is the caller's.
+/// The store read behind PerfCast's tenants-as-databases growth unit (#10528). CPU per database is the statement CPU <c>get_cpu_by_database</c> ranks
+/// (<c>collect.query_stats</c> and its io hourly rollup), never the procedure stats, which count the same work again. The window splits as
+/// <see cref="PerfCastConsumerReader.PlanHourly"/> splits it (the rollup's whole hours between its floor and ceiling, raw at the edges), so each hour is read from one tier.
+/// Sizes come from the storage section's read. The clock reading is the caller's.
 /// </summary>
 public static class DarlingPerfCastTenantReader
 {
@@ -112,6 +98,9 @@ public static class DarlingPerfCastTenantReader
 
     /// <summary>The query stats collector's candidate TOP: a run reads at most this many statements, by last execution time.</summary>
     public const int CandidateCap = QueryStatsCollector.MaxCandidateRows;
+
+    /// <summary>A query_stats run with this many drained rows is at or near <see cref="CandidateCap"/>: the collector drops its own statements after its TOP.</summary>
+    public const int CapBoundRows = QueryStatsCollector.CapBoundRowThreshold;
 
     /// <summary>The query stats collector's fixed filters, which no store row records: what the attributed share can never include.</summary>
     public static readonly IReadOnlyList<string> CollectorFixedFilters =
@@ -144,11 +133,9 @@ AND   l.collection_time <= $3";
     private const string RawWindow = "collection_time > $2 AND collection_time <= $3";
     private const string RollupPlaceholder = "$ROLLUP$";
 
-    /// <summary>The raw arm over <paramref name="time"/>: per database and hour of collection_time, the counted CPU in ms (rows with a
-    /// sample interval, as get_cpu_by_database's raw route filters, and a delta at or above 0), null where no row counts, plus the rows
-    /// left out and the longest sample interval. In an edge hour a row counts only the part of its interval inside the window and inside
-    /// that hour (<see cref="PerfCastRawCpu.Part"/>, the ceilings' rule), so an edge hour holds no CPU from outside the part of it the
-    /// window covers. A whole hour counts each row whole, as a rollup bucket does.</summary>
+    /// <summary>The raw arm over <paramref name="time"/>: per database and hour of collection_time, the counted CPU in ms (rows with a sample interval and a delta at or above 0,
+    /// as get_cpu_by_database's raw route filters), null where no row counts, plus the rows left out and the longest sample interval. In an edge hour a row counts only the part of its
+    /// interval inside the window and that hour (<see cref="PerfCastRawCpu.Part"/>). A whole hour counts each row whole, as a rollup bucket does.</summary>
     private static string RawArm(string time) => $@"
 SELECT coalesce(database_name, '') AS database_name, date_trunc('hour', collection_time) AS hour_utc,
        sum(delta_worker_time * {PerfCastRawCpu.Part("")}) FILTER (WHERE sample_interval_seconds IS DISTINCT FROM 0 AND delta_worker_time >= 0 AND {PerfCastRawCpu.Counts("")})::double precision / 1000.0 AS cpu_ms,
@@ -160,13 +147,10 @@ FROM collect.query_stats
 WHERE server_id = $1 AND {time}
 GROUP BY 1, 2";
 
-    /// <summary>The rollup arm: the rollup's buckets in <paramref name="buckets"/>. The io and interval hourlies carry the raw route's
-    /// interval filter in their own definitions, and the legacy hourly carries none, so its hours are named in
-    /// <see cref="PerfCastTenantCollectorFacts.LegacyHourlyHoursUtc"/>. Every rollup sums negative deltas where the raw arm leaves them
-    /// out, and the class relies on the collector clamping a drop to 0, so a store it wrote holds none. A bucket holds no per-row interval,
-    /// so it cannot be trimmed: a rollup hour counts each row whole, the raw arm's rule for a whole hour. The stitched read
-    /// (<see cref="StitchedCpuSql"/>) reads an edge hour from raw. The rollup alone (<see cref="RollupCpuSql"/>, buckets [start, as_of's
-    /// hour)) reads neither edge hour: not a start's hour when the start is past its hour floor, and not as_of's hour.</summary>
+    /// <summary>The rollup arm: the rollup's buckets in <paramref name="buckets"/>. The io and interval hourlies carry the raw route's interval filter in their definitions,
+    /// the legacy hourly carries none, so its hours are named in <see cref="PerfCastTenantCollectorFacts.LegacyHourlyHoursUtc"/>. Every rollup sums negative deltas where the raw arm
+    /// leaves them out, relying on the collector clamping a drop to 0. A bucket holds no per-row interval so it cannot be trimmed: a rollup hour counts each row whole.
+    /// The stitched read (<see cref="StitchedCpuSql"/>) reads an edge hour from raw. The rollup alone (<see cref="RollupCpuSql"/>, buckets [start, as_of's hour)) reads neither edge hour.</summary>
     private static string RollupArm(string buckets) => $@"
 SELECT coalesce(f.database_name, '') AS database_name, f.bucket AS hour_utc,
        sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms,
@@ -355,15 +339,10 @@ ORDER BY 1, 2";
     }
 
     /// <summary>
-    /// Each database's sizes from its file series (#10528). A new database like it takes its allocated size on disk, so
-    /// <see cref="PerfCastTenantDatabaseSize.SizeBytes"/> is the allocated size of every data file with a newest row at or before as_of in the
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before it, projected or not (a projected file with no allocated size
-    /// counts its used size), plus its log files' allocated size, a log counted when it has a row in the
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of. The used size and 14-day slope are the projection's. A
-    /// database other than the system databases with no projected data file and an allocated size has a row with that size, a null used
-    /// size and growth and 0 data files. The inventory counts every file read, names the databases other than the system and
-    /// vendor-controlled databases with no row, names the vendor-controlled databases with a file read, and counts the files with a blank
-    /// database name.
+    /// Each database's sizes from its file series (#10528). <see cref="PerfCastTenantDatabaseSize.SizeBytes"/> is its recent data
+    /// files' allocated size, projected or not (used size if a projected file has none), plus recent log files'. Used size and slope are the
+    /// projection's. A non-system database with no projected data file but an allocated size gets a row with null used size and
+    /// growth and 0 data files. The inventory names databases with no row and vendor-controlled ones, and counts blank names.
     /// </summary>
     internal static (List<PerfCastTenantDatabaseSize> Sizes, TenantSizeInventory Inventory) SizesOf(IReadOnlyList<StorageFileSeries> series, DateTime asOfUtc)
     {
@@ -440,7 +419,7 @@ ORDER BY 1, 2";
     internal sealed record RunFacts(IReadOnlyList<string>? ExcludedDatabases, long RunsCut, long RowsCut, long RunsAtCap, long RunsWithoutDrain);
 
     private static Task<RunFacts> ReadRunsAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct) =>
-        ReadRunsAsync(postgres, CollectorFactsSql, CandidateCap, serverId, start, end, timeoutSeconds, ct);
+        ReadRunsAsync(postgres, CollectorFactsSql, CapBoundRows, serverId, start, end, timeoutSeconds, ct);
 
     /// <summary>The collector run facts <paramref name="sql"/> reads, <see cref="CollectorFactsSql"/> or its procedure stats twin (#10539),
     /// with <paramref name="candidateCap"/> the most candidate rows that collector reads a run: a run that read that many is at its cap.</summary>

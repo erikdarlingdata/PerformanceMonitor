@@ -11,9 +11,8 @@ using System;
 namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>
-/// The kind of key a query tag is attached to (#5971, #5979). A hash key is a query_hash; an object key is
-/// a database, schema and name; a caller key is the application, login, host and database of a row that
-/// carries no query_hash (blocking and deadlock rows).
+/// The kind of key a query tag is attached to (#5971, #5979). A caller key is the application, login, host and
+/// database of a row with no query_hash (blocking and deadlock rows).
 /// </summary>
 public enum QueryTagKeyKind
 {
@@ -28,9 +27,9 @@ public enum QueryTagKeyKind
 public sealed record QueryTagObject(string? Database, string? Schema, string? Name)
 {
     /// <summary>
-    /// The form an <c>object</c> rule pattern is matched against: <c>database.schema.name</c>, a missing
-    /// part written as an empty string. Fully qualified so one rule cannot hit the same name in two databases
-    /// by accident; a rule that does not care about the database starts with <c>*.</c>.
+    /// The form an <c>object</c> rule pattern is matched against: <c>database.schema.name</c>, a missing part empty.
+    /// Fully qualified so one rule cannot hit the same name in two databases. A rule that ignores the database
+    /// starts with <c>*.</c>.
     /// </summary>
     public string Qualified => (Database ?? string.Empty) + "." + (Schema ?? string.Empty) + "." + (Name ?? string.Empty);
 
@@ -50,20 +49,17 @@ public static class QueryTagKeyRule
 }
 
 /// <summary>
-/// What one collected row saw, for one key: the key plus the caller fields and a sample of the query text.
-/// A plain value with no store references. The collectors (#5980) fill it, and the map builders (#5985
-/// Darling, #5990 Lite) hand every sighting of one key on one server to <see cref="QueryTagResolver"/>.
+/// What one collected row saw for one key: the key, caller fields and a query text sample (#5980).
 /// </summary>
-/// <param name="KeyKind">Which kind of key this sighting is for.</param>
-/// <param name="Key">The key itself: the query_hash text for a hash key, the qualified object name for an
-/// object key, or a caller key's own text.</param>
+/// <param name="KeyKind">The kind of key.</param>
+/// <param name="Key">The query_hash text, the qualified object name, or a caller key's text.</param>
 /// <param name="Database">The database the row ran in, if known.</param>
 /// <param name="ObjectRef">The object (procedure, function, trigger) the row ran under, if any.</param>
 /// <param name="Application">The client application name, if known.</param>
 /// <param name="Login">The login name, if known.</param>
 /// <param name="Host">The client host name, if known.</param>
-/// <param name="TextSample">The query text, or the start of it. The resolver reads at most
-/// <see cref="QueryTagLimits.TextSampleCap"/> characters of it, so a collector need not cut it first.</param>
+/// <param name="TextSample">The query text or its start. The resolver reads at most
+/// <see cref="QueryTagLimits.TextSampleCap"/> characters, so a collector need not cut it.</param>
 public sealed record QueryTagSighting(
     QueryTagKeyKind KeyKind,
     string Key,
@@ -82,8 +78,7 @@ public static class QueryTagLimits
 
     /// <summary>
     /// Cuts <paramref name="text"/> to <see cref="TextSampleCap"/>. A cut that would split a surrogate pair stops
-    /// one character earlier, so the sample is always valid text for the store. The one cut: the resolver and the
-    /// collectors both call it (#5980, #3684).
+    /// one character earlier, so the sample is always valid store text (#5980, #3684).
     /// </summary>
     public static string? CutText(string? text)
     {

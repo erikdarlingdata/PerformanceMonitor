@@ -59,12 +59,14 @@ jobs:
       - name: Start the throwaway PostgreSQL with TimescaleDB
         run: |
           mkdir -p "$WORK/out"
+          # The pulled reference: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          store_image="$(bash .github/scripts/pull-hub-image.sh timescale/timescaledb:2.32.3-pg17)"
           docker run -d --name darling-store -p 127.0.0.1:5541:5432 \
             -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
             -e POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C" \
-            timescale/timescaledb:2.32.3-pg17 \
+            "$store_image" \
             postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
-              -c timescaledb.max_background_workers=74 -c max_worker_processes=85 -c work_mem=16MB \
+              -c timescaledb.max_background_workers=96 -c max_worker_processes=107 -c work_mem=16MB \
               -c timescaledb.telemetry_level=off -c fsync=off -c full_page_writes=off -c timezone=UTC -c log_timezone=UTC
           for i in $(seq 1 60); do
             if docker exec darling-store pg_isready -U darling -d darling -h 127.0.0.1 >/dev/null 2>&1; then echo "store up after $i tries"; break; fi

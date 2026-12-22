@@ -7,8 +7,15 @@
  */
 
 using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
@@ -30,6 +37,9 @@ namespace PerformanceMonitor.Darling.Tests;
 /// </summary>
 public sealed class StoreConnectionSelfTestTests
 {
+    /* #12708: Npgsql takes a missing password from PGPASSWORD, which a hosted Windows runner sets, and these tests need none. */
+    static StoreConnectionSelfTestTests() => Environment.SetEnvironmentVariable("PGPASSWORD", null);
+
     /* ---------------- ClassifyOpenFailure: the attribution table ---------------- */
 
     [Theory]
@@ -122,6 +132,19 @@ public sealed class StoreConnectionSelfTestTests
         Assert.Contains("viewer", detail, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>#12180: a store at this build's top id that also holds a rung this build does not know is newer than the viewer, so the layer fails and says to upgrade the viewer, not the service.</summary>
+    [Fact]
+    public void SchemaGate_SameVersionButUnknownRungs_FailsWithUpgradeTheViewer()
+    {
+        var (outcome, detail) = StoreConnectionSelfTest.EvaluateSchemaGate(
+            StorageVersion.SchemaVersion, StorageVersion.SchemaVersion, storeHasUnknownRungs: true);
+
+        Assert.Equal(StoreConnectionSelfTest.LayerOutcome.Failed, outcome);
+        Assert.Contains("rungs this viewer does not know", detail, StringComparison.Ordinal);
+        Assert.Contains("upgrade the viewer", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("matches", detail, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SchemaGate_NeverStamped_FailsWithStartTheService()
     {
@@ -164,6 +187,142 @@ public sealed class StoreConnectionSelfTestTests
         Assert.DoesNotContain("all layers passed", withSkips, StringComparison.Ordinal);
         Assert.Contains("no layer failed", withSkips, StringComparison.Ordinal);
         Assert.Contains("tls", withSkips, StringComparison.Ordinal);
+    }
+
+    /* ---------------- RunAsync against a server that asks for a password (#12708) ---------------- */
+
+    [Fact]
+    public async Task RunAsync_NoPasswordWhenTheServerAsksForOne_FailsAuth_NotTls()
+    {
+        await using var server = new PasswordDemandingServer(IPAddress.Loopback);
+
+        var results = await StoreConnectionSelfTest.RunAsync(NoPassword($"Host=127.0.0.1;Port={server.Port}"));
+
+        AssertAskedForAPassword(results);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", "Host=localhost:{0}", "localhost")]
+    [InlineData("::1", "Host=[::1]:{0}", "[::1]")]
+    [InlineData("::1", "Host=::1;Port={0}", "::1")]
+    public async Task RunAsync_HostThatCarriesItsPort_IsSplitAsNpgsqlSplitsIt(string listenOn, string hostPart, string host)
+    {
+        await using var server = new PasswordDemandingServer(IPAddress.Parse(listenOn));
+
+        var results = await StoreConnectionSelfTest.RunAsync(
+            NoPassword(string.Format(CultureInfo.InvariantCulture, hostPart, server.Port)));
+
+        Assert.Contains($"endpoint {host}:{server.Port},", results[0].Detail, StringComparison.Ordinal);
+        Assert.NotEqual(StoreConnectionSelfTest.LayerOutcome.Failed, results[1].Outcome);
+        Assert.Equal(StoreConnectionSelfTest.LayerOutcome.Passed, results[2].Outcome);
+        Assert.EndsWith($":{server.Port}", results[2].Detail, StringComparison.Ordinal);
+        AssertAskedForAPassword(results);
+    }
+
+    [Fact]
+    public async Task RunAsync_ListOfHosts_PassesDnsAndTcpOnTheOneThatAnswers()
+    {
+        await using var server = new PasswordDemandingServer(IPAddress.Loopback);
+
+        /* A port nothing listens on: bound to get the number, then released. */
+        var closed = new TcpListener(IPAddress.Loopback, 0);
+        closed.Start();
+        var closedPort = ((IPEndPoint)closed.LocalEndpoint).Port;
+        closed.Stop();
+
+        var results = await StoreConnectionSelfTest.RunAsync(
+            NoPassword($"Host=127.0.0.1:{closedPort},127.0.0.1:{server.Port}"));
+
+        Assert.Equal(StoreConnectionSelfTest.LayerOutcome.Passed, results[2].Outcome);
+        AssertAskedForAPassword(results);
+    }
+
+    private static string NoPassword(string hostPart) =>
+        hostPart + ";Username=darling;Database=darling;SSL Mode=Disable;Pooling=false;Timeout=10";
+
+    private static void AssertAskedForAPassword(IReadOnlyList<StoreConnectionSelfTest.LayerResult> results)
+    {
+        var auth = results.Single(r => r.Layer == StoreConnectionSelfTest.AuthLayer);
+        Assert.True(auth.Outcome == StoreConnectionSelfTest.LayerOutcome.Failed, StoreConnectionSelfTest.FormatReport(results));
+        Assert.Equal("the server asks for a password and the connection string has none", auth.Detail);
+        Assert.Equal(StoreConnectionSelfTest.LayerOutcome.Skipped, results.Single(r => r.Layer == StoreConnectionSelfTest.TlsLayer).Outcome);
+    }
+
+    /// <summary>Speaks just enough of the PostgreSQL protocol to answer a startup with a SCRAM password request.</summary>
+    private sealed class PasswordDemandingServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _loop;
+
+        public PasswordDemandingServer(IPAddress address)
+        {
+            _listener = new TcpListener(address, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _loop = AcceptAsync();
+        }
+
+        public int Port { get; }
+
+        private async Task AcceptAsync()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    await ServeAsync(client.GetStream());
+                }
+                catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException)
+                {
+                    /* the TCP probe connects and hangs up, and Dispose stops the accept */
+                }
+            }
+        }
+
+        private async Task ServeAsync(NetworkStream stream)
+        {
+            var header = new byte[8];
+            while (true)
+            {
+                await stream.ReadExactlyAsync(header, _stop.Token);
+                var length = BinaryPrimitives.ReadInt32BigEndian(header);
+                var code = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4));
+
+                /* SSLRequest and GSSENCRequest are answered "no", and the startup message follows. */
+                if (code is 80877103 or 80877104)
+                {
+                    await stream.WriteAsync("N"u8.ToArray(), _stop.Token);
+                    continue;
+                }
+
+                await stream.ReadExactlyAsync(new byte[length - 8], _stop.Token);
+                break;
+            }
+
+            /* AuthenticationSASL: type 'R', length, code 10, the mechanism list. */
+            var mechanisms = "SCRAM-SHA-256\0\0"u8.ToArray();
+            var reply = new byte[9 + mechanisms.Length];
+            reply[0] = (byte)'R';
+            BinaryPrimitives.WriteInt32BigEndian(reply.AsSpan(1), 8 + mechanisms.Length);
+            BinaryPrimitives.WriteInt32BigEndian(reply.AsSpan(5), 10);
+            mechanisms.CopyTo(reply, 9);
+            await stream.WriteAsync(reply, _stop.Token);
+
+            while (await stream.ReadAsync(header, _stop.Token) > 0)
+            {
+                /* wait for the client to hang up */
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            await _loop;
+            _listener.Stop();
+            _stop.Dispose();
+        }
     }
 
     /* ---------------- RunAsync: the no-network shapes ---------------- */

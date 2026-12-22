@@ -12,24 +12,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the PostgreSQL-target vocabulary (<see cref="PgTargetFactKeys"/>) — the <c>pg_</c> arm
-/// <see cref="FactAdvice"/> delegates to (#3542), in both of its shapes: <see cref="Compose"/> is the
-/// value-stated block built from the FULL scored fact set at analysis time (the <c>ComposeConfigMaxdop</c>
-/// pattern — state the current setting and the measured evidence, never generic folklore), and
-/// <see cref="Static"/> is the read-time fallback for a finding persisted without frozen story text.
-///
-/// <para>One partial file per family, each filled by the lane that owns its facts, so the content lanes
-/// never edit this file or <see cref="FactAdvice"/> again. The dispatch is by key: exact constants for the
-/// fixed keys, prefix for the two dynamic families (<see cref="PgTargetFactKeys.WaitKeyPrefix"/>,
-/// <see cref="PgTargetFactKeys.BadActorKeyPrefix"/>) and for the <c>CONFIG_PG_</c> / <c>ANOMALY_PG_</c>
-/// classes.</para>
-///
-/// <para>Two house rules every block inherits. A sampled wait fact's prose says "estimated from sampling"
-/// and never that the server "spent" time waiting (the per-backend-sample estimate is time summed over
-/// tasks). A posture block (lane 8) contains none of "faster", "performance", "throughput", "speed" — a
-/// durability setting is never argued as a speed trade (D6); <c>PgTargetPostureIsolationTests</c> pins the
-/// words.</para>
+/// Advice for the PostgreSQL-target vocabulary (<see cref="PgTargetFactKeys"/>), the <c>pg_</c> arm
+/// <see cref="FactAdvice"/> delegates to (#3542). <see cref="Compose"/> is the value-stated block built from the FULL
+/// scored fact set at analysis time (the <c>ComposeConfigMaxdop</c> pattern), and <see cref="Static"/> is the read-time
+/// fallback for a finding persisted without frozen story text.
 /// </summary>
+/// <remarks>
+/// One partial file per family. Dispatch is by key: exact constants for the fixed keys, prefix for the two dynamic
+/// families (<see cref="PgTargetFactKeys.WaitKeyPrefix"/>, <see cref="PgTargetFactKeys.BadActorKeyPrefix"/>) and for
+/// the <c>CONFIG_PG_</c> / <c>ANOMALY_PG_</c> classes.
+/// A sampled wait fact says "estimated from sampling" and never that the server "spent" time waiting. A posture block
+/// never argues a durability setting as a speed trade (D6), pinned by <c>PgTargetPostureIsolationTests</c>.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /// <summary>Whether <paramref name="rootFactKey"/> belongs to the PostgreSQL-target vocabulary.</summary>
@@ -54,8 +48,10 @@ public static partial class PgTargetAdvice
         return rootFactKey switch
         {
             PgTargetFactKeys.PostureFsync or PgTargetFactKeys.PostureFullPageWrites or PgTargetFactKeys.PostureSynchronousCommit
+                or PgTargetFactKeys.PostureDataChecksums
                 => ComposePosture(rootFactKey, factsByKey),
             PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.WalVolumeShift or PgTargetFactKeys.ConfigMaxWalSize
+                or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync or PgTargetFactKeys.SlruMiss
                 => ComposeWrite(rootFactKey, factsByKey),
             PgTargetFactKeys.BufferCachePressure or PgTargetFactKeys.ConfigSharedBuffers
                 => ComposeBuffer(rootFactKey, factsByKey),
@@ -64,10 +60,15 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.AutovacuumBacklog or PgTargetFactKeys.WraparoundTrend or PgTargetFactKeys.XminHold
                 or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem
                 or PgTargetFactKeys.ConfigAutovacuumDisabled   /* #3691 step 22: pg_vacuum-sourced; the prefix arm below would compose null */
+                or PgTargetFactKeys.StaleStatistics or PgTargetFactKeys.StalePartitionedStatistics
+                or PgTargetFactKeys.AutovacuumWorkersSaturated or PgTargetFactKeys.AutovacuumLongRun   /* #12132 */
                 => ComposeVacuum(rootFactKey, factsByKey),
-            PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem
+            PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow
                 => ComposeTemp(rootFactKey, factsByKey),
-            PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio
+            PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio or PgTargetFactKeys.ChecksumFailures
+                or PgTargetFactKeys.CorruptionLogEvents or PgTargetFactKeys.ParallelWorkerStarvation
+                or PgTargetFactKeys.PgLogDiskFull or PgTargetFactKeys.PgLogOutOfMemory or PgTargetFactKeys.PgLogTooManyConnections
+                or PgTargetFactKeys.PgLogForkFailed or PgTargetFactKeys.PgLogAuthBurst
                 => ComposeDatabase(rootFactKey, factsByKey),
             PgTargetFactKeys.CpuPercent
                 => ComposeCpu(rootFactKey, factsByKey),
@@ -76,7 +77,7 @@ public static partial class PgTargetAdvice
                prefix arm above into ComposeAnomaly, as every PostgreSQL anomaly does. */
             PgTargetFactKeys.IoReadLatencyMs or PgTargetFactKeys.IoWriteLatencyMs
                 => ComposeIo(rootFactKey, factsByKey),
-            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin
+            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin or PgTargetFactKeys.SlotDecodingSpill
                 => ComposeReplication(rootFactKey, factsByKey),
             PgTargetFactKeys.BloatTrend or PgTargetFactKeys.IndexBloatTrend
                 => ComposeBloat(rootFactKey, factsByKey),
@@ -90,7 +91,7 @@ public static partial class PgTargetAdvice
                would compose null for it (the ConfigAutovacuumDisabled precedent above). */
             PgTargetFactKeys.PlanRegression or PgTargetFactKeys.ParameterSensitivity or PgTargetFactKeys.SeqScanAdvisory
                 => ComposePlan(rootFactKey, factsByKey),
-            PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition
+            PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition or PgTargetFactKeys.HostDiskLow or PgTargetFactKeys.TlsCertificateExpiry or PgTargetFactKeys.HostMountLow or PgTargetFactKeys.DiskFullForecast
                 => ComposeKernel(rootFactKey, factsByKey),
             PgTargetFactKeys.ConfigMemoryOvercommit or PgTargetFactKeys.HostMemoryPressure
                 => ComposeMemory(rootFactKey, factsByKey),
@@ -98,6 +99,16 @@ public static partial class PgTargetAdvice
                above into ComposeAnomaly, whose ANOMALY_PG_DATABASE_GROWTH case delegates to ComposeGrowthAnomaly. */
             PgTargetFactKeys.DatabaseGrowth
                 => ComposeGrowth(rootFactKey, factsByKey),
+            /* #12050: a measured symptom of statement timing on the queries source, so it has its own composer and not the config one. */
+            PgTargetFactKeys.SlowerDatabase
+                => ComposeSlowerDatabase(factsByKey),
+            /* #12052, #12054, #12101, #12097, #12134, #12131, #12099: sequence headroom, the JIT share, a stalled subscription, the WAL directory growth, the WAL sender and replication slot headroom, an invalid index and a stalled standby are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. The pending-restart key is CONFIG_PG_ and reaches ComposeConfig through the prefix arm below (#12094). */
+            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled or PgTargetFactKeys.WalDirectoryGrowth
+                or PgTargetFactKeys.WalSenderHeadroom or PgTargetFactKeys.ReplicationSlotHeadroom or PgTargetFactKeys.InvalidIndex or PgTargetFactKeys.StandbyStalled
+                or PgTargetFactKeys.StandbyConflicts or PgTargetFactKeys.SyncStandbyMissing
+                or PgTargetFactKeys.DuplicateIndex or PgTargetFactKeys.FkWithoutIndex
+                or PgTargetFactKeys.LockTableHeadroom or PgTargetFactKeys.BackgroundWorkerHeadroom or PgTargetFactKeys.PreparedTransactionHeadroom or PgTargetFactKeys.PreparedTransactionAge
+                => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),
             _ => null,
@@ -105,10 +116,8 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The static (value-free) block for a PostgreSQL-target key, or <c>null</c> — the read-time fallback for
-    /// a finding row whose <c>StoryText</c> carries no frozen advice. Composed from the same family partials
-    /// with an EMPTY fact set, so a family maintains one composer and the static block is what it says
-    /// when it has no values to state.
+    /// The static (value-free) block for a PostgreSQL-target key, or <c>null</c>: the read-time fallback for a finding
+    /// row with no frozen advice. It is the family composer over an EMPTY fact set, so a family keeps one composer.
     /// </summary>
     public static AdviceBlock? Static(string? key)
     {

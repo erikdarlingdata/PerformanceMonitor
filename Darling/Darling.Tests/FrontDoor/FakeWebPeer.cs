@@ -100,6 +100,9 @@ internal sealed class FakeWebPeer : IAsyncDisposable
     /// <summary>When set, every signed-in <c>/api/*</c> call answers this <c>Content-Type</c> instead of JSON.</summary>
     internal string? AnswerContentType;
 
+    /// <summary>When set, every signed-in <c>/api/*</c> answer carries this <c>Server-Timing</c> header, as a current store's reads do (#11848).</summary>
+    internal string? ServerTiming;
+
     /// <summary>Completes when a call reaches the delay.</summary>
     internal TaskCompletionSource ApiStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -223,6 +226,10 @@ internal sealed class FakeWebPeer : IAsyncDisposable
         context.Response.Cookies.Append("peer_marker", "1", new CookieOptions { Path = "/" });
         context.Response.Headers.ContentSecurityPolicy = PeerCsp;
         context.Response.Headers["X-Peer-Marker"] = "yes";
+        if (ServerTiming is { } timing)
+        {
+            context.Response.Headers["Server-Timing"] = timing;
+        }
 
         if (AnswerStatus is { } refusal)
         {

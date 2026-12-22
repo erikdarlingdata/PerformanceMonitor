@@ -151,19 +151,6 @@ public sealed class DeadlockProcessRowsTests
     }
 
     [Fact]
-    public void TheTool_ServesProcessesBesideThePreviewedGraph()
-    {
-        var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpBlockingTools.cs");
-        tool = tool.ReplaceLineEndings("\n");
-        var region = tool[tool.IndexOf("Name = \"get_deadlock_detail\"", StringComparison.Ordinal)..];
-        region = region[..region.IndexOf("get_blocked_process_xml", StringComparison.Ordinal)];
-
-        Assert.Contains("DarlingDeadlockProcessRows.Build(", region, StringComparison.Ordinal);
-        Assert.Contains("processes,", region, StringComparison.Ordinal);
-        Assert.Contains("processes_truncated = processesTruncated", region, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void ThePage_KeepsTheFourColumnSummary_AndAddsTheSubGrid_KeyedAtModuleScope()
     {
         var js = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");

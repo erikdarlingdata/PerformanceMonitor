@@ -14,31 +14,10 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The per-category "significant / warning" predicates the System Events surface applies AFTER
-/// <see cref="SystemHealthParser"/> shreds the raw system_health events — sp_HealthParser's per-category WHERE
-/// filtering, re-implemented ONCE in Common so every consumer shares it. Stage 2a (the parser) deliberately
-/// preserved every field and applied NO WHERE filter; this class re-applies the significant-set gate so a tab
-/// or tool shows the same SIGNIFICANT rows the sibling Dashboard surfaces.
-///
-/// <para><b>One source, three consumers.</b> These predicates were previously hand-duplicated: the Darling
-/// viewer's <c>SystemEventSignificance</c> and the headless MCP host's <c>DarlingSystemHealthSignificance</c>
-/// each carried a separate copy, and they had ALREADY drifted — the service copy was missing the
-/// significant-wait predicate (plus its wait-duration constant and idle-wait ignore list) entirely. They now
-/// live here once; the Lite and Darling viewers and the Darling MCP host all call this class, so the
-/// sp_HealthParser semantics can never diverge between them. (The Default Trace significant-set gate is the
-/// sibling <see cref="DefaultTraceEventSignificance"/>, already shared the same way.)</para>
-///
-/// <para><b>Parameter choice (load-bearing):</b> the predicates match <c>sp_HealthParser</c> run at the
-/// product's canonical parameters — <c>@warnings_only = 1</c> and <c>@wait_duration_ms = 500</c>. Those are
-/// exactly what the Dashboard's server-side collector passes
-/// (<c>install/28_collect_system_health_wrapper.sql</c> defaults <c>@warnings_only = 1</c>; 500 ms is
-/// sp_HealthParser's own default), so parse-on-read output matches the Dashboard's <c>report.HealthParser_*</c>
-/// tables. Under <c>@warnings_only = 1</c> the gated categories tighten to the "warning" rows only (WARNING
-/// scheduler status, RESOURCE_MEMPHYSICAL_LOW notifications, severity &gt;= 19); memory-node-OOM is never
-/// gated (every recorded OOM is significant), and the wait predicate is always-on regardless of warnings_only.
-/// Each predicate cites the sp_HealthParser source line.</para>
-///
-/// <para>Pure and dependency-free (over the Common records) so it is unit-testable without a live store.</para>
+/// The per-category "significant / warning" predicates applied after <see cref="SystemHealthParser"/> shreds raw events,
+/// shared by the Lite and Darling viewers and the Darling MCP host (Default Trace: <see cref="DefaultTraceEventSignificance"/>).
+/// <para>They match sp_HealthParser at <c>@warnings_only = 1</c>, <c>@wait_duration_ms = 500</c>, the parameters of
+/// <c>install/28_collect_system_health_wrapper.sql</c>. Memory-node-OOM is never gated, the wait predicate is always on.</para>
 /// </summary>
 public static partial class SystemHealthSignificance
 {
@@ -64,31 +43,26 @@ public static partial class SystemHealthSignificance
     public const string WarningStatus = "WARNING";
 
     /// <summary>
-    /// The low-physical-memory notification sp_HealthParser keeps under warnings_only for the
-    /// MemoryConditions category (line 3420). It is a resource-monitor value; the memory broker never carries it
-    /// (#7466), so the broker gate uses <see cref="BrokerShrinkNotification"/>.
+    /// The low-physical-memory notification sp_HealthParser keeps under warnings_only for MemoryConditions
+    /// (line 3420). The memory broker never carries it (#7466), so the broker gate uses <see cref="BrokerShrinkNotification"/>.
     /// </summary>
     public const string LowMemoryNotification = "RESOURCE_MEMPHYSICAL_LOW";
 
     /// <summary>
-    /// The memory broker's own notification for lowering a target (#7466). The broker event carries one of
-    /// STABLE, GROW or SHRINK (Microsoft's support blog on memory broker ring buffer entries), never the resource
-    /// monitor's RESOURCE_MEMPHYSICAL_* values, so SHRINK is the only broker value that can be a sign of pressure.
+    /// The memory broker's notification for lowering a target (#7466). The broker event carries STABLE, GROW or SHRINK,
+    /// never the RESOURCE_MEMPHYSICAL_* values, so SHRINK is the only value that can signal pressure.
     /// </summary>
     public const string BrokerShrinkNotification = "SHRINK";
 
     /// <summary>
-    /// error_reported numbers sp_HealthParser always excludes from severe errors — 17830 (a network
-    /// TDS/connection-reset error) and 18056 (the benign "connection was reset by the client" pool churn),
-    /// which are severity 20 but not actionable (sp_HealthParser.sql line 4733-4734).
+    /// error_reported numbers sp_HealthParser always excludes: 17830 (TDS connection reset) and 18056 (client reset
+    /// pool churn), severity 20 but not actionable (sp_HealthParser.sql line 4733-4734).
     /// </summary>
     public static readonly IReadOnlySet<int> IgnoredSevereErrorNumbers = new HashSet<int> { 17830, 18056 };
 
     /// <summary>
-    /// The "boring waits" ignore list sp_HealthParser excludes from significant waits — copied verbatim
-    /// from <c>#ignore_waits</c> (sp_HealthParser.sql line 1501-1520): idle/queue/background wait types
-    /// that a discrete long wait_info event on will never be actionable. OrdinalIgnoreCase because XE emits
-    /// these as the canonical upper-case wait-type enum text.
+    /// Idle, queue and background wait types sp_HealthParser excludes from significant waits, copied from
+    /// <c>#ignore_waits</c> (sp_HealthParser.sql line 1501-1520). OrdinalIgnoreCase because XE emits upper-case text.
     /// </summary>
     public static readonly IReadOnlySet<string> IgnoredWaitTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -115,11 +89,9 @@ public static partial class SystemHealthSignificance
     };
 
     /// <summary>
-    /// A scheduler-monitor sample is significant per sp_HealthParser's <c>@warnings_only</c> predicate for
-    /// this section: SQL Server's own CPU is pinned (&gt;= 90), other processes are using half the box or
-    /// more (&gt;= 50), or memory utilization has dropped to half or below (&lt;= 50, the classic external
-    /// memory-pressure signal). A null comparison is false, so a sample with everything null is not
-    /// significant.
+    /// A scheduler-monitor sample is significant per sp_HealthParser's <c>@warnings_only</c> predicate: SQL CPU at
+    /// or above 90, other processes at or above 50, or memory utilization at or below 50. A null comparison is
+    /// false, so an all-null sample is not significant.
     /// </summary>
     public static bool IsSignificant(SchedulerIssueRecord record) =>
         record.SqlCpuUtilization >= 90 ||
@@ -127,43 +99,34 @@ public static partial class SystemHealthSignificance
         record.MemoryUtilization <= 50;
 
     /// <summary>
-    /// An error_reported row is significant when severity &gt;= 19 and the error number is not one of the
-    /// benign connection-reset numbers, per sp_HealthParser.sql lines 4759-4767 under
-    /// <c>@warnings_only = 1</c>. A missing severity drops the row (sp requires the severity node);
-    /// a missing error number keeps it (it can't match the ignore list). The always-on base floor
-    /// (severity &gt;= 16, and the same ignore list) is applied once, upstream, by
-    /// <see cref="SystemHealthParser.ParseSevereError"/> itself — this predicate only adds the
-    /// warnings_only-specific raise from 16 to 19 on top of rows the parser already let through.
+    /// An error_reported row is significant when severity is at least 19 and the number is not an ignored
+    /// connection-reset number, per sp_HealthParser.sql lines 4759-4767. A missing severity drops the row and a
+    /// missing error number keeps it. The always-on floor of 16 is applied upstream by
+    /// <see cref="SystemHealthParser.ParseSevereError"/>.
     /// </summary>
     public static bool IsSignificant(SevereErrorRecord record) =>
         record.Severity >= SevereErrorMinSeverity &&
         (record.ErrorNumber is not { } errorNumber || !IgnoredSevereErrorNumbers.Contains(errorNumber));
 
     /// <summary>
-    /// A memory-conditions snapshot is significant when its <c>lastNotification</c> is
-    /// RESOURCE_MEMPHYSICAL_LOW (the server is under physical-memory pressure), per sp_HealthParser.sql
-    /// line 3420 under <c>@warnings_only = 1</c>.
+    /// A memory-conditions snapshot is significant when its <c>lastNotification</c> is RESOURCE_MEMPHYSICAL_LOW,
+    /// per sp_HealthParser.sql line 3420 under <c>@warnings_only = 1</c>.
     /// </summary>
     public static bool IsSignificant(MemoryConditionsRecord record) =>
         string.Equals(record.LastNotification, LowMemoryNotification, StringComparison.Ordinal);
 
     /// <summary>
-    /// A memory-broker ratio-change row is significant when its <c>notification</c> is SHRINK (#7466). The broker
-    /// event carries STABLE, GROW or SHRINK, so the RESOURCE_MEMPHYSICAL_LOW test copied from sp_HealthParser's
-    /// <c>@warnings_only</c> filter (line 3651) could never pass: every broker read answered empty. A shrink is not
-    /// always an incident, because a broker lowers its target under ordinary workload shifts too, so a SHRINK row is
-    /// a lead to read next to the memory-conditions and node-OOM reads, not a diagnosis on its own.
-    /// <c>sp_HealthParser</c>, which lives in another repository, still has the unreachable predicate.
+    /// A memory-broker ratio-change row is significant when <c>notification</c> is SHRINK (#7466): the broker event never carries
+    /// RESOURCE_MEMPHYSICAL_LOW, so sp_HealthParser's test never passes for it. A shrink is a lead, not a diagnosis, because a
+    /// broker also lowers its target under ordinary workload shifts.
     /// </summary>
     public static bool IsSignificant(MemoryBrokerRecord record) =>
         string.Equals(record.Notification, BrokerShrinkNotification, StringComparison.Ordinal);
 
     /// <summary>
-    /// The significant memory-broker records of <paramref name="eventXmls"/>, in their order: the rows a Memory Broker grid shows. An
-    /// event is shredded with <paramref name="shred"/> (<see cref="SystemHealthParser.ParseMemoryBroker"/> when none is given) and kept
-    /// when <see cref="IsSignificant(MemoryBrokerRecord)"/> says so. An event that does not shred is skipped.
-    /// <para>#8534: an event that <see cref="CanBeAShrink"/> rules out is never shredded. A window holds many STABLE and GROW events for
-    /// each SHRINK, and shredding is most of what the read costs. The rows are those of shredding every event.</para>
+    /// The significant memory-broker records of <paramref name="eventXmls"/>, in order, shredded with <paramref name="shred"/>
+    /// (<see cref="SystemHealthParser.ParseMemoryBroker"/> by default). An unshreddable event is skipped, and one
+    /// <see cref="CanBeAShrink"/> rules out is never shredded, which is most of the read's cost (#8534).
     /// </summary>
     public static List<MemoryBrokerRecord> SignificantBrokerRecords(IEnumerable<string> eventXmls, Func<string, MemoryBrokerRecord?>? shred = null)
     {
@@ -182,13 +145,9 @@ public static partial class SystemHealthSignificance
     }
 
     /// <summary>
-    /// The record the memory-broker reads count and gate a stored event by (#11244): <see cref="SystemHealthParser.ParseMemoryBroker"/>
-    /// (or <paramref name="shred"/>) for an event that can be a SHRINK, and for any other well-shaped event a record that carries only its
-    /// notification, because a STABLE or GROW event is counted and then dropped by the gate, and nothing of it is shown. A window holds many
-    /// of those for each SHRINK, and shredding them was most of what the read cost. The counts and the significant rows are those of
-    /// shredding every event: the notification is read without shredding only from an event in the one shape SQL Server writes
-    /// (<see cref="PlainBrokerEvent"/>), which is well formed by that shape and spells nothing with a reference, CDATA or markup. Any other
-    /// event, and any with no notification node, is shredded.
+    /// The record the memory-broker reads count and gate a stored event by (#11244): a shred for an event that can be a SHRINK,
+    /// else a stub with only its notification. The notification is read unshredded only from a <see cref="PlainBrokerEvent"/>.
+    /// Any other event, or one with no notification node, is shredded, so counts and rows match shredding everything.
     /// <para>The stub is for counting and the gate only. Never show it: it has no event time or other field.</para>
     /// </summary>
     public static MemoryBrokerRecord? ShredBrokerForCounting(string xml, Func<string, MemoryBrokerRecord?>? shred = null)
@@ -201,11 +160,9 @@ public static partial class SystemHealthSignificance
     }
 
     /// <summary>
-    /// The one shape a stored broker event has: an <c>event</c> element, then <c>data</c> elements (a name, an optional type, a value, an optional text), each
-    /// a flat run of printable ASCII with no ampersand or angle bracket in it (so no reference, CDATA, comment or other markup, no carriage return to fold and no
-    /// character the XML reader could refuse). Whitespace between the elements is allowed. A value or text with nothing in it may be the self-closing
-    /// <c>&lt;value/&gt;</c> or <c>&lt;text/&gt;</c>, which is how SQL Server serializes an empty element, and the call_stack data element of every broker event is
-    /// one (#11244). A match is well formed whatever else the event holds.
+    /// The one shape a stored broker event has: <c>event</c>, then flat <c>data</c> elements of printable ASCII with no ampersand
+    /// or angle bracket, so no reference, CDATA, comment or markup the XML reader could refuse. An empty value or text may be
+    /// self-closing, as SQL Server writes call_stack (#11244). A match is well formed.
     /// </summary>
     public const string PlainBrokerEventPattern =
         "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
@@ -213,13 +170,10 @@ public static partial class SystemHealthSignificance
         + "</event>[ \\t\\r\\n]*\\z";
 
     /// <summary>
-    /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/> reads it: the first
-    /// value after the first notification node, past an optional type element. The one capture group is the value. It is for a store that
-    /// counts events itself (#11244): Lite's DuckDB runs it, with <see cref="PlainBrokerEventPattern"/>, as an RE2 pattern.
-    /// <para>The empty self-closing <c>&lt;value/&gt;</c> is an arm of the pattern, as it is of <see cref="PlainBrokerEventPattern"/> (#11452), so the
-    /// leftmost match is always the first notification node: a first node that holds <c>&lt;value/&gt;</c> matches with the group not taking part, and a
-    /// later notification node is never read in its place. DuckDB's <c>regexp_extract</c> returns an empty string for that group, the .NET read gets an
-    /// empty value and PostgreSQL's <c>substring</c> returns NULL; each reads as no notification value, the answer a full shred gives.</para>
+    /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/> reads
+    /// it (one capture group). Lite's DuckDB runs it as an RE2 pattern (#11244).
+    /// <para>The <c>&lt;value/&gt;</c> arm (#11452) keeps the leftmost match on the first notification node. The group then does
+    /// not take part: DuckDB and .NET give empty, PostgreSQL NULL, each reading as no value.</para>
     /// </summary>
     public const string PlainBrokerNotificationPattern =
         "<data name=\"notification\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?(?:<value>([^<]*)</value>|<value/>)";
@@ -251,18 +205,18 @@ public static partial class SystemHealthSignificance
     }
 
     /// <summary>
-    /// The value a store keeps for an event beside its XML (Lite's <c>system_health_events.plain_notification</c>): the notification value of an
-    /// event in the plain shape, which counts the event without a read of its XML, or <see cref="NoStoredPlainNotification"/> for any other event
-    /// (one in another shape, one with no notification node, one with no XML at all), which a read shreds. A store never keeps NULL for an event it
-    /// wrote: NULL means a row written by a build that did not keep the value.
+    /// The value a store keeps beside an event's XML (Lite's <c>system_health_events.plain_notification</c>): the
+    /// notification of a plain-shape event, which counts it without reading its XML, or
+    /// <see cref="NoStoredPlainNotification"/> for any other event, which a read shreds. A store never keeps NULL for an
+    /// event it wrote. NULL marks a row written by a build that did not keep the value.
     /// </summary>
     public static string StoredPlainNotification(string? xml) =>
         xml is not null && TryReadPlainNotification(xml, out var notification) ? notification : NoStoredPlainNotification;
 
     /// <summary>
-    /// What a store keeps for an event that has no plain notification value (see <see cref="StoredPlainNotification"/>). A plain notification value
-    /// is the pattern's <c>[^&lt;]*</c>, which never holds a <c>&lt;</c>, so a value that opens with one is no notification value and no
-    /// event's plain value can equal it. It is also not NULL, which marks a row written before the value was kept.
+    /// What a store keeps for an event with no plain notification value (see <see cref="StoredPlainNotification"/>).
+    /// A plain value is the pattern's <c>[^&lt;]*</c>, which never holds a <c>&lt;</c>, so no plain value can equal
+    /// this one. It is not NULL, which marks a row written before the value was kept.
     /// </summary>
     public const string NoStoredPlainNotification = "<shred>";
 
@@ -274,14 +228,10 @@ public static partial class SystemHealthSignificance
     private const string NotificationDataName = "notification";
 
     /// <summary>
-    /// Whether an event's XML can shred to the SHRINK notification. The shredded value is the text inside the notification's value element,
-    /// with any markup inside it left out, so it reads SHRINK only when the XML holds the word, or spells it another way: with a character or
-    /// entity reference, which needs an ampersand; with a CDATA section, which ends in <c>]]&gt;</c>; or with other markup (a comment, an
-    /// element) between two of its letters, which puts the start of the word straight before an angle bracket. XML with none of the four
-    /// cannot be a SHRINK, whatever else it holds.
-    /// <para>The split is looked for only from the first <c>notification</c> onward. The node is found by an attribute that holds that word,
-    /// and with no ampersand the word can only be there literally, so the node and its value start at or after it. A value before it, such as
-    /// a broker name that ends in S, is not a split notification.</para>
+    /// Whether an event's XML can shred to SHRINK. The value reads SHRINK only when the XML holds the word, an ampersand, a
+    /// CDATA end (<c>]]&gt;</c>), or a letter straight before an angle bracket (markup splitting the word).
+    /// <para>The split is looked for only from the first <c>notification</c> on: with no ampersand the node's attribute word is
+    /// literal, so an earlier value ending in S is not a split notification.</para>
     /// </summary>
     internal static bool CanBeAShrink(string eventXml)
     {
@@ -303,9 +253,9 @@ public static partial class SystemHealthSignificance
     }
 
     /// <summary>
-    /// Counts memory-broker events by their <c>notification</c> value, as the MCP reads report what a window held
-    /// before the gate (#7466): <c>{"GROW": 12, "SHRINK": 3, "STABLE": 40}</c>. An event with no notification counts
-    /// under <see cref="NoBrokerNotification"/>. Sorted by value so the payload is stable.
+    /// Counts memory-broker events by <c>notification</c>, as the MCP reads report what a window held before the gate
+    /// (#7466), for example <c>{"GROW": 12, "SHRINK": 3, "STABLE": 40}</c>. No notification counts under
+    /// <see cref="NoBrokerNotification"/>. Sorted by value so the payload is stable.
     /// </summary>
     public static SortedDictionary<string, int> CountBrokerNotifications(IEnumerable<MemoryBrokerRecord> records)
     {
@@ -333,12 +283,10 @@ public static partial class SystemHealthSignificance
     public readonly record struct BrokerWindowAnswer(List<MemoryBrokerRecord> Shown, int SignificantCount, SortedDictionary<string, int> NotificationCounts, int RawEventCount, DateTime? EarliestSignificant);
 
     /// <summary>
-    /// Folds a store's broker read into the answer shredding every event would give (#11244). <paramref name="counted"/> is the store's count of
-    /// the events in the plain shape by notification value, SHRINK included. <paramref name="xmls"/> is the XML the store handed back, newest
-    /// first: every event that is not in the plain shape (it may still be a SHRINK, so it is shredded) and the newest plain SHRINK events, flagged
-    /// with <c>IsPlainShrink</c>. A flagged event is counted in <paramref name="counted"/> already, so it is shredded to be shown and not counted
-    /// again. <paramref name="limit"/> caps the rows shown (null shows every SHRINK row), and <c>SignificantCount</c> is every SHRINK row of the window
-    /// whatever the cap.
+    /// Folds a store's broker read into the answer shredding every event would give (#11244). <paramref name="counted"/> counts
+    /// plain events by notification, SHRINK included. <paramref name="xmls"/> (newest first) is every non-plain event plus the
+    /// newest plain SHRINKs, flagged <c>IsPlainShrink</c>: already counted, so shredded to show and not counted again.
+    /// <paramref name="limit"/> caps rows shown (null shows all). <c>SignificantCount</c> ignores the cap.
     /// </summary>
     public static BrokerWindowAnswer FoldBrokerWindow(
         IReadOnlyList<(string Notification, int Events)> counted, IReadOnlyList<(string Xml, bool IsPlainShrink)> xmls, int? limit,
@@ -381,17 +329,15 @@ public static partial class SystemHealthSignificance
     public const string NoBrokerNotification = "(none)";
 
     /// <summary>
-    /// Every recorded memory-node OOM is significant — sp_HealthParser applies NO WHERE filter to this
-    /// category (sp_HealthParser.sql line 3944-3946: the CROSS APPLY has no predicate), so the tab shows
-    /// every shredded row. Present for symmetry so the data-service read filters uniformly.
+    /// Every recorded memory-node OOM is significant: sp_HealthParser applies no WHERE filter to this category
+    /// (sp_HealthParser.sql line 3944-3946). Present so the data-service read filters uniformly.
     /// </summary>
     public static bool IsSignificant(MemoryNodeOomRecord record) => true;
 
     /// <summary>
-    /// A wait_info row is a significant wait when it belongs to a real session, carries a non-BACKUP
-    /// statement, lasted at least <see cref="SignificantWaitMinDurationMs"/>, and its wait type is not on
-    /// the idle/background ignore list, per sp_HealthParser.sql lines 1957-1967. This predicate is
-    /// always-on (it is not gated by warnings_only).
+    /// A wait_info row is a significant wait when it has a real session, a non-BACKUP statement, a duration of at least
+    /// <see cref="SignificantWaitMinDurationMs"/> and a wait type not on the ignore list, per sp_HealthParser.sql lines
+    /// 1957-1967. Always on, not gated by warnings_only.
     /// </summary>
     public static bool IsSignificant(SignificantWaitRecord record) =>
         record.SessionId != 0 &&                                                    // session_id <> 0 (line 1957)
@@ -401,21 +347,18 @@ public static partial class SystemHealthSignificance
         !IgnoredWaitTypes.Contains(record.WaitType ?? string.Empty);               // wait_type NOT IN #ignore_waits (line 1961-1967)
 
     /// <summary>
-    /// A CPU-task-details row is significant when the QUERY_PROCESSING component state is WARNING and its
-    /// <c>pendingTasks</c> is at least <see cref="CpuTaskMinPendingTasks"/>, per sp_HealthParser.sql lines
-    /// 2976 and 2981 under <c>@warnings_only = 1</c>. A missing state or a pendingTasks below the threshold
-    /// (including null) drops the row, exactly as the sp's <c>state = "WARNING"</c> +
-    /// <c>@pendingTasks[.>= threshold]</c> exist-predicates do.
+    /// A CPU-task-details row is significant when the QUERY_PROCESSING state is WARNING and <c>pendingTasks</c> is at
+    /// least <see cref="CpuTaskMinPendingTasks"/>, per sp_HealthParser.sql lines 2976 and 2981 under
+    /// <c>@warnings_only = 1</c>. A missing state or a null or low pendingTasks drops the row.
     /// </summary>
     public static bool IsSignificant(CpuTasksRecord record) =>
         string.Equals(record.State, WarningStatus, StringComparison.Ordinal) &&
         record.PendingTasks >= CpuTaskMinPendingTasks;
 
     /// <summary>
-    /// A potential-IO-issue row is significant when the IO_SUBSYSTEM component state is WARNING, per
-    /// sp_HealthParser.sql line 2757 under <c>@warnings_only = 1</c>. (The "has a pending request with a
-    /// duration" predicate — sp_HealthParser's <c>WHERE duration IS NOT NULL</c> — is applied upstream in
-    /// <see cref="SystemHealthParser.ParseIoIssues"/>, which emits no record for an event without one.)
+    /// A potential-IO-issue row is significant when the IO_SUBSYSTEM state is WARNING, per sp_HealthParser.sql line 2757
+    /// under <c>@warnings_only = 1</c>. The "has a pending request with a duration" predicate is applied upstream in
+    /// <see cref="SystemHealthParser.ParseIoIssues"/>.
     /// </summary>
     public static bool IsSignificant(IoIssuesRecord record) =>
         string.Equals(record.State, WarningStatus, StringComparison.Ordinal);

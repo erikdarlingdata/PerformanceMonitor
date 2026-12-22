@@ -18,33 +18,20 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The lightweight store reads that drive the shell chrome ported from Lite's MainWindow: the sidebar
-/// status dot (one <c>v_collection_log</c> freshness query for every server at once) and the status bar's
-/// database-size field (<c>pg_database_size</c>). Both are single round-trips so they can run on the
-/// refresh timers without weighing anything down; the SQL lives in public constants so tests can pin the
-/// load-bearing clauses without a live Postgres.
+/// The lightweight store reads behind the shell chrome ported from Lite's MainWindow: the sidebar status dot (one <c>v_collection_log</c>
+/// freshness query for every server) and the status bar's database-size field (<c>pg_database_size</c>). Both are single round trips for the refresh timers.
+/// The SQL is in public constants so tests can pin the load-bearing clauses without a live Postgres.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Newest successful collection time per server across all collectors, in one statement — the sidebar dots and the
-    /// status bar's collection field derive freshness from this (the same newest <c>collection_time</c> the
-    /// Overview cards use per server, so a dot and its card agree). Timestamps are the store's naive UTC.
-    /// #8464: only a <c>SUCCESS</c> row counts (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>), so a failed
-    /// attempt moves no dot. A connect failure is banded by <c>connect_down_since</c> beside this (#7590); a collector
-    /// that fails after a good connect is banded by the age of its last success.
-    /// Excludes <c>server_id = 0</c>, the fleet-level retention run-record sentinel
-    /// (<c>DarlingObservability.FleetServerId</c>) — it is not a real server, so it must not appear as a
-    /// phantom key a future key-iterating consumer could render as "server 0".
-    ///
-    /// <para><b>One probe per registered server, not an aggregate over the log</b> (#3895). This was a
-    /// <c>GROUP BY server_id</c> over every retained row of <c>collection_log</c> — the store's biggest
-    /// table, re-read on every refresh tick for a handful of timestamps: 93.8 ms of planning and 129.5 ms on
-    /// DARLING01, and linear in servers x retained days on a field store. Now each registry row gets its own
-    /// <c>LIMIT 1</c>, an index-only descent in the newest chunk for a server that is collecting (2.5 ms and
-    /// 6.4 ms there). Every registry row, enabled or not, because Manage Servers shows a disabled server's
-    /// last collection too; unbounded, because that "last collected" may be weeks old and is still the
-    /// answer. The two callers look up registry ids only, so the rows they read are identical.</para>
+    /// Newest successful collection time per server, naive UTC, for the sidebar dots and status bar. They read the same
+    /// <c>collection_time</c> as the Overview cards, so a dot and its card agree. Only a <c>SUCCESS</c> row counts (#8464,
+    /// <see cref="CollectionRunSql.SuccessfulCollectorRun"/>). A connect failure is banded by <c>connect_down_since</c> (#7590), a
+    /// collector failing after a good connect by the age of its last success. Excludes <c>server_id = 0</c>
+    /// (<c>DarlingObservability.FleetServerId</c>).
+    /// <para>One <c>LIMIT 1</c> probe per registry row, not a <c>GROUP BY</c> over <c>collection_log</c> (#3895). Disabled servers are
+    /// included and the probe is unbounded: Manage Servers shows a "last collected" that may be weeks old.</para>
     /// </summary>
     public const string ServerFreshnessSql = $@"
 SELECT
@@ -96,49 +83,34 @@ WHERE s.server_id <> 0";
     }
 
     /// <summary>The store's on-disk size in bytes, measured live. No parameters.
-    ///
-    /// <para><c>pg_database_size</c> walks every file in the database directory, so its cost scales with the
-    /// store rather than with the one number it returns (#4477 measured 468 ms mean / 1.96 s worst-case on a
-    /// production store; walk finding D15 measured a mean of 4.4 s, worst 39.9 s, on a large one). The status-bar
-    /// Database field therefore reads the size the service records on its self-metrics sweep first
-    /// (<see cref="StoreSelfMetrics.LatestStoreSizeSql"/>) and runs this live walk only when no size is recorded, or
-    /// the recorded read fails (#5555). See <see cref="StoreSizeCacheLifetime"/>.</para>
-    /// </summary>
+    /// <para><c>pg_database_size</c> walks every database file, so it scales with the store (#4477). The status bar reads the size the
+    /// self-metrics sweep records (<see cref="StoreSelfMetrics.LatestStoreSizeSql"/>) and runs this walk only when none is recorded
+    /// or that read fails other than by timeout (#5555). See <see cref="StoreSizeCacheLifetime"/>.</para></summary>
     public const string StoreSizeSql = "SELECT pg_database_size(current_database())";
 
-    /// <summary>How long <see cref="GetStoreSizeBytesAsync"/> serves its cached reading before it reads again (#4477).
-    /// Five minutes, not the refresh timer's own 10-600 s <c>NocRefreshIntervalSeconds</c>: the status-bar field is a
-    /// coarse operator signal ("about how big is the store"), never a threshold or a stored numeric value.
-    ///
-    /// <para>#5555: the figure the field shows is now the self-metrics row, so it is only as fresh as the service's last
-    /// sweep: about an hour old on average (mean ~59 min between sweeps), and older still if the sweep stalls while
-    /// ingest continues. That is acceptable for a display-only field, but the five minutes now caches a figure that
-    /// changes about hourly; it still bounds the store round trips (one recorded read per window), it no longer keeps the
-    /// field fresher than that row. Only a store with no recorded size yet falls back to the live walk, and gets the
-    /// live figure.</para></summary>
+    /// <summary>How long <see cref="GetStoreSizeBytesAsync"/> serves its cached reading (#4477). Its own lifetime, not the refresh timer's <c>NocRefreshIntervalSeconds</c>:
+    /// the field is a coarse operator signal, never a threshold or a stored value.
+    /// <para>#5555: the figure is only as fresh as the service's last self-metrics sweep. This lifetime bounds store round trips and
+    /// does not freshen the figure.</para></summary>
     public static readonly TimeSpan StoreSizeCacheLifetime = TimeSpan.FromMinutes(5);
 
-    /// <summary>#4477: single-flighted and TTL-memoized the same way as
-    /// <see cref="GetFleetCollectionHealthByServerAsync"/> — two refreshes racing a cold cache share ONE
-    /// <see cref="StoreSizeSql"/> round trip instead of each running its own. A null reading (a transient
-    /// read failure) is never cached, so the very next call retries rather than serving null for the rest
-    /// of the window — the same rule the previous single-caller cache followed.</summary>
+    /// <summary>#4477: single-flighted and TTL-memoized as <see cref="GetFleetCollectionHealthByServerAsync"/> is, so two refreshes racing a cold cache
+    /// share one <see cref="StoreSizeSql"/> round trip. A null reading (a transient read failure) is never cached, so the next call retries.</summary>
     private readonly SingleFlightTtlCache<long?> _storeSizeCache = new(StoreSizeCacheLifetime);
 
 
 
     /// <summary>
-    /// Each service host's recorded product version (#5655), from <c>config.service_version</c>. No rows when the table is
-    /// empty (a store whose service has not started since the upgrade) and when the table is missing (an older service's
-    /// store): <see cref="ServiceVersionTable.ReadAsync"/> answers only the undefined-table error (42P01) that way.
+    /// Each service host's recorded product version (#5655), from <c>config.service_version</c>. No rows when the table is empty
+    /// (the service has not started since the upgrade) or missing (an older service's store): <see cref="ServiceVersionTable.ReadAsync"/>
+    /// answers only the undefined-table error (42P01) that way.
     /// </summary>
     public Task<IReadOnlyList<ServiceVersionRow>> GetServiceVersionsAsync(CancellationToken cancellationToken = default) =>
         ServiceVersionTable.ReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// When the newest collecting service process started (#6932), the latest start any service host recorded in
-    /// <c>config.service_version</c>, or null when no host has recorded one. It is the instant a collector added by an upgrade
-    /// counts its first cadence from, which the MCP service reads the same way.
+    /// When the newest collecting service process started (#6932): the latest start any service host recorded in <c>config.service_version</c>,
+    /// or null when none has. A collector added by an upgrade counts its first cadence from this instant, as the MCP service reads it.
     /// </summary>
     public async Task<DateTime?> GetServiceStartedAsync(CancellationToken cancellationToken = default)
     {
@@ -184,12 +156,10 @@ WHERE s.server_id <> 0";
         return result;
     }
 
-    /// <summary>The store database's size in bytes, or null when it can't be read. Cached for
-    /// <see cref="StoreSizeCacheLifetime"/> (#4477): a call inside the window returns the cached reading with
-    /// no store round trip at all. A cold read takes the size the service recorded on its last self-metrics sweep
-    /// (up to one sweep old, see <see cref="StoreSizeCacheLifetime"/>) and walks the live directory
-    /// (<see cref="StoreSizeSql"/>) only when none is recorded or the recorded read fails; a recorded read that times out
-    /// keeps the last size shown instead (<see cref="ResolveStoreSizeAsync"/>).</summary>
+    /// <summary>The store database's size in bytes, or null when it can't be read. Cached for <see cref="StoreSizeCacheLifetime"/> (#4477),
+    /// so a call inside the window makes no store round trip. A cold read takes the size the service recorded on its last self-metrics sweep
+    /// and walks the live directory (<see cref="StoreSizeSql"/>) only when none is recorded or the recorded read fails.
+    /// A recorded read that times out keeps the last size shown (<see cref="ResolveStoreSizeAsync"/>).</summary>
     public Task<long?> GetStoreSizeBytesAsync(CancellationToken cancellationToken = default)
         => _storeSizeCache.GetOrStartAsync(FetchStoreSizeBytesAsync, shouldCache: static bytes => bytes is not null, cancellationToken);
 
@@ -224,16 +194,13 @@ WHERE s.server_id <> 0";
         || ex.InnerException is TimeoutException;
 
     /// <summary>
-    /// #5555: the recorded size first, the live directory walk only when it is needed.
+    /// #5555: the recorded size first, the live directory walk only when needed.
     /// <list type="bullet">
-    /// <item>A recorded figure is the answer.</item>
-    /// <item>No recorded row (a store that has not swept yet) walks the live directory.</item>
-    /// <item>A recorded read that fails for another reason (no SELECT on <c>collect.store_metrics</c>, a store without the
-    /// relation) is logged as a WARN naming the fallback and the cause, once per session for the same cause, and walks the
-    /// live directory: that is the answer the field had before the recorded read existed.</item>
-    /// <item>A recorded read that TIMES OUT does not walk the live directory: a store slow enough to time out a one-row read
-    /// would only be slower on the walk, and the field is display only. It keeps the last size it showed (null when there
-    /// was none) and the WARN says so.</item>
+    /// <item>No recorded row (a store that has not swept yet) walks.</item>
+    /// <item>A recorded read that fails (no SELECT on <c>collect.store_metrics</c>, no such relation) WARNs once per session per cause,
+    /// then walks.</item>
+    /// <item>A recorded read that times out does not walk, as the walk would be slower. It keeps the last size shown (null when none) and
+    /// WARNs.</item>
     /// </list>
     /// </summary>
     internal async Task<long?> ResolveStoreSizeAsync(Func<Task<long?>> readRecorded, Func<Task<long?>> readLive, Action<string, string> warn)

@@ -17,36 +17,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the memory-grant MCP tools (<see cref="DarlingMcpMemoryGrantTools"/>) — the SAME
-/// <c>memory_grant_stats</c> data the Dashboard's <c>get_resource_semaphore</c>, Lite's <c>get_memory_grants</c>,
-/// and the viewer's <c>ViewerDataService.Memory</c> read, adapted here so the MCP host never references the WPF
-/// viewer project. Both are STORED reads (no live monitored-server hit) of the LATEST snapshot in the window,
-/// on the <c>v_memory_grant_stats</c> passthrough view.
-///
-/// <para>
-/// get_resource_semaphore is the semaphore/ceiling lens: one row per (resource_semaphore_id, pool_id) with the
-/// full workspace-memory sizing — <c>target</c> / <c>max_target</c> (the hard ceiling) / <c>total</c> /
-/// <c>available</c> / <c>granted</c> / <c>used</c> plus grantee/waiter/timeout/forced counts and deltas. It
-/// carries <c>max_target_memory_mb</c> (present in the store, the Dashboard tool omitted it) and, since V128
-/// (#3540), the Dashboard's <c>sample_interval_seconds</c> too — the measured seconds the two deltas accrued
-/// over, which this tool dropped while the collector stored none; <c>0</c> is the calculator's "no delta
-/// knowable" marker (a restart, not a quiet semaphore) and the tool reports it as <c>null</c>, and a pre-V128
-/// row that never recorded one reads as <c>null</c> with <c>interval_known = false</c>. get_memory_grants
-/// is Lite's pool-detail lens: the sizing + activity SUMMED per pool (Lite's <c>GetMemoryGrantChartDataAsync</c>
-/// shape). Every SQL string is a public const so Darling.Tests can pin the dialect + columns without a live Postgres.
-/// </para>
-///
-/// <para><b>#3541 A10: the window is READ, not merely searched.</b> Both tools accept <c>hours_back</c>, and
-/// until this change the only thing it did was bound the search for the newest snapshot — a grant storm three
-/// hours ago (waiters in the dozens, timeouts climbing) was invisible behind a calm latest row while the
-/// parameter read as a window. The <c>*WindowSql</c> reads below aggregate the SAME rows the latest read picks
-/// its snapshot from, per semaphore or per pool: the peak waiter count and WHEN it peaked, the peak grant, the
-/// floor of available workspace, and the SUM of the per-interval timeout / forced-grant deltas across every
-/// snapshot in the window. Summing the deltas is the whole reason the collector stores them; it needs no
-/// interval arithmetic (the "naked family" #3540 rung that is still to land stores the interval the deltas
-/// accrued over, which is a RATE question, not this one) and a restart's fabricated 0 delta adds 0. The
-/// latest snapshot is served BESIDE the window figures, stamped, so a caller can tell "calm now" from "calm
-/// all window".</para>
+/// Store reads behind the memory-grant MCP tools (<see cref="DarlingMcpMemoryGrantTools"/>) over <c>v_memory_grant_stats</c>,
+/// the data behind the Dashboard's <c>get_resource_semaphore</c>, Lite's <c>get_memory_grants</c> and the viewer.
+/// <para><c>get_resource_semaphore</c> is one row per (resource_semaphore_id, pool_id). A <c>sample_interval_seconds</c>
+/// (V128, #3540) of <c>0</c> (a restart, no delta knowable) or a pre-V128 row reads as <c>null</c> with
+/// <c>interval_known = false</c>. <c>get_memory_grants</c> is Lite's lens, summed per pool.</para>
+/// <para><c>hours_back</c> is a window read (#3541 A10): the <c>*WindowSql</c> reads aggregate peaks, floor and delta sums,
+/// and the latest snapshot is served stamped beside them.</para>
 /// </summary>
 internal static class DarlingMemoryGrantReader
 {
@@ -71,10 +48,9 @@ internal static class DarlingMemoryGrantReader
     /* ─────────────────────────── memory grants (latest snapshot, per pool) ─────────────────────────── */
 
     /// <summary>
-    /// The latest snapshot's per-pool grant detail — Lite's <c>get_memory_grants</c> shape: sizing + activity
-    /// SUMMED per pool_id (Lite's <c>GetMemoryGrantChartDataAsync</c> aggregation) at the most recent
-    /// collection in the window. The MB SUMs CAST to double precision; the count SUMs CAST to bigint (a
-    /// Postgres <c>SUM(integer)</c> widens to bigint), matching the viewer. $1 server_id, $2 start, $3 end (naive UTC).
+    /// The latest snapshot's per-pool grant detail, Lite's <c>get_memory_grants</c> shape: sizing and activity SUMMED per pool_id at
+    /// the most recent collection in the window. MB SUMs CAST to double precision and count SUMs to bigint (Postgres widens
+    /// <c>SUM(integer)</c>), matching the viewer. $1 server_id, $2 start, $3 end (naive UTC).
     /// </summary>
     public const string MemoryGrantsLatestSql = """
         WITH latest AS
@@ -128,13 +104,11 @@ internal static class DarlingMemoryGrantReader
     }
 
     /// <summary>
-    /// The per-collection series behind the viewer's two Memory Grants charts (#6299), through the viewer's own SQL text
-    /// (<see cref="PerformanceMonitor.Darling.Storage.TrendBucketSql.MemoryGrantChartDataSql"/>): one point per bucket per pool across the WHOLE
-    /// window, never the newest snapshot's rows. Zero handling is the viewer's: a NULL column reads as 0, and a collection with no
-    /// grants is a real point of zeros. A window with no collection returns no row at all, so the caller says "no data"
-    /// rather than drawing a line of zeros. Like the viewer (<c>ViewerDataService.GetMemoryGrantChartDataAsync</c>), when EVERY
-    /// bucket returned holds exactly one collection each point is stamped at that collection's own time instead of the bucket grid
-    /// (#4349), so a sparse window does not draw its dots on a grid the collector never ran on. $4 is the bucket width in minutes.
+    /// The series behind the viewer's two Memory Grants charts (#6299), via
+    /// <see cref="PerformanceMonitor.Darling.Storage.TrendBucketSql.MemoryGrantChartDataSql"/>:
+    /// one point per bucket per pool over the whole window. NULL reads as 0, a collection with no grants is a real point of zeros,
+    /// a window with no collection returns no row. When every bucket holds one collection, points carry its time (#4349).
+    /// $4 is the bucket width in minutes.
     /// </summary>
     public static async Task<List<MemoryGrantChartRow>> GetMemoryGrantChartAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int bucketMinutes, CancellationToken cancellationToken = default)
@@ -179,11 +153,9 @@ internal static class DarlingMemoryGrantReader
     /* ─────────────────────────── the window, per semaphore / per pool (#3541 A10) ─────────────────────────── */
 
     /// <summary>
-    /// Every snapshot in the window aggregated per pool — the window half of get_memory_grants. The pool lens
-    /// SUMs across a pool's semaphores at each snapshot first (the same per-snapshot SUM
-    /// <see cref="MemoryGrantsLatestSql"/> serves), THEN takes the window's peak / floor / total over those
-    /// per-snapshot pool figures, so "peak waiters" is the most sessions waiting on the pool at any one
-    /// instant, not the largest single semaphore's count. $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// Every snapshot in the window aggregated per pool, the window half of get_memory_grants. It SUMs across a pool's semaphores at
+    /// each snapshot first (as <see cref="MemoryGrantsLatestSql"/>), THEN takes the window's peak, floor and total, so "peak waiters"
+    /// is the most sessions waiting on the pool at one instant. $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public const string MemoryGrantsWindowSql = """
         WITH per_snapshot AS
@@ -282,13 +254,9 @@ internal static class DarlingMemoryGrantReader
         DateTime SampleTime, string MemoryNotification, int MemoryIndicatorsProcess, int MemoryIndicatorsSystem, int? MemoryNodeId = null);
 
     /// <summary>
-    /// The RING_BUFFER_RESOURCE_MONITOR memory-pressure samples over the window, newest first — the viewer's
-    /// <c>MemoryPressureEventsSql</c> (Lite's <c>GetMemoryPressureEventsAsync</c> ported to Postgres). Windowed
-    /// on <c>sample_time</c> (the payload's own clock, which the <c>memory_pressure_events</c> index keys on),
-    /// not collection_time, on the <c>v_memory_pressure_events</c> passthrough view. $1 server_id, $2 window
-    /// start, $3 window end (naive UTC), $4 the row cap (#7516): the caller's limit + 1 so the extra row proves
-    /// truncation, or NULL for every row (<c>LIMIT NULL</c> is no limit in Postgres), which the web chart needs
-    /// because it counts every sample. The caller puts the page back in time order.
+    /// RING_BUFFER_RESOURCE_MONITOR pressure samples, newest first (the viewer's <c>MemoryPressureEventsSql</c>), windowed on
+    /// <c>sample_time</c> (the payload's clock, which the index keys on), not collection_time. $1 server_id, $2 start, $3 end (naive UTC),
+    /// $4 row cap (#7516): limit + 1 to prove truncation, or NULL for every row. The caller puts the page back in time order.
     /// </summary>
     public const string MemoryPressureEventsSql = """
         SELECT
@@ -306,9 +274,9 @@ internal static class DarlingMemoryGrantReader
         """;
 
     /// <summary>
-    /// The whole window's counts per <c>memory_notification</c> (#7516), whatever the page cut: every sample, and
-    /// the samples with either indicator at 2 or more (the bar the web chart draws). Same window as
-    /// <see cref="MemoryPressureEventsSql"/>. $1 server_id, $2 window start, $3 window end.
+    /// The whole window's counts per <c>memory_notification</c> (#7516), whatever the page cut: every sample, and the samples with
+    /// either indicator at 2 or more (the bar the web chart draws). Same window as <see cref="MemoryPressureEventsSql"/>.
+    /// $1 server_id, $2 start, $3 end.
     /// </summary>
     public const string MemoryPressureSummarySql = """
         SELECT
@@ -333,9 +301,8 @@ internal static class DarlingMemoryGrantReader
 
     /// <summary>
     /// #9337: how many events (one per notification and one-second bucket, the unit <see cref="MemoryPressureSummarySql"/> counts in)
-    /// the page's rows cover. A page holds raw rows, and several rows can share an event (one per memory node, or samples inside
-    /// one second), so the row count is not an event count: set against the window's event total it could exceed it and print a
-    /// negative "left out" figure. The page's rows are a subset of the window's, so this never exceeds the total.
+    /// the page's rows cover. Several rows can share an event, so a row count could exceed the window's event total and print a
+    /// negative "left out" figure.
     /// </summary>
     public static long CountEvents(IEnumerable<MemoryPressureEventRow> rows)
     {

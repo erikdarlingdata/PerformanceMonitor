@@ -15,22 +15,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the PostgreSQL wait store (<c>pg_wait_stats</c>) — the counterpart of
-/// <see cref="DarlingDataReader.WaitStatsSql"/> for an Aurora target.
-/// <para>Deliberately a separate reader and a separate MCP tool rather than a widened
-/// <c>get_wait_stats</c>: the two engines' wait models do not line up column for column. Postgres has
-/// a two-level type/event taxonomy where SQL Server has one flat name, carries no signal-wait concept
-/// at all, and reports microseconds where SQL Server reports milliseconds. Folding them into one
-/// result would mean either lying about a unit or emitting mostly-null columns.</para>
+/// Reads the PostgreSQL wait store (<c>pg_wait_stats</c>), the counterpart of <see cref="DarlingDataReader.WaitStatsSql"/> for an Aurora target.
+/// A separate reader and MCP tool rather than a widened <c>get_wait_stats</c>: Postgres has a two-level type/event taxonomy, no signal
+/// waits, and reports microseconds where SQL Server reports milliseconds.
 /// </summary>
 public static class DarlingPgWaitReader
 {
     /// <summary>
-    /// One row per wait event over the window, heaviest first.
-    /// <para><c>WaitTimeMs</c> is converted from the stored microseconds so the field means the same
-    /// thing it does everywhere else in this product. The store keeps microseconds because that is
-    /// what Aurora reports; the read layer converts once, here, rather than leaving every consumer to
-    /// remember.</para>
+    /// One row per wait event over the window, heaviest first. <c>WaitTimeMs</c> is converted once here from the stored microseconds
+    /// (what Aurora reports).
     /// </summary>
     public sealed record PgWaitRow(
         string WaitType,
@@ -41,37 +34,20 @@ public static class DarlingPgWaitReader
 
     /// <summary>
     /// One page of wait events plus the denominator their shares are taken over (#3541 A7).
-    /// <para><c>WindowTotalWaitTimeMs</c> is the wait time of EVERY event in the window, not of the rows on the
-    /// page. Off the same statement as the rows, as a window aggregate over the grouped result before
-    /// <c>LIMIT</c>, so it cannot drift from them. On the page rather than on <see cref="PgWaitRow"/>: it is
-    /// a fact about the window, and a per-row copy would invite a reader to sum it. Zero when the page is
-    /// empty, which is the same fact twice.</para>
+    /// <para><c>WindowTotalWaitTimeMs</c> is the wait time of EVERY event in the window, not of the rows on the page. It is a window
+    /// aggregate over the grouped result before <c>LIMIT</c>, and lives on the page because a per-row copy would invite a reader to
+    /// sum it. Zero when the page is empty.</para>
     /// </summary>
     public sealed record PgWaitStatsPage(List<PgWaitRow> Rows, double WindowTotalWaitTimeMs);
 
     /// <summary>
-    /// Aggregated over the window from the delta columns, not the raw cumulative counters — summing
-    /// cumulative values across snapshots would multiply the whole history by the snapshot count.
-    /// <para>Unnamed events are surfaced rather than filtered: <c>wait_type</c> and <c>wait_event</c>
-    /// are nullable because their lookups are LEFT JOINed, and an event Aurora reports but does not
-    /// name is exactly the new-wait-type case an operator should see. They get a synthetic label built
-    /// from the numeric ids so the row is still identifiable.</para>
-    /// <para><b>The generic <c>Extension</c> / <c>Extension</c> event ranks after every other wait</b> (#8916). Background workers
-    /// (the pg_cron launcher, the TimescaleDB scheduler) sleep in it around the clock, so by wait time alone it would crowd out the
-    /// waits of real sessions. This arm is system-wide with no backend type, so the read cannot tell a worker's sleep from an
-    /// extension's real wait and ranks it last instead of dropping it. The row stays in the grid, and a page cap cuts it before it
-    /// cuts a real wait. (<c>Activity</c>, <c>Client</c> and <c>Timeout</c> never reach the table: the collector drops them.)</para>
-    /// <para>$1 server_id, $2/$3 window (naive UTC, matching every other read in this store), $4 row cap.</para>
-    /// <para>The cap is a PARAMETER, not a literal. It was <c>LIMIT 50</c> while the tool advertised a
-    /// caller-supplied limit and then applied it with <c>Take(limit)</c> — so a caller asking for more than 50
-    /// silently got 50, and every request below that fetched rows only to discard them. Same shape as every
-    /// other read in this store.</para>
-    /// <para><b><c>window_total_wait_time_ms</c> is the whole window's wait time, on every row</b> (#3541 A7).
-    /// <c>SUM(SUM(delta_wait_time_us)) OVER ()</c> is a window aggregate over the GROUPED result, evaluated
-    /// after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>, so it sums every event
-    /// that accrued time rather than the events the cap admitted. The tool used to divide each row by the sum
-    /// of the rows it had fetched, so a three-row page summed to 100% of "total" wait by construction. One
-    /// pass over a result the query has already grouped; no second statement.</para>
+    /// Aggregated from the delta columns, since summing the cumulative counters would multiply history by the snapshot count.
+    /// <para>Unnamed events keep a synthetic label from their ids: a new wait type Aurora does not name is one to see.</para>
+    /// <para>The <c>Extension</c>/<c>Extension</c> event ranks after every other wait (#8916): background workers sleep in it all day
+    /// and this arm has no backend type, so the cap cuts it before a real wait.</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap, a parameter so callers can ask for more than 50.</para>
+    /// <para><c>window_total_wait_time_ms</c> (#3541) is a window aggregate over the grouped result, before <c>LIMIT</c>, so it
+    /// sums every event and not only those the cap admits.</para>
     /// </summary>
     public const string PgWaitStatsSql = """
         SELECT

@@ -18,41 +18,21 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Client attentions (#5640): a query a client cancelled or timed out, from the app-managed
-/// <c>PerformanceMonitor_{product}_{id}_Attention</c> session of the install (#9895). The session carries two targets, and the collector uses each for
-/// what it is good at:
-///
-/// <para><b>event_counter is the count, and only the count.</b> It is exact however many events the session saw. Each run
-/// reads it and writes a <c>count</c> row ONLY when the delta is above zero: <c>collection_time</c> is this run's time,
-/// <c>attention_count</c> is the counter's delta from the prior count (staged in the collector state, so a restart does not
-/// lose it, and landed only once the rows of the same run are written). A count BELOW the prior means the session
-/// restarted, so the whole current count is the delta. A quiet run (delta 0) writes no count row: that is one row per run
-/// per server (per database on Azure SQL Database) of nothing, which is not what a plain, low-volume table is for, and
-/// freshness is judged from collection_log, not from zero rows. An unreadable counter writes no count row and keeps the
-/// prior, so the next delta spans both runs; the first run after a start has no prior and only stages one. In every
-/// case the counter read is staged for the next run. The alert and any rate read <c>count</c> rows and
-/// nothing else, so the sum of <c>attention_count</c> equals what the session counted (#5640).</para>
-///
-/// <para><b>ring_buffer is the samples, and only the samples.</b> It keeps at most 1,000 events: the target's documented
-/// MAX_EVENTS_LIMIT default (Microsoft Learn, "Ring Buffer Target"), which the session does not override. Its
-/// <c>max_memory = 1024</c> KB is the second cap and binds first only when the events average over about 1 KB each (a long
-/// sql_text), so the buffer holds 1,000 events or fewer, never more. It receives them up to MAX_DISPATCH_LATENCY (5 s) after the counter counts them, so it can
-/// never be summed against the counter: an event can sit in one but not yet the other, or fall between the two reads of a run. The rows
-/// newer than the stored watermark become one <c>sample</c> row each (attention_count 0, event_time set), deduplicated by
-/// that watermark. A sample never moves a count and a count never moves the watermark (a count row's event_time is
-/// NULL), so no event is counted twice and a storm lost from the ring buffer is still counted.</para>
-///
-/// <para>The ring buffer's cast and shred run only when the target's execution_count moved (<see cref="XeShredGate"/>)
-/// or the counter did, so a quiet server pays for two integer reads. A missing session THROWs 50000 with
-/// "XE session ... is not running" in the batch, so the Darling runner records SESSION_MISSING instead of the zero rows
-/// and SUCCESS that <see cref="DeadlocksCollector"/> records for the same fault.</para>
-///
-/// <para>SQL Server gives the event no query_hash and no runtime of the cancelled request (measured: query_hash and
-/// plan_handle were 0 on every attention, and the only data fields are <c>duration</c> of the interrupt and
-/// <c>request_id</c>), so a row carries the client application, host, database, session and statement text. The text
-/// goes through the statement filter (#4348) and is truncated to <see cref="MaxStatementTextLength"/> characters; the
-/// fingerprint is <see cref="QueryHashIdentity.StatementFingerprint"/> of the filtered text (before truncation), the one
-/// definition the long-query pileup detector groups by, NULL when the filter withheld the text.</para>
+/// Client attentions (#5640): queries a client cancelled or timed out, from the install's own Attention XE session
+/// (#9895).
+/// <para><b>event_counter is the exact count.</b> A <c>count</c> row is written only for a positive delta, and the prior
+/// count is staged until the rows are written. A count below the prior means the session restarted, so all of it is
+/// the delta. An unreadable counter writes nothing and keeps the prior. The first run only stages one. Freshness comes
+/// from collection_log, not zero rows.</para>
+/// <para><b>ring_buffer is the samples.</b> It holds a capped number of events and receives them after the counter
+/// (dispatch latency), so the two are never summed. Rows newer than the watermark become <c>sample</c> rows
+/// (attention_count 0). A count row never moves the watermark, so no event counts twice.</para>
+/// <para>The ring buffer is shredded only when execution_count or the counter moved (<see cref="XeShredGate"/>). A
+/// missing session THROWs 50000, so the Darling runner records SESSION_MISSING, not the SUCCESS
+/// <see cref="DeadlocksCollector"/> records.</para>
+/// <para>The event has no query_hash or runtime. Statement text passes the statement filter (#4348) and is cut to
+/// <see cref="MaxStatementTextLength"/>. The <see cref="QueryHashIdentity.StatementFingerprint"/> is of the filtered
+/// text before the cut, NULL when the filter withheld it.</para>
 /// </summary>
 public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollector.Row>
 {
@@ -63,10 +43,9 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     }
 
     /// <summary>
-    /// The shared name older builds make and every install used to read. Since #9895 a build makes and reads only its own session,
-    /// <c>PerformanceMonitor_{product}_{id}_Attention</c> (<see cref="AlwaysOnXeSessions.OwnNameFor"/>), and never creates, reads,
-    /// alters or drops this one, because an older install may still read it. It stays to cut the own name's suffix from, and for
-    /// the operator's verb that drops sessions by name.
+    /// The shared name older builds make. Since #9895 a build makes and reads only its own session
+    /// (<see cref="AlwaysOnXeSessions.OwnNameFor"/>) and never touches this one, because an older install may still read it.
+    /// Kept to cut the own name's suffix from and for the operator's verb that drops sessions by name.
     /// </summary>
     public const string XeSessionName = "PerformanceMonitor_Attention";
 
@@ -77,14 +56,10 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     public const string KindSample = AttentionWindowSql.KindSample;
 
     /// <summary>
-    /// #9507: one sampled captured call, from an <c>rpc_completed</c> or <c>sql_batch_completed</c> event the session kept because
-    /// it ended Abort, or Error after at least 0.9 s. A call the client cancelled while it ran has that shape (SQL Server 2016 to
-    /// 2022 report Abort for it, 2025 reports Error), but so does a batch-aborting error after 0.9 s or more (a conversion error,
-    /// a deadlock victim that waited), which ends with result Error on 2022 as well. Such a row has no attention partner, so every
-    /// read leaves it out. <c>interrupt_duration_us</c> is the call's elapsed time (not the attention's). <c>statement_text</c> is
-    /// the <c>sql_text</c> action, which carries no parameter values: the object name, a colon and that text for an RPC, the
-    /// object name alone for a stored-procedure RPC with no text, or the text for a batch. The judge matches it to an attention
-    /// sample by session and time. No count row: the attention count stays the exact total.
+    /// #9507: a sampled <c>rpc_completed</c> or <c>sql_batch_completed</c> call kept because it ended Abort, or Error after
+    /// at least 0.9 s. A client cancel looks like that (Abort on SQL Server 2016 to 2022, Error on 2025), but so does a
+    /// batch-aborting error, so a row with no attention partner is left out by every read. <c>interrupt_duration_us</c> is
+    /// elapsed time. <c>statement_text</c> is <c>sql_text</c>, with no parameter values. No count row is written.
     /// </summary>
     public const string KindAborted = AttentionWindowSql.KindAborted;
 
@@ -120,13 +95,10 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     public override string TargetTable => "attention_events";
 
     /// <summary>
-    /// A hypertable on a TimescaleDB store that is outside the compression grid (#8967). It was a plain table from #5640 on, with a
-    /// 30-day time-sliced DELETE, but the table holds about 0.7 GB a day on a busy store, so those deletes left dead space that only a
-    /// vacuum reclaims. As a hypertable, retention drops a whole day's chunk at once. The 73rd compression slot is a grid decision
-    /// (#3035, #3044, #3107: the compression band, the worker sizing and the refresh watch lines all derive from the hypertable
-    /// count), so it takes no phase slot and <c>HypertableCount</c> does not move. Its compression settings and policy are added by
-    /// <c>TimescaleSupport.EnsureAttentionEventsCompressionAsync</c> (#9216), without a phase. A store without TimescaleDB keeps a
-    /// plain table and the DELETE.
+    /// A hypertable outside the compression grid (#8967), so retention drops a whole day's chunk and leaves no dead space. The
+    /// 73rd compression slot is a grid decision (#3035, #3044, #3107), so it takes no phase slot and <c>HypertableCount</c> does
+    /// not move. <c>TimescaleSupport.EnsureAttentionEventsCompressionAsync</c> adds its compression settings (#9216). A store
+    /// without TimescaleDB keeps a plain table and the DELETE.
     /// </summary>
     public override bool CompressionOffGrid => true;
 
@@ -135,12 +107,9 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     public override string? WatermarkColumn => "event_time";
 
     /// <summary>
-    /// #8967: the newest <c>event_time</c> a written batch carried, so the Darling runner keeps this server's watermark in
-    /// memory (<c>ServerWatermarkCache</c>) and reads <c>MAX(event_time)</c> from the store once per server per service
-    /// start, not every run. A count row's event_time is NULL and moves nothing, exactly as the store's MAX skips it. The
-    /// runner advances the value only after the batch's write returns, floors it to the microsecond the store keeps, and
-    /// drops it on any fault, a reconnect or a re-add, so the next run reads the store again. On Azure SQL Database this
-    /// collector runs per database, which takes the per-database read and never this cache. Lite ignores the accessor.
+    /// #8967: the newest <c>event_time</c> a written batch carried, so the Darling runner keeps the server's watermark in memory
+    /// (<c>ServerWatermarkCache</c>) instead of reading <c>MAX(event_time)</c> every run. A count row's event_time is NULL and
+    /// moves nothing. On Azure SQL Database this collector runs per database, which never uses the cache. Lite ignores it.
     /// </summary>
     public override Func<Row, DateTime?>? WatermarkValueAccessor => static row => row.EventTime;
 
@@ -156,7 +125,7 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
 
     public override string? PerDatabaseWatermarkColumn => "database_name";
 
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, CountStateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, CountStateKey, LastReadState.StateKey };
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -174,16 +143,9 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     };
 
     /// <summary>
-    /// The event_counter read (#5754): the attention count as a bigint, from the <c>@target_data</c> xml of the batch. NULL when
-    /// <c>@target_data</c> is NULL (no counter target). An XQuery <c>sum()</c> over the untyped <c>@count</c> attributes returns
-    /// <c>xs:double</c>, and <c>value()</c> reaches <c>bigint</c> through that value's TEXT, so a <c>'bigint'</c> read fails with
-    /// "Error converting data type nvarchar to bigint" the moment the text is <c>0E0</c> or <c>1.2E1</c>: on every run, because
-    /// event_counter lists the event at count 0. So the sum is read as <c>float</c> and the
-    /// CONVERT to bigint is explicit. Measured on SQL Server 2016 to 2025: the read is exact through 15 significant digits
-    /// (999,999,999,999,999 reads back exactly; 9,007,199,254,740,991 reads back one low, because the engine hands the double
-    /// over at 15 digits). The counter counts client interrupts, and 10^15 of them is one per millisecond for over 30,000 years,
-    /// so the CONVERT never rounds a count that can occur.
-    /// The batch embeds this text; a test runs it alone against hand-written counter xml.
+    /// The event_counter read (#5754): the attention count as a bigint, NULL with no counter target. XQuery <c>sum()</c>
+    /// is <c>xs:double</c> and <c>value()</c> reaches <c>bigint</c> through its text, so a <c>'bigint'</c> read fails on
+    /// <c>0E0</c> or <c>1.2E1</c>. So read <c>float</c> and CONVERT (exact to 15 significant digits).
     /// </summary>
     public const string EventCountExpression =
         "CONVERT(bigint, @target_data.value('sum(/CounterTarget/Packages/Package/Event[@name=\"attention\"]/@count)', 'float'))";
@@ -192,7 +154,6 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     /// The batch. <c>{0}</c> = the session name, <c>{1}</c> = <see cref="RingBufferXml.ResolveAddressSql"/>, <c>{2}</c> and
     /// <c>{8}</c> = <see cref="RingBufferXml.TargetFromSql"/> for the ring_buffer and event_counter targets, <c>{3}</c> =
     /// <see cref="EventCountExpression"/>. The session is found once (#9517) and all three target reads use its address.
-    /// Server-scoped and database-scoped sessions differ only in the DMVs those fragments name.
     /// </summary>
     private const string QueryTemplate = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -314,8 +275,8 @@ SELECT
         var sessionName = AlwaysOnXeSessions.ReadNameFor(AlwaysOnXeSessionKind.Attention, context.AlwaysOnSessionName);
         var text = BuildText(sessionName, context.Target.IsAzureSqlDb);
 
-        /* The detail cutoff: the stored watermark, or ten minutes back on a first run (the sibling XE collectors' rule). */
-        var cutoff = context.Watermark ?? context.CollectionTime.AddMinutes(-10);
+        /* The detail cutoff: the stored watermark, or with none the last read (the sibling XE collectors' rule). */
+        var cutoff = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
         var parameters = new List<CollectorParameter>
         {
@@ -403,6 +364,8 @@ SELECT
             });
         }
 
+        LastReadState.Stage(context, context.CollectionTime);
+
         /* The trailing result set is always one row: this run's counter reads and whether the gate skipped the shred. */
         if (await reader.NextResultAsync(cancellationToken) && await reader.ReadAsync(cancellationToken))
         {
@@ -455,11 +418,7 @@ SELECT
             .Value(row.StatementText);
     }
 
-    /// <summary>
-    /// #5980: one caller sighting for the row's client application, client host and database, with its statement
-    /// text. The row carries no query_hash, and no login, so there is no hash sighting. Null when the row names
-    /// no application or host.
-    /// </summary>
+    /// <summary>#5980: one caller sighting for the row's client application, client host and database, with its statement text. Null when the row names no application or host.</summary>
     public override IReadOnlyList<QueryTagSighting>? DescribeQueryTagSightings(Row row)
         => QueryTagSightings.Collect(
             QueryTagSightings.Caller(row.DatabaseName, row.ClientAppName, null, row.ClientHostName, row.StatementText));

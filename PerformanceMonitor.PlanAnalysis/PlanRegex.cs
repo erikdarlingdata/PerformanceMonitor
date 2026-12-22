@@ -7,31 +7,21 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Every regular expression the plan-analysis project runs on plan text goes through here. Statement text and
-/// predicate strings come from plan XML that a person or an MCP client may have written, and a pattern
-/// such as <c>\s*AND\s+PROBE\s*\(...</c> on a long run of spaces backtracks for minutes. Two limits apply:
+/// Every regex the plan-analysis project runs on plan text goes through here: plan XML can come from a person or an MCP client
+/// and can backtrack for minutes. Each call has a match timeout (<see cref="TimeoutMilliseconds"/>), and inside
+/// <see cref="BeginPlan()"/> one plan has a wall-clock deadline (<see cref="PlanBudgetMilliseconds"/>) from the start of
+/// analysis, checked by the helpers and the non-regex loops (<see cref="TimeIsUp"/>). Once passed, further checks are skipped.
+/// <para>A timeout or skip never throws or invents a result: it is recorded (<see cref="TakeSkipped"/>) and the analyzer adds
+/// one note naming the skipped checks. Each helper takes the check's name, and each call site picks the timeout answer:</para>
 /// <list type="bullet">
-/// <item><description>each call has a match timeout (<see cref="TimeoutMilliseconds"/>);</description></item>
-/// <item><description>inside <see cref="BeginPlan()"/>, one plan has a wall-clock deadline
-/// (<see cref="PlanBudgetMilliseconds"/>) that starts when the analysis starts and counts all the time, in
-/// regex calls and out of them. The regex helpers check it, and so do the loops that run without a regex
-/// (<see cref="TimeIsUp"/>). Once it has passed, every further check is skipped.</description></item>
+/// <item><description><c>IsMatch</c>: the caller's <c>onTimeout</c>, or a plain text search in the linear-fallback overloads
+/// (not recorded as skipped).</description></item>
+/// <item><description><c>Match</c> and <c>Replace</c>: <c>completed</c> says they did not finish.</description></item>
+/// <item><description><c>Matches</c>: lazy, so an early exit ends the pass, and <see cref="MatchRun.Incomplete"/> says it
+/// stopped early.</description></item>
 /// </list>
-/// A timeout or a skipped call never throws and never quietly changes the answer: the check is recorded
-/// (<see cref="TakeSkipped"/>), and the analyzer adds one note to the statement that names the checks it
-/// skipped. A skipped check is a missing result and never an invented one: a warning that states a fact about
-/// the text is raised only when the text shows it. Each helper takes the check's name for that note, and each
-/// call site picks the answer a timeout gives:
-/// <list type="bullet">
-/// <item><description><c>IsMatch</c> gives the caller's <c>onTimeout</c> value, or, in the overloads that take a
-/// linear fallback, the answer of a plain text search that needs no regex and is not recorded as skipped;</description></item>
-/// <item><description><c>Match</c> and <c>Replace</c> report through <c>completed</c> that they did not finish;</description></item>
-/// <item><description><c>Matches</c> yields lazily, so a caller's early exit still ends the pass, and its
-/// <see cref="MatchRun.Incomplete"/> says the pass stopped before the end.</description></item>
-/// </list>
-/// The overloads that take a <see cref="TimeSpan"/> exist so a test can force a timeout in a few milliseconds.
-/// The <c>[GeneratedRegex]</c> fields carry the same timeout in their attribute, and every use of one goes
-/// through the <see cref="Regex"/> overloads here.
+/// The <see cref="TimeSpan"/> overloads let tests force a timeout. <c>[GeneratedRegex]</c> fields carry the same timeout and
+/// are used through the <see cref="Regex"/> overloads.
 /// </summary>
 internal static class PlanRegex
 {
@@ -39,12 +29,9 @@ internal static class PlanRegex
     internal const int TimeoutMilliseconds = 250;
 
     /// <summary>
-    /// The wall-clock time one plan's analysis may run before its remaining checks are skipped, in
-    /// milliseconds, counted from the start of the analysis. Analyzing a normal plan takes a few milliseconds,
-    /// so 2 seconds is far above any real plan, while the worst case per plan stays near 2 seconds plus one
-    /// regex call's timeout or one pass over a predicate, no matter how much of the time goes to loops that
-    /// run without a regex. The Darling service and Lite analyze the top plans of every cycle, so this
-    /// bounds the cycle's cost.
+    /// The wall-clock milliseconds one plan's analysis may run before its remaining checks are skipped.
+    /// A normal plan takes a few milliseconds. The worst case stays near this plus one regex timeout or one
+    /// predicate pass, because the Darling service and Lite analyze the top plans of every cycle.
     /// </summary>
     internal const int PlanBudgetMilliseconds = 2000;
 
@@ -99,9 +86,8 @@ internal static class PlanRegex
     }
 
     /// <summary>
-    /// A test's own clock, read as the time since an origin of the test's choosing, on this thread only. A plan
-    /// that begins while it is set measures its deadline against it, so a test can spend the time limit
-    /// part-way through a loop without waiting.
+    /// A test's own clock, as time since an origin of the test's choosing, on this thread only. A plan that
+    /// begins while it is set measures its deadline against it, so a test can spend the limit without waiting.
     /// </summary>
     [ThreadStatic]
     internal static Func<TimeSpan>? ClockForTest;
@@ -199,9 +185,8 @@ internal static class PlanRegex
         Run(check, () => Regex.IsMatch(input, pattern, options, Limit(timeout)), out var found) ? found : onTimeout;
 
     /// <summary>
-    /// The regex's answer, or, when the call timed out or was skipped, <paramref name="withoutRegex"/>'s answer
-    /// on the same text: a linear text search that decides the same question. Nothing is recorded as skipped,
-    /// because the question was answered.
+    /// The regex's answer, or, when the call timed out or was skipped, <paramref name="withoutRegex"/>'s
+    /// linear text search on the same text. Nothing is recorded as skipped because the question was answered.
     /// </summary>
     internal static bool IsMatch(string input, string pattern, RegexOptions options, string check, Func<string, bool> withoutRegex) =>
         Run(check, () => Regex.IsMatch(input, pattern, options, Limit(DefaultTimeout)), out var found, record: false) ? found : withoutRegex(input);
@@ -256,9 +241,9 @@ internal static class PlanRegex
     }
 
     /// <summary>
-    /// The matches of <paramref name="regex"/>, found lazily one at a time, so a caller that leaves its
-    /// <c>foreach</c> early stops the pass. Each step is timed against the plan's budget. A timeout or a
-    /// spent budget ends the list at the matches found so far and sets <see cref="MatchRun.Incomplete"/>.
+    /// The matches of <paramref name="regex"/>, found lazily so a caller that leaves its <c>foreach</c>
+    /// early stops the pass. Each step is timed against the plan's budget. A timeout or spent budget ends
+    /// the list and sets <see cref="MatchRun.Incomplete"/>.
     /// </summary>
     internal static MatchRun Matches(Regex regex, string input, string check) => new(regex, input, check, 0, input.Length);
 

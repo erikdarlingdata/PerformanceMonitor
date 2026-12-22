@@ -17,54 +17,61 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The reads behind Lite's <c>get_object_usage</c> (#8784): one database's index and object stats snapshots over the window (the shared
-/// <see cref="ObjectUsageWindowRead"/> statement and mapper), fed to the shared <see cref="ObjectUsageWindow"/>, and its module executions summed from the stored Query Store rows. Lite keeps every collector for its one
-/// retention horizon, so it needs no summary table: both reads go through the <c>v_</c> views, which union the hot tables with the parquet
-/// archive. The window read answers from the persisted per-snapshot chain where it can (#9596, <see cref="GetObjectUsageWindowAsync"/>) and
-/// folds every snapshot where it cannot.
+/// The reads behind Lite's <c>get_object_usage</c> (#8784): one database's index and object stats snapshots over the window
+/// (<see cref="ObjectUsageWindowRead"/>, fed to <see cref="ObjectUsageWindow"/>), and its module executions summed from the stored
+/// Query Store rows. Both go through the <c>v_</c> views, which union the hot tables with the parquet archive. The window read
+/// answers from the persisted per-snapshot chain where it can (#9596, <see cref="GetObjectUsageWindowAsync"/>), else folds every snapshot.
 /// </summary>
 public partial class LocalDataService
 {
     /// <summary>
-    /// The window's module executions for one database. Query Store rows are cumulative per interval and the collector re-reads the open
-    /// interval every cycle, so only the newest snapshot of each interval is kept before summing (the #1841 dedup, with the #1907
-    /// execution_count tie-break every Query Store dedup carries). The window is on the interval start, with the collection_time floor as the
-    /// archive-pruning bound the other Query Store reads use. $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    /// The window's module executions for one database. Query Store rows are cumulative per interval and the collector re-reads the
+    /// open interval every cycle, so only the newest snapshot of each interval is kept before summing (#1841, with the #1907
+    /// execution_count tie-break). The window is on the interval start, with the collection_time floor as the archive-pruning bound.
+    /// $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    /// <para>The newest snapshot is a hash aggregate, not a window function (#11909), as in <see cref="ObjectUsageStatementsSql"/>:
+    /// <c>deduped</c> groups on seven columns (NULLs share a group, as PARTITION BY does) and takes the newest row's values with one
+    /// <c>arg_max</c> of a struct, so count, last execution time and module name come from the same row. Order is collection_time,
+    /// then execution_count, with a NULL count lowest (COALESCE in the key only). The module filters stay on the outer query, after
+    /// the pick: a NULL or Adhoc newest row drops its interval.</para>
     /// </summary>
     internal const string ObjectUsageExecutionsSql = @"
 WITH deduped AS
 (
     SELECT
-        module_name,
-        execution_count,
-        last_execution_time,
-        ROW_NUMBER() OVER
+        arg_max
         (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+            struct_pack(module_name := module_name, execution_count := execution_count, last_execution_time := last_execution_time),
+            (collection_time, COALESCE(execution_count, -1))
+        ) AS newest
     FROM v_query_store_stats
     WHERE server_id = $1
     AND   database_name = $2
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
-    AND   collection_time >= $3 - INTERVAL '1 day'
+    AND   collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
+    GROUP BY
+        database_name,
+        query_id,
+        plan_id,
+        runtime_stats_interval_id,
+        first_execution_time,
+        execution_type_desc,
+        replica_role
 )
 SELECT
-    module_name,
-    CAST(SUM(execution_count) AS BIGINT),
-    MAX(last_execution_time)
-FROM deduped
-WHERE rn = 1
-AND   module_name IS NOT NULL
-AND   module_name NOT IN ('Adhoc', 'Unknown')
+    struct_extract(newest, 'module_name') AS module_name,
+    CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
+    MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
+FROM /*SUMS_FROM*/deduped
+WHERE struct_extract(newest, 'module_name') IS NOT NULL
+AND   struct_extract(newest, 'module_name') NOT IN ('Adhoc', 'Unknown')
 GROUP BY
-    module_name";
+    struct_extract(newest, 'module_name')";
 
     /// <summary>
-    /// The span of the database's stored Query Store data in the window, whether or not any module ran: a database whose modules never ran has
-    /// no module rows, and the reply still has to say which days were looked at. The third column is how many days of the window hold any
-    /// Query Store row for the database, which shows a hole the oldest and newest alone would hide. $1 server_id, $2 database_name, $3 the
-    /// window start.
+    /// The span of the database's stored Query Store data in the window, whether or not any module ran, so the reply can say which
+    /// days were looked at. The third column counts days of the window holding any Query Store row, which shows a hole. $1 server_id,
+    /// $2 database_name, $3 the window start.
     /// </summary>
     internal const string ObjectUsageExecutionSpanSql = @"
 SELECT
@@ -75,12 +82,12 @@ FROM v_query_store_stats
 WHERE server_id = $1
 AND   database_name = $2
 AND   COALESCE(interval_start_time_utc, collection_time) >= $3
-AND   collection_time >= $3 - INTERVAL '1 day'";
+AND   collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/";
 
     /// <summary>
-    /// The database's Query Store capture mode in the window, from the stored health snapshots (v64's <c>query_capture_mode</c>): the newest
-    /// one that is not <c>ALL</c> where there is one, otherwise the newest, the same rule as Darling's read. No row when none was stored.
-    /// $1 server_id, $2 database_name, $3 the window start.
+    /// The database's Query Store capture mode in the window, from the stored health snapshots (v64's <c>query_capture_mode</c>): the
+    /// newest one that is not <c>ALL</c> if any, else the newest, as Darling's read does. $1 server_id, $2 database_name, $3 the
+    /// window start.
     /// </summary>
     internal const string ObjectUsageCaptureModeSql = @"
 SELECT query_capture_mode
@@ -95,73 +102,135 @@ ORDER BY
 LIMIT 1";
 
     /// <summary>
-    /// The window's statements for the view usage read (#8784 part 2): each Query Store statement's executions summed over the window (the
-    /// same newest-snapshot-per-interval dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. The database's own statements, and
-    /// those of any other database on the server whose text mentions the database's name, since a view can be read from another database by
-    /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    /// The window's statements for the view usage read (#8784 part 2): each Query Store statement's executions summed over the window
+    /// (the same dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. It takes the database's own statements and those of
+    /// any other database whose text mentions the database's name, since a view can be read by a three-part name. $1 server_id,
+    /// $2 database_name, $3 the window start (naive UTC). The mention test is a literal, case-insensitive match, which avoids
+    /// lowering a copy of every text (#11909).
+    /// <para>The same text repeats in every snapshot, so <c>texts</c> reads each statement's distinct texts once (grouped on the
+    /// statement key and the text's hash), <c>wanted</c> tests the name against each distinct text, and the snapshots are read without
+    /// their text and joined to the statements wanted. A statement is wanted when any of its texts mentions the name, and all its
+    /// snapshots in the window count, even those with a NULL text. The text is joined back once per statement (#11909).</para>
+    /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909), with the same grouping and
+    /// <c>arg_max</c> of a struct as <see cref="ObjectUsageExecutionsSql"/>, because the long-lived process paid about twice a fresh
+    /// one's CPU for the window sort.</para>
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
-WITH deduped AS
+WITH texts AS
 (
     SELECT
         database_name,
         query_id,
-        query_text,
-        execution_count,
-        last_execution_time,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+        any_value(query_text) AS query_text
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   (database_name = $2 OR contains(lower(query_text), lower($2)))
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
-    AND   collection_time >= $3 - INTERVAL '1 day'
+    AND   collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
+    GROUP BY
+        database_name,
+        query_id,
+        hash(query_text)/*SUMS_TEXTS*/
+),
+wanted AS
+(
+    SELECT
+        database_name,
+        query_id,
+        MAX(query_text) AS query_text
+    FROM texts
+    WHERE database_name = $2
+    OR    regexp_matches(query_text, $2, 'il')
+    GROUP BY
+        database_name,
+        query_id
+),
+deduped AS
+(
+    SELECT
+        s.database_name,
+        s.query_id,
+        arg_max
+        (
+            struct_pack(execution_count := s.execution_count, last_execution_time := s.last_execution_time),
+            (s.collection_time, COALESCE(s.execution_count, -1))
+        ) AS newest
+    FROM v_query_store_stats AS s
+    JOIN wanted AS w
+      ON  w.database_name = s.database_name
+      AND w.query_id IS NOT DISTINCT FROM s.query_id
+    WHERE s.server_id = $1
+    AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
+    AND   s.collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
+    GROUP BY
+        s.database_name,
+        s.query_id,
+        s.plan_id,
+        s.runtime_stats_interval_id,
+        s.first_execution_time,
+        s.execution_type_desc,
+        s.replica_role
+),
+grouped AS
+(
+    SELECT
+        database_name,
+        query_id,
+        CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
+        MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
+    FROM /*SUMS_FROM*/deduped
+    GROUP BY
+        database_name,
+        query_id
 )
 SELECT
-    database_name,
-    CAST(SUM(execution_count) AS BIGINT),
-    MAX(last_execution_time),
-    MAX(query_text)
-FROM deduped
-WHERE rn = 1
-AND   database_name IS NOT NULL
-GROUP BY
-    database_name,
-    query_id";
+    g.database_name,
+    g.executions,
+    g.last_execution_time,
+    w.query_text
+FROM grouped AS g
+JOIN wanted AS w
+  ON  w.database_name = g.database_name
+  AND w.query_id IS NOT DISTINCT FROM g.query_id";
 
     /// <summary>The parsed statements, shared across reads for the life of the app. A statement text is parsed once whichever window asks for it (#9885).</summary>
     internal static readonly QueryTextScanCache ObjectUsageScanCache = new();
 
     /// <summary>
-    /// Reads the names the window's Query Store statements referenced that can be objects of <paramref name="databaseName"/> (#8784 part 2),
-    /// parsing the stored text here at read time: Lite keeps its text for its whole retention, so it needs no summary. Lite keeps no object
-    /// list, so a statement that does not parse is counted and not searched. The covered days are <paramref name="executions"/>' (the same
-    /// stored rows). With <paramref name="phases"/> the call's time is split into the statement read and the statement parse (#9885): the parse
-    /// is the time inside <see cref="ObjectReferenceAggregator.Add"/>, a hash lookup on a statement seen before and a parse on one that is new. A test passes its own
-    /// <paramref name="scanCache"/> to count the parses.
+    /// Reads the names the window's Query Store statements referenced that can be objects of <paramref name="databaseName"/>
+    /// (#8784 part 2), parsing the stored text at read time. A statement that does not parse is counted and not searched. The covered
+    /// days are <paramref name="executions"/>'. With <paramref name="phases"/> the time is split into statement open, execute, fetch
+    /// and parse (#9885, #11909), the parse being the time inside <see cref="ObjectReferenceAggregator.Add"/>. A test passes its own
+    /// <paramref name="scanCache"/> to count the parses. With <paramref name="throughUtc"/> it takes only raw rows collected at or before it (#12648, #12758).
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases = null,
-        QueryTextScanCache? scanCache = null)
+        QueryTextScanCache? scanCache = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null, DateTime? throughUtc = null)
     {
         ArgumentNullException.ThrowIfNull(databaseName);
         ArgumentNullException.ThrowIfNull(executions);
+        using var own = open is null ? await OpenConnectionAsync() : null;
+        var connection = open ?? own!;
+        /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans, and it plans again after its reads (#12566): an equal fingerprint means no build moved a day between a plan and a read. */
+        dayPlan ??= ObjectUsageDayPlan.None;
 
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        long parseTicks = 0;
-        using (var connection = await OpenConnectionAsync())
+        long parseTicks = 0, executeTicks = 0, fetchTicks = 0;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = ObjectUsageStatementsSql;
+            command.CommandText = ObjectUsageStatementsSqlFor(dayPlan, throughUtc);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            /* #11909: execute is ExecuteReaderAsync to the first ReadAsync returning (the engine runs the statement, the dedup and the
+               aggregate before it hands over a row), fetch is the rest of the loop: the column reads and ReadAsync for each row, less the parse. */
+            var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            /* #11909: the statement read is profiled when the diagnostic switch is on (DuckDbReadProfile), so a slow field read can be split by operator. */
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_statements");
+            var hasRow = await reader.ReadAsync();
+            var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            executeTicks = fetchStarted - executeStarted;
+            while (hasRow)
             {
                 var database = reader.GetString(0);
                 var text = reader.IsDBNull(3) ? null : reader.GetString(3);
@@ -170,12 +239,18 @@ GROUP BY
                 var parseStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 aggregator.Add(database, text, executionCount, last);
                 parseTicks += System.Diagnostics.Stopwatch.GetTimestamp() - parseStarted;
+                hasRow = await reader.ReadAsync();
             }
+
+            fetchTicks = System.Diagnostics.Stopwatch.GetTimestamp() - fetchStarted - parseTicks;
         }
 
         if (phases is not null)
         {
-            phases.Add("statement read", System.Diagnostics.Stopwatch.GetTimestamp() - readStarted - parseTicks);
+            /* "statement open" is what the read spent outside the reader: the connection's open and the disposal of the reader, command and connection. */
+            phases.Add("statement open", System.Diagnostics.Stopwatch.GetTimestamp() - readStarted - executeTicks - fetchTicks - parseTicks);
+            phases.Add("statement execute", executeTicks);
+            phases.Add("statement fetch", fetchTicks);
             phases.Add("statement parse", parseTicks);
         }
 
@@ -220,70 +295,101 @@ GROUP BY
             unparsed);
     }
 
-    /// <summary>Reads the module executions for one database over the window, from the stored Query Store rows.</summary>
-    public async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc)
+    /// <summary>
+    /// Reads the module executions for one database over the window, from the stored Query Store rows. With <paramref name="phases"/>
+    /// the time is split (#11909) into "executions execute" (ExecuteReaderAsync to its first ReadAsync), "executions fetch" (the rest
+    /// of that loop) and "executions" (the open, the span read and the capture mode read). With <paramref name="throughUtc"/> it takes only raw
+    /// rows collected at or before it, the span included (#12648, #12758).
+    /// </summary>
+    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null, DateTime? throughUtc = null)
     {
-        var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
-        using var connection = await OpenConnectionAsync();
-
-        DateTime? from = null;
-        DateTime? to = null;
-        int? daysWithData = null;
-        using (var span = connection.CreateCommand())
+        var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        long executeTicks = 0, fetchTicks = 0;
+        try
         {
-            span.CommandText = ObjectUsageExecutionSpanSql;
-            span.Parameters.Add(new DuckDBParameter { Value = serverId });
-            span.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            span.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await span.ExecuteReaderAsync();
-            if (await reader.ReadAsync())
+            var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
+            using var own = open is null ? await OpenConnectionAsync() : null;
+            var connection = open ?? own!;
+            /* #12459: no plan reads the rows, see GetObjectReferencesAsync. */
+            dayPlan ??= ObjectUsageDayPlan.None;
+
+            DateTime? from = null;
+            DateTime? to = null;
+            int? daysWithData = null;
+            using (var span = connection.CreateCommand())
             {
-                daysWithData = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
-                if (!reader.IsDBNull(0))
+                span.CommandText = ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, throughUtc);
+                span.Parameters.Add(new DuckDBParameter { Value = serverId });
+                span.Parameters.Add(new DuckDBParameter { Value = databaseName });
+                span.Parameters.Add(new DuckDBParameter { Value = start });
+                using var reader = await span.ExecuteReaderAsync();
+                if (await reader.ReadAsync())
                 {
-                    from = reader.GetDateTime(0);
-                    to = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
+                    daysWithData = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
+                    if (!reader.IsDBNull(0))
+                    {
+                        from = reader.GetDateTime(0);
+                        to = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
+                    }
                 }
             }
-        }
 
-        var modules = new List<ObjectExecutionTotals>();
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = ObjectUsageExecutionsSql;
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            var modules = new List<ObjectExecutionTotals>();
+            using (var command = connection.CreateCommand())
             {
-                modules.Add(new ObjectExecutionTotals(
-                    reader.GetString(0),
-                    reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
-                    reader.IsDBNull(2) ? null : reader.GetDateTime(2)));
+                command.CommandText = ObjectUsageExecutionsSqlFor(dayPlan, throughUtc);
+                command.Parameters.Add(new DuckDBParameter { Value = serverId });
+                command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+                command.Parameters.Add(new DuckDBParameter { Value = start });
+                var executeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                using var reader = await command.ExecuteProfiledReaderAsync("object_usage_executions");
+                var hasRow = await reader.ReadAsync();
+                var fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                executeTicks = fetchStarted - executeStarted;
+                while (hasRow)
+                {
+                    modules.Add(new ObjectExecutionTotals(
+                        reader.GetString(0),
+                        reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
+                        reader.IsDBNull(2) ? null : reader.GetDateTime(2)));
+                    hasRow = await reader.ReadAsync();
+                }
+
+                fetchTicks = System.Diagnostics.Stopwatch.GetTimestamp() - fetchStarted;
+            }
+
+            string? captureMode = null;
+            using (var mode = connection.CreateCommand())
+            {
+                mode.CommandText = ObjectUsageCaptureModeSql;
+                mode.Parameters.Add(new DuckDBParameter { Value = serverId });
+                mode.Parameters.Add(new DuckDBParameter { Value = databaseName });
+                mode.Parameters.Add(new DuckDBParameter { Value = start });
+                using var reader = await mode.ExecuteReaderAsync();
+                if (await reader.ReadAsync() && !reader.IsDBNull(0))
+                {
+                    captureMode = reader.GetString(0);
+                }
+            }
+
+            return new ObjectExecutionWindow(
+                from,
+                to,
+                "Lite's stored Query Store rows, the newest snapshot of each interval summed.",
+                modules,
+                daysWithData,
+                captureMode,
+                dayPlan.SummedDays.Count,
+                dayPlan.WindowDays);
+        }
+        finally
+        {
+            if (phases is not null)
+            {
+                phases.Add("executions execute", executeTicks);
+                phases.Add("executions fetch", fetchTicks);
+                phases.Add("executions", System.Diagnostics.Stopwatch.GetTimestamp() - callStarted - executeTicks - fetchTicks);
             }
         }
-
-        string? captureMode = null;
-        using (var mode = connection.CreateCommand())
-        {
-            mode.CommandText = ObjectUsageCaptureModeSql;
-            mode.Parameters.Add(new DuckDBParameter { Value = serverId });
-            mode.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            mode.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await mode.ExecuteReaderAsync();
-            if (await reader.ReadAsync() && !reader.IsDBNull(0))
-            {
-                captureMode = reader.GetString(0);
-            }
-        }
-
-        return new ObjectExecutionWindow(
-            from,
-            to,
-            "Lite's stored Query Store rows, the newest snapshot of each interval summed.",
-            modules,
-            daysWithData,
-            captureMode);
     }
 }

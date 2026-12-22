@@ -14,28 +14,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Runs the post-round alert checks with one sweep in flight at a time (#11847).
-///
-/// <para><b>Why.</b> The Overview refresh used to start a sweep of every server's check on every round, and a round that ended
-/// while the last sweep was still running started a second sweep on top of it. The checks' collected-store reads (forced-plan
-/// failures, poison waits) then queued behind each other and behind the tabs' reads for the shared archive-read slots. The alert
-/// reads now take their own one-slot <see cref="ArchiveReadLimiter.Alerts"/>, so they serialize there and no longer compete with the
-/// tabs. This runner's part is that a sweep never overlaps the next one.</para>
-///
-/// <para><b>Servers run concurrently.</b> Within a sweep every server's check starts at once. A check also waits on network I/O,
-/// the live msdb reads and the alert delivery, which take up to their connect and command timeouts on an unresponsive server. Run
-/// in a fixed order, one such server would delay every later server's alerts by that long. Run together, the store reads still
-/// serialize on the alert limiter and the network waits overlap.</para>
-///
-/// <para><b>One sweep at a time.</b> A request that arrives while a sweep runs does not start a second one. It keeps the
-/// newest list of summaries as the one pending sweep, which runs when the current one ends. A second request in the
-/// meantime replaces the first pending list: it covers every server the older list did, with fresher numbers, so no
-/// server's check is skipped, it only runs once with newer data. A sweep ends when its slowest check ends, so a check that waits
-/// out a timeout holds the next sweep until then. Called on the UI thread, so the checks continue on it, exactly as the
-/// fire-and-forget calls did.</para>
-///
-/// <para><b>Errors.</b> A check that throws is logged and the other servers' checks go on: one server's failure never costs
-/// another its alert check. The check itself keeps its own handling (the engine's failure streak log).</para>
+/// Runs the post-round alert checks with one sweep in flight at a time (#11847), so sweeps do not queue their store reads
+/// behind each other and the tabs'. Alert reads take their own slot, <see cref="ArchiveReadLimiter.Alerts"/>.
+/// <para>All servers' checks start at once: a check waits on network I/O and timeouts, so a fixed order would delay later
+/// servers' alerts. A request during a sweep becomes the one pending sweep, replacing an older one. A sweep ends with its
+/// slowest check. Called on the UI thread, so checks continue there. A check that throws is logged and the others go on.</para>
 /// </summary>
 internal sealed class AlertSweepRunner
 {
@@ -51,9 +34,8 @@ internal sealed class AlertSweepRunner
     }
 
     /// <summary>
-    /// Asks for a sweep over <paramref name="summaries"/>. When none is running, starts one and returns its task, which ends
-    /// when that sweep and any sweep queued behind it have run. When one is running, marks this list pending and returns a
-    /// completed task.
+    /// Asks for a sweep over <paramref name="summaries"/>. When none is running, starts one and returns its task, which ends when that
+    /// sweep and any queued behind it have run. When one is running, marks this list pending and returns a completed task.
     /// </summary>
     internal Task RequestAsync(IReadOnlyList<ServerSummaryItem> summaries)
     {

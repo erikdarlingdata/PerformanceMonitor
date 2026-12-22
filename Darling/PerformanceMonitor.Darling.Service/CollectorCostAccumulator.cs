@@ -18,36 +18,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The tool's own per-collector cost ON the monitored servers (#2674) — the self-monitoring that turns
-/// "which of our collectors is a performance hog on a target" from a log-scrape into a stored series.
-///
-/// <para>Every collector run reports its cost as a <see cref="CollectorRunResult"/> (rows, sql_ms on the
-/// TARGET, storage_ms on our store). This accumulates those in memory per (server, collector) and the
-/// worker flushes an HOURLY aggregate row to <c>collect.collector_cost</c> (V105) on the same tick as the
-/// store self-metrics sweep, exactly like <c>StoreSelfMetrics</c>. Aggregating in memory keeps the write
-/// tiny (one row per server+collector per hour) and the read cheap, while <see cref="Bucket.MaxSqlMs"/>
-/// preserves the TAIL — a single 555s execution is how a collector sticks out on a target, and an hourly
-/// average would hide it.</para>
-///
-/// <para>sql_ms is a DURATION (it includes waits), not pure CPU — a slow collector may be latch-waiting
-/// rather than burning CPU. It still holds a connection/slot and competes, which is the point of watching
-/// it.</para>
-///
-/// <para><b>"On the target" is not true of every collector, and the exception is the most expensive one
-/// (#3192).</b> <c>CollectorRunResult.SqlMs</c> is the driver's SQL slice, and on the ENUMERATED path that
-/// slice wraps the per-item watermark refresh and the deferred plan/text fetches — all of which touch the
-/// STORE. For <c>query_store</c> the store probe and write are the majority of it (107,334 of 124,972 ms on
-/// one measured run; 55.4% of <c>plan_fetch</c> and 80.6% of <c>text_fetch</c> fleet-wide per V110). This
-/// series cannot be corrected for it: it aggregates the blended figure in memory and flushes an hourly
-/// total, so there is no phase split to subtract and no source table to re-derive from. That bound is why
-/// the number is left alone and named instead — <c>get_collector_cost</c> carries the caveat and
-/// <c>get_collection_log</c>'s <c>sql_store_ms</c> carries the per-run attribution.</para>
-///
-/// <para><b>The four AWS-API collectors book their AWS calls as sql_ms (#9523).</b> <c>pg_deadlocks</c>,
-/// <c>pg_log_events</c> and <c>pg_plan_capture</c> on an RDS or Aurora target, and <c>pg_cpu_utilization</c>, fetch
-/// through the RDS log API and Performance Insights. Their sql_ms is that fetch (the AWS calls, the target's two
-/// setting reads and the parse) and their storage_ms is the store's own time, the same two meanings every other
-/// collector's figures have (<c>DarlingCollectorRunner.RdsRunPhases</c>).</para>
+/// Each collector's cost on the monitored servers (#2674), accumulated per (server, collector) from <see cref="CollectorRunResult"/> and
+/// flushed hourly to <c>collect.collector_cost</c> (V105). <see cref="Bucket.MaxSqlMs"/> keeps the tail an average hides.
+/// sql_ms is a DURATION including waits, not CPU.
+/// <para>Not all on the target (#3192): on the ENUMERATED path it includes store work (watermark refresh, deferred plan/text fetches), and
+/// for <c>query_store</c> mostly the store probe and write. <c>get_collector_cost</c> carries the caveat and <c>get_collection_log</c>'s
+/// <c>sql_store_ms</c> the per-run split.</para>
+/// <para>AWS-API collectors book their AWS calls as sql_ms (#9523): <c>pg_deadlocks</c>, <c>pg_log_events</c> and <c>pg_plan_capture</c> on
+/// an RDS or Aurora target, and <c>pg_cpu_utilization</c>, via the RDS log API and Performance Insights. Their
+/// storage_ms is the store's own time (<c>DarlingCollectorRunner.RdsRunPhases</c>).</para>
 /// </summary>
 public sealed class CollectorCostAccumulator
 {

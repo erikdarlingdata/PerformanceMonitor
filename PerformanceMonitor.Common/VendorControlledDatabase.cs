@@ -13,10 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The vendor-controlled database names (#1565, #6889, #11071): Amazon RDS's admin database and Google Cloud SQL's. The platform creates
-/// and owns them, so they are not system databases and not the operator's databases. The collectors' SQL screen
-/// (<c>DatabaseScopeFilter.VendorControlledDatabaseNames</c>) and the PerfCast tenant engine both read these names. The platform names
-/// them in lower case, so a name is a vendor database's only in that exact case, as a system database's is.
+/// The vendor-controlled database names (#1565, #6889, #11071): Amazon RDS's admin database and Google Cloud SQL's. The
+/// platform owns them, so they are neither system databases nor the operator's. <c>DatabaseScopeFilter.VendorControlledDatabaseNames</c>
+/// and the PerfCast tenant engine read these names. The platform names them in lower case, so only that exact case matches.
 /// </summary>
 public static class VendorControlledDatabase
 {

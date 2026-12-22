@@ -8,6 +8,7 @@ using System;
 using System.Globalization;
 using System.Text.Json;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -177,5 +178,44 @@ public sealed class McpUtcInstantTests
 
         AssertUtcInstant(json.GetProperty("waiting_tasks")[0].GetProperty("collection_time"), expected);
         AssertUtcInstant(json.GetProperty("blocked_sessions")[0].GetProperty("collection_time"), expected);
+    }
+
+    /// <summary>#11922: list_custom_views, get_custom_view and the custom alert rule reads stamp created_at, updated_at and last_fired from
+    /// timestamp columns, which come back Unspecified, so each needs the Z.</summary>
+    [Fact]
+    public void CustomViewAndRuleReads_CreatedUpdatedAndLastFired_AreUtcInstantsEndingInZ()
+    {
+        var expected = new DateTime(2026, 9, 5, 12, 30, 15, 250, DateTimeKind.Utc);
+        var view = new CustomView(7, "v", "{}", null, 1, StoredUnspecified, StoredUnspecified, "me", null, false, "me", true);
+        var summary = new CustomViewSummary(7, "v", null, 1, StoredUnspecified, "me", null, null, false, "me", true);
+        var rule = new CustomAlertRule(3, "r", "{}", null, true, 1, StoredUnspecified, StoredUnspecified, "me");
+        var ruleSummary = new CustomAlertRuleSummary(3, "r", null, true, 1, StoredUnspecified, "me", StoredUnspecified);
+
+        var full = JsonDocument.Parse(DarlingWebEndpoints.BuildFullViewNode(view).ToJsonString()).RootElement;
+        AssertUtcInstant(full.GetProperty("created_at"), expected);
+        AssertUtcInstant(full.GetProperty("updated_at"), expected);
+
+        var listed = JsonDocument.Parse(DarlingWebEndpoints.BuildSummariesNode(new[] { summary }).ToJsonString()).RootElement[0];
+        AssertUtcInstant(listed.GetProperty("updated_at"), expected);
+
+        var fullRule = JsonDocument.Parse(DarlingWebEndpoints.BuildFullRuleNode(rule).ToJsonString()).RootElement;
+        AssertUtcInstant(fullRule.GetProperty("created_at"), expected);
+        AssertUtcInstant(fullRule.GetProperty("updated_at"), expected);
+
+        var listedRule = JsonDocument.Parse(DarlingWebEndpoints.BuildRuleSummariesNode(new[] { ruleSummary }).ToJsonString()).RootElement[0];
+        AssertUtcInstant(listedRule.GetProperty("updated_at"), expected);
+        AssertUtcInstant(listedRule.GetProperty("last_fired"), expected);
+    }
+
+    /// <summary>#11922: run_custom_view_panel stamps a row's bucket (a date_bin of a collection time) with the Z. A time column that is not
+    /// the bucket keeps its bare text, because its zone depends on the source.</summary>
+    [Fact]
+    public void ComposePanelRow_BucketIsAUtcInstantEndingInZ_AndOtherTimeColumnsAreLeftAlone()
+    {
+        var bucket = ComposePanelRunner.BucketAwareJson("bucket", StoredUnspecified)!;
+        AssertUtcInstant(JsonDocument.Parse(bucket.ToJsonString()).RootElement, new DateTime(2026, 9, 5, 12, 30, 15, 250, DateTimeKind.Utc));
+
+        Assert.DoesNotContain("Z", ComposePanelRunner.BucketAwareJson("last_execution", StoredUnspecified)!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(42L, ComposePanelRunner.BucketAwareJson("bucket", 42L)!.GetValue<long>());
     }
 }

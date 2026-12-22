@@ -22,35 +22,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The latch / spinlock contention MCP tools — get_latch_stats, get_spinlock_stats — served over Darling's
-/// Postgres store. Each tool body mirrors the Dashboard's <c>McpLatchSpinlockTools</c> field-for-field (Lite
-/// has since ported both names as LATEST-SNAPSHOT reads over its own store — <c>McpLatchSpinlockTools</c> in
-/// <c>Lite/Mcp</c> — so the two SKUs share the names but not the shape: Darling aggregates the window, Lite
-/// serves the newest snapshot in it). Reads flow through <see cref="DarlingLatchSpinlockReader"/> — STORED reads (no live monitored-server hit),
-/// windowed on <c>hours_back</c>.
-///
-/// <para>
-/// The Dashboard's per-class <c>severity</c> / <c>description</c> / <c>recommendation</c> (latch) and
-/// <c>description</c> (spinlock) are the Dashboard view's own CASE derivations, not collected columns; they are
-/// reproduced verbatim in <see cref="DarlingLatchSpinlockReader"/> so these tools serve the full Dashboard
-/// result shape. The per-second rate is derived in SQL from the latest interval's STORED
-/// <c>sample_interval_seconds</c> (V127, #3595 — both delta collectors have stamped it since; the per-class
-/// LAG interval is the fallback for a pre-V127 row only), and is null when that interval was unknowable.
-/// </para>
-///
-/// <para>
-/// <b>The unknowable row is spelled one way on both SKUs (#3653 A16).</b> A restart / first-sample
-/// collection stores <c>sample_interval_seconds = 0</c> beside deltas of 0 that were never measured
-/// (#3540's marker). Both tools on both SKUs publish that row as: the per-second rates null,
-/// <c>interval_seconds</c> null beside them (the why — a bare null rate cannot say whether the interval was
-/// unknowable or the class was quiet), and the latest delta null rather than the fabricated 0 (#3642's rule,
-/// the shape both viewers' snapshot grids render since #3702 and Lite's twins publish since the same PR).
-/// Darling's rows are window AGGREGATES and Lite's are the newest snapshot, so the rows as a whole are not the
-/// same shape and never were; the KEYS that spell this one fact are, and
-/// <c>McpPageContractTests.TheSameToolName_SpellsTheUnknowableRowTheSameWay_OnBothSkus</c> holds them so.
-/// The <c>severity</c> band is a function of the latest delta, so it is null on the same row — "LOW" banded
-/// from a 0 nobody measured is the same lie in a word.
-/// </para>
+/// <c>get_latch_stats</c> and <c>get_spinlock_stats</c>, windowed on <c>hours_back</c> through
+/// <see cref="DarlingLatchSpinlockReader"/>, mirroring the Dashboard's <c>McpLatchSpinlockTools</c> field-for-field. Lite
+/// shares the names but serves the newest snapshot.
+/// <para>The per-second rate uses the latest interval's <c>sample_interval_seconds</c> (#3595), null if unknowable.</para>
+/// <para>A restart or first sample stores interval 0 beside unmeasured 0 deltas (#3540): both SKUs publish rates,
+/// <c>interval_seconds</c>, latest delta (#3642) and <c>severity</c> (#3653) as null.
+/// <c>McpPageContractTests.TheSameToolName_SpellsTheUnknowableRowTheSameWay_OnBothSkus</c> holds the keys.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpLatchSpinlockTools
@@ -71,7 +49,7 @@ public sealed class DarlingMcpLatchSpinlockTools
 
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
-        validation = McpHelpers.ValidateTop(top);
+        validation = McpHelpers.ValidateTop(top, "top");
         if (validation != null) return validation;
 
         try
@@ -177,7 +155,7 @@ public sealed class DarlingMcpLatchSpinlockTools
 
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
-        validation = McpHelpers.ValidateTop(top);
+        validation = McpHelpers.ValidateTop(top, "top");
         if (validation != null) return validation;
 
         try

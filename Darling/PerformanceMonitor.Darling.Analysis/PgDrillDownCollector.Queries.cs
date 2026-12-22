@@ -23,11 +23,9 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgDrillDownCollector
 {
     /// <summary>
-    /// Per-command timeout for every drill-down query. These run inside the shared DarlingWorker sweep
-    /// loop whose watchdog warns at 60s ("collection body has not completed after 60s" -> stale-status
-    /// flapping), so no single drill-down query may run unbounded: even an optimized one must fail fast on
-    /// a cold cache / index bloat / a much busier server rather than eat the whole budget. Npgsql defaults
-    /// to 30s already, but pinning it here makes the bound explicit and independent of any global default.
+    /// Per-command timeout for every drill-down query. They run inside the shared DarlingWorker sweep loop, whose watchdog warns at
+    /// 60s ("collection body has not completed after 60s") and flaps the status, so no drill-down query may run unbounded. Pinned
+    /// here so the bound is explicit and independent of Npgsql's default.
     /// </summary>
     private const int DrillDownCommandTimeoutSeconds = 30;
 
@@ -47,13 +45,10 @@ WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
 ORDER BY sqlserver_cpu_utilization DESC
 LIMIT 1";
 
-    /// <summary>#7896: one entry per request. A request alive across several snapshots in the span is sampled once per snapshot with
-    /// a climbing cumulative CPU, so the read keeps each request once, at its longest sample, before ranking and cutting to five. A
-    /// request is (session_id, request_id, request_no), where request_no counts the gaps wider than
-    /// <see cref="PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey.StartGapSeconds"/> between the session's snapshots ordered by
-    /// their computed start, collection_time minus total_elapsed_time_ms; that class says why neither (session_id, request_id) nor a
-    /// start truncated to a bucket is the key. A NULL computed start (an older row) groups as one key per (session_id, request_id), and
-    /// DISTINCT ON treats a NULL request_id as one key. Lite's twin is DrillDownCollector.CollectQueriesAtSpike.</summary>
+    /// <summary>#7896: each request once, at its longest sample, before ranking and cutting to five, since snapshots
+    /// repeat a live request. A request is (session_id, request_id, request_no), request_no counting gaps over
+    /// <see cref="PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey.StartGapSeconds"/> between computed starts.
+    /// NULLs group as one key. Lite's twin is DrillDownCollector.CollectQueriesAtSpike.</summary>
     public const string QueriesAtSpikeSql = $@"
 SELECT collection_time, session_id, database_name, status,
        cpu_time_ms, total_elapsed_time_ms, logical_reads,
@@ -164,34 +159,144 @@ LIMIT 5";
     }
 
     /// <summary>
-    /// #3648: <c>max_dop</c> here is <c>sys.dm_exec_query_stats.max_dop</c> — a PER-PLAN high-water mark since
-    /// the plan entered the cache, not a per-execution reading and not a per-statement one. This read groups
-    /// by (database, query_hash), so the old <c>MAX(max_dop)</c> folded every plan the statement text had
-    /// inside the window into one number and kept the largest: the highest DOP ANY plan for the hash ever ran
-    /// at, with nothing saying which plan, when, or whether that plan still exists. Live consequence: a High
-    /// CPU card read 16 for the #1 query on an instance whose MAXDOP had been 1 across its whole 14-day config
-    /// history and whose stored plan for that hash was serial (<c>NonParallelPlanReason="MaxDOPSetToOne"</c>)
-    /// — a plan compiled before the pin, still cached with its old counter. A reader recommended a MAXDOP 1
-    /// Query Store hint from the field and had to retract it after reading the plan. The same card's row #3
-    /// said 1, honestly, for a hash with one serial plan — so the field was self-consistent and wrong.
-    ///
-    /// <para>Now: <c>max_dop</c> is the NEWEST plan's reading (the row with the latest <c>collection_time</c>
-    /// among the rows that spent CPU in the window; ties broken by compile time, then by CPU spent), because
-    /// the card's question is what the query is doing to the CPU at this moment. The cross-plan maximum
-    /// survives as <c>max_dop_any_plan</c> with <c>max_dop_any_plan_last_seen</c> and <c>plan_count</c>
-    /// beside it — a history with provenance — and the reader coerces NULL to null, not 0: the DMV never
-    /// reports 0, so 0 was "no reading" rendered as a degree of parallelism. <c>dop_note</c> is the shared
-    /// sentence (<c>PerformanceMonitor.Common.QueryDopProvenance</c>) a renderer prints verbatim when the
-    /// history disagrees with the headline. New columns are appended after the old ones so the existing
-    /// ordinals are untouched. The text is <see cref="DrillDownSql.TopCpuQueries"/>, the one read both apps run.</para>
-    ///
-    /// <para>#3959: the ranking and the cut to five happen without the statement text, and <c>query_text</c> is
-    /// read afterwards for the five that print. <c>v_query_stats</c> resolves text from the fleet-wide
-    /// <c>query_text_dim</c> for every row it returns, so projecting it inside the window resolved and sorted
-    /// the whole window's text to keep five. The printed value is the same <c>MAX(query_text)</c>, judged whole and then cut to 500 (#5320),
-    /// over the same rows.</para>
+    /// #3648: DMV <c>max_dop</c> is a per-plan high-water mark, so <c>MAX</c> over a hash could report a DOP that predates a
+    /// MAXDOP 1 pin.
+    /// <para><c>max_dop</c> is the NEWEST plan's reading. The cross-plan figure is <c>max_dop_any_plan</c> with its last
+    /// seen time and <c>plan_count</c>. NULL stays null, not 0 (the DMV never reports 0). Columns are appended so ordinals
+    /// hold. Text is the newest <c>collection_time</c>'s, ties by <c>COLLATE "C"</c>, which Lite's DuckDB lacks
+    /// (#11246).</para>
+    /// <para>Ranking and the cut to five happen without text, read afterwards (#3959, #5320). Range predicates stay on every
+    /// per-group read so chunks are dropped at plan time.</para>
+    /// <para>Ranking is <c>SUM(delta_worker_time)</c> only, and other figures are read for the five by the
+    /// (server_id, query_hash, collection_time) index (#11897). A newest row with no reading prints null.</para>
+    /// <para>NULL keys need <c>IS NOT DISTINCT FROM</c>: each read is two <c>UNION ALL</c> arms, equality for the index and
+    /// the NULL arm behind a one-time filter. An <c>OR</c> would lose the index.</para>
     /// </summary>
-    public const string TopCpuQueriesSql = DrillDownSql.TopCpuQueries;
+    public const string TopCpuQueriesSql = @"
+WITH ranked AS
+(
+    -- #11897: rank and cut on the one figure that decides the order, over the numeric columns only. Ties at
+    -- the fifth place fall where they fell before, on total_cpu_us alone.
+    SELECT database_name, query_hash, SUM(delta_worker_time)::BIGINT AS total_cpu_us
+    FROM v_query_stats
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
+    AND   delta_worker_time > 0
+    GROUP BY database_name, query_hash
+    ORDER BY total_cpu_us DESC
+    LIMIT 5
+),
+top_queries AS
+(
+    -- Every figure that is a sum, a count, a maximum or a newest time, for the five groups only.
+    SELECT r.database_name, r.query_hash, r.total_cpu_us,
+           a.exec_count, a.spills, a.plan_count, a.max_dop_any_plan, a.newest_time
+    FROM ranked AS r
+    CROSS JOIN LATERAL
+    (
+        SELECT SUM(g.delta_execution_count)::BIGINT AS exec_count,
+               SUM(g.delta_spills)::BIGINT AS spills,
+               COUNT(DISTINCT g.query_plan_hash) AS plan_count,
+               MAX(g.max_dop) AS max_dop_any_plan,
+               MAX(g.collection_time) AS newest_time
+        FROM
+        (
+            SELECT v.delta_execution_count, v.delta_spills, v.query_plan_hash, v.max_dop, v.collection_time
+            FROM v_query_stats AS v
+            WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+            AND   v.delta_worker_time > 0
+            AND   v.database_name = r.database_name
+            AND   v.query_hash = r.query_hash
+            UNION ALL
+            SELECT v.delta_execution_count, v.delta_spills, v.query_plan_hash, v.max_dop, v.collection_time
+            FROM v_query_stats AS v
+            WHERE (r.database_name IS NULL OR r.query_hash IS NULL)
+            AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+            AND   v.delta_worker_time > 0
+            AND   v.database_name IS NOT DISTINCT FROM r.database_name
+            AND   v.query_hash IS NOT DISTINCT FROM r.query_hash
+        ) AS g
+    ) AS a
+)
+SELECT t.database_name, t.query_hash,
+       t.total_cpu_us,
+       t.exec_count,
+       -- #3648: the newest plan's reading. Newest collection_time, then compile time, then CPU spent, nulls last.
+       -- The row picked is the row printed, so a NULL max_dop on it stays NULL.
+       (
+           SELECT p.max_dop
+           FROM
+           (
+               SELECT v.max_dop, v.collection_time, v.creation_time, v.delta_worker_time
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name = t.database_name
+               AND   v.query_hash = t.query_hash
+               UNION ALL
+               SELECT v.max_dop, v.collection_time, v.creation_time, v.delta_worker_time
+               FROM v_query_stats AS v
+               WHERE (t.database_name IS NULL OR t.query_hash IS NULL)
+               AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name IS NOT DISTINCT FROM t.database_name
+               AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+           ) AS p
+           ORDER BY p.collection_time DESC, p.creation_time DESC NULLS LAST, p.delta_worker_time DESC NULLS LAST
+           LIMIT 1
+       ) AS max_dop,
+       t.spills,
+       -- #3959: read for the five that print. #11246: only the rows at the group's newest collection_time, so a newest
+       -- row with no text prints none and never reaches an older row's. The text is not read by the ranking or the lateral.
+       -- Code point order for a tie at that time, as Lite's bytes compare.
+       (
+           SELECT MAX(x.query_text COLLATE ""C"")
+           FROM
+           (
+               SELECT v.query_text
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name = t.database_name
+               AND   v.query_hash = t.query_hash
+               AND   v.collection_time = t.newest_time
+               UNION ALL
+               SELECT v.query_text
+               FROM v_query_stats AS v
+               WHERE (t.database_name IS NULL OR t.query_hash IS NULL)
+               AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name IS NOT DISTINCT FROM t.database_name
+               AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+               AND   v.collection_time = t.newest_time
+           ) AS x
+       ) AS query_text,
+       t.plan_count,
+       t.max_dop_any_plan,
+       -- #3648: when the hash-wide maximum DOP was last seen. No reading at all (a NULL maximum) matches no row.
+       (
+           SELECT MAX(m.collection_time)
+           FROM
+           (
+               SELECT v.collection_time
+               FROM v_query_stats AS v
+               WHERE v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name = t.database_name
+               AND   v.query_hash = t.query_hash
+               AND   v.max_dop = t.max_dop_any_plan
+               UNION ALL
+               SELECT v.collection_time
+               FROM v_query_stats AS v
+               WHERE (t.database_name IS NULL OR t.query_hash IS NULL)
+               AND   v.server_id = $1 AND v.collection_time > $2 AND v.collection_time <= $3
+               AND   v.delta_worker_time > 0
+               AND   v.database_name IS NOT DISTINCT FROM t.database_name
+               AND   v.query_hash IS NOT DISTINCT FROM t.query_hash
+               AND   v.max_dop = t.max_dop_any_plan
+           ) AS m
+       ) AS max_dop_any_plan_last_seen
+FROM top_queries AS t
+ORDER BY t.total_cpu_us DESC";
 
     private async Task CollectTopCpuQueries(AnalysisFinding finding, AnalysisContext context)
     {
@@ -273,9 +378,8 @@ LIMIT 5";
     }
 
     /// <summary>
-    /// How many parameter-sensitive plans the drill-down reports: the <c>LIMIT</c> this statement carried until the
-    /// compiled-before-the-window test moved to the reader (#4821), which has to run BEFORE the cap for the cap to
-    /// keep the same plans.
+    /// How many parameter-sensitive plans the drill-down reports. The compiled-before-the-window test runs in the reader (#4821),
+    /// BEFORE the cap, for the cap to keep the same plans.
     /// </summary>
     internal const int ParameterSensitiveMaxOffenders = 5;
 
@@ -428,16 +532,10 @@ FROM offenders AS o
 ORDER BY o.worker_ratio DESC";
 
     /// <summary>
-    /// The inline statement text of the parameter-sensitive plans the reader keeps (#5361), whole: the text
-    /// <see cref="ParameterSensitiveSql"/> flags with <c>has_inline_text</c> but does not carry, because it runs
-    /// before the reader's cap. Each plan's row is the one that read ranked: the newest row of the window with
-    /// <c>delta_execution_count &gt; 0</c>, the newest by (collection_time, collection_id), the same row the ranking keeps,
-    /// so a kept plan prints the text of the row it was ranked on, also when two rows share the newest time. <c>$1</c> to <c>$3</c> are the server and the window, <c>$4</c> to <c>$6</c> the kept plans'
-    /// database, query hash and plan hash as three parallel arrays; a NULL part matches a NULL part, as the ranking's
-    /// <c>PARTITION BY</c> groups it. The hash comparison also states <c>= ANY</c> so the (server_id, query_hash,
-    /// collection_time) index serves the read. The text is the view's own <c>COALESCE</c> (#1767): the row's inline text, else
-    /// the text dimension's for the row's digest, so a row whose text lives only in the dimension still returns it.
-    /// <see cref="StatementPreview"/> judges and cuts the text (#5320).
+    /// Inline text for the parameter-sensitive plans the reader keeps (#5361), flagged <c>has_inline_text</c> but not
+    /// carried. Each row is the newest with executions. $1-$3 server and window, $4-$6 database, query hash and plan hash
+    /// arrays, NULL matching NULL. <c>= ANY</c> is also stated so the index serves it. <see cref="StatementPreview"/>
+    /// judges and cuts the text (#5320, #1767).
     /// </summary>
     public const string ParameterSensitiveInlineTextSql = @"
 SELECT DISTINCT ON (q.database_name, q.query_hash, q.query_plan_hash)
@@ -459,13 +557,10 @@ AND   (q.query_hash = ANY($5::text[]) OR q.query_hash IS NULL)
 ORDER BY q.database_name, q.query_hash, q.query_plan_hash, q.collection_time DESC, q.collection_id DESC";
 
     /// <summary>
-    /// The statement text of the parameter-sensitive plans the reader keeps, by digest (#3902, #4821): one
-    /// dimension row per digest by primary key, so the read touches the digests it is given and nothing else.
-    /// <see cref="ParameterSensitiveSql"/> runs before the reader's cap and so cannot resolve text itself
-    /// without resolving it for every plan that passes its rough filter. <c>$1</c> is ONE <c>bytea[]</c> (the
-    /// dimension's digest type): the digests <see cref="DigestsToResolve"/> picks. The text comes back whole and
-    /// <see cref="StatementPreview"/> judges and cuts it (#5320): the reader takes the inline text when the row has it
-    /// and this read's text otherwise, as the view's own <c>COALESCE</c> did.
+    /// The statement text of the kept parameter-sensitive plans, by digest (#3902, #4821): one dimension row per digest by primary
+    /// key. <see cref="ParameterSensitiveSql"/> runs before the reader's cap and cannot resolve text without resolving it for every
+    /// plan that passes its rough filter. <c>$1</c> is ONE <c>bytea[]</c>: the digests <see cref="DigestsToResolve"/> picks. The text
+    /// comes back whole and <see cref="StatementPreview"/> judges and cuts it (#5320).
     /// </summary>
     public const string ParameterSensitiveTextSql = @"
 SELECT digest, query_text
@@ -473,11 +568,9 @@ FROM query_text_dim
 WHERE digest = ANY($1)";
 
     /// <summary>
-    /// The digests <see cref="ParameterSensitiveTextSql"/> is asked for (#4821): those of the kept rows whose inline
-    /// text is NULL, each once. Inline text wins over the dimension's when it is not NULL, even when it is empty,
-    /// exactly as the view's <c>COALESCE</c> did, so a row that has it needs no lookup; a row with neither inline
-    /// text nor a digest has nothing to look up and reads as empty text. Two plans of one statement share a digest, and
-    /// the reader hands over a new array for every row, so digests are compared by content.
+    /// The digests <see cref="ParameterSensitiveTextSql"/> is asked for (#4821): those of the kept rows whose inline text is NULL,
+    /// each once. Inline text wins when not NULL, even when empty, as the view's <c>COALESCE</c> did. A row with neither inline text
+    /// nor a digest reads as empty text. The reader hands over a new array for every row, so digests compare by content.
     /// </summary>
     internal static IReadOnlyList<byte[]> DigestsToResolve(IEnumerable<(string? InlineText, byte[]? Digest)> keptRows)
     {
@@ -493,10 +586,9 @@ WHERE digest = ANY($1)";
     }
 
     /// <summary>
-    /// A parameter-sensitive plan the reader kept, before its statement text is settled (#4821): the columns of
-    /// <see cref="ParameterSensitiveSql"/> the drill-down prints, plus whether it has inline legacy text (the text
-    /// itself is read after the cap, #5361) and the digest that <see cref="ParameterSensitiveTextSql"/> resolves for
-    /// a row with no inline text.
+    /// A parameter-sensitive plan the reader kept, before its statement text is settled (#4821): the <see cref="ParameterSensitiveSql"/>
+    /// columns the drill-down prints, whether it has inline legacy text (read after the cap, #5361), and the digest
+    /// <see cref="ParameterSensitiveTextSql"/> resolves for a row with no inline text.
     /// </summary>
     private sealed record ParameterSensitivePlan(
         string Database,
@@ -609,9 +701,8 @@ WHERE digest = ANY($1)";
     }
 
     /// <summary>
-    /// Runs <see cref="ParameterSensitiveInlineTextSql"/> once for the kept plans, on the connection they were read on
-    /// (#5361), and returns each plan's whole inline text. The plans travel as three parallel arrays, however many
-    /// print; a NULL text (a row that lost its text since) is left out.
+    /// Runs <see cref="ParameterSensitiveInlineTextSql"/> once for the kept plans, on the connection they were read on (#5361), and
+    /// returns each plan's whole inline text. A NULL text (a row that lost its text since) is left out.
     /// </summary>
     private static async Task<Dictionary<PlanKey, string>> ReadParameterSensitiveInlineTextAsync(
         NpgsqlConnection connection, IReadOnlyList<PlanKey> plans, DateTime windowStart, DateTime windowEnd,
@@ -643,9 +734,9 @@ WHERE digest = ANY($1)";
     }
 
     /// <summary>
-    /// The text the drill-down prints for a kept plan: the view's own <c>COALESCE</c>. Inline text wins when it is
-    /// not NULL, even when empty; otherwise the dimension's text for the plan's digest; a digest with no dimension
-    /// row yet, or no digest at all, reads as empty text rather than dropping the offender.
+    /// The text the drill-down prints for a kept plan, the view's own <c>COALESCE</c>: inline text when not NULL (even when empty),
+    /// else the dimension's text for the digest. A digest with no dimension row yet, or no digest, reads as empty text rather than
+    /// dropping the offender.
     /// </summary>
     internal static string SettledQueryText(string? inlineText, byte[]? digest, IReadOnlyDictionary<string, string> dimensionText) =>
         inlineText
@@ -658,9 +749,8 @@ WHERE digest = ANY($1)";
     internal static string DigestKey(byte[] digest) => Convert.ToHexString(digest);
 
     /// <summary>
-    /// Runs <see cref="ParameterSensitiveTextSql"/> once for <paramref name="digests"/>, on the connection the plans
-    /// were read on (#4821), and returns each digest's text keyed by its hex form. The digests travel as ONE
-    /// <c>bytea[]</c> parameter, however many plans print.
+    /// Runs <see cref="ParameterSensitiveTextSql"/> once for <paramref name="digests"/>, on the connection the plans were read on
+    /// (#4821), and returns each digest's text keyed by its hex form.
     /// </summary>
     private static async Task<Dictionary<string, string>> ReadParameterSensitiveTextAsync(
         NpgsqlConnection connection, IReadOnlyList<byte[]> digests, CancellationToken cancellationToken)
@@ -687,9 +777,8 @@ WHERE digest = ANY($1)";
     public static string RegressedQueriesSql => RegressedQueriesHead + RegressedQueriesRawMiddle + RegressedQueriesTail;
 
     /// <summary>
-    /// A regressed-queries statement for a pass anchored at an instant (<c>AnalysisContext.AsOfUtc</c>): each read of Query
-    /// Store snapshots also ends at <c>$4</c>, the window's end, which every variant already binds, so no snapshot stored
-    /// after that instant is read. Throws when the statement carries none of the snapshot filters this ends.
+    /// A regressed-queries statement for a pass anchored at an instant (<c>AnalysisContext.AsOfUtc</c>): each Query Store snapshot read
+    /// also ends at <c>$4</c>, the window's end. Throws when the statement carries none of the snapshot filters this ends.
     /// </summary>
     internal static string EndingAtTheWindow(string sql)
     {
@@ -710,21 +799,18 @@ WHERE digest = ANY($1)";
     ];
 
     /// <summary>
-    /// #11347: <paramref name="sql"/> (<see cref="RegressedQueriesTableSql"/>, or <see cref="RegressedQueriesDailySql"/> when
-    /// <paramref name="days"/>) for a pass anchored at an instant, with the interval table's rows stored after the window's end
-    /// ($4) read as raw's newest snapshot of the interval at or before it (<see cref="QueryStoreAsOfSplit"/>), as the fact it follows
-    /// reads them (<c>PgFactCollector.PlanRegressionTableAsOfSql</c>). The rows stored at or before the end are bounded by
-    /// <see cref="EndingAtTheWindow"/>, which the caller applies after this. Throws when the statement has no interval table half to split.
+    /// #11347: <paramref name="sql"/> for a pass anchored at an instant, reading rows stored after the window end ($4) as
+    /// the interval's newest snapshot at or before it (<see cref="QueryStoreAsOfSplit"/>), as the fact does. The caller
+    /// then applies <see cref="EndingAtTheWindow"/>. Throws with no interval table half to split.
     /// </summary>
     internal static string SplittingAtTheWindow(string sql, bool days) =>
         days ? WithLateLookups(SplitTableHalves(sql, true)) : SplitTableHalves(sql, false);
 
     /// <summary>
-    /// The daily twin's text and statement-hash lookups of the output rows read the interval table for the latest plan's group (the table twin's
-    /// tail reads the text table instead, so it has none and is not passed here). A group whose rows were all
-    /// stored after the end reads as raw's snapshot at the end (the late set), presented as stored at the end, so the bound that ends those
-    /// lookups at the window keeps it. Throws when no lookup matches, as <see cref="SplitTableHalves"/> does for a missing anchor: a lookup that
-    /// stopped matching would leave the late rows out of the text and the statement hash without a sign.
+    /// The daily twin's text and statement-hash lookups of the output rows read the interval table for the latest plan's group (the
+    /// table twin's tail reads the text table, so it is not passed here). A group whose rows were all stored after the end reads as
+    /// raw's snapshot at the end (the late set), presented as stored at the end, so the bound that ends those lookups at the window
+    /// keeps it. Throws when no lookup matches, as <see cref="SplitTableHalves"/> does for a missing anchor.
     /// </summary>
     private static string WithLateLookups(string sql)
     {
@@ -783,11 +869,10 @@ WHERE digest = ANY($1)";
     }
 
     /// <summary>
-    /// The regressed-queries read over the latest-snapshot interval table (#3953): <see cref="RegressedQueriesSql"/>
-    /// with its <c>deduped</c> CTE, <c>ROW_NUMBER</c> and <c>rn = 1</c> gone and <c>plan_dedup</c> reading
-    /// <c>query_store_interval_latest</c>. The head (the de-skew and PSP signature) and the tail (<c>latest</c> down)
-    /// are shared constants, so the two cannot drift. It runs when the fact read the table this pass
-    /// (<see cref="AnalysisContext.PlanRegressionReadsIntervalTable"/>), so it reproduces what the fact reported.
+    /// The regressed-queries read over the latest-snapshot interval table (#3953): <see cref="RegressedQueriesSql"/> without its
+    /// <c>deduped</c> CTE, <c>ROW_NUMBER</c> and <c>rn = 1</c>, with <c>plan_dedup</c> reading <c>query_store_interval_latest</c>. The
+    /// head and tail are shared constants so the two cannot drift. It runs when the fact read the table this pass
+    /// (<see cref="AnalysisContext.PlanRegressionReadsIntervalTable"/>), to reproduce what the fact reported.
     /// </summary>
     public static string RegressedQueriesTableSql => RegressedQueriesHead + RegressedQueriesTableMiddle + RegressedQueriesTail;
 
@@ -926,37 +1011,62 @@ plan_pairs AS
         replica_role,
         query_plan_hash,
         plan_id,
-        query_hash,
+        -- #11408: query_hash is not in the grain, so a plan key (database, query_id, plan_id, replica, plan hash) is one row, as the fact's plan_agg
+        -- takes it: the one hash its rows carry, NULL when they carry two or more or a NULL one. The moving CTE below keys such a query by
+        -- (database, query_id, replica) alone.
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
         SUM(avg_duration_us * execution_count) AS dur_us_sum,
-        MAX(last_execution_time) AS last_exec
+        MAX(last_execution_time) AS last_exec,
+        -- #11408: the hash the parameter-sensitivity lookup reads, apart from the one the compare keys by (a moving query has a NULL one there):
+        -- the newest non-NULL hash of the pair by last run, then the hash as the tie-break, as the daily read takes it from the newest stored row.
+        (array_agg(query_hash ORDER BY last_execution_time DESC NULLS LAST, query_hash DESC) FILTER (WHERE query_hash IS NOT NULL))[1] AS lookup_hash
     FROM deduped
     WHERE rn = 1
     AND   query_plan_hash IS NOT NULL
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash, plan_id
+    GROUP BY database_name, query_id, replica_role, query_plan_hash, plan_id
+),
+moving AS
+(
+    -- #11408: the queries whose statement hash moves, as the fact's moving CTE reads them (PgFactCollector.QueryPerf.cs says why).
+    SELECT DISTINCT
+        database_name AS mv_database_name,
+        query_id AS mv_query_id,
+        replica_role AS mv_replica_role
+    FROM plan_pairs
+    WHERE query_hash IS NULL
 ),
 plan_dedup AS
 (
     -- Per (query_id, plan hash), the weighted average of the pairs above, which is the direct execution_count-weighted average. MAX(plan_id) carries
     -- the most recently observed plan_id in the hash forward (newer plans are less likely evicted by
     -- Query Store retention; any plan_id sharing the hash forces the same execution shape).
+    -- #11408: a moving query has a NULL hash on every row, so it is one query. The join is an equality on database and query_id with the replica
+    -- NULL-safe as a filter, as in the fact's plan_dedup.
     SELECT
-        database_name,
-        query_id,
-        replica_role,
-        query_plan_hash,
-        MAX(plan_id) AS plan_id,
-        query_hash,
-        any_value(query_text) AS query_text,
-        SUM(execs) AS execs,
-        SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
-        MAX(last_exec) AS last_exec
-    FROM plan_pairs
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
-    HAVING SUM(execs) >= 25
+        p.database_name,
+        p.query_id,
+        p.replica_role,
+        p.query_plan_hash,
+        MAX(p.plan_id) AS plan_id,
+        CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END AS query_hash,
+        any_value(p.query_text) AS query_text,
+        SUM(p.execs) AS execs,
+        SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
+        SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
+        MAX(p.last_exec) AS last_exec,
+        -- #11408: the newest non-NULL lookup hash of the group's pairs by last run, then the hash as the tie-break: the hash the parameter-sensitivity
+        -- lookup reads for the plan the group stands for. A group of a hashed query carries its one hash.
+        (array_agg(p.lookup_hash ORDER BY p.last_exec DESC NULLS LAST, p.lookup_hash DESC) FILTER (WHERE p.lookup_hash IS NOT NULL))[1] AS lookup_hash
+    FROM plan_pairs AS p
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = p.database_name
+      AND m.mv_query_id = p.query_id
+      AND m.mv_replica_role IS NOT DISTINCT FROM p.replica_role
+    GROUP BY p.database_name, p.query_id, CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END, p.replica_role, p.query_plan_hash
+    HAVING SUM(p.execs) >= 25
 ),
 ";
 
@@ -977,12 +1087,17 @@ plan_dedup AS
         replica_role,
         query_plan_hash,
         plan_id,
-        query_hash,
+        -- #11408: query_hash is not in the grain, so a plan key (database, query_id, plan_id, replica, plan hash) is one row, as the fact's plan_agg
+        -- takes it: the one hash its rows carry, NULL when they carry two or more or a NULL one. The moving CTE below keys such a query by
+        -- (database, query_id, replica) alone.
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
         SUM(avg_duration_us * execution_count) AS dur_us_sum,
-        MAX(last_execution_time) AS last_exec
+        MAX(last_execution_time) AS last_exec,
+        -- #11408: the hash the parameter-sensitivity lookup reads, as in the raw twin's plan_pairs.
+        (array_agg(query_hash ORDER BY last_execution_time DESC NULLS LAST, query_hash DESC) FILTER (WHERE query_hash IS NOT NULL))[1] AS lookup_hash
     FROM query_store_interval_latest
     WHERE server_id = $1
     AND   last_execution_time >= $2
@@ -992,28 +1107,47 @@ plan_dedup AS
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     AND   query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash, plan_id
+    GROUP BY database_name, query_id, replica_role, query_plan_hash, plan_id
+),
+moving AS
+(
+    -- #11408: the queries whose statement hash moves, as the fact's moving CTE reads them (PgFactCollector.QueryPerf.cs says why).
+    SELECT DISTINCT
+        database_name AS mv_database_name,
+        query_id AS mv_query_id,
+        replica_role AS mv_replica_role
+    FROM plan_pairs
+    WHERE query_hash IS NULL
 ),
 plan_dedup AS
 (
     -- Per (query_id, plan hash), the weighted average of the pairs above, which is the direct execution_count-weighted average. MAX(plan_id) carries
     -- the most recently observed plan_id in the hash forward (newer plans are less likely evicted by
     -- Query Store retention; any plan_id sharing the hash forces the same execution shape).
+    -- #11408: a moving query has a NULL hash on every row, so it is one query. The join is an equality on database and query_id with the replica
+    -- NULL-safe as a filter, as in the fact's plan_dedup.
     SELECT
-        database_name,
-        query_id,
-        replica_role,
-        query_plan_hash,
-        MAX(plan_id) AS plan_id,
-        query_hash,
-        any_value(query_text) AS query_text,
-        SUM(execs) AS execs,
-        SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
-        MAX(last_exec) AS last_exec
-    FROM plan_pairs
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
-    HAVING SUM(execs) >= 25
+        p.database_name,
+        p.query_id,
+        p.replica_role,
+        p.query_plan_hash,
+        MAX(p.plan_id) AS plan_id,
+        CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END AS query_hash,
+        any_value(p.query_text) AS query_text,
+        SUM(p.execs) AS execs,
+        SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
+        SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
+        MAX(p.last_exec) AS last_exec,
+        -- #11408: the newest non-NULL lookup hash of the group's pairs by last run, then the hash as the tie-break: the hash the parameter-sensitivity
+        -- lookup reads for the plan the group stands for. A group of a hashed query carries its one hash.
+        (array_agg(p.lookup_hash ORDER BY p.last_exec DESC NULLS LAST, p.lookup_hash DESC) FILTER (WHERE p.lookup_hash IS NOT NULL))[1] AS lookup_hash
+    FROM plan_pairs AS p
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = p.database_name
+      AND m.mv_query_id = p.query_id
+      AND m.mv_replica_role IS NOT DISTINCT FROM p.replica_role
+    GROUP BY p.database_name, p.query_id, CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END, p.replica_role, p.query_plan_hash
+    HAVING SUM(p.execs) >= 25
 ),
 ";
 
@@ -1084,7 +1218,8 @@ scored AS
             SELECT p.creation_time_local
             FROM psp_signature AS p
             WHERE p.database_name = l.database_name
-            AND   p.query_hash = l.query_hash
+            -- #11408: the lookup hash, not the one the compare keys by: a moving query has a NULL one there and keeps its flag.
+            AND   p.query_hash = l.lookup_hash
         ) AS parameter_sensitivity_creation_time_local
     FROM latest AS l
     JOIN cheapest AS b
@@ -1158,19 +1293,11 @@ FROM top_five AS t
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
 
     /// <summary>
-    /// The force target of the best plan, picked for the five output rows only, from the pairs the route's own source was already read into
-    /// (#10260). plan_dedup keeps one plan_id per hash group (the newest id, <c>MAX(plan_id)</c>), which is a wrong target when that id is
-    /// also the id of another hash group of the query: Query Store renumbers its ids from the start after a clear, a restore or a drop and
-    /// recreate of a same-named database, so one plan_id can stand for two plans in the window, and a force by that id names the plan the id
-    /// holds now, not the best plan. <c>plan_pick</c> takes the (plan_id, hash) pairs of the five rows' queries on the replica each row was
-    /// measured on from <c>plan_pairs</c>, one grouped read joined once for the five (the source is not read again, so the lookup costs
-    /// nothing at the source), and takes a plan_id of the best hash that no other hash group holds, the one whose hash group was seen
-    /// newest first (ids restart from 1, so the live generation is the newest), and not one whose plan map hash is known and differs from
-    /// the best hash (the map holds the hash the id has now). When none remains there is no force target: <c>best_plan_id</c> is 0,
-    /// <c>best_plan_forceable</c> false, and <c>best_plan_withheld_reason</c> says whether the id is held by another hash group
-    /// (<c>plan_id_reused</c>) or the map names another hash for it (<c>plan_hash_moved</c>). A best hash with no <c>plan_pick</c> row has no
-    /// confirmed id either: <c>best_plan_id</c> is 0, not forceable, reason <c>plan_id_unconfirmed</c>, as in Lite's drill-down. plan_dedup and
-    /// plan_pick read the same <c>plan_pairs</c>, which a statement computes once, so that case is a guard, not a path rows reach.
+    /// Picks the force target for the five output rows from <c>plan_pairs</c> (#10260). Query Store renumbers ids after a
+    /// clear, restore or drop and recreate, so <c>MAX(plan_id)</c> may name another hash group's plan. <c>plan_pick</c>
+    /// takes a plan_id of the best hash that no other group holds, newest first, not one whose map hash differs.
+    /// With none, <c>best_plan_id</c> is 0 and unforceable with a reason (<c>plan_id_reused</c>, <c>plan_hash_moved</c> or
+    /// <c>plan_id_unconfirmed</c>).
     /// </summary>
     private const string RegressedQueriesPlanPick = @"plan_pick AS
 (
@@ -1210,7 +1337,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
           AND m.plan_id = p.plan_id
     ) AS g
     WHERE g.query_plan_hash = g.best_plan_hash
-    AND   g.query_hash IS NOT DISTINCT FROM g.row_query_hash
+    -- #11408: a row with a NULL hash is a moving query, which takes every pair of its (database, query, replica).
+    AND   (g.row_query_hash IS NULL OR g.query_hash = g.row_query_hash)
     GROUP BY g.database_name, g.query_id, g.row_query_hash, g.replica_role
 )";
 
@@ -1228,46 +1356,21 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         "CASE WHEN pick.plan_id IS NULL THEN CASE WHEN COALESCE(pick.hash_groups, 0) = 0 THEN 'plan_id_unconfirmed' WHEN pick.reused THEN 'plan_id_reused' ELSE 'plan_hash_moved' END END";
 
     /// <summary>
-    /// The regressed-queries read over the per-day totals for the closed days and the interval table for the rest (#5794):
-    /// <see cref="RegressedQueriesTableSql"/> with its <c>plan_dedup</c> split the way <c>PgFactCollector.PlanRegressionDailySql</c>
-    /// splits the fact's read (#5448, #5812). $1 to $7 as in <see cref="RegressedQueriesTableSql"/>, then $8 the built days
-    /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>, date[]), $9 the live floor
-    /// (<c>PgFactCollector.PlanRegressionLiveFloorWithWatermarks</c>) and $10 each built day's watermark (timestamp[], aligned
-    /// with $8). $8 to $10 come from the same REPEATABLE READ snapshot as this read (see <see cref="CollectRegressedQueries"/>).
-    ///
-    /// <para><b>Why.</b> The table twin's <c>plan_dedup</c> reads every row of every offender from every daily partition of
-    /// <c>query_store_interval_latest</c> in the 14-day window, plus the legacy partition: about 5,300 rows for 20 offenders on
-    /// one production server, each one a random heap read. When those pages are cold (the statement runs once per pass per
-    /// server, 30 minutes apart, so it mostly is) that read took 0.8 s to 1.8 s on its own, and its hourly mean ran 1.5 s at the
-    /// median server and 5.8 s at p90. A built day holds about one row per plan per day instead of about 24 interval rows, and
-    /// its unique key leads (server_id, day, database_name, query_id), so the closed days cost about 700 rows by key and only
-    /// the open part of the window is read from the interval table. Measured on the same server: 807 ms to 68 ms cold, and
-    /// about equal warm (58 ms to 68 ms, mostly planning).</para>
-    ///
-    /// <para><b>The same rows.</b> Sums recombine exactly (the totals are exact integer sums, numeric), so the per-exec
-    /// averages, MAX(plan_id) and MAX(last_exec) of each plan-hash group are the table twin's. The two routes can part only for
-    /// a snapshot collected more than a day before its interval's last execution, the case the fact's daily read already
-    /// accepts. <c>query_hash</c> and the fallback <c>query_text</c> are not in the totals, so they are looked up for the five
-    /// output rows only, in the latest plan's group over the table twin's bounds: the hash from that group's newest row, the
-    /// text from any row of it. The table twin takes <c>any_value()</c> of each over the group. They can differ only where one
-    /// group's rows carry two hashes or two texts, and a Query Store query_id has one statement and one hash, so within
-    /// one (query_id, plan hash) group they agree; a NULL on some rows is skipped by both.</para>
-    ///
-    /// <para><b>One real difference: pairs, not two lists.</b> The table twin matches an offender as
-    /// <c>database_name = ANY($5) AND query_id = ANY($6)</c>, two lists tested separately, so with (dbA, 7) and (dbB, 9) on the
-    /// list it also admits the cross pairs (dbA, 9) and (dbB, 7). Query ids are numbered per database, so on a server with
-    /// many similar databases those collisions are real. This read matches exact (database, query_id) pairs, so it returns
-    /// the offenders and never a cross pair, and it can return fewer rows than the table twin for the same list. The pairs
-    /// are the right set: an offender the fact excluded must not reach a force (#5630), and a cross pair would bypass that
-    /// rule. The table twin keeps its old match (it is the fallback, and its plan depends on it, #5957), so a pass that falls
-    /// back can still show a cross pair. <c>PlanRegressionDrillDownDailyParityLiveTests</c> seeds one and pins both.</para>
-    ///
-    /// <para><b>The offender pairs.</b> The live half drives the interval table per (database, query_id) pair through an
-    /// explicit LATERAL, so each pair is one seek of <see cref="QueryStoreBackgroundIndexes.LatestDatabaseQueryFirstExec"/>.
-    /// Do not write it as <c>(database_name, query_id) IN (SELECT ... FROM unnest(...))</c>: over the partitioned table
-    /// that semi-join lost the seek and timed out at 60 s on a production store. The same IN form is fine against the per-day
-    /// table, where it drives a nested loop into <c>ux_plan_regression_daily</c>. NULL offenders are not supported (an empty
-    /// list would read nothing): the caller runs <see cref="RegressedQueriesTableSql"/> then.</para>
+    /// <see cref="RegressedQueriesTableSql"/> over per-day totals for closed days (#5794), split as
+    /// <c>PgFactCollector.PlanRegressionDailySql</c> splits (#5448, #5812). $1-$7 as the table twin, $8 built days
+    /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>), $9 live floor, $10 watermarks aligned with $8. $8-$10 come from
+    /// the same REPEATABLE READ snapshot as this read.
+    /// <para>Why: the table twin reads every offender row from every partition, mostly cold heap reads.</para>
+    /// <para>Same rows: totals are exact sums. Routes differ only for a snapshot collected over a day before its last
+    /// execution. <c>query_hash</c> and <c>query_text</c> are looked up for the five rows only.</para>
+    /// <para>One difference: the table twin matches <c>database_name = ANY($5) AND query_id = ANY($6)</c>, admitting cross
+    /// pairs since ids are per database. This read matches exact pairs, so an excluded offender never reaches a force
+    /// (#5630). The table twin keeps the old match (#5957),
+    /// pinned by <c>PlanRegressionDrillDownDailyParityLiveTests</c>.</para>
+    /// <para>Drive the interval table per pair by LATERAL on
+    /// <see cref="QueryStoreBackgroundIndexes.LatestDatabaseQueryFirstExec"/>. A
+    /// <c>(database_name, query_id) IN (SELECT ... unnest)</c> semi-join loses the seek over the partitioned table and
+    /// times out. NULL offenders are unsupported: the caller runs the table read.</para>
     /// </summary>
     public static string RegressedQueriesDailySql => RegressedQueriesHead + RegressedQueriesDailyMiddle + RegressedQueriesDailyTail;
 
@@ -1299,12 +1402,13 @@ plan_pairs AS
     -- day not built is all live, and a built day keeps only its rows at or above its watermark ($10) live. Summed per
     -- (query_id, plan_id, plan hash), the only read of either source: plan_dedup recombines it per hash (sums recombine exactly),
     -- and the best plan's force target is picked from it (plan_pick), so the sources are read once for both.
-    -- #10262: per statement (query_hash) too, as the fact's plan_dedup keys it, once statement_split allows it. A day built before the totals
-    -- held the column and left unmarked by V330 carries a NULL query_hash, a key of its own.
+    -- #10262: per statement (query_hash), as the fact's plan_dedup keys it, once statement_split allows it, and #11408: the hash is the pick over a
+    -- plan key's rows, as the fact's plan_agg takes it, and a query whose key carries two hashes or a NULL one is one query (the moving CTE below). A
+    -- day built before the totals held the column and left unmarked by V330 carries a NULL query_hash.
     SELECT
         u.database_name,
         u.query_id,
-        CASE WHEN ss.split THEN u.query_hash END AS query_hash,
+        CASE WHEN ss.split AND COUNT(u.query_hash) = COUNT(*) AND MIN(u.query_hash) = MAX(u.query_hash) THEN MIN(u.query_hash) END AS query_hash,
         u.replica_role,
         u.query_plan_hash,
         u.plan_id,
@@ -1353,25 +1457,40 @@ plan_pairs AS
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     WHERE u.query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY u.database_name, u.query_id, CASE WHEN ss.split THEN u.query_hash END, u.replica_role, u.query_plan_hash, u.plan_id
+    GROUP BY u.database_name, u.query_id, u.replica_role, u.query_plan_hash, u.plan_id, ss.split
+),
+moving AS
+(
+    -- #11408: the queries whose statement hash moves, as the fact's moving CTE reads them (PgFactCollector.QueryPerf.cs says why).
+    SELECT DISTINCT
+        database_name AS mv_database_name,
+        query_id AS mv_query_id,
+        replica_role AS mv_replica_role
+    FROM plan_pairs
+    WHERE query_hash IS NULL
 ),
 plan_dedup AS
 (
-    -- Per (query_id, statement hash, plan hash), the sum of the pairs above: MAX(plan_id) and MAX(last_exec) are unchanged.
+    -- Per (query_id, statement hash, plan hash), the sum of the pairs above: MAX(plan_id) and MAX(last_exec) are unchanged. A moving query has a
+    -- NULL hash on every row (#11408), as in the fact's plan_dedup.
     SELECT
-        database_name,
-        query_id,
-        query_hash,
-        replica_role,
-        query_plan_hash,
-        MAX(plan_id) AS plan_id,
-        SUM(execs) AS execs,
-        SUM(cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(execs), 0) AS dur_per_exec,
-        MAX(last_exec) AS last_exec
-    FROM plan_pairs
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
-    HAVING SUM(execs) >= 25
+        p.database_name,
+        p.query_id,
+        CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END AS query_hash,
+        p.replica_role,
+        p.query_plan_hash,
+        MAX(p.plan_id) AS plan_id,
+        SUM(p.execs) AS execs,
+        SUM(p.cpu_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
+        SUM(p.dur_us_sum)::DOUBLE PRECISION / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
+        MAX(p.last_exec) AS last_exec
+    FROM plan_pairs AS p
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = p.database_name
+      AND m.mv_query_id = p.query_id
+      AND m.mv_replica_role IS NOT DISTINCT FROM p.replica_role
+    GROUP BY p.database_name, p.query_id, CASE WHEN m.mv_query_id IS NULL THEN p.query_hash END, p.replica_role, p.query_plan_hash
+    HAVING SUM(p.execs) >= 25
 ),
 ";
 
@@ -1534,13 +1653,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     internal const string StatementFilterPlaceholder = "TRUE /*STMT*/";
 
     /// <summary>
-    /// #10262: the fact's statements only, by <see cref="PlanRegressionOffender.StatementFilter"/>'s two key lists at
-    /// <paramref name="queriesParameter"/> and the one after it. A row whose query every offender of names a known statement is kept
-    /// only when its own statement is one of them, so a statement the input check left out never reaches the list or a force. A
-    /// NULL-hash row of such a query is dropped too: the fact reported no NULL-hash statement of it, so the input check judged it
-    /// by its hashed statements only (its NULL-hash statement ranked below the fact's cut of 100, or below the 20 it reports).
-    /// Every row of a query not in the list (one of its offenders has a NULL hash) is kept as before. The check judged such a query
-    /// whole only over its candidates inside the fact's cut of 100: a statement of it that ranked below the cut was not judged.
+    /// #10262: keeps only the fact's statements, by <see cref="PlanRegressionOffender.StatementFilter"/>'s two key lists
+    /// at <paramref name="queriesParameter"/> and the next, so a left-out statement never reaches a force. A NULL-hash row
+    /// of a filtered query is dropped. A query with a NULL-hash offender keeps every row.
     /// </summary>
     internal static string RegressedQueriesStatementFilterSql(int queriesParameter) =>
         "($" + queriesParameter + "::text[] IS NULL"
@@ -1548,22 +1663,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         + " OR (query_hash IS NOT NULL AND (database_name || chr(1) || query_id::text || chr(1) || query_hash) = ANY($" + (queriesParameter + 1) + "::text[])))";
 
     /// <summary>
-    /// Top regressed queries behind a PLAN_REGRESSION finding.
-    /// Re-runs Detector B's detection for the top 5 offenders. Uses the same 14-day
-    /// last_execution_time comparison window as the detector — NOT the standard analysis
-    /// window — so the days-old "best plan" baseline is present. Since #3902 it re-runs it over
-    /// the queries the fact reported this pass (<see cref="AnalysisContext.PlanRegressionOffenders"/>),
-    /// and over every query only when the fact did not run.
-    ///
-    /// <para><b>#5794: the closed days come from the per-day totals.</b> When the fact read per-day totals this pass
-    /// (<see cref="AnalysisContext.PlanRegressionWindowStart"/> is set) and listed offenders, the drill-down runs
-    /// <see cref="RegressedQueriesDailySql"/>: the table read's per-partition offender rows were random heap reads, cold on
-    /// almost every pass, and they were most of its cost. The built days and their watermarks are read again here, with
-    /// <see cref="PlanRegressionDaily.BuiltDaysSql"/>, in one REPEATABLE READ READ ONLY transaction with the read, exactly as
-    /// the fact does. They are not taken from the fact: the builder can rebuild a day (a partial day with a later watermark)
-    /// and the trigger can mark one late between the fact's snapshot and this one, and a built set from another snapshot
-    /// would then count a day's rows twice or not at all. With no offenders, no built day, or a failed built-days read, the
-    /// table read runs as before.</para>
+    /// Regressed queries behind a PLAN_REGRESSION finding: Detector B for the top 5 offenders over its own 14-day window,
+    /// NOT the analysis window, so the best-plan baseline is present (#3902, all queries if the fact did not run).
+    /// <para>#5794: when the fact read per-day totals and listed offenders, runs <see cref="RegressedQueriesDailySql"/>.
+    /// Built days and watermarks are read again in one REPEATABLE READ READ ONLY transaction, because a rebuild between
+    /// snapshots would count a day twice or not at all. Otherwise the table read runs.</para>
     /// </summary>
     private async Task CollectRegressedQueries(AnalysisFinding finding, AnalysisContext context)
     {

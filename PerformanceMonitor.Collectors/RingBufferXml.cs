@@ -9,30 +9,20 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The one T-SQL fragment every ring-buffer collector reads its target through (#5948). SQL Server writes the
-/// <c>objectname</c> and <c>indexname</c> attributes of a <c>keylock</c> in an <c>xml_deadlock_report</c> graph WITHOUT escaping
-/// <c>&amp;</c>, so one deadlock on a table or index named <c>a&amp;x</c> makes the session's whole ring buffer unparseable. The
-/// plain <c>TRY_CAST(target_data AS xml)</c> then gave NULL, the insert into a <c>ring_buffer xml NOT NULL</c> table variable
-/// failed, the shred gate's event count was never saved, and every later run failed the same way until the session restarted.
-///
-/// <para>The rule, in <see cref="ParseSql"/>: cast plainly; when that gives NULL, protect the five named entities
-/// (<c>&amp;amp; &amp;lt; &amp;gt; &amp;quot; &amp;apos;</c>) with placeholders, replace every other <c>&amp;</c> with
-/// <c>&amp;amp;</c>, restore the five, and cast again. A numeric character reference (<c>&amp;#...;</c>) becomes literal text
-/// under this pass: that changes the text but not the parse. A buffer that still will not cast raises an error carrying its
-/// character count and SQL Server's own parse message, instead of inserting a NULL.</para>
-///
-/// <para>Usage in a collector batch: emit <see cref="ResolveAddressSql"/> once, put <see cref="DeclareSql"/> where the read runs,
-/// read <c>@ring_text = CONVERT(nvarchar(max), xet.target_data)</c> and <c>@ring_session = @xe_name</c> through
-/// <see cref="TargetFromSql"/>, emit <see cref="ParseSql"/>, then insert <c>@ring_xml WHERE @ring_xml IS NOT NULL</c>. No
-/// fragment holds a brace, so each is safe in an interpolated string and in a <c>string.Format</c>-style template.</para>
+/// The T-SQL fragments every ring-buffer collector reads its target through (#5948). SQL Server writes <c>objectname</c> and
+/// <c>indexname</c> of a <c>keylock</c> in an <c>xml_deadlock_report</c> WITHOUT escaping <c>&amp;</c>, so one deadlock on a name
+/// like <c>a&amp;x</c> makes the whole ring buffer unparseable and a plain <c>TRY_CAST(target_data AS xml)</c> gives NULL.
+/// <see cref="ParseSql"/> casts plainly, and on NULL protects the five named entities, escapes every other <c>&amp;</c> and
+/// casts again. A numeric character reference becomes literal text under that pass. A buffer that still fails raises an error.
+/// Usage: emit <see cref="ResolveAddressSql"/> once per batch, <see cref="DeclareSql"/> where the read runs, read
+/// <c>@ring_text</c> and <c>@ring_session</c> through <see cref="TargetFromSql"/>, then <see cref="ParseSql"/>. No fragment
+/// holds a brace, so each is safe in an interpolated string and a <c>string.Format</c> template.
 /// </summary>
 internal static class RingBufferXml
 {
     /// <summary>
-    /// #9517. Finds the session once per batch: <c>@xe_address</c> (its <c>address</c>) and <c>@xe_name</c> (its name as the
-    /// engine stores it), both NULL when no session by that name runs. Declares both, so a batch emits it once and
-    /// every <see cref="TargetFromSql"/> read in the batch uses the address it found. <paramref name="sessionName"/> is a
-    /// literal already safe inside <c>N'...'</c>.
+    /// #9517. Finds the session once per batch: <c>@xe_address</c> and <c>@xe_name</c>, both NULL when no session by that name
+    /// runs. <paramref name="sessionName"/> is a literal already safe inside <c>N'...'</c>.
     /// </summary>
     public static string ResolveAddressSql(bool databaseScoped, string sessionName)
     {
@@ -51,14 +41,10 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// #9517. The <c>FROM ... WHERE</c> of one target read, by the address <see cref="ResolveAddressSql"/> found, with the alias
-    /// <c>xet</c>. The engine builds only that session's target rows when the filter is an equality on
-    /// <c>event_session_address</c> with a variable; a name filter on a joined <c>sys.dm_xe_sessions</c> does not reach the
-    /// targets DMV, so the join form builds every running session's <c>target_data</c> first (measured on SQL Server 2022: 36 ms
-    /// with about 15 MB in other sessions' ring buffers, 3 ms by address). The caller adds any further predicate and
-    /// <c>OPTION(RECOMPILE)</c> after it. A session that was not found (NULL <c>@xe_address</c>), or was recreated after
-    /// <see cref="ResolveAddressSql"/> ran, matches no target row: the read assigns nothing, as the join form does for a session
-    /// that is not running.
+    /// #9517. The <c>FROM ... WHERE</c> of one target read, by the address <see cref="ResolveAddressSql"/> found, with alias
+    /// <c>xet</c>. An equality on <c>event_session_address</c> with a variable builds only that session's target rows. A name
+    /// filter on a joined <c>sys.dm_xe_sessions</c> builds every running session's <c>target_data</c> first. A session not found
+    /// or recreated since matches no row.
     /// </summary>
     public static string TargetFromSql(bool databaseScoped, string targetName)
     {
@@ -137,12 +123,9 @@ BEGIN
 END;";
 
     /// <summary>
-    /// #6441. Reads the truncation SQL Server writes on the parsed buffer, right after <see cref="ParseSql"/>, in the same
-    /// batch and from the same <c>@ring_xml</c>, so the target is read once. SQL Server cuts the target's XML at about 4 MB,
-    /// marks <c>RingBufferTarget</c> <c>truncated="1"</c>, and keeps the OLDEST events: a watermarked read of a busy session
-    /// then stores 0 rows and records SUCCESS while new events pile up out of sight. Only a truncated buffer pays for the
-    /// extra pass over its events (a count and the newest timestamp); a whole buffer costs one <c>exist()</c>.
-    /// Holds no brace, like the constants above.
+    /// #6441. Reads the truncation SQL Server writes on the parsed buffer, right after <see cref="ParseSql"/>, from the same
+    /// <c>@ring_xml</c>. SQL Server cuts the target's XML at about 4 MB, marks <c>RingBufferTarget</c> <c>truncated="1"</c> and
+    /// keeps the OLDEST events, so a watermarked read of a busy session stores 0 rows and records SUCCESS.
     /// </summary>
     public const string TruncationSql = @"DECLARE
     @ring_truncated bit,
@@ -184,10 +167,8 @@ END;";
     " + TruncationColumnsSql + ";";
 
     /// <summary>
-    /// #8146. Declares what the ring-buffer position reads fill: the target header (<c>@ring_total</c>, <c>@ring_held</c>), the
-    /// session row (<c>@ring_created</c>, <c>@ring_dropped</c>) and the session's <c>max_events_limit</c> (<c>@ring_limit</c>).
-    /// The collector assigns <c>@ring_position_session</c> from its session-name literal before the session fragments run.
-    /// Holds no brace.
+    /// #8146. Declares what the ring-buffer position reads fill. The collector assigns <c>@ring_position_session</c> from its
+    /// session-name literal before the session fragments run.
     /// </summary>
     public const string PositionDeclareSql = @"DECLARE
     @ring_total bigint,
@@ -198,19 +179,16 @@ END;";
     @ring_position_session sysname;";
 
     /// <summary>
-    /// #8146. Reads the target header off the parsed <c>@ring_xml</c>, right after <see cref="TruncationSql"/>: how many events the
-    /// target has ever taken in (<c>totalEventsProcessed</c>) and how many it holds now (<c>eventCount</c>). A NULL
-    /// <c>@ring_xml</c> (no such target) leaves both NULL. Needs <see cref="PositionDeclareSql"/>.
+    /// #8146. Reads the target header off the parsed <c>@ring_xml</c>, right after <see cref="TruncationSql"/>. A NULL
+    /// <c>@ring_xml</c> leaves both NULL. Needs <see cref="PositionDeclareSql"/>.
     /// </summary>
     public const string HeaderSql = @"SELECT
     @ring_total = @ring_xml.value('(RingBufferTarget/@totalEventsProcessed)[1]', 'bigint'),
     @ring_held = @ring_xml.value('(RingBufferTarget/@eventCount)[1]', 'bigint');";
 
     /// <summary>
-    /// #8146. The session row for a server-scoped session named <c>@ring_position_session</c>: when it was created (a restart
-    /// moves it), how many events it dropped before any target took them, and the ring_buffer target's
-    /// <c>max_events_limit</c> (1000 when the session carries no such field). Runs on every run, gated or not. Needs
-    /// <see cref="PositionDeclareSql"/>.
+    /// #8146. The session row for a server-scoped session named <c>@ring_position_session</c>. <c>max_events_limit</c> is 1000
+    /// when the session carries no such field. Needs <see cref="PositionDeclareSql"/>.
     /// </summary>
     public const string SessionPositionServerSql = @"SELECT
     @ring_created = xes.create_time,
@@ -261,9 +239,8 @@ AND   sesf.name = N'max_events_limit'
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// The six columns <see cref="RingBufferObservation.Read"/> reads, as a select-list fragment (no leading comma): total, held,
-    /// created, dropped, limit and the read time. Safe where the header or session fragments never ran: every value but the
-    /// read time is NULL then.
+    /// The columns <see cref="RingBufferObservation.Read"/> reads, as a select-list fragment (no leading comma). Every value but
+    /// the read time is NULL where the header or session fragments never ran.
     /// </summary>
     public const string PositionColumnsSql = @"ring_total = @ring_total,
     ring_held = @ring_held,
@@ -281,10 +258,8 @@ OPTION(RECOMPILE);";
     internal const string NewestVisibleAgeMeasurement = "newest_visible_event_age_s";
 
     /// <summary>
-    /// Records the truncation columns at <paramref name="firstOrdinal"/> (truncated, hidden, age) through
-    /// <see cref="CollectorContext.Measure"/>. Writes nothing for a whole buffer, so a clean run's note stays as it was;
-    /// the health band reads <see cref="PerformanceMonitor.Common.RingBufferTruncationNote"/>. A reader with fewer columns
-    /// (a test fake, an older batch) is read as not truncated.
+    /// Records the truncation columns at <paramref name="firstOrdinal"/> through <see cref="CollectorContext.Measure"/>.
+    /// Writes nothing for a whole buffer. A reader with fewer columns is read as not truncated.
     /// </summary>
     public static void MeasureTruncation(System.Data.Common.DbDataReader reader, int firstOrdinal, CollectorContext context)
     {

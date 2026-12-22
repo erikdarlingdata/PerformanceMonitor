@@ -68,6 +68,8 @@ public sealed class McpAnalysisTools
             /* #5558: databases left to the primary because this node holds only a secondary copy of them in an
                availability group; the set THIS pass used. Null when none, and then the field is simply null. */
             var secondaryReplicaNote = analysisService.LastSecondaryReplicaNote;
+            /* #11994: whether this pass ended on a fault, read with the pass's other answers. */
+            var passFaulted = analysisService.LastPassFaulted;
 
             /* #2506: whether this run's findings reached the store, and why not when they did not.
                Reported rather than left to the documentation because the caller cannot otherwise tell:
@@ -107,6 +109,15 @@ public sealed class McpAnalysisTools
                         persistence_note = persistenceNote,
                         secondary_replica_note = secondaryReplicaNote
                     }, McpHelpers.JsonOptions));
+            }
+
+            if (passFaulted)
+            {
+                /* #11994: a pass that ended on a fault returned no finding, and the arms above are the answers that already cover an
+                   early end (insufficient data, an unobserved window). Past them the empty list is not a measurement, so the reply is the
+                   failure status and never the all-clear below. The error text is not put on the wire: the pass logged it. */
+                return McpHelpers.FormatError("analyze_server", new InvalidOperationException(
+                    "the analysis failed part way, so it has no answer. No findings here does not mean the server is healthy. The application log has the error."));
             }
 
             /* #3538 A2: how much of the window the collector actually observed. Every rate in this pass
@@ -240,21 +251,12 @@ public sealed class McpAnalysisTools
                             remediation = advice.Remediation
                         },
                         suggested_remediation_sql = advice?.RemediationTsql,
-                        // The FULL copy-paste remediation command — the SAME text the viewer cards
-                        // render — from the PERSISTED RemediationAction via the shared renderer (all
-                        // seven shapes + the two-sided risk-disclosure comment header on the destructive
-                        // ones). ADDITIVE alongside suggested_remediation_sql (the older 3-shape,
-                        // drill-down-sourced advice-block SQL): this covers all seven shapes and also
-                        // renders on get_analysis_findings, where the drill-down is gone. Null when the
-                        // finding has no remediable action. PRODUCE ONLY — advisory text; the read-only
-                        // MCP never executes it.
+                        // The full copy-paste remediation command from the persisted RemediationAction via the shared
+                        // renderer. Null when the finding has no remediable action. Advisory text, the MCP never executes it.
                         remediation_command = FactRemediation.RenderCopyPasteCommand(f.Remediation, forcePlanStates, forcePlanStateNote),
-                        // #2138: the machine-first projection — verdict (eligible/blockers, the future
-                        // bot's policy gate), evidence, and split force/unforce/verify artifacts as
-                        // named fields, so an agent never regexes the comment prose above. Null for
-                        // non-force-plan remediations. ADVISORY like everything else here. #3652: the
-                        // verdict now also reads the store's forcing/APC state (blocker_evidence,
-                        // forcing_state, apc_mode, guidance), and says so when it could not (state_note).
+                        // #2138: the machine-first projection (verdict, evidence, split force/unforce/verify artifacts),
+                        // so an agent never regexes the comment prose above. Null for non-force-plan remediations.
+                        // #3652: the verdict also reads the store's forcing/APC state and says so when it could not (state_note).
                         structured_remediation = FactRemediation.BuildStructuredRemediation(f.Remediation, forcePlanStates, forcePlanStateNote),
                         // B3 Phase 3 (§6): two-sided risk DISCLOSURE for a destructive
                         // remediation, read-only (Lite has no Apply path; its RCSI fields
@@ -343,10 +345,9 @@ public sealed class McpAnalysisTools
     }
 
     /// <summary>
-    /// #7005: the window notice of get_analysis_facts and get_analysis_findings. The floor is the collector data the analysis reads
-    /// (the <c>wait_stats</c> relation, the anchor <c>analyze_server</c> requires), through the probe every windowed tool shares: not the
-    /// stored findings, which exist only for a pass that found something, so "the first finding" is not "the first pass". A server with
-    /// no collector row at all answers as it always did, with no notice. A refusal or an error carries its own status and is left as it was.
+    /// #7005: the window notice of get_analysis_facts and get_analysis_findings. The floor is the collector data the analysis
+    /// reads (the <c>wait_stats</c> relation), not the stored findings, which exist only for a pass that found something.
+    /// A server with no collector row answers with no notice. A refusal or an error is left as it was.
     /// </summary>
     private static async Task<string> WithRunWindowNoticeAsync(
         string answer, AnalysisService analysisService, ServerManager serverManager, string? server_name, int hours_back, string? as_of)
@@ -488,13 +489,9 @@ public sealed class McpAnalysisTools
                     value = Math.Round(f.Value, 6),
                     base_severity = Math.Round(f.BaseSeverity, 4),
                     severity = Math.Round(f.Severity, 4),
-                    // #3538 A6: an anomaly fact's metadata["confidence"] is the BASELINE's confidence (tier x
-                    // density, BaselineBucket.Confidence) — the trustworthiness of the distribution the
-                    // deviation was measured against, which the scorer multiplies into severity. It is not
-                    // the story confidence analyze_server publishes, and one word for two quantities in one
-                    // client session is the confusion this campaign item exists to remove, so the payload
-                    // names it baseline_confidence. The fact's own metadata key is unchanged (the scorer
-                    // reads it); this is a read-time projection only.
+                    // #3538 A6: an anomaly fact's metadata["confidence"] is the baseline's confidence, not the story
+                    // confidence analyze_server publishes, so the payload names it baseline_confidence. Read-time
+                    // projection only, the scorer reads the original key.
                     metadata = f.Metadata.ToDictionary(
                         m => m.Key == "confidence" && string.Equals(f.Source, "anomaly", StringComparison.Ordinal)
                             ? "baseline_confidence"
@@ -541,13 +538,13 @@ public sealed class McpAnalysisTools
         }
     }
 
-    [McpServerTool(Name = "compare_analysis"), Description("Compares two windows: comparison (hours_back long, ends at as_of/now) vs an earlier baseline, baseline_hours_back back (>= 2 x hours_back, else refused). Verdicts band worse/better/stable: sigma where a per-server baseline exists, else ladder position; band_source/band_rules say which. Grouped by cause; BAD_ACTOR_<hash> is plan_cache_churn, never new/resolved. N=1 vs N=1: never proves causation. unavailable = BOTH windows had zero facts. coverage_caveat flags a partly-collected side. Unobserved side: comparable=false, rows not_compared. For 30-day baselines use analyze_server. <<GUIDE>> Compares two time periods by running the inference engine's fact collection and scoring on each, then showing what changed. Use this to compare peak vs off-peak, yesterday vs today, or the windows around a change. Returns facts from both periods side-by-side, each banded worse / better / stable by how far the VALUE moved on the server's own scale, not by the severity formula's slope: a key with a stored per-server baseline (SQL Server: CPU %, read latency, connections; PostgreSQL: transactions/sec, session count, deadlocks/hour, CPU as % of capacity, read latency, replay lag bytes, WAL bytes/sec) is banded in that baseline's robust sigma for the comparison hour (delta_sigma, band_source \"baseline\"); every other key changes status only when the value moved at least a quarter of the larger side AND registers at least a quarter of the way up its own severity ladder (band_source \"absolute\"); the rules are stated in band_rules. Rows are grouped into physical-cause families (one I/O stall is one family row, not four worse keys), stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) are folded into one stable_negligible entry (count is families, plus the key names and a note with both counts) while summary.families_stable still counts them, facts leaves out the keys of the stable_negligible entry, facts_total counts the rows listed and facts_folded the fact rows left to that entry (a family can hold several), and when the answer is cut to fit the left-off note counts the rows it left off by graded severity (above 0 and at 0), and BAD_ACTOR_<hash> appearances are reported as plan_cache_churn rather than as new or resolved issues. What \"worse\" does NOT mean: this is one window against one window, same-hour-yesterday at N=1 vs N=1 cannot show that a change CAUSED anything (DB time on an unchanged server routinely varies severalfold day to day), and a partly collected side flags every verdict with coverage_caveat. A side the collector never observed (coverage unobserved: true) is not compared at all: the reply has comparable false and a caveat that names the window, every row keeps its values with status not_compared, summary and families count worse, better, new_issues and resolved_issues as 0 and add not_compared, and plan_cache_churn is empty. Point-in-time facts such as a setting's current value stay visible and are still true. Note: for routine anomaly detection, use analyze_server instead, it automatically compares against 30-day time-bucketed baselines (hour-of-day x day-of-week). This tool is for explicit window-to-window comparisons. baseline_hours_back also fixes the baseline period's length: it is always the same duration as the comparison period. Accepts task mode (MCP Tasks): a client that sends the Tasks extension gets a task handle at once and reads this same result with tasks/get, or stops the work with tasks/cancel. Any other client gets the result in the call.")]
+    [McpServerTool(Name = "compare_analysis"), Description("Compares two windows: comparison (hours_back long, ends at as_of/now) vs an earlier baseline, baseline_hours_back back (>= 2 x hours_back, else refused). Verdicts band worse/better/stable: sigma where a per-server baseline exists, else ladder position; band_source/band_rules say which. Grouped by cause; BAD_ACTOR_<hash> is plan_cache_churn, never new/resolved. N=1 vs N=1: never proves causation. unavailable = BOTH windows had zero facts. coverage_caveat flags a partly-collected side. Unobserved side: comparable=false, rows not_compared. For 30-day baselines use analyze_server. <<GUIDE>> Compares two time periods by running the inference engine's fact collection and scoring on each, then showing what changed. Use this to compare peak vs off-peak, yesterday vs today, or the windows around a change. Returns facts from both periods side-by-side, each banded worse / better / stable by how far the VALUE moved on the server's own scale, not by the severity formula's slope: a key with a stored per-server baseline (SQL Server: CPU %, read latency, connections; PostgreSQL: transactions/sec, session count, deadlocks/hour, CPU as % of capacity, read latency, replay lag bytes, WAL bytes/sec) is banded in that baseline's robust sigma for the comparison hour (delta_sigma, band_source \"baseline\"); every other key changes status only when the value moved at least a quarter of the larger side AND registers at least a quarter of the way up its own severity ladder (band_source \"absolute\"); the rules are stated in band_rules. Rows are grouped into physical-cause families (one I/O stall is one family row, not four worse keys), stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) are folded into one stable_negligible entry (count is families, plus the key names and a note with both counts) while summary.families_stable still counts them, facts leaves out the keys of the stable_negligible entry, facts_total counts the rows listed and facts_folded the fact rows left to that entry (a family can hold several), and when the answer is cut to fit the left-off note counts the rows it left off by graded severity (above 0 and at 0), and BAD_ACTOR_<hash> appearances are reported as plan_cache_churn rather than as new or resolved issues. What \"worse\" does NOT mean: this is one window against one window, same-hour-yesterday at N=1 vs N=1 cannot show that a change CAUSED anything (DB time on an unchanged server routinely varies severalfold day to day), and a partly collected side flags every verdict with coverage_caveat. A side the collector never observed (coverage unobserved: true) is not compared at all: the reply has comparable false and a caveat that names the window, every row keeps its values with status not_compared, summary and families count worse, better, new_issues and resolved_issues as 0 and add not_compared, and plan_cache_churn is empty. Point-in-time facts such as a setting's current value stay visible and are still true. Note: for routine anomaly detection, use analyze_server instead, it automatically compares against 30-day time-bucketed baselines (hour-of-day x day-of-week). This tool is for explicit window-to-window comparisons. baseline_hours_back also fixes the baseline period's length: it is always the same duration as the comparison period. A comparison whose windows start further back than the lookback the archive read warm covers at start reads archive files that were not warmed, so its first call is slower than later ones. Accepts task mode (MCP Tasks): a client that sends the Tasks extension gets a task handle at once and reads this same result with tasks/get, or stops the work with tasks/cancel. Any other client gets the result in the call.")]
     public static async Task<string> CompareAnalysis(
         AnalysisService analysisService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours back for the comparison (recent) period. Default 4.")] int hours_back = 4,
-        [Description("Baseline start, hours back from the comparison's end. Default hours_back + 24; at least 2 x hours_back.")] int? baseline_hours_back = null,
+        [Description("Baseline start, hours back from the comparison's end. Default hours_back + 24; at least 2 x hours_back and at most 168 (so hours_back is at most 84).")] int? baseline_hours_back = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {
@@ -925,11 +922,9 @@ public sealed class McpAnalysisTools
     }
 
     /// <summary>
-    /// The <c>edition</c> word audit_config echoes: <see cref="CollectorEngineCapability.DescribeEngineEdition"/>'s
-    /// table, which every other surface uses, so this tool cannot name an EngineEdition differently from them
-    /// (its own switch called 6 Managed Instance and 8 "Managed Instance (HADR)" — 6 is Azure Synapse Analytics,
-    /// 8 is Managed Instance, and there is no HADR edition). <c>0</c> stays "Unknown": it is the absence of a
-    /// probed edition, not an edition, and the shared table would render it "Unknown (0)".
+    /// The <c>edition</c> word audit_config echoes, from <see cref="CollectorEngineCapability.DescribeEngineEdition"/>'s
+    /// table so every surface names an EngineEdition the same way. <c>0</c> stays "Unknown": it is the absence of a
+    /// probed edition, not an edition.
     /// </summary>
     internal static string AuditEditionName(int engineEdition) =>
         engineEdition == CollectorEngineCapability.UnknownEngineEdition
@@ -937,19 +932,16 @@ public sealed class McpAnalysisTools
             : CollectorEngineCapability.DescribeEngineEdition(engineEdition);
 
     /// <summary>
-    /// The physical memory the max server memory audit quotes (#7552 item 7): the stored server property when the store holds one, the
-    /// fact otherwise. The selection and its Azure SQL Database exception live in <see cref="ServerHardwareScope.AuditPhysicalMemoryMb"/>,
-    /// which Darling's <c>audit_config</c> calls too.
+    /// The physical memory the max server memory audit quotes (#7552 item 7): the stored server property when the store holds
+    /// one, the fact otherwise. See <see cref="ServerHardwareScope.AuditPhysicalMemoryMb"/>, which Darling's <c>audit_config</c> calls too.
     /// </summary>
     internal static double AuditPhysicalMemoryMb(double factMb, PerformanceMonitorLite.Services.ServerPropertiesRow? propertiesRow)
         => ServerHardwareScope.AuditPhysicalMemoryMb(factMb, propertiesRow?.EngineEdition, propertiesRow?.PhysicalMemoryMb);
 
     /// <summary>
-    /// The <c>edition</c> and <c>edition_note</c> audit_config echoes (#5633 item 10). The stored <c>Edition</c> property
-    /// ("Developer Edition (64-bit)", "Enterprise Evaluation Edition ...") is reported as is, exactly as
-    /// <c>get_server_properties</c> does; the note is null. Engine edition 3 covers Enterprise, Developer and Evaluation, so
-    /// the engine label ("Enterprise") is only the fallback when the store holds no Edition string, and the note then says
-    /// the word is the engine edition, not the SKU. No audit rule keys on the label.
+    /// The <c>edition</c> and <c>edition_note</c> audit_config echoes (#5633 item 10). The stored <c>Edition</c> property is
+    /// reported as is, like <c>get_server_properties</c>. Engine edition 3 covers Enterprise, Developer and Evaluation, so the
+    /// engine label is only the fallback when the store holds no Edition string, and the note says so.
     /// </summary>
     internal static (string Name, string? Note) AuditEditionLabel(string? storedEdition, int engineEdition)
     {
@@ -1050,12 +1042,8 @@ public sealed class McpAnalysisTools
             if (findingsTruncated)
                 groups = groups.Take(limit).ToList();
 
-            // Correlate-and-focus slice 1 (review §1d): "what else fired", scoped per analysis run
-            // (this read can span multiple runs, unlike analyze_server's single run). Only runs
-            // that produced a group REPRESENTATIVE are ever looked up below — in steady state just
-            // the most recent run — and GetComposedForFinding deserializes story JSON per call, so
-            // composing titles for all window-covering-limit rows would be ~100x wasted work
-            // (review catch on #2001).
+            // Per analysis run, since this read can span several. Only runs that produced a group representative are
+            // looked up: GetComposedForFinding deserializes story JSON per call (#2001).
             var representativeRuns = groups.Select(g => g.Latest.AnalysisTime).ToHashSet();
             var coFiredByRun = new Dictionary<DateTime, List<(string, double)>>();
             foreach (var wf in findings)
@@ -1096,17 +1084,8 @@ public sealed class McpAnalysisTools
                 findings = groups.Select(g =>
                 {
                     var f = g.Latest;
-                    // Persisted findings carry no drill-down (it is ephemeral —
-                    // see AnalysisModels.cs), so generate advice prose only.
-                    // The prose IS value-stated: GetComposedForFinding reads the
-                    // value-bearing advice (current MAXDOP/CTFP/etc.) frozen into
-                    // StoryText at analysis time, falling back to the static block.
-                    // suggested_remediation_sql STAYS omitted here: it is built from
-                    // the drill-down (gone on read-back), so it would always be null.
-                    // The FULL copy-paste command below is rendered from the PERSISTED
-                    // RemediationAction instead — which DOES survive read-back — so a
-                    // triaging agent gets the same runnable command a human sees on the
-                    // card without re-running analyze_server.
+                    // Persisted findings carry no drill-down (see AnalysisModels.cs), so suggested_remediation_sql is
+                    // omitted. The copy-paste command below comes from the persisted RemediationAction, which survives read-back.
                     var advice = FactAdvice.GetComposedForFinding(f);
                     var recurrence = RecurrenceLabeler.TryReadLabel(f.StoryText);
                     // #4198: confidenceBasis is near-fixed methodology prose, repeated on every finding —
@@ -1115,7 +1094,7 @@ public sealed class McpAnalysisTools
                     return new
                     {
                         finding_id = f.FindingId,
-                        analysis_time = f.AnalysisTime.ToString("o"),
+                        analysis_time = McpHelpers.FormatUtcInstant(f.AnalysisTime),
                         severity = Math.Round(f.Severity, 2),
                         confidence = Math.Round(f.Confidence, 2),
                         // #3538 A6: what the number rests on. Corroboration-derived since this change
@@ -1138,14 +1117,11 @@ public sealed class McpAnalysisTools
                         // #2000 occurrence stats: the collapsed timeline. severity above is the
                         // LATEST occurrence's; peak_severity is the highest any occurrence reached.
                         occurrences = g.Occurrences,
-                        first_seen = g.FirstSeen.ToString("o"),
-                        last_seen = g.LastSeen.ToString("o"),
+                        first_seen = McpHelpers.FormatUtcInstant(g.FirstSeen),
+                        last_seen = McpHelpers.FormatUtcInstant(g.LastSeen),
                         peak_severity = Math.Round(g.PeakSeverity, 2),
-                        // #3653 item 3 (Q3): the recurrence label, read off the representative's frozen text — the
-                        // analysis pass wrote it there (RecurrenceLabeler) because the row has no metadata column,
-                        // and a three-week fact cannot be recomputed from a read capped at seven days. severity
-                        // above is the pass's own rating, unchanged by the label, by ruling. Present on every
-                        // entry: false / null is "not labelled", the same as a row persisted before the label existed.
+                        // #3653 item 3 (Q3): the recurrence label, read off the representative's frozen text because the row
+                        // has no metadata column. severity is the pass's own rating. false / null is "not labelled".
                         recurring_at_this_hour = recurrence?.RecurringAtThisHour ?? false,
                         recurrence_weeks = recurrence?.RecurrenceWeeks,
                         maintenance_window_moved = recurrence?.MaintenanceWindowMoved ?? false,
@@ -1153,8 +1129,8 @@ public sealed class McpAnalysisTools
                         // Spans the whole group: earliest analyzed-window start to latest end.
                         time_range = new
                         {
-                            start = g.TimeRangeStart?.ToString("o"),
-                            end = g.TimeRangeEnd?.ToString("o")
+                            start = McpHelpers.FormatUtcInstant(g.TimeRangeStart),
+                            end = McpHelpers.FormatUtcInstant(g.TimeRangeEnd)
                         },
                         // #4198: investigation/remediation are free prose, repeated on every finding —
                         // previewed by default (full_text opts back in); headline stays whole.
@@ -1166,12 +1142,9 @@ public sealed class McpAnalysisTools
                         },
                         advice_truncated = advice != null && !full_text
                             && (advice.Investigation.Length > FindingTextPreviewLength || advice.Remediation.Length > FindingTextPreviewLength),
-                        // The SAME copy-paste remediation command the viewer cards render, from the
-                        // persisted action via the shared renderer (all seven shapes + the two-sided
-                        // risk-disclosure comment header on the destructive ones). Null when the finding
-                        // has no remediable action. PRODUCE ONLY — the read-only MCP never executes it.
-                        // #4198: NEVER previewed — see Darling's twin comment (a half a risk-disclosure
-                        // header is worse than none).
+                        // The same copy-paste remediation command the viewer cards render, from the persisted action.
+                        // Null when the finding has no remediable action. The MCP never executes it.
+                        // #4198: never previewed, half a risk-disclosure header is worse than none.
                         remediation_command = FactRemediation.RenderCopyPasteCommand(f.Remediation, forcePlanStates, forcePlanStateNote),
                         // #2138: the machine-first projection — see analyze_server's twin field.
                         structured_remediation = FactRemediation.BuildStructuredRemediation(f.Remediation, forcePlanStates, forcePlanStateNote),
@@ -1346,9 +1319,8 @@ public sealed class McpAnalysisTools
     }
 
     /// <summary>
-    /// Where a <c>mute_analysis_finding</c> call writes: either the fleet-wide scope (<see cref="All"/>), a single
-    /// enabled server (<see cref="ServerId"/>, the storage name to echo as <see cref="Label"/> and which kind of
-    /// registration it is as <see cref="Kind"/>: plain, read-only or per-database), or a ready-to-return
+    /// Where a <c>mute_analysis_finding</c> call writes: the fleet-wide scope (<see cref="All"/>), a single enabled server
+    /// (<see cref="ServerId"/>, echoed as <see cref="Label"/>, of kind <see cref="Kind"/>), or a ready-to-return
     /// <see cref="Answer"/> that refuses the write because the name matched no server or more than one.
     /// </summary>
     internal sealed record MuteScope(int? ServerId, string Label, string? Answer, string? Kind = null)
@@ -1358,23 +1330,11 @@ public sealed class McpAnalysisTools
     }
 
     /// <summary>
-    /// Resolves <c>mute_analysis_finding</c>'s <c>server_name</c> to EXACTLY ONE enabled server, with the rule the read
-    /// tools and Darling's twin apply (<see cref="ServerResolver.MatchCandidates"/>): the one registration whose
-    /// storage name matches exactly (case-sensitive) if there is one, else every exact match if there is one,
-    /// otherwise every partial match, servers counted by storage identity, and anything other than one server is
-    /// refused with nothing written. #4734: the tool used <see cref="ServerResolver.ResolveOrError"/> when that took
-    /// the registration the list holds first, so a partial name (or a display name that several registrations of one
-    /// machine share) muted the pattern on an arbitrary sibling and echoed the caller's spelling, not the server it had
-    /// picked. The read tools now refuse such a name too and list the candidates, and alone also take the storage
-    /// name in another letter case; this write answers with its own <c>ambiguous</c> status, since nothing was written.
-    ///
-    /// <para><b>Pure.</b> It takes the enabled-server list (the tool reads it once) and returns the decision, so the rule
-    /// unit-tests without a store. The tool writes only when <see cref="MuteScope.Answer"/> is null, and echoes
-    /// <see cref="MuteScope.Label"/> — the RESOLVED storage name — in every answer that follows.</para>
-    ///
-    /// <para><b>A name that matches nothing is <c>not_found</c></b>, with the read tools' own listing of the servers that
-    /// exist. A blank name matches nothing here too, even when exactly one server exists (the read resolver takes a
-    /// blank name as the only server): omit <c>server_name</c> to mute across all servers.</para>
+    /// Resolves <c>mute_analysis_finding</c>'s <c>server_name</c> to exactly one enabled server with the rule the read tools
+    /// and Darling's twin apply (<see cref="ServerResolver.MatchCandidates"/>). Anything other than one server is refused with
+    /// nothing written, so a partial name cannot mute an arbitrary sibling (#4734). Pure: it takes the enabled-server list.
+    /// A name that matches nothing is <c>not_found</c>, a blank name too (omit <c>server_name</c> to mute across all servers).
+    /// The tool echoes <see cref="MuteScope.Label"/>, the resolved storage name.
     /// </summary>
     internal static MuteScope ResolveMuteScope(
         IReadOnlyList<Models.ServerConnection> servers,
@@ -1856,22 +1816,10 @@ internal static class ToolRecommendations
             .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
-    /// Returns tool recommendations for every fact key one finding is about — its chain AND the config levers
-    /// hanging off it (<see cref="StoryKeys"/>). Deduplicates, so each tool appears at most once.
-    ///
-    /// <para><b>#3859 item 4: keys, not a split string.</b> This took a rendered <c>storyPath</c> and split it on
-    /// <c>" → "</c> to get the keys back — one of six such readers. It now takes the typed keys the engine
-    /// recorded, so a fact key containing the arrow, or a change to the engine's join separator, cannot silently
-    /// stop this table from matching.</para>
-    ///
-    /// <para><b>#3859 item 5: the levers now reach next_tools, and that MOVES BYTES.</b> With the path alone, a
-    /// finding whose lever is a config key was told a lever exists (the <c>side_leaves</c> card and the sentence in
-    /// the advice) and then pointed at no read FOR it — the lever's own tool row was reachable only if that key
-    /// also happened to root a finding of its own, which #3691 stopped it from doing. So <c>next_tools</c> on every
-    /// finding that carries a lever now gains that lever's reads, appended after the chain's (see
-    /// <see cref="StoryKeys.All"/> for why that order). This is an accepted payload-contract change, not a
-    /// byte-identical one: a finding with no lever is unchanged, and the SQL Server pass, which carries levers
-    /// only where #3691 swept one, moves exactly where it swept one.</para>
+    /// Returns tool recommendations for every fact key one finding is about, its chain and the config levers hanging off it
+    /// (<see cref="StoryKeys"/>). Each tool appears at most once. Takes the typed keys, not a split string, so a key containing
+    /// the arrow cannot stop the table from matching (#3859 item 4). Lever reads are appended after the chain's
+    /// (see <see cref="StoryKeys.All"/>), so a lever finding gains next_tools entries (#3859 item 5).
     /// </summary>
     public static List<object> GetForStoryPath(StoryKeys keys)
     {

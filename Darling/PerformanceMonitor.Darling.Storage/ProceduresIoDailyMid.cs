@@ -17,9 +17,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #11775, #11807: the whole days of an hourly top-procedures window that <c>procedure_stats_io_daily</c> serves in place of
-/// <c>procedure_stats_io_hourly</c>. The service's <c>get_top_procedures_by_cpu</c> and the Viewer's Top Procedures grid both read their hourly arm
-/// over this FROM item, so the day plan, the hole gate and the three-arm relation have one home. A sum column of the io daily is the sum of the
-/// io hourly's over the day, so the rows of a read over the three-arm relation equal the io hourly alone's.
+/// <c>procedure_stats_io_hourly</c>. The service's <c>get_top_procedures_by_cpu</c> and the Viewer's Top Procedures grid read their
+/// hourly arm over this FROM item. A sum column of the io daily is the sum of the io hourly's over the day.
 /// </summary>
 internal static class ProceduresIoDailyMid
 {
@@ -30,14 +29,11 @@ internal static class ProceduresIoDailyMid
     internal static readonly AsyncLocal<bool> OffForTests = new();
 
     /// <summary>
-    /// Where the io daily can stand in for the io hourly's buckets over the days of an hourly window. Null (read the io hourly alone)
-    /// unless the io hourly has a measured floor and the io daily a measured floor and ceiling. <c>From</c> is the first day boundary at or after
-    /// the first bucket the statement admits (the window's start, the io hourly's floor and the io daily's floor, whichever is latest), so no day
-    /// begins before an hourly bucket the read holds. <c>To</c> is the last day boundary at or before the statement's own upper bucket bound
-    /// (the window's end and <paramref name="ceiling"/>, which the statement applies as <c>bucket &lt; ceiling</c>) and the io daily's own ceiling, so a day
-    /// is read from the io daily only when all of it lies inside the hourly read and the io daily has built it. A day inside the io daily's
-    /// refresh policy window before <paramref name="nowUtc"/> stays on the io hourly: the policy re-reads it at its next runs, and a late hourly
-    /// change to it is not in the io daily until then. Null when no whole day lies between the two.
+    /// Where the io daily can stand in for the io hourly over the days of an hourly window, or null (read the io hourly alone) unless
+    /// the io hourly has a measured floor and the io daily a floor and ceiling. A day is taken only when all of it lies inside the hourly
+    /// read (up to <paramref name="ceiling"/>, applied as <c>bucket &lt; ceiling</c>) and the io daily has built it. A day inside the io
+    /// daily's refresh policy window before <paramref name="nowUtc"/> stays on the io hourly, because a late hourly change is not in the
+    /// io daily until the policy re-reads it.
     /// </summary>
     internal static Days? Plan(RollupCoverage coverage, DateTime startUtc, DateTime endUtc, DateTime? ceiling, DateTime nowUtc)
     {
@@ -72,9 +68,8 @@ internal static class ProceduresIoDailyMid
         new(instant.Ticks - (instant.Ticks % TimeSpan.TicksPerDay), DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The daily mid <see cref="Plan"/> plans for an hourly read whose FROM item is <paramref name="fromClause"/>, kept only when that item is the io
-    /// hourly as one relation (a stitch below its floor reads another relation) and no day in <c>[From, To)</c> is a hole for this server in the io
-    /// daily. Null means the io hourly alone serves the window.
+    /// The daily mid <see cref="Plan"/> plans for an hourly read over <paramref name="fromClause"/>, kept only when that item is the io
+    /// hourly as one relation (a stitch below its floor reads another) and no day in <c>[From, To)</c> is a hole for this server.
     /// </summary>
     internal static async Task<Days?> ChooseAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, DateTime? ceiling,
@@ -108,8 +103,8 @@ internal static class ProceduresIoDailyMid
 
     /// <summary>
     /// The FROM item of an hourly read over a daily mid: the io hourly's buckets before <c>$from</c> and from <c>$to</c> on, and the io
-    /// daily's buckets in <c>[$from, $to)</c>, with the columns the hourly top-procedures statements read, aliased <c>f</c>.
-    /// <paramref name="fromOrdinal"/> is the position of the <c>From</c> parameter and the next one is <c>To</c>.
+    /// daily's in <c>[$from, $to)</c>, aliased <c>f</c>. <paramref name="fromOrdinal"/> is the <c>From</c> parameter's position and
+    /// the next one is <c>To</c>.
     /// </summary>
     internal static string FromSql(int fromOrdinal)
     {

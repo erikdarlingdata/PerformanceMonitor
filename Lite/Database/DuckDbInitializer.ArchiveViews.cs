@@ -1,0 +1,306 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitorLite.Services;
+
+namespace PerformanceMonitorLite.Database;
+
+public partial class DuckDbInitializer
+{
+    /// <summary>
+    /// Creates or refreshes views that UNION hot DuckDB tables with archived parquet files. Call at startup and after each
+    /// archive cycle.
+    /// <para>Takes the READ lock (#4262): <c>ArchiveService</c> and <c>DataImportService</c> call this with no lock of their
+    /// own, and a connection opened here could outlive a concurrent <see cref="ResetDatabaseAsync"/>, so the reopened sentinel
+    /// would attach to the OLD handle. A caller that already holds the write lock (<see cref="InitializeCoreAsync"/>,
+    /// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c>) must call <see cref="CreateArchiveViewsCoreAsync"/>,
+    /// because <see cref="s_dbLock"/> is <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
+    /// </summary>
+    public async Task CreateArchiveViewsAsync()
+    {
+        using var readLock = AcquireReadLock();
+        await CreateArchiveViewsCoreAsync();
+    }
+
+    /* Test seam (#4720): invoked at the start of every archive-view rebuild, before the connection opens.
+       A test records IsWriteLockHeldForTests in it to see whether the rebuild holds the write lock, or throws
+       from it to stand in for a rebuild that fails. */
+    internal Action? OnArchiveViewRebuildForTests { get; set; }
+
+    /// <summary>
+    /// The lock-free body of <see cref="CreateArchiveViewsAsync"/> (#4262), for a caller that already holds the write
+    /// lock: <see cref="InitializeCoreAsync"/> and <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c>.
+    /// </summary>
+    internal async Task CreateArchiveViewsCoreAsync()
+    {
+        await CreateArchiveViewsBodyAsync();
+
+        /* Bumped only after every view is (re)built without an exception escaping, so a watermark cached
+           from the previous view definitions is never reused against the new ones. */
+        BumpArchiveViewGeneration();
+    }
+
+    /// <summary>Invalidates every cached archive watermark: callers that remove rows from a live table bump this inside the write lock.</summary>
+    internal void BumpArchiveViewGeneration() => Interlocked.Increment(ref _archiveViewGeneration);
+
+    /// <summary>True when the archive view of <paramref name="table"/> removes copies on a natural key. Such a view can
+    /// hide a hot row, so a read of it never swaps the view for the hot table or reasons from the archive's span.</summary>
+    internal static bool ArchiveViewDedups(string table) =>
+        table == "config_alert_log" || ArchiveViewDedupKeys.ContainsKey(table);
+
+    /// <summary>
+    /// Goes up each time <see cref="CreateArchiveViewsCoreAsync"/> finishes. The watermark reads in <c>RemoteCollectorService</c>
+    /// cache what the <c>v_{table}</c> views return, and a cached value is valid only for the generation it was read in.
+    /// </summary>
+    internal long ArchiveViewGeneration => Interlocked.Read(ref _archiveViewGeneration);
+
+    private async Task CreateArchiveViewsBodyAsync()
+    {
+        /* Runs before anything else, on the caller's thread: a test reads the lock state here, or throws to
+           stand in for a rebuild that fails (#4720). Production leaves it null. */
+        OnArchiveViewRebuildForTests?.Invoke();
+
+        using var connection = CreateConnection();
+        await connection.OpenAsync();
+
+        /* This fresh connection must see every table InitializeAsync just created. If it sees none,
+           the reset left an empty database — surface it loudly rather than only failing per-table below. */
+        using (var tableCountCmd = connection.CreateCommand())
+        {
+            tableCountCmd.CommandText = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'main'";
+            var tableCount = Convert.ToInt64(await tableCountCmd.ExecuteScalarAsync());
+            if (tableCount == 0)
+                _logger?.LogError("Archive-view refresh opened a database with no tables — the reset did not persist the schema; collectors will fail until restart");
+            else
+                _logger?.LogInformation("Archive-view refresh sees {Count} tables", tableCount);
+        }
+
+        /* #9241: the vh_ views first, because a v_ view over a diverted table reads the hot rows through its vh_ view. A vh_ view that
+           cannot be built (the digest column is missing after a failed add, which the next start retries) leaves that table's v_ view to
+           the table-only fallback below, which reads the inline text. */
+        foreach (var dimTable in LiteTextDimensions.All.Select(d => d.Table).Distinct())
+        {
+            try
+            {
+                using var vhCmd = connection.CreateCommand();
+                vhCmd.CommandText = LiteTextDimensions.CreateViewSql(dimTable);
+                await vhCmd.ExecuteNonQueryAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Failed to create the text view {View}; v_{Table} reads the table's inline text only", LiteTextDimensions.ViewName(dimTable), dimTable);
+            }
+        }
+
+        foreach (var table in ArchivableTables)
+        {
+            var hasParquetFiles = false;
+            /* The hot rows of the table: its vh_ view when a text column is diverted (#9241), else the table itself. */
+            var hot = LiteTextDimensions.HotSource(table);
+            try
+            {
+                var parquetGlobs = ArchiveParquetGlobs(table);
+                hasParquetFiles = parquetGlobs.Count > 0;
+
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = hasParquetFiles
+                    ? ArchiveViewSql(table, hot, ParquetSourceSql(parquetGlobs))
+                    : TableOnlyViewSql(table, hot);
+                await cmd.ExecuteNonQueryAsync();
+            }
+            catch (Exception ex)
+            {
+                if (hasParquetFiles && await TryCreateViewOverReadableFilesAsync(connection, table, hot)) continue;
+
+                /* Schema mismatch between hot table and old parquet — fall back to table-only view */
+                _logger?.LogWarning(ex, "Failed to create archive view for {Table}, using table-only view", table);
+                try
+                {
+                    try
+                    {
+                        /* #12596: the same hot relation as the normal view, so the current rows keep the text a vh_ view resolves. */
+                        await CreateTableOnlyViewAsync(connection, table, hot);
+                    }
+                    catch (Exception hotEx) when (hot != table)
+                    {
+                        /* The vh_ view could not be built (logged above): the table's inline text is all there is. */
+                        _logger?.LogDebug(hotEx, "Could not build v_{Table} over {Source}", table, hot);
+                        await CreateTableOnlyViewAsync(connection, table, table);
+                    }
+
+                    if (hasParquetFiles)
+                    {
+                        _logger?.LogWarning(
+                            "Archive view v_{Table} was built table-only while parquet files exist for it: archived rows are invisible to queries and to the collectors' watermark fallback until the view is rebuilt",
+                            table);
+                    }
+                }
+                catch (Exception fallbackEx)
+                {
+                    _logger?.LogError(fallbackEx, "Failed to create fallback view for {Table}", table);
+                }
+            }
+        }
+
+        _logger?.LogDebug("Archive views created/refreshed for {Count} tables", ArchivableTables.Length);
+    }
+
+    /* The view of a table's hot rows and its archived rows. */
+    private static string ArchiveViewSql(string table, string hot, string parquetSource)
+    {
+        if (table == "config_alert_log")
+        {
+            return $@"CREATE OR REPLACE VIEW v_{table} AS
+SELECT *, 'live' AS source FROM {hot}
+UNION ALL BY NAME
+SELECT *, 'archive' AS source FROM read_parquet({parquetSource}, union_by_name=true) p
+WHERE NOT EXISTS (
+    SELECT 1 FROM dismissed_archive_alerts d
+    WHERE d.alert_time = p.alert_time
+    AND   d.server_id  = p.server_id
+    AND   d.metric_name = p.metric_name
+)";
+        }
+
+        if (ArchiveViewDedupKeys.TryGetValue(table, out var dedupKey))
+        {
+            /* Dedup the hot∪parquet union on the server-side natural key so a logical event that was
+               re-collected after the 512MB emergency reset (still present in parquet) appears exactly
+               once. QUALIFY keeps the newest-collected copy — the re-collected hot row outranks its
+               archived parquet twin (identical content either way). */
+            return $@"CREATE OR REPLACE VIEW v_{table} AS
+SELECT *
+FROM
+(
+    SELECT * FROM {hot}
+    UNION ALL BY NAME
+    SELECT * FROM read_parquet({parquetSource}, union_by_name=true)
+)
+QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(ArchiveViewDedupKeepsEarliest.Contains(table) ? "ASC" : "DESC")}) = 1";
+        }
+
+        return $"CREATE OR REPLACE VIEW v_{table} AS SELECT * FROM {hot} UNION ALL BY NAME SELECT * FROM read_parquet({parquetSource}, union_by_name=true)";
+    }
+
+    /* The view of a table with no parquet in it. */
+    private static string TableOnlyViewSql(string table, string source) =>
+        table == "config_alert_log"
+            ? $"CREATE OR REPLACE VIEW v_{table} AS SELECT *, 'live' AS source FROM {source}"
+            : $"CREATE OR REPLACE VIEW v_{table} AS SELECT * FROM {source}";
+
+    private static async Task CreateTableOnlyViewAsync(DuckDBConnection connection, string table, string source)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = TableOnlyViewSql(table, source);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// #12596: one unreadable file fails a read of its whole glob. The view is then built over a list of the files that can be
+    /// read, so the bad one costs only its own rows. False when every file can be read (the failure has another cause) or
+    /// none can. A list does not see a file that arrives before the next rebuild, and every step that removes a file rebuilds
+    /// the views under the same write lock.
+    /// </summary>
+    private async Task<bool> TryCreateViewOverReadableFilesAsync(DuckDBConnection connection, string table, string hot)
+    {
+        List<ArchiveFileStamp> files;
+        try
+        {
+            files = ArchiveParquetFiles(table);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger?.LogDebug(ex, "Could not list the archive files of {Table}", table);
+            return false;
+        }
+
+        var readable = new List<string>();
+        var unreadable = new List<string>();
+        foreach (var file in files)
+        {
+            try
+            {
+                using var probe = connection.CreateCommand();
+                probe.CommandText = $"SELECT * FROM read_parquet({ParquetSourceSql([file.Path])}) LIMIT 0";
+                await probe.ExecuteNonQueryAsync();
+                readable.Add(file.Path);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Could not read archive file {File}", file.Name);
+                unreadable.Add(file.Name);
+            }
+        }
+
+        if (readable.Count == 0 || unreadable.Count == 0) return false;
+
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = ArchiveViewSql(table, hot, ParquetSourceSql(readable));
+            await command.ExecuteNonQueryAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Could not build v_{Table} over its readable archive files", table);
+            return false;
+        }
+
+        _logger?.LogError(
+            "Archive files of {Table} cannot be read, so their rows are missing from every page and tool until they are repaired or moved away: {Files}",
+            table, string.Join(", ", unreadable));
+        return true;
+    }
+
+    /// <summary>
+    /// Escapes single quotes in a file path for safe interpolation into DuckDB SQL.
+    /// DuckDB does not support parameterized paths in read_parquet() or COPY TO.
+    /// </summary>
+    internal static string EscapeSqlPath(string path) => path.Replace("'", "''");
+
+    /// <summary>
+    /// The globs an archive view reads a table's parquet files through, in DuckDB path form, limited to the ones that match
+    /// a file now: <c>{prefix}_{table}.parquet</c> (per-cycle, monthly and imported files) and
+    /// <c>{month}_{table}_ptNNN.parquet</c> (part files compaction writes when a month is too large for one merge). A glob
+    /// that matches nothing fails <c>read_parquet</c> at bind. Views keep globs rather than a file list so files that arrive
+    /// or leave between refreshes are seen.
+    /// </summary>
+    internal List<string> ArchiveParquetGlobs(string table)
+    {
+        var globs = new List<string>();
+        if (!Directory.Exists(_archivePath))
+        {
+            return globs;
+        }
+
+        /* MatchType.Simple: '?' is exactly one character, as it is in DuckDB's glob. The default Win32
+           matching lets a run of '?' match fewer characters before the extension, which would include the
+           part glob for a name DuckDB's glob then does not match. */
+        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
+        foreach (var pattern in new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" })
+        {
+            if (Directory.EnumerateFiles(_archivePath, pattern, exact).Any())
+            {
+                globs.Add(Path.Combine(_archivePath, pattern).Replace("\\", "/"));
+            }
+        }
+
+        return globs;
+    }
+
+    /* The read_parquet source argument for one or more globs: a quoted string for one, a list for several. */
+    internal static string ParquetSourceSql(List<string> globs) =>
+        globs.Count == 1
+            ? $"'{EscapeSqlPath(globs[0])}'"
+            : "[" + string.Join(", ", globs.Select(g => $"'{EscapeSqlPath(g)}'")) + "]";
+}

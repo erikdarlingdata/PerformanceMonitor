@@ -28,38 +28,21 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The blocking / deadlock diagnostic-depth MCP tools — get_blocking, get_deadlocks,
-/// get_deadlock_detail, get_blocked_process_xml — served over Darling's Postgres store. Each tool body
-/// mirrors LITE's <c>McpBlockingTools</c> field-for-field (the store-faithful shape Darling's
-/// collector-mirror schema can serve, the precedent slices 1+2 set), keeping the tool names + parameter
-/// contracts the Dashboard and Lite expose. Reads flow through <see cref="DarlingBlockingReader"/> — a
-/// STORED read (no live monitored-server hit) that reproduces the viewer's XE-preferred + DMV-fallback
-/// merge and the parsed deadlock process-summary.
-///
-/// <para>
-/// get_blocking carries the Dashboard tool name + params but returns the store-native blocked/blocking
-/// pair rows (the shape Lite's get_blocked_process_reports emits) — the Dashboard's pre-computed
-/// <c>blocking_tree</c> / <c>wait_time_sec</c> / <c>activity</c> come from its SQL-Server-side wide store
-/// and have no column in the Postgres store, so following LITE here keeps the result honest to the
-/// collected data. get_blocking_deadlock_stats is intentionally NOT hosted: Darling has no
-/// <c>blocking_deadlock_stats</c> aggregate table (the Dashboard populates its <c>collect.blocking_deadlock_stats</c>
-/// via a T-SQL analyzer that has no Darling port) and the delta / victim-wait columns have no raw source —
-/// a collection gap reported for a later slice rather than faked.
-/// </para>
+/// The blocking and deadlock MCP tools over Darling's Postgres store. Each mirrors Lite's <c>McpBlockingTools</c> field for
+/// field, with the Dashboard's and Lite's tool names and parameters. Reads go through <see cref="DarlingBlockingReader"/>
+/// (XE preferred, DMV fallback).
+/// <para>get_blocking returns Lite's get_blocked_process_reports row shape. The Dashboard's <c>blocking_tree</c>,
+/// <c>wait_time_sec</c> and <c>activity</c> have no Postgres column. get_blocking_deadlock_stats is not hosted: Darling has
+/// no <c>blocking_deadlock_stats</c> aggregate table, and the delta and victim-wait columns have no raw source.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpBlockingTools
 {
     /// <summary>
-    /// #4198: get_blocking's default page is wide before either text column is counted — ~37 fields per row
-    /// (isolation levels, client app/host/login for both sides, six last-tran/last-batch stamps, a
-    /// dedup_key) — so 30 rows of even modest (sub-2000-char, i.e. never hitting the old truncation) SQL
-    /// text still measured 89,096 bytes, 2.7x the shared budget. Both levers move: the default row limit
-    /// halves (30 -> 15, the same proportion #4198's get_plan_corrections used), and blocked_sql_text /
-    /// blocking_sql_text preview to <see cref="SqlTextPreviewLength"/> (150, get_plan_corrections'
-    /// QueryTextPreviewLength value) rather than the old 2000, with <c>full_text</c> the opt-in back to the
-    /// whole text — the same shape <c>get_store_query_stats</c> already uses. A <c>dedup_key</c> call is
-    /// exempt (it already named one incident) and always gets the whole text, same as get_deadlock_detail.
+    /// #4198: get_blocking's default page was wide before either text column counted (~37 fields per row), so 30 rows of sub-2000-char
+    /// SQL text measured 89,096 bytes, 2.7x the shared budget. The default row limit is 15, and blocked_sql_text and blocking_sql_text
+    /// preview to <see cref="SqlTextPreviewLength"/> (150, as get_plan_corrections does), with <c>full_text</c> the opt-in to the whole text,
+    /// as <c>get_store_query_stats</c> does. A <c>dedup_key</c> call already named one incident and always gets the whole text.
     /// </summary>
     public const int DefaultLimit = 15;
 
@@ -67,17 +50,14 @@ public sealed class DarlingMcpBlockingTools
     private const int SqlTextPreviewLength = 150;
 
     /// <summary>
-    /// The web viewer's <c>/api/read</c> mirror passes this instead (#4198): the OLD 2000-char cap, so the
-    /// page it renders does not change. It is not <c>full_text</c> (unbounded) because the web never showed
-    /// more than 2000 chars of either column before this lane, and passing true would grow the web's own
-    /// payload past what it has always been.
+    /// The web viewer's <c>/api/read</c> mirror passes this (#4198): a 2000-char cap keeps its page unchanged. It is not <c>full_text</c>
+    /// because the web never showed more than 2000 chars, and passing true would grow its payload.
     /// </summary>
     public const int WebSqlTextPreviewLength = 2000;
 
     /// <summary>
-    /// The databases a master target's counts skip because they are monitored as their own servers, or null when
-    /// there is nothing to say: no registry (the tests, a host without one), a target that is not an Azure SQL
-    /// Database master, or a master with no siblings. Same resolver as the fleet card, so the list and the card agree.
+    /// The databases a master target's counts skip because they are monitored as their own servers, or null when there is nothing to say:
+    /// no registry, a target that is not an Azure SQL Database master, or a master with no siblings. Same resolver as the fleet card.
     /// </summary>
     internal static async Task<IReadOnlyList<string>?> SeparatelyMonitoredForAsync(
         NpgsqlDataSource postgres, MonitoredServerRegistryState? registryState, int serverId, CancellationToken cancellationToken,
@@ -116,10 +96,9 @@ public sealed class DarlingMcpBlockingTools
         GetBlocking(postgres, server_name, hours_back, limit, dedup_key, full_text, as_of, DatabaseFilter.One(database_name), SqlTextPreviewLength, registryState, logger, cancellationToken, McpResponseBudget.DefaultBytes);
 
     /// <summary>
-    /// get_blocking under an explicit <paramref name="sqlTextPreviewLength"/> (#4198): the MCP tool passes
-    /// its own default (or a dedup_key/full_text call passes through to the whole text below), the web
-    /// viewer's <c>/api/read</c> mirror passes <see cref="WebSqlTextPreviewLength"/> so its page does not
-    /// change.
+    /// get_blocking under an explicit <paramref name="sqlTextPreviewLength"/> (#4198): the MCP tool passes its own default (a
+    /// dedup_key or full_text call passes through to the whole text), and the web viewer's <c>/api/read</c> mirror passes
+    /// <see cref="WebSqlTextPreviewLength"/> so its page does not change.
     /// </summary>
     #pragma warning disable CA1068 // responseByteBudget trails the token on purpose; putting it before would shift every positional caller
     internal static Task<string> GetBlocking(
@@ -130,13 +109,11 @@ public sealed class DarlingMcpBlockingTools
         GetBlocking(postgres, server_name, hours_back, limit, dedup_key, full_text, as_of, DatabaseFilter.All, sqlTextPreviewLength, registryState, logger, cancellationToken, responseByteBudget);
 
     /// <summary>
-    /// get_blocking over a SET of databases (#5244): <paramref name="databases"/> empty (<see cref="DatabaseFilter.All"/>) is every
-    /// database, otherwise both arms (the XE reports and the DMV fallback) keep only the named databases' rows, before the fingerprint
-    /// scan and before <paramref name="limit"/>, so the page is the newest <c>limit</c> events of the chosen databases. The empty answer
-    /// and a dedup_key miss say "for the chosen databases" so they are not read as a verdict on a database the read never looked at;
-    /// the status word is unchanged (<c>empty</c>: we looked at the chosen databases and found nothing).
-    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, rows left off the end whole (the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/>); null keeps every row, as the web viewer's mirror does.
+    /// get_blocking over a set of databases (#5244): empty <paramref name="databases"/> (<see cref="DatabaseFilter.All"/>) is
+    /// every database, else both arms filter before the fingerprint scan and <paramref name="limit"/>. The empty answer and a
+    /// dedup_key miss say "for the chosen databases" and keep the <c>empty</c> status. <paramref name="responseByteBudget"/>
+    /// is the page's byte target, rows cut whole (the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>).
+    /// Null keeps every row, as the web viewer's mirror does.
     /// </summary>
     #pragma warning disable CA1068 // responseByteBudget trails the token on purpose; putting it before would shift every positional caller
     internal static async Task<string> GetBlocking(
@@ -255,7 +232,7 @@ public sealed class DarlingMcpBlockingTools
 
             var result = page.Select((r, i) => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 source = r.Source,
                 database_name = r.DatabaseName,
                 blocked_spid = r.BlockedSpid,
@@ -285,15 +262,15 @@ public sealed class DarlingMcpBlockingTools
                 blocking_sql_text_truncated = !showFullText && r.BlockingSqlText != null && r.BlockingSqlText.Length > sqlTextPreviewLength,
                 blocked_transaction_name = r.BlockedTransactionName,
                 blocking_transaction_name = r.BlockingTransactionName,
-                blocked_last_tran_started = r.BlockedLastTranStartedUtc?.ToString("o"),
-                blocking_last_tran_started = r.BlockingLastTranStartedUtc?.ToString("o"),
-                blocked_last_batch_started = r.BlockedLastBatchStartedUtc?.ToString("o"),
-                blocking_last_batch_started = r.BlockingLastBatchStartedUtc?.ToString("o"),
-                blocked_last_batch_completed = r.BlockedLastBatchCompletedUtc?.ToString("o"),
-                blocking_last_batch_completed = r.BlockingLastBatchCompletedUtc?.ToString("o"),
+                blocked_last_tran_started = McpHelpers.FormatUtcInstant(r.BlockedLastTranStartedUtc),
+                blocking_last_tran_started = McpHelpers.FormatUtcInstant(r.BlockingLastTranStartedUtc),
+                blocked_last_batch_started = McpHelpers.FormatUtcInstant(r.BlockedLastBatchStartedUtc),
+                blocking_last_batch_started = McpHelpers.FormatUtcInstant(r.BlockingLastBatchStartedUtc),
+                blocked_last_batch_completed = McpHelpers.FormatUtcInstant(r.BlockedLastBatchCompletedUtc),
+                blocking_last_batch_completed = McpHelpers.FormatUtcInstant(r.BlockingLastBatchCompletedUtc),
                 /* #5632: the head blocker's evidence, from the DMV snapshot; an XE report row has it only when a same-minute DMV row for the pair was folded into it. */
-                blocking_login_time = r.BlockingLoginTimeUtc?.ToString("o"),
-                blocking_last_request_end_time = r.BlockingLastRequestEndTimeUtc?.ToString("o"),
+                blocking_login_time = McpHelpers.FormatUtcInstant(r.BlockingLoginTimeUtc),
+                blocking_last_request_end_time = McpHelpers.FormatUtcInstant(r.BlockingLastRequestEndTimeUtc),
                 blocking_open_transaction_count = r.BlockingOpenTransactionCount,
                 blocking_tran_log_bytes_used = r.BlockingTranLogBytesUsed,
                 blocked_priority = r.BlockedPriority,
@@ -381,10 +358,9 @@ public sealed class DarlingMcpBlockingTools
 
     /// <summary>
     /// The collector tables get_blocking's page is fed by (#4966): the XE blocked process reports and the always-on DMV blocking
-    /// snapshots that stand in for them. The probe is always both, and <see cref="DataWindowFloor.GetAsync"/> answers the earlier of
-    /// the two, as the viewer does: the page merges the two populations, so a page of XE rows can still have dropped older DMV rows to
-    /// <c>limit</c>. Both are table sources, not <c>ForCollectorRuns</c>: the rows were read from these tables, so the purge edge that
-    /// bounds them is the tables' (30 days), where the run log's is 60 and would claim coverage of days the rows no longer exist for.
+    /// snapshots. The probe is always both, and <see cref="DataWindowFloor.GetAsync"/> answers the earlier of the two, as the viewer does,
+    /// since a page of XE rows can still have dropped older DMV rows to <c>limit</c>. Both are table sources, not <c>ForCollectorRuns</c>:
+    /// the purge edge is the tables' (30 days), where the run log's is 60.
     /// </summary>
     private static readonly DataWindowFloor.Source[] BlockingPageSources =
         [DataWindowFloor.Source.ForCollectorTable("blocked_process_reports"), DataWindowFloor.Source.ForCollectorTable("dmv_blocking_snapshots")];
@@ -394,8 +370,7 @@ public sealed class DarlingMcpBlockingTools
 
     /// <summary>
     /// What a database selection adds to an empty answer's sentence (#5244): nothing for every database, " for the database X" for one,
-    /// and " for the chosen databases" for two or more (<see cref="DatabaseFilter.Describe"/>'s words). An empty answer under a
-    /// selection is about the CHOSEN databases only; it says nothing about the rest.
+    /// and " for the chosen databases" for two or more (<see cref="DatabaseFilter.Describe"/>). It says nothing about the rest.
     /// </summary>
     internal static string ForChosenDatabases(DatabaseFilter databases) =>
         databases.Describe() switch
@@ -415,11 +390,8 @@ public sealed class DarlingMcpBlockingTools
             : $" The scan was limited to the events{ForChosenDatabases(databases)}, so an incident whose events are in another database is not in it.";
 
     /// <summary>
-    /// The sentence appended to a no-match answer when the fingerprint scan hit
-    /// <see cref="DarlingBlockingReader.FingerprintScanCeiling"/>. Empty otherwise, so the shared
-    /// <see cref="DarlingIncidentFingerprint.NoMatchMessage"/> stays word-for-word what it was for a scan that
-    /// did cover the window — the three causes it names are the whole story in that case, and this one is the
-    /// fourth that only exists once the scan can run out.
+    /// The sentence appended to a no-match answer when the fingerprint scan hit <see cref="DarlingBlockingReader.FingerprintScanCeiling"/>.
+    /// Empty otherwise, so <see cref="DarlingIncidentFingerprint.NoMatchMessage"/> stays unchanged for a scan that covered the window.
     /// </summary>
     private static string ScanCeilingClause(bool scanTruncated) =>
         scanTruncated
@@ -530,7 +502,7 @@ public sealed class DarlingMcpBlockingTools
             var result = page.Select((r, i) => new
             {
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
-                deadlock_time = r.DeadlockTime?.ToString("o"),
+                deadlock_time = McpHelpers.FormatUtcInstant(r.DeadlockTime),
                 database_name = r.DatabaseName,
                 victim_process_id = r.VictimProcessId,
                 victim_sql_text = McpHelpers.TruncateStatement(r.VictimSqlText, 2000),
@@ -596,12 +568,10 @@ public sealed class DarlingMcpBlockingTools
     }
 
     /// <summary>
-    /// Serializes a list payload with <see cref="McpHelpers.JsonOptions"/> and drops the named plan-flag keys from
-    /// every row of <paramref name="rowsKey"/> where they are null (#5236). <c>JsonOptions</c> writes a null as null, so a
-    /// flag carried as <c>b ? true : (bool?)null</c> would put <c>"has_x": null</c> on every row without this: the
-    /// strip is what makes "written only when true" so. It is per row and per named key on purpose, never a global
-    /// null strip: <c>dedup_key</c>, <c>rows_examined</c> and <c>scan_truncated</c> are null on purpose, and callers read
-    /// them as such.
+    /// Serializes a list payload with <see cref="McpHelpers.JsonOptions"/> and drops the named plan-flag keys from every row of
+    /// <paramref name="rowsKey"/> where they are null (#5236), so a <c>b ? true : (bool?)null</c> flag does not put <c>"has_x": null</c>
+    /// on every row. Per row and per named key, never a global null strip: <c>dedup_key</c>, <c>rows_examined</c> and
+    /// <c>scan_truncated</c> are null on purpose.
     /// </summary>
     private static string WithoutNullPlanFlags(object payload, string rowsKey, params string[] flagKeys)
     {
@@ -621,12 +591,9 @@ public sealed class DarlingMcpBlockingTools
     }
 
     /// <summary>
-    /// #4198: deadlock_graph_xml is the wide field on this tool — a busy production store's default call
-    /// (limit 5, only 3 deadlocks carried a graph in the window) measured 120,454 bytes, almost all of it
-    /// this one field. Previewed to this length per graph at default (<c>full_graph: true</c> opts back
-    /// in), the same preview-plus-opt-in shape <c>get_store_query_stats</c> uses for <c>full_text</c>. A
-    /// <c>dedup_key</c> narrows the page to one named incident, so that call is exempt from the preview —
-    /// the caller already paid the cost of naming it and came for the graph.
+    /// #4198: deadlock_graph_xml is the wide field here (a busy store's default call, limit 5, measured 120,454 bytes). It is previewed to
+    /// this length per graph at default (<c>full_graph: true</c> opts in, as <c>get_store_query_stats</c> does for <c>full_text</c>).
+    /// A <c>dedup_key</c> call names one incident and is exempt.
     /// </summary>
     private const int DeadlockGraphPreviewLength = 2000;
 
@@ -741,7 +708,7 @@ public sealed class DarlingMcpBlockingTools
                 return new
             {
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
-                deadlock_time = r.DeadlockTime?.ToString("o"),
+                deadlock_time = McpHelpers.FormatUtcInstant(r.DeadlockTime),
                 victim_process_id = r.VictimProcessId,
                 dedup_key = keys[i],
                 processes,
@@ -798,9 +765,8 @@ public sealed class DarlingMcpBlockingTools
         GetBlockedProcessXml(postgres, server_name, hours_back, limit, as_of, DatabaseFilter.One(database_name), logger, cancellationToken);
 
     /// <summary>
-    /// get_blocked_process_xml over a SET of databases (#5244): the report-XML predicate and the database predicate are both in the
-    /// SQL, so the page is the newest <paramref name="limit"/> reports WITH XML of the chosen databases, and the empty answer says
-    /// "for the chosen databases" (status unchanged).
+    /// get_blocked_process_xml over a set of databases (#5244): the report-XML predicate and the database predicate are both in the SQL,
+    /// so the page is the newest <paramref name="limit"/> reports with XML of the chosen databases.
     /// </summary>
     internal static async Task<string> GetBlockedProcessXml(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, DatabaseFilter databases,
@@ -858,7 +824,7 @@ public sealed class DarlingMcpBlockingTools
 
             var allReports = withXml.Select(r => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 database_name = r.DatabaseName,
                 blocked_spid = r.BlockedSpid,
                 blocking_spid = r.BlockingSpid,
@@ -935,10 +901,9 @@ public sealed class DarlingMcpBlockingTools
         GetBlockingTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), logger, cancellationToken);
 
     /// <summary>
-    /// get_blocking_trend over a SET of databases (#5244): both arms of the trend (XE reports and the DMV fallback) count only the
-    /// named databases' blocking. The empty answer keeps its status words and says "for the chosen databases": the collector-run
-    /// counts behind it are the SERVER's (a collector looks at every database), so "empty" means the captures ran and none of the
-    /// chosen databases' blocking was in them, and "unavailable" is still no capture at all.
+    /// get_blocking_trend over a set of databases (#5244): both arms (XE reports and DMV fallback) count only the named databases' blocking.
+    /// The collector-run counts behind the empty answer are the server's, so <c>empty</c> means captures ran and none of the chosen
+    /// databases' blocking was in them, and <c>unavailable</c> is still no capture at all.
     /// </summary>
     internal static async Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
@@ -1018,7 +983,7 @@ public sealed class DarlingMcpBlockingTools
                    reports, or the DMV snapshot when those have no rows for the chosen databases. One source per answer. */
                 ["database_name"] = databases.Describe(),
                 ["source"] = points[0].Source,
-                ["trend"] = points.Select(p => new { time = p.Time.ToString("o"), count = p.Count })
+                ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
             /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
             if (covered != null)
@@ -1037,13 +1002,13 @@ public sealed class DarlingMcpBlockingTools
         }
     }
 
-    /// <summary>#7850: the reply's <c>covered</c> list, in the "o" round-trip text every other time in the trend replies uses.</summary>
+    /// <summary>#7850: the reply's <c>covered</c> list, ending in Z like every other time in the trend replies uses.</summary>
     /// <summary>#7850: the width of a bucket of the blocking and deadlock trends, in minutes. <see cref="DarlingBlockingTrendReader"/> groups by
     /// <c>DATE_TRUNC('minute', ...)</c>; the replies state it so the page's zero fill needs no guess.</summary>
     internal const int TrendBucketMinutes = 1;
 
     private static IEnumerable<object> CoveredJson(List<DarlingBlockingTrendReader.CoveredRange> covered) =>
-        covered.Select(c => new { start = c.Start.ToString("o"), end = c.End.ToString("o") });
+        covered.Select(c => new { start = McpHelpers.FormatUtcInstant(c.Start), end = McpHelpers.FormatUtcInstant(c.End) });
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The covered list gives the stretches of the window the deadlock collector's successful runs read, as start and end times: a minute outside them has no row because nobody was looking (the service was stopped, the server unreachable, the collector off), not because there was no deadlock, and a minute inside them with no row is a count of 0. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
@@ -1118,7 +1083,7 @@ public sealed class DarlingMcpBlockingTools
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
-                ["trend"] = points.Select(p => new { time = p.Time.ToString("o"), count = p.Count })
+                ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
             /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
             if (covered != null)
@@ -1150,9 +1115,8 @@ public sealed class DarlingMcpBlockingTools
         GetLockWaitTrend(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.LockWaitMaxPoints), logger, cancellationToken);
 
     /// <summary>
-    /// get_lock_wait_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the web
-    /// viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The family is one series, so the width is
-    /// settled before either read runs.
+    /// get_lock_wait_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, and the web viewer's
+    /// <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The width is settled before either read runs.
     /// </summary>
     internal static async Task<string> GetLockWaitTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
@@ -1225,9 +1189,9 @@ public sealed class DarlingMcpBlockingTools
 
             /*
                 #3897: the FAMILY as the series, the members as a legend. Until #3897 this published a row per
-                (collection, LCK type) — every type the server had ever waited on, at every collection, 96% of
-                them zero on DARLING01 — so the payload grew with the number of lock types and the window, and a
-                week was 2 MB. The per-type split over time is what get_wait_trend serves for one named type;
+                (collection, LCK type) — every type the server had ever waited on, at every collection, mostly
+                zero — so the payload grew with the number of lock types and the window, and a
+                week was megabytes. The per-type split over time is what get_wait_trend serves for one named type;
                 what this read owes is the family's shape and WHICH types made it, and the legend lists every
                 type that waited in the window, so no member is dropped to fit a top-N.
             */
@@ -1255,9 +1219,8 @@ public sealed class DarlingMcpBlockingTools
     }
 
     /// <summary>
-    /// #5244: the empty answers of get_blocking_trend carry <c>source: null</c> -- the same key a non-empty answer names its collector in,
-    /// and the value get_blocking_stats gives when its blocking series has no rows -- so a caller reads one shape for "which collector
-    /// answered" whether or not any collector did. Appended to the status envelope; the deadlock trend shares EmptyTrend and does not call this.
+    /// #5244: the empty answers of get_blocking_trend carry <c>source: null</c>, the key a non-empty answer names its collector in and
+    /// the value get_blocking_stats gives for no rows. Appended to the status envelope. The deadlock trend shares EmptyTrend and does not call this.
     /// </summary>
     private static string WithNullSource(string statusAnswer)
     {
@@ -1267,19 +1230,11 @@ public sealed class DarlingMcpBlockingTools
     }
 
     /// <summary>
-    /// The empty answer both per-minute trends give, and the whole point of #2485: <c>trend: []</c> is the
-    /// same bytes on a server that had no blocking and on one that collected nothing, and an agent holding
-    /// only the JSON cannot tell a clean bill of health from a hole in coverage.
-    ///
-    /// <para>Two statuses, picked by the denominator rather than by the edge rows. <c>empty</c> means captures
-    /// ran in this window and none of them saw the event -- a real all-clear, bounded by the sampling
-    /// interval. <c>unavailable</c> means no capture ran, so the window says nothing either way; the
-    /// existence probe then separates a server that has never collected this at all from one with a GAP,
-    /// because "check that collection is running" and "widen the window" are different next moves.</para>
-    ///
-    /// <para><paramref name="hints"/> carries the per-collector run counts. A count of three events means
-    /// something different in a window of 60 captures than in a window of 4, and the caller cannot supply
-    /// that number itself. Lite's twin returns the SAME sentences word for word.</para>
+    /// The empty answer both per-minute trends give (#2485): <c>trend: []</c> looks the same with no blocking and no collection.
+    /// <para><c>empty</c> means captures ran and none saw the event, an all-clear bounded by the sampling interval.
+    /// <c>unavailable</c> means no capture ran, and the existence probe separates never collected from a gap.</para>
+    /// <para><paramref name="hints"/> carries the per-collector run counts, since a count means something only against them.
+    /// Lite's twin returns the same sentences.</para>
     /// </summary>
     private static async Task<string> EmptyTrend(
         /* SINGULAR ("blocking", "deadlock"): it is the subject of "No {subject} was recorded". */

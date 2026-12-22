@@ -121,6 +121,9 @@ public sealed class ObjectUsageAnsweredFromTests : IClassFixture<SharedDuckDbFix
     private static string? AnsweredFrom(JsonElement reply) =>
         reply.GetProperty("coverage")[0].GetProperty("tables").GetProperty("answered_from").GetString();
 
+    private static int DaySums(JsonElement reply) =>
+        reply.GetProperty("coverage")[0].GetProperty("tables").GetProperty("day_sums").GetInt32();
+
     /// <summary>The Information lines the slow reads of <c>get_object_usage</c> wrote since the last drain.</summary>
     private static List<string> SlowReadLines() =>
         AppLogger.DrainBufferedLines()
@@ -151,6 +154,28 @@ public sealed class ObjectUsageAnsweredFromTests : IClassFixture<SharedDuckDbFix
         Assert.Equal("chain", row.AnsweredFrom);
         Assert.Equal("get_object_usage", row.Tool);
         AssertPhasesAreKept(row);
+    }
+
+    [Fact]
+    public async Task AWindowSaysHowManyOfItsDaysCameFromTheSums_AndZeroWhileNoneAreBuilt()
+    {
+        for (var d = 1; d <= 6; d++)
+        {
+            var at = DateTime.SpecifyKind(Now.Date.AddDays(-d).AddHours(3), DateTimeKind.Unspecified);
+            await InsertStatementAsync(at, queryId: d, intervalId: 100 + d, executions: 5, intervalStart: at, text: "select 1 from dbo.Orders");
+        }
+
+        var (beforeBuild, _) = await CallWithRowAsync(10);
+        Assert.Equal(0, DaySums(beforeBuild));
+
+        await ObjectUsageDaySums.BuildAsync(_duckDb, logger: null, maxDays: 100, nowUtc: Now, cancellationToken: TestContext.Current.CancellationToken);
+        var (afterBuild, _) = await CallWithRowAsync(10);
+
+        Assert.Equal(6, DaySums(afterBuild));
+        /* #12565: the reply says how many days the window holds beside how many came from the sums. */
+        var tables = afterBuild.GetProperty("coverage")[0].GetProperty("tables");
+        Assert.Equal(6, tables.GetProperty("day_sums_of").GetInt32());
+        Assert.False(beforeBuild.GetProperty("coverage")[0].GetProperty("tables").TryGetProperty("day_sums_of", out _));
     }
 
     [Fact]

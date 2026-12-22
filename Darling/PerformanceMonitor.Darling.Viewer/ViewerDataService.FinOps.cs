@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitor.Darling.Storage.FinOps;
@@ -217,10 +218,8 @@ public sealed class UtilizationEfficiencyRow
     };
 
     /// <summary>
-    /// False when the 24-hour window held no CPU sample at all. The row's <see cref="ProvisioningStatus"/> is then
-    /// the empty no-verdict value, and <see cref="P95CpuPct"/> is a 0 that came from nothing rather than from a
-    /// measured idle server. The right-sizing rules read this so a server that sent no CPU sample is not told to
-    /// shrink.
+    /// False when the 24-hour window held no CPU sample. <see cref="ProvisioningStatus"/> is then empty and <see cref="P95CpuPct"/> is a 0
+    /// from nothing, not a measured idle server, so the right-sizing rules must not tell the server to shrink.
     /// </summary>
     public bool HasCpuSample => ProvisioningStatus.Length > 0;
 
@@ -260,11 +259,9 @@ public sealed class UtilizationEfficiencyRow
         CurrentWorkersCount, CpuCount, EngineEdition, ProvisioningStatus);
 
     /// <summary>
-    /// The health score for these figures: CPU p95, the buffer pool's share of physical memory, and free storage. The memory
-    /// term reads <see cref="PhysicalMemoryMb"/> and <see cref="BufferPoolMb"/>, which come from <c>memory_stats</c>. On an Azure
-    /// SQL Database those are the database's own (its memory limit, not the host's RAM), so the memory term is worked the same way
-    /// on every edition. A window with no CPU sample (<see cref="HasCpuSample"/> false) leaves the CPU term out: its p95 is a 0
-    /// that came from nothing, and scoring that 0 would hand the server a full 100.
+    /// The health score from CPU p95, the buffer pool's share of physical memory (<see cref="PhysicalMemoryMb"/>, <see cref="BufferPoolMb"/>
+    /// from <c>memory_stats</c>, which are the database's own on an Azure SQL Database) and free storage. A window with no CPU sample
+    /// (<see cref="HasCpuSample"/> false) leaves the CPU term out, because scoring its 0 would give the server a full 100.
     /// </summary>
     public int ComputeHealthScore()
     {
@@ -333,10 +330,9 @@ public sealed class ApplicationConnectionRow
     public DateTime LastSeenUtc { get; set; }
 
     /// <summary>
-    /// The clock of the server these rows are for, stamped by the loader (#4766): its collected clock, else the viewer
-    /// machine's offset (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/>), the rule every list row uses. The
-    /// FinOps tab loads the server it is opened for, which need not be the server tab that is active, so the times read
-    /// that server's wall time in Server mode. Null (a row built without one) falls back to the active server's.
+    /// The clock of the server these rows are for, stamped by the loader (#4766): its collected clock, else the viewer machine's offset
+    /// (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/>). The FinOps tab can show a server other than the active tab's.
+    /// Null falls back to the active server's.
     /// </summary>
     public ServerClock? Clock { get; set; }
 
@@ -355,10 +351,8 @@ public sealed class ApplicationConnectionRow
     };
 
     /// <summary>
-    /// What the First Seen and Last Seen columns show (#4766): the instant in the display mode on the row's server's clock,
-    /// with its UTC offset added in the repeated autumn hour
-    /// (<see cref="ViewerTimeHelper.FormatForDisplay(DateTime, TimeZoneInfo, string)"/>). The columns bind these
-    /// and sort by <see cref="FirstSeenLocal"/> and <see cref="LastSeenLocal"/>, so the order stays chronological.
+    /// What the First Seen and Last Seen columns show (#4766): the instant in the display mode on the row's server's clock, with its
+    /// UTC offset added in the repeated autumn hour. The columns sort by <see cref="FirstSeenLocal"/> and <see cref="LastSeenLocal"/>.
     /// </summary>
     public string FirstSeenText => ViewerTimeHelper.FormatForDisplay(FirstSeenUtc, DisplayZoneNow(Clock), "yyyy-MM-dd HH:mm");
     public string LastSeenText => ViewerTimeHelper.FormatForDisplay(LastSeenUtc, DisplayZoneNow(Clock), "yyyy-MM-dd HH:mm");
@@ -376,10 +370,9 @@ public sealed class DatabaseSizeRow
     public string FileName { get; set; } = "";
 
     /// <summary>
-    /// The file's allocated size. Null for the LOG file of an Azure SQL Database Hyperscale database: that log
-    /// lives in the log service, so the size <c>sys.database_files</c> reports is not storage the database holds
-    /// or pays for. The grid shows <see cref="HyperscaleLogSize.Display"/> for it, and <see cref="AllocatedTotalMb"/>
-    /// leaves it out of every allocated total. Lite's <c>DatabaseSizeRow</c> is the twin of this.
+    /// The file's allocated size. Null for the LOG file of an Azure SQL Database Hyperscale database: that log lives in the log service,
+    /// so <c>sys.database_files</c> reports storage the database neither holds nor pays for. The grid shows <see cref="HyperscaleLogSize.Display"/>
+    /// and <see cref="AllocatedTotalMb"/> leaves it out. Lite's <c>DatabaseSizeRow</c> is the twin.
     /// </summary>
     public decimal? TotalSizeMb { get; set; }
     public decimal? UsedSizeMb { get; set; }
@@ -425,11 +418,9 @@ public sealed class DatabaseSizeRow
             : CountText.Plural(rows.Count, "file");
     }
 
-    /// <summary>The caption under the Allocated vs Used chart, or null when none of its bars needs one. The chart
-    /// draws only <paramref name="barDatabases"/> (the top few by size), so only a database with a bar is named: one
-    /// that has the row for another database on an Azure SQL Database server, or one whose log file has no size (the
-    /// Hyperscale log service). The names keep the order of the bars, and the words are
-    /// <see cref="AzureSiblingDatabaseSize.ChartCaption"/>'s, shared with Darling.</summary>
+    /// <summary>The caption under the Allocated vs Used chart, or null when no bar needs one. Only a database with a bar
+    /// (<paramref name="barDatabases"/>) is named: one whose row is for another database on an Azure SQL Database server, or whose log
+    /// file has no size (the Hyperscale log service). Names keep bar order, and the words are <see cref="AzureSiblingDatabaseSize.ChartCaption"/>'s.</summary>
     public static string? ChartCaption(IEnumerable<DatabaseSizeRow> rows, IEnumerable<string> barDatabases)
     {
         var siblings = new HashSet<string>(StringComparer.Ordinal);
@@ -469,9 +460,8 @@ public sealed class DatabaseSizeRow
 }
 
 /// <summary>
-/// One server's inventory row (Server Inventory sub-tab), from the collected <c>server_properties</c>
-/// table (Lite used a LIVE query — the headless viewer can't reach the target). The fields the collector
-/// does not persist (start time / host OS / AG replica role) and the FinOps cost attribution are dropped.
+/// One server's inventory row, from the collected <c>server_properties</c> table (Lite queries live, which the headless viewer cannot).
+/// The fields the collector does not persist (start time, host OS, AG replica role) and the FinOps cost attribution are dropped.
 /// </summary>
 public sealed class ServerPropertyRow
 {
@@ -509,6 +499,7 @@ public sealed class ServerPropertyRow
         HardwareUnavailableReason = dto.HardwareUnavailableReason,
         SocketCount = dto.SocketCount,
         CoresPerSocket = dto.CoresPerSocket,
+        VirtualMachineType = dto.VirtualMachineType,
         IsHadrEnabled = dto.IsHadrEnabled,
         IsClustered = dto.IsClustered,
         /* #2359: the CONFIG SNAPSHOT time, not a freshness heartbeat. */
@@ -531,6 +522,8 @@ public sealed class ServerPropertyRow
     public long? PhysicalMemoryMb { get => FinOpsInventoryFigures.PhysicalMemoryMb(EngineEdition, _physicalMemoryMb); set => _physicalMemoryMb = value ?? 0L; }
     public int? SocketCount { get => FinOpsInventoryFigures.SocketCount(EngineEdition, _socketCount); set => _socketCount = value; }
     public int? CoresPerSocket { get => FinOpsInventoryFigures.CoresPerSocket(EngineEdition, _coresPerSocket); set => _coresPerSocket = value; }
+    /// <summary><c>sys.dm_os_sys_info.virtual_machine_type_desc</c>, which the license warning reads. Null when not collected.</summary>
+    public string? VirtualMachineType { get; set; }
     /// <summary>The server's LOCAL start clock (sys.dm_os_sys_info), stored verbatim. The grid shows <see cref="StartTimeText"/>.</summary>
     public DateTime? SqlServerStartTime { get; set; }
 
@@ -543,15 +536,9 @@ public sealed class ServerPropertyRow
     public string? TimeZoneId { get; set; }
 
     /// <summary>
-    /// When this server's CONFIG SNAPSHOT was taken — not a freshness heartbeat (#2359).
-    ///
-    /// <para><c>server_properties</c> ships with <c>FrequencyMinutes 0</c>, which the schedule table defines as
-    /// "collect once on server load only (config snapshots)". So this is effectively the last time the service
-    /// loaded this server, and on an install that has been up for a week every actively-monitored server shows a
-    /// week-old value. It was called <c>LastUpdated</c>, which invited exactly the reading that made it a bug
-    /// report: an operator sees a days-old date and concludes collection is broken.</para>
-    ///
-    /// <para><see cref="LastCollected"/> is the value that answers the question people were actually asking.</para>
+    /// When this server's CONFIG SNAPSHOT was taken, not a freshness heartbeat (#2359). <c>server_properties</c> has <c>FrequencyMinutes 0</c>
+    /// (collect once on server load), so this is the last time the service loaded the server. <see cref="LastCollected"/> answers
+    /// "is collection working".
     /// </summary>
     public DateTime? InventoryAsOf { get; set; }
 
@@ -562,9 +549,8 @@ public sealed class ServerPropertyRow
     public DateTime? InventoryAsOfUtc { get; set; }
 
     /// <summary>
-    /// What the Inventory As Of column shows (#4766): the instant in the display mode, with its UTC offset added in the
-    /// repeated autumn hour, and nothing for a server with no snapshot. The column binds this and sorts by
-    /// <see cref="InventoryAsOf"/>.
+    /// What the Inventory As Of column shows (#4766): the instant in the display mode, with its UTC offset added in the repeated
+    /// autumn hour, and nothing for a server with no snapshot. The column sorts by <see cref="InventoryAsOf"/>.
     /// </summary>
     public string InventoryAsOfText => InventoryAsOfUtc.HasValue ? ZoneLabelledText(InventoryAsOfUtc.Value) : "";
 
@@ -577,11 +563,9 @@ public sealed class ServerPropertyRow
             ViewerTimeHelper.CurrentDisplayMode, Clock ?? ViewerTimeHelper.ActiveServerClock, naiveUtc);
 
     /// <summary>
-    /// What the Start Time column shows (#8634). <see cref="SqlServerStartTime"/> is the server's own wall clock, so it is moved to its UTC
-    /// instant by the zone collected with it (the way <see cref="UptimeSecondsAt"/> does) and worded like the other two time columns: the
-    /// display mode's zone, with the server's offset after it in Server Time. A row with neither a zone id nor an offset has no zone to
-    /// move it by or to name, so its clock reading is shown as it was stored, with no label. The column sorts by
-    /// <see cref="SqlServerStartTime"/>.
+    /// What the Start Time column shows (#8634). <see cref="SqlServerStartTime"/> is the server's own wall clock, so it moves to UTC by the
+    /// zone collected with it (as <see cref="UptimeSecondsAt"/> does) and is worded like the other two time columns. A row with neither a
+    /// zone id nor an offset is shown as stored, with no label. The column sorts by <see cref="SqlServerStartTime"/>.
     /// </summary>
     public string StartTimeText => SqlServerStartTime is not { } start
         ? ""
@@ -590,17 +574,15 @@ public sealed class ServerPropertyRow
             : ZoneLabelledText(ServerClock.Resolve(TimeZoneId, UtcOffsetMinutes).ToUtc(start));
 
     /// <summary>
-    /// The clock of THIS row's server, stamped by the loader (#4766): its collected clock, else the viewer machine's
-    /// offset (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/>). Server Inventory is one row per server, so each
-    /// row's times read its own server's wall time in Server mode and not the active server tab's. Null (a row built
-    /// without one) falls back to the active server's.
+    /// The clock of THIS row's server, stamped by the loader (#4766): its collected clock, else the viewer machine's offset
+    /// (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/>). Each row reads its own server's wall time in Server mode.
+    /// Null falls back to the active server's.
     /// </summary>
     public ServerClock? Clock { get; set; }
 
     /// <summary>
-    /// The newest collection of ANY kind for this server — <c>MAX(collection_time)</c> across
-    /// <c>v_collection_log</c>, the same signal <c>list_servers</c> and the Overview cards use (#2359). This is
-    /// the real freshness heartbeat, and it moves every sweep.
+    /// The newest collection of ANY kind for this server: <c>MAX(collection_time)</c> across <c>v_collection_log</c>, the signal
+    /// <c>list_servers</c> and the Overview cards use (#2359). It is the freshness heartbeat and moves every sweep.
     /// </summary>
     public DateTime? LastCollected { get; set; }
 
@@ -616,13 +598,9 @@ public sealed class ServerPropertyRow
     public string AgReplicaRole { get; set; } = "Standalone";
 
     /// <summary>
-    /// Whether this server is still being monitored (#2359). Server Inventory deliberately lists every
-    /// REGISTERED server, and a registered-but-disabled one keeps the <see cref="InventoryAsOf"/> it had when
-    /// monitoring stopped — accurate, and read by everyone as a broken freshness column.
-    ///
-    /// <para>Disabled rows are kept rather than filtered: this is the FinOps tab, and a decommissioned
-    /// server's cost history is exactly what someone opens it to look at. Dropping them would trade a
-    /// confusing grid for a lying one.</para>
+    /// Whether this server is still being monitored (#2359). Server Inventory lists every REGISTERED server, and a disabled one keeps
+    /// the <see cref="InventoryAsOf"/> from when monitoring stopped. Disabled rows stay because a decommissioned server's cost history
+    /// is what the FinOps tab is opened for.
     /// </summary>
     public bool IsEnabled { get; set; } = true;
 
@@ -637,15 +615,9 @@ public sealed class ServerPropertyRow
     public string? ProvisioningStatus { get; set; }
 
     /// <summary>
-    /// Non-alarming note when this server's hardware inventory (CPU, memory, sockets) is absent, with the reason.
-    /// Null when hardware is present, which is the normal case.
-    ///
-    /// <para>Lite's twin (<c>LocalDataService.FinOps.ServerProperties</c>) sets this by catching the
-    /// <c>SqlException</c> from its own live <c>sys.dm_os_sys_info</c> read. The viewer cannot: it reads the
-    /// collected store, not the target, so the permission failure happened in the collector minutes or hours
-    /// earlier and is only visible here as NULL hardware columns. Distinguishing "unknown" from a real zero is
-    /// what #1663 made possible — before it, a login without VIEW SERVER STATE lost the ENTIRE server_properties
-    /// row, so there was nothing to annotate.</para>
+    /// Non-alarming note when this server's hardware inventory (CPU, memory, sockets) is absent, with the reason. Null when present.
+    /// Lite's twin catches the <c>SqlException</c> from its live <c>sys.dm_os_sys_info</c> read. The viewer reads the collected store,
+    /// so a collector permission failure shows up only as NULL hardware columns (#1663).
     /// </summary>
     public string? HardwareUnavailableReason
     {
@@ -662,11 +634,10 @@ public sealed class ServerPropertyRow
     /// "10d" before "2d". Null when the start time is unknown.</summary>
     public double? UptimeSeconds => UptimeSecondsAt(DateTime.UtcNow);
 
-    /// <summary>The uptime at <paramref name="utcNow"/>. The start time is the SERVER's local clock, so it is moved to UTC by the server's
-    /// own zone (<see cref="ServerClock"/>, #4766) before it meets a UTC instant: the offset in force at the start, not the one stored
-    /// when the service last loaded, which differs after a daylight saving change. Subtracting it from the viewer's own local clock was
-    /// wrong by the zone difference (#7176). Null when the start is unknown or the row has neither a zone id nor an offset: an uptime
-    /// built on a guessed zone would be as wrong as the old one.</summary>
+    /// <summary>The uptime at <paramref name="utcNow"/>. The start time is the SERVER's local clock, so it moves to UTC by the server's
+    /// own zone (<see cref="ServerClock"/>, #4766) using the offset in force at the start, which differs from the stored one after a
+    /// daylight saving change. The viewer's local clock would be wrong by the zone difference (#7176). Null when the start is unknown or
+    /// the row has neither a zone id nor an offset, because a guessed zone gives a wrong uptime.</summary>
     internal double? UptimeSecondsAt(DateTime utcNow) =>
         SqlServerStartTime is { } start && (UtcOffsetMinutes is not null || !string.IsNullOrWhiteSpace(TimeZoneId))
             ? Math.Max(0d, (utcNow - ServerClock.Resolve(TimeZoneId, UtcOffsetMinutes).ToUtc(start)).TotalSeconds)
@@ -691,7 +662,8 @@ public sealed class ServerPropertyRow
     public string? ProvisioningNote => string.IsNullOrEmpty(ProvisioningStatus) ? ProvisioningVerdict.NoStatusNote : null;
 
     /// <summary>License-limit warning for Standard edition (CPU/RAM caps). Same math as Lite.</summary>
-    public string? LicenseWarning => FinOpsInventoryFigures.LicenseWarning(Edition, EngineEdition, _cpuCount, _physicalMemoryMb);
+    public string? LicenseWarning => FinOpsInventoryFigures.LicenseWarning(Edition, EngineEdition,
+        StandardEditionLicenseWarning.MajorVersionOf(ProductVersion), _cpuCount, _socketCount, _coresPerSocket, VirtualMachineType, _physicalMemoryMb);
 
     /// <summary>The Server Inventory health score, or null when the last 24 hours hold no CPU sample for the server or it has no memory
     /// sample: the grid says which (<see cref="HealthDisplay"/>), not a score built from the memory and storage defaults (<see cref="FinOpsUtilizationFigures.HealthScore(bool, decimal, int, int, decimal)"/>).</summary>
@@ -753,10 +725,8 @@ public sealed class StorageGrowthRow
 }
 
 /// <summary>Database with zero query executions over the window (Optimization sub-tab).
-/// <see cref="LastExecutionTime"/> is <c>query_stats.last_execution_time</c>, the monitored server's own
-/// wall clock, and <c>GetIdleDatabasesAsync</c> reads it VERBATIM — see that read's own comment for why,
-/// and for the contrast with the collection_time-derived timestamps in the same port. The grid binds it
-/// directly with a XAML <c>StringFormat</c>, so no renderer sees it in either SKU.</summary>
+/// <see cref="LastExecutionTime"/> is <c>query_stats.last_execution_time</c>, the monitored server's own wall clock, which
+/// <c>GetIdleDatabasesAsync</c> reads verbatim (see its comment). The grid binds it with a XAML <c>StringFormat</c>.</summary>
 public sealed class IdleDatabaseRow
 {
     public string DatabaseName { get; set; } = "";
@@ -1018,13 +988,9 @@ public sealed class IndexLockingRow
     public string IndexTypeDesc { get; set; } = "";
 
     /// <summary>
-    /// <c>schema.table</c> for the Locking &amp; Contention grid's Table column (#3576). The grid used to bind
-    /// the bare <see cref="TableName"/>, which is ambiguous the moment two schemas hold a table of the same
-    /// name — routine on Azure SQL DB, where per-tenant or per-environment schemas are the usual pattern — so
-    /// two different <c>Orders</c> tables read as one. One computed string (rather than a converter or a second
-    /// column) so the column sorts, filters, and CSV-exports on the qualified name as a unit. Falls back to the
-    /// bare name when the schema is empty, the same shape as <c>ProcedureStatsRow.FullName</c>. Mirrors Lite's
-    /// <c>IndexLockingRow.FullName</c> exactly.
+    /// <c>schema.table</c> for the Locking &amp; Contention grid's Table column (#3576), because two schemas can hold a table of the
+    /// same name (routine on Azure SQL DB). One computed string so the column sorts, filters and exports on the qualified name.
+    /// Falls back to the bare name when the schema is empty. Mirrors Lite's <c>IndexLockingRow.FullName</c>.
     /// </summary>
     public string FullName => string.IsNullOrEmpty(SchemaName) ? TableName : $"{SchemaName}.{TableName}";
 
@@ -1043,9 +1009,8 @@ public sealed class IndexLockingRow
     public long PageIoLatchWaitCount { get; set; }
 
     /// <summary>
-    /// Per-column 0..1 log color-scale intensities for the four *_wait_in_ms cells (#1138 §3B). Set by the
-    /// loader after fetch via <see cref="PerformanceMonitor.Common.FinOpsHeatmapBuilder.ColumnLogIntensities"/>;
-    /// bound to the cell background through HeatIntensityToBrushConverter. Not from the database.
+    /// Per-column 0..1 log color-scale intensities for the four *_wait_in_ms cells (#1138). Set by the loader via
+    /// <see cref="PerformanceMonitor.Common.FinOpsHeatmapBuilder.ColumnLogIntensities"/> and bound by HeatIntensityToBrushConverter. Not from the database.
     /// </summary>
     public double RowLockHeat { get; set; }
     public double PageLockHeat { get; set; }

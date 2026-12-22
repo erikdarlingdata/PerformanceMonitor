@@ -13,19 +13,16 @@ using System.Text;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one rule every path that takes a server's display name, host, database or login applies to the text (#9787). None of
-/// the four holds a character that would start what reads as a second entry in a log, a drift warning or a printed command,
-/// or change what a reader sees: a C0 or C1 control character (line feed, carriage return, tab and DEL included), U+2028 or
-/// U+2029, a bidirectional embedding, override or isolate (U+202A to U+202E, U+2066 to U+2069), or an invisible tag
-/// character (U+E0000 to U+E007F). The rest of the Unicode format category is accepted: the zero-width joiner and
-/// non-joiner are part of ordinary words in Persian and several Indic scripts, and the left-to-right and right-to-left marks
-/// are part of Hebrew and Arabic text, so a real database or login can hold one. The web add and edit routes, the MCP
-/// <c>add_servers</c> and <c>edit_server</c> tools, the command-line add, the Darling Viewer's save and Lite's add paths all
-/// call <see cref="Refusal"/>, so every surface refuses alike.
+/// The one rule every path that takes a server's display name, host, database or login applies to the text (#9787).
+/// None of the four holds a character that would start what reads as a second entry in a log, a drift warning or a
+/// printed command, or change what a reader sees: a C0 or C1 control character (DEL included), U+2028, U+2029, a
+/// bidirectional embedding, override or isolate (U+202A to U+202E, U+2066 to U+2069), or a tag character (U+E0000 to
+/// U+E007F). The rest of the Unicode format category is accepted: the zero-width joiner and non-joiner are part of
+/// ordinary words in Persian and several Indic scripts, and the left-to-right and right-to-left marks are part of
+/// Hebrew and Arabic text. Every add and edit surface calls <see cref="Refusal"/>, so all refuse alike.
 ///
-/// <para>A row saved before the rule existed can still hold one. <see cref="Escape"/> writes a value into a log line or a
-/// printed line with every control and format character as visible <c>\uXXXX</c> text, so an accepted joiner or mark is
-/// visible there too.</para>
+/// <para>A row saved before the rule can still hold one. <see cref="Escape"/> writes a value into a log or printed
+/// line with every control and format character as visible <c>\uXXXX</c> text.</para>
 /// </summary>
 public static class ServerFieldText
 {
@@ -58,9 +55,9 @@ public static class ServerFieldText
     public static bool HasRefusedCharacter(string? value) => Any(value, refused: true);
 
     /// <summary>
-    /// Null when <paramref name="value"/> may be saved as <paramref name="field"/>, otherwise the one sentence to refuse with.
-    /// It names the field and the character class and never repeats the value. Null or blank text is not this rule's business
-    /// (callers refuse a missing value themselves), so it returns null.
+    /// Null when <paramref name="value"/> may be saved as <paramref name="field"/>, otherwise the one sentence to refuse
+    /// with. It names the field and the character class and never repeats the value. Null or blank text returns null
+    /// (callers refuse a missing value themselves).
     /// </summary>
     public static string? Refusal(string field, string? value) =>
         HasRefusedCharacter(value)
@@ -77,9 +74,9 @@ public static class ServerFieldText
         ?? Refusal("username", username);
 
     /// <summary>
-    /// <paramref name="value"/> as text that is safe on one log or printed line: every character <see cref="IsControl(Rune)"/>
-    /// names is written as <c>\uXXXX</c>, or <c>\UXXXXXXXX</c> outside the Basic Multilingual Plane, and every other
-    /// character, a lone surrogate included, is left as it is. Null is the empty string.
+    /// <paramref name="value"/> as text that is safe on one log or printed line: every character
+    /// <see cref="IsControl(Rune)"/> names is written as <c>\uXXXX</c> (<c>\UXXXXXXXX</c> outside the Basic
+    /// Multilingual Plane), and every other character, a lone surrogate included, is left as it is. Null is empty.
     /// </summary>
     public static string Escape(string? value)
     {

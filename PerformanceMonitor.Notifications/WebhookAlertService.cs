@@ -23,21 +23,9 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Sends alert notifications to Microsoft Teams, Slack, and/or a generic JSON endpoint via webhooks.
-/// Color-coded accent bars match the existing email alert severity mapping.
+/// Sends alerts to Microsoft Teams, Slack and/or a generic JSON endpoint, shared by Lite and Dashboard.
 /// <para>
-/// Shared between Lite and Dashboard (Plan E E3c). Per-app branding (edition label +
-/// optional snooze hint) arrives via <see cref="AlertBranding"/>; credentials live in
-/// each app's settings adapter (<see cref="IAlertSettings"/>) — this service carries no
-/// credential storage of its own. The Dashboard-only <c>Current</c> handle and the
-/// MCP/health surfaces stay app-side: Dashboard keeps a reference to the injected
-/// instance.
-/// </para>
-/// <para>
-/// The generic channel (#1506) is the deliberate answer to "run a script/exe when an alert fires":
-/// it drives arbitrary automation (PagerDuty, Opsgenie, n8n, a GitHub <c>repository_dispatch</c> that
-/// re-runs a workflow) through an operator-authored JSON body + headers, with no process-execution
-/// surface in a signed binary.
+/// The generic channel (#1506) posts an operator-authored body and headers, so a signed binary never runs a process.
 /// </para>
 /// </summary>
 public partial class WebhookAlertService
@@ -104,17 +92,10 @@ public partial class WebhookAlertService
         public string? LastError;
     }
 
-    /// <param name="historyStore">
-    /// Optional alert-history store used to seed the per-fingerprint webhook cooldown across an app
-    /// restart (#1145, mirroring the email seed #981). When null the cooldown is purely in-memory
-    /// (the pre-#1145 behavior, seeding disabled) — the test call sites pass null.
-    /// </param>
-    /// <param name="utcNow">
-    /// The clock the rendered payload stamps come from; defaults to <see cref="DateTime.UtcNow"/>. A fixed
-    /// clock makes two fan-outs render the same stamp by construction, which is what lets a caller compare
-    /// two independently-built payloads byte-for-byte (#3355). It does NOT feed the cooldown: whether an
-    /// incident is inside its window is a gating decision on real elapsed time, not a rendered value.
-    /// </param>
+    /// <param name="historyStore">Optional history store that seeds the per-fingerprint cooldown across a restart
+    /// (#1145). Null keeps it in memory.</param>
+    /// <param name="utcNow">Clock for payload stamps, so tests compare payloads byte for byte (#3355). The cooldown uses
+    /// real time.</param>
     public WebhookAlertService(
         IAlertSettings settings,
         AlertBranding branding,
@@ -152,59 +133,28 @@ public partial class WebhookAlertService
         _settings.PagerDutyEnabled && !string.IsNullOrWhiteSpace(_settings.PagerDutyRoutingKey);
 
     /// <summary>
-    /// Whether any webhook channel is configured, so a caller can tell "no channel is set up" from "a
-    /// channel is set up and this alert did not go out". Answers from configuration only — it never
-    /// consults a cooldown and never attempts anything.
-    ///
-    /// <para>#3598: a route can configure a channel the parent row does not have (a paging key on the
-    /// <c>performance</c> route alone is how "only pages page" is spelled), so an enabled route carrying any
-    /// webhook destination counts as configured too. Still configuration-only: whether THIS alert's family
-    /// resolves to that route is the fan-out's post-cooldown question, and an alert that resolves to nothing
-    /// reports <see cref="WebhookFanoutResult.NotAttempted"/> from there.</para>
+    /// Whether any webhook channel is configured, so a caller can tell "no channel is set up" from "a channel is set
+    /// up and this alert did not go out". Configuration only: it never consults a cooldown.
+    /// <para>#3598: an enabled route carrying any webhook destination counts as configured, since a route can add a
+    /// channel the parent row lacks.</para>
     /// </summary>
     public bool AnyWebhookConfigured =>
         TeamsConfigured || SlackConfigured || GenericConfigured || PagerDutyConfigured
         || NotificationRouter.AnyRouteConfiguresAWebhook(_settings.NotificationRoutes);
 
     /// <summary>
-    /// Sends webhook alerts to all configured channels (Teams and/or Slack).
-    /// Respects the email cooldown setting for throttling. Throws only the caller's own cancellation.
+    /// Sends webhook alerts to all configured channels, under the email cooldown. Throws only the caller's cancellation.
     /// </summary>
-    /// <param name="detailText">
-    /// #3297: the alert's flat prose detail. Resolved ONCE here, the same way <c>triageUrl</c> below is
-    /// and for the same reason — all four channels must carry the same text for the same firing, and a
-    /// per-channel resolution would be four places for one of them to drift or be forgotten. #3313 moved
-    /// that resolution INTO <see cref="IncidentDeliveryFilter.ForDelivery"/>, which is still this one
-    /// place: the prose and the rendered incident set are two halves of one answer, and the prose has to
-    /// be resolved against the alert's own context rather than the filtered copy.
-    /// </param>
-    /// <param name="displayName">
-    /// #3303: the human-facing name a custom rule carries, rendered in the Teams/Slack titles and the
-    /// PagerDuty summary in place of <paramref name="metricName"/>. Null/empty (every built-in alert)
-    /// renders the metric name unchanged. Never reaches the generic channel — see that branch below.
-    /// </param>
-    /// <param name="deliveryMode">
-    /// #3430: the effective <see cref="AlertNotificationMode"/> the caller resolved for this alert's server,
-    /// which decides whether the per-metric repeat ceiling applies. <see cref="AlertNotificationMode.Summary"/>
-    /// aggregates; <see cref="AlertNotificationMode.PerEvent"/> does not, because that mode exists so
-    /// downstream automation gets one message per distinct incident and can count recurrences on the #1140
-    /// fingerprint. <c>null</c> — the default, and what the deprecated Dashboard shell and the test call sites
-    /// pass — also does not aggregate: a mode nobody stated is not Summary, and the direction that costs a
-    /// post is preferable to the direction that costs an announcement.
-    /// </param>
-    /// <param name="cancellationToken">
-    /// #4752: cancels the posts in flight, so a service that is stopping does not wait out an endpoint that
-    /// never answers. A cancel from this token is a stop request and not a failed delivery, so it comes out of
-    /// this method as the <see cref="OperationCanceledException"/> it is: no channel is recorded
-    /// <see cref="AlertChannelOutcome.Failed"/> and no channel's failure count moves, and the deliverer's
-    /// shutdown path writes no history row for it. It is the only exception this method throws. A post that
-    /// merely times out is different: it ends as that channel's recorded <see cref="AlertChannelOutcome.Failed"/>.
-    /// Optional so every caller that has no token to give compiles unchanged.
-    /// </param>
-    /// <param name="investigationJson">
-    /// #5821: the generic channel's <c>{{investigation_json}}</c> value, composed and masked by the caller; null renders
-    /// the token empty. No other channel reads it.
-    /// </param>
+    /// <param name="detailText">#3297: the flat prose detail, resolved once (<see cref="IncidentDeliveryFilter.ForDelivery"/>,
+    /// #3313) from the unfiltered context so all channels carry the same text.</param>
+    /// <param name="displayName">#3303: a custom rule's name for the Teams/Slack titles and PagerDuty summary, else
+    /// <paramref name="metricName"/>. Never reaches the generic channel.</param>
+    /// <param name="deliveryMode">#3430: the server's <see cref="AlertNotificationMode"/>.
+    /// <see cref="AlertNotificationMode.PerEvent"/> and null do not aggregate.</param>
+    /// <param name="cancellationToken">#4752: a cancel throws <see cref="OperationCanceledException"/> and records no
+    /// <see cref="AlertChannelOutcome.Failed"/> or history row. A post timeout is recorded Failed.</param>
+    /// <param name="investigationJson">#5821: the generic channel's <c>{{investigation_json}}</c>, composed and masked by
+    /// the caller. Null renders empty.</param>
     public async Task<WebhookFanoutResult> TrySendWebhookAlertsAsync(
         string metricName,
         string serverName,
@@ -255,11 +205,16 @@ public partial class WebhookAlertService
                freeze a snapshot, included). With the flag off, or PagerDuty unset or not routed for the
                metric, every key is the one dev has always used. */
             var autoResolveFlag = delivery.PagerDutyAutoResolve;
-            var pagerDutyAutoResolve = autoResolveFlag && route.PagerDuty.Destination is not null;
+            /* #12592: an AG replica is one incident for every server (#12577), but its trigger went to the key of the server that
+               saw the disconnect, so the reconnect is resolved at every other key too, whether or not this server routes to
+               PagerDuty itself. Empty for every other alert. */
+            var otherResolveKeys = OtherPagerDutyResolveKeys(delivery, metricName, context, autoResolveFlag, route.PagerDuty.Destination);
+            var pagerDutyAutoResolve = autoResolveFlag && (route.PagerDuty.Destination is not null || otherResolveKeys.Count > 0);
 
             /* Each AG replica is its own incident, so its cooldown window is its own too (Teams, Slack and the
-               generic webhook share it: one notice per replica per window). Null (not applying, not the AG
-               pair, or no identity) is the per-server key of today. The pair's other edge rides along so the
+               generic webhook share it: one notice per server and replica per window).
+               Null (not applying, not the AG pair, or no identity) is the per-server key.
+               The pair's other edge rides along so the
                history seed can tell which incident a stored send belongs to (#5469 restart case). */
             var cooldownScope = PairedReplicaScope(metricName, context, pagerDutyAutoResolve);
             string? pairedEdge = null;
@@ -436,7 +391,17 @@ public partial class WebhookAlertService
                 pagerDutySend = TrySendPagerDutyAlertAsync(delivery, autoResolveFlag, pagerDutyKey, metricName, serverName, deliveredCurrentValue, thresholdValue, serverId, renderContext, triageUrl, prose, nowUtc, displayName, dedupKeyOverride: pagerDutyDedupKey, cancellationToken: cancellationToken, postSpacing: spacing);
             }
 
-            var sends = new List<Task>(4);
+            var otherResolves = new List<Task<bool>>(otherResolveKeys.Count);
+            if (otherResolveKeys.Count > 0)
+            {
+                var sharedDedupKey = DerivePagerDutyDedupKey(serverId, metricName, renderContext, autoResolveFlag);
+                foreach (var otherKey in otherResolveKeys)
+                {
+                    otherResolves.Add(TrySendPagerDutyBareResolveAsync(delivery, otherKey, sharedDedupKey, metricName, cancellationToken));
+                }
+            }
+
+            var sends = new List<Task>(otherResolves);
             foreach (var send in new[] { teamsSend, slackSend, genericSend, pagerDutySend })
             {
                 if (send is not null)
@@ -499,6 +464,15 @@ public partial class WebhookAlertService
                 {
                     _cooldown.ClearMetric(serverId, recoveryOfFiring, cooldownScope);
                 }
+            }
+
+            /* #12592: with no PagerDuty route of its own, the other keys carried the only resolves, so a delivered one re-arms
+               the next outage as the send above does. Their outcome touches nothing else. */
+            if (route.PagerDuty.Destination is null
+                && otherResolves.Any(resolve => resolve.Result)
+                && AlertFamily.RecoveryPairs.TryGetValue(metricName, out var closedElsewhere))
+            {
+                _cooldown.ClearMetric(serverId, closedElsewhere, cooldownScope);
             }
 
             if (sent)
@@ -600,9 +574,8 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Sends a test notification to the generic endpoint. Returns null on success, error message on failure.
-    /// Surfaces a bad template / bad headers JSON as that error message, so the operator sees the problem in
-    /// the settings window instead of only in a log after the next real alert.
+    /// Sends a test notification to the generic endpoint. Returns null on success, error message on failure,
+    /// including a bad template or headers JSON.
     /// </summary>
     public static async Task<string?> SendTestGenericAsync(
         string webhookUrl,
@@ -684,42 +657,20 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// The failures in a row at which a webhook channel counts as failing (#4750). It is the count the
-    /// channels' own logging already turns on: each channel logs its first this-many failures in a row at
-    /// Error and after that only every 50th, so a channel that reaches it has gone quiet in the log while it
-    /// is still failing. Darling's "Notification Channel Failing" alert and Lite's tray notice both read
-    /// this constant, so the point where the log goes quiet and the point where the signal speaks cannot
-    /// drift apart.
+    /// The failures in a row at which a webhook channel counts as failing (#4750), the count at which the channels'
+    /// own logging goes quiet (first this-many at Error, then every 50th). Darling's "Notification Channel Failing"
+    /// alert and Lite's tray notice both read it.
     /// </summary>
     public const int FailingChannelThreshold = 3;
 
     /// <summary>
-    /// Every webhook destination's failures in a row (#4750), for the hosts' "a channel keeps failing" signal: a
-    /// destination can fail for weeks while another one delivers every alert. The COUNT only, deliberately not the
-    /// last error: a webhook error can carry the endpoint's URL, and a Slack or Teams webhook URL is the credential,
-    /// so nothing built from this can leak it. A destination that never failed, or that delivered since its last
-    /// failure, reads 0. Names are the <see cref="NotificationRouter"/> channel names.
-    ///
-    /// <para><b>One entry per destination.</b> The four webhook channels' settings-row destinations are always listed
-    /// (<see cref="WebhookChannelFailureCount.RouteId"/> null), and a route's destination is listed once a send has
-    /// gone to it. #8245: the Email channel is listed with them, as one entry with no route, because every route's
-    /// email goes through the one relay the settings row names and <see cref="EmailSendCore"/> counts its sends
-    /// here (<see cref="RecordEmailFailure"/>, <see cref="RecordEmailDelivered"/>); it is Configured while
-    /// <see cref="EmailSendCore.SmtpConfigured"/> holds, so a host's one read covers every channel an alert can leave by. Two routes can point one channel at two destinations, and a delivery to one says nothing about the
-    /// other, so each is counted and judged on its own, and a host keys its memory of what it announced by
-    /// <see cref="WebhookChannelFailureCount.Key"/>.</para>
-    ///
-    /// <para><b>A destination that is gone.</b> Turning a failing destination off is the expected response to the
-    /// signal, and a destination with nothing to send to can neither fail nor deliver, so its count would sit at its
-    /// last value until the process restarted and the signal would never close. Each entry therefore says whether
-    /// its destination is still <see cref="WebhookChannelFailureCount.Configured"/>: the settings row carries it
-    /// (enabled, with a URL or key), or its route still names it and can match
-    /// (<see cref="NotificationRouter.RouteConfiguresWebhookChannel"/>; Lite's routes are read from the cache, which
-    /// the dispatcher-thread status timer reaches without loading). A destination with none is returned with its
-    /// CURRENT count and Configured false, so the host can close what it announced, and is THEN forgotten: a
-    /// destination that is turned back on starts from zero, and does not raise the signal at once on a count from
-    /// before it was turned off. So the read is not idempotent for a destination that is gone: the second read of a
-    /// settings-row destination returns 0, and a route's destination is no longer listed.</para>
+    /// Every webhook destination's consecutive failures (#4750), count only: an error can carry the URL, which is the
+    /// credential.
+    /// <para>Settings destinations are always listed (<see cref="WebhookChannelFailureCount.RouteId"/> null), a route's
+    /// once sent to. #8245: Email is one entry, since every route uses one relay (<see cref="EmailSendCore"/>). Routes are
+    /// judged separately, keyed by <see cref="WebhookChannelFailureCount.Key"/>.</para>
+    /// <para>A destination that is not <see cref="WebhookChannelFailureCount.Configured"/> is returned once with Configured
+    /// false, then forgotten, so the read is not idempotent for it.</para>
     /// </summary>
     public IReadOnlyList<WebhookChannelFailureCount> GetChannelFailureCounts()
     {
@@ -761,45 +712,18 @@ public partial class WebhookAlertService
 }
 
 /// <summary>
-/// What <see cref="WebhookAlertService.TrySendWebhookAlertsAsync"/> did, in the
-/// <see cref="AlertChannelOutcome"/> vocabulary, with the first failing channel's error text.
-///
-/// <para><b>Why not a bool.</b> One bool for four channels made a failed post indistinguishable from a
-/// working cooldown in the alert log: both arrived as false with no error, and
-/// <see cref="AlertDelivery.FromFanout"/> had nothing to label them apart with. The error is the FIRST
-/// failure only, prefixed with its channel name — four channels and one string, so the alternative is a
-/// concatenation nobody reads, and one named endpoint is more actionable than four unnamed ones. Each
-/// channel's full failure history stays on its own consecutive-failure counter and health getter.</para>
+/// What <see cref="WebhookAlertService.TrySendWebhookAlertsAsync"/> did, with the first failing channel's error.
 /// </summary>
-/// <param name="Outcome">What happened, over the whole fan-out.</param>
-/// <param name="SendError">
-/// The first failing channel's error, prefixed with that channel's name. Non-null only on
-/// <see cref="AlertChannelOutcome.Failed"/>; a throttled or folded fan-out attempted nothing and so has
-/// nothing to report.
-/// </param>
-/// <param name="Route">
-/// #3598: where the fan-out resolved each channel to, for the deliverer to record on the history row. Set
-/// only when resolution happened — delivered, failed, or resolved-to-nothing — and null on the outcomes
-/// that never got that far (throttled, folded, nothing configured), which is the ledger's "no destination
-/// was consulted". Trailing and defaulted so every existing construction and pin compiles unchanged.
-/// </param>
-/// <param name="ChannelOutcomes">
-/// #4750: what each channel's send did, keyed by the <see cref="NotificationRouter"/> channel names, for the
-/// deliverer to record beside <paramref name="Route"/>. Set on the two outcomes that attempted a channel
-/// (delivered, or failed on every channel it tried) and null everywhere else. It holds the outcome only, never
-/// the error text: that text can name the endpoint's URL, and <paramref name="SendError"/> stays the one place
-/// the first failure's reason is written. Trailing and defaulted like <paramref name="Route"/>.
-/// </param>
-/// <param name="GenericDedupKey">
-/// #6718: the <c>{{dedup_key}}</c> the generic webhook's post rendered, from the #3313 delivery-filtered context. Set
-/// when the generic channel was attempted, null otherwise. The deliverer records it so the alert's resolution renders
-/// exactly this key. Trailing and defaulted like <paramref name="Route"/>.
-/// </param>
-/// <param name="PagerDutyDedupKey">
-/// The <c>dedup_key</c> the PagerDuty trigger carried, from the same filtered context and auto-resolve flag the trigger used.
-/// Set when PagerDuty was attempted, null otherwise. One trigger per fire, so one key. The deliverer records it so the
-/// resolve closes exactly the incident this trigger opened. Trailing and defaulted like <paramref name="Route"/>.
-/// </param>
+/// <param name="Outcome">The outcome over the whole fan-out.</param>
+/// <param name="SendError">The first failing channel's error, prefixed with its name. Only on
+/// <see cref="AlertChannelOutcome.Failed"/>.</param>
+/// <param name="Route">#3598: where each channel resolved to, for the history row. Null when never resolved.</param>
+/// <param name="ChannelOutcomes">#4750: per channel by <see cref="NotificationRouter"/> name, when one was attempted.
+/// Outcome only, never error text, which can name the URL.</param>
+/// <param name="GenericDedupKey">#6718: the <c>{{dedup_key}}</c> the generic post rendered (#3313 filtered context),
+/// null if not attempted. Recorded so the resolution renders the same key.</param>
+/// <param name="PagerDutyDedupKey">The trigger's <c>dedup_key</c>, null if not attempted. Recorded so the resolve
+/// closes the same incident.</param>
 public readonly record struct WebhookFanoutResult(
     AlertChannelOutcome Outcome,
     string? SendError,

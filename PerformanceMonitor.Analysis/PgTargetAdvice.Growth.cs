@@ -15,28 +15,20 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the object-growth family (filled by lane 38 of #3691). Value-stated from the trend fact — the
-/// database, its size at both ends of the lookback, the growth in bytes and (where computable) as a fraction of
-/// where it started, the slope per day, the straight-line days-to-double, the sample count and span, the instance
-/// total beside it — and the levers in prose with the counter-objective of each: the bloat question FIRST (growth
-/// that is dead space has the bloat card's remedies, and a storage decision made on it buys disk for nothing),
+/// Advice for the object-growth family (#3691). Value-stated from the trend fact, with the levers in prose and the
+/// counter-objective of each: the bloat question FIRST (growth that is dead space gets the bloat card's remedies),
 /// then retention / archival, then partitioning by time.
-///
-/// <para><b>What this card cannot say, and says it cannot.</b> Disk free space is NOT collected for a PostgreSQL
-/// target (the #3691 checklist's disk-free line is open), so no sentence here is "the disk fills on Tuesday" —
-/// days-to-double is a statement about the DATABASE at the lookback's slope, extrapolated in a straight line, and
-/// the card names the volume's headroom as the figure the operator must bring. A slope is not a forecast: a
-/// one-off load inside the lookback reads as the same bytes as a steady drift, and the anomaly beside this card is
-/// what tells the two apart.</para>
-///
-/// <para>Every bar the card quotes is measured (#4404: 14 days of the dogfood fleet, 2026-10-06) and the investigation says so;
-/// the <c>withheld</c> shapes — nothing sized, too few samples — get their own card, because a fact the role could
-/// not measure must never read as "no growth".</para>
 /// </summary>
+/// <remarks>
+/// Disk free space is not collected for a PostgreSQL target, so the card never says "the disk fills on Tuesday".
+/// Days-to-double is a straight-line extrapolation of the DATABASE at the lookback's slope, and the card names the
+/// volume's headroom as the figure the operator must bring. A slope is not a forecast: a one-off load reads as the
+/// same bytes as a steady drift, and the anomaly beside this card tells them apart.
+/// The quoted bars are measured (#4404). The <c>withheld</c> shapes (nothing sized, too few samples) get their own
+/// card, so an unmeasurable fact never reads as "no growth".
+/// </remarks>
 public static partial class PgTargetAdvice
 {
-    /* filled by lane 38 of #3691. */
-
     private static partial AdviceBlock? ComposeGrowth(string key, IReadOnlyDictionary<string, Fact> factsByKey) => key switch
     {
         PgTargetFactKeys.DatabaseGrowth => ComposeDatabaseGrowth(factsByKey),

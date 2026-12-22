@@ -60,25 +60,19 @@ public sealed class DarlingMcpPgXminTools
     };
 
     /// <summary>
-    /// Whether a session holder's <c>detail</c> says the backend is idle in transaction (aborted or not). The collector
-    /// writes <c>state=… application=… xact_start=… query_start=…</c> for the session source, so the state is read off
-    /// that text; no other source carries a backend state.
+    /// Whether a session holder's <c>detail</c> says the backend is idle in transaction. The collector writes <c>state=... application=... xact_start=...
+    /// query_start=...</c> for the session source and no other source carries a backend state.
     /// </summary>
     internal static bool IsIdleInTransaction(string? detail) =>
         detail is not null && detail.Contains("state=idle in transaction", StringComparison.Ordinal);
 
     /// <summary>
-    /// The remedy for a source whose window peak is material, and the sentence for one that never was (#8322): a holder
-    /// whose xmin age peaked under <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> transactions,
-    /// the floor get_pg_session_states grades a holder against (#8092), held back at most that many transactions' row
-    /// versions. An xmin one or two transactions behind is every live transaction on a busy server, so the source's remedy
-    /// would send an operator to fix a client that did nothing wrong.
-    /// <para>The floor settles only what VACUUM lost, so the sentence says that and no more. A session idle in transaction
-    /// on a quiet instance can sit for a day in the low thousands of transactions and still hold its locks and its
-    /// connection, so for that one shape the sentence carries the other-axis rider get_pg_session_states puts on the same
-    /// row, pointing at <c>detail</c>'s <c>state</c> and <c>xact_start</c> and at that read for the duration grading.
-    /// The rider itself is not shared with get_pg_session_states' <c>LongIdleOtherAxis</c>, which grades a measured
-    /// duration this table does not carry.</para>
+    /// The remedy for a source whose window peak is material, and the sentence for one that never was (#8322). A holder whose xmin age peaked under
+    /// <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> (the floor <c>get_pg_session_states</c> grades against, #8092) is every live
+    /// transaction on a busy server, and the source's remedy would send an operator to fix a client that did nothing wrong.
+    /// <para>The floor settles only what VACUUM lost. A session idle in transaction on a quiet instance can still hold locks and a connection, so for that
+    /// shape the sentence carries the other-axis rider, pointing at <c>detail</c>'s <c>state</c> and <c>xact_start</c>. It is not shared with
+    /// <c>LongIdleOtherAxis</c>, which grades a measured duration this table does not carry.</para>
     /// </summary>
     internal static string RemedyFor(string source, long peakXminAge, string? detail)
     {
@@ -133,11 +127,11 @@ public sealed class DarlingMcpPgXminTools
                 status = "holder_cleared",
                 /* The collector's newest capture, which no longer saw this source holding: the clear happened at or before it,
                    and after last_measured_at. */
-                cleared_at = r.LatestCaptureAt,
+                cleared_at = McpHelpers.FormatUtcInstant(r.LatestCaptureAt),
                 last_holder = r.Holder,
                 last_xmin_age = r.XminAge,
                 last_detail = r.Detail,
-                last_measured_at = r.MeasuredAt,
+                last_measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 peak_xmin_age = r.PeakXminAge,
             }).ToList();
             var capturesInWindow = await DarlingPgXminReader.GetXminCapturesInWindowAsync(
@@ -208,7 +202,7 @@ public sealed class DarlingMcpPgXminTools
                 xmin_age = r.XminAge,
                 holder = r.Holder,
                 detail = r.Detail,
-                measured_at = r.MeasuredAt,
+                measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 peak_xmin_age = r.PeakXminAge,
                 /* Persistence, not just presence. A source that won nearly every sample is a standing
                    problem someone must own; one that won twice was a query that ran long and finished. */

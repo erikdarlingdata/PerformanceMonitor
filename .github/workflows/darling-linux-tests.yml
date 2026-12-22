@@ -36,6 +36,7 @@ on:
     paths:
       - '.github/workflows/darling-linux-tests.yml'
       - '.github/scripts/darling-linux-systemd-leg.sh'
+      - '.github/scripts/pull-hub-image.sh'
       - 'Darling/Darling.Tests/Darling.Tests.csproj'
 
 permissions:
@@ -78,11 +79,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The pulled reference: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          store_image="$(bash .github/scripts/pull-hub-image.sh "${STORE_IMAGE}")"
           docker run -d --name darling-test-store --shm-size=1g -p 127.0.0.1:5541:5432 \
             -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
-            "${STORE_IMAGE}" \
+            "${store_image}" \
             postgres -c shared_preload_libraries=timescaledb,pg_stat_statements \
-              -c timescaledb.max_background_workers=74 -c max_worker_processes=85 \
+              -c timescaledb.max_background_workers=96 -c max_worker_processes=107 \
               -c fsync=off -c full_page_writes=off -c timezone=UTC -c log_timezone=UTC \
               -c "log_line_prefix=%m [%p] %c "
 

@@ -15,20 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Replication slot state — an abandoned slot is one of the few PostgreSQL conditions that can take a
-/// server down by itself, and it can do so two independent ways.
-/// <para><b>Disk exhaustion.</b> A slot retains every WAL segment its consumer has not confirmed. With
-/// <c>max_slot_wal_keep_size</c> at its default of <c>-1</c> that retention is <i>unbounded</i>: an
-/// inactive slot will hold WAL until the volume fills, and a full WAL volume stops the server. This is
-/// the failure mode <see cref="PgXminHorizonCollector"/> cannot see, which is why slots get their own
-/// collector even though that one already reads them for the horizon.</para>
-/// <para><b>Vacuum starvation.</b> The same slot pins <c>xmin</c>/<c>catalog_xmin</c>, so nothing can be
-/// reclaimed cluster-wide. Both counters are recorded here as well, so slot state is legible on its own
-/// without a join.</para>
-/// <para>The orphans are rarely deliberate: a removed CDC task, a finished blue/green deployment (which
-/// creates one slot per database), a Debezium consumer that was decommissioned, or a failed major-version
-/// upgrade. Nothing complains — the slot simply keeps its promise to retain WAL for a consumer that is
-/// never coming back.</para>
+/// Replication slot state. An abandoned slot can take a server down two ways.
+/// <para>Disk: it retains unconfirmed WAL, without limit at the default <c>max_slot_wal_keep_size = -1</c>, which
+/// <see cref="PgXminHorizonCollector"/> cannot see.</para>
+/// <para>Vacuum: it pins <c>xmin</c>/<c>catalog_xmin</c>, so nothing is reclaimed cluster-wide.</para>
 /// <para>Core catalog only, so it runs on any PostgreSQL target.</para>
 /// </summary>
 public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBase<PgReplicationSlotsCollector.Row>
@@ -55,7 +45,16 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
         long CatalogXminAge,
         DateTime? InactiveSince,
         string? InvalidationReason,
-        bool Conflicting);
+        bool Conflicting,
+        long? SpillTxns,
+        long? SpillCount,
+        long? SpillBytes,
+        long? StreamTxns,
+        long? StreamCount,
+        long? StreamBytes,
+        long? TotalTxns,
+        long? TotalBytes,
+        DateTime? StatsReset);
 
     /* Version-gated because the most useful diagnostics are recent additions:
          PG16+ : conflicting
@@ -70,10 +69,12 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
        (safe_wal_size) is NULL whenever max_slot_wal_keep_size is -1, which is the DEFAULT. Relying on it
        would mean reporting nothing on a stock server, precisely where the risk is unbounded.
 
-       The LSN reference must switch on recovery state: pg_current_wal_lsn() ERRORS on a standby, so a
-       reader target would fail the whole collection. pg_last_wal_receive_lsn() is the standby's
-       equivalent. Aurora readers are legitimate targets here, so this is not hypothetical. */
-    internal static string BuildQueryText(int postgresMajorVersion)
+       The LSN reference switches on recovery state (PgWalPosition). Aurora readers are legitimate targets and keep
+       the receive position.
+
+       A slot with no restart_lsn holds no WAL back, so it reads 0. -1 is left for an Aurora reader with no
+       receive position, where nothing was measured (#12594). */
+    internal static string BuildQueryText(int postgresMajorVersion, bool isAurora = false)
     {
         /* #6206: two_phase arrived in PostgreSQL 14, and wal_status / safe_wal_size in 13 (with
            max_slot_wal_keep_size). Below those majors each is a typed NULL, like the 16 and 17 columns below, so the
@@ -97,6 +98,17 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
             ? "(s.inactive_since AT TIME ZONE 'UTC')"
             : "NULL::timestamp";
         var invalidationReason = postgresMajorVersion >= 17 ? "s.invalidation_reason" : "NULL::text";
+        var position = PgWalPosition.Sql(isAurora,
+            "CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn() ELSE pg_current_wal_lsn() END");
+
+        /* #12755: pg_stat_replication_slots is 14+, and a major of 0 (not probed) counts as newest. It lists logical slots
+           only, so a physical slot reads NULL. */
+        var hasDecodingStats = postgresMajorVersion is 0 or >= 14;
+        string Stat(string column) => hasDecodingStats ? "st." + column : "NULL::bigint";
+        var statsReset = hasDecodingStats ? "(st.stats_reset AT TIME ZONE 'UTC')" : "NULL::timestamp";
+        var statsJoin = hasDecodingStats
+            ? "\nLEFT JOIN pg_stat_replication_slots AS st ON st.slot_name = s.slot_name AND s.slot_type = 'logical'"
+            : "";
 
         return $@"
 SELECT
@@ -110,35 +122,36 @@ SELECT
     {twoPhase}                                                   AS two_phase,
     {walStatus}                                                  AS wal_status,
     coalesce({safeWalSize}, -1)::bigint                          AS safe_wal_size_bytes,
-    coalesce(
-        (CASE
-             WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()
-             ELSE pg_current_wal_lsn()
-         END - s.restart_lsn)::bigint, -1)                       AS retained_wal_bytes,
+    CASE
+        WHEN s.restart_lsn IS NULL THEN 0::bigint
+        ELSE coalesce(
+            ({position} - s.restart_lsn)::bigint, -1)
+    END                                                          AS retained_wal_bytes,
     coalesce(age(s.xmin)::bigint, -1)                            AS xmin_age,
     coalesce(age(s.catalog_xmin)::bigint, -1)                    AS catalog_xmin_age,
     {inactiveSince}                                              AS inactive_since,
     {invalidationReason}                                         AS invalidation_reason,
-    coalesce({conflicting}, false)                               AS conflicting
-FROM pg_replication_slots AS s
+    coalesce({conflicting}, false)                               AS conflicting,
+    {Stat("spill_txns")}                                         AS spill_txns,
+    {Stat("spill_count")}                                        AS spill_count,
+    {Stat("spill_bytes")}                                        AS spill_bytes,
+    {Stat("stream_txns")}                                        AS stream_txns,
+    {Stat("stream_count")}                                       AS stream_count,
+    {Stat("stream_bytes")}                                       AS stream_bytes,
+    {Stat("total_txns")}                                         AS total_txns,
+    {Stat("total_bytes")}                                        AS total_bytes,
+    {statsReset}                                                 AS stats_reset
+FROM pg_replication_slots AS s{statsJoin}
 ORDER BY s.slot_name";
     }
 
     public override string Name => "pg_replication_slots";
 
     /// <summary>
-    /// NOT <c>pg_replication_slots</c> — that name is taken by <c>pg_catalog.pg_replication_slots</c>, the
-    /// system view this collector READS, and a store table cannot share it.
-    /// <para><c>pg_catalog</c> is searched implicitly and FIRST, ahead of every entry in <c>search_path</c>,
-    /// so an unqualified reference to that name resolves to the system view no matter what the store
-    /// contains. It fails loudly in one place — <c>CREATE INDEX</c> on a view is 42809, which aborted the
-    /// whole migration and left the store unusable — and SILENTLY everywhere else: a reader's
-    /// <c>FROM pg_replication_slots</c> would have returned the MONITORING STORE's own (empty) slot list
-    /// instead of collected history, so the tool would always report no slots and the retention alert would
-    /// never fire. A muted outage predictor is worse than none, which is why the name changes rather than
-    /// every reference being schema-qualified and hoped over.</para>
-    /// <para>Name and TargetTable differing is established practice here (query_store → query_store_stats,
-    /// cpu_utilization → cpu_utilization_stats, and two more), so the collector keeps naming its source.</para>
+    /// Not <c>pg_replication_slots</c>: <c>pg_catalog</c> is searched first, so that name resolves to the system view whatever the store
+    /// holds.
+    /// <c>CREATE INDEX</c> would fail (42809), and a reader would silently get the store's own empty slot list, so the retention alert
+    /// never fires.
     /// </summary>
     public override string TargetTable => "pg_replication_slot_stats";
 
@@ -146,7 +159,7 @@ ORDER BY s.slot_name";
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     public override CollectorQuery BuildQuery(CollectorContext context)
-        => new(BuildQueryText(context.Target.PostgresMajorVersion));
+        => new(BuildQueryText(context.Target.PostgresMajorVersion, context.Target.IsAurora));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -172,6 +185,16 @@ ORDER BY s.slot_name";
         new CollectorColumn("inactive_since", CollectorColumnType.Timestamp),
         new CollectorColumn("invalidation_reason", CollectorColumnType.Varchar),
         new CollectorColumn("conflicting", CollectorColumnType.Boolean),
+        /* #12755: cumulative since stats_reset. NULL on a physical slot and below PostgreSQL 14. */
+        new CollectorColumn("spill_txns", CollectorColumnType.BigInt),
+        new CollectorColumn("spill_count", CollectorColumnType.BigInt),
+        new CollectorColumn("spill_bytes", CollectorColumnType.BigInt),
+        new CollectorColumn("stream_txns", CollectorColumnType.BigInt),
+        new CollectorColumn("stream_count", CollectorColumnType.BigInt),
+        new CollectorColumn("stream_bytes", CollectorColumnType.BigInt),
+        new CollectorColumn("total_txns", CollectorColumnType.BigInt),
+        new CollectorColumn("total_bytes", CollectorColumnType.BigInt),
+        new CollectorColumn("stats_reset", CollectorColumnType.Timestamp),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -196,7 +219,16 @@ ORDER BY s.slot_name";
                 CatalogXminAge: reader.IsDBNull(12) ? -1 : reader.GetInt64(12),
                 InactiveSince: reader.IsDBNull(13) ? null : reader.GetDateTime(13),
                 InvalidationReason: reader.IsDBNull(14) ? null : reader.GetString(14),
-                Conflicting: !reader.IsDBNull(15) && reader.GetBoolean(15)));
+                Conflicting: !reader.IsDBNull(15) && reader.GetBoolean(15),
+                SpillTxns: reader.IsDBNull(16) ? null : reader.GetInt64(16),
+                SpillCount: reader.IsDBNull(17) ? null : reader.GetInt64(17),
+                SpillBytes: reader.IsDBNull(18) ? null : reader.GetInt64(18),
+                StreamTxns: reader.IsDBNull(19) ? null : reader.GetInt64(19),
+                StreamCount: reader.IsDBNull(20) ? null : reader.GetInt64(20),
+                StreamBytes: reader.IsDBNull(21) ? null : reader.GetInt64(21),
+                TotalTxns: reader.IsDBNull(22) ? null : reader.GetInt64(22),
+                TotalBytes: reader.IsDBNull(23) ? null : reader.GetInt64(23),
+                StatsReset: reader.IsDBNull(24) ? null : reader.GetDateTime(24)));
         }
 
         return rows;
@@ -223,6 +255,15 @@ ORDER BY s.slot_name";
             .Value(row.CatalogXminAge)
             .Value(row.InactiveSince)
             .Value(row.InvalidationReason)
-            .Value(row.Conflicting);
+            .Value(row.Conflicting)
+            .Value(row.SpillTxns)
+            .Value(row.SpillCount)
+            .Value(row.SpillBytes)
+            .Value(row.StreamTxns)
+            .Value(row.StreamCount)
+            .Value(row.StreamBytes)
+            .Value(row.TotalTxns)
+            .Value(row.TotalBytes)
+            .Value(row.StatsReset);
     }
 }

@@ -13,9 +13,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The collection-freshness bands the headless surfaces derive a server's connection status from — the
-    /// viewer has no live ping to a monitored server, so "is this server reporting" is answered by how old the
-    /// newest collection is (see <see cref="ServerHealthClassifier.ClassifyFreshness"/>).
+    /// The collection-freshness bands a server's connection status derives from (see
+    /// <see cref="ServerHealthClassifier.ClassifyFreshness"/>). The viewer has no live ping to a monitored server.
     /// </summary>
     public enum ServerFreshness
     {
@@ -29,37 +28,16 @@ namespace PerformanceMonitor.Common
         Offline,
 
         /// <summary>
-        /// No collection has EVER landed for this server (this run or any prior) — the service has not reached it
-        /// yet. Distinct from <see cref="Offline"/> (which means data STOPPED): during a slow fleet bootstrap a
-        /// red "Offline" on a server that was merely still queued sent a 24-server field report chasing a phantom
-        /// scheduler bug. Rendered as an amber "Awaiting first collection", never the red overlay. A read that
-        /// cannot see all of history (a window, or retention) tells this apart from a server whose history is out
-        /// of its reach through <see cref="ServerHealthClassifier"/>'s registration overload of
-        /// <c>ClassifyFreshness</c> (#3967).
+        /// No collection has EVER landed. Rendered amber "Awaiting first collection", not the red overlay, unlike
+        /// <see cref="Offline"/> (#3967).
         /// </summary>
         NeverCollected,
     }
 
     /// <summary>
-    /// One server's COLLECTION status, as a value rather than a rendered string — the discriminant every
-    /// Darling surface that reports "is this server reporting" renders. The Overview card's word and colour,
-    /// the sidebar row's dot, the fleet roll-up's label and the <c>list_servers</c> MCP status are all
-    /// renderings OF THIS.
-    ///
-    /// <para><b>Why it lives here and not in the viewer.</b> It used to be a viewer-local enum, and three
-    /// other places wrote their own copy of the same ladder anyway — one of them (the sidebar dot) had only
-    /// four of the five states, so a registered-but-never-collected server got a grey "Unknown" dot beside an
-    /// amber "Awaiting first collection" card, on the same screen, from the same
-    /// <see cref="ServerHealthClassifier.ClassifyFreshness"/> call (#2473). Two of the copies live in the
-    /// headless service, which cannot reference WPF, so the only place all four can render one ladder is
-    /// this assembly.</para>
-    ///
-    /// <para><b>Why the name is not "card status".</b> Lite has a <c>ServerCardStatus</c> of its own and it
-    /// answers a DIFFERENT question: Lite's word comes from a live connection check, this one from how old
-    /// the newest collection is. #2457 turned down folding freshness into Lite's word precisely so the two
-    /// axes stay apart, and the same distinction already has a type here —
-    /// <see cref="Models.ServerConnectionStatus"/> is the connection answer, this is the collection one.
-    /// Sharing a name across the two would have invited exactly the conflation both issues were about.</para>
+    /// One server's COLLECTION status, the one ladder every surface renders (#2473, in Common for the headless
+    /// service). Lite's <c>ServerCardStatus</c> is a live connection check, not this (#2457,
+    /// <see cref="Models.ServerConnectionStatus"/>).
     /// </summary>
     public enum ServerCollectionStatus
     {
@@ -81,27 +59,10 @@ namespace PerformanceMonitor.Common
         Unknown,
     }
 
-    /// <summary>
-    /// The three status flags a freshness band explodes into, as ONE value. Every surface that shows a server
-    /// carries these three as separate settable properties (WPF binds them individually — the offline overlay
-    /// reads <c>IsOnline</c>, the card border reads all three), so the flags cannot simply be replaced by the
-    /// discriminant. What they CAN be is derived in one place: the sidebar dot's own
-    /// <c>ApplyFreshness</c> set two of the three and silently dropped the third, which is the whole of #2473.
-    /// Returning them together is what makes dropping one a visible edit rather than an omission.
-    /// </summary>
+    /// <summary>The status flags a freshness band explodes into, derived in one place so no surface drops one (#2473).</summary>
     /// <param name="IsOnline">Reachability: true = fresh or stale, false = offline, null = not reached yet.</param>
-    /// <param name="CollectionStale">The amber warning flag: the newest collection has lagged past
-    /// <see cref="ServerHealthThresholds.StaleThreshold"/> but is not old enough to call the server dark. It is
-    /// <see cref="ServerFreshness.Stale"/> and nothing else — no error count, no <c>collection_log</c> read.
-    ///
-    /// <para><b>It is named for freshness because that is its whole population, and the name is load-bearing.</b>
-    /// Lite carries a flag of the same shape on its own card (<c>ServerCardStatusRules.Classify</c>) fed from
-    /// <c>ErroringCollectors &gt; 0</c> — collectors that are actually failing. Two agents made four wrong
-    /// inferences from this one in a day (#3098), every one of them a reasonable reading of a name that said
-    /// errors, and the reading each time was falsified by the store: cards flagged with every collector
-    /// <c>HEALTHY</c>, and cards clear with <c>ERROR</c> rows inside their own published window. Failure is
-    /// reported on the axis that measures it — <c>failed_collector_count</c> and
-    /// <see cref="ServerHealthClassifier.CollectorSeverity"/>.</para></param>
+    /// <param name="CollectionStale"><see cref="ServerFreshness.Stale"/> only: lagged past
+    /// <see cref="ServerHealthThresholds.StaleThreshold"/> but not dark. Failing collectors are separate (#3098).</param>
     /// <param name="AwaitingFirstCollection">No collection has EVER landed (a bootstrap state, not an outage).</param>
     public readonly record struct ServerCollectionFlags(
         bool? IsOnline,
@@ -109,28 +70,15 @@ namespace PerformanceMonitor.Common
         bool AwaitingFirstCollection);
 
     /// <summary>
-    /// The collection-status ladder, in ONE function, plus the three renderings of its result. Nothing else
-    /// in the product may turn a freshness band into a status word.
-    ///
-    /// <para><b>The failure this exists to make impossible.</b> Four places derived this ladder independently:
-    /// the WPF Overview card, the WPF sidebar dot, the web/MCP fleet roll-up, and <c>list_servers</c>. Three
-    /// agreed; the sidebar dot had no arm for a never-collected server and fell through to grey "Unknown"
-    /// while the card one panel over said amber "Awaiting first collection" (#2473). That is the same defect
-    /// #2429 spent two review rounds on, and its argument applies unchanged: with a single discriminant there
-    /// is no combination left for the renderings to disagree about, because they no longer each decide.</para>
-    ///
-    /// <para><b>Three renderings, not one, and that is deliberate.</b> <see cref="Word"/> is what a human
-    /// reads on a card, a dot or a roll-up. <see cref="McpToken"/> is what an MCP client keys on — a
-    /// consumer API whose values were published as machine tokens and cannot be re-spelled without breaking
-    /// downstream automation. <see cref="Headline"/> is the sentence a tooltip opens on. They are three
-    /// renderings of one decision; only the decision is shared, and only the decision needed to be.</para>
+    /// The collection-status ladder in ONE function, plus three renderings of its result: <see cref="Word"/> for
+    /// humans, <see cref="McpToken"/> for MCP clients and <see cref="Headline"/> for tooltips. Nothing else may turn
+    /// a freshness band into a status word (#2473, #2429).
     /// </summary>
     public static class ServerCollectionStatusRules
     {
         /// <summary>
         /// The (<c>IsOnline</c>, <c>CollectionStale</c>, <c>AwaitingFirstCollection</c>) triple, resolved.
-        /// The order matters and is the #2429 reading: an online server's flags win over an awaiting marker,
-        /// so a stale card cannot also claim to be awaiting its first collection.
+        /// An online server's flags win over an awaiting marker (#2429).
         /// </summary>
         public static ServerCollectionStatus Classify(bool? isOnline, bool collectionStale, bool awaitingFirstCollection) =>
             isOnline switch
@@ -142,10 +90,8 @@ namespace PerformanceMonitor.Common
             };
 
         /// <summary>
-        /// A freshness band exploded into the three flags every surface binds. <see cref="ServerFreshness.NeverCollected"/>
-        /// leaves <c>IsOnline</c> null on purpose: the truth is "unknown, not reached yet", not "was up and died",
-        /// and a red Offline on a merely-queued server is what sent a 24-server field report chasing a phantom
-        /// scheduler bug.
+        /// A freshness band exploded into the three flags. <see cref="ServerFreshness.NeverCollected"/> leaves
+        /// <c>IsOnline</c> null: unknown, not "was up and died".
         /// </summary>
         public static ServerCollectionFlags FlagsFor(ServerFreshness freshness) => freshness switch
         {
@@ -156,10 +102,8 @@ namespace PerformanceMonitor.Common
         };
 
         /// <summary>
-        /// Freshness straight to the discriminant, for the surfaces that carry no flags of their own. Composed
-        /// out of <see cref="FlagsFor"/> and <see cref="Classify"/> rather than switching on the band again —
-        /// a second switch is a second ladder even when it returns the same type, which is the correction
-        /// #2470 had to make once already.
+        /// Freshness straight to the discriminant, composed from <see cref="FlagsFor"/> and <see cref="Classify"/>
+        /// so there is no second ladder (#2470).
         /// </summary>
         public static ServerCollectionStatus FromFreshness(ServerFreshness freshness)
         {
@@ -181,11 +125,7 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// The token the MCP <c>list_servers</c> / <c>get_server_status</c> surface publishes. It differs from
-        /// <see cref="Word"/> in exactly one arm, and the difference is load-bearing rather than sloppy:
-        /// <c>AwaitingFirstCollection</c> shipped as a machine token beside the pre-existing values, and MCP
-        /// status values are a consumer API — clients key on them, so re-spelling one is a breaking change.
-        /// Keeping the two vocabularies next to each other is what stops the next reader "fixing" the
-        /// inconsistency.
+        /// <see cref="Word"/> in one arm, because MCP status values are a consumer API that cannot be re-spelled.
         /// </summary>
         public static string McpToken(this ServerCollectionStatus status) => status switch
         {
@@ -212,9 +152,8 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// Per-metric health bands for an Overview card's severity dots — a verbatim mirror of the Dashboard's
-    /// <c>HealthSeverity</c>. <see cref="Unknown"/> is a metric with no collected data (e.g. Threads on Azure SQL
-    /// DB) — it never escalates the card's overall band.
+    /// Per-metric health bands for an Overview card's severity dots, a mirror of the Dashboard's
+    /// <c>HealthSeverity</c>. <see cref="Unknown"/> is a metric with no collected data and never escalates the band.
     /// </summary>
     public enum HealthSeverity
     {
@@ -239,18 +178,13 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// The one, documented place for the per-server health thresholds shared by the Darling web dashboard, the
-    /// get_fleet_overview MCP tool, and the WPF viewer's Overview cards. Freshness thresholds and the per-metric
-    /// severity cutoffs used to live twice (WPF <c>ServerSummaryItem</c> vs the service-side reads) at numerically
-    /// equal but independently-editable values — a drift risk. They now live here once; each host maps a band to
-    /// its own brush/color, but the numbers are read from this single source (#1562).
+    /// The one place for the per-server health thresholds shared by the web dashboard, <c>get_fleet_overview</c>
+    /// and the WPF Overview cards (#1562).
     /// </summary>
     public static class ServerHealthThresholds
     {
         /// <summary>
-        /// The fastest scheduled collector's cadence (wait_stats / cpu_utilization / memory_stats etc. all run
-        /// every minute), so MAX(collection_time) tracks a one-minute rhythm on a healthy server. Freshness bands
-        /// are multiples of this.
+        /// The fastest scheduled collector's cadence. Freshness bands are multiples of it.
         /// </summary>
         public static readonly TimeSpan CollectorCadence = TimeSpan.FromMinutes(1);
 
@@ -258,46 +192,24 @@ namespace PerformanceMonitor.Common
         public static readonly TimeSpan StaleThreshold = TimeSpan.FromTicks(CollectorCadence.Ticks * 2);
 
         /// <summary>
-        /// The ONE default for "collection has stopped", shared by the display's Offline band and the alert
-        /// engine's Collection Stopped window (#2794). They used to disagree — display called a server dark at a
-        /// bare 15 minutes while <c>DarlingSelfAlertEvaluator.StaleWindow</c> deliberately waited 30 — so one
-        /// condition had two definitions, and the tighter one false-alarmed: a long <c>query_store</c> cycle
-        /// holds the whole sweep body (the sweep skips relaunch while a body runs), so a healthy server
-        /// legitimately goes quiet for 12–19 minutes with nothing failed anywhere. Measured on the production
-        /// fleet: the worst legitimate inter-collection gap in 24h was 12m12s across 42 servers (issue-day load
-        /// reached 19m18s), while genuine dark events run HOURS — so 30 minutes separates the two populations
-        /// with real margin on both sides, and it is the number the alert engine already committed to.
-        /// <c>AlertsConfig.CollectionStaleMinutes</c> can still widen the ALERT window per deployment; the
-        /// display band stays at this shared default (it has no live settings on every surface), which is the
-        /// conservative direction — the band can only be tighter than the alert, never looser.
+        /// The one default for "collection has stopped", shared by the Offline band and the Collection Stopped alert
+        /// (#2794). A long <c>query_store</c> cycle can quiet a healthy server for a while.
+        /// <c>AlertsConfig.CollectionStaleMinutes</c> widens only the alert window.
         /// </summary>
         public const int CollectionStoppedMinutesDefault = 30;
 
         /// <summary>
-        /// Older than this (or no collection at all) = the server is treated as Offline. Derived from
-        /// <see cref="CollectionStoppedMinutesDefault"/> so the display's "dark" and the alert engine's
-        /// "stopped" are the same claim (#2794); a server merely between stretched sweeps bands
-        /// <see cref="ServerFreshness.Stale"/>, which is the honest reading.
+        /// Older than this (or no collection at all) = Offline. Derived from
+        /// <see cref="CollectionStoppedMinutesDefault"/> so the display and the alert engine make the same claim (#2794).
         /// </summary>
         public static readonly TimeSpan OfflineThreshold = TimeSpan.FromMinutes(CollectionStoppedMinutesDefault);
 
         /* ── the CPU band's two cutoffs ── */
 
         /// <summary>
-        /// The CPU band's Warning bar, in percent of a FIXED capacity (see
-        /// <see cref="ServerHealthClassifier.CpuSeverity"/> for which percentage qualifies). Named here
-        /// rather than left as a literal in the classifier because a SECOND surface bands on it: the
-        /// Performance Calendar's daily aggregate counts "high-CPU samples" as samples whose total host CPU
-        /// is at or above this bar, in SQL, in both SKUs (<c>DailySummarySql.RangeSql</c> and Lite's
-        /// <c>LocalDataService.DailySummary</c>), and both suites pin that literal against this constant so
-        /// the day cell and the card cannot drift apart on what "high CPU" means (#3539 A2).
-        ///
-        /// <para><b>Deliberately NOT the alert engine's configurable CPU threshold.</b> That knob governs
-        /// when a page is DELIVERED and an operator may retune it; the calendar is a historical record
-        /// whose SQL re-counts samples at read time, so binding the day cell to the knob would recolour
-        /// every past day the moment the knob moved — the coupling #3539 objects to on the alert-count
-        /// signal, and the one signal here where it would actually happen. The card band is a compile-time
-        /// constant for the same reason, and it is the card the calendar is the day-scale analogue of.</para>
+        /// The CPU band's Warning bar, percent of a FIXED capacity. Tests pin the Performance Calendar's literal in both SKUs
+        /// to it (#3539 A2). Not the configurable alert threshold: the calendar re-counts at read time, so that knob would
+        /// recolour every past day.
         /// </summary>
         public const double CpuWarningPercent = 80.0;
 
@@ -308,159 +220,72 @@ namespace PerformanceMonitor.Common
         /* ── the blocking RATE band (#3539 A3) ── */
 
         /// <summary>
-        /// The shortest window a blocking rate is computed over — the SAME hour the deadlock band uses
-        /// (<see cref="DeadlockRateMinimumWindow"/>): every surface that windows one count windows the
-        /// other identically (the fleet reader's <c>hours_back</c>, <c>/api/fleet</c>, the viewer card's
-        /// fixed hour), so a single minimum keeps the two bands rateable on exactly the same windows.
-        ///
-        /// <para><b>Written as its own literal, NOT as <c>= DeadlockRateMinimumWindow</c>, on purpose.</b>
-        /// Static readonly fields initialise in textual order, and this one is declared above the deadlock
-        /// constant; an alias here would read <see cref="TimeSpan.Zero"/> at initialisation and silently
-        /// make every window rateable — a 15-minute sweep span multiplied into an hourly rate, and an
-        /// undeclared window divided by zero. The tests pin the two equal instead.</para>
+        /// The shortest window a blocking rate is computed over. Not an alias of <see cref="DeadlockRateMinimumWindow"/>:
+        /// static readonly fields initialise in textual order, so the alias would read zero.
         /// </summary>
         public static readonly TimeSpan BlockingRateMinimumWindow = TimeSpan.FromHours(1);
 
         /// <summary>
-        /// WARNING tier of the blocking COUNT arm, normalised over the window. <b>Unit: Darling reads this as blocked
-        /// WAITS per hour (#7028), the count the blocking alerts use, and Lite reads it as blocked-process REPORTS per
-        /// hour.</b> Lite stays on report rows because #7028 was built for Darling only.
-        /// The tier keeps its stored value, which was measured in reports below. One wait is still one count however
-        /// many reports SQL Server wrote for it. In a window that mixes hours, each hour now takes its own source as the
-        /// alert does, so hours that have only DMV snapshots are no longer dropped and such a window can count more
-        /// waits than the old report count did.
-        ///
-        /// <para><b>The top of the measured quiet mode.</b> 14 days of <c>blocked_process_reports</c> on
-        /// the 43-server dogfood fleet — 2,398 reports over 14,448 server-hours, bucketed one server-hour
-        /// at a time. 99.39% of server-hours hold no report at all; of the 88 that hold any, the
-        /// distribution is bimodal: 51 hours hold 1–4 reports (35 hold exactly one), and a storm mode of 23
-        /// hours sits at 20 or more (up to 232). The 5–10 band between them holds 5 hours in 14 days. So a
-        /// tier at 5 per hour bands the whole quiet mode Healthy — the requirement, for the reason the
-        /// deadlock tiers state it: the band exists to find the server in trouble — and fires on 37 of
-        /// 14,448 server-hours (0.26%).</para>
-        ///
-        /// <para>The report count is a fair incident proxy on this population: the storm hours are MANY
-        /// distinct victim/blocker pairs (the worst hour's 232 reports were 232 distinct pairs), not one
-        /// long chain re-reporting; one pair re-firing up to 15 times exists but is the tail, not the
-        /// mode.</para>
+        /// WARNING tier of the blocking COUNT arm, per hour (#3539): blocked WAITS in Darling (#7028), blocked-process
+        /// REPORTS in Lite. The value was measured in reports.
         /// </summary>
         public const double BlockingWarnPerHour = 5.0;
 
         /// <summary>
-        /// CRITICAL tier of the blocking COUNT arm. <b>Unit: blocked WAITS per hour in Darling (#7028), blocked-process
-        /// REPORTS per hour in Lite.</b> The tier keeps its stored value, which was measured in reports, below.
-        ///
-        /// <para><b>Placed inside the measured trough, the #3368 method.</b> On the same 14-day distribution
-        /// the interval [5, 19] holds 14 server-hours (5 at 5–10, 9 at 11–19) against 23 at 20 or more, and
-        /// the quiet mode ends at 4. Twenty is the lower edge of the storm mode — 4x the warning tier, above
-        /// every hour of the quiet mode — so it catches a storm as it builds and nothing routine can reach
-        /// it. 23 of 14,448 server-hours (0.16%) band Critical by count.</para>
-        ///
-        /// <para>Compare the rule this replaces: <c>count &gt;= 5 &rarr; Critical</c> fired on 37 of the 88
-        /// active hours at a one-hour window, and on five reports per WEEK at the 168-hour one — the same
-        /// server, the same code, Critical or Healthy on the window alone (#3539 A3).</para>
+        /// CRITICAL tier of the blocking COUNT arm, per hour (#3539): waits in Darling (#7028), reports in Lite.
         /// </summary>
         public const double BlockingCriticalPerHour = 20.0;
 
         /// <summary>
-        /// The WAIT arm's Critical bar, seconds: the longest single block in the window. Rate-independent
-        /// on purpose — a 60-second block is a 60-second block whatever the window, and it is a claim about
-        /// one event's magnitude rather than about frequency. Measured: 20 of 2,398 reports (0.83%) reached
-        /// it, in 3 server-hours out of 14 days; the per-report distribution is p50 14.2 s, p90 18.9 s,
-        /// p99 47.4 s, max 208 s. Unchanged from the pre-#3539 ladder.
+        /// The WAIT arm's Critical bar, seconds: the longest single block in the window. Rate-independent, since a
+        /// block's length does not depend on the window (#3539).
         /// </summary>
         public const double BlockingCriticalWaitSeconds = 60.0;
 
         /// <summary>
-        /// The WAIT arm's Warning bar, seconds — unchanged from the pre-#3539 ladder, and deliberately NOT
-        /// re-derived here: the measurement that licensed the count tiers was a frequency distribution,
-        /// and this arm bands on magnitude. On the measured population the median report already waits
-        /// 14 s, so most hours with any blocking reach this bar; what the count tiers change is that
-        /// CRITICAL is no longer reachable by a handful of reports in a quiet hour or a quiet week.
+        /// The WAIT arm's Warning bar, seconds. Not re-derived from the count tiers' measurement, which was a
+        /// frequency distribution where this arm bands on magnitude (#3539).
         /// </summary>
         public const double BlockingWarnWaitSeconds = 10.0;
 
         /* ── the deadlock RATE band (#3368) ── */
 
         /// <summary>
-        /// The shortest window a deadlock rate is computed over. A window below this is not rateable and
-        /// <see cref="ServerHealthClassifier.DeadlockSeverity"/> declines to band on one.
-        ///
-        /// <para><b>It costs nothing, which is why it is set here.</b> Every surface that windows this band
-        /// takes its span as an integral number of hours with a floor of one:
-        /// <c>McpHelpers.ValidateHoursBack</c> refuses anything below 1 and above
-        /// <c>McpHelpers.MaxHoursBack</c>, <c>/api/fleet</c> clamps to the same pair, and the viewer's
-        /// Overview card reads a fixed one hour. So no window this product can produce is excluded by the
-        /// minimum, and the arithmetic below never divides by a fraction.</para>
-        ///
-        /// <para><b>What it buys is that one sample cannot be multiplied into a rate.</b> A single deadlock
-        /// in a 60-second window is 60 per hour, which is true and says nothing: the whole hour was not
-        /// observed. Declining to band is the honest reading, and it is the reading
-        /// <see cref="HealthSeverity.Unknown"/> exists for on every other metric here.</para>
+        /// The shortest window a deadlock rate is computed over, so a single sample is never multiplied into a rate.
         /// </summary>
         public static readonly TimeSpan DeadlockRateMinimumWindow = TimeSpan.FromHours(1);
 
         /// <summary>
         /// WARNING tier, shipped default: deadlocks per hour, normalised over the window.
-        ///
-        /// <para><b>The 99.94th percentile of a measured production distribution.</b> 14 days of
-        /// <c>collect.deadlocks</c> on a 43-server OLTP fleet — 2,722 deadlocks over 14,448 server-hours —
-        /// bucketed one server-hour at a time: 86.5% of server-hours hold none, 97.4% hold at most one,
-        /// 99.1% at most two, and 99.94% at most five. So a typical server-hour (0, 1 or 2) bands Healthy,
-        /// which is the requirement — the band exists to find the server in trouble, and a fleet whose
-        /// normal state is 11-20 deadlocks per hour across 43 servers has no such server most hours.</para>
-        ///
-        /// <para>Twenty of those 14,448 server-hours reach this tier or above, spread over 13 distinct
-        /// servers — 18 band Warning and 2 band Critical. That is about one banded server-hour every 37
-        /// hours fleet-wide, which is a rate an operator can read.</para>
+        /// Set at the 99.94th percentile of a measured server-hour distribution (#3368), so a typical server-hour
+        /// bands Healthy and the band finds the server in trouble.
         /// </summary>
         public const double DeadlockWarnPerHourDefault = 5.0;
 
         /// <summary>
         /// CRITICAL tier, shipped default: deadlocks per hour.
-        ///
-        /// <para><b>Placed inside a measured empty interval, not chosen for roundness.</b> The same 14-day
-        /// distribution is bimodal with nothing between the two modes: the routine mode tops out at 15
-        /// deadlocks in an hour (one server-hour in 14 days), and the next observation at all is <b>90</b>,
-        /// then 102. The interval [16, 89] is empty across 43 servers and 14 days. 20 sits near its lower
-        /// edge — 4x the warning tier, above every routine hour measured, and 4.5x below the smallest storm
-        /// — so it catches a storm while it is building rather than only at full height, and nothing routine
-        /// can reach it. Both storm hours band Critical; 0.014% of server-hours do.</para>
+        /// Placed in the measured empty interval between the routine mode and the storm mode (#3368): 4x the warning
+        /// tier and above every routine hour, so it catches a storm while it builds.
         /// </summary>
         public const double DeadlockCriticalPerHourDefault = 20.0;
 
         /// <summary>
-        /// The FLOOR both deadlock-rate knobs clamp to.
-        ///
-        /// <para><b>It is what keeps the knob a rate.</b> One per hour is the tightest threshold that still
-        /// describes a rate rather than an occurrence: on any window longer than an hour it means "more than
-        /// one deadlock for every hour observed", so no setting reachable through this knob can restore the
-        /// "any deadlock in the window is Critical" reading this band refuses (#3368). That reading is not a tighter
-        /// threshold, it is a different claim, and it is unexpressible here by construction.</para>
-        ///
-        /// <para>A fleet where one deadlock an hour genuinely is the alarm can still say so; a fleet with a
-        /// deliberate retry-on-deadlock design raises instead, which is the direction the field asked
-        /// for.</para>
+        /// The FLOOR both deadlock-rate knobs clamp to. One per hour is the tightest threshold that is still a rate,
+        /// so no setting restores an "any deadlock in the window is Critical" reading (#3368).
         /// </summary>
         public const double DeadlockRatePerHourFloor = 1.0;
 
         /// <summary>
-        /// The CEILING both deadlock-rate knobs clamp to, so the knob stays a threshold rather than becoming
-        /// an undisclosed off switch — <c>create_mute_rule</c> silences a signal visibly, is scoped, expires
-        /// and is listed; a threshold parked out of reach reports nothing about what it suppressed.
-        ///
-        /// <para>1,000 per hour is an order of magnitude above the worst hour in the measured distribution
-        /// (102). A server deadlocking faster than that is doing little else, and the CPU and blocking bands
-        /// reach it first regardless.</para>
+        /// The CEILING both deadlock-rate knobs clamp to, so the knob stays a threshold and not an undisclosed off
+        /// switch. <c>create_mute_rule</c> is the visible, scoped, expiring way to silence a signal.
         /// </summary>
         public const double DeadlockRatePerHourCeiling = 1000.0;
 
         /* ── the settable blocking band (#6927) ── */
 
         /// <summary>
-        /// The FLOOR the settable blocking rate tiers clamp to (#6927): one event per hour, for the reason
-        /// <see cref="DeadlockRatePerHourFloor"/> gives. It keeps a tier a rate, and it keeps zero and
-        /// negative values, which would band every window Critical, out of the classifier.
+        /// The FLOOR the settable blocking rate tiers clamp to (#6927), for the reason
+        /// <see cref="DeadlockRatePerHourFloor"/> gives. It also keeps zero and negative values out of the classifier.
         /// </summary>
         public const double BlockingRatePerHourFloor = 1.0;
 
@@ -478,17 +303,9 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// The settable tiers of the blocking band (#6927): blocking waits per hour and the longest single block in
-    /// seconds, each with a Warning and a Critical bar. The same shape as <see cref="DeadlockRateThresholds"/>:
-    /// the store holds what the operator set, these accessors clamp on read, and a <c>default</c> struct
-    /// (every field zero) clamps to the floors rather than to zero.
-    ///
-    /// <para><b>Defaults are today's constants</b> (<see cref="ServerHealthThresholds.BlockingWarnPerHour"/> and
-    /// its three siblings), so a store that never set them bands exactly as every build before this one
-    /// did. Lite has no store and keeps the constants.</para>
-    ///
-    /// <para>Like the deadlock pair, the critical bar is not floored at the warning bar here, so a hand-edited
-    /// pair reads as written. The writers refuse a pair with critical below warn.</para>
+    /// The settable tiers of the blocking band (#6927): waits per hour and longest block seconds, Warning and Critical.
+    /// Clamped on read like <see cref="DeadlockRateThresholds"/>, so a <c>default</c> struct reads the floors. Writers
+    /// refuse critical below warn. Lite has no store and keeps the <see cref="ServerHealthThresholds"/> defaults.
     /// </summary>
     public readonly record struct BlockingBandThresholds(
         double WarnPerHourRaw,
@@ -539,21 +356,8 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// The two settable tiers of the deadlock RATE band (#3368) — deadlocks per hour, normalised over the
-    /// window the count was taken from, so one pair of numbers means the same thing on a one-hour read and a
-    /// 24-hour one.
-    ///
-    /// <para><b>Raw in, clamped out.</b> The store holds what the operator set and
-    /// <c>get_alert_settings</c> reports it back; these accessors clamp to
-    /// <see cref="ServerHealthThresholds.DeadlockRatePerHourFloor"/> ..
-    /// <see cref="ServerHealthThresholds.DeadlockRatePerHourCeiling"/> on read, the split
-    /// <c>DarlingAlertSettings</c> uses for its own knobs. A hand-edited row cannot drive a nonsense
-    /// threshold, and a <c>default</c> struct — every field zero — clamps to the floor rather than to zero,
-    /// which would band every measured deadlock Critical.</para>
-    ///
-    /// <para><b>The critical tier is not floored at the warning tier.</b> Set below it, every fire is
-    /// Critical and the Warning tier is empty, which is a coherent reading of what an operator who set it
-    /// there asked for — where a <c>Math.Max</c> would silently band on a number no surface reports.</para>
+    /// The settable deadlock-rate tiers per hour (#3368), clamped on read to the floor and ceiling in
+    /// <see cref="ServerHealthThresholds"/>, <c>default</c> struct included. Critical below warn makes every fire Critical.
     /// </summary>
     /// <param name="WarnPerHourRaw">The stored warning tier, before clamping.</param>
     /// <param name="CriticalPerHourRaw">The stored critical tier, before clamping.</param>
@@ -581,11 +385,9 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// The raw per-metric inputs a server card bands on — no brushes, no store, no display strings. Every field
-    /// is a value the collectors already produced; <see cref="ServerHealthClassifier"/> reduces them to the six
-    /// per-metric bands, the card's overall band, and the fleet score. Both the service-side cross-server reader
-    /// and the WPF viewer's <c>ServerSummaryItem</c> build this and hand it to the classifier, so the thresholds
-    /// live in exactly one place.
+    /// The raw per-metric inputs a server card bands on, with no brushes, store or display strings.
+    /// <see cref="ServerHealthClassifier"/> reduces them to the per-metric bands, the overall band and the fleet
+    /// score for both the service reader and the WPF viewer's <c>ServerSummaryItem</c>.
     /// </summary>
     public readonly record struct ServerHealthMetrics
     {
@@ -594,11 +396,10 @@ namespace PerformanceMonitor.Common
         /// — see <see cref="CapacityUtilizationPercent"/>.</summary>
         public double? CpuPercentForAlert { get; init; }
 
-        /// <summary>Percent of the CONFIGURED capacity ceiling in use (#3281) — Aurora Serverless v2's
-        /// <c>os.general.acuUtilization.avg</c>. The figure the CPU band evaluates when
-        /// <see cref="CpuPercentForAlert"/>'s denominator is an allocation that MOVES, which is every
-        /// instance in the measured fleet. Null where none was recorded, and a null bands Unknown rather
-        /// than Healthy: nothing measured the headroom for that minute.</summary>
+        /// <summary>Percent of the CONFIGURED capacity ceiling in use (#3281), Aurora Serverless v2's
+        /// <c>os.general.acuUtilization.avg</c>. The CPU band evaluates it when
+        /// <see cref="CpuPercentForAlert"/>'s denominator is an allocation that MOVES. Null bands Unknown, not
+        /// Healthy.</summary>
         public double? CapacityUtilizationPercent { get; init; }
 
         /// <summary>Which collector produced <see cref="CpuPercentForAlert"/> — the fact that decides
@@ -607,11 +408,9 @@ namespace PerformanceMonitor.Common
         /// path that sets no reading cannot land on an arm meaning "measured".</summary>
         public FleetCpuSource CpuSource { get; init; }
 
-        /// <summary>True when the resource semaphore shows grant waiters, timeouts, or forced grants;
-        /// <c>null</c> when this target has no resource-semaphore source at all (#3272 — every PostgreSQL
-        /// target). Nullable for the reason <see cref="TotalThreads"/> is: <c>false</c> is a MEASUREMENT
-        /// meaning the semaphore is calm, and a target with nothing to read must not be able to make
-        /// it.</summary>
+        /// <summary>True when the resource semaphore shows grant waiters, timeouts, or forced grants. Null when the
+        /// target has no resource-semaphore source (#3272, every PostgreSQL target): <c>false</c> is a measurement,
+        /// so a target with nothing to read must not produce it.</summary>
         public bool? HasMemoryPressure { get; init; }
 
         /// <summary>Blocking events in the window, or <c>null</c> when this target has no blocking source
@@ -629,16 +428,8 @@ namespace PerformanceMonitor.Common
         public double MaxBlockedSeconds { get; init; }
 
         /// <summary>
-        /// How long the window <see cref="BlockingCount"/> was counted over (#3539 A3) — the denominator of
-        /// the blocking rate the count arm evaluates. The <see cref="DeadlockWindow"/> discipline, verbatim:
-        /// <see cref="TimeSpan.Zero"/> means no window was declared and
-        /// <see cref="ServerHealthClassifier.BlockingSeverity"/> refuses to compute a rate from it.
-        ///
-        /// <para>A property of its own rather than a reuse of the deadlock window, even though every
-        /// production bundle fills both from the one variable that windowed both reads: each count carries
-        /// its own denominator on its own terms, so a future surface that windows the two differently
-        /// cannot silently band one count over the other's span. The rung census pins that every
-        /// production bundle declares both.</para>
+        /// The window <see cref="BlockingCount"/> was counted over (#3539). Zero means none declared, and
+        /// <see cref="ServerHealthClassifier.BlockingSeverity"/> computes no rate.
         /// </summary>
         public TimeSpan BlockingWindow { get; init; }
 
@@ -653,32 +444,15 @@ namespace PerformanceMonitor.Common
         public int? DeadlockCount { get; init; }
 
         /// <summary>
-        /// How long the window <see cref="DeadlockCount"/> was counted over (#3368) — the denominator of the
-        /// deadlock rate the band evaluates.
-        ///
-        /// <para><b>A measurement property, so its <c>default</c> has to be unusable.</b>
-        /// <see cref="TimeSpan.Zero"/> means no window was declared, and
-        /// <see cref="ServerHealthClassifier.DeadlockSeverity"/> refuses to compute a rate from it rather
-        /// than dividing by zero or reading it as "none per hour" — which would paint a green dot on a
-        /// server that deadlocked. It is the <see cref="FleetCpuSource.NotCollected"/> discipline: a bundle
-        /// built by a path that declares no window cannot land on an arm meaning "measured".</para>
-        ///
-        /// <para>Populated on the count's own terms: a bare deadlock count means different things over an
-        /// hour and over a week. <see cref="MaxBlockedSeconds"/> needs no window because a wait duration
-        /// carries its own scale; the blocking COUNT does need one, and carries it as
-        /// <see cref="BlockingWindow"/> (#3539 A3).</para>
+        /// The window <see cref="DeadlockCount"/> was counted over (#3368). Zero means none declared, and
+        /// <see cref="ServerHealthClassifier.DeadlockSeverity"/> computes no rate rather than painting green.
         /// </summary>
         public TimeSpan DeadlockWindow { get; init; }
 
         /// <summary>
         /// The store's deadlock-rate tiers (#3368), or <c>null</c> to band on the shipped pair.
-        ///
-        /// <para>Null is the unsupplied-seam fallback its #3297 sibling uses, so a path built before the
-        /// knobs existed behaves like a store at its V120 defaults rather than banding on zeros.
-        /// <c>DeadlockRateBandRungTests.EveryProductionMetricBundleDeclaresTheWindowAndTheTiers</c> is what
-        /// stops a PRODUCTION path taking that fallback: on a store whose tiers were raised, a bundle that
-        /// left this null would band on numbers <c>get_alert_settings</c> does not report — the "the setting
-        /// did not stick" reading.</para>
+        /// <c>DeadlockRateBandRungTests.EveryProductionMetricBundleDeclaresTheWindowAndTheTiers</c> keeps a production
+        /// path off that fallback, which would band on numbers <c>get_alert_settings</c> does not report.
         /// </summary>
         public DeadlockRateThresholds? DeadlockRateThresholds { get; init; }
 
@@ -723,75 +497,42 @@ namespace PerformanceMonitor.Common
         public int FailedCollectorCount { get; init; }
 
         /// <summary>
-        /// How many collectors were banded at all for this server in the same health window (#3539 A8d) —
-        /// every row of the per-collector aggregate, whatever band it landed on — the denominator that
-        /// turns <see cref="FailedCollectorCount"/> into a share. Zero means no denominator was declared;
-        /// <see cref="ServerHealthClassifier.CollectorSeverity"/> then bands a non-zero failing count
-        /// Warning and never Critical, the fail-away-from-Healthy reading every undeclared denominator
-        /// here takes — and a ZERO failing count Unknown rather than Healthy (#3539 A6), because with no
-        /// collector banded there was nothing that could have failed.
+        /// How many collectors were banded for this server in the same health window (#3539 A8d), the denominator
+        /// for <see cref="FailedCollectorCount"/>. Zero means none was declared: <see cref="ServerHealthClassifier.CollectorSeverity"/>
+        /// then bands a non-zero failing count Warning, never Critical, and a zero count Unknown (#3539 A6).
         /// </summary>
         public int CollectorCount { get; init; }
     }
 
     /// <summary>
-    /// Whether a card's SQL-Server-DMV-sourced metric readings are measurements at all, for this target's
-    /// engine (#3272) — the ONE place that decision is made, so the service's fleet card and the viewer's
-    /// Overview card cannot disagree about whether a zero means anything.
-    ///
-    /// <para><b>Why these travel together.</b> The memory-pressure and blocking rows on a card come from
-    /// <c>v_memory_grant_stats</c> and <c>v_blocked_process_reports</c> / <c>v_dmv_blocking_snapshots</c> —
-    /// SQL Server captures, neither of which a PostgreSQL target has a single row in. The per-metric reads
-    /// therefore hand the card zeros, and a zero is indistinguishable from a genuinely calm SQL Server.
-    /// Threads already escaped this because its ceiling is nullable and CPU escaped it in #3267; these had
-    /// no way to say "not measured" at all. Deadlocks were the third member until #3539 gave the PostgreSQL
-    /// card its own count (the <c>pg_stat_database.deadlocks</c> counter, differenced over the window), at
-    /// which point the reading has a source on both engines and no longer passes through here. That arm
-    /// carries its own measured/not-measured test instead — whether at least one difference was taken in
-    /// the window — because a difference of fewer than two samples is not a zero, where a <c>COUNT(*)</c>
-    /// over an event table is; the two fleet readers hold that decision beside the read.</para>
-    ///
-    /// <para><b>Blocking left this set in #7616.</b> A PostgreSQL target's blocking IS collected (<c>pg_blocking</c>) as per-minute SAMPLES of
-    /// <c>pg_stat_activity</c>, a different unit from SQL Server's blocked-process report: a waiter seen in three consecutive captures is one
-    /// wait observed three times. So the PostgreSQL card does not borrow SQL Server's wait count. It counts the captures in the window that
-    /// saw any blocking, and <see cref="ServerHealthClassifier.PostgresBlockingSeverity"/> bands that count per hour against the same
-    /// store tiers, with no longest-wait arm. A target with no capture in the window is still not measured: Unknown, never a 0 (#7654).
-    /// The <c>lock_wait</c> log-event family (#3601) remains the event-grain evidence a future report-rate arm could read.</para>
-    ///
-    /// <para><b>It names the ENGINE, not the collector state.</b> A SQL Server whose deadlock collector is
-    /// permission-denied also reads zero, and that stays Healthy here on purpose: #3017 routed that case to
-    /// <c>failed_collector_count</c> / <see cref="ServerHealthClassifier.CollectorSeverity"/> and the fleet
-    /// coverage block, which is where a fixable gap belongs. This distinguishes only the structural case,
-    /// where no grant, collector run or upgrade of the monitored server produces the number.</para>
+    /// Whether a card's DMV-sourced readings are measurements at all for this target's engine (#3272): a PostgreSQL
+    /// target has no <c>v_memory_grant_stats</c> rows, so zero is not calm. Deadlocks have their own test (#3539).
+    /// Blocking is excluded (#7616, #7654): <see cref="ServerHealthClassifier.PostgresBlockingSeverity"/> bands it.
+    /// It keys on engine, not collector state (#3017).
     /// </summary>
     public static class ServerMetricSources
     {
         /// <summary>
-        /// The reading as measured, or <c>null</c> when this target's engine has no source behind it.
-        /// Generic over the reading's own type because the metrics are a <c>bool</c> and an <c>int</c>,
-        /// and the DECISION is the same for both — one function rather than two that could drift.
+        /// The reading, or <c>null</c> when this target's engine has no source behind it.
         /// </summary>
         /// <param name="reading">What the SQL Server metric read produced (a zero, for a target with no rows).</param>
-        /// <param name="isPostgres">Whether the store SAYS this target is PostgreSQL. Absence of an engine
-        /// token is false, matching <c>MonitoredEngineKind.IsPostgres</c>'s asymmetry: a row no connect has
-        /// stamped keeps the SQL Server reading rather than being told its metrics do not exist.</param>
+        /// <param name="isPostgres">Whether the store says this target is PostgreSQL. A missing engine token is false,
+        /// so it keeps the SQL Server reading.</param>
         public static T? DmvSourced<T>(T reading, bool isPostgres)
             where T : struct =>
             isPostgres ? null : reading;
     }
 
     /// <summary>
-    /// The single, app-agnostic source of truth for a server's per-metric health bands, its overall card band,
-    /// the collection-freshness band, and the fleet-ranking score. Reproduces the Dashboard's <c>ServerHealthStatus</c>
-    /// CASE logic exactly. Pure + static so every host (web, MCP tool, WPF viewer) bands identically and the whole
-    /// decision table is unit-testable without a store (#1562).
+    /// The app-agnostic source of truth for a server's per-metric health bands, overall card band, freshness band
+    /// and fleet-ranking score. Reproduces the Dashboard's <c>ServerHealthStatus</c> CASE logic. Pure and static so
+    /// every host bands identically and the decision table is testable without a store (#1562).
     /// </summary>
     public static class ServerHealthClassifier
     {
         /// <summary>
-        /// Classify how fresh the newest collection is. Pure over (last-collection, now). Both instants are UTC
-        /// (the store is naive UTC; <paramref name="nowUtc"/> is <see cref="DateTime.UtcNow"/>), so the
-        /// subtraction is a true elapsed-time regardless of Kind.
+        /// Classify how fresh the newest collection is. Both instants are UTC (the store is naive UTC), so the
+        /// subtraction is a true elapsed time regardless of Kind.
         /// </summary>
         public static ServerFreshness ClassifyFreshness(DateTime? lastCollectionUtc, DateTime nowUtc)
         {
@@ -815,37 +556,13 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Classify freshness from a newest-collection read that could only see collections from
-        /// <paramref name="searchedFromUtc"/> on (#3935, #3967): the ladder above, except where that read's
-        /// null is not the ladder's "never".
-        ///
-        /// <para><b>Why a null can mean two things.</b> A read with a window drops a server that went quiet
-        /// before the window, and a read with no window drops one whose rows retention has purged. Both come
-        /// back null, and to the ladder above a null is <see cref="ServerFreshness.NeverCollected"/>, so a server
-        /// dark for longer than the read could see was called "Awaiting first collection" — the fleet card after
-        /// its 48 hours (#3935), and every surface that reads the collection log with no window once the
-        /// store's retention had dropped a long-dark server's history (#3967).</para>
-        ///
-        /// <para><b>The rule.</b> A newest collection bands exactly as the ladder bands it. With none, the
-        /// server's registration decides: registered before <paramref name="searchedFromUtc"/>, it is Offline;
-        /// registered at or after it, the ladder's never-collected reading stands, and that half is exact. A
-        /// registration is written when collection can first begin (Darling's registry row at the first
-        /// successful connect, Lite's server entry when it is added), so a server registered inside what the
-        /// read could see could only have collected inside it, and the read found nothing. Registered before
-        /// it, the server had time to collect and has sent nothing the read could see: Offline is the word, and
-        /// it is what a read that could see all of history says whenever the server did once collect. A server
-        /// whose collectors all fail (#8464) has no successful collection and reads by this same rule here; the
-        /// overload that takes <c>attempted</c> tells it from one that has not been tried.</para>
-        ///
-        /// <para><b>No registration keeps the ladder's reading</b>, because nothing then says when collection
-        /// could have begun. That is also the reading a caller gets by passing null for a server its read did
-        /// not report at all: an absence of evidence never becomes a red Offline.</para>
+        /// Freshness from a read that only sees collections from <paramref name="searchedFromUtc"/> on (#3935, #3967): with
+        /// none, an older registration is Offline, else never-collected. See the <c>attempted</c> overload (#8464).
         /// </summary>
-        /// <param name="lastCollectionUtc">The newest collection the read found, or null when it found none.</param>
-        /// <param name="registeredAtUtc">When the server was registered for collection, or null when unknown.</param>
-        /// <param name="searchedFromUtc">The earliest instant the read could have found a collection at: a
-        /// windowed read's lower bound, or the retention horizon of a read with no window.</param>
-        /// <param name="nowUtc">The reference instant the ladder measures age from.</param>
+        /// <param name="lastCollectionUtc">Newest collection the read found, or null.</param>
+        /// <param name="registeredAtUtc">Registration time, or null when unknown.</param>
+        /// <param name="searchedFromUtc">Earliest instant the read could have found a collection at.</param>
+        /// <param name="nowUtc">Reference instant for age.</param>
         public static ServerFreshness ClassifyFreshness(
             DateTime? lastCollectionUtc,
             DateTime? registeredAtUtc,
@@ -856,12 +573,8 @@ namespace PerformanceMonitor.Common
                 : ClassifyFreshness(lastCollectionUtc, nowUtc);
 
         /// <summary>
-        /// The freshness ladder with the service's own connection answer folded in (#7590). A server whose connect has failed
-        /// (<paramref name="connectDownSinceUtc"/> is the first failure of the current outage, stored on the registry) is
-        /// <see cref="ServerFreshness.Offline"/> at once: the service has no connection to it, so no collector can run, and waiting out
-        /// <see cref="ServerHealthThresholds.OfflineThreshold"/> only shows green tiles for up to 30 minutes. A server with no failed
-        /// connect keeps the age rule untouched, including the 30 minute wait #2794 measured, because a quiet server with nothing failed is
-        /// a different thing from one that cannot be reached. Every surface that bands from the registry calls this one function.
+        /// The freshness ladder with the connect answer folded in (#7590): a failed connect
+        /// (<paramref name="connectDownSinceUtc"/>) is <see cref="ServerFreshness.Offline"/> at once, else the age rule.
         /// </summary>
         public static ServerFreshness ClassifyFreshness(
             DateTime? lastCollectionUtc,
@@ -874,17 +587,11 @@ namespace PerformanceMonitor.Common
                 : ClassifyFreshness(lastCollectionUtc, registeredAtUtc, searchedFromUtc, nowUtc);
 
         /// <summary>
-        /// The registration rule with the log's failed rows folded in (#8464). A collector writes a row for every attempt, so a server
-        /// with no successful collection falls into two kinds: one whose collectors have run and all failed (a login that connects but
-        /// lacks VIEW SERVER STATE writes a PERMISSIONS row per collector per cycle), and one no collector has reached yet. With
-        /// <paramref name="attempted"/> true and no successful collection the server is <see cref="ServerFreshness.Offline"/> at once:
-        /// it has been tried and nothing arrives, whatever its registration's age, and the fleet card, <c>list_servers</c>, the Overview
-        /// card, the sidebar dot, the Admin grid and every offline note say the same word for it. With no row at all the rule above
-        /// stands, so a server that has not been tried stays awaiting its first collection, and one whose whole history retention
-        /// dropped reads Offline from its registration. A newest collection bands as the ladder bands it, whatever the flag.
+        /// The registration rule with failed rows folded in (#8464): <paramref name="attempted"/> with no successful
+        /// collection is <see cref="ServerFreshness.Offline"/> at once.
         /// </summary>
-        /// <param name="attempted">Whether the log holds any collector row for the server, a failed one included; the cycle and
-        /// analysis-pass rows are not collector runs and do not count.</param>
+        /// <param name="attempted">Whether the log holds any collector row for the server, a failed one included.
+        /// Cycle and analysis-pass rows do not count.</param>
         public static ServerFreshness ClassifyFreshness(
             DateTime? lastCollectionUtc,
             DateTime? registeredAtUtc,
@@ -911,11 +618,8 @@ namespace PerformanceMonitor.Common
                 : ClassifyFreshness(lastCollectionUtc, registeredAtUtc, searchedFromUtc, nowUtc, attempted);
 
         /// <summary>
-        /// The stored failed-connect flag, or null once a collection newer than it proves a later connect worked (#7590). The flag is cleared by
-        /// one write per connect that is allowed to fail, and a server that is collecting again must not read Offline for the rest of the session
-        /// because that write was lost: the age rule heals itself, so this does too. Every reader that takes <c>connect_down_since</c> from the
-        /// registry passes it through here with the newest collection it holds, and a surface with no collection time of its own is sent the
-        /// resolved value (the web reads the fleet card).
+        /// The failed-connect flag, or null once a newer collection proves a later connect (#7590), since the clearing
+        /// write can be lost. Every reader passes <c>connect_down_since</c> through here.
         /// </summary>
         public static DateTime? EffectiveConnectDownSince(DateTime? lastCollectionUtc, DateTime? connectDownSinceUtc) =>
             connectDownSinceUtc.HasValue && lastCollectionUtc.HasValue && lastCollectionUtc.Value > connectDownSinceUtc.Value
@@ -923,9 +627,8 @@ namespace PerformanceMonitor.Common
                 : connectDownSinceUtc;
 
         /// <summary>
-        /// The reason a failed connect puts on a card, in place of "collection stale" or "no recent collection" (#7590):
-        /// <c>Server unreachable since 2026-11-04 14:03 UTC</c>, then the last connect error when one is stored. The time is UTC
-        /// because the store is, and a surface that wants local time formats the stored instant itself.
+        /// The reason a failed connect puts on a card in place of "collection stale" (#7590): "Server unreachable since"
+        /// a UTC time, then the last connect error when one is stored.
         /// </summary>
         public static string UnreachableReason(DateTime sinceUtc, string? lastError)
         {
@@ -941,9 +644,9 @@ namespace PerformanceMonitor.Common
         public const string DisabledServerReason = "Data collection is turned off for this server, so the tools that read collected data answer only for the servers listed with another status.";
 
         /// <summary>
-        /// What Collection Health says while a server's connect has failed (#7590): collection is waiting on the connection, since when,
-        /// the last error (<see cref="UnreachableReason"/>), and when the service tries the connect next. A retry time already past reads
-        /// <c>due now</c>: the service has not stored the next attempt yet. No stored time says nothing about the retry.
+        /// What Collection Health says while a server's connect has failed (#7590): since when, the last error
+        /// (<see cref="UnreachableReason"/>) and when the service retries. A retry time already past reads
+        /// <c>due now</c>. No stored time says nothing about the retry.
         /// </summary>
         public static string WaitingOnConnectionText(DateTime sinceUtc, string? lastError, DateTime? nextAttemptUtc, DateTime nowUtc)
         {
@@ -961,10 +664,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The <c>server_connection</c> block <c>get_collection_health</c> carries while a server is unreachable (#7590), the one shape for both
-        /// SKUs: Darling builds it from the stored failed connect, Lite from its in-process connection check. <paramref name="nextAttemptUtc"/> is
-        /// null where no retry time exists (Lite re-checks on its own interval and stores none). The collector rows beside it are the last runs from
-        /// before the connection failed, and the sentence says so when there are any.
+        /// The <c>server_connection</c> block <c>get_collection_health</c> carries while a server is unreachable (#7590),
+        /// one shape for both SKUs. <paramref name="nextAttemptUtc"/> is null where no retry time exists (Lite stores
+        /// none). The collector rows beside it are the last runs before the connection failed.
         /// </summary>
         public static object ServerConnectionBlock(DateTime sinceUtc, string? lastError, DateTime? nextAttemptUtc, DateTime nowUtc, bool hasCollectorRows) => new
         {
@@ -1002,45 +704,12 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// CPU band: &gt;= 95% Critical, &gt;= 80% Warning; nothing bandable Unknown. One ladder, applied to
-        /// whichever percentage is a fraction of a capacity that does not move.
-        ///
-        /// <para><b>The cutoffs are stated against a QUANTITY, not against a source</b> (#3267), and
-        /// #3281 is the finding that the quantity was wrong on one of the two arms. SQL Server's arm is
-        /// <c>100 - SystemIdle</c> from the <c>SCHEDULER_MONITOR</c> ring buffer — percent of a FIXED host,
-        /// averaged over one minute, so 80 there means "this host is approaching saturation" and the ladder
-        /// reads it directly.</para>
-        ///
-        /// <para><b>The Performance Insights arm bands on CAPACITY HEADROOM instead.</b> PI's
-        /// <c>os.cpuUtilization.total.avg</c> is percent of the capacity CURRENTLY ALLOCATED, and all 153
-        /// Aurora PostgreSQL instances in the measured fleet are <c>db.serverless</c>, where the allocation
-        /// is re-sized continuously — so a one-vCPU instance reads exactly <c>100.0</c> with <c>idle</c>
-        /// exactly <c>0.0</c> whenever one core stays busy for a minute, which is the routine trigger for
-        /// scaling up. Measured at one such minute: <b>4 of 12 configured ACUs, 33% of the ceiling</b>. The
-        /// ladder therefore reads <c>os.general.acuUtilization.avg</c> on this arm, where 100% means the
-        /// configured ceiling really is reached. Nothing about the raw reading is miscollected and it stays
-        /// collected and shown — it answers "was a core pinned" — it simply is not the saturation
-        /// signal.</para>
-        ///
-        /// <para><b>Where no capacity reading exists the band is Unknown, never Healthy.</b> That is the
-        /// rule #3271 set for this same card, and the fallback-to-raw-CPU shape would silently band
-        /// percent-of-allocated as saturation. It does mean a hypothetical PROVISIONED instance — whose
-        /// raw reading IS a fraction of fixed capacity — bands Unknown rather than on that reading, because
-        /// an absent ACU sample cannot be told apart from a serverless instance PI had no capacity sample
-        /// for; the measured fleet has no such population, and Unknown is the honest reading of "we do not
-        /// know what this percentage is a fraction of".</para>
-        ///
-        /// <para>Which percentage is bandable is <see cref="FleetCpuProvenance.CpuBandInputPercent"/>'s
-        /// decision rather than a branch here, because both cards also report the figure that decided.
-        /// CloudWatch's <c>CPUUtilization</c> is still not the source: measured on one instance over one
-        /// window at 6.8% against PI's 16.8% (see <c>PgCpuUtilizationCollector</c>).</para>
+        /// CPU band: 95% or more Critical, 80% Warning, none Unknown (#3271). A percentage of fixed capacity only (#3267), so
+        /// serverless bands on ACU utilization (#3281).
         /// </summary>
         /// <param name="cpuPercentForAlert">Total non-idle CPU, from whichever collector has it.</param>
-        /// <param name="capacityUtilizationPercent">Percent of the configured capacity ceiling in use, or
-        /// null where none was recorded.</param>
-        /// <param name="cpuSource">Which collector produced the reading. Required rather than defaulted:
-        /// a caller that kept the old single-argument call would compile and silently band a serverless
-        /// instance's percent-of-allocated as saturation again, which is the entire defect.</param>
+        /// <param name="capacityUtilizationPercent">Percent of the capacity ceiling in use, or null.</param>
+        /// <param name="cpuSource">Required, so a serverless percent-of-allocated is never banded as saturation.</param>
         public static HealthSeverity CpuSeverity(
             double? cpuPercentForAlert,
             double? capacityUtilizationPercent,
@@ -1067,15 +736,10 @@ namespace PerformanceMonitor.Common
             return HealthSeverity.Healthy;
         }
 
-        /// <summary>Memory band — Critical on any resource-semaphore pressure, else Healthy; no source
-        /// Unknown (#3272).
-        ///
-        /// <para><b>The Unknown arm is not cosmetic.</b> This band is read off
-        /// <c>v_memory_grant_stats</c>, a SQL Server DMV capture a PostgreSQL target has no row in, so the
-        /// zero counters such a card carried argued <c>false</c> and this returned <b>Healthy</b> — a
-        /// positive claim of health about a metric nothing measured, rendered as a green dot. That is worse
-        /// than the null it sat beside, and it is the same failure <see cref="CpuSeverity"/> and
-        /// <see cref="ThreadsSeverity"/> already avoid by taking a nullable input.</para></summary>
+        /// <summary>Memory band: Critical on any resource-semaphore pressure, else Healthy, no source Unknown (#3272).
+        /// The Unknown arm matters: a PostgreSQL target's zero counters would otherwise return Healthy for a metric
+        /// nothing measured, the failure <see cref="CpuSeverity"/> and <see cref="ThreadsSeverity"/> avoid with a
+        /// nullable input.</summary>
         public static HealthSeverity MemorySeverity(bool? hasMemoryPressure)
         {
             if (!hasMemoryPressure.HasValue)
@@ -1087,69 +751,21 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Blocking waits per hour over <paramref name="window"/>, or <c>null</c> when the window
-        /// is too short to normalise honestly (below <see cref="ServerHealthThresholds.BlockingRateMinimumWindow"/>,
-        /// which includes a zero, negative or undeclared one) — <see cref="DeadlockRatePerHour"/>'s arithmetic
-        /// over the blocking count (#3539 A3). Public for the same reason: both cards and the day cell REPORT
-        /// the rate beside the count, because a band that reads a figure it does not show leaves "Blocking 7"
-        /// against a Critical dot with no way to see which tier was crossed.
+        /// Blocking waits per hour, or <c>null</c> below <see cref="ServerHealthThresholds.BlockingRateMinimumWindow"/>
+        /// (#3539).
         /// </summary>
         public static double? BlockingRatePerHour(long blockingCount, TimeSpan window) =>
             RatePerHour(blockingCount, window, ServerHealthThresholds.BlockingRateMinimumWindow);
 
         /// <summary>
-        /// Blocking band (#3539 A3): three arms, in this order — the longest single block's magnitude,
-        /// then blocking waits per HOUR over the window against
-        /// <see cref="ServerHealthThresholds.BlockingCriticalPerHour"/> / <see cref="ServerHealthThresholds.BlockingWarnPerHour"/>,
-        /// then the wait arm's Warning bar; no source Unknown (#3272).
-        ///
-        /// <para><b>A rate on the count, because the count was window-scoped and the band was not.</b> The
-        /// ladder this replaces read a raw count over a caller-chosen 1–168 hour window — <c>count &gt;= 5
-        /// → Critical</c> — so five reports were Critical at a one-week read and Healthy at a one-hour read
-        /// of the same server. Normalising removes the window from the answer, the way
-        /// <see cref="DeadlockSeverity"/> did for deadlocks: one pair of tiers means the same condition on
-        /// the MCP tool's <c>hours_back</c>, <c>/api/fleet</c>'s window, the viewer card's fixed hour, and —
-        /// through the daily classifier — a calendar day and a fleet-sweep span. The tiers come off the
-        /// 14-day distribution the tier constants cite: the quiet mode (1–4 reports an hour) bands Healthy
-        /// by count; Critical sits at the lower edge of the storm mode.</para>
-        ///
-        /// <para><b>The wait arms are NOT normalised, and that is the point of having two kinds of arm.</b>
-        /// The longest block in the window is a claim about one event's magnitude — 60 seconds blocked is
-        /// 60 seconds blocked over any window — where a report count is a claim about frequency, which
-        /// means nothing without its denominator. So the 60 s Critical arm fires whatever the rate (a
-        /// rate-independent Critical, measured at 3 server-hours in 14 days), the 10 s Warning arm fires
-        /// whatever the rate, and only the count is divided by the hours. On the measured fleet the median
-        /// report waits 14 s, so Warning-by-blocking stays close to "any blocking" there; what changes is
-        /// that Critical stops being reachable by a handful of reports.</para>
-        ///
-        /// <para><b>The unrateable arm fails away from Healthy, never into Critical</b> — #3368's rule. On a
-        /// sub-hour or undeclared window the wait arms still apply (they need no denominator), and past them
-        /// a non-zero count reads Warning: blocking demonstrably happened and no rate supports a Critical
-        /// claim. A zero count on such a window reads Unknown, not Healthy — a window of no length measured
-        /// nothing.</para>
-        ///
-        /// <para><b>What the count is, on each source.</b> The tiers were measured on
-        /// <c>blocked_process_reports</c>; a card that falls back to the DMV blocking snapshots counts
-        /// blocked-session snapshots instead (one per blocked session per collection cycle), a coarser unit
-        /// on which the same numbers are conservative rather than calibrated — and there the wait arms,
-        /// which read the same duration either way, carry the band.</para>
-        ///
-        /// <para>Compile-time constants, not store-backed knobs: the deadlock tiers' V120 knob is the
-        /// precedent for making a threshold settable, and it is the shape this band would take if the
-        /// field asks for it — a migration rung of its own, deliberately not ridden in on a re-banding.</para>
+        /// Blocking band (#3539): longest block, then events per hour, then the wait arm. No source is Unknown (#3272). An
+        /// unrateable window (#3368) is Warning above zero. Wait arms are not rate-normalised. Tiers suit blocked_process_reports.
         /// </summary>
-        /// <param name="blockingCountOrNullWhenUnmeasured">Blocking events counted in the window, or null where
-        /// the engine has no blocking source behind the reading. The COUNT carries the measured/not-measured
-        /// distinction on its own because a max wait means nothing without a population to have waited (see
-        /// <see cref="MemorySeverity"/> for why the arm exists). A <c>long</c> for the daily classifier's
-        /// day-scale roll-ups; every <c>int</c> caller widens implicitly.</param>
+        /// <param name="blockingCountOrNullWhenUnmeasured">Events in the window, or null with no blocking source.</param>
         /// <param name="maxBlockedSeconds">The longest single block in the window.</param>
-        /// <param name="peakSnapshotWaitSeconds">#7028: the snapshot arm's value, the largest gated snapshot total
-        /// in the window, in seconds, or null when the caller has none (Lite never passes it). The arm runs only
-        /// when this is not null and a snapshot tier is above 0.</param>
-        /// <param name="window">How long the count covers. Required rather than defaulted, for the reason
-        /// <see cref="DeadlockSeverity"/>'s is: a caller that kept the old two-argument call would compile
-        /// and silently band a bare count again, which is the entire defect.</param>
+        /// <param name="peakSnapshotWaitSeconds">#7028: largest gated snapshot total in seconds, or null (Lite). Needs a
+        /// snapshot tier above 0.</param>
+        /// <param name="window">How long the count covers. Required, so a bare count is never banded.</param>
         public static HealthSeverity BlockingSeverity(
             long? blockingCountOrNullWhenUnmeasured,
             double maxBlockedSeconds,
@@ -1197,11 +813,8 @@ namespace PerformanceMonitor.Common
         public const string PostgresBlockingTooFewCapturesDetail = "fewer than 3 captures in this window";
 
         /// <summary>
-        /// #7616: PostgreSQL blocking captures per hour at the default one-a-minute cadence:
-        /// <c>capturesWithBlocking / capturesTaken * 60</c>. A capture is a snapshot, so the share of the captures that saw
-        /// blocking estimates the share of time blocked, whatever the cadence and however much of the window the collector
-        /// covered (a rate over the NOMINAL hour reads quieter when the collector ran part of it, or ran every five minutes: #3695).
-        /// <c>null</c> below <see cref="PostgresBlockingMinimumCaptures"/> captures, and when there is no count.
+        /// #7616: PostgreSQL blocking captures per hour at one capture a minute, a share of time blocked whatever the
+        /// cadence (#3695). <c>null</c> below <see cref="PostgresBlockingMinimumCaptures"/> captures or with no count.
         /// </summary>
         public static double? PostgresBlockingRatePerHour(long? capturesWithBlocking, long capturesTaken) =>
             capturesWithBlocking.HasValue && capturesTaken >= PostgresBlockingMinimumCaptures
@@ -1209,12 +822,9 @@ namespace PerformanceMonitor.Common
                 : null;
 
         /// <summary>
-        /// #7616: the PostgreSQL blocking band. The count is how many of the window's per-minute captures saw any blocking
-        /// (the capture <c>get_pg_blocking</c> reads), over <paramref name="capturesTaken"/> captures. It bands
-        /// <see cref="PostgresBlockingRatePerHour"/> against the store's per-hour tiers (<see cref="BlockingBandThresholds"/>,
-        /// the #6927 bars, 5 and 20 by default, each read as at most 60 so a tier above 60 means every capture), so at the default cadence that is 5 and 20 minutes an hour with a blocked session
-        /// in view. No count, no capture, or fewer than <see cref="PostgresBlockingMinimumCaptures"/> captures is Unknown, never a Healthy
-        /// zero. There is no longest-wait arm: a capture records who waits behind whom at one instant, not how long the wait has run.
+        /// #7616: the PostgreSQL blocking band, from the captures that saw blocking over
+        /// <paramref name="capturesTaken"/> (<see cref="PostgresBlockingRatePerHour"/>), against the store's tiers
+        /// (#6927), each capped at 60. Below <see cref="PostgresBlockingMinimumCaptures"/> is Unknown. No wait arm.
         /// </summary>
         public static HealthSeverity PostgresBlockingSeverity(
             long? capturesWithBlockingOrNullWhenNoCapture,
@@ -1258,11 +868,9 @@ namespace PerformanceMonitor.Common
                 + (rate.HasValue ? " (" + DailyHealthBandCalculator.RatePerHourText(rate.Value) + "/hr)" : "");
         }
 
-        /// <summary>#7444: what each of the band's three arms read, so the band and the reason text that names
-        /// the arm that fired it come from ONE evaluation and cannot disagree about which arm crossed. Wait and
-        /// Snapshot are Healthy, Warning or Critical (Snapshot is Healthy when its arm is off). Rate is the count
-        /// arm: Healthy, Warning or Critical on a rateable window, and on an unrateable one Warning for a
-        /// non-zero count and Unknown for zero (#3368's rule), in which case <c>RatePerHour</c> is null.</summary>
+        /// <summary>#7444: what each of the band's three arms read, so the band and the reason text come from ONE
+        /// evaluation. Rate is the count arm: on an unrateable window Warning for a non-zero count and Unknown for
+        /// zero (#3368), and <c>RatePerHour</c> is null.</summary>
         private readonly record struct BlockingArms(
             HealthSeverity Wait,
             HealthSeverity Snapshot,
@@ -1302,15 +910,9 @@ namespace PerformanceMonitor.Common
             return new BlockingArms(wait, snapshot, rate, ratePerHour);
         }
 
-        /// <summary>#7444: the blocking reason a fleet card prints, naming the arm of <see cref="BlockingSeverity"/>
-        /// that fired the band: <c>Blocking 1 (longest block 19.4 s)</c>, <c>Blocking 1 (peak snapshot 2.0 min)</c> or
-        /// <c>Blocking 40 (12.5 waits/hr)</c>. Before this the text always named the rate, so a card the longest block
-        /// had put at Warning read <c>Blocking 1 (0.0 waits/hr)</c>. Takes the band's own inputs and reads the same
-        /// arms (<c>BlockingArmsFor</c>) against the same tiers, so the two cannot drift. When more than one arm
-        /// fired it names the one with the higher severity, the longest block before the snapshot before the rate on a
-        /// tie. A window too short to rate, with no wait arm fired, prints the count alone, which is all the band had.
-        /// Durations use <see cref="DailyHealthBandCalculator"/>'s format, so the daily calendar and this line read
-        /// alike.</summary>
+        /// <summary>#7444: the blocking reason a fleet card prints, naming the arm of <see cref="BlockingSeverity"/> that
+        /// fired, from the same arms (<c>BlockingArmsFor</c>). Highest severity wins, then longest block, snapshot,
+        /// rate. Durations use <see cref="DailyHealthBandCalculator"/>'s format.</summary>
         public static string BlockingReason(
             long blockingCount,
             double maxBlockedSeconds,
@@ -1361,84 +963,26 @@ namespace PerformanceMonitor.Common
                 ? BlockingReason(m.BlockingCount.Value, m.MaxBlockedSeconds, m.BlockingWindow, m.BlockingBandThresholds, m.PeakSnapshotWaitSeconds)
                 : "Blocking";
 
-        /// <summary>The one division behind both rate bands: events per hour, or null below the band's own
-        /// minimum window (which a zero, negative or undeclared window is). One function rather than two so
-        /// the two bands cannot disagree about what "too short to rate" means. The explicit positive-window
-        /// guard is belt to the minimum's braces: no minimum this class declares is zero, and if one ever
-        /// were, a division by a zero window must still be a null rather than an infinite rate.</summary>
+        /// <summary>The one division behind both rate bands: events per hour, or null below the band's own minimum
+        /// window (a zero, negative or undeclared window included). One function so the bands agree on what "too
+        /// short to rate" means. The positive-window guard keeps a zero window a null rather than an infinite rate.</summary>
         private static double? RatePerHour(long count, TimeSpan window, TimeSpan minimumWindow) =>
             window > TimeSpan.Zero && window >= minimumWindow ? count / window.TotalHours : null;
 
         /// <summary>
-        /// Deadlocks per hour over <paramref name="window"/>, or <c>null</c> when the window is too short to
-        /// normalise honestly (below <see cref="ServerHealthThresholds.DeadlockRateMinimumWindow"/>, which
-        /// includes a zero, negative or undeclared one).
-        ///
-        /// <para>Public because both cards REPORT the rate beside the count: a card that bands on a figure
-        /// it does not show leaves an operator reading "Deadlocks 3" against a Critical dot with no way to
-        /// see which number crossed which tier.</para>
-        ///
-        /// <para>The count is a <c>long</c> because the daily classifier's signals carry day-scale
-        /// roll-ups as longs (#3525); every <c>int</c> caller widens implicitly.</para>
+        /// Deadlocks per hour, or <c>null</c> below <see cref="ServerHealthThresholds.DeadlockRateMinimumWindow"/>
+        /// (#3525).
         /// </summary>
         public static double? DeadlockRatePerHour(long deadlockCount, TimeSpan window) =>
             RatePerHour(deadlockCount, window, ServerHealthThresholds.DeadlockRateMinimumWindow);
 
         /// <summary>
-        /// Deadlock band (#3368): deadlocks per HOUR over the window, Critical at
-        /// <see cref="DeadlockRateThresholds.CriticalPerHour"/> and Warning at
-        /// <see cref="DeadlockRateThresholds.WarnPerHour"/>; no source Unknown (#3272).
-        ///
-        /// <para><b>A rate, because the count is window-scoped and the band is not.</b> Measured on a
-        /// 43-server production OLTP fleet, the count band <c>&gt; 0</c> read 13.4% of one-hour windows
-        /// Critical and 87.9% of 24-hour windows Critical — the same servers, the same code, a 6.5x swing
-        /// from the window alone. Normalising removes the window from the answer: one pair of tiers means
-        /// the same condition on a one-hour read and a 24-hour read, which is what makes the band
-        /// comparable across the surfaces that window differently (the MCP tool's <c>hours_back</c>,
-        /// <c>/api/fleet</c>'s, and the viewer card's fixed hour).</para>
-        ///
-        /// <para><b>A resolved deadlock is not a present-tense state, and the tiers are set accordingly.</b>
-        /// By the time the engine wrote the graph it had already chosen a victim and rolled something back;
-        /// what the band can honestly claim is that deadlocking is frequent enough to be the server's
-        /// problem. On the measured distribution a typical server-hour is 0, 1 or 2 deadlocks (99.1% of
-        /// them) and bands Healthy — see the tier constants for the percentiles and the empty interval the
-        /// Critical tier sits in. An unthresholded band here makes Critical's most common cause the one
-        /// condition that has already resolved itself, at which point the label stops discriminating and an
-        /// operator scanning for the server in trouble cannot use it (#3368).
-        /// <see cref="MemorySeverity"/> and <see cref="ThreadsSeverity"/> keep their unthresholded booleans
-        /// because both read a condition holding NOW.</para>
-        ///
-        /// <para><b>An unrateable window fails away from Healthy, never into Critical.</b> With no honest
-        /// denominator the count is all there is, and banding it is the count band this one exists instead of. A
-        /// count above zero reads <see cref="HealthSeverity.Warning"/> — deadlocks demonstrably happened,
-        /// which #3368 calls a real finding, and no rate supports a Critical claim. A count of zero reads
-        /// <see cref="HealthSeverity.Unknown"/>, not Healthy: a window of no length measured nothing, and a
-        /// green dot for an unmeasured metric is the failure <see cref="MemorySeverity"/>'s Unknown arm and
-        /// <see cref="CpuSeverity"/>'s exist to avoid.</para>
-        ///
-        /// <para><b>The null arm is for a path with no source, and since #3539 neither engine's card is
-        /// one.</b> #3017 established that a PostgreSQL target's <c>v_deadlocks</c> zero was structural and
-        /// gave the CARD <see cref="FleetDeadlockSource"/> plus the fleet total a coverage denominator to
-        /// say so; the card then passed null here and banded Unknown. #3539 feeds that card the engine's own
-        /// count instead — <c>pg_stat_database.deadlocks</c>, a server-maintained counter differenced per
-        /// database over the window and summed — through THIS band and THESE tiers, because a deadlock per
-        /// hour is the same quantity whichever engine recorded it and the tiers were set on the
-        /// rate, not on the instrument. The null arm remains for the PostgreSQL card whose window held no
-        /// two samples to difference (a difference of nothing is not a zero), for any caller that genuinely
-        /// reads no source, and for the daily classifier's day cells before a count exists. #3017's own rule
-        /// is untouched: no band was added to the FLEET ROLLUP, and a quiet, fully-covered fleet keeps
-        /// reading healthy.</para></summary>
-        /// <param name="deadlockCount">Deadlocks counted in the window, or null where the caller has no
-        /// source behind the reading. A <c>long</c> for <see cref="DeadlockRatePerHour"/>'s reason (#3525):
-        /// the shared daily classifier routes its day-scale <c>Deadlocks</c> roll-up through this same band,
-        /// so the calendar, <c>get_daily_summary</c>, the fleet sweep and the Overview card cannot disagree
-        /// about what the same count over the same window means.</param>
-        /// <param name="window">How long that count covers. Required rather than defaulted, for the reason
-        /// <see cref="CpuSeverity"/>'s source is: a caller that kept the old single-argument call would
-        /// compile and silently band a bare count again, which is the entire defect.</param>
-        /// <param name="thresholds">The store's tiers. Required for the same reason — a defaulted parameter
-        /// would let a surface band on the shipped pair while <c>get_alert_settings</c> reported the
-        /// store's.</param>
+        /// Deadlock band (#3368): deadlocks per hour. No source is Unknown (#3272). An unrateable window reads Warning above
+        /// zero and Unknown at zero, never Critical.
+        /// </summary>
+        /// <param name="deadlockCount">Count, or null with no source (#3525). PostgreSQL needs two samples (#3539).</param>
+        /// <param name="window">How long that count covers. Required, so a bare count is never banded.</param>
+        /// <param name="thresholds">The store's tiers. Required, so surfaces match <c>get_alert_settings</c>.</param>
         public static HealthSeverity DeadlockSeverity(
             long? deadlockCount,
             TimeSpan window,
@@ -1469,10 +1013,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Threads band: a task waiting for a worker (work-queue starvation) Critical; >= 20 runnable tasks waiting for a CPU
-        /// Warning. Unknown when there is no scheduler snapshot. How many workers exist is not a band input (#8778): the pool
-        /// keeps idle workers after a burst and the workers of system tasks fall outside <c>max_workers_count</c>, so the
-        /// worker count can pass the ceiling on a server where nothing waits.
+        /// Threads band: a task waiting for a worker (work-queue starvation) Critical, >= 20 runnable tasks waiting
+        /// for a CPU Warning, no scheduler snapshot Unknown. The worker count is not an input (#8778): the pool keeps
+        /// idle workers and system-task workers fall outside <c>max_workers_count</c>.
         /// </summary>
         public static HealthSeverity ThreadsSeverity(int? totalThreads, int threadsWaitingForCpu, long requestsWaitingForThreads)
         {
@@ -1495,65 +1038,19 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The share of a server's banded collectors that are FAILING, in percent, or <c>null</c> when no
-        /// denominator was declared (<paramref name="collectorCount"/> at or below zero). Public because the
-        /// card reasons name it (#3539 A8d): "3 of 40 collectors failing" is the fact the band read.
+        /// The share of a server's banded collectors that are FAILING, in percent, or <c>null</c> when no denominator
+        /// was declared (<paramref name="collectorCount"/> at or below zero). Public because card reasons name it
+        /// (#3539 A8d).
         /// </summary>
         public static double? FailingCollectorSharePercent(int failedCollectorCount, int collectorCount) =>
             collectorCount > 0 ? failedCollectorCount * 100.0 / collectorCount : null;
 
         /// <summary>
-        /// Collectors band (#3539 A8d): Unknown when NO collector has been banded for this server at all;
-        /// Healthy with collectors banded and nothing FAILING; otherwise Warning, escalating to Critical
-        /// when the FAILING share of this server's banded collectors exceeds
-        /// <see cref="CollectorHealthClassifier.WarningFailureRatePercent"/>.
-        ///
-        /// <para><b>Graded on a share, because a count of failing collectors was presence-flat.</b> The arm
-        /// this replaces was <c>failing &gt; 0 &rarr; Warning</c>, so one FAILING collector of forty and
-        /// forty of forty banded identically — a card whose collection had entirely stopped producing data
-        /// read the same amber dot as one with a single permission gap. A FAILING collector is one with no
-        /// success in over 24 hours (<see cref="CollectorHealthClassifier"/>'s ladder), so the share of them
-        /// is the share of this server's collection that has been dark for a day.</para>
-        ///
-        /// <para><b>The boundary is the one rate bar the product has already committed to for this
-        /// evidence, not a new measurement.</b> The collector-health classifier bands a single collector
-        /// WARNING when more than 20% of its runs error; the same fifth, applied to the collectors of a
-        /// server rather than the runs of a collector, is where Warning becomes Critical here. Stated
-        /// plainly: no fleet distribution of failing-collector shares was measured for this tier, and it is
-        /// borrowed by analogy from a bar that WAS chosen for the same "how much of the collection is
-        /// failing" question one level down. A measured share distribution would be the evidence to move
-        /// it, the way the blocking tiers next door were moved.</para>
-        ///
-        /// <para><b>Any FAILING collector still reads Warning.</b> One collector dark for a day is a real
-        /// gap in what this server's other bands can see, and the count is disclosed beside the band, so
-        /// the Healthy arm stays reserved for nothing failing. With no denominator declared the share cannot
-        /// be formed and a non-zero count fails away from Healthy into Warning, never into Critical — the
-        /// unrateable-window discipline the rate bands above follow.</para>
-        ///
-        /// <para><b>Zero banded collectors is Unknown, not Healthy (#3539, A6's sibling).</b> The arm this
-        /// replaces read <c>failing == 0 → Healthy</c> whatever the denominator, on the argument that the
-        /// counts come off a seven-day aggregate that only lacks rows for a server that has collected nothing
-        /// in a week, which the freshness axis already paints. That argument covers OFFLINE. It does not
-        /// cover a server registered and reachable whose first collection has not landed in the aggregate
-        /// yet, or a store whose collector-health read returned no rows for it: both handed this band
-        /// <c>(0, 0)</c> and got a green dot for a collection nobody had banded — the same positive claim of
-        /// health for an unmeasured metric that <see cref="MemorySeverity"/>'s null arm exists to refuse,
-        /// one row down the card. "Nothing failing" is only a health claim when there was something that
-        /// could have failed; with no collector banded there was not, and Unknown is the honest reading.
-        /// The viewer's offline arm and the web's <c>is_online === false</c> chip stay where they are: they
-        /// paint a KNOWN-dark server, and this arm paints one nothing has banded yet, which are different
-        /// facts on different axes.</para>
-        ///
-        /// <para>Unknown here is rank-neutral like every other Unknown on the card: the worst-of fold and the
-        /// fleet score skip it, and <see cref="MeasuredMetricCounts"/> stops counting the collectors row as
-        /// measured, so a card whose ONLY reading used to be this green dot now reads "0 of 6 measured" and
-        /// bands through <see cref="OverallMetricSeverity"/>'s nothing-measured arm rather than as Healthy.
-        /// A card with any collector banded is unchanged.</para>
+        /// Collectors band (#3539): Unknown with none banded, Healthy with none FAILING, else Warning, Critical when the FAILING
+        /// share exceeds <see cref="CollectorHealthClassifier.WarningFailureRatePercent"/>. No denominator reads Warning.
         /// </summary>
         /// <param name="failedCollectorCount">Collectors whose seven-day band is FAILING.</param>
-        /// <param name="collectorCount">Collectors banded at all in the same window (every band). Required
-        /// rather than defaulted, for the reason the rate bands' windows are: a caller that kept the old
-        /// one-argument call would compile and silently band presence-flat again.</param>
+        /// <param name="collectorCount">Collectors banded in the same window. Required, so presence is never banded flat.</param>
         public static HealthSeverity CollectorSeverity(int failedCollectorCount, int collectorCount)
         {
             if (failedCollectorCount <= 0)
@@ -1587,25 +1084,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The card's worst metric band (offline handled separately by the border / overlay). Unknown and Healthy
-        /// never escalate — matching <c>ServerHealthStatus.OverallSeverity</c>'s reduce — and a card on which
-        /// NO metric was measured folds to <see cref="HealthSeverity.Unknown"/>, not Healthy.
-        ///
-        /// <para><b>The nothing-measured arm (#3539 A6).</b> The fold skips Unknown so that an unmeasured
-        /// metric can never escalate a card, and that is still right: a partially-measured card bands on
-        /// what WAS read and <see cref="MeasuredMetricCounts"/> lets every label say how much that was
-        /// ("Healthy — 1 of 6 measured", #3528). But a fold over six Unknowns has nothing to fold, and
-        /// answering Healthy from it was a positive claim about a server on which not one reading had been
-        /// taken — an online server whose collectors had not yet been banded counted in the fleet's healthy
-        /// mass and drew a green card, with only a "0 of 6 measured" qualifier to say the green was empty.
-        /// Unknown is the reading the fold actually has, and <see cref="ClassifyBand"/> gives it the band
-        /// the product already gives a server nothing has measured yet: the awaiting-first-collection
-        /// Warning.</para>
-        ///
-        /// <para>This does not move a partially-measured card. One measured Healthy metric among five
-        /// Unknowns still folds to Healthy, exactly as before, so the #3528 rank-neutrality of Unknown holds
-        /// wherever there is anything measured to be neutral against; the only cards that move are the ones
-        /// on which there was nothing.</para>
+        /// The card's worst metric band. Unknown and Healthy never escalate. No metric measured folds to
+        /// <see cref="HealthSeverity.Unknown"/> (#3539), a partial card folds on what was read (#3528).
         /// </summary>
         public static HealthSeverity OverallMetricSeverity(in ServerHealthMetrics m)
         {
@@ -1677,11 +1157,11 @@ namespace PerformanceMonitor.Common
             return tiles;
         }
 
-        /// <summary>#7561: the Needs attention reason clause for the identity tile, said the same on the web, the Viewer, the MCP tool and the email. Only a column with
-        /// no values left is at its limit (#8928: a column at the critical bar with values left is near it, like a column at the warning bar), and each count is its
-        /// own, so one exhausted column and four near ones read "1 column at its limit, 4 near it" and not "5 columns at the bar". <paramref name="columnsAtBar"/>
-        /// counts every column at either bar, <paramref name="criticalColumns"/> those at the critical bar, and <paramref name="exhaustedColumns"/> those with no
-        /// values left (a subset of the critical ones).</summary>
+        /// <summary>#7561: the Needs attention reason clause for the identity tile, said the same on the web, the Viewer,
+        /// the MCP tool and the email. Only a column with no values left is at its limit (#8928), and each count is its
+        /// own, so one exhausted column and four near ones read "1 column at its limit, 4 near it".
+        /// <paramref name="columnsAtBar"/> counts columns at either bar, <paramref name="criticalColumns"/> those at the
+        /// critical bar and <paramref name="exhaustedColumns"/> those with no values left (a subset of the critical).</summary>
         public static string IdentityCapacityReason(int columnsAtBar, int criticalColumns, int exhaustedColumns)
         {
             var critical = Math.Clamp(criticalColumns, 0, columnsAtBar);
@@ -1714,12 +1194,8 @@ namespace PerformanceMonitor.Common
             string.Create(CultureInfo.InvariantCulture, $"Protection {overdueCount} overdue item{(overdueCount == 1 ? "" : "s")}");
 
         /// <summary>
-        /// How many of the six card metrics carry a real reading (#3528): measured = severities that are
-        /// not <see cref="HealthSeverity.Unknown"/>, out of the per-metric total. The worst-of fold above
-        /// SKIPS Unknown — deliberately, so an unmeasured metric can never escalate — which means an online
-        /// server with five of six metrics structurally Unknown still folds to Healthy. These counts let a
-        /// consumer say so ("Healthy — 1 of 6 measured") instead of rendering that fold as an unqualified
-        /// green. Rank-neutrality is untouched: nothing here feeds <see cref="FleetHealthScore"/>.
+        /// How many of the six card metrics are not <see cref="HealthSeverity.Unknown"/>, so a consumer can say
+        /// "Healthy, 1 of 6 measured" (#3528).
         /// </summary>
         public static (int Measured, int Total) MeasuredMetricCounts(in ServerHealthMetrics m)
         {
@@ -1738,23 +1214,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Collapses a server's health to one fleet band, mirroring the card border: offline collection -> Offline;
-        /// a never-collected (queued-during-bootstrap) server -> Warning (attention-worthy but not the red overlay);
-        /// else the card's worst metric band, with a stale collection also Warning, and a card on which nothing
-        /// was measured (<see cref="HealthSeverity.Unknown"/> overall) Warning for the same reason the
-        /// never-collected server is.
-        ///
-        /// <para><b>Why Unknown overall is Warning and not a band of its own (#3539 A6).</b> An online server
-        /// with no metric measured is in the same epistemic state as one awaiting its first collection — the
-        /// product knows nothing about its health — and that state already has a band here: Warning,
-        /// "attention-worthy but not the red overlay", chosen after a 24-server bootstrap incident put a
-        /// never-collected fleet under the red Offline overlay. A fifth <see cref="FleetHealthBand"/> member
-        /// would have been the alternative, and was rejected: it is a wire-visible enum on <c>/api/fleet</c>
-        /// and <c>get_fleet_overview</c>, every band consumer (the web tiles, the viewer's brushes, the
-        /// worst-first score's rank steps, the sweep's counts) would need an arm, and the reading it would
-        /// give — "this needs a look" — is the one Warning already gives. What this arm changes is that such
-        /// a server leaves the healthy mass: <c>healthy_count</c> no longer counts it, and it appears in the
-        /// worst-first ranking with a reason that says nothing was measured.</para>
+        /// Collapses a server's health to one fleet band: offline is Offline, never-collected and nothing-measured
+        /// (#3539) are Warning, else the worst metric band, with stale also Warning. No fifth band: it is wire-visible on
+        /// <c>/api/fleet</c> and <c>get_fleet_overview</c>.
         /// </summary>
         public static FleetHealthBand ClassifyBand(bool? isOnline, bool awaitingFirstCollection, bool collectionStale, HealthSeverity overallMetricSeverity)
         {
@@ -1778,10 +1240,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The worst-first ordering score. Band rank dominates (Offline &gt; Critical &gt; Warning &gt; Healthy) in
-        /// steps of 1000; within a band, servers are ranked by how many of the six card metrics are Critical (x100)
-        /// or Warning (x10), with the blocking + deadlock counts (capped at 99) as a final tiebreak. The within-band
-        /// terms are bounded well under 1000, so they never reorder bands.
+        /// The worst-first ordering score. Band rank dominates in steps of 1000 (Offline &gt; Critical &gt; Warning &gt;
+        /// Healthy). Within a band, servers rank by Critical (x100) then Warning (x10) metric count, with the blocking +
+        /// deadlock counts (capped at 99) as the tiebreak, all bounded under 1000 so they never reorder bands.
         /// </summary>
         public static long FleetHealthScore(FleetHealthBand band, in ServerHealthMetrics m)
         {
@@ -1828,21 +1289,8 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// The one, app-agnostic source of truth for the collector-health ROW banding — the per-collector
-    /// NEVER_RUN / NO_PERMISSIONS / FAILING / STALE / WARNING / HEALTHY status shown on every Collection
-    /// Health surface (Lite's grid, the Darling WPF viewer's grid + Overview "collectors failing" count,
-    /// and the service's <c>get_collection_health</c> MCP tool + web fleet failing-count reader). It was
-    /// three byte-identical copies (Lite / viewer / service) with FLAT 4h-STALE / 24h-FAILING thresholds;
-    /// nothing pinned them together, so they could drift (#1573), and the flat numbers assumed a frequent
-    /// (~1-min) collector — a healthy DAILY collector that succeeds every run still read as STALE past 4h
-    /// and FAILING past 24h (index_object_stats at a 1440-min cadence, a real field false-positive).
-    /// <para>
-    /// The fix makes the staleness thresholds RELATIVE to each collector's own cadence, with floors set to
-    /// the original flat values so every FREQUENT collector bands byte-for-byte identically — only a slow
-    /// collector (cadence past ~2.7h for STALE / 12h for FAILING) relaxes. Pure + static so all three
-    /// surfaces band identically and the whole decision table is unit-testable without a store. Each host
-    /// keeps its own SQL, row model, and brush/display mapping; only the band DECISION lives here.
-    /// </para>
+    /// The one source of truth for collector-health row banding across every surface (#1573). Staleness thresholds
+    /// scale with each collector's cadence, floored at 4h STALE / 24h FAILING.
     /// </summary>
     public static class CollectorHealthClassifier
     {
@@ -1851,13 +1299,9 @@ namespace PerformanceMonitor.Common
         public const string NoPermissions = "NO_PERMISSIONS";
 
         /// <summary>
-        /// Every attempt in the window was refused because a PostgreSQL extension the collector DECLARES
-        /// (<c>ICollectorSchemaInfo.RequiredPgExtensions</c>) is not installed on the target (#3240). Split
-        /// out of <see cref="NoPermissions"/> because the two bands demand opposite actions: NO_PERMISSIONS
-        /// sends an operator after a grant, and for these rows a grant fixes nothing — the stored message
-        /// names the extension and <c>CREATE EXTENSION</c> is the remedy, or leaving it uninstalled is a
-        /// legitimate resting state for an optional module. Matches the <c>EXTENSION_MISSING</c>
-        /// collection_log status the PostgreSQL fault mapper writes for exactly these runs.
+        /// Every attempt was refused because a required PostgreSQL extension is missing (#3240,
+        /// <c>ICollectorSchemaInfo.RequiredPgExtensions</c>). Separate from <see cref="NoPermissions"/> because a grant
+        /// fixes nothing.
         /// </summary>
         public const string ExtensionMissing = "EXTENSION_MISSING";
         public const string Stopped = "STOPPED";
@@ -1867,40 +1311,15 @@ namespace PerformanceMonitor.Common
         public const string Healthy = "HEALTHY";
 
         /// <summary>
-        /// The bands in which the collector read NOTHING over the whole window — so a surface reporting a
-        /// total assembled from that collector's rows covers none of the window for a server sitting in one
-        /// of them. Named as a set rather than compared band-by-band at each call site so a band added later
-        /// gets one decision here instead of N independent omissions, each of which fails silently by
-        /// counting an unread server as read.
-        ///
-        /// <para><b>NO_PERMISSIONS, EXTENSION_MISSING and STOPPED are the ones the field produces.</b>
-        /// NO_PERMISSIONS is every attempt refused by a grant; EXTENSION_MISSING is every attempt skipped
-        /// because the extension the collector declares is not installed (#3240) — a different remedy, the
-        /// same "nothing of this collector's is in any total". STOPPED is this classifier's own "attempted
-        /// nothing at all — no success, no error, nothing" past the FAILING cutoff, which an extended outage
-        /// or a stalled loop reaches while the server is still enabled.</para>
-        ///
-        /// <para><b>NEVER_RUN is in the set on MEANING, not on reachability.</b> It is <c>totalRuns == 0</c>,
-        /// which a <c>GROUP BY</c> over a run log cannot currently produce — no rows, no group — so today a
-        /// caller aggregating that way never sees it. That is a property of the QUERY, not of the band: a
-        /// later outer join against the collector catalog or the server registry (the natural way to make a
-        /// never-invoked collector visible at all) makes it reachable, and leaving it out would then count
-        /// the most completely unread server of all as covered. It cannot mean anything but "nothing was
-        /// read", so it belongs here whether or not a caller can reach it.</para>
-        ///
-        /// <para><b>FAILING, STALE and WARNING are deliberately NOT in the set.</b> Those collectors did
-        /// read on some cycles and their rows ARE in the total; excluding them would shrink the denominator
-        /// and read as a smaller fleet, which is a new wrong number in place of the old one rather than a
-        /// fix. HEALTHY is obviously not in it.</para>
+        /// Bands in which the collector read NOTHING all window, so totals cover none of it. NEVER_RUN is in although a
+        /// run-log <c>GROUP BY</c> cannot produce it today. FAILING, STALE and WARNING read on some cycles.
         /// </summary>
         public static readonly IReadOnlySet<string> NothingReadBands =
             new HashSet<string>(StringComparer.Ordinal) { NeverRun, NoPermissions, ExtensionMissing, Stopped };
 
         /// <summary>
-        /// True when <paramref name="band"/> is one of <see cref="NothingReadBands"/> — the collector read
-        /// nothing in the window, so nothing of its is in any total built from its rows. A null or unknown
-        /// band answers FALSE: absence of a band is not a claim that nothing was read, and a caller with no
-        /// band at all has to decide that case for itself rather than have this predicate decide it silently.
+        /// True when <paramref name="band"/> is one of <see cref="NothingReadBands"/>. A null or unknown band answers
+        /// FALSE, so a caller with no band decides that case itself.
         /// </summary>
         public static bool ReadNothing(string? band) =>
             band is not null && NothingReadBands.Contains(band);
@@ -1909,30 +1328,22 @@ namespace PerformanceMonitor.Common
         public const double WarningFailureRatePercent = 20.0;
 
         /// <summary>
-        /// #5646. The most runs the failure rate waits for before it bands WARNING. Two errors in the first
-        /// eight runs of a new target is 25%, which read WARNING until the tenth run landed even though the
-        /// collector had long since recovered. This is the ceiling of the floor, not the floor itself: a
-        /// collector that runs less often than this window can hold has a lower one
-        /// (<see cref="FailureRateRunFloor"/>).
+        /// #5646. The most runs the failure rate waits for before it bands WARNING, so two errors in a new target's
+        /// first eight runs do not read WARNING until the tenth. It is the ceiling of the floor: a collector that runs
+        /// less often than a window can hold has a lower one (<see cref="FailureRateRunFloor"/>).
         /// </summary>
         public const int MinimumRunsForFailureRate = 10;
 
         /// <summary>
-        /// #5646. The length of the trailing window every collection-health read counts runs over: 7 days, in
-        /// minutes. Lite's per-server read, the Darling service's per-server read and fleet roll-up, and the
-        /// Viewer's reads all cut <c>now - 7 days</c>. <see cref="FailureRateRunFloor"/> divides it by a
-        /// collector's frequency to find how many runs a full window holds.
+        /// #5646. The trailing window every collection-health read counts runs over (7 days, in minutes), shared by
+        /// Lite, the service and the Viewer. <see cref="FailureRateRunFloor"/> divides it by a collector's frequency.
         /// </summary>
         public const int HealthWindowMinutes = 7 * 24 * 60;
 
         /// <summary>
-        /// #5646. How many runs the window must hold before the failure rate alone bands a collector
-        /// WARNING: <see cref="MinimumRunsForFailureRate"/>, or fewer when a full health window
-        /// (<see cref="HealthWindowMinutes"/>) holds fewer at <paramref name="frequencyMinutes"/>, so the
-        /// floor is never one the collector cannot reach. A daily collector (1440 minutes) fills the window
-        /// with 7 runs, and a floor of 10 would exempt it from the rate for good. A frequency of 0 or less
-        /// (not on a schedule) keeps the full floor. The band (<see cref="Classify"/>) and the "recovered"
-        /// sentence (<see cref="FormatRecoveredNote"/>) both read it, so they cannot disagree.
+        /// #5646: runs the window needs before the failure rate alone bands WARNING:
+        /// <see cref="MinimumRunsForFailureRate"/>, or fewer when <see cref="HealthWindowMinutes"/> cannot hold that
+        /// many at <paramref name="frequencyMinutes"/>. Zero or less keeps the full floor.
         /// </summary>
         public static long FailureRateRunFloor(int frequencyMinutes)
         {
@@ -1946,47 +1357,15 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// #5646. How many of a collector's newest runs in a row must have succeeded before the failure rate
-        /// alone stops banding WARNING. A collector that alternates between failing and succeeding never has
-        /// this many in a row.
+        /// #5646. How many of a collector's newest runs in a row must have succeeded before the failure rate alone
+        /// stops banding WARNING. A collector alternating between failing and succeeding never has this many.
         /// </summary>
         public const int RecoveryTrailingSuccessRuns = 3;
 
         /// <summary>
-        /// A collector whose ABANDONED rate exceeds this percent bands WARNING (#2804). An abandoned cycle is
-        /// the #2673 whole-server wall-clock budget giving up: it stores nothing and advances no watermark, so
-        /// it is guaranteed data loss rather than a retryable fault.
-        ///
-        /// <para><b>Why abandonment needed its own threshold rather than joining the error rate.</b> An
-        /// ABANDONED run increments <c>total_runs</c> and NOTHING else — it is not a success, an error, a
-        /// permission denial or a yield. So it grew the failure-rate DENOMINATOR while contributing nothing to
-        /// the numerator, and never advanced <c>last_success_time</c>. Total abandonment does eventually trip
-        /// STALE then FAILING through the staleness path, because no success lands at all. The gap this closes
-        /// is the PARTIAL case: a collector abandoning some cycles while its other cycles still succeed keeps a
-        /// fresh last-success, so staleness never fires, its error rate is exactly 0, and it reads HEALTHY
-        /// indefinitely while losing cycles.</para>
-        ///
-        /// <para><b>Why 0.5, from the fleet rather than from taste.</b> Measured across a production store over
-        /// 24 hours — 1,639 (server, collector) pairs, 520,455 runs — abandonment is not a continuous rate
-        /// phenomenon. Only FOUR pairs abandoned anything at all, 28 runs in total (0.005% fleet-wide), and the
-        /// per-pair rate distribution is p50 = p75 = p90 = p95 = <b>p99 = 0.000%</b> with a maximum of 2.157%.
-        /// The real population is therefore an empty body and a four-point tail spanning 0.60%–2.16%. 0.5 sits
-        /// strictly BELOW that observed floor, so it catches every genuinely-degraded collector on the fleet,
-        /// and strictly ABOVE the 99th percentile, so it fires on nobody who is not abandoning. It also keeps a
-        /// single isolated abandonment quiet in any window of fewer than ~400 runs, which is the "one in a
-        /// thousand is noise, twenty-four is a finding" line. Deliberately far below
-        /// <see cref="WarningFailureRatePercent"/>: an error may be transient and is retried, where the 120 s
-        /// budget is itself generous (#2673 chose it after measuring a 176 s tail), so reaching it at all means
-        /// exceeding a bound already set well above normal.</para>
-        ///
-        /// <para><b>Why WARNING rather than a new band.</b> WARNING is already the rate-based "degrading but
-        /// still running" verdict, which is exactly what partial abandonment is — and a guard firing is not an
-        /// ERROR. A new band string would have to be learned by four independent display mappings, and the two
-        /// that do not switch on it fail in opposite directions: the web's <c>statusToSev</c> defaults to
-        /// "Unknown", while the deprecated Dashboard's brush converter defaults to <c>Transparent</c> — the
-        /// same brush it gives HEALTHY. Attribution is not lost by sharing the band, because the ABANDONED
-        /// count now sits in the same row as the error count, so a reader can always tell which cause produced
-        /// the WARNING.</para>
+        /// ABANDONED rate over this percent bands WARNING (#2804): an abandoned cycle (#2673 budget) is data loss that
+        /// shows in neither the last success nor the error rate. Not a new band, which four display mappings would
+        /// have to learn.
         /// </summary>
         public const double WarningAbandonRatePercent = 0.5;
 
@@ -2010,17 +1389,9 @@ namespace PerformanceMonitor.Common
         public const double StaleCadenceMultiplier = 1.5;
 
         /// <summary>
-        /// On-load collectors run once per server connect / tab open, NOT on the scheduled loop.
-        /// <b>No longer staleness-exempt (#4000):</b> since #3929/#3930 gave every one of them a daily
-        /// reschedule on top of the connect-time capture, "hours since last success" is a meaningful signal
-        /// again, and <see cref="Classify"/> bands them on the same ladder as any other collector, at their
-        /// effective cadence (<c>CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes</c>). The name
-        /// set now serves the callers still asking "did this run on connect rather than on a cadence" for a
-        /// reason OTHER than staleness — <see cref="ProducedThenStopped"/>'s "three tab opens are not three
-        /// consecutive cycles" exclusion is the current one. Centralized here so those callers cannot
-        /// disagree on the set. These are exactly the <c>FrequencyMinutes == 0</c> entries in
-        /// <c>CollectorScheduleDefaults</c>, kept as an explicit name set so this classifier stays free of a
-        /// dependency on the collector catalog.
+        /// On-load collectors run per connect or tab open. They are not staleness-exempt (#4000). The set equals the
+        /// <c>FrequencyMinutes == 0</c> entries of <c>CollectorScheduleDefaults</c>, kept explicit so this class does not
+        /// depend on the catalog. <see cref="ProducedThenStopped"/> excludes them.
         /// </summary>
         private static readonly HashSet<string> OnLoadCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2035,23 +1406,9 @@ namespace PerformanceMonitor.Common
             collectorName is not null && OnLoadCollectorNames.Contains(collectorName);
 
         /// <summary>
-        /// The collectors whose SOURCE advances once per Query Store INTERVAL rather than once per
-        /// collection cycle (#4473) — <c>query_store</c> polls <c>sys.query_store_runtime_stats</c> every
-        /// five minutes (<c>CollectorScheduleDefaults</c>), but that view only gains a new row when its
-        /// engine-side interval closes, and <c>INTERVAL_LENGTH_MINUTES</c> accepts 1/5/10/15/30/60/1440
-        /// (install/09_collect_query_store.sql). So ten or eleven zero-row cycles followed by one
-        /// productive cycle is this collector's ORDINARY shape, not a regression — <see cref="ProducedThenStopped"/>
-        /// gives it a much longer leash than <see cref="ProductiveZeroRunStreak"/> before it flags, because
-        /// the streak count alone cannot tell a normal gap between intervals from a stopped source.
-        ///
-        /// <para>Kept as an explicit name set for the same reason <see cref="OnLoadCollectorNames"/> is: so
-        /// this classifier stays free of a dependency on the collector catalog. No other collector's source
-        /// advances per Query Store interval today — <c>plan_correction</c> reads
-        /// <c>sys.dm_db_tuning_recommendations</c> joined to <c>sys.query_store_plan</c> by
-        /// (query_id, plan_id), a live catalog lookup keyed on the recommendation set rather than a per-
-        /// interval aggregate (PerformanceMonitor.Collectors/PlanCorrectionCollector.cs), and
-        /// <c>query_store_health</c> is a per-database configuration snapshot
-        /// (<c>sys.database_query_store_options</c>), not a runtime-stats read.</para>
+        /// Collectors whose SOURCE advances once per Query Store interval, not per cycle (#4473), so
+        /// <see cref="ProducedThenStopped"/> gives them a longer leash. <c>plan_correction</c> and
+        /// <c>query_store_health</c> do not advance per interval.
         /// </summary>
         private static readonly HashSet<string> IntervalSourcedCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2066,43 +1423,15 @@ namespace PerformanceMonitor.Common
             collectorName is not null && IntervalSourcedCollectorNames.Contains(collectorName);
 
         /// <summary>
-        /// The longest a Query Store interval can legally take to close (#4473): 1440 minutes is the
-        /// largest value <c>INTERVAL_LENGTH_MINUTES</c> accepts, and the extra 15 minutes is slack for the
-        /// collector's own cadence rather than a second guess at the engine's clock. Named so the reason
-        /// travels with the value rather than living only in a comment beside a bare literal.
+        /// The longest a Query Store interval can take to close (#4473): 1440 minutes is the largest
+        /// <c>INTERVAL_LENGTH_MINUTES</c>, plus 15 minutes of slack for the collector's own cadence.
         /// </summary>
         public static readonly TimeSpan QueryStoreLongestIntervalSlack = TimeSpan.FromMinutes(1440 + 15);
 
         /// <summary>
-        /// The collectors whose rows exist only while the target is DOING something (#4620): a task
-        /// waiting (<c>waiting_tasks</c>), a request running (<c>query_snapshots</c>), a job running or
-        /// finishing (<c>running_jobs</c>, <c>job_history</c>), a procedure executing since the last cycle
-        /// (<c>procedure_stats</c>, a delta read), another backend holding or queueing a lock
-        /// (<c>pg_lock_stats</c>), a session holding a transaction open (<c>pg_session_states</c>), a statement
-        /// executing in the last ten minutes (<c>query_stats</c>, #6453). On a
-        /// target that sits idle for a night or a weekend, each of these correctly returns nothing for hours
-        /// at a time, so three zero-row cycles after a productive one is their ordinary shape there rather
-        /// than a regression. <see cref="ProducedThenStopped"/> holds them to
-        /// <see cref="ActivitySourcedQuietBar"/> as well as the streak.
-        ///
-        /// <para><b>Deliberately NOT in it:</b> <c>memory_grant_stats</c>, which reads
-        /// <c>sys.dm_exec_query_resource_semaphores</c> and so has rows whether or not anything is running.
-        /// A zero streak there is a real fault, and it keeps the streak-only rule.</para>
-        ///
-        /// <para><b><c>query_stats</c> joined the set in #6453.</b> #4620 left it out because it stored rows on
-        /// 99.6–100% of its runs on the busy targets measured then. It reads
-        /// <c>sys.dm_exec_query_stats</c> for statements whose <c>last_execution_time</c> is in the last ten
-        /// minutes, so on a target where nothing executes (an Azure SQL Database serverless or Hyperscale
-        /// database nobody is querying) every run is SUCCESS with zero rows and the streak alone banded it
-        /// WARNING <c>regressed_from_productive</c>. The classifier has no engine branch: the same history
-        /// bands the same way on any engine, and a local SQL Server that read HEALTHY beside it was simply
-        /// never idle. The 72 hour bar still flags a stop that outlasts an idle weekend.</para>
-        ///
-        /// <para><b>Polarity.</b> This list names the collectors to GIVE the longer leash to, so an omission
-        /// fails toward the louder answer (the streak-only rule, a WARNING within minutes), never toward a
-        /// quieter one. Kept as an explicit name set for the same reason <see cref="OnLoadCollectorNames"/>
-        /// is, and pinned by both suites against the catalog's real names so a typo or a rename cannot
-        /// silently drop a collector from it.</para>
+        /// Collectors whose rows exist only while the target is busy (#4620, #6453), held to
+        /// <see cref="ActivitySourcedQuietBar"/> as well as the streak. <c>memory_grant_stats</c> is not one: its DMV has
+        /// rows regardless. An omission fails toward the louder answer. Pinned by both suites against the catalog.
         /// </summary>
         private static readonly HashSet<string> ActivitySourcedCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2118,8 +1447,7 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// True when this collector's rows exist only while the target has activity for it to report
-        /// (<see cref="ActivitySourcedCollectorNames"/>, #4620). False for every other collector, and for a
-        /// null name — absence of a name is not a claim about category.
+        /// (<see cref="ActivitySourcedCollectorNames"/>, #4620). False for every other collector and for a null name.
         /// </summary>
         public static bool IsActivitySourcedCollector(string? collectorName) =>
             collectorName is not null && ActivitySourcedCollectorNames.Contains(collectorName);
@@ -2131,55 +1459,16 @@ namespace PerformanceMonitor.Common
         public static IReadOnlyCollection<string> ActivitySourcedCollectorNamesForPinning => ActivitySourcedCollectorNames;
 
         /// <summary>
-        /// How long an activity-sourced collector (<see cref="IsActivitySourcedCollector"/>) may go without
-        /// storing a row before <see cref="ProducedThenStopped"/> flags its zero-row streak (#4620): 72 hours.
-        ///
-        /// <para><b>Why a bar in hours at all.</b> Three runs is 3–15 minutes. On a busy target the gaps
-        /// between this set's productive runs are minutes too, so the streak alone reads them correctly
-        /// there. On an idle target the gaps are hours, and the streak alone banded these collectors
-        /// WARNING nearly all the time. Measured over seven days on 5 mostly idle SQL Server test instances
-        /// and 1 pgbench PostgreSQL instance, every series of these collectors that stored rows on only some
-        /// of its runs sat at WARNING for 81–100% of the time after its first productive run, while it was
-        /// working correctly.</para>
-        ///
-        /// <para><b>Why 72.</b> It clears a target that sits idle over a weekend, Friday evening to Monday
-        /// morning being about 60 hours, with slack for the collector's own cadence. On the same fleet it
-        /// cut the worst series to 39% and most to 8% or less (the PostgreSQL ones to 0%), where the one-day
-        /// slack <see cref="QueryStoreLongestIntervalSlack"/> uses left 72% and 48 hours left 54%.</para>
-        ///
-        /// <para><b>What the longer bar costs, and why that is cheap.</b> This arm catches exactly one
-        /// thing: a SILENT stop, a SUCCESS that stores nothing. Errors, denials, abandons and staleness are
-        /// caught at once by the other arms whatever this value is. So on a busy target the only cost is
-        /// that a silent stop is flagged 72 hours in rather than minutes in. #3885's measured case, a
-        /// fortnight of zero-row successes, is still flagged: from 72 hours after the last productive run
-        /// until that run ages out of the read's seven-day window. The comparison is strictly greater, like
-        /// the interval arm's, so a target sitting exactly on the bar is still read as quiet.</para>
-        ///
-        /// <para><b>The bar is observed time, not wall time (#7242).</b> The quiet stretch is the sum over the
-        /// trailing zero-row streak of the gap from each run to the next (from the run that broke the streak to
-        /// the newest run), a gap counted at most <see cref="ObservedQuietGaps.GapCapMinutes"/>: three intervals,
-        /// an hour at least. A gap longer than the cap is a stretch the service was not watching (stopped or
-        /// down), so it counts only the cap, while runs spaced out by a saturated sweep add up to the real
-        /// elapsed time. A service stopped over a weekend therefore cannot say the server was quiet through
-        /// those hours, and counting them read 19 observed hours (1,141 runs at one minute) as 75 quiet hours.
-        /// Where a surface cannot read the exact streak, runs times the interval stands in. The wall-clock gap
-        /// since the last productive run must also pass the bar, which an observed stretch of that length implies.</para>
+        /// How long an activity-sourced collector may store no row before <see cref="ProducedThenStopped"/> flags its
+        /// streak (#4620): 72 hours clears an idle weekend. Only silent stops wait this long. Strictly greater, and
+        /// measured as observed time (#7242, <see cref="ObservedQuietGaps.GapCapMinutes"/> per gap), with the
+        /// wall-clock gap required too.
         /// </summary>
         public static readonly TimeSpan ActivitySourcedQuietBar = TimeSpan.FromHours(72);
 
         /// <summary>
-        /// The collectors whose enumeration draws its item list from the target's USER DATABASES — exactly
-        /// the collectors that override <c>BuildEnumerationQuery</c> today. For these, and only these,
-        /// "the enumeration yielded 0 items" is worth qualifying against whether the target has any user
-        /// databases at all (#1852): zero items on a server that has none is the ordinary, legitimate case
-        /// and must stay quiet, while zero items on a server that HAS them is the interesting one — a login
-        /// that cannot enter any of them, an exclusion filter that swallowed everything, or a feature no
-        /// database has turned on.
-        ///
-        /// <para>Kept as an explicit name set for the same reason <see cref="OnLoadCollectorNames"/> is: so
-        /// this classifier stays free of a dependency on the collector catalog. Both apps' suites pin the
-        /// set against the catalog's actual enumerators, so a collector cannot start enumerating without a
-        /// decision landing here.</para>
+        /// Collectors that enumerate the target's USER DATABASES, so a zero-item enumeration is qualified by whether
+        /// any exist (#1852). Pinned by both suites against the catalog.
         /// </summary>
         private static readonly HashSet<string> UserDatabaseEnumeratorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2198,47 +1487,17 @@ namespace PerformanceMonitor.Common
         };
 
         /// <summary>
-        /// True when this collector enumerates the target's user databases, so a persistently empty
-        /// enumeration can be qualified against whether the target actually has any (#1852). False for every
-        /// other collector, which is what keeps an unmapped collector's note unqualified.
+        /// True when this collector enumerates the target's user databases, so a persistently empty enumeration can be
+        /// qualified (#1852). False for every other collector, which keeps an unmapped collector's note unqualified.
         /// </summary>
         public static bool ExpectsUserDatabases(string? collectorName) =>
             collectorName is not null && UserDatabaseEnumeratorNames.Contains(collectorName);
 
         /// <summary>
-        /// The collectors for which "zero rows over the whole window" is the DOCUMENTED resting state
-        /// (#3754): a row exists only when the monitored engine recorded an event or is inside a condition -
-        /// an XE / trace / ring-buffer / server-log capture (a deadlock, a blocked-process report, a long
-        /// completion, a system_health or default-trace event, a memory-pressure notification, a logged
-        /// PostgreSQL deadlock, log event or captured plan), or a chain / held horizon that exists only while
-        /// something is wrong (the SQL Server and PostgreSQL blocking captures, the xmin horizon). These are
-        /// the collectors <see cref="FormatOutputFinding"/>'s event-collector sentence - "zero is the
-        /// correct resting state on a well-behaved target and needs no action" - is TRUE of. It used to be
-        /// offered to every collector that stored nothing and left no note, and on the issue's Azure server
-        /// that put it on <c>database_scoped_config</c>, a configuration snapshot that returns a row per
-        /// setting per database and for which zero is never a resting state.
-        ///
-        /// <para><b>Why a name list here, when #3160 refused one for this exact sentence.</b> #3160's
-        /// objection was to a list of the PERIODIC collectors - the ones to withhold the sentence from -
-        /// because such a list goes stale in the direction that makes it pass: the next snapshot collector
-        /// to break gets the reassuring sentence until somebody remembers to add it. This list has the
-        /// opposite polarity. It names the collectors to OFFER the sentence to, so an omission fails loud:
-        /// a new event capture left off it gets the non-event sentence, which is not reassuring and says
-        /// the zero needs a look, and the operator who reads it is the one who adds the name. Kept as an
-        /// explicit set for the same reason <see cref="OnLoadCollectorNames"/> and
-        /// <see cref="UserDatabaseEnumeratorNames"/> are - this classifier does not depend on the collector
-        /// catalog - and pinned by both suites against the catalog's real names so a typo or a rename
-        /// cannot silently drop a collector from it.</para>
-        ///
-        /// <para><b>Deliberately NOT in it:</b> the polled reads of current activity (waiting_tasks,
-        /// query_snapshots, running_jobs, job_history and the rest of
-        /// <see cref="ActivitySourcedCollectorNames"/>) whose zero on an idle target is legitimate too. They
-        /// are not event captures, and the non-event sentence is worded to
-        /// be honest for them without alarm - it says the source returned nothing on every run and that
-        /// this needs a look "on a target that has anything for it to report", which an operator reading
-        /// an idle development box can answer for themselves. Wrongly OMITTING a collector costs a
-        /// non-reassuring sentence; wrongly INCLUDING one costs the reassuring sentence over a broken zero,
-        /// which is the defect. So the list stays short.</para>
+        /// Collectors for which zero rows all window is the normal resting state (#3754): event-driven sources, where
+        /// <see cref="FormatOutputFinding"/>'s reassuring event sentence is true. A name list is safe here because an
+        /// omission fails loud (unlike #3160). Polled activity reads (<see cref="ActivitySourcedCollectorNames"/>) stay
+        /// out. Pinned by both suites against the catalog.
         /// </summary>
         private static readonly HashSet<string> EventCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2257,27 +1516,23 @@ namespace PerformanceMonitor.Common
             "pg_plan_capture",
             "pg_blocking",
             "pg_xmin_horizon",
+            /* A row only when AWS reports a new control-plane event (#12144). */
+            "pg_instance_events",
         };
 
         /// <summary>
-        /// True when this collector stores a row only when an event occurred or a condition held, so a
-        /// zero-row window is its documented resting state (<see cref="EventCollectorNames"/>, #3754). False
-        /// for every other collector, and for a null name - absence of a name is not a claim about category.
+        /// True when this collector stores a row only when an event occurred or a condition held, so a zero-row window
+        /// is its documented resting state (<see cref="EventCollectorNames"/>, #3754). False for every other collector
+        /// and for a null name.
         /// </summary>
         public static bool IsEventCollector(string? collectorName) =>
             collectorName is not null && EventCollectorNames.Contains(collectorName);
 
         /// <summary>
-        /// The collectors whose source holds nothing UNLESS something is enabled, running or configured (#5644 W13): a
-        /// trace-flag list with no flag turned on, a SQL Agent running-job snapshot with no job in flight, a plan-correction
-        /// list with no tuning recommendation, a replication-slot or standby list on a primary with none. A zero is the
-        /// normal answer for them, so <see cref="FormatOutputFinding"/> must not call a persistent zero "a look" (the
-        /// generic snapshot sentence the web audit flagged). Not event captures: nothing "occurred" - there is simply
-        /// nothing set up to report - which is why they are not in <see cref="EventCollectorNames"/> and why the
-        /// event sentence's "stores a row only when an event occurs" is not said of them. Same polarity rule as the event
-        /// list: a name is added only for a source that is genuinely empty by default, so an omission fails loud (the
-        /// "needs a look" sentence) rather than reassuring over a broken zero. Pinned against the catalog's real names by
-        /// both suites. The AG state collectors are handled separately (a not-applicable row where Always On is off).
+        /// Collectors whose source is empty unless something is enabled or running (#5644), so
+        /// <see cref="FormatOutputFinding"/> must not flag a persistent zero. Add only sources empty by default, so an
+        /// omission fails loud. Pinned by both suites. AG state collectors use
+        /// <see cref="EmptyWithoutFeatureCollectorNames"/>.
         /// </summary>
         private static readonly HashSet<string> ZeroIsNormalCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2285,10 +1540,16 @@ namespace PerformanceMonitor.Common
             /* #11009: Darling checks server_config hourly and stores a capture only when a value changed or the newest one is a
                day old, so most hourly runs succeed with 0 rows. That is its normal answer, not a stopped collector. */
             "server_config",
+            /* #12302: pg_slru_stats stores a cache's row only on change, after a start or every RefreshHours, so a quiet target logs many successful zero-row runs between rows. */
+            "pg_slru_stats",
             "running_jobs",
             "plan_correction",
             "pg_replication_slots",
             "pg_replication_stats",
+            /* A target with no logical replication subscription has nothing to store (#12144). */
+            "pg_subscription_stats",
+            /* #12756: a sample with no index build, ANALYZE, CLUSTER, base backup or COPY running stores no row. */
+            "pg_progress",
         };
 
         /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="ZeroIsNormalCollectorNames"/>, #5644).
@@ -2297,18 +1558,41 @@ namespace PerformanceMonitor.Common
             collectorName is not null && ZeroIsNormalCollectorNames.Contains(collectorName);
 
         /// <summary>
-        /// #9086: a HEALTHY row whose only remark is a zero the finding explains - a collector whose zero-row window is its normal answer
-        /// (<see cref="IsZeroNormalCollector"/>, a trace-flag list with no flag set, a job snapshot with no job running) with runs behind
-        /// it, no error, denial, missing-session, missing-extension or abandoned run and no recorded note, so <see cref="FormatOutputFinding"/>
-        /// says it read and found nothing. It is not "a look": get_collection_health keeps it in the partial_detail shape so its
-        /// output_finding still shows, and counts it apart from the collectors that need one. An event collector is not here: it already
-        /// compacts. A zero a snapshot collector cannot explain is not here either: that one does need a look.
+        /// #12396: collectors with no rows without the feature (availability groups). Separate so
+        /// <see cref="CanProduceThenStop"/> still judges them. Without VIEW ANY DEFINITION the AG views hide rows, so
+        /// the sentence names that grant.
+        /// </summary>
+        private static readonly HashSet<string> EmptyWithoutFeatureCollectorNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "ag_replica_states",
+            "ag_database_replica_states",
+            "dag_link_states",
+            "dag_link_db_states",
+        };
+
+        /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="IsZeroNormalCollector"/>
+        /// or <see cref="EmptyWithoutFeatureCollectorNames"/>, #12396). False for every other collector and for a null name.</summary>
+        public static bool IsZeroAnswerNormal(string? collectorName) =>
+            IsZeroNormalCollector(collectorName)
+            || IsEmptyWithoutFeatureCollector(collectorName);
+
+        /// <summary>True for a collector in <see cref="EmptyWithoutFeatureCollectorNames"/> (#12396). False for every other collector and for a null name.</summary>
+        public static bool IsEmptyWithoutFeatureCollector(string? collectorName) =>
+            collectorName is not null && EmptyWithoutFeatureCollectorNames.Contains(collectorName);
+
+        /// <summary>The names in <see cref="EmptyWithoutFeatureCollectorNames"/>, so both suites can pin them against the catalog.</summary>
+        public static IReadOnlyCollection<string> EmptyWithoutFeatureCollectorNamesForPinning => EmptyWithoutFeatureCollectorNames;
+
+        /// <summary>
+        /// #9086: a HEALTHY row whose only remark is a normal zero (<see cref="IsZeroAnswerNormal"/>).
+        /// <c>get_collection_health</c> keeps it in <c>partial_detail</c> shape and counts it apart from collectors
+        /// that need a look.
         /// </summary>
         public static bool IsExplainedZero(
             string? healthStatus, string? collectorName, long rowsStored, long totalRuns, long errorCount, long sessionMissingCount,
             long extensionMissingCount, long permissionDeniedCount, long abandonedCount, long noteCount) =>
             string.Equals(healthStatus, Healthy, StringComparison.Ordinal)
-            && IsZeroNormalCollector(collectorName)
+            && IsZeroAnswerNormal(collectorName)
             && rowsStored == 0
             && totalRuns > 0
             && errorCount == 0
@@ -2322,73 +1606,45 @@ namespace PerformanceMonitor.Common
         public static IReadOnlyCollection<string> ZeroIsNormalCollectorNamesForPinning => ZeroIsNormalCollectorNames;
 
         /// <summary>
-        /// The names in <see cref="EventCollectorNames"/>, exposed read-only so both suites can pin the set
-        /// against the catalog's real collector names (every entry must be a collector that exists) and
-        /// against the four the <c>get_collection_health</c> description has always named as its examples.
+        /// The names in <see cref="EventCollectorNames"/>, exposed read-only so both suites can pin the set against the
+        /// catalog's real collector names and the four the <c>get_collection_health</c> description names as examples.
         /// </summary>
         public static IReadOnlyCollection<string> EventCollectorNamesForPinning => EventCollectorNames;
 
         /// <summary>
-        /// The leading text of the shared empty-enumeration note
-        /// (<c>EnumeratedCollectorDriver.EmptyEnumerationMessage</c>), matched to tell that note apart from
-        /// the probe-failure summary — which names its own cause and needs no inventory qualifier.
-        ///
-        /// <para>Duplicated here rather than referenced because PerformanceMonitor.Common deliberately does
-        /// not depend on PerformanceMonitor.Collectors — the same boundary <see cref="OnLoadCollectorNames"/>
-        /// keeps, and inverting it would drag the collector layer into every consumer of Common. Both apps'
-        /// suites pin the two strings against each other, so editing one alone fails a build.</para>
+        /// The leading text of <c>EnumeratedCollectorDriver.EmptyEnumerationMessage</c>, duplicated because Common does
+        /// not depend on Collectors. Both suites pin the two against each other.
         /// </summary>
         public const string EmptyEnumerationMarker = "enumeration yielded 0 items";
 
         /// <summary>
-        /// What the qualifier adds inside the "(all N runs)" parentheses when the inventory says a
-        /// persistently empty enumeration is surprising (#1852). Deliberately a statement about the TARGET
-        /// rather than a verdict: the row stays HEALTHY and the operator gets the one fact that separates
-        /// "nothing to collect" from "collecting nothing".
+        /// What the qualifier adds inside "(all N runs)" when a persistently empty enumeration is surprising (#1852).
+        /// A statement about the TARGET, not a verdict: the row stays HEALTHY.
         /// </summary>
         public const string HasUserDatabasesQualifier = "target has user databases";
 
         /// <summary>
-        /// Whether a collector's newest DENIAL postdates its newest SUCCESS — the answer to the only
-        /// question a reader of <c>last_error</c> actually has: is this the collector's current state, or a
-        /// fault from a code path it no longer takes (#3010)?
-        ///
-        /// <para><b>The field this exists for cannot be read correctly without it.</b> <c>last_error</c> is
-        /// a single retained slot holding the newest ERROR/PERMISSIONS message in a seven-day window, and
-        /// both MCP <c>get_collection_health</c> tools served it with no timestamp at all. So a message
-        /// from six days ago, recorded on a route the collector has since stopped taking, read exactly like
-        /// one from the last cycle — and nothing on the surface could contradict the assumption.</para>
-        ///
-        /// <para><b>Measured, and it produced a filed issue.</b> <c>pg_deadlocks</c> moved from the
-        /// in-database <c>pg_read_file</c> route to the RDS log API. Its 15,885 PERMISSIONS runs stop dead
-        /// at the cutover; all 50 targets have returned SUCCESS every day since. Six days later
-        /// <c>get_collection_health</c> still showed HEALTHY, <c>errors 0</c>, a reassuring note, AND the
-        /// stale 42501 — every element individually true, together describing a server being refused right
-        /// now, which was false. #2994 was filed on that reading and closed as not-a-defect.</para>
-        ///
-        /// <para><b>Why a comparison of instants and not a rate.</b> A denial RATE would read 15.9% on
-        /// that collector today and call it denied — sending an operator to issue a grant for a route the
-        /// collector does not use. Two stored instants out of one aggregate over one window answer the
-        /// currency question directly, and the answer flips the moment a success lands.</para>
-        ///
-        /// <para><b>Deliberately NOT an input to <see cref="Classify"/>.</b> This reports; it does not
-        /// band. The banding chain is untouched by #3010, and widening a band on this predicate is a
-        /// separate question with its own evidence bar — one nothing measured here clears.</para>
+        /// The words every did-not-look note carries (#12153): a collector that never asked its source this cycle (an
+        /// RDS collector on a non-RDS host). The writer builds the note from this text so it and
+        /// <see cref="IsDidNotLookNote"/> cannot drift.
         /// </summary>
-        /// <param name="permissionDeniedCount">PERMISSIONS runs in the window (<c>permission_denied_count</c>).</param>
-        /// <param name="errorCount">
-        /// ERROR runs in the window; any at all makes this false. The precondition lives WITH the
-        /// derivation rather than at each caller so relaxing one cannot silently widen the other: with an
-        /// ERROR present, "denied since the last success" is no longer the whole story of what went wrong.
-        /// </param>
-        /// <param name="lastSuccessTimeUtc">
-        /// The newest SUCCESS/SKIPPED instant (<c>last_success_time</c>), or null when the window holds no
-        /// success — in which case a denial is trivially the newest outcome.
-        /// </param>
-        /// <param name="lastDeniedTimeUtc">
-        /// The newest PERMISSIONS instant (<c>last_denied_time</c>). Null says nothing was denied inside
-        /// the window, whatever the count claims, so this returns false.
-        /// </param>
+        public const string DidNotLookNoteWords = "this cycle did not look";
+
+        /// <summary>
+        /// True when a collector's note carries the did-not-look words (#12153). A resting collector writes a note on
+        /// most runs, so only these words mark a health row that must keep its note. They match anywhere in the note
+        /// because a later step can merge a second note after them.
+        /// </summary>
+        public static bool IsDidNotLookNote(string? note) =>
+            note is not null && note.Contains(DidNotLookNoteWords, StringComparison.Ordinal);
+
+        /// <summary>
+        /// Whether the newest denial postdates the newest success, so the undated <c>last_error</c> is current (#3010).
+        /// </summary>
+        /// <param name="permissionDeniedCount">PERMISSIONS runs in the window.</param>
+        /// <param name="errorCount">ERROR runs in the window. Any makes this false.</param>
+        /// <param name="lastSuccessTimeUtc">Newest SUCCESS/SKIPPED, or null, so any denial is newest.</param>
+        /// <param name="lastDeniedTimeUtc">Newest PERMISSIONS. Null returns false.</param>
         public static bool DeniedSinceLastSuccess(
             long permissionDeniedCount,
             long errorCount,
@@ -2412,54 +1668,12 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// A collector that WAS producing rows and now reports a named skip every cycle has REGRESSED, and
-        /// this is the predicate that says so (#3819). Three stored instants out of the one aggregate the
-        /// health reads already take, so a caller can never compose it from instants describing different
-        /// windows.
-        ///
-        /// <para><b>The reading this exists to end.</b> The <c>.453</c> install took
-        /// <c>pg_statement_stats</c> from 85% productive to <c>EXTENSION_MISSING</c> every cycle on 23 of
-        /// 50 PostgreSQL clusters. For the first day after it, the row read HEALTHY — the ladder saw a
-        /// recent success (the last productive cycle, hours old), no errors, and rates of zero — and the
-        /// install countersign, which reads this surface, accepted that for 24 hours. Only when the success
-        /// clock ran past the FAILING cutoff did any band move. A named skip on a collector that had been
-        /// producing is a different fact from the same status on one that never has, and nothing here could
-        /// tell them apart.</para>
-        ///
-        /// <para><b>Why the band arms cannot catch it.</b>
-        /// <see cref="ExtensionMissing"/> and <see cref="NoPermissions"/> are both gated on
-        /// <c>successCount == 0</c> — the window's story has to be nothing but the skip. A regressed
-        /// collector's window holds its productive days, so it never reaches either arm; it falls through
-        /// to the staleness ladder and reads HEALTHY until the success ages out. The two conditions are
-        /// therefore disjoint by construction: the benign band and this predicate cannot both describe one
-        /// row, which is what keeps the Aurora optional-extension class honest.</para>
-        ///
-        /// <para><b>Why it takes instants rather than a status word.</b> The named-skip vocabulary lives in
-        /// <c>CollectorRuntimePrecondition</c>, in the collector assembly, and this one deliberately
-        /// depends on nothing (the boundary <see cref="OnLoadCollectorNames"/> keeps). The reads resolve
-        /// the vocabulary at the STORE — where the question is asked of every row anyway — and hand back
-        /// two instants: when this collector last did something that was NOT a named skip, and when it
-        /// last stored a row. Both are plain aggregates over the window the read already takes, so the
-        /// fleet rollup and the per-server grid compute the identical predicate without the fleet read
-        /// growing a window function.</para>
-        ///
-        /// <para><b>What it is bounded by, stated rather than implied.</b> Both reads window seven days,
-        /// so this can only see productivity that is still inside that window. A skip older than the
-        /// window leaves no productive row to find and the collector reverts to its ordinary band — which
-        /// is the honest answer, because at that point the read holds no evidence of a regression, and a
-        /// WARNING that never expires is a mute nobody tracks. The install countersign this serves reads
-        /// the surface within hours of an install, which is well inside that bound.</para>
+        /// A collector that stored rows and now reports a named skip every cycle has regressed (#3819). Takes instants because
+        /// the skip words live in the collector assembly.
         /// </summary>
-        /// <param name="lastRunTimeUtc">The newest run of ANY status (<c>last_run_time</c>). Null means the
-        /// collector left no row in the window at all, which is NEVER_RUN's question, not this one.</param>
-        /// <param name="lastNonSkipTimeUtc">
-        /// The newest run whose status was NOT a named skip (<c>last_non_skip_time</c>) — the instant the
-        /// current skip streak began after. Null means every run in the window was a skip, which is the
-        /// never-produced-here case the benign band already describes correctly.
-        /// </param>
-        /// <param name="lastProductiveTimeUtc">The newest run that stored rows
-        /// (<c>last_productive_time</c>). Null means the window holds no productivity to have regressed
-        /// from.</param>
+        /// <param name="lastRunTimeUtc">Newest run of any status. Null means no row in the window.</param>
+        /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip. Null means every run was a skip.</param>
+        /// <param name="lastProductiveTimeUtc">Newest run that stored rows. Null means nothing to regress from.</param>
         public static bool RegressedFromProductive(
             DateTime? lastRunTimeUtc,
             DateTime? lastNonSkipTimeUtc,
@@ -2487,106 +1701,21 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// How many consecutive SUCCESS-with-zero-rows runs make a productive collector's silence a
-        /// REGRESSION rather than a quiet cycle (#3885) — three.
-        ///
-        /// <para><b>Justified from the collectors' own cadence, not picked.</b> Every scheduled collector
-        /// in <c>CollectorScheduleDefaults</c> that stores rows on a periodic loop runs at 1–5 minutes, so
-        /// three consecutive runs is 3–15 minutes of a source returning nothing. A single empty cycle is
-        /// ordinary on nearly all of them; two is ordinary on a quiet target at 3 a.m. Three in a row on a
-        /// collector that was producing earlier in the SAME window is the shape that does not happen by
-        /// accident on a source that always has something to return, and 3–15 minutes is far below any
-        /// window an operator would call a gap.</para>
-        ///
-        /// <para><b>The exception #4620 measured.</b> A collector whose source is current ACTIVITY
-        /// (<c>job_history</c>, <c>running_jobs</c>, <c>waiting_tasks</c> and the rest of
-        /// <see cref="IsActivitySourcedCollector"/>'s set) goes quiet for hours, not minutes, on an idle
-        /// target, so three zero-row runs there DOES happen by accident, every night.
-        /// <see cref="ProducedThenStopped"/> holds those to <see cref="ActivitySourcedQuietBar"/> as well as
-        /// this streak.</para>
-        ///
-        /// <para><b>Why not higher.</b> The measured case ran 1,900+ consecutive zero-row successes over a
-        /// fortnight, so any N from 3 upward would have caught it; N is therefore chosen for the FALSE
-        /// POSITIVE floor rather than for detection, and the cost of a larger N is paid entirely in
-        /// time-to-notice on the next occurrence. Three is the smallest value that cannot be reached by one
-        /// idle minute plus a retry.</para>
+        /// Consecutive zero-row SUCCESS runs that make a productive collector's silence a regression (#3885).
+        /// Three is the smallest one idle minute plus a retry cannot reach.
+        /// Activity-sourced collectors also need <see cref="ActivitySourcedQuietBar"/> (#4620).
         /// </summary>
         public const long ProductiveZeroRunStreak = 3;
 
         /// <summary>
-        /// A collector that WAS producing rows and is now recording SUCCESS with ZERO rows, run after run,
-        /// has regressed just as surely as one reporting a named skip (#3885) — and until this arm existed
-        /// nothing on any health surface could say so.
-        ///
-        /// <para><b>The reading this exists to end.</b> <c>job_history</c> dedups on a numeric high-water
-        /// mark taken from the target's <c>sysjobhistory</c> identity. A weekly cleanup window on the
-        /// largest production store purges that table and regresses the identity, so the stored watermark
-        /// (millions) outlived the identity it was taken from (thousands) and the collector's filter matched
-        /// nothing, forever. The query was VALID and returned zero rows, so every run recorded SUCCESS:
-        /// 41 of 43 servers stopped storing job history for up to two weeks and the health surface banded
-        /// every one of them HEALTHY the whole time. #3819's regression arm could not see it, because that
-        /// one keys on the STATUS — a skip word — and this collector's status was the most reassuring word
-        /// the vocabulary has.</para>
-        ///
-        /// <para><b>Why a streak and not just "zero rows now".</b> Zero rows on one cycle is the ordinary
-        /// resting state of most polled snapshots: nothing ran, nothing blocked, nothing waited. What is
-        /// not ordinary is zero rows on EVERY cycle for <see cref="ProductiveZeroRunStreak"/> runs on a
-        /// collector that produced earlier in the same window — that is a reader whose source went away or
-        /// whose filter stopped matching, and it is a different fact from a collector that never produced
-        /// here. The one place a streak that short IS ordinary is a collector whose source is current
-        /// activity on an idle target (#4620), which is why those are also held to
-        /// <see cref="ActivitySourcedQuietBar"/>.</para>
-        ///
-        /// <para><b>What stays benign, deliberately.</b> An event collector
-        /// (<see cref="IsEventCollector"/>) stores a row only when the monitored engine recorded an event,
-        /// so a fortnight of zeros is its DOCUMENTED resting state and it can never reach this arm however
-        /// long the streak runs — the same closed, fail-loud list <see cref="FormatOutputFinding"/> already
-        /// uses, reused rather than re-invented so one decision governs both sentences. An on-load
-        /// collector (<see cref="IsOnLoadCollector"/>) is excluded too: it runs on connect, not on a loop,
-        /// so three of its runs are three tab opens spanning any amount of time and "consecutive" carries
-        /// no cadence to read it against. And a collector that never produced inside the window has no
-        /// productivity to have regressed FROM, which is the null case the ordinary bands describe
-        /// correctly today.</para>
-        ///
-        /// <para><b>Bounded by the read's own window</b>, like <see cref="RegressedFromProductive"/>: the
-        /// productive history has to still be inside the seven days both reads take. Once the last
-        /// productive run ages out there is no evidence of a regression left to report, the collector
-        /// reverts to its ordinary band, and the persistent zero is then the OUTPUT FINDING's story
-        /// ("not an event-triggered collector … needs a look") rather than a WARNING that never expires.
-        /// The <c>last_productive_at</c> the surfaces already publish is the same instant this reads, so a
-        /// reader can always see how close to that bound the answer sits.</para>
-        ///
-        /// <para><b>Disjoint from <see cref="RegressedFromProductive"/> by construction.</b> That one
-        /// requires the newest run to be a named SKIP; this one requires the newest runs to be SUCCESSES
-        /// that stored nothing. One row cannot satisfy both, which is why the two can share the WARNING
-        /// floor, the <c>regressed_from_productive</c> flag and the fleet's one regressed count without
-        /// either double-counting or masking the other.</para>
+        /// Stored rows before, now zero-row SUCCESS run after run (#3885). Activity-sourced collectors also need
+        /// <see cref="ActivitySourcedQuietBar"/> (#4620). Event and on-load collectors are excluded.
         /// </summary>
-        /// <param name="collectorName">
-        /// The collector's name, for the two exclusions above. Null is treated as neither event nor
-        /// on-load — absence of a name is not a claim about category — so an unnamed row is judged on its
-        /// numbers alone.
-        /// </param>
-        /// <param name="trailingZeroRowSuccessRuns">
-        /// How many runs, counting back from the newest, were SUCCESS with <c>rows_collected = 0</c> and
-        /// nothing else (<c>trailing_zero_row_success_runs</c>). A streak broken by an error, a denial, a
-        /// skip or a productive run counts zero, because what this measures is the collector's CURRENT
-        /// state and any of those is a different current state.
-        /// </param>
-        /// <param name="lastProductiveTimeUtc">
-        /// The newest run that stored rows (<c>last_productive_time</c>) — the same instant
-        /// <see cref="RegressedFromProductive"/> reads. Null means the window holds no productivity to
-        /// have regressed from, which is the never-produced-here case that stays benign.
-        /// </param>
-        /// <param name="frequencyMinutes">
-        /// The collector's effective interval on this server, in minutes (#7242). Only the activity-sourced
-        /// arm reads it, to turn the trailing run count into observed time. Zero or less means the cadence
-        /// is unknown, and that arm then falls back to the wall clock alone.
-        /// </param>
-        /// <param name="observedQuietMinutes">
-        /// The observed quiet time of the streak in minutes (<see cref="ObservedQuietGaps.Minutes"/>), or null
-        /// where the exact streak was not read, which falls back to runs times the interval.
-        /// </param>
+        /// <param name="collectorName">For the two exclusions. Null is neither.</param>
+        /// <param name="trailingZeroRowSuccessRuns">Consecutive zero-row SUCCESS runs counting back from the newest.</param>
+        /// <param name="lastProductiveTimeUtc">Newest run that stored rows. Null means nothing to regress from.</param>
+        /// <param name="frequencyMinutes">Effective interval (#7242), activity-sourced arm only. Zero or less: wall clock.</param>
+        /// <param name="observedQuietMinutes">Observed quiet minutes (<see cref="ObservedQuietGaps.Minutes"/>), or null.</param>
         public static bool ProducedThenStopped(
             string? collectorName,
             long trailingZeroRowSuccessRuns,
@@ -2596,34 +1725,14 @@ namespace PerformanceMonitor.Common
             ProducedThenStopped(collectorName, trailingZeroRowSuccessRuns, lastProductiveTimeUtc, DateTime.UtcNow, frequencyMinutes, observedQuietMinutes);
 
         /// <summary>
-        /// The clock-aware overload (#4473): for an interval-sourced collector
-        /// (<see cref="IsIntervalSourcedCollector"/>) — one whose source only advances once per Query
-        /// Store interval rather than once per collection cycle — the streak count alone cannot tell a
-        /// normal gap between intervals from a stopped source, because <c>query_store</c> runs every five
-        /// minutes while its interval can be up to a day wide. So for that collector the flag also requires
-        /// <paramref name="nowUtc"/> to be more than <see cref="QueryStoreLongestIntervalSlack"/> PAST
-        /// <paramref name="lastProductiveTimeUtc"/> — strictly greater, so a target sitting exactly at the
-        /// slack boundary is still read as within its normal cadence. An activity-sourced collector
-        /// (<see cref="IsActivitySourcedCollector"/>, #4620) gets the same shape with
-        /// <see cref="ActivitySourcedQuietBar"/> as its bound. Every other collector keeps the streak-only
-        /// rule unchanged.
+        /// Clock-aware overload (#4473). Interval-sourced collectors can gap past cadence, so they also need more than
+        /// <see cref="QueryStoreLongestIntervalSlack"/> since <paramref name="lastProductiveTimeUtc"/>. Activity-sourced use
+        /// <see cref="ActivitySourcedQuietBar"/> (#4620).
         /// </summary>
-        /// <param name="nowUtc">
-        /// The instant to measure the gap against, in UTC. Every caller passes <see cref="DateTime.UtcNow"/>
-        /// — this parameter exists so a pin can hold the clock still rather than to change any caller's
-        /// semantics.
-        /// </param>
-        /// <param name="frequencyMinutes">
-        /// The collector's effective interval on this server, in minutes (#7242). Zero or less means the
-        /// cadence is unknown, and the activity-sourced arm then falls back to the wall clock alone, as it
-        /// read before #7242.
-        /// </param>
-        /// <param name="observedQuietMinutes">
-        /// The time the service actually observed the server quiet, in minutes: the sum over the zero-row
-        /// streak of each gap between runs, a gap counted at most <see cref="ObservedQuietGaps.GapCapMinutes"/>
-        /// (<see cref="ObservedQuietGaps.Minutes"/>). Null where the surface did not read the exact streak (the
-        /// estimate path), which falls back to <paramref name="trailingZeroRowSuccessRuns"/> times the interval.
-        /// </param>
+        /// <param name="nowUtc">The instant to measure the gap against.</param>
+        /// <param name="frequencyMinutes">Effective interval (#7242). Zero or less: activity arm uses wall clock alone.</param>
+        /// <param name="observedQuietMinutes">Observed quiet minutes (<see cref="ObservedQuietGaps.Minutes"/>), or null to use
+        /// <paramref name="trailingZeroRowSuccessRuns"/> times the interval.</param>
         public static bool ProducedThenStopped(
             string? collectorName,
             long trailingZeroRowSuccessRuns,
@@ -2640,17 +1749,12 @@ namespace PerformanceMonitor.Common
             /* The two categories for which a zero-row run says nothing about health: an event capture at
                rest, and an on-load read whose "consecutive runs" are tab opens rather than cycles. Both
                are resolved through the existing predicates rather than a third name list, so a collector
-               cannot be an event capture for one sentence and a regression for another. */
-            if (IsEventCollector(collectorName) || IsOnLoadCollector(collectorName))
-            {
-                return false;
-            }
-
-            /* #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
+               cannot be an event capture for one sentence and a regression for another.
+               #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
                stray row by chance, such as running_jobs catching one job mid-run in a five-minute snapshot. Every empty run after
                it is the normal reading, not a stop. A run that failed is no part of this streak and still shows through the
                failure paths. */
-            if (IsZeroNormalCollector(collectorName))
+            if (!CanProduceThenStop(collectorName))
             {
                 return false;
             }
@@ -2690,12 +1794,15 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Whether the activity-sourced quiet bar (#7242) is the deciding question for this row: an
-        /// activity-sourced collector that produced once and whose last productive run is older than
-        /// <see cref="ActivitySourcedQuietBar"/> on the wall clock. Only such a row needs the EXACT count of
-        /// zero-row runs, because <see cref="EstimateTrailingZeroRowSuccessRuns"/> divides elapsed time by the
-        /// cadence and so hands the wall clock back, hours the service was stopped included. A surface that
-        /// estimates (the fleet card, the Viewer's overview) reads the exact count for just these rows.
+        /// Whether empty successes can mean this collector stopped producing (#12147): false for event, on-load and
+        /// empty-unless-running collectors, which <see cref="ProducedThenStopped(string?, long, DateTime?, DateTime, int, double?)"/> never flags.
+        /// </summary>
+        public static bool CanProduceThenStop(string? collectorName) =>
+            !IsEventCollector(collectorName) && !IsOnLoadCollector(collectorName) && !IsZeroNormalCollector(collectorName);
+
+        /// <summary>
+        /// Whether the #7242 activity quiet bar decides this row, so it needs the EXACT zero-row run count:
+        /// <see cref="EstimateTrailingZeroRowSuccessRuns"/> would count stopped-service hours.
         /// </summary>
         public static bool NeedsObservedQuietRuns(string? collectorName, DateTime? lastProductiveTimeUtc, DateTime nowUtc) =>
             lastProductiveTimeUtc is not null
@@ -2703,37 +1810,13 @@ namespace PerformanceMonitor.Common
             && nowUtc - lastProductiveTimeUtc.Value > ActivitySourcedQuietBar;
 
         /// <summary>
-        /// The width of the trailing zero-row-success streak ESTIMATED from two instants and the
-        /// collector's cadence (#3885) — for the one surface that cannot count the runs.
-        ///
-        /// <para><b>Why an estimate exists at all.</b> The per-server health read resolves the exact width
-        /// off a ranked subquery it already has. The fleet rollup has no subquery, groups the whole fleet's
-        /// seven days of <c>collection_log</c> with a hash aggregate, and #3735 memoized it precisely
-        /// because three concurrent copies crossed the store role's 15 s statement timeout — putting a
-        /// fleet-wide sort in front of that GROUP BY to buy one integer would spend the headroom that fix
-        /// bought. Two MAX()es are free there, and elapsed time over cadence converts them into the run
-        /// count the predicate needs.</para>
-        ///
-        /// <para><b>What it can get wrong, stated rather than hidden.</b> It assumes the collector ran on
-        /// its shipped cadence across the gap, so a server whose sweep was saturated (or whose service was
-        /// down) for part of it will read HIGH by however many cycles were skipped. That direction is the
-        /// deliberate one for a COUNT ON A CARD: the error is bounded by the gap itself, the per-server
-        /// read beside it is exact, and a fleet number that under-read would put this class back under
-        /// HEALTHY, which is the defect. At the N=3 boundary the two surfaces can therefore disagree for
-        /// one cadence; the card's own detail rows are where the disagreement is resolved, and they are
-        /// exact.</para>
-        ///
-        /// <para>Returns 0 for a cadence of 0 — an on-load or unknown collector, where elapsed time over
-        /// cadence is undefined and where <see cref="ProducedThenStopped"/> excludes the row anyway.</para>
+        /// Estimates the zero-row streak from two instants and the cadence (#3885), so a stall reads high on purpose. Counting
+        /// runs would cost a fleet-wide sort (#3735). Cadence 0 returns 0.
         /// </summary>
-        /// <param name="lastRunTimeUtc">The newest run of ANY status (<c>last_run_time</c>).</param>
-        /// <param name="lastStreakBreakTimeUtc">
-        /// The newest run that was NOT a zero-row success (<c>last_zero_row_streak_break_time</c>) — the
-        /// instant the current streak began after. Null means no run in the window breaks it, so every run
-        /// in the window is one, and the caller's own total is the answer.
-        /// </param>
-        /// <param name="totalRuns">Runs in the window — the answer when nothing breaks the streak.</param>
-        /// <param name="frequencyMinutes">The collector's shipped cadence in minutes.</param>
+        /// <param name="lastRunTimeUtc">Newest run of any status.</param>
+        /// <param name="lastStreakBreakTimeUtc">Newest run that was not a zero-row success. Null makes the total the answer.</param>
+        /// <param name="totalRuns">Runs in the window.</param>
+        /// <param name="frequencyMinutes">The collector's shipped cadence.</param>
         public static long EstimateTrailingZeroRowSuccessRuns(
             DateTime? lastRunTimeUtc,
             DateTime? lastStreakBreakTimeUtc,
@@ -2767,29 +1850,10 @@ namespace PerformanceMonitor.Common
             return (long)Math.Floor(elapsedMinutes / frequencyMinutes);
         }
 
-        /// <summary>
-        /// The sentence a produced-then-stopped collector carries (#3885), or null when the row is not one.
-        /// States the same three facts in the same order <see cref="FormatRegressedFromProductiveFinding"/>
-        /// does — how much it produced, when it stopped, what it has said since — with the last of those
-        /// being the shape that makes this class invisible today: the runs since are SUCCESSES.
-        ///
-        /// <para>The closing clause is the general lesson rather than the measured cause, because the
-        /// causes are several and all of them present identically here: a dedup watermark whose source
-        /// identity regressed, a filter that stopped matching, a renamed or dropped source object, a
-        /// registration re-pointed at a different instance. What an operator needs from the sentence is
-        /// that the zero is not rest.</para>
-        ///
-        /// <para><paramref name="rowsInPriorWindow"/> is the row's <c>rows_stored</c> over the read's own
-        /// window. Unlike the skip case, that figure is NOT entirely pre-regression here in principle — a
-        /// zero-row SUCCESS adds nothing to it, so in practice it is, and it is taken from the same window
-        /// total for the same reason: a count from a second, differently-bounded aggregate could describe
-        /// different runs.</para>
-        /// </summary>
+        /// <summary>The finding for a produced-then-stopped collector (#3885), or null when the row is not one.</summary>
         /// <param name="rowsInPriorWindow">Rows stored over the window (<c>rows_stored</c>).</param>
-        /// <param name="lastProductiveTimeUtc">When it last stored anything
-        /// (<c>last_productive_time</c>) — the instant it stopped producing.</param>
-        /// <param name="trailingZeroRowSuccessRuns">The streak's width
-        /// (<c>trailing_zero_row_success_runs</c>) — how many SUCCESS runs have stored nothing since.</param>
+        /// <param name="lastProductiveTimeUtc">When it last stored anything (<c>last_productive_time</c>).</param>
+        /// <param name="trailingZeroRowSuccessRuns">SUCCESS runs since that stored nothing.</param>
         public static string? FormatProducedThenStoppedFinding(
             long rowsInPriorWindow,
             DateTime? lastProductiveTimeUtc,
@@ -2812,28 +1876,10 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The band a row carries once <see cref="RegressedFromProductive"/> is known: WARNING where the
-        /// ladder said HEALTHY, and the ladder's own answer everywhere else (#3819).
-        ///
-        /// <para>#3885 widened what reaches this from the skip predicate alone to either regression class —
-        /// callers pass the OR of the two — so the floor, the flag and the fleet count stayed one decision
-        /// instead of growing a second parallel set. The parameter name is unchanged because the question
-        /// it asks is unchanged: has this collector stopped doing what it used to do.</para>
-        ///
-        /// <para><b>It can only ever make a row louder.</b> HEALTHY is the only band a regressed collector
-        /// reaches that is quieter than WARNING — the two benign skip bands are unreachable for it (see
-        /// <see cref="RegressedFromProductive"/>), and STALE, FAILING and STOPPED all already say more than
-        /// WARNING would. So this is a floor, not a re-banding: nothing that was alarming becomes less so,
-        /// and the attribution a louder band carries is not traded away for a flag. A row that keeps its
-        /// louder band still reports <c>regressed_from_productive</c> and still counts in the fleet's
-        /// regressed total, because the flag and the band answer different questions.</para>
-        ///
-        /// <para><b>WARNING rather than a new band string</b>, for the reason
-        /// <see cref="WarningAbandonRatePercent"/> gives: WARNING is already the "degrading but still
-        /// running" verdict, and a new string would have to be learned by four independent display
-        /// mappings, two of which default in opposite directions — one to "Unknown" and one to the brush it
-        /// gives HEALTHY. Attribution is not lost by sharing the band, because the regression flag and its
-        /// finding sit on the same row.</para>
+        /// The band a row carries once <see cref="RegressedFromProductive"/> is known: WARNING where the ladder said HEALTHY,
+        /// the ladder's own answer elsewhere (#3819). Callers pass the OR of both regression classes (#3885).
+        /// Only ever louder: every other band a regressed collector reaches already says at least WARNING, and the row still reports
+        /// <c>regressed_from_productive</c>. WARNING rather than a new band string, so no display mapping has to learn one.
         /// </summary>
         public static string BandWithRegression(string band, bool regressedFromProductive) =>
             regressedFromProductive && string.Equals(band, Healthy, StringComparison.Ordinal)
@@ -2841,49 +1887,46 @@ namespace PerformanceMonitor.Common
                 : band;
 
         /// <summary>
-        /// Whether the window's successes all stored nothing and every run since the newest of them is
-        /// <see cref="ExtensionMissing"/> (#9101). Such a window is the absent extension alone: the collector
-        /// has never read anything here, and the successes are runs that found nothing to read.
-        ///
-        /// <para><b>The reading this ends.</b> A collector can record SUCCESS with zero rows while its extension
-        /// is absent, and later record the named skip for the same state. Its window then holds successes, so the
-        /// <see cref="ExtensionMissing"/> arm of <see cref="Classify"/> (gated on no success) is unreachable, and
-        /// the success clock bands it FAILING once the newest of them is a day old, until they leave the
-        /// window.</para>
-        ///
-        /// <para><b>Exact from what every health read already selects.</b> Three counts and three instants:
-        /// the window holds nothing but successes and extension-missing runs
-        /// (<paramref name="totalRuns"/> is their sum), no run stored a row
-        /// (<paramref name="lastProductiveTimeUtc"/> is null), and the newest run is later than the newest run
-        /// that was not a named skip. With only those two kinds in the window the newest non-skip run is the
-        /// newest success, so every run after it is extension-missing. A window that also holds an error, a
-        /// refusal, an abandoned or a yielded run keeps the ordinary ladder.</para>
-        ///
-        /// <para><b>Disjoint from both regressions.</b> <see cref="RegressedFromProductive"/> and
-        /// <see cref="ProducedThenStopped"/> need a productive run inside the window and this needs none, so a
-        /// collector that stored rows and then lost its extension keeps its band. A success after the skips is
-        /// the newest non-skip run, so it counts as a success.</para>
+        /// Every success stored nothing and every later run is <see cref="ExtensionMissing"/> (#9101), else the row bands
+        /// FAILING after a day. A Performance Insights collector past the STALE cutoff qualifies even with rows (#11926, #12431).
         /// </summary>
         /// <param name="totalRuns">Every run in the window.</param>
         /// <param name="successCount">Runs recorded SUCCESS.</param>
         /// <param name="extensionMissingCount">Runs recorded <c>EXTENSION_MISSING</c>.</param>
-        /// <param name="lastRunTimeUtc">The newest run of any status (<c>last_run_time</c>).</param>
-        /// <param name="lastNonSkipTimeUtc">The newest run that was not a named skip (<c>last_non_skip_time</c>).</param>
-        /// <param name="lastProductiveTimeUtc">The newest run that stored rows (<c>last_productive_time</c>).</param>
+        /// <param name="lastRunTimeUtc">Newest run of any status.</param>
+        /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip.</param>
+        /// <param name="lastProductiveTimeUtc">Newest run that stored rows.</param>
+        /// <param name="collectorName">Read only for a Performance Insights collector (#11926, #12431).</param>
+        /// <param name="hoursSinceLastSuccess">Performance Insights only.</param>
+        /// <param name="frequencyMinutes">The collector's cadence, Performance Insights only.</param>
         public static bool EmptySuccessesBeforeExtensionMissing(
             long totalRuns,
             long successCount,
             long extensionMissingCount,
             DateTime? lastRunTimeUtc,
             DateTime? lastNonSkipTimeUtc,
-            DateTime? lastProductiveTimeUtc)
+            DateTime? lastProductiveTimeUtc,
+            string? collectorName,
+            double hoursSinceLastSuccess,
+            int frequencyMinutes)
         {
             if (successCount <= 0 || extensionMissingCount <= 0 || totalRuns != successCount + extensionMissingCount)
             {
                 return false;
             }
 
-            if (lastProductiveTimeUtc is not null || lastRunTimeUtc is null || lastNonSkipTimeUtc is null)
+            if (lastRunTimeUtc is null || lastNonSkipTimeUtc is null)
+            {
+                return false;
+            }
+
+            /* #11926, #12431. The collectors whose setting the skip message names: Performance Insights off is an operator's
+               choice, so a window of successes (stored rows or not) then only EXTENSION_MISSING is the setup state once the
+               last success is stale. Within the stale threshold the ordinary ladder keeps its WARNING regression floor.
+               Every other collector keeps #9101: a lost extension after stored rows is a regression that stays loud. */
+            var productiveAllowed = IsPerformanceInsightsCollector(collectorName)
+                && hoursSinceLastSuccess > StaleThresholdHours(frequencyMinutes);
+            if (lastProductiveTimeUtc is not null && !productiveAllowed)
             {
                 return false;
             }
@@ -2892,13 +1935,22 @@ namespace PerformanceMonitor.Common
             return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value;
         }
 
+        /// <summary>The first collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
+        public const string PgCpuUtilizationCollectorName = "pg_cpu_utilization";
+
+        /// <summary>The second collector whose <c>EXTENSION_MISSING</c> run means Performance Insights is off (#12407, #12431).</summary>
+        public const string PgWaitInsightsCollectorName = "pg_wait_insights";
+
+        /// <summary>True for the collectors that record <c>EXTENSION_MISSING</c> when Performance Insights is off (#12407).</summary>
+        public static bool IsPerformanceInsightsCollector(string? collectorName) =>
+            string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            || string.Equals(collectorName, PgWaitInsightsCollectorName, StringComparison.Ordinal);
+
         /// <summary>
-        /// The success count <see cref="Classify"/> is given (#9101): zero when
-        /// <see cref="EmptySuccessesBeforeExtensionMissing"/> holds, so the ladder reads the window as the skip
-        /// alone and returns <see cref="ExtensionMissing"/>, and <paramref name="successCount"/> otherwise.
-        /// Resolved by the caller, like the cadence, so the ladder stays a function of run-class counts. Every
-        /// surface passes this to <see cref="Classify"/> and <see cref="RecoveryCouldChangeBand"/>, and keeps
-        /// reporting the raw count.
+        /// The success count <see cref="Classify"/> is given (#9101): zero when <see cref="EmptySuccessesBeforeExtensionMissing"/> holds,
+        /// <paramref name="successCount"/> otherwise. Every surface passes it to <see cref="Classify"/> and
+        /// <see cref="RecoveryCouldChangeBand"/> and keeps reporting the raw count. The collector name, hours and cadence are the
+        /// #11926 rule, the error count is the #12407 rule (<see cref="SetupStateAfterErrors"/>).
         /// </summary>
         public static long SuccessCountForLadder(
             long totalRuns,
@@ -2906,52 +1958,100 @@ namespace PerformanceMonitor.Common
             long extensionMissingCount,
             DateTime? lastRunTimeUtc,
             DateTime? lastNonSkipTimeUtc,
-            DateTime? lastProductiveTimeUtc) =>
+            DateTime? lastProductiveTimeUtc,
+            string? collectorName,
+            double hoursSinceLastSuccess,
+            int frequencyMinutes = 0,
+            long errorCount = 0,
+            double hoursSinceLastNonSkip = 0) =>
             EmptySuccessesBeforeExtensionMissing(
-                totalRuns, successCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc, lastProductiveTimeUtc)
+                totalRuns, successCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc, lastProductiveTimeUtc,
+                collectorName, hoursSinceLastSuccess, frequencyMinutes)
+                || SetupStateAfterErrors(
+                    collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
+                    hoursSinceLastNonSkip, frequencyMinutes)
                 ? 0
                 : successCount;
 
-        /// <summary>True for the two Always On collectors. On a SQL Server without Always On they run, find nothing and log HEALTHY
+        /// <summary>
+        /// The error count <see cref="Classify"/> is given: zero when <see cref="SetupStateAfterErrors"/> holds, so the
+        /// errors left in the window do not keep the setup state off the band, and <paramref name="errorCount"/> otherwise (#12407).
+        /// </summary>
+        public static long ErrorCountForLadder(
+            long totalRuns,
+            long successCount,
+            long errorCount,
+            long extensionMissingCount,
+            DateTime? lastRunTimeUtc,
+            DateTime? lastNonSkipTimeUtc,
+            string? collectorName,
+            double hoursSinceLastNonSkip,
+            int frequencyMinutes = 0) =>
+            SetupStateAfterErrors(
+                collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
+                hoursSinceLastNonSkip, frequencyMinutes)
+                ? 0
+                : errorCount;
+
+        /// <summary>
+        /// Whether a Performance Insights collector's window (<see cref="IsPerformanceInsightsCollector"/>) of successes, errors and
+        /// <c>EXTENSION_MISSING</c> runs ends in the setup state (#12407): the newest run is the named skip and the newest error or
+        /// success is past the STALE cutoff. A refusal, an abandoned or a yielded run, or an error inside the cutoff, keeps the ordinary ladder.
+        /// </summary>
+        public static bool SetupStateAfterErrors(
+            string? collectorName,
+            long totalRuns,
+            long successCount,
+            long errorCount,
+            long extensionMissingCount,
+            DateTime? lastRunTimeUtc,
+            DateTime? lastNonSkipTimeUtc,
+            double hoursSinceLastNonSkip,
+            int frequencyMinutes)
+        {
+            if (!IsPerformanceInsightsCollector(collectorName)
+                || errorCount <= 0
+                || extensionMissingCount <= 0
+                || totalRuns != successCount + errorCount + extensionMissingCount
+                || lastRunTimeUtc is null
+                || lastNonSkipTimeUtc is null)
+            {
+                return false;
+            }
+
+            return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value
+                && hoursSinceLastNonSkip > StaleThresholdHours(frequencyMinutes);
+        }
+
+        /// <summary>True for the Always On collectors (the two ordinary AG ones and the two distributed AG link ones, #12342). On a SQL Server without Always On they run, find nothing and log HEALTHY
         /// with zero rows (#6828, click-through 5).</summary>
         public static bool IsAlwaysOnCollector(string? collectorName) =>
             string.Equals(collectorName, "ag_database_replica_states", StringComparison.Ordinal)
-            || string.Equals(collectorName, "ag_replica_states", StringComparison.Ordinal);
+            || string.Equals(collectorName, "ag_replica_states", StringComparison.Ordinal)
+            || string.Equals(collectorName, "dag_link_states", StringComparison.Ordinal)
+            || string.Equals(collectorName, "dag_link_db_states", StringComparison.Ordinal);
 
         /// <summary>The sentence on an Always On collector row that a server without Always On reports as not collected (#6828, #7375). One
         /// text for <c>get_collection_health</c> in Darling and in Lite.</summary>
         public const string AlwaysOnOffMessage = "Always On availability groups are not enabled on this server, so there is nothing for this collector to read.";
 
         /// <summary>
-        /// True when the server's newest <c>server_properties</c> row says Always On (HADR) is off (#6828, #7375). A server with no row yet
-        /// makes no claim, so the log-driven rows stand. A row whose flag is NULL reads as off, the way both stores' property reads map
-        /// it (#6838): Darling's <c>GetLatestServerPropertiesAsync</c> and Lite's both turn a NULL into false, and the fleet read answers
-        /// the same, so every surface agrees on a NULL.
+        /// True when the server's newest <c>server_properties</c> row says Always On (HADR) is off (#6828, #7375). No row makes no claim.
+        /// A NULL flag reads as off, as both stores' property reads map it (#6838).
         /// </summary>
         public static bool IsAlwaysOnOff(bool hasPropertiesRow, bool isHadrEnabled) => hasPropertiesRow && !isHadrEnabled;
 
         /// <summary>
-        /// True for a collector row that a server with Always On OFF reports as not collected rather than healthy (#6828): an Always On
-        /// collector whose own band is HEALTHY. One that is FAILING keeps its band, because a failing collector is a real problem on a
-        /// server without Always On too.
+        /// True for a HEALTHY Always On collector row on a server with Always On off, reported as not collected (#6828).
+        /// A FAILING one keeps its band.
         /// </summary>
         public static bool IsNotCollectedWhenAlwaysOnOff(string? collectorName, string band, bool alwaysOnOff) =>
             alwaysOnOff && IsAlwaysOnCollector(collectorName) && string.Equals(band, Healthy, StringComparison.Ordinal);
 
         /// <summary>
-        /// One server's collector counts by band (#6828, #6932), the one tally every count surface reads: the fleet card and its web header and
-        /// footer, and the Viewer's card and status bar. <c>get_collection_health</c> lists the same rows one by one, so counting its rows by
-        /// status gives these numbers. The five buckets always add up to <see cref="Total"/>, because every banded row lands in exactly one:
-        /// <list type="bullet">
-        /// <item><see cref="Healthy"/>: HEALTHY rows only, so a WARNING collector is never counted as healthy.</item>
-        /// <item><see cref="Warning"/>: WARNING, and STALE (it read recently enough to still be running, but has no success inside its cadence,
-        /// which is the same "degrading, not yet failing" verdict).</item>
-        /// <item><see cref="Failing"/>: FAILING only. The card's severity grades this count, so it stays exactly FAILING.</item>
-        /// <item><see cref="NoPermission"/>: NO_PERMISSIONS and EXTENSION_MISSING, the two bands a person has to fix at the monitored server
-        /// (a grant, or CREATE EXTENSION). Counting them does not move the card's severity.</item>
-        /// <item><see cref="NotCollected"/>: NEVER_RUN and STOPPED (nothing is being collected and nothing is refused), a row the engine does
-        /// not run (#6912), and a HEALTHY Always On collector on a server with Always On off.</item>
-        /// </list>
+        /// One server's collector counts by band (#6828, #6932), adding up to <see cref="Total"/>. Warning includes STALE,
+        /// Failing is FAILING only (the card's severity grades it), NoPermission includes EXTENSION_MISSING (fixed at the
+        /// monitored server), NotCollected is NEVER_RUN, STOPPED, engine-gated (#6912) and Always On off.
         /// </summary>
         public readonly record struct BandTally(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total)
         {
@@ -2979,26 +2079,12 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The sentence a regressed collector carries (#3819), or null when the row is not one. States the
-        /// three facts an operator needs in the order they happened: how much it was producing, when it
-        /// stopped, and what it has said since.
-        ///
-        /// <para>The closing clause names a restart or an upgrade because that is what the measured case
-        /// was, and because it is the one cause an operator reading a collection-health surface would not
-        /// otherwise consider: nothing about the monitored server changed, so the natural reading is that
-        /// the target lost something, when in fact the monitoring build did.</para>
-        ///
-        /// <para><paramref name="rowsInPriorWindow"/> is the row's <c>rows_stored</c> over the read's own
-        /// seven-day window. On a regressed row that is entirely pre-regression, because a named skip
-        /// stores nothing — which is why the count can be taken from the window total instead of needing a
-        /// second, differently-bounded aggregate that could describe different runs.</para>
+        /// The sentence a regressed collector carries (#3819), or null. It names a restart or upgrade because nothing changed
+        /// on the monitored server.
         /// </summary>
-        /// <param name="rowsInPriorWindow">Rows stored over the window (<c>rows_stored</c>).</param>
-        /// <param name="lastNonSkipTimeUtc">The instant the skip streak began after
-        /// (<c>last_non_skip_time</c>) — the newest run that was not a named skip.</param>
-        /// <param name="currentStatus">The status the collector has been reporting since
-        /// (<c>current_status</c>). Null on a surface that does not read it, which answers null rather than
-        /// composing a sentence with a hole in it.</param>
+        /// <param name="rowsInPriorWindow">Rows stored over the window. A skip stores nothing, so all are pre-regression.</param>
+        /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip.</param>
+        /// <param name="currentStatus">Status reported since. Null where a surface does not read it, which answers null.</param>
         public static string? FormatRegressedFromProductiveFinding(
             long rowsInPriorWindow,
             DateTime? lastNonSkipTimeUtc,
@@ -3028,41 +2114,9 @@ namespace PerformanceMonitor.Common
             Math.Max(StaleFloorHours, StaleCadenceMultiplier * (frequencyMinutes / 60.0));
 
         /// <summary>
-        /// Band one collector's trailing-window roll-up. Order is fixed: NEVER_RUN (no runs at all) ->
-        /// EXTENSION_MISSING (a declared extension absent, #3240) -> NO_PERMISSIONS (only permission
-        /// denials) -> STOPPED (no attempt of ANY kind recently, despite a history of runs) -> FAILING ->
-        /// STALE -> WARNING (failure rate OR abandon rate over its own threshold, OR the newest run's note
-        /// says half or more of its databases failed - #4748) -> HEALTHY.
-        /// <paramref name="latestRunNote"/> is the collection-log note of the collector's NEWEST run in the
-        /// window, or null when that run left none. It is the one text input: a cycle that lost some databases
-        /// still records SUCCESS, so the note (<see cref="PartialDatabaseFailureNote"/>) is the only record of
-        /// the loss. It is read only where the ladder would otherwise return HEALTHY, and it must be the
-        /// NEWEST run's note - a clean latest run must not band on an older run's.
-        /// <paramref name="extensionMissingCount"/> is runs recorded <c>EXTENSION_MISSING</c> — the
-        /// PostgreSQL fault mapper's named skip for a source whose DECLARED extension is not installed
-        /// (#3240); like the permission count, any success or error makes the window's story bigger than
-        /// the skip and the row falls through to the ordinary ladder.
-        /// <paramref name="abandonedCount"/> is runs the #2673 wall-clock budget gave up on; see
-        /// <see cref="WarningAbandonRatePercent"/> for why it bands WARNING on its own much lower rate and
-        /// why it needed a band at all when a partially-abandoning collector reaches neither STALE nor FAILING.
-        /// <paramref name="hoursSinceLastSuccess"/> is the caller's elapsed-hours value — its 999 sentinel
-        /// for "ran but never a success" flows straight through to FAILING, exactly as before.
-        /// <paramref name="hoursSinceLastRun"/> is hours since the newest run of ANY status (success,
-        /// error, or permissions) — see <see cref="Stopped"/> below for why this is a separate input from
-        /// <paramref name="hoursSinceLastSuccess"/>. <paramref name="frequencyMinutes"/> is the collector's
-        /// cadence (callers resolve it from <c>CollectorScheduleDefaults</c>, routed through
-        /// <c>EffectiveRecurringIntervalMinutes</c>; 0 only reaches here for a collector unknown to the
-        /// catalog, which yields the floor thresholds = the old flat behavior).
-        ///
-        /// <para><b>On-load collectors are no longer a special case (#4000).</b> Before #3929/#3930 gave
-        /// them a daily reschedule, an on-load collector's only capture was the last connect, so "hours
-        /// since last success" could be weeks old on a healthy server and this method exempted them from
-        /// every staleness band, reading them by failure/abandon rate alone. Now that they also run on
-        /// <c>CollectorScheduleDefaults.OnLoadRecaptureMinutes</c> (1440), a caller resolving
-        /// <paramref name="frequencyMinutes"/> through <c>EffectiveRecurringIntervalMinutes</c> passes 1440
-        /// for them too, and they fall through this SAME ladder like any other collector — a daily config
-        /// capture whose reschedule silently breaks now goes STALE/FAILING/STOPPED instead of reading
-        /// HEALTHY forever, closing the exact blind spot that let #3930's field defect go unnoticed.</para>
+        /// Bands a collector's window roll-up, in order: NEVER_RUN, EXTENSION_MISSING (#3240), NO_PERMISSIONS, STOPPED,
+        /// FAILING, STALE, WARNING (failure or abandon rate #2673, or half-failed newest note #4748), HEALTHY.
+        /// <paramref name="hoursSinceLastSuccess"/> is 999 for never. On-load collectors pass 1440 (#4000, #3929).
         /// </summary>
         public static string Classify(
             long totalRuns,
@@ -3178,16 +2232,10 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// #5646. Whether the 7-day failure rate alone bands WARNING. Three rules, each only ever quieter than
-        /// the plain rate: a MINIMUM-RUNS floor (<see cref="FailureRateRunFloor"/>: 10 runs, or fewer for a
-        /// collector that runs so rarely a full window holds fewer, such as 7 for a daily one), a RECOVERY rule
-        /// (<see cref="RecoveryTrailingSuccessRuns"/> successes in a row), and the exception to the floor: a
-        /// collector whose newest run did not succeed (<paramref name="trailingSuccessRuns"/> is 0) keeps the
-        /// plain rate, so a few-run collector whose runs all failed is never read as healthy by the floor.
-        /// <paramref name="trailingSuccessRuns"/> 0 is also what a row passes where no streak can exist (a
-        /// collector with no runs). The fleet roll-ups' plain aggregates cannot see the newest runs, so they
-        /// ask <see cref="RecoveryCouldChangeBand"/> which rows need the streak and read it for those alone
-        /// (#5666).
+        /// #5646. Whether the 7-day failure rate alone bands WARNING. Three rules, each only quieter than the plain rate: a minimum-runs
+        /// floor (<see cref="FailureRateRunFloor"/>), a recovery rule (<see cref="RecoveryTrailingSuccessRuns"/> successes in a row), and the
+        /// exception to the floor: <paramref name="trailingSuccessRuns"/> 0 (the newest run did not succeed, or no streak can exist) keeps
+        /// the plain rate. Fleet roll-ups read the streak only for rows <see cref="RecoveryCouldChangeBand"/> flags (#5666).
         /// </summary>
         private static bool FailureRateBandsWarning(
             long totalRuns, long errorCount, double failureRatePercent, long trailingSuccessRuns, int frequencyMinutes)
@@ -3206,12 +2254,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// #5666. Whether the newest-runs streak could move this row's band: the ladder says WARNING with no
-        /// streak and does not say WARNING with a full one. The fleet roll-ups band from aggregates alone, so they
-        /// read the streak only for the rows this returns true for, and none at all when no row does. Decided by
-        /// running <see cref="Classify"/> both ways rather than by restating its rules, so a later rule cannot
-        /// make this disagree with it. A row it returns true for may still band WARNING once the streak is
-        /// known (an alternating collector); it is never wrong in the other direction.
+        /// #5666. Whether the newest-runs streak could move this row's band: the ladder says WARNING with no streak and not with a
+        /// full one. Runs <see cref="Classify"/> both ways rather than restating its rules. True may still band WARNING once the
+        /// streak is known (an alternating collector).
         /// </summary>
         public static bool RecoveryCouldChangeBand(
             long totalRuns,
@@ -3234,15 +2279,9 @@ namespace PerformanceMonitor.Common
                 trailingSuccessRuns: RecoveryTrailingSuccessRuns) != Warning;
 
         /// <summary>
-        /// #5646. The sentence a collector that RECOVERED carries beside its HEALTHY band, or null. Present
-        /// only where the recovery rule is what kept the band off WARNING: the row's band
-        /// (<paramref name="healthStatus"/>, the one it displays) is HEALTHY, the window holds enough runs for
-        /// the rate to count (<see cref="FailureRateRunFloor"/> at <paramref name="frequencyMinutes"/>, the same
-        /// floor the band uses), the rate is over the threshold, and the newest
-        /// <see cref="RecoveryTrailingSuccessRuns"/> runs all succeeded. A row any other rung bands (the abandon
-        /// rate, the lost-databases note, a stale or stopped collector, a regression) carries no such sentence,
-        /// because its band is not one the streak decided. <paramref name="lastFailureTime"/> is the newest
-        /// failure of the window (naive UTC).
+        /// #5646: the sentence beside a recovered collector's HEALTHY band, or null. Only where recovery kept the band
+        /// off WARNING: rate over threshold with <see cref="RecoveryTrailingSuccessRuns"/> newest runs successful.
+        /// <paramref name="lastFailureTime"/> is naive UTC.
         /// </summary>
         public static string? FormatRecoveredNote(
             string healthStatus, long totalRuns, long errorCount, long trailingSuccessRuns, DateTime? lastFailureTime,
@@ -3268,10 +2307,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Whether the collector's newest run wrote a partial-failure note (#4748) saying half or more of the
-        /// databases it attempted failed. Half is the line: one lost database in ten is the ordinary flap the
-        /// per-database log line already reports, while a cycle whose rows come from a minority of its
-        /// databases is not evidence the server is quiet.
+        /// Whether the newest run's partial-failure note (#4748) says half or more of the attempted databases failed. One lost database
+        /// in ten is the ordinary flap the per-database log line already reports.
         /// </summary>
         private static bool LostHalfOrMoreOfItsDatabases(string? latestRunNote) =>
             PartialDatabaseFailureNote.TryParse(latestRunNote, out var failed, out var total)
@@ -3279,56 +2316,16 @@ namespace PerformanceMonitor.Common
             && (long)failed * 2 >= total;
 
         /// <summary>
-        /// Renders the informational note a collector's NON-failing runs left behind (#1837) — an
-        /// enumeration that yielded 0 items, items whose enumeration probe failed — qualified by how much
-        /// of the window carried it. Empty string when there is nothing to say, which is the overwhelmingly
-        /// common case and keeps the column blank for a plainly healthy collector.
-        ///
-        /// <para>
-        /// Deliberately NOT a band and deliberately not an input to <see cref="Classify"/> - with one
-        /// exception (#4748): the newest run's partial-database-failure note, which <see cref="Classify"/>
-        /// reads through its own <c>latestRunNote</c> parameter. That note says the run lost databases, not
-        /// that it found nothing. A target with
-        /// no user databases, no AGs, or nothing matching a collector's filter is legitimately empty and
-        /// must keep reading HEALTHY; making "empty" a band would cry wolf on exactly those installs. What
-        /// an operator actually needs is the DISTINCTION — "this collector has been coming back with
-        /// nothing" as a fact next to the green band, so a zero-row week is a thing you can see instead of
-        /// something you have to already suspect. The qualifier carries that: <c>all N runs</c> means every
-        /// run in the window came back empty, which is the persistently-empty signal; a fraction means it
-        /// happens sometimes, which is normal for a collector whose databases go quiet.
-        /// </para>
-        ///
-        /// <para>
-        /// Both counts come from the collection_log aggregate the health grid already reads, so the
-        /// qualifier itself adds no signal and no query. #1852 adds ONE more input —
-        /// <paramref name="targetHasUserDatabases"/> — and only to the per-server reads, which is what
-        /// turns "this collector has been coming back with nothing" into "…on a target that HAS user
-        /// databases". Still not a band: <see cref="Classify"/> reads none of this.
-        /// </para>
+        /// The note a collector's non-failing runs left (#1837), qualified by how much of the window carried it, or empty. Not a
+        /// band: <see cref="Classify"/> reads only the newest partial-failure note (#4748), since an empty target reads HEALTHY.
         /// </summary>
-        /// <param name="lastNote">
-        /// The note text (health SQL's <c>last_note</c>); null/blank = nothing to render. Since #1855 it
-        /// is the message from the NEWEST run in the window that left one, so a probe note whose count
-        /// moves cycle to cycle shows the latest number rather than the greatest string.
-        /// </param>
-        /// <param name="noteCount">Runs in the window that carried a note (<c>note_count</c>).</param>
-        /// <param name="totalRuns">Runs in the window (<c>total_runs</c>).</param>
-        /// <param name="collectorName">
-        /// The collector the row describes, used only to decide whether an empty enumeration is worth
-        /// qualifying (<see cref="ExpectsUserDatabases"/>). Omitted = unmapped = never qualified.
-        /// </param>
-        /// <param name="targetHasUserDatabases">
-        /// Whether the store observed user databases on this target inside the health read's own window
-        /// (health SQL's <c>has_user_databases</c>). Defaults to FALSE, and false means silence: an
-        /// inventory that is absent, stale past the window, or simply not collected says nothing about
-        /// whether the emptiness is surprising, and a false alarm on a legitimately empty install is
-        /// worse than a missing hint. The fleet rollup passes nothing at all, by design.
-        /// </param>
-        /// <param name="readSource">
-        /// #6254: where the collector's newest run read its rows from, for a Query Store run that read a replica
-        /// (<c>replica 12, primary 2</c>). Null or blank, the default and every server with the setting off, adds
-        /// nothing, so the note is the one it was before.
-        /// </param>
+        /// <param name="lastNote">Newest run's note (#1855). Null or blank renders nothing.</param>
+        /// <param name="noteCount">Runs in the window that carried a note.</param>
+        /// <param name="totalRuns">Runs in the window.</param>
+        /// <param name="collectorName">Decides whether an empty enumeration is worth qualifying
+        /// (<see cref="ExpectsUserDatabases"/>).</param>
+        /// <param name="targetHasUserDatabases">User databases seen in the window (#1852). False is silent.</param>
+        /// <param name="readSource">#6254: where the newest run read from. Null or blank adds nothing.</param>
         public static string FormatCollectionNote(
             string? lastNote,
             long noteCount,
@@ -3348,9 +2345,8 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// #7670: <see cref="FormatCollectionNote"/> as the two desktop apps' health grids show it. A measuring collector's counts
-        /// (<c>shred_gated=1 events_read=0</c>) read as words, the way the web page words them (<c>shred gated: 1 (no new events since
-        /// the last run, so the XML was not read), events read: 0</c>). <see cref="FormatCollectionNote"/> itself keeps the raw
-        /// counts, because the MCP <c>note_summary</c> and the health bands are built on that text.
+        /// (<c>shred_gated=1 events_read=0</c>) read as words, as the web page words them. <see cref="FormatCollectionNote"/> keeps the
+        /// raw counts, because the MCP <c>note_summary</c> and the health bands are built on that text.
         /// </summary>
         public static string FormatCollectionNoteForDisplay(
             string? lastNote,
@@ -3401,18 +2397,16 @@ namespace PerformanceMonitor.Common
         /// <summary>
         /// #6254: the per-run Collection Log grids' message cell. A run's own message (its error, or the note it left) with the run's
         /// <c>read_source</c> after it, worded as the health views word it (<c>read source: replica 12, primary 2</c>). A run with no
-        /// read source (every run of a server with the replica setting off, every collector but Query Store, every run stored before the
-        /// column existed) returns the message exactly as it was, blank for none.
+        /// read source returns the message unchanged, blank for none.
         /// </summary>
         public static string FormatRunMessage(string? message, string? readSource) =>
             AppendReadSource(message ?? string.Empty, readSource);
 
         /// <summary>
-        /// #7416: the store keeps ONE text column per log row (<c>error_message</c>) and the collectors write their run notes into it on
-        /// SUCCESS rows ("shred gated: 1", "plans rendered: 0, ..."). On a row that did not succeed the same column holds the error. A
-        /// SUCCESS row therefore has no error, only a note, and the Error column of a log grid must not show it.
-        /// #7690: the same holds for an ANALYZED row, the scheduled analysis pass that finished ("Scheduled analysis pass ran in 4.3s, ...").
-        /// ABANDONED, ERROR and the rest keep their text under Error.
+        /// #7416: the store keeps ONE text column per log row (<c>error_message</c>), and collectors write their run notes into it on
+        /// SUCCESS rows. A SUCCESS row has no error, only a note, so the Error column of a log grid must not show it.
+        /// #7690: the same holds for an ANALYZED row, the scheduled analysis pass that finished. ABANDONED, ERROR and the rest keep
+        /// their text under Error.
         /// </summary>
         public static bool IsRunNote(string? status)
         {
@@ -3522,13 +2516,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Whether a run note ends in the <c>label=value</c> counts a collector definition's measurements
-        /// render to (<c>CollectorMeasurementNote.Compose</c>): the text after the last <c>"; "</c> (or the
-        /// whole note when there is no host note) is nothing but single-space-separated pairs, each a
-        /// snake_case label of up to 40 characters and a run of ASCII digits. Common cannot reference the
-        /// Collectors assembly that writes the notes, so this restates that grammar, and a test composes
-        /// real notes and checks that the two agree. Counts are non-negative by convention (nothing emits a
-        /// negative), so a leading <c>-</c> is not accepted.
+        /// Whether a run note ends in <c>label=value</c> counts (<c>CollectorMeasurementNote.Compose</c>) after the
+        /// last <c>"; "</c>. Restates that grammar (Common cannot reference Collectors), and a test keeps them equal.
         /// </summary>
         public static bool HasMeasurements(string? note)
         {
@@ -3568,30 +2557,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// What <c>get_collection_health</c>'s output figures are measured over, and — the load-bearing
-        /// half — what they are NOT (#3017).
-        ///
-        /// <para><b>Both windows named, because only one of them was read here.</b> <c>rows_stored</c> and
-        /// <c>runs_with_rows</c> come out of the SAME aggregate over the SAME fixed trailing seven days as
-        /// <c>total_runs</c> and the duration statistics beside them, so cost and output on one row always
-        /// describe one set of runs. <c>get_collector_cost</c>'s <c>total_rows</c> is a different
-        /// measurement entirely — a separate hourly series, summed over the caller's own <c>days_back</c>,
-        /// across every server at once — and this note disclaims it outright rather than letting a reader
-        /// assume the two reconcile. That is #3027's discipline one level down: a surface must not assert a
-        /// scope it did not measure.</para>
-        ///
-        /// <para><b>The disclaimed tool is attributed to Darling on purpose.</b> One note serves both SKUs
-        /// (the whole reason it lives here), but <c>get_collector_cost</c> is Darling-ONLY by architecture —
-        /// it reads the central store's own hourly self-metric, which a single-instance Lite install has no
-        /// twin of. Unattributed, the sentence would point a Lite caller at a tool that SKU does not expose.
-        /// Naming the SKU keeps one string honest on both rather than splitting it per SKU, which is the
-        /// drift this class lives in Common to prevent.</para>
-        ///
-        /// <para><b>And the third thing it is not.</b> <c>rows_stored</c> counts what a run STORED. Nothing on
-        /// this surface reads what the monitored engine COUNTED, so a zero here cannot separate a
-        /// genuinely quiet source from a reader that is capturing nothing off a busy one. Engine-counter
-        /// against rows-stored is a YIELD instrument and a different piece of work; saying so is what
-        /// stops this figure being read as one.</para>
+        /// What <c>get_collection_health</c>'s output figures cover (#3017): the same seven-day aggregate as
+        /// <c>total_runs</c>, not <c>get_collector_cost</c>'s <c>total_rows</c> (#3027, Darling only). A zero in
+        /// <c>rows_stored</c> cannot tell a quiet source from a capture that fails.
         /// </summary>
         public const string OutputWindowNote =
             "rows_stored and runs_with_rows are counted over the SAME fixed trailing seven days as total_runs "
@@ -3604,109 +2572,25 @@ namespace PerformanceMonitor.Common
             + "this surface measures that.";
 
         /// <summary>
-        /// The closing sentence every ZERO-OUTPUT reading ends on. One copy, because the branches differ in
-        /// what they claim about the row and agree only here — and a sentence that exists twice is the one
-        /// that gets reworded once, which is why <see cref="OutputWindowNote"/> is a constant too.
+        /// The closing sentence every ZERO-OUTPUT reading ends on. One copy, so it is not reworded in one branch only
+        /// (<see cref="OutputWindowNote"/> is a constant for the same reason).
         /// </summary>
         private const string ZeroOutputCaveat =
             "What this cannot tell you is whether the source really was empty: it counts rows stored, never "
             + "what the monitored engine counted.";
 
         /// <summary>
-        /// The sentence a collector that SPENT and STORED NOTHING gets, and the readings it has to keep
-        /// apart (#3017, #3160).
-        ///
-        /// <para><b>Why this is a sentence and not a band.</b> <c>pg_deadlocks</c> was the dearest collector
-        /// on a managed store — 49,258,335 ms over 79,333 runs in seven days — and stored zero rows. That
-        /// zero was CORRECT: the reader was working on all 50 targets and there were no deadlocks to find.
-        /// A verdict keyed on cost-plus-zero-rows fires on the healthy quiet install, which is the
-        /// cry-wolf failure <see cref="HasUserDatabasesQualifier"/> (#1852) exists to prevent. So this puts
-        /// the fact beside the cost and names what would tell the two apart, exactly as #1852 states a fact
-        /// about the TARGET beside a persistently empty enumeration instead of banding it.</para>
-        ///
-        /// <para><b>The third term, and the one thing it must not become.</b> Zero output WITH a current
-        /// denial is a collector that could not read; zero output alone is one that read and found nothing.
-        /// <see cref="DeniedSinceLastSuccess"/> is what separates them, and it is READ here in exactly the
-        /// way its own doc comment permits — reported, never banded. This method returns display text and
-        /// <see cref="Classify"/> never calls it, so consuming the predicate here cannot widen a band.</para>
-        ///
-        /// <para><b>Empty on the productive case, deliberately.</b> Like
-        /// <see cref="SweepPressureClassifier.FormatPeakCycleNote"/>: a note that fires when nothing is
-        /// wrong is how a signal teaches people to ignore it. The numbers on the row already say
-        /// "expensive and productive" when <paramref name="rowsStored"/> is positive.</para>
-        ///
-        /// <para><b>Scoped to zero output, also deliberately.</b> A collector that stored rows earlier in
-        /// the window and is being denied right now gets no finding from here — that is
-        /// <c>denied_since_last_success</c>'s own job on the same row, and firing a second time for it
-        /// would make this a duplicate denial alarm rather than a cost/output instrument.</para>
-        ///
-        /// <para><b>The fourth term, and why it is a COUNT rather than a collector name (#3160).</b> The
-        /// event-collector reading is the right one for <c>deadlocks</c> and <c>blocked_process_report</c>
-        /// and wrong for <c>query_store</c>, which is not an event collector and stored zero rows on 11,728
-        /// consecutive runs on a read-replica fleet — every one of them carrying an empty-enumeration note.
-        /// Asserting the category there reaches the right conclusion by a rationale that does not hold, and
-        /// the identical sentence over a <c>query_store</c> that had genuinely stopped would read as
-        /// reassurance. <paramref name="noteCount"/> answers it from the row: runs that recorded what they
-        /// found get a finding that DEFERS to the note, and runs that recorded nothing keep the category
-        /// reading with its precondition stated out loud.</para>
-        ///
-        /// <para>A name list was the other option and it is the one #2511 exists to refuse — it would go
-        /// stale in the direction that makes it pass, because the next periodic collector to break gets the
-        /// event-collector sentence until somebody remembers to add it. The property being kept is that a
-        /// deliberate zero and a broken zero stay DISTINGUISHABLE, and neither branch is quieter than the
-        /// text it replaces: the "SUCCESS with zero rows" sweep that surfaced #3030, #3109 and #3154 reads
-        /// <c>rows_stored</c>, which nothing here touches.</para>
-        ///
-        /// <para><b>The fifth and sixth terms (#3754), and the case that showed the fourth was not
-        /// enough.</b> On an Azure SQL DB target two collectors failed on every monitored database every
-        /// sweep, the runners swallowed the per-item failures into <c>SUCCESS</c> rows with no note (the
-        /// runner-side half of #3754), and this method - seeing zero rows, no denial and no note - told the
-        /// reader they had "read and found nothing rather than being unable to read", that this "needs no
-        /// action", and that the reading rested on "no run recorded a note". Every clause was false, and
-        /// the last one named the bug as its own evidence. The runners now record those failures - as
-        /// <c>ERROR</c> / <c>PERMISSIONS</c> when every item fails, as a note when some do, as
-        /// <c>SESSION_MISSING</c> when an XE session could not be created - and this method has to READ
-        /// them, or the honest run record would sit beside the same false sentence.</para>
-        ///
-        /// <para><paramref name="faultedRuns"/> is the fifth term: runs in the window that recorded a
-        /// fault rather than a result - <c>ERROR</c> and <c>SESSION_MISSING</c>, the two statuses that mean
-        /// "could not read" and are not already a term here. PERMISSIONS is deliberately excluded because
-        /// its currency is the THIRD term's job (#3010): a denial that predates a later success is history,
-        /// and a collector that has read fine since must keep its resting-state reading (pg_deadlocks with
-        /// 15,885 old denials off a retired route is the measured case). EXTENSION_MISSING is excluded
-        /// because a Darling row in that band already suppresses this finding outright (#3240). ABANDONED
-        /// and YIELDED are excluded because each is a guard doing its job with its own count and, for
-        /// abandonment, its own WARNING band. Any fault at all withholds the resting-state reading: "read
-        /// and found nothing" is a claim about every run in the window, and one run that could not read
-        /// falsifies it - the sentence says how many, and what the rest did.</para>
-        ///
-        /// <para><paramref name="isEventCollector"/> is the sixth: whether the category sentence is TRUE of
-        /// this collector at all (<see cref="IsEventCollector"/>). Zero rows, no denial, no fault and no
-        /// note from a collector that stores a row only when an event occurs is that collector at rest;
-        /// the same four facts from a configuration or snapshot collector mean its source returned nothing
-        /// on every run, and the sentence says that instead. A bool computed by the caller from the name,
-        /// on <see cref="IsEventCollector"/>'s own name-list pattern, so this method still takes no string
-        /// and the note-text property above is preserved.</para>
+        /// The sentence for a collector that spent time and stored nothing (#3017, #3160), empty when rows were stored. Noted
+        /// runs defer to the note (#2511), and a faulted run withholds "read and found nothing" (#3754). PERMISSIONS,
+        /// EXTENSION_MISSING, ABANDONED and YIELDED do not count as faults.
         /// </summary>
-        /// <param name="faultedRuns">
-        /// <c>error_count + session_missing_count</c> for the same row - the fifth term. Runs that recorded
-        /// a fault rather than a result; see the remarks for which statuses count and why the rest do not.
-        /// </param>
-        /// <param name="isEventCollector">
-        /// <see cref="IsEventCollector"/> for the row's collector - the sixth term, deciding whether the
-        /// resting-state sentence may be offered when nothing else on the row explains the zero.
-        /// </param>
-        /// <param name="rowsStored">Rows the window's runs stored (<c>rows_stored</c>). Positive = silent.</param>
-        /// <param name="totalRuns">Runs in the window (<c>total_runs</c>) — the spend this qualifies.</param>
-        /// <param name="deniedSinceLastSuccess">
-        /// <see cref="DeniedSinceLastSuccess"/> for the same row. The third term: it is what turns "stored
-        /// nothing" from an ambiguity into a named reading.
-        /// </param>
-        /// <param name="noteCount">
-        /// <c>note_count</c> for the same row — how many of these runs recorded a note about what the run
-        /// itself found. The FOURTH term, and the one that stops the event-collector reading being asserted
-        /// over a collector that already said why (#3160).
-        /// </param>
+        /// <param name="faultedRuns"><c>error_count + session_missing_count</c>.</param>
+        /// <param name="isEventCollector"><see cref="IsEventCollector"/>, which picks the resting-state sentence.</param>
+        /// <param name="rowsStored">Rows the window's runs stored. Positive is silent.</param>
+        /// <param name="totalRuns">Runs in the window.</param>
+        /// <param name="deniedSinceLastSuccess"><see cref="DeniedSinceLastSuccess"/> for the same row.</param>
+        /// <param name="noteCount">Runs that recorded a note about what the run found (#3160).</param>
+        /// <param name="newestRunDidNotLook">The newest note says it did not look (#12153), so claim no read.</param>
         public static string FormatOutputFinding(
             long rowsStored,
             long totalRuns,
@@ -3715,7 +2599,40 @@ namespace PerformanceMonitor.Common
             long faultedRuns,
             bool isEventCollector,
             bool isZeroNormal = false,
-            bool bandedNoPermissions = false)
+            bool bandedNoPermissions = false,
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, isEventCollector, isZeroNormal,
+                bandedNoPermissions, newestRunDidNotLook, isEmptyWithoutFeature: false);
+
+        /// <summary>
+        /// <see cref="FormatOutputFinding"/> for a named collector (#12396): the event, zero-is-normal and empty-without-feature readings
+        /// come from the collector's name, so the availability group and link reads get the sentence that names the VIEW ANY DEFINITION grant.
+        /// </summary>
+        public static string FormatOutputFindingForCollector(
+            string? collectorName,
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool bandedNoPermissions = false,
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, IsEventCollector(collectorName),
+                IsZeroAnswerNormal(collectorName), bandedNoPermissions, newestRunDidNotLook, IsEmptyWithoutFeatureCollector(collectorName));
+
+        private static string FormatOutputFindingCore(
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool isEventCollector,
+            bool isZeroNormal,
+            bool bandedNoPermissions,
+            bool newestRunDidNotLook,
+            bool isEmptyWithoutFeature)
         {
             if (rowsStored > 0 || totalRuns <= 0)
             {
@@ -3788,6 +2705,17 @@ namespace PerformanceMonitor.Common
                     noted);
             }
 
+            /* #12153: the newest run never asked its source, so "read rather than being unable to read" below would be
+               false of it. Short enough for the 200-character partial-row preview to hold whole. */
+            if (newestRunDidNotLook)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Stored 0 rows across {0:N0} runs, and the newest run never asked its source (last_note says why), "
+                    + "so the newest run is not one that read and found nothing.",
+                    totalRuns);
+            }
+
             /* #3160: the runs accounted for themselves, so this defers instead of categorising. It reports
                the COUNT and names where the reason is; it does not restate the note, which
                FormatCollectionNote already renders and which would then exist twice. */
@@ -3825,22 +2753,32 @@ namespace PerformanceMonitor.Common
                     totalRuns);
             }
 
+            /* #12396: the availability group and distributed link reads (EmptyWithoutFeatureCollectorNames). Without VIEW ANY
+               DEFINITION the AG views hide rows instead of failing, so a zero can mean no group or a login that cannot see
+               one. The sentence leads with the reason, names the grant, claims no certainty and fits the 200-character
+               partial-row preview whole at any run count a 7-day window holds. */
+            if (isEmptyWithoutFeature)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Zero needs no action if the server has no availability group or distributed link, but a login without "
+                    + "VIEW ANY DEFINITION sees none even where they exist. {0:N0} runs read and found nothing.",
+                    totalRuns);
+            }
+
             /* #5644 W13: a source that is empty unless something is enabled or running (ZeroIsNormalCollectorNames). Same
                preconditions as the event sentence above (no denial, no fault, no note), so the reading rests on the same
                facts; what differs is the reason a zero is fine - there is nothing set up to report - and it does not
-               claim the collector waits for an event. The sentence names no cause that fits only some of the set: #11009
-               put server_config here, where an hourly check that found no change stores nothing, so trace flags and
-               running jobs alone no longer explain every member. */
+               claim the collector waits for an event. Each member has an example: a flag (trace_flags), a job (running_jobs),
+               a slot (pg_replication_slots), a standby (pg_replication_stats), a subscription (pg_subscription_stats), a
+               recommendation (plan_correction) and a change (server_config, pg_slru_stats, #11009). The reason and the run
+               count lead, ahead of the shared caveat, so the 200-character partial-row preview keeps them and cuts inside it. */
             if (isZeroNormal)
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "Stored 0 rows across {0:N0} runs with no current denial (denied_since_last_success is "
-                    + "false), so this collector read and found nothing rather than being unable to read. "
-                    + "It stores a row only when there is something to store - a trace flag turned on, a "
-                    + "job in progress, a tuning recommendation, a replication slot, a setting that changed "
-                    + "since the last capture - so zero is a normal answer and needs no action. No run "
-                    + "recorded a note or a fault, which is what that reading rests on. "
+                    "Zero is a normal answer and needs no action: a row is stored only when one exists "
+                    + "(a flag, a job, a slot, a standby, a subscription, a recommendation, a change). {0:N0} runs read and found nothing. "
                     + ZeroOutputCaveat,
                     totalRuns);
             }
@@ -3868,16 +2806,12 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// #7242: the gaps between the runs of one zero-row streak, in the form every store can hand over without knowing the collector's
-    /// interval. The activity quiet bar is OBSERVED time: the sum over the streak of each gap between consecutive runs (starting at the
-    /// run that broke the streak, ending at the newest run), a gap counted at most <see cref="GapCapMinutes"/>. A gap longer than the
-    /// cap is a stretch the service was not watching (stopped or down), so only the cap of it counts, while runs spaced out by a
-    /// saturated sweep still add up to the real elapsed time. Every gap of <see cref="GapFloorMinutes"/> or less is below any cap, so
-    /// the store sums those and lists only the longer ones.
+    /// #7242: gaps between runs of one zero-row streak. Each is capped at <see cref="GapCapMinutes"/>, so downtime counts
+    /// only the cap.
     /// </summary>
-    /// <param name="Runs">How many runs came after the run that broke the streak.</param>
-    /// <param name="ShortGapMinutes">The sum of the gaps that are <see cref="GapFloorMinutes"/> or shorter.</param>
-    /// <param name="LongGapMinutes">Each gap longer than <see cref="GapFloorMinutes"/>, in minutes.</param>
+    /// <param name="Runs">Runs after the run that broke the streak.</param>
+    /// <param name="ShortGapMinutes">Sum of the gaps of <see cref="GapFloorMinutes"/> or less.</param>
+    /// <param name="LongGapMinutes">Each gap longer than <see cref="GapFloorMinutes"/>.</param>
     public sealed record ObservedQuietGaps(long Runs, double ShortGapMinutes, IReadOnlyList<double> LongGapMinutes)
     {
         /// <summary>No gap is capped below this, so a store sums gaps up to it and lists the longer ones.</summary>
@@ -3901,68 +2835,9 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// Sweep-pressure verdict for get_collection_health (#2296): does the collection body's own execution
-    /// demand fit inside its fastest cadence?
-    ///
-    /// <para><b>Why this number and not delivered-gap statistics:</b> at fleet scale the delivered cadence
-    /// stretches for a benign reason — bounded sweep concurrency queues bodies, and the fleet-wide median
-    /// gap runs a multiple of the configured minute — so measuring gaps flags every server and drowns the
-    /// two that matter. What isolates a SATURATED server is the arithmetic behind its own watchdog line
-    /// ("collection body has not completed after Ns of EXECUTION — skipping relaunch"): the collectors'
-    /// summed average durations, amortized by cadence, exceed the sweep budget itself. Queueing cannot
-    /// inflate this number, because it is built from the collectors' own execution times.</para>
-    ///
-    /// <para><b>The consequence it names:</b> a body that cannot fit its cadence finishes after the next
-    /// due time, every relaunch is skipped, and the server collects at a multiple of its configured
-    /// interval — while every collector, from its own point of view, is HEALTHY. That is precisely why
-    /// this signal exists: before it, half-rate collection was only visible by reading service-log
-    /// warnings (#2296 measured two servers at ~50 skip-warnings/hour with 40 of 40 collectors green).</para>
-    ///
-    /// <para><b>The second dimension (#2446), and why it is not the verdict:</b> amortizing answers "can
-    /// this server's total demand fit inside its cadence on average", and an operator reading a skipped
-    /// relaunch is asking "did THIS sweep overrun". Those diverge exactly when one collector's single run
-    /// approaches the budget while its amortized cost is negligible — the signature of an infrequent heavy
-    /// collector. prod-sql-use2-multi-49 is the measured case: index_object_stats averages 37,207 ms of a
-    /// 60,000 ms body, and at a 1440-minute cadence contributes 26 ms/min to a 12,250 ms/min total that
-    /// reads OK at 20.4%. So <see cref="SweepPressure.PeakCycleMs"/> adds the collectors' single-run costs
-    /// WITHOUT amortizing: the body's cost on the cycle where every cadence comes due together. That cycle
-    /// is not a hypothetical worst case. Any set of positive integer cadences coincides on their LCM, so
-    /// the aligned body is a periodic certainty for ANY schedule, including one hand-edited in Lite's
-    /// schedule editor — the shipped defaults (1 | 5 | 60 | 1440) merely make it frequent, every 1440
-    /// minutes, rather than rare.</para>
-    ///
-    /// <para><b>Which single-run cost, and why not the mean (#2460):</b> #2446 built that cycle out of each
-    /// collector's AVERAGE duration, which is a contradiction whenever a collector's run cost is bimodal —
-    /// and on this fleet one of them plainly is. <c>query_store</c> on prod-sql-use2-multi-49 reported an
-    /// average of 13,834 ms over 1,155 runs, but 958 of those runs carried the empty-enumeration note and
-    /// cost about 36 ms each (measured on prod-sql-use2-alpha-01, which yields nothing on all 1,551 of its
-    /// runs and pays 36 ms for it). Back that out and the 197 PRODUCTIVE runs cost ~80,900 ms EACH — more
-    /// than the entire 60,000 ms budget, on their own, once each. 13,834 ms describes neither population;
-    /// it is an 83/17 blend that happens to land in a range that reads like a plausible single number, and
-    /// a "worst scheduled cycle" built from it understated that server's worst body by ~67,000 ms.
-    ///
-    /// So the caller now measures each collector's TAIL run cost as well as its mean — p95 of the same
-    /// window's <c>duration_ms</c> values, a statistic the store has always held per run and nothing has
-    /// ever read — and the peak cycle is built from <see cref="PeakRunMs"/>. p95 rather than the maximum
-    /// because a max is one run: a single pathological cycle would make a collector look permanently
-    /// terrible and every server on the fleet read BODY_OVERRUN, which is exactly how a second signal
-    /// teaches operators to skip it. p95 also degrades gracefully with sample size — over 3,500 runs it
-    /// discards the one bad cycle, and over the six runs a daily collector gets in a week there is no
-    /// outlier anyone can afford to discard, so it lands on the max by construction. The maximum is served
-    /// beside it as a fact rather than fed into a decision, because comparing a p95 to a max is what tells
-    /// a routine cost from a one-off.</para>
-    ///
-    /// <para>It is reported as its own field with its own vocabulary rather than folded into the verdict,
-    /// because a once-daily 37-second collector is not saturation and calling it SATURATED would spend the
-    /// word on a case where the capacity lever it recommends is the wrong lever. The verdict keeps meaning
-    /// sustained demand; BODY_OVERRUN means one scheduled body does not fit. A fleet scan can filter on
-    /// either, which a prose-only footnote would not allow — measured across the dogfood fleet, the two
-    /// servers that logged skipped relaunches read OK/BODY_OVERRUN (122% and 109% of budget) while a quiet
-    /// one read OK/FITS at 19%, so the dimensions are genuinely orthogonal and the new one discriminates.</para>
-    ///
-    /// <para>Pure and static like <see cref="CollectorHealthClassifier"/>: the caller resolves each
-    /// collector's cadence (from the shared schedule defaults, matching the banding's parity choice) and
-    /// only the DECISION lives here, pinned by the same table in both suites.</para>
+    /// Whether one collection body fits inside its fastest cadence (#2296), from amortized average durations because
+    /// queueing inflates delivered gaps. <see cref="SweepPressure.PeakCycleMs"/> (#2446) is a separate single-sweep answer
+    /// for the cycle where every cadence coincides, charging each collector <see cref="PeakRunMs"/> at p95 (#2460).
     /// </summary>
     public static class SweepPressureClassifier
     {
@@ -3980,10 +2855,8 @@ namespace PerformanceMonitor.Common
         public const string PeakCycleBodyOverrun = "BODY_OVERRUN";
 
         /// <summary>
-        /// AT_RISK at 75% of budget: the amortized average leaves no headroom for variance — the slow
-        /// collectors on a busy hour are what push a 75% body over its cadence intermittently, which is
-        /// how saturation looks before it is constant. Chosen against the #2296 measurements: the two
-        /// saturated servers computed ~101%, the in-region fleet sits far below.
+        /// AT_RISK at 75% of budget: the amortized average leaves no headroom, so slow collectors on a busy hour push the body over
+        /// its cadence intermittently (#2296).
         /// </summary>
         public const double AtRiskBusyPercent = 75.0;
 
@@ -3991,71 +2864,33 @@ namespace PerformanceMonitor.Common
         public const double SaturatedBusyPercent = 100.0;
 
         /// <summary>
-        /// The sweep budget one body has to finish in: the 60,000 ms the fastest shipped cadence holds.
-        /// Both dimensions are measured against this same minute, which is the point — the amortized
-        /// verdict asks whether the AVERAGE minute's demand fits inside it, and the peak cycle asks
-        /// whether the WORST scheduled minute's does.
+        /// The sweep budget one body has to finish in: the minute the fastest shipped cadence holds, shared by the amortized verdict and
+        /// the peak cycle.
         /// </summary>
         public const double SweepBudgetMs = 60_000.0;
 
         /// <summary>
-        /// BODY_OVERRUN at 100% of the budget, with no warning band beneath it. The amortized bands need
-        /// one because an average smooths spikes and 75% is where variance starts pushing a body over; the
-        /// peak cycle is already the worst scheduled case, and a headroom band on top of a worst case
-        /// would be a band on a band.
+        /// BODY_OVERRUN at 100% of the budget, with no warning band beneath it: the peak cycle is already the worst scheduled case.
         /// </summary>
         public const double BodyOverrunPercent = 100.0;
 
         /// <summary>
-        /// #2460: how far a collector's tail run has to stand above its mean before the peak-cycle note
-        /// says so out loud — twice the mean. For a two-mode population (an empty run costing <i>a</i>, a
-        /// productive one costing <i>b</i>, in an 83/17 mix) that fires once <i>b</i> is about 2.5x
-        /// <i>a</i>, which is comfortably past anything ordinary run-to-run variance produces and well
-        /// short of the 2,000x this was found on. A ratio rather than a millisecond gap so it means the
-        /// same thing for a 30 ms collector and a 30-second one.
+        /// #2460: how far a collector's tail run has to stand above its mean before the peak-cycle note says so. A ratio rather than a
+        /// millisecond gap, so it means the same thing for a 30 ms collector and a 30-second one.
         /// </summary>
         public const double BimodalTailRatio = 2.0;
 
         /// <summary>
-        /// The single-run cost one scheduled body is charged for a collector: its p95, floored at its mean.
-        ///
-        /// <para>The floor is load-bearing, not defensive. p95 is not guaranteed to sit above the mean —
-        /// a collector with 99 runs at 10 ms and one at 1,000,000 ms has a mean of 10,009 ms and a p95 of
-        /// 10 ms — so taking the p95 unconditionally could compute a SMALLER aligned cycle than the
-        /// mean-based one #2446 shipped and make a BODY_OVERRUN it already caught disappear. Flooring
-        /// makes this change monotonic: the aligned cycle can only ever go up, so #2460 refines #2446's
-        /// answer and can never retract it.</para>
-        ///
-        /// <para>Lives here, public, because both SKUs' get_collection_health also render a per-collector
-        /// "% of the sweep budget per run" from the same rule, and a hand-copied floor in two tools is the
-        /// drift <see cref="FormatPeakCycleNote"/> exists to avoid.</para>
+        /// The single-run cost charged per scheduled body: p95 floored at the mean, since p95 can sit below the mean and
+        /// hide a BODY_OVERRUN (#2446, #2460). Public because both SKUs render a per-run budget percent from it.
         /// </summary>
         public static double PeakRunMs(double avgDurationMs, double p95DurationMs) =>
             Math.Max(avgDurationMs, p95DurationMs);
 
         /// <summary>
-        /// Both answers in one pass, over one population of collectors.
-        ///
-        /// <para><b>Amortized execution demand and its verdict.</b> Each scheduled collector contributes
-        /// its average duration divided by its cadence in minutes — milliseconds of work demanded per
-        /// minute of wall time for a body that runs collectors serially. Percent is against the 60,000 ms
-        /// one minute holds; the fastest shipped cadence is one minute, which is what makes the minute the
-        /// budget. This half deliberately keeps using the MEAN even though #2460 hands the method a tail
-        /// statistic as well: sustained demand over a window IS the mean, and amortizing a p95 would claim
-        /// a rate of work the server never sustains.</para>
-        ///
-        /// <para><b>The peak cycle and its risk (#2446, #2460).</b> The same collectors' single-run costs
-        /// added WITHOUT being divided: what the body costs when every cadence comes due together, which
-        /// the nested shipped cadences make a periodic certainty rather than a hypothetical. Each
-        /// collector is charged <see cref="PeakRunMs"/> — its p95 floored at its mean — rather than its
-        /// mean, because a mean over a bimodal collector describes neither of its populations. Reported
-        /// separately from the verdict, never folded into it — see the type's remarks for why.</para>
-        ///
-        /// <para>A non-recurring collector (<paramref name="collectors"/> entry with frequency &lt;= 0:
-        /// on-load, unknown) contributes to NEITHER — it runs on connect, not in the recurring body, so it
-        /// does not compete for the sweep and is not part of any scheduled cycle. Nor can it become the
-        /// peak collector, which would otherwise name a collector that never shares a body with the ones
-        /// it is being compared against.</para>
+        /// Both answers in one pass. Amortized demand is each collector's MEAN duration over its cadence, as a percent
+        /// of the one-minute budget. The peak cycle (#2446, #2460) adds <see cref="PeakRunMs"/> without dividing.
+        /// Non-recurring collectors (frequency &lt;= 0) count toward neither.
         /// </summary>
         public static SweepPressure Compute(
             IEnumerable<(string CollectorName, double AvgDurationMs, double P95DurationMs, int FrequencyMinutes)> collectors)
@@ -4125,12 +2960,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The sentence a BODY_OVERRUN needs, composed HERE rather than at each SKU's tool the way
-        /// <see cref="CollectorHealthClassifier.FormatCollectionNote"/> is, because it interpolates the
-        /// numbers: two hand-copied format strings would drift the moment one of them was tuned, and the
-        /// whole point of this note is that the operator is reading it instead of the amortized figure.
-        /// Empty string when the peak cycle fits — a note that fires on the healthy case is how a signal
-        /// teaches people to ignore it.
+        /// The sentence a BODY_OVERRUN needs, composed here rather than at each SKU's tool because it interpolates the numbers and two
+        /// copies would drift. Empty string when the peak cycle fits.
         /// </summary>
         public static string FormatPeakCycleNote(SweepPressure pressure)
         {
@@ -4170,27 +3001,17 @@ namespace PerformanceMonitor.Common
         }
     }
 
-    /// <summary>
-    /// One server's sweep-pressure answer, as a single value so a caller cannot drop the verdict from its
-    /// numbers — or, since #2446, drop the second dimension from the verdict.
-    /// </summary>
-    /// <param name="BusyMsPerMinute">Amortized execution demand: milliseconds of collector work per minute of wall time.</param>
+    /// <summary>One server's sweep-pressure answer: verdict, numbers and the #2446 peak travel together.</summary>
+    /// <param name="BusyMsPerMinute">Amortized collector work per wall-clock minute.</param>
     /// <param name="BusyPercent"><paramref name="BusyMsPerMinute"/> against <see cref="SweepPressureClassifier.SweepBudgetMs"/>.</param>
-    /// <param name="Verdict">OK / AT_RISK / SATURATED — the SUSTAINED answer, and only that.</param>
-    /// <param name="PeakCycleMs">What the body costs on the cycle where every scheduled cadence coincides.</param>
+    /// <param name="Verdict">OK / AT_RISK / SATURATED, the sustained answer only.</param>
+    /// <param name="PeakCycleMs">Cost on the cycle where every cadence coincides.</param>
     /// <param name="PeakCyclePercent"><paramref name="PeakCycleMs"/> against the same budget.</param>
-    /// <param name="PeakCycleRisk">FITS / BODY_OVERRUN — the SINGLE-SWEEP answer. Never a verdict value.</param>
-    /// <param name="PeakCollectorName">The largest single contributor to that cycle, or null when nothing is scheduled.</param>
-    /// <param name="PeakCollectorPeakRunMs">
-    /// That collector's HEAVY single-run cost — <see cref="SweepPressureClassifier.PeakRunMs"/>, its p95
-    /// floored at its mean (#2460). What one aligned body is actually charged for it.
-    /// </param>
-    /// <param name="PeakCollectorAvgDurationMs">
-    /// That same collector's MEAN single-run cost. Carried beside the tail rather than replaced by it for
-    /// two reasons: the amortized line in the note has to be computed from the mean (that is what
-    /// amortization means), and the gap between the two IS the finding whenever the collector is bimodal.
-    /// </param>
-    /// <param name="PeakCollectorFrequencyMinutes">That collector's cadence — the number that makes its amortized share small.</param>
+    /// <param name="PeakCycleRisk">FITS / BODY_OVERRUN, the single-sweep answer. Never a verdict value.</param>
+    /// <param name="PeakCollectorName">Largest contributor to that cycle, or null when nothing is scheduled.</param>
+    /// <param name="PeakCollectorPeakRunMs">Its heavy single-run cost (<see cref="SweepPressureClassifier.PeakRunMs"/>).</param>
+    /// <param name="PeakCollectorAvgDurationMs">Its mean run cost. A gap from the peak means bimodal.</param>
+    /// <param name="PeakCollectorFrequencyMinutes">Its cadence.</param>
     public sealed record SweepPressure(
         double BusyMsPerMinute,
         double BusyPercent,

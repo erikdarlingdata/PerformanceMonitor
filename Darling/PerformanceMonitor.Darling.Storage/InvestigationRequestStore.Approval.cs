@@ -61,9 +61,8 @@ public sealed record ProposalApprover
 }
 
 /// <summary>
-/// The proof that a confirming press passed (#7109): built only by <see cref="InvestigationRequestStore.ApproveProposalForRunAsync"/>,
-/// in the transaction that moved the proposal from pending to approved, so outside this assembly there is no way to get one.
-/// <see cref="InvestigationRequestStore.RunApprovedActionAsync"/> takes it, and <see cref="Permit"/> is what the tool's write step takes.
+/// Proof that a confirming press passed (#7109). Only <see cref="InvestigationRequestStore.ApproveProposalForRunAsync"/>
+/// builds one, so nothing outside this assembly can. <see cref="InvestigationRequestStore.RunApprovedActionAsync"/> takes it.
 /// </summary>
 public sealed class ApprovedActionPermit
 {
@@ -131,9 +130,8 @@ public sealed partial class InvestigationRequestStore
     public const string AskerJournalEvent = "person_message";
 
     /// <summary>
-    /// The approver check for a person (#7109), in the press's transaction: enabled (the row held <c>FOR SHARE</c>, so a disable waits for the
-    /// press), the identity used is theirs, a grant of <c>approve</c> with the action's kind scoped to the fleet, the server or one of its tags,
-    /// and whether they asked in the request.
+    /// The approver check for a person (#7109), in the press's transaction. The row is held <c>FOR SHARE</c> so a disable
+    /// waits for the press.
     /// </summary>
     internal const string ApproverCheckSql = @"
 SELECT p.enabled,
@@ -212,9 +210,8 @@ FOR SHARE OF p";
     }
 
     /// <summary>
-    /// The checks of a press (#7109), in one transaction: the proposal pending and before its expiry, the shared conditions over the live
-    /// routes (an approved proposal stands in for the approval setting, the claim is not asked for), and the approver (the grant and open
-    /// rule 1). Null when every check holds, with the request's server name.
+    /// The checks of a press (#7109), in one transaction. Null when every check holds, with the request's server name.
+    /// An approved proposal stands in for the approval setting.
     /// </summary>
     private async Task<(AgentActionRefusal? Refusal, ActionProposalRow? Proposal, string? ServerName)> PressChecksAsync(NpgsqlConnection connection,
         NpgsqlTransaction transaction, Guid proposalId, ProposalApprover approver, ApprovedActionHooks hooks, bool forUpdate, DateTime now,
@@ -248,10 +245,8 @@ FOR SHARE OF p";
     }
 
     /// <summary>
-    /// The approver's grant and open rule 1 (#7109, design line 170). On a route without single-person approval the approver is a mapped
-    /// person who did not ask in the request, and an administrator path cannot approve. With single-person approval an asker can approve, and
-    /// so can an administrator path. A person is always enabled, signed in with an identity of their own, and holds <c>approve</c> with the
-    /// action's kind for the server.
+    /// The approver's grant and open rule 1 (#7109). Without single-person approval the approver is a mapped person who did
+    /// not ask in the request. With it, an asker or an administrator path can approve.
     /// </summary>
     private async Task<AgentActionRefusal?> ApproverRefusalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ProposalApprover approver,
         bool singlePerson, int serverId, string serverAction, Guid requestId, CancellationToken cancellationToken)
@@ -294,12 +289,10 @@ FOR SHARE OF p";
     }
 
     /// <summary>
-    /// The confirming press's first transaction (#7109): the shared conditions, the approver's grant and open rule 1, the proposal's state, its
-    /// expiry and the person of the first press, then pending to approved and <c>action_called</c> (the agent as the actor, the approver in the
-    /// detail). The permit is built here and nowhere else. A refusal changes nothing: the proposal stays pending and the answer says why.
-    /// <para><paramref name="beforeJson"/> is the journal's before image, in the shape the agent's own call journals it (the plan state of a force,
-    /// the guide definition of a drop), so the person's undo and the post-force checks read an approved change as they read the agent's. Null
-    /// journals the binding.</para>
+    /// The confirming press's first transaction (#7109): pending to approved, journaled as <c>action_called</c>. The permit
+    /// is built here and nowhere else. A refusal changes nothing.
+    /// <para><paramref name="beforeJson"/> is the journal's before image in the shape the agent's own call journals, so the
+    /// person's undo and the post-force checks read an approved change as they read the agent's. Null journals the binding.</para>
     /// </summary>
     public async Task<ProposalApproval> ApproveProposalForRunAsync(Guid proposalId, ProposalApprover approver, ApprovedActionHooks hooks,
         string? beforeJson, CancellationToken cancellationToken = default)
@@ -351,10 +344,9 @@ FOR SHARE OF p";
     }
 
     /// <summary>
-    /// The confirming press's second transaction (#7109), as the agent's write runs: it takes the server's switch lock and reads the service
-    /// row <c>FOR SHARE</c>, runs the shared conditions again, and then <paramref name="write"/>, the tool's write step, under one deadline. A
-    /// refusal here marks the proposal <c>refused</c> with the reason and journals <c>action_failed</c>. The write's outcome ends the proposal
-    /// <c>run</c>, <c>failed</c> or <c>unknown</c>. A permit runs once.
+    /// The confirming press's second transaction (#7109): takes the server's switch lock and the service row <c>FOR SHARE</c>,
+    /// reruns the shared conditions, then runs <paramref name="write"/> under one deadline. A refusal marks the proposal
+    /// <c>refused</c>. A permit runs once.
     /// </summary>
     public async Task<ApprovedRunResult> RunApprovedActionAsync(ApprovedActionPermit permit, ApprovedActionHooks hooks,
         Func<CancellationToken, Task<ApprovedWriteOutcome>> write, CancellationToken cancellationToken = default)

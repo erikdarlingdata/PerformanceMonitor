@@ -18,28 +18,10 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Darling's <see cref="IPlanFetcher"/> — fetches execution plan XML live from the MONITORED
-/// SQL Server (the plan cache, on demand; plan XML is never stored in Postgres), the
-/// Dashboard's SqlServerPlanFetcher ported with one seam change: where the Dashboard has a
-/// single connection string and Lite looks servers up in its ServerManager, Darling monitors
-/// many servers from one service, so the constructor takes a
-/// <c>Func&lt;int serverId, string?&gt;</c> resolver.
-///
-/// <para>
-/// THE SEAM: Darling's worker supplies the resolver from its per-server runtimes (each
-/// connected <c>ServerRuntime</c> carries the built connection string, keyed by the
-/// storage-name-hash ServerId the findings persist) — this project deliberately does NOT
-/// reference PerformanceMonitor.Darling.Service, so the dependency points service → analysis
-/// and the resolver is the only bridge. Returning null for an unknown/disconnected serverId
-/// degrades the fetch to null exactly like Lite's ServerManager miss.
-/// </para>
-///
-/// <para>
-/// Same query, timeouts, and degrade semantics as the Dashboard implementation: 10-second
-/// connect / 15-second command budgets clamped onto the resolved connection string, null for
-/// a plan no longer in cache, and any failure logs and returns null — a plan fetch can never
-/// fail an analysis run.
-/// </para>
+/// Darling's <see cref="IPlanFetcher"/>: fetches plan XML live from the MONITORED SQL Server's plan cache, never stored in Postgres.
+/// The constructor takes a <c>Func&lt;int serverId, string?&gt;</c> resolver because this project does not reference the Service
+/// project. A null (unknown or disconnected server), a plan missing from the cache, or any failure gives null, so a plan fetch never
+/// fails an analysis run. Connect and command budgets are clamped onto the resolved connection string.
 /// </summary>
 public sealed class PgPlanFetcher : IPlanFetcher
 {
@@ -51,9 +33,9 @@ SELECT query_plan
 FROM sys.dm_exec_query_plan(CONVERT(varbinary(64), @plan_handle, 1));";
 
     /// <summary>
-    /// The plan of one statement of the batch (#9195): the same plan_handle, narrowed by the statement's byte offsets
-    /// into the batch text. <c>@statement_end_offset</c> of -1 runs to the end of the batch. The text DMV returns the
-    /// plan as <c>nvarchar(max)</c>, which the live plan read takes in chunks like the batch plan's <c>xml</c>.
+    /// The plan of one statement of the batch (#9195): the same plan_handle, narrowed by the statement's byte offsets into the batch text.
+    /// <c>@statement_end_offset</c> of -1 runs to the end of the batch. The text DMV returns the plan as <c>nvarchar(max)</c>, which the live
+    /// plan read takes in chunks like the batch plan's <c>xml</c>.
     /// </summary>
     public const string StatementPlanQuery = @"
 SET NOCOUNT ON;
@@ -143,10 +125,9 @@ FROM sys.dm_exec_text_query_plan(CONVERT(varbinary(64), @plan_handle, 1), @state
     }
 
     /// <summary>
-    /// The database-name → QUOTENAME validation (Lite's <c>GetValidatedDatabaseNameAsync</c>): resolves the
-    /// caller-supplied database name to its safely-quoted form via <c>sys.databases</c>, so the by-sql_handle
-    /// fetch's three-part <c>[db].sys.sp_executesql</c> can never be a SQL-injection vector. Public const so a
-    /// test can pin the shape.
+    /// The database-name to QUOTENAME validation (Lite's <c>GetValidatedDatabaseNameAsync</c>): resolves the caller-supplied database name to its
+    /// quoted form via <c>sys.databases</c>, so the by-sql_handle fetch's three-part <c>[db].sys.sp_executesql</c> is never a SQL-injection
+    /// vector. Public const so a test can pin the shape.
     /// </summary>
     public const string ValidateDatabaseSql = @"
 SELECT
@@ -155,10 +136,9 @@ FROM sys.databases AS d
 WHERE d.name = @database_name;";
 
     /// <summary>
-    /// The by-sql_handle plan fetch's inner statement (Lite's <c>FetchPlanBySqlHandleAsync</c> body): the stored
-    /// statement's plan by sql_handle + the exact statement offsets, newest execution first. This is the key a
-    /// deadlock-graph process / blocked-process-report frame carries (no plan_handle), so it is what closes the
-    /// "fetch ANY process's live plan" gap. Public const so a test can pin the DMV shape + read-only-ness.
+    /// The by-sql_handle plan fetch's inner statement (Lite's <c>FetchPlanBySqlHandleAsync</c> body): the stored statement's plan by
+    /// sql_handle + the exact statement offsets, newest execution first. A deadlock-graph process or blocked-process-report frame carries this
+    /// key and no plan_handle. Public const so a test can pin the DMV shape and read-only-ness.
     /// </summary>
     public const string SqlHandlePlanInnerSql = @"
 SELECT TOP (1)
@@ -174,13 +154,9 @@ ORDER BY
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// Fetches a cached plan BY SQL_HANDLE + statement offsets — the second live-cache key
-    /// <see cref="FetchPlanXmlAsync"/>'s plan_handle path cannot serve, needed for a deadlock-graph process or a
-    /// blocked-process-report frame (those XE payloads carry only a sql_handle). Same seam + degrade semantics
-    /// as <see cref="FetchPlanXmlAsync"/>: resolves <paramref name="serverId"/> to the connected runtime's
-    /// connection string (null for unknown/disconnected → null), validates the database name to QUOTENAME
-    /// (falls back to <c>[master]</c> like Lite), and returns null (never throws) for a plan no longer in cache
-    /// or any error — a plan fetch can never fail its caller.
+    /// Fetches a cached plan BY SQL_HANDLE + statement offsets, for deadlock-graph and blocked-process-report XE payloads that carry only
+    /// a sql_handle. Same degrade semantics as <see cref="FetchPlanXmlAsync"/> for <paramref name="serverId"/>. Validates the database
+    /// name to QUOTENAME (falls back to <c>[master]</c>) and never throws.
     /// </summary>
     public async Task<string?> FetchPlanBySqlHandleAsync(
         int serverId, string? databaseName, string sqlHandleHex,
@@ -227,8 +203,8 @@ EXECUTE {quotedDbName}.sys.sp_executesql
             command.Parameters.Add(new SqlParameter("@stmt_start", SqlDbType.Int) { Value = statementStartOffset });
             command.Parameters.Add(new SqlParameter("@stmt_end", SqlDbType.Int) { Value = statementEndOffset });
 
-            var result = await command.ExecuteScalarAsync(cancellationToken);
-            return result is null or DBNull ? null : result.ToString();
+            // #11484: read in chunks, as the batch plan fetch above does (#9195).
+            return await LivePlanXmlRead.FirstValueAsync(command, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

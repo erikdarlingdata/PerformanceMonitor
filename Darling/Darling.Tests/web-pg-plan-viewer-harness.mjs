@@ -47,6 +47,13 @@ const badRow = { queryid: "q/1 x", plan_hash: "h<1>", plan };
 const stringRow = { queryid: "7", plan_hash: "S1", plan: '{"Plan": {"Node Ty' };
 const noPlanRow = { queryid: "8", plan_hash: "N1", plan: null };
 const pre = (cell) => cell.all((n) => n.tag === "pre")[0] || null;
+const open = (cell) => cell.all((n) => n.className === "plan-panel").length > 0;
+const treeRows = (cell) => cell.all((n) => n.tag === "tr" && n.className.startsWith("plan-tree-row"));
+const showJson = (cell) => cell.byText("JSON text").click();
+/* #12275: an actual-figures plan (Gather -> Seq Scan, the second child never ran) to draw. */
+const timed = { Plan: { "Node Type": "Gather", "Workers Launched": 2, "Total Cost": 90, "Plan Rows": 100, "Actual Rows": 100, "Actual Loops": 1, "Actual Total Time": 100,
+  Plans: [{ "Node Type": "Seq Scan", "Relation Name": "<b>big</b>", Alias: "b", "Total Cost": 80, "Plan Rows": 5, "Actual Rows": 100, "Actual Loops": 3, "Actual Total Time": 60, "Shared Hit Blocks": 7 }] } };
+const estimateOnly = { Plan: { "Node Type": "Limit", "Total Cost": 20, "Plan Rows": 10, Plans: [{ "Node Type": "Seq Scan", "Relation Name": "t", "Total Cost": 15, "Plan Rows": 1000 }] } };
 
 const scenarios = {
   async open() {
@@ -56,6 +63,8 @@ const scenarios = {
     out.planButtonClass = cell.byText("Plan").className;
     out.preBefore = pre(cell) !== null;
     cell.byText("Plan").click();
+    out.preOnOpen = pre(cell) !== null;
+    showJson(cell);
     out.text = pre(cell).textContent;
     out.hasCopy = cell.byText("Copy") !== null;
     out.hasDownload = cell.byText("Download .json") !== null;
@@ -75,6 +84,7 @@ const scenarios = {
     viewer.resetPgPlanViewer();
     const cell = viewer.pgPlanCell("srv-a", row);
     cell.byText("Plan").click();
+    showJson(cell);
     const p = pre(cell);
     out.preChildElements = p.children.filter((c) => c.tag !== "#text").length;
     out.scriptNodes = cell.all((n) => n.tag === "script").length;
@@ -84,6 +94,7 @@ const scenarios = {
     viewer.resetPgPlanViewer();
     const cell = viewer.pgPlanCell("srv-a", badRow);
     cell.byText("Plan").click();
+    showJson(cell);
     cell.byText("Download .json").click();
     out.name = downloads[0] && downloads[0].name;
     out.type = downloads[0] && downloads[0].blob.type;
@@ -96,6 +107,7 @@ const scenarios = {
     viewer.resetPgPlanViewer();
     const cell = viewer.pgPlanCell("srv-a", row);
     cell.byText("Plan").click();
+    showJson(cell);
     cell.byText("Copy").click();
     await flush();
     out.clip = clip[0];
@@ -137,11 +149,57 @@ const scenarios = {
     viewer.resetPgPlanViewer();
     viewer.pgPlanCell("srv-a", row).byText("Plan").click();
     const again = viewer.pgPlanCell("srv-a", row);
-    out.sameOpen = pre(again) !== null;
-    out.otherOpen = pre(viewer.pgPlanCell("srv-b", row)) !== null;
+    out.sameOpen = open(again);
+    out.otherOpen = open(viewer.pgPlanCell("srv-b", row));
     const otherHash = viewer.pgPlanCell("srv-a", { queryid: row.queryid, plan_hash: "ZZZ999", plan });
-    out.otherHashOpen = pre(otherHash) !== null;
+    out.otherHashOpen = open(otherHash);
+    showJson(again);
+    out.jsonKept = pre(viewer.pgPlanCell("srv-a", row)) !== null;
+    out.jsonNotOnOther = pre(viewer.pgPlanCell("srv-a", { queryid: row.queryid, plan_hash: "ZZZ999", plan })) === null;
     out.keys = viewer.openPgPlanKeys();
+  },
+  async tree() {
+    viewer.resetPgPlanViewer();
+    const cell = viewer.pgPlanCell("srv-a", { queryid: "1", plan_hash: "T1", plan: timed });
+    cell.byText("Plan").click();
+    out.preOnOpen = pre(cell) !== null;
+    out.rows = treeRows(cell).length;
+    out.hotRows = cell.all((n) => n.tag === "tr" && n.className === "plan-tree-row plan-tree-hot").map((n) => n.textContent);
+    out.hotLine = cell.all((n) => n.className === "plan-tree-hot-line").map((n) => n.textContent)[0] || null;
+    out.headers = cell.all((n) => n.tag === "th").map((n) => n.textContent);
+    out.treePressed = cell.byText("Tree").attrs["aria-pressed"];
+    out.hasCopy = cell.byText("Copy") !== null;
+    out.hasDownload = cell.byText("Download .json") !== null;
+    out.markup = cell.all((n) => n.tag === "b").length;
+    out.nodeText = cell.all((n) => n.className === "plan-tree-node").map((n) => n.textContent);
+    out.indent = cell.all((n) => n.className === "plan-tree-node").map((n) => n.attrs.style);
+    showJson(cell);
+    out.preAfterToggle = pre(cell) !== null;
+    out.rowsAfterToggle = treeRows(cell).length;
+    out.jsonPressed = cell.byText("JSON text").attrs["aria-pressed"];
+    cell.byText("Tree").click();
+    out.rowsBack = treeRows(cell).length;
+    out.preBack = pre(cell) !== null;
+  },
+  async estimateOnly() {
+    viewer.resetPgPlanViewer();
+    const cell = viewer.pgPlanCell("srv-a", { queryid: "2", plan_hash: "E1", plan: estimateOnly });
+    cell.byText("Plan").click();
+    out.rows = treeRows(cell).length;
+    out.headers = cell.all((n) => n.tag === "th").map((n) => n.textContent);
+    out.hot = cell.all((n) => n.className === "plan-tree-hot-line").length + cell.all((n) => n.className.includes("plan-tree-hot")).length;
+    out.notices = cell.all((n) => n.className === "strip notice").map((n) => n.textContent);
+  },
+  async notATree() {
+    viewer.resetPgPlanViewer();
+    const cell = viewer.pgPlanCell("srv-a", { queryid: "3", plan_hash: "X1", plan: { Foo: 1 } });
+    cell.byText("Plan").click();
+    out.hasTreeButton = cell.byText("Tree") !== null;
+    out.preOnOpen = pre(cell) !== null;
+    const bad = viewer.pgPlanCell("srv-a", stringRow);
+    bad.byText("Plan").click();
+    out.badHasTreeButton = bad.byText("Tree") !== null;
+    out.badRows = treeRows(bad).length;
   },
   async column() {
     const c = viewer.pgPlanColumn("s");

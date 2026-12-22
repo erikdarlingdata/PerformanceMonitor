@@ -30,22 +30,20 @@ public sealed record ColumnStatsStateRow(
     DateTime? LastFullReadAt);
 
 /// <summary>
-/// Column selectivity (#8798): the reads and writes of <c>collect.column_stats</c> (the current density vector rows, one per statistic
-/// and leading-column prefix) and <c>collect.column_stats_state</c> (the per-server, per-database cursor). Only names, densities, row and
-/// sample counts and update times are stored: the tables have no column for a value, a histogram or a filter expression.
-///
-/// <para>The current rows are keyed by the history key (<c>history_key</c>), never by the server that wrote them: the replicas of an
-/// availability group share one set of rows, so every load, delete and change check here goes by (history key, database), and a new
-/// primary's reads replace what the old primary wrote. <c>server_id</c> on a row is provenance only.</para>
+/// Column selectivity (#8798): the reads and writes of <c>collect.column_stats</c> (the current density vector rows, one per statistic and
+/// leading-column prefix) and <c>collect.column_stats_state</c> (the per-server, per-database cursor). Only names, densities, counts and update
+/// times are stored, never a value, histogram or filter expression.
+/// <para>Current rows are keyed by <c>history_key</c>, never by the server that wrote them: the replicas of an availability group share one set of
+/// rows, so every load, delete and change check goes by (history key, database), and a new primary's reads replace the old primary's.
+/// <c>server_id</c> on a row is provenance only.</para>
 /// </summary>
 internal static class ColumnStatsStore
 {
     private const int CommandTimeoutSeconds = SchemaVersionStore.WriteCommandTimeoutSeconds;
 
     /// <summary>
-    /// What is stored of each statistic of the (history key, database), by (object id, statistics id), for the change check:
-    /// <c>last_updated</c> (the raw server-local <c>STATS_DATE</c>, never the UTC display column), the schema, table and statistic names,
-    /// and the column list of the longest stored prefix.
+    /// What is stored of each statistic of the (history key, database), by (object id, statistics id), for the change check: <c>last_updated</c>
+    /// (the raw server-local <c>STATS_DATE</c>, never the UTC display column), the names, and the column list of the longest stored prefix.
     /// </summary>
     internal static async Task<IReadOnlyDictionary<(int ObjectId, int StatsId), StoredStatistic>> LoadStoredAsync(
         NpgsqlConnection c, string historyKey, string database, CancellationToken ct)
@@ -177,11 +175,10 @@ WHERE s.history_key = $1 AND s.database_name = $2 AND s.object_id = g.object_id 
     }
 
     /// <summary>
-    /// A fresh start of one database, in one transaction under the history lock: every stored row under the state's history key goes, and
-    /// the rows under <paramref name="alsoClearKey"/> too (this server's own key, when the database moved off it), then the state is saved.
-    /// The lock keeps a second writer of the same history (two registrations of one availability group's primary, overlapping runs
-    /// around a failover) from interleaving its replace with this delete; saving the state in the same transaction means the stamp under
-    /// the new key exists before any row is written under it.
+    /// A fresh start of one database, in one transaction under the history lock: every stored row under the state's history key goes, and the rows
+    /// under <paramref name="alsoClearKey"/> too (this server's own key, when the database moved off it), then the state is saved. The lock keeps a
+    /// second writer of the same history (overlapping runs around a failover) from interleaving its replace with this delete. Saving the state in the
+    /// same transaction means the stamp under the new key exists before any row is written under it.
     /// </summary>
     internal static async Task StartFreshAsync(NpgsqlConnection c, ColumnStatsStateRow state, string? alsoClearKey, CancellationToken ct)
     {
@@ -239,10 +236,9 @@ WHERE server_id = $1 AND database_name = $2", c) { CommandTimeout = CommandTimeo
     }
 
     /// <summary>
-    /// The <c>refused</c> value of the newest run row of the (history key, database), whichever server wrote it, or null when that row was
-    /// not a refusal or there is none: the row get_object_definition's status reads (ColumnSelectivity's newest run per history key and
-    /// database). A run that is refused for the same reason again writes no new row (#8798), so that row keeps saying why until the answer
-    /// changes; after a failover another server's newer row is the one compared, so a refusal on the failed-back server is written again.
+    /// The <c>refused</c> value of the newest run row of the (history key, database), whichever server wrote it, or null when that row was not a
+    /// refusal or there is none. get_object_definition's status reads it. A run refused for the same reason again writes no new row (#8798), so the
+    /// row keeps saying why. After a failover another server's newer row is the one compared, so a refusal on the failed-back server is written again.
     /// </summary>
     internal static async Task<string?> LoadNewestRefusedAsync(NpgsqlConnection c, string historyKey, string database, CancellationToken ct)
     {
@@ -285,9 +281,9 @@ WHERE server_id = $1", c) { CommandTimeout = CommandTimeoutSeconds };
     }
 
     /// <summary>
-    /// A database one server no longer has (dropped, renamed, out of scope), in one transaction under the history lock: the server's state
-    /// row goes, and the rows under its history key too unless another server's state row still points at the same (history key, database),
-    /// as a replica of the same availability group's does. Returns how many current rows went.
+    /// A database one server does not have any more (dropped, renamed, out of scope), in one transaction under the history lock: the server's state row goes,
+    /// and the rows under its history key too unless another server's state row still points at the same (history key, database), as an
+    /// availability group replica's does. Returns how many current rows went.
     /// </summary>
     internal static async Task<int> ForgetDatabaseAsync(NpgsqlConnection c, ColumnStatsStateRow state, CancellationToken ct)
     {

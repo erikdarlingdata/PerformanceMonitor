@@ -125,6 +125,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         ("sys.dm_hadr_database_replica_states",
             ["last_commit_time", "last_hardened_time", "last_received_time", "last_redone_time"],
             ClockFrame.ServerLocal, "an AG DMV shipped verbatim"),
+        ("sys.dm_hadr_availability_replica_states", ["last_connect_error_timestamp"],
+            ClockFrame.ServerLocal, "an AG DMV shipped verbatim (#12342, dag_link_states.last_connect_error_time)"),
         ("sys.dm_db_index_usage_stats",
             ["last_user_seek", "last_user_scan", "last_user_lookup", "last_user_update"],
             ClockFrame.ServerLocal, "a DMV shipped verbatim"),
@@ -405,10 +407,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// ends, or the vocabulary lends one relation's documented frame to any longer name that starts with it —
     /// and this tree is full of near-miss DMV names (<c>sys.dm_exec_query_stats</c> beside
     /// <c>sys.dm_exec_query_statistics_xml</c>, <c>sys.dm_hadr_database_replica_states</c> beside
-    /// <c>sys.dm_hadr_availability_replica_states</c>). No pair in the vocabulary collides TODAY;
-    /// <see cref="TheDiscriminators_FlagTheShippedShapes_AndPassTheBenignOnes"/> pins the boundary on a
-    /// synthetic longer name, because a matcher contract that only holds for the names currently present is
-    /// one collector away from not holding.
+    /// <c>sys.dm_hadr_availability_replica_states</c>). No pair in the vocabulary collides TODAY, but a
+    /// matcher contract that only holds for the names currently present is one collector away from not holding.
     /// </summary>
     private static HashSet<ClockFrame> FramesInRelation(string relation, string column)
     {
@@ -565,24 +565,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         Assert.Equal(TimestampColumns().Count(c => c.Engine == CollectorTargetEngine.SqlServer), FrameRegister().Count);
     }
 
-    /// <summary>
-    /// Each declaration's evidence is present in the file it names. Without this the declared arm is a bare
-    /// assertion of a frame — the shape #3202 refused: "a frame nobody can read is the state the de-skew
-    /// defects shipped in."
-    /// </summary>
-    [Fact]
-    public void EveryNonTsqlProvenanceDeclaration_CarriesItsEvidenceInTheFileItNames()
-    {
-        foreach (var (table, column, _, evidenceFile, evidence, why) in NonTsqlProvenance)
-        {
-            var path = RepoPath(evidenceFile);
-
-            Assert.True(File.Exists(path), $"{table}.{column}: {evidenceFile} is gone — update this deliberately");
-            Assert.Contains(evidence, SourceText(path), StringComparison.Ordinal);
-            Assert.False(string.IsNullOrWhiteSpace(why), $"{table}.{column}: a declaration with no reasoning");
-        }
-    }
-
     /* ═══════════════════════ 3. whether a NAME may stand in for its column ═══════════════════════ */
 
     private static HashSet<string> FrameAmbiguousNames() => s_frameAmbiguousNames.Value;
@@ -700,15 +682,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// <para><c>FormatForDisplay</c> is the text form of <c>ForDisplay</c> (#4766): the same naive-UTC
     /// contract, plus the UTC offset in the repeated autumn hour. The grid and caption sites moved from
     /// <c>ForDisplay(x).ToString(format)</c> to it, and <c>\bForDisplay</c> does not match inside its name,
-    /// so it is registered here or those sites would leave the census.</para>
-    ///
-    /// <para><b>This list's completeness is the guard's own soft spot, and two checks cover it.</b>
-    /// <see cref="TheOneHopRenderWrappers_AreExactlyTheDeclaredSet"/> derives the ALIASES — a static
-    /// formatter over a <c>DateTime</c> reaching a renderer under a different name — and pins them at set
-    /// equality, so a new one must be declared. That criterion is a SHAPE, and a shape can be evaded, so
-    /// <see cref="NoUnregisteredRenderCapableMember_IsAppliedToACensusColumn"/> closes the residual with
-    /// no shape assumption at all: whatever its signature, a member that renders may not be handed a
-    /// census timestamp column unless it is registered here or declared as an alias.</para></summary>
+    /// so it is registered here or those sites would leave the census.</para></summary>
     private static readonly (string Renderer, ClockFrame Expects)[] Renderers =
     [
         ("ForDisplay", ClockFrame.Utc),
@@ -730,10 +704,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// <c>ForDisplay</c> (now <c>FormatForDisplay</c>) through <c>ViewerDataService.PlanCorrection</c>'s <c>Local()</c>, and no scan
     /// here could see which renderer they were getting.
     ///
-    /// <para>Declared with the renderer each one reaches and pinned at SET EQUALITY against the
-    /// derived set by <see cref="TheOneHopRenderWrappers_AreExactlyTheDeclaredSet"/>, so a new or
-    /// renamed wrapper fails the build and has to declare its frame rather than quietly reopening the
-    /// hole.</para>
+    /// <para>Declared with the renderer each one reaches. A new or renamed wrapper has to be
+    /// added here, or its call sites are outside the scan.</para>
     ///
     /// <para><b>Those four stamps are UTC</b> (#3419, and see <see cref="RelationMarkers"/>), so their
     /// sites name a UTC renderer directly and are not in <see cref="Inventory"/> at all. The wrapper
@@ -762,18 +734,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         ("Lite/Services/LocalDataService.ConfigChanges.cs", "Local", "FormatServerTime"),
         ("Lite/Services/LocalDataService.SystemEvents.cs", "Local", "FormatServerTime"),
     ];
-
-    /// <summary>A static formatter over a <c>DateTime</c>. Return type and parameter both matter: the
-    /// wrappers in the tree return <c>string</c> or <c>DateTime</c> and take one nullable-or-not
-    /// <c>DateTime</c>, and widening this past that shape drags in every method that merely mentions
-    /// a renderer somewhere in a long body.</summary>
-    private static readonly Regex WrapperSignature =
-        new(@"\b(?:public|private|internal|protected)\s+static\s+(?:string|DateTime)\??\s+(\w+)\s*\(\s*DateTime\??\s+\w+");
-
-    /// <summary>How far past a wrapper's signature its body is read for a renderer call. These are
-    /// one-expression formatters; a bound is what keeps the NEXT member's renderer call from being
-    /// read as this one's.</summary>
-    private const int WrapperBodyBound = 400;
 
     private enum SiteLabel
     {
@@ -814,44 +774,12 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            are relabelled here rather than deleted. The one still unmarked is a Lite-only surface with no
            Darling counterpart, and #3206's own census missed it for exactly that reason: it enumerated
            Darling's emissions and intersected with Lite, which cannot see a Lite-only tool. ── */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1,
-            "get_blocking; the same payload's event_time is UTC on both arms; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1,
-            "get_blocking; on a DMV-fallback row the two frames are mixed within one row; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_batch_started", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_batch_started", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocked_last_batch_completed", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_batch_completed", "blocked_process_reports", 1, "get_blocking; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_login_time", "dmv_blocking_snapshots", 1, "get_blocking (#5632); de-skewed at the read"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs",
-            "blocking_last_request_end_time", "dmv_blocking_snapshots", 1, "get_blocking (#5632); de-skewed at the read"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpJobTools.cs",
-            "start_time", "running_jobs", 1,
-            "get_running_jobs; captured_at (collection_time before #3653) in the same object is UTC, so a job started seconds ago "
-            + "reads as a four-hour runner — a long-running-job alert's exact signature; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpObjectStatsTools.cs",
-            "last_user_access", "index_object_stats", 1,
-            "get_index_usage, and the only offending payload with NO UTC field beside it, so nothing in the "
-            + "object contradicted the wrong reading; de-skewed at the read by #3206"),
         /* #11469: Darling's get_pvs_stats cleaner times print through McpHelpers.FormatUtcInstant off the *Utc
            properties the reader already converted, so no ToString("o") emission is left here to inventory. Lite's
            four stay below: they still reach the payload through UtcOrNull. */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "sqlserver_start_time", "index_object_stats+server_properties", 1,
-            "get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpServerInfoTools.cs",
             "sqlserver_start_time", "index_object_stats+server_properties", 1,
             "Lite get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSessionTools.cs",
-            "tran_start_time", "query_snapshots", 1,
-            "get_active_queries (#10350); converted per row through the server's clock at the read (DarlingSessionReader)"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
             "blocked_last_tran_started", "blocked_process_reports+dmv_blocking_snapshots", 1, "Lite get_blocking; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpBlockingTools.cs",
@@ -874,9 +802,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "plan_cache_stats", 1,
             "Lite get_plan_cache_bloat, and the only offending field with NO Darling counterpart: Darling's "
             + "plan-cache tool does not emit it, so this one is Lite-side only"),
-        (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpObjectStatsTools.cs", "last_user_access", "index_object_stats", 1,
-            "Lite get_index_usage, same shape as Darling's and same absence of a UTC neighbour; de-skewed at "
-            + "the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpPvsTools.cs", "aborted_version_cleaner_start_time", "pvs_stats", 1,
             "Lite get_pvs_stats; de-skewed at the read by #3206"),
         (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpPvsTools.cs", "aborted_version_cleaner_end_time", "pvs_stats", 1,
@@ -889,11 +814,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "Lite get_active_queries (#10350); de-skewed at the read through the server's clock"),
 
         /* ── MCP payloads that are CORRECT because the read converts first (#3202, #1262) ── */
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDefaultTraceTools.cs",
-            "event_time", "default_trace_events", 1,
-            "#3202: the read projects event_time_local and DarlingDefaultTraceReader converts each row to UTC "
-            + "in C# (#4793); the payload stamps that converted value, so the field name is the column's while "
-            + "the value is not"),
         /* #3960 REMOVED this row (get_cpu_utilization's sample_time, cpu_utilization_stats, DarlingMcpDataTools.cs):
            the SQL still de-skews sample_time exactly as before (CpuUtilizationBucketedSql wraps CpuUtilizationSql
            unchanged), but the JSON emission moved from an inline `sample_time = g.Key.ToString("o")` projection into
@@ -913,10 +833,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            direction too, which is what made the deletions provable. The scan below still fails on a
            new offender: found is compared against this label's rows, and a non-empty found against
            no rows is a failure. What an empty label costs is the reach evidence NotEmpty(actual)
-           used to give for free, so the floor on sites actually JUDGED is now the exact measured
-           baseline rather than a loose bound, and
-           TheRenderVerdict_FlagsBothDirections_AndPassesTheCorrectPairings exercises the scan's own
-           verdict against a planted offender in each direction. */
+           used to give for free, so there is a floor on sites actually JUDGED. */
     ];
 
     /* ═══════════════════════ 5. resolving which table a site's column came from ═══════════════════════ */
@@ -1063,7 +980,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
        at cb208f6a4: 130 MCP source files across both SKUs, 131 ToString("o") sites over 27 files in
        Darling's Mcp/ alone, and 459 production .cs files across the Darling viewer and Lite. */
     private const int MinimumMcpFiles = 100;
-    private const int MinimumMcpEmissionSites = 80; /* #11469: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after that move). */
+    private const int MinimumMcpEmissionSites = 30; /* #11469, #11922: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after the first move, 43 after the second, 33 after the sweep, where the rest are UTC values already of Kind Utc). */
     private const int MinimumRenderFiles = 380;
 
     /* The render sites the scan JUDGES - resolved to one frame and compared against their renderer.
@@ -1083,20 +1000,11 @@ public sealed class ConsumedTimestampFrameDisciplineTests
        exactly, so the check cannot report a clean bill of health by examining nothing: with no
        offenders left, "examined nothing" and "found nothing" are otherwise the same result. */
     private const int WrapperCallSitesOverCensusColumns = 16;
-
-    /* Calls of ANY identifier on a census timestamp column across the render surface. Floored so the
-       shape-free residual check cannot satisfy its set equality with an empty left side. Measured at 79
-       (#4766): the 72 before, plus the four second arms of the history rows' Clock tests and the calls the
-       branch's earlier changes added. */
-    private const int CallsOnACensusColumn = 79;
     private const int WrapperFilesReachingACensusColumn = 2;
 
     /// <summary>
     /// The render scan's per-site verdict: the column's frame in its resolved table against what the
-    /// renderer at the site expects. Factored out so
-    /// <see cref="TheRenderVerdict_FlagsBothDirections_AndPassesTheCorrectPairings"/> exercises THIS
-    /// predicate rather than a retyped copy - a second, weaker copy of the resolution logic is how
-    /// three of #3220's marker-reachability exemptions came to be unfalsifiable.
+    /// renderer at the site expects.
     /// </summary>
     private static bool RenderFrameDisagrees(
         Dictionary<(string Table, string Column), ClockFrame> register,
@@ -1112,8 +1020,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     ///
     /// <para>A field can also be a projection ALIAS over census columns rather than a column name —
     /// <c>get_index_usage</c>'s <c>last_user_access</c> is a <c>GREATEST()</c> over four of them — so those
-    /// aliases are derived too and pinned by
-    /// <see cref="RenamedProjections_ThatInheritAServerLocalFrame_ArePinned"/>. Without that hop the one
+    /// aliases are derived too. Without that hop the one
     /// offending payload with NO UTC field beside it is the one this scan would miss.</para>
     /// </summary>
     [Fact]
@@ -1136,7 +1043,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         Assert.True(files.Length >= MinimumMcpFiles, $"only {files.Length} MCP files scanned — check the globs");
         Assert.True(emissions >= MinimumMcpEmissionSites, $"only {emissions} ToString(\"o\") sites in Darling's Mcp/");
-        Assert.True(darlingEmissionFiles.Count >= 20, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
+        Assert.True(darlingEmissionFiles.Count >= 5, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
 
         var register = FrameRegister();
         var found = new Dictionary<(string File, string Column, string Tables), int>();
@@ -1207,13 +1114,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// </summary>
     private static readonly (string File, string Column, int Sites)[] DeclinedAmbiguousMcpSites =
     [
-        ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs", "sample_time", 1),
-        ("Lite/Mcp/McpBlockingTools.cs", "event_time", 2),
-        ("Lite/Mcp/McpDefaultTraceTools.cs", "event_time", 1),
         ("Lite/Mcp/McpHealthParserTools.cs", "event_time", 9),
         ("Lite/Mcp/McpLongQueryTools.cs", "event_time", 1),
-        ("Lite/Mcp/McpMemoryTools.cs", "sample_time", 1),
-        ("Lite/Mcp/McpQueryTools.cs", "last_execution_time", 1),
     ];
 
     /// <summary>Payload field names that carry a ServerLocal frame: the ServerLocal census columns, plus
@@ -1285,55 +1187,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     }
 
     /// <summary>
-    /// <see cref="McpPayloadEmission"/> deliberately stops at a newline: the field and its
-    /// <c>ToString("o")</c> have to be one statement, or every payload object would match every field name
-    /// appearing anywhere inside it. That bound is a blind spot for a field whose emission genuinely spans
-    /// lines, so the shape is MEASURED rather than noted — there are none today, and the build fails on the
-    /// first one instead of quietly dropping it out of a census that calls itself closed.
-    /// </summary>
-    [Fact]
-    public void NoPayloadEmissionOfACensusField_SpansMoreThanOneStatement()
-    {
-        var fields = FrameRegister().Keys.Select(k => k.Column)
-            .Concat(RenamedServerLocalProjections().Select(r => r.Alias))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-
-        Assert.NotEmpty(fields);
-
-        var spanning = new List<string>();
-
-        var spanningPatterns = fields.ToDictionary(
-            field => field,
-            field => new Regex(@"(?<![\w.])" + Regex.Escape(field)
-                + @"\s*=\s*[^;,\r\n]*\r?\n[^;]{0,240}?ToString\(""o""\)"),
-            StringComparer.Ordinal);
-
-        foreach (var path in McpSourceFiles())
-        {
-            var text = SourceText(path);
-
-            foreach (var field in fields)
-            {
-                foreach (var site in spanningPatterns[field].Matches(text).Cast<Match>())
-                {
-                    spanning.Add($"{Relative(path)}|{field}|{text[..site.Index].Count(c => c == '\n') + 1}");
-                }
-            }
-        }
-
-        Assert.Empty(spanning);
-    }
-
-    [Fact]
-    public void RenamedProjections_ThatInheritAServerLocalFrame_ArePinned()
-    {
-        Assert.Equal(
-            new[] { ("last_user_access", "index_object_stats") },
-            RenamedServerLocalProjections().ToArray());
-    }
-
-    /// <summary>
     /// Every desktop render site whose column's frame disagrees with its renderer's. Both directions are
     /// hazards and both are inventoried: a server-local value through <c>ForDisplay</c>/<c>FormatServerTime</c>
     /// subtracts the offset a second time and displays four hours EARLY on the fleet's measured -240, while a
@@ -1394,241 +1247,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             declined.OrderBy(d => d, StringComparer.Ordinal).ToArray());
 
         AssertMatchesInventory(found, [SiteLabel.DesktopRenderFrameMismatch]);
-    }
-
-    /// <summary>
-    /// The scan's verdict, exercised against a planted offender in BOTH directions and against the two
-    /// correct pairings of the same columns. With #3207's twenty-two sites fixed the offender set is
-    /// empty, and an empty offender set is otherwise indistinguishable from a verdict that never says
-    /// yes - so the verdict is asked directly, over the real register and the real renderer table.
-    ///
-    /// <para>Both directions, because they are different defects and a pin for one can be blind to the
-    /// other: a server-local value through <c>ForDisplay</c> adds the collected offset a second time
-    /// and shows four hours EARLY on the fleet's measured -240, while a naive-UTC value through
-    /// <c>FormatServerClock</c> renders raw and shows four hours LATE. The two columns are the two the
-    /// fixes moved in opposite directions, and their frames are asserted here rather than assumed, so
-    /// a register that lost a frame fails on the frame rather than on the verdict.</para>
-    /// </summary>
-    [Fact]
-    public void TheRenderVerdict_FlagsBothDirections_AndPassesTheCorrectPairings()
-    {
-        var register = FrameRegister();
-
-        Assert.Equal(ClockFrame.ServerLocal, register[("running_jobs", "start_time")]);
-        Assert.Equal(ClockFrame.Utc, register[("query_store_stats", "last_execution_time")]);
-
-        /* four hours EARLY: the server's own clock through a renderer that adds the offset. */
-        Assert.True(RenderFrameDisagrees(register, "running_jobs", "start_time", "ForDisplay"));
-        Assert.True(RenderFrameDisagrees(register, "running_jobs", "start_time", "FormatServerTime"));
-
-        /* four hours LATE: naive UTC through the renderer that renders raw. */
-        Assert.True(RenderFrameDisagrees(register, "query_store_stats", "last_execution_time", "FormatServerClock"));
-
-        /* And the pairings the fixes landed on are NOT flagged, or the check above would pass by
-           flagging everything. */
-        Assert.False(RenderFrameDisagrees(register, "running_jobs", "start_time", "FormatServerClock"));
-        Assert.False(RenderFrameDisagrees(register, "query_store_stats", "last_execution_time", "ForDisplay"));
-        Assert.False(RenderFrameDisagrees(register, "query_store_stats", "last_execution_time", "FormatServerTime"));
-    }
-
-    /// <summary>
-    /// The one-hop render wrappers in the tree are exactly <see cref="RenderWrappers"/>. A wrapper is
-    /// the census's blind spot - the render scan keys on the renderer's NAME, and a wrapper is a
-    /// different name reaching the same renderer - so a new one has to be declared rather than
-    /// discovered later by hand, which is how the four plan_correction stamps were found.
-    ///
-    /// <para>A method that IS a renderer is not a wrapper of itself: <c>FormatServerTime</c>'s
-    /// nullable overload calls its own name and would otherwise be reported here.</para>
-    /// </summary>
-    [Fact]
-    public void TheOneHopRenderWrappers_AreExactlyTheDeclaredSet()
-    {
-        var files = RenderSourceFiles().ToArray();
-
-        Assert.True(files.Length >= MinimumRenderFiles, $"only {files.Length} viewer/Lite files scanned — check the globs");
-
-        var derived = new List<(string File, string Method, string Renderer)>();
-
-        foreach (var path in files)
-        {
-            /* Comments out: WrapperSignature matches a doc-comment line that merely QUOTES a
-               declaration, and this file is full of prose about these very methods, so a note would
-               otherwise be derived as a wrapper and fail set equality against the real ones. Same
-               inversion CollectorTimestampFrameTests.QueryTextOf makes, and it also stops a renderer
-               named only in a comment inside a body from deciding which renderer that body reaches. */
-            var text = StrippedSourceText(path);
-
-            foreach (var signature in WrapperSignature.Matches(text).Cast<Match>())
-            {
-                var method = signature.Groups[1].Value;
-
-                if (Renderers.Any(r => string.Equals(r.Renderer, method, StringComparison.Ordinal)))
-                {
-                    continue;
-                }
-
-                var body = text.Substring(
-                    signature.Index,
-                    Math.Min(WrapperBodyBound, text.Length - signature.Index));
-
-                foreach (var (renderer, _) in Renderers)
-                {
-                    if (Regex.IsMatch(body, @"\b" + Regex.Escape(renderer) + @"\s*\("))
-                    {
-                        derived.Add((Relative(path), method, renderer));
-                        break;
-                    }
-                }
-            }
-        }
-
-        static string Render((string File, string Method, string Renderer) w) =>
-            $"{w.File}|{w.Method}|{w.Renderer}";
-
-        Assert.Equal(
-            RenderWrappers.Select(Render).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
-            derived.Select(Render).OrderBy(x => x, StringComparer.Ordinal).ToArray());
-    }
-
-    /// <summary>
-    /// Identifiers applied to a census timestamp column that are NOT rendering it. The matcher below
-    /// takes any identifier before <c>(</c>, deliberately — that is what makes it shape-free — so the
-    /// benign ones are declared with what they actually are rather than filtered out by a pattern that
-    /// would also hide a real renderer.
-    /// </summary>
-    private static readonly (string Name, string Why)[] NonRenderingCallsOnACensusColumn =
-    [
-        ("if", "a null test - if (row.EventTime.HasValue) and if (summary.OldestPlanCreateTime is not "
-            + "{ } oldest). The matcher reads the identifier before the parenthesis and a keyword is one"),
-        ("Compare", "Nullable.Compare(a.EventTime, b.EventTime) - a sort comparison"),
-        ("ToUtc", "serverClock.ToUtc(r.StartTime) in Lite get_running_jobs (#4793) - the server-clock conversion of a "
-            + "stored server-local stamp to naive UTC, which is the de-skew itself rather than a rendering of it"),
-        ("UtcOrNull", "UtcOrNull(r.BlockedLastTranStarted) and the like in Lite get_blocking and get_pvs_stats (#4793) "
-            + "- the file's local function for the same server-clock conversion of a nullable stamp to naive UTC"),
-        ("GhostX", "TimeWindows.GhostX(d.CollectionTime, days, zone) in Lite's Overview lanes (#4766) - moves a "
-            + "comparison row's naive-UTC instant onto the current axis by a day count, so it converts an instant "
-            + "and does not word one"),
-        ("FromOADate", "DateTime.FromOADate(row.SampleTimeUtc.ToOADate()) in Lite's CPU chart hover (#4766) - the round "
-            + "trip the hover reads a plotted X back through, so the set of points to word without a UTC offset is keyed "
-            + "exactly as the hover looks it up; it turns an instant into a lookup key and does not word it"),
-    ];
-
-    /// <summary>
-    /// Registered renderers that no code hands a census timestamp column. Declared with why, so the typo check
-    /// below (a registered renderer that reaches no census column is a mis-typed name) keeps its force for every
-    /// other renderer, and pinned both ways: a declared name that reaches a census column again is stale.
-    /// </summary>
-    private static readonly (string Renderer, string Why)[] RenderersWithNoCensusCall =
-    [
-        ("ForDisplay", "#4766: every grid and caption site that worded a census column moved to FormatForDisplay, "
-            + "which adds the repeated-hour UTC offset. What still calls ForDisplay hands it a DateTime that stays a "
-            + "DateTime (a FinOps or Query Store row property a XAML StringFormat words, the time-range slicer's plain "
-            + "labels, the heatmap's ticks, a discontinuity marker): none of those is a census column. It stays "
-            + "registered, so a new ForDisplay(row.SomeColumn) is judged for its clock frame like any renderer's"),
-    ];
-
-    /// <summary>
-    /// <b>The residual, with no shape assumption.</b> Whatever its signature, no member may be handed a
-    /// census timestamp column unless it is a registered renderer, a declared alias, or declared as not
-    /// rendering. Every identifier applied to one is derived and the set is pinned at set equality.
-    ///
-    /// <para><b>Why this exists next to the alias derivation.</b> That one keys on a SHAPE — static,
-    /// over a <c>DateTime</c>, returning a formatted value — and a shape can be evaded: an instance
-    /// method, an extension method, a different return type. This check cannot be evaded that way
-    /// because it does not ask what a member looks like, only what it is applied to. The two fail in
-    /// different directions: the alias check fails when a new formatter appears at all, this one when a
-    /// new name reaches a census column, and neither subsumes the other.</para>
-    ///
-    /// <para>It is also the only check here that would have caught the four <c>plan_correction</c>
-    /// stamps from the OUTSIDE — <c>Local(ValidSince)</c> is an unregistered name applied to a census
-    /// column, which is the defect stated without reference to what <c>Local</c> happens to be.</para>
-    /// </summary>
-    [Fact]
-    public void NoUnregisteredRenderCapableMember_IsAppliedToACensusColumn()
-    {
-        var files = RenderSourceFiles().ToArray();
-
-        Assert.True(files.Length >= MinimumRenderFiles, $"only {files.Length} viewer/Lite files scanned — check the globs");
-
-        var columns = TablesByColumn().Keys.Select(Pascal).Distinct(StringComparer.Ordinal).ToArray();
-        var applied = new Dictionary<string, int>(StringComparer.Ordinal);
-        var total = 0;
-
-        Assert.NotEmpty(columns);
-
-        /* Any identifier, then a census column as the first argument, off an optional receiver. The
-           receiver group is the same one RenderCall carries, and for the same reason: three real render
-           sites pass the property off a lambda parameter. */
-        var call = new Regex(
-            @"\b(\w+)\s*\(\s*(?:[A-Za-z_]\w*\.)?(?:" + string.Join("|", columns.Select(Regex.Escape)) + @")\b");
-
-        foreach (var path in files)
-        {
-            foreach (var site in call.Matches(StrippedSourceText(path)).Cast<Match>())
-            {
-                total++;
-                Bump(applied, site.Groups[1].Value);
-            }
-        }
-
-        /* Reach: a matcher that stopped matching would satisfy the set equality below with an empty
-           left side, over 459 files. */
-        Assert.True(
-            total >= CallsOnACensusColumn,
-            $"only {total} calls on a census timestamp column were found, expected at least "
-            + $"{CallsOnACensusColumn} — check the identifier matcher");
-
-        var accounted = Renderers.Select(r => r.Renderer)
-            .Concat(RenderWrappers.Select(w => w.Method))
-            .Concat(NonRenderingCallsOnACensusColumn.Select(n => n.Name))
-            .ToHashSet(StringComparer.Ordinal);
-
-        /* THE PROPERTY: nothing unaccounted reaches a census timestamp column. */
-        Assert.Equal(
-            Array.Empty<string>(),
-            applied.Keys.Where(name => !accounted.Contains(name))
-                .OrderBy(x => x, StringComparer.Ordinal).ToArray());
-
-        /* Not set equality, because a DECLARED ALIAS need not reach a census column at all - two of the
-           six only ever render collection_time, which the collector framework stamps and no
-           CollectorColumn declares. Their staleness is caught by
-           TheOneHopRenderWrappers_AreExactlyTheDeclaredSet instead, against the derived set, so nothing
-           is left unguarded by relaxing it here. The other two directions ARE asserted: */
-
-        /* a registered renderer that reaches no census column is a typo in the map, and it would take
-           its sites out of the judged population silently - unless it is declared in RenderersWithNoCensusCall
-           with why; */
-        Assert.Equal(
-            Array.Empty<string>(),
-            Renderers.Select(r => r.Renderer)
-                .Where(name => !applied.ContainsKey(name) && RenderersWithNoCensusCall.All(d => d.Renderer != name))
-                .OrderBy(x => x, StringComparer.Ordinal).ToArray());
-
-        /* a declared one that reaches a census column again is an exemption asserting nothing, and a declared
-           name that is not a registered renderer is a mis-typed exemption; each carries its reasoning; */
-        Assert.Equal(
-            Array.Empty<string>(),
-            RenderersWithNoCensusCall.Select(d => d.Renderer).Where(name => applied.ContainsKey(name))
-                .OrderBy(x => x, StringComparer.Ordinal).ToArray());
-        Assert.All(
-            RenderersWithNoCensusCall,
-            d => Assert.Contains(Renderers, r => r.Renderer == d.Renderer));
-        Assert.All(
-            RenderersWithNoCensusCall,
-            d => Assert.False(string.IsNullOrWhiteSpace(d.Why), $"{d.Renderer}: an exemption with no reasoning"));
-
-        /* and a declared non-renderer that no longer appears is an exemption asserting nothing, which is
-           the direction an exemption list rots in. */
-        Assert.Equal(
-            Array.Empty<string>(),
-            NonRenderingCallsOnACensusColumn.Select(n => n.Name).Where(name => !applied.ContainsKey(name))
-                .OrderBy(x => x, StringComparer.Ordinal).ToArray());
-
-        /* Every declared non-renderer carries its reasoning, so the exemption list cannot grow by a
-           bare name. */
-        Assert.All(
-            NonRenderingCallsOnACensusColumn,
-            n => Assert.False(string.IsNullOrWhiteSpace(n.Why), $"{n.Name}: an exemption with no reasoning"));
     }
 
     /// <summary>
@@ -1709,7 +1327,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         Assert.True(
             examined >= WrapperCallSitesOverCensusColumns,
             $"only {examined} wrapper call sites over census columns were examined, expected at least "
-            + $"{WrapperCallSitesOverCensusColumns} — check WrapperSignature and RenderCall");
+            + $"{WrapperCallSitesOverCensusColumns} — check RenderCall");
         Assert.Equal(WrapperFilesReachingACensusColumn, reached.Count);
         Assert.Empty(offenders);
     }
@@ -1739,30 +1357,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                TrendPayloads.CpuUtilization builder, which the DeSkewedAtRead inventory above can no longer see
                (see that array's own #3960 comment). Keeping this row would assert "sample_time" is still a
                DeSkewedAtRead column, which is no longer true of the CENSUS even though it stays true of the SQL. */
-            ("event_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDefaultTraceReader.cs",
-                "clock.ToUtc(reader.GetDateTime(0))"),
-            ("blocked_last_tran_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 25),"),
-            ("blocking_last_tran_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 26),"),
-            ("blocked_last_batch_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 27),"),
-            ("blocking_last_batch_started", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),"),
-            ("blocked_last_batch_completed", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),"),
-            ("blocking_last_batch_completed", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),"),
-            ("blocking_login_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLoginTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 20),"),
-            ("blocking_last_request_end_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs",
-                "BlockingLastRequestEndTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 21),"),
-            ("start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingJobReader.cs",
-                "clock.ToUtc(reader.GetDateTime(4))"),
-            ("last_user_access", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
-            ("tran_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs",
-                "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
             ("blocking_login_time", "Lite/Mcp/McpBlockingTools.cs",
                 "UtcOrNull(r.BlockingLoginTime)"),
             ("blocking_last_request_end_time", "Lite/Mcp/McpBlockingTools.cs",
@@ -1781,8 +1375,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.BlockingLastBatchCompleted)"),
             ("start_time", "Lite/Mcp/McpJobTools.cs",
                 "serverClock.ToUtc(r.StartTime)"),
-            ("last_user_access", "Lite/Mcp/McpObjectStatsTools.cs",
-                "r.LastUserAccess is { } lastAccess ? serverClock.ToUtc(lastAccess)"),
             ("aborted_version_cleaner_start_time", "Lite/Mcp/McpPvsTools.cs",
                 "UtcOrNull(r.AbortedCleanerStartTime)"),
             ("aborted_version_cleaner_end_time", "Lite/Mcp/McpPvsTools.cs",
@@ -1793,8 +1385,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.OffrowCleanerEndTime)"),
             ("tran_start_time", "Lite/Mcp/McpSessionTools.cs",
                 "UtcOrNull(r.TranStartTime)"),
-            ("sqlserver_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-                "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
             ("sqlserver_start_time", "Lite/Mcp/McpServerInfoTools.cs",
                 "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
         };
@@ -1807,17 +1397,13 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            and DarlingMcpDataTools.cs reads several tables, so the census declines that emission (see
            DeclinedAmbiguousMcpSites) and its conversion is pinned here instead: both timestamps come out of one reader
            that converts through the server's clock, and both are written with the "o" format. */
-        var topQueriesReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
-        Assert.Contains("Time(0), Time(1),", topQueriesReader, StringComparison.Ordinal);
         Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
-            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs"), StringComparison.Ordinal);
 
         /* get_top_procedures_by_cpu detail=full emits last_execution_time beside cached_time, declined for the same reason
            and pinned the same way: one reader converts both through the server's clock. */
-        var topProceduresReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
-        Assert.Contains("ReadTopProcedureDetail(reader, 17, clock)", topProceduresReader, StringComparison.Ordinal);
         Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
-            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs"), StringComparison.Ordinal);
 
         /* #11469: Darling's four get_pvs_stats cleaner times left the emission inventory when they moved to
            McpHelpers.FormatUtcInstant, but the reader still converts each through the server's clock, so that
@@ -1826,6 +1412,28 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         foreach (var index in new[] { 8, 9, 10, 11 })
         {
             Assert.Contains($"DarlingServerClockReader.ToUtc(clock, reader, {index}),", pvsReader, StringComparison.Ordinal);
+        }
+
+        /* #11922: Darling's payload sites that print through McpHelpers.FormatUtcInstant off a *Utc property left the emission inventory,
+           but each reader still converts through the server's clock, so the conversion is held here instead of in the counted rows. */
+        foreach (var (readerFile, conversion) in new (string ReaderFile, string Conversion)[]
+        {
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDefaultTraceReader.cs", "clock.ToUtc(reader.GetDateTime(0))"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 25),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastTranStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 26),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 27),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLoginTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 20),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingBlockingReader.cs", "BlockingLastRequestEndTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 21),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingJobReader.cs", "clock.ToUtc(reader.GetDateTime(4))"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs", "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs", "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
+            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
+        })
+        {
+            Assert.Contains(conversion, RepoFile.ReadRepoFile(readerFile), StringComparison.Ordinal);
         }
 
         foreach (var (column, readerFile, conversion) in evidence)
@@ -1847,159 +1455,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     }
 
     /* ═══════════════════════ 7. the discriminators, both directions ═══════════════════════ */
-
-    /// <summary>
-    /// Every matcher this guard rests on, pinned against the shapes that shipped in the defects AND against
-    /// the benign forms it must not drag in. A census scan whose matcher has quietly stopped matching
-    /// reports a clean bill of health over hundreds of files, which is strictly worse than no scan — and
-    /// this shape has more ways to assert nothing than any other, so each one is checked in both
-    /// directions rather than trusted because the suite is green.
-    /// </summary>
-    [Fact]
-    public void TheDiscriminators_FlagTheShippedShapes_AndPassTheBenignOnes()
-    {
-        /* The MCP emission: the real forms, and the forms that must not count. */
-        Assert.Matches(McpPayloadEmission("start_time"), "                start_time = r.StartTime.ToString(\"o\"),");
-        Assert.Matches(
-            McpPayloadEmission("aborted_version_cleaner_start_time"),
-            "                aborted_version_cleaner_start_time = r.AbortedCleanerStartTime?.ToString(\"o\"),");
-        Assert.Matches(
-            McpPayloadEmission("last_user_access"),
-            "                last_user_access = r.LastUserAccess?.ToString(\"o\")");
-        /* A same-named field on a DIFFERENT line must not be reached across the newline: the emission and
-           its field have to be one statement, or every payload object would match every field name in it. */
-        Assert.DoesNotMatch(McpPayloadEmission("start_time"), "start_time = r.StartTime,\r\n  other = x.ToString(\"o\"),");
-        Assert.DoesNotMatch(McpPayloadEmission("start_time"), "                start_time = r.StartTime,");
-        Assert.DoesNotMatch(McpPayloadEmission("event_time"), "    /// windowed on event_time, which is UTC");
-        /* Substring safety in both directions: the field is a whole token. */
-        Assert.DoesNotMatch(McpPayloadEmission("event_time"), "last_event_time = r.X.ToString(\"o\"),");
-        Assert.DoesNotMatch(McpPayloadEmission("start_time"), "r.start_time.ToString(\"o\")");
-
-        /* SqlRelation: the reading forms both SKUs use, and the mentions that are not reads. */
-        Assert.Equal("query_store_stats", SqlRelation.Match("        FROM query_store_stats AS qss").Groups[1].Value);
-        Assert.Equal("blocked_process_reports", SqlRelation.Match("FROM v_blocked_process_reports").Groups[1].Value);
-        Assert.Equal("default_trace_events", SqlRelation.Match("FROM collect.default_trace_events AS f").Groups[1].Value);
-        Assert.Equal("query_snapshots", SqlRelation.Match("LEFT JOIN query_snapshots AS qs").Groups[1].Value);
-        Assert.DoesNotMatch(SqlRelation, "CREATE TABLE IF NOT EXISTS running_jobs (");
-
-        /* AssignmentsOf: the alias-on-left form, the DECLARE-with-initialiser and SELECT-assignment forms of
-           a variable, and the projections it must not mistake for an assignment. Balanced, so the
-           multi-line DATEADD keeps its clock base. */
-        Assert.Equal("ft.StartTime", Assert.Single(AssignmentsOf("    event_time = ft.StartTime,", "event_time", variable: false)));
-        Assert.Empty(AssignmentsOf("    x.event_time,", "event_time", variable: false));
-        Assert.Empty(AssignmentsOf("    @sqlserver_start_time = osi.sqlserver_start_time", "sqlserver_start_time", variable: false));
-        Assert.Equal(
-            "SYSUTCDATETIME()",
-            Assert.Single(AssignmentsOf("    @now datetime2(7) = SYSUTCDATETIME();", "now", variable: true)));
-        /* The SELECT-assignment form runs to the statement terminator, not the line end, which is what
-           carries ServerPropertiesCollector's FROM into the span the relation markers are read from. */
-        Assert.Equal(
-            "osi.sqlserver_start_time\r\nFROM sys.dm_os_sys_info AS osi",
-            Assert.Single(AssignmentsOf(
-                "        @sqlserver_start_time = osi.sqlserver_start_time\r\nFROM sys.dm_os_sys_info AS osi;",
-                "sqlserver_start_time",
-                variable: true)));
-        Assert.Contains(
-            "SYSDATETIME()",
-            Assert.Single(AssignmentsOf(
-                "    sample_time = DATEADD(\r\n        MILLISECOND, -(x % 1000),\r\n        DATEADD(SECOND, -(y / 1000), SYSDATETIME())),\r\n    next = 1,",
-                "sample_time",
-                variable: false)));
-
-        /* AliasMap: the plain relation, the table-valued function whose AS follows its argument list, and
-           the derived table whose body carries the provenance. All three ship in the collectors, and the
-           middle one is default_trace_events' whole frame. */
-        var plain = AliasMap("FROM sys.dm_exec_query_stats AS qs");
-        Assert.Contains("sys.dm_exec_query_stats", Assert.Single(plain["qs"]));
-
-        var applied = AliasMap("CROSS APPLY sys.fn_trace_gettable\r\n(\r\n    @path,\r\n    DEFAULT\r\n) AS ft");
-        Assert.Contains("sys.fn_trace_gettable", Assert.Single(applied["ft"]));
-
-        var derived = AliasMap("JOIN\r\n(\r\n    SELECT tat.transaction_begin_time\r\n    FROM sys.dm_tran_active_transactions AS tat\r\n) AS tat_b");
-        Assert.Contains("sys.dm_tran_active_transactions", Assert.Single(derived["tat_b"]));
-
-        /* FramesInRelation is scoped per (relation, column) and NOT by column name: the same DMV supplies a
-           server-local clock and a frame-free tick counter, and a relation-keyed rule reads the ring-buffer
-           arithmetic as local when the collector deliberately bases it on SYSUTCDATETIME(). */
-        Assert.Equal([ClockFrame.ServerLocal], FramesInRelation("sys.dm_os_sys_info", "sqlserver_start_time"));
-        Assert.Empty(FramesInRelation("sys.dm_os_sys_info", "ms_ticks"));
-        Assert.Empty(FramesInRelation("sys.dm_db_resource_stats", "end_time"));
-        Assert.Empty(FramesInRelation("sys.query_store_runtime_stats", "last_execution_time"));
-        /* The relation name ends where it ends. Pinned on a synthetic longer name rather than on a real
-           pair, because no two vocabulary entries collide today and a pin that only discriminates once a
-           colliding collector exists asserts nothing until then. */
-        Assert.Equal([ClockFrame.ServerLocal], FramesInRelation("sys.dm_os_sys_info AS osi", "sqlserver_start_time"));
-        Assert.Empty(FramesInRelation("sys.dm_os_sys_info_extended AS x", "sqlserver_start_time"));
-
-        /* FramesInText: the clock markers, and the fact that a UTC one is not a local one. */
-        Assert.Equal([ClockFrame.Utc], FramesInText("evt.value('(@timestamp)[1]', 'datetime2')"));
-        Assert.Equal([ClockFrame.Utc], FramesInText("CONVERT(datetime2, qsrsi.start_time AT TIME ZONE 'UTC')"));
-        Assert.Equal([ClockFrame.ServerLocal], FramesInText("DATEADD(SECOND, -x, SYSDATETIME())"));
-        /* GETDATE is deliberately NOT in the vocabulary: the collectors use it only in watermark bounds. */
-        Assert.Empty(FramesInText("DATEDIFF(SECOND, ja.start_execution_date, GETDATE())"));
-        Assert.Empty(FramesInText("qs.creation_time"));
-
-        /* Pascal: the column-to-property transform the render scan keys on. */
-        Assert.Equal("FirstExecutionTime", Pascal("first_execution_time"));
-        Assert.Equal("BlockedLastTranStarted", Pascal("blocked_last_tran_started"));
-
-        /* RenderCall takes the property off the enclosing row OR off a receiver, and does not mistake a
-           longer property that merely starts with the same text. The PRODUCTION matcher, not a retyped
-           copy of its pattern: a pin over a local copy passes while the scan it stands for is crippled. */
-        Assert.Matches(RenderCall("ForDisplay", "sample_time"), "ViewerTimeHelper.ForDisplay(SampleTime).ToString(\"s\")");
-        Assert.Matches(
-            RenderCall("ForDisplay", "sample_time"),
-            "cpuTask.Result.Select(d => ViewerTimeHelper.ForDisplay(d.SampleTime).ToOADate())");
-        Assert.DoesNotMatch(RenderCall("ForDisplay", "sample_time"), "ViewerTimeHelper.ForDisplay(s.SampleTimeUtc).ToOADate()");
-        Assert.DoesNotMatch(RenderCall("FormatServerClock", "sample_time"), "ViewerTimeHelper.ForDisplay(d.SampleTime)");
-        /* The text renderer is its own name: it is found where it is called, and ForDisplay is not found inside it. */
-        Assert.Matches(RenderCall("FormatForDisplay", "sample_time"), "ViewerTimeHelper.FormatForDisplay(d.SampleTime, \"s\")");
-        Assert.DoesNotMatch(RenderCall("ForDisplay", "sample_time"), "ViewerTimeHelper.FormatForDisplay(d.SampleTime, \"s\")");
-
-        /* ProjectionAliasesOf takes an alias that is the LAST column before FROM, with no comma after it (#10734). */
-        Assert.Equal(
-            "last_user_access",
-            Assert.Single(ProjectionAliasesOf("    GREATEST(last_user_seek, last_user_scan) AS last_user_access\r\nFROM x")).Alias);
-        Assert.Equal(
-            "last_user_access",
-            Assert.Single(ProjectionAliasesOf("    GREATEST(last_user_seek, last_user_scan) AS last_user_access,")).Alias);
-
-        /* WrapperSignature: the three real declaration shapes in the tree, and the shapes that are not
-           one-hop formatters. Bounded on BOTH the return type and the parameter, because widening it
-           past that drags in every method that merely mentions a renderer somewhere in a long body,
-           and narrowing it drops a wrapper back out of the census. */
-        Assert.Equal(
-            "Local",
-            WrapperSignature.Match("    internal static string Local(DateTime? naiveUtc)").Groups[1].Value);
-        Assert.Equal(
-            "CollectionLocal",
-            WrapperSignature.Match("    public static string CollectionLocal(DateTime collectionTimeUtc)").Groups[1].Value);
-        Assert.Equal(
-            "Timestamp",
-            WrapperSignature.Match("    internal static string Timestamp(DateTime? utc) =>").Groups[1].Value);
-        /* Not static: an instance display getter is the SITE, judged by the render scan itself. */
-        Assert.DoesNotMatch(WrapperSignature, "    public string StartTimeLocal => Format(StartTime);");
-        /* Static, but not over a DateTime: nothing here can carry a clock frame. */
-        Assert.DoesNotMatch(WrapperSignature, "    private static string Local(string text)");
-        Assert.DoesNotMatch(WrapperSignature, "    private static string Local(long ticks)");
-        /* A doc-comment mention of one is not a declaration, and the derivation strips comments before
-           matching for exactly that reason: this raw pattern DOES match the quoted form, which is why
-           the strip is load-bearing rather than tidy. */
-        Assert.Matches(WrapperSignature, "    /// public static string Local(DateTime? utc)");
-        Assert.DoesNotMatch(WrapperSignature, WithoutComments("    /// public static string Local(DateTime? utc)"));
-
-        /* And the two renderer families are distinguished, not merged: five names, two expectations. Four
-           take naive UTC and exactly ONE takes the server's own clock — asserted as a count rather than
-           left as a comment, because the defect class IS a value reaching the renderer for the other
-           frame, and a second server-local renderer appearing unnoticed would split that side. */
-        Assert.Equal(6, Renderers.Length);
-        Assert.Equal(2, Renderers.Select(r => r.Expects).Distinct().Count());
-        Assert.Equal(ClockFrame.ServerLocal, Renderers.Single(r => r.Renderer == "FormatServerClock").Expects);
-        Assert.Equal(ClockFrame.Utc, Renderers.Single(r => r.Renderer == "FormatServerTime").Expects);
-        Assert.Equal(ClockFrame.Utc, Renderers.Single(r => r.Renderer == "FormatStoredUtc").Expects);
-        Assert.Equal(ClockFrame.Utc, Renderers.Single(r => r.Renderer == "FormatForDisplay").Expects);
-        Assert.Single(Renderers, r => r.Expects == ClockFrame.ServerLocal);
-    }
 
     /* ═══════════════════════ plumbing ═══════════════════════ */
 

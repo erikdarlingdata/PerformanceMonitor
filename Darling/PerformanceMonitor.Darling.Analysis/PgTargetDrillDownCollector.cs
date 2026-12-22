@@ -17,18 +17,11 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Drill-down for a PostgreSQL-target pass (#3542) — the engine-sibling of <see cref="PgDrillDownCollector"/>
-/// behind the same <see cref="IDrillDownCollector"/> seam, and the same walk: per finding, split the story
-/// path into keys, run the drill-downs those keys ask for, keep whatever was collected when one fails, and let
-/// shutdown residue unwind to the pass's one Information line (#2299) rather than swallowing it per finding.
-///
-/// <para>Skeleton in the plumbing lane: the walk is real, the drill-downs are declared by story-path key and
-/// return immediately. Lane 7 fills the top-statement detail (<c>pg_statement_stats</c> joined to
-/// <c>pg_statement_text</c> — normalised text, never live SQL, by the V86 privacy design); lane 6 the temp
-/// offenders on the same read. The SQL Server twin's <c>CreationTimeClockFrameDisciplineTests</c> de-skew
-/// counts are pinned by exact file path and do NOT list these files: <c>pg_statement_stats</c> stamps
-/// <c>collection_time</c> host-UTC and needs no de-skew, and a <c>DeSkew</c> call added here would have to be
-/// added to that table too.</para>
+/// Drill-down for a PostgreSQL-target pass (#3542), the engine sibling of <see cref="PgDrillDownCollector"/> behind
+/// <see cref="IDrillDownCollector"/>: per finding, run the drill-downs its story keys ask for, keep what was collected when one
+/// fails, and let shutdown residue unwind to the pass's one Information line (#2299).
+/// <para>No <c>DeSkew</c>: <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC, and the SQL Server twin's
+/// <c>CreationTimeClockFrameDisciplineTests</c> counts are pinned by exact file path and do not list these files.</para>
 /// </summary>
 public sealed partial class PgTargetDrillDownCollector : IDrillDownCollector
 {
@@ -42,16 +35,11 @@ public sealed partial class PgTargetDrillDownCollector : IDrillDownCollector
     }
 
     /// <summary>
-    /// Enriches each finding's DrillDown dictionary based on its story path — <see cref="PgDrillDownCollector"/>'s
-    /// walk with the PostgreSQL keys. The 0.5 display gate is the same: below it only a drill-down a content lane
-    /// has marked cheap-and-required (the way the SQL Server config drill-down is) may run.
-    ///
-    /// <para>#9966: the walk is <see cref="PgDrillDownCollector.EnrichEachAsync"/>, the SQL Server collector's. It checks
-    /// the pass's token between findings (#2299), and when the context carries a
-    /// <see cref="AnalysisContext.DrillDownDeadline"/> (an on-demand pass) it runs each drill-down through a token that
-    /// also ends at the deadline. A finding whose drill-down has not finished when it fires, or is not reached by then,
-    /// keeps no drill-down and is named in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/> by its root fact key.
-    /// The finding itself stays. With no deadline (the scheduled pass) every drill-down runs to its end.</para>
+    /// Enriches each finding's DrillDown by story path, <see cref="PgDrillDownCollector"/>'s walk with PostgreSQL keys and the
+    /// same 0.5 display gate (below it only a cheap-and-required drill-down runs).
+    /// <para>#9966: <see cref="PgDrillDownCollector.EnrichEachAsync"/> checks the token between findings (#2299) and, with a
+    /// <see cref="AnalysisContext.DrillDownDeadline"/> (on-demand), ends each drill-down at it. Unfinished or unreached findings
+    /// keep none and are named in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/>. With no deadline all run to the end.</para>
     /// </summary>
     public Task EnrichFindingsAsync(List<AnalysisFinding> findings, AnalysisContext context)
     {
@@ -77,11 +65,9 @@ public sealed partial class PgTargetDrillDownCollector : IDrillDownCollector
 
             if (finding.Severity >= 0.5)
             {
-                /* Lane 16 of #3691: the deadlock exemplars, on EITHER deadlock root. On the measured population
-                   the regular rate never reached 5 per hour (2 in the worst hour → 0.2), so PG_DEADLOCK_RATE
-                   never roots a card there; what roots is the first-occurrence anomaly at the 1-per-hour bar,
-                   and a drill-down keyed on the regular fact alone would run for nobody who has the problem.
-                   Both facts are emitted only with a non-zero counter, so "on the path" is "deadlocks > 0". */
+                /* The deadlock exemplars, on either deadlock root (#3691). The regular rate never reached 5 per hour on the
+                   measured population, so PG_DEADLOCK_RATE never roots a card there. What roots is the first-occurrence
+                   anomaly at the 1-per-hour bar. Both facts are emitted only with a non-zero counter. */
                 if (pathKeys.Contains(PgTargetFactKeys.DeadlockRate) || pathKeys.Contains(PgTargetFactKeys.AnomalyDeadlockRate))
                     await CollectDeadlockExemplarsAsync(finding, context);
 

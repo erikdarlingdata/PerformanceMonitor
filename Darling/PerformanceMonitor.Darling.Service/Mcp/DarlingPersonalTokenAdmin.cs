@@ -19,9 +19,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one place a personal MCP token is made, revoked and shown as a row (#8737, #9643). The web routes (<c>/api/mcp-tokens</c>) and the MCP
-/// tools (<c>mint_personal_token</c>, <c>revoke_personal_token</c>, <c>get_personal_tokens</c>) both call it, so the name rule, the store write, the
-/// log line and the snapshot refresh cannot drift apart. The token value is returned to the caller and appears in no log line and no row.
+/// The one place a personal MCP token is made, revoked and shown as a row (#8737, #9643), for both the web routes and the MCP tools.
+/// The token value is returned to the caller and appears in no log line and no row.
 /// </summary>
 internal static class DarlingPersonalTokenAdmin
 {
@@ -32,9 +31,9 @@ internal static class DarlingPersonalTokenAdmin
     internal static bool IsAcceptableName(string? name) => DarlingMcpTokenSet.IsValidName(name) && !DarlingWebSeat.IsBuiltInStamp(name);
 
     /// <summary>
-    /// Makes a token for <paramref name="ownerKey"/>. The caller has checked the name, the lifetime and the role. A created token is logged
-    /// (never its value), then the snapshot is refreshed before this returns, so the MCP gate holds it before the caller sees the value.
-    /// <paramref name="refreshToken"/> is the host's stopping token: the row has committed by then, so a caller that goes away cannot skip the refresh.
+    /// Makes a token for <paramref name="ownerKey"/>. The caller has checked the name, the lifetime and the role. The snapshot is
+    /// refreshed before this returns, so the MCP gate holds the token before the caller sees it. <paramref name="refreshToken"/> is the
+    /// host's stopping token: the row has committed by then, so a caller that goes away cannot skip the refresh.
     /// </summary>
     internal static async Task<MintResult> MintAsync(NpgsqlDataSource owner, StoreOwnerSource ownerSource, DarlingPersonalTokenSnapshot snapshot,
         PersonalTokenSettings settings, string ownerKey, string subject, string name, string role, int lifetimeDays, string actor,

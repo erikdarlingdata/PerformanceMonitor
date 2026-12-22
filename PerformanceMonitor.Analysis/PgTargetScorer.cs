@@ -13,31 +13,27 @@ namespace PerformanceMonitor.Analysis;
 
 /// <summary>
 /// Layer-1 base severity and Layer-2 amplifiers for the PostgreSQL-target fact vocabulary
-/// (<see cref="PgTargetFactKeys"/>) — the <c>pg_</c> arm <see cref="FactScorer"/> delegates to (#3542).
+/// (<see cref="PgTargetFactKeys"/>), the <c>pg_</c> arm <see cref="FactScorer"/> delegates to (#3542).
 ///
-/// <para><b>Shape.</b> One dispatcher per concern here, routing by SOURCE to a partial method in its own
-/// file (<c>PgTargetScorer.Config.cs</c>, <c>.Write.cs</c>, …), so that the content lanes that fill each
-/// family never edit this file, each other's files, or <see cref="FactScorer"/> again. The formula is
-/// shared — every arm grades through <see cref="FactScorer.ApplyThresholdFormula"/> onto the same 0–2
-/// scale (D5: fleet views mix engines, so a PostgreSQL 1.0 must MEAN a SQL Server 1.0) — and the
-/// amplifier boost / cap arithmetic runs unchanged in <see cref="FactScorer.ScoreAll"/>.</para>
+/// <para>One dispatcher per concern here routes by source to a partial method in its own file
+/// (<c>PgTargetScorer.Config.cs</c>, <c>.Write.cs</c>, ...). The formula is shared: every arm grades through
+/// <see cref="FactScorer.ApplyThresholdFormula"/> onto the same 0 to 2 scale (D5: fleet views mix engines, so a
+/// PostgreSQL 1.0 must mean a SQL Server 1.0), and the amplifier boost and cap arithmetic runs unchanged in
+/// <see cref="FactScorer.ScoreAll"/>.</para>
 ///
-/// <para><b>Threshold lineage (#3538 A5/A7 via #3605).</b> The SQL Server scorer's bars are inherited
-/// constants; the PostgreSQL detectors inherit the METHOD, not the numbers. Every numeric bar a content
-/// lane writes into a <c>PgTargetScorer*.cs</c> partial carries, within the six lines above it, exactly one
-/// of three lineage markers — <c>measured</c> (pNN over N days × M servers of the dogfood PostgreSQL fleet,
-/// dated), <c>engine-defined</c> (the bar IS the engine's own line, named), or <c>unmeasured</c> ("chosen,
-/// not measured — calibrate against &lt;table&gt; before the next release", with the fact carrying
-/// <c>threshold_lineage = 0</c>). <c>PgTargetThresholdLineageTests</c> scans for a bar without a marker.
-/// No PostgreSQL bar may be a SQL Server constant reused by value, and no gate may be an absolute-ms total:
-/// PostgreSQL gates are rates or fractions of OBSERVED time so they scale with <c>hours_back</c>.</para>
+/// <para>Threshold lineage (#3538 A5/A7 via #3605): the PostgreSQL detectors inherit the SQL Server scorer's method,
+/// not its numbers. Every numeric bar in a <c>PgTargetScorer*.cs</c> partial carries, within the six lines above it,
+/// one lineage marker: <c>measured</c> (pNN over N days x M servers of the fleet, dated), <c>engine-defined</c> (the
+/// bar is the engine's own line, named), or <c>unmeasured</c> ("chosen, not measured, calibrate against
+/// &lt;table&gt; before the next release", with <c>threshold_lineage = 0</c>). <c>PgTargetThresholdLineageTests</c>
+/// scans for a bar without one. No PostgreSQL bar may be a SQL Server constant reused by value, and no gate may be an
+/// absolute-ms total: gates are rates or fractions of observed time so they scale with <c>hours_back</c>.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
     /// <summary>
-    /// Layer-1 base severity for a fact whose <see cref="Fact.Source"/> is a PostgreSQL-target source.
-    /// Routes by source to the family partial; an unknown <c>pg_</c> source scores 0 — the same silent
-    /// floor the SQL Server switch's <c>_ =&gt; 0.0</c> arm gives an unrecognised source.
+    /// Layer-1 base severity for a fact whose <see cref="Fact.Source"/> is a PostgreSQL-target source, routed by
+    /// source to the family partial. An unknown <c>pg_</c> source scores 0.
     /// </summary>
     public static double ScoreBase(Fact fact)
     {
@@ -73,10 +69,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// #8574: whether the scorer ever grades this PostgreSQL-target fact. The keys it never grades are context whose
-    /// severity is 0 by design: <c>PG_TPS</c> (see <c>ScoreDatabaseFact</c>), <c>PG_WAL_VOLUME_SHIFT</c> (graded only
-    /// through its anomaly) and <c>PG_IO_WRITE_LATENCY_MS</c> (never graded). Every other key has a ladder, even when a
-    /// given reading sits below its bar.
+    /// #8574: whether the scorer ever grades this PostgreSQL-target fact. The keys it never grades are context with
+    /// severity 0 by design: <c>PG_TPS</c> (see <c>ScoreDatabaseFact</c>), <c>PG_WAL_VOLUME_SHIFT</c> (graded only
+    /// through its anomaly) and <c>PG_IO_WRITE_LATENCY_MS</c>. Every other key has a ladder.
     /// </summary>
     public static bool IsGraded(Fact fact)
     {
@@ -103,14 +98,16 @@ public static partial class PgTargetScorer
             _ when key.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal) => WaitAmplifiers(key),
             _ when key.StartsWith(PgTargetFactKeys.BadActorKeyPrefix, StringComparison.Ordinal) => QueriesAmplifiers(key),
             PgTargetFactKeys.BufferCachePressure or PgTargetFactKeys.ConfigSharedBuffers => BufferAmplifiers(key),
-            PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.WalVolumeShift => WriteAmplifiers(key),
+            PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.WalVolumeShift
+                or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync or PgTargetFactKeys.SlruMiss => WriteAmplifiers(key),
             PgTargetFactKeys.ConnectionSaturation or PgTargetFactKeys.IdleInTransaction => SessionsAmplifiers(key),
             PgTargetFactKeys.AutovacuumBacklog or PgTargetFactKeys.WraparoundTrend or PgTargetFactKeys.XminHold
-                or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem => VacuumAmplifiers(key),
-            PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem => TempAmplifiers(key),
+                or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem
+                or PgTargetFactKeys.AutovacuumWorkersSaturated or PgTargetFactKeys.AutovacuumLongRun => VacuumAmplifiers(key),
+            PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow => TempAmplifiers(key),
             /* v2 (#3691): one arm per new family, each to its own partial's stub. */
             PgTargetFactKeys.IoReadLatencyMs or PgTargetFactKeys.IoWriteLatencyMs => IoAmplifiers(key),
-            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin => ReplicationAmplifiers(key),
+            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin or PgTargetFactKeys.SlotDecodingSpill => ReplicationAmplifiers(key),
             PgTargetFactKeys.BloatTrend or PgTargetFactKeys.IndexBloatTrend => BloatAmplifiers(key),
             /* wave 3 (#3691, between waves): the blocking family's three measured keys. PgTargetSharedSwitchRoutingTests'
                routing census reads this switch by reflection — a declared measured key with no arm here fails there. */

@@ -478,6 +478,10 @@ public sealed class DarlingQueryHeatmapLiveTests
                 System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.RoundtripKind)).ToArray();
             Assert.Equal(times.OrderBy(t => t).ToArray(), times);
+            /* #11922: a bin is a UTC instant, so time_bucket and the first and last bin end in Z. */
+            Assert.All(cells, c => Assert.EndsWith("Z", c.GetProperty("time_bucket").GetString(), StringComparison.Ordinal));
+            Assert.EndsWith("Z", grid.GetProperty("first_time_bin").GetString(), StringComparison.Ordinal);
+            Assert.EndsWith("Z", grid.GetProperty("last_time_bin").GetString(), StringComparison.Ordinal);
 
             /*
                 The reported window has to be the window the read USED. Here it is by construction — the

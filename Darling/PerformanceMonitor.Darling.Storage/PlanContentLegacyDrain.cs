@@ -16,28 +16,20 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The legacy drain of the plan dimension (#11516). A stamp whose <c>content_day</c> is NULL reads its plan from
-/// <c>collect.query_plan_dim</c>. New content goes to <c>collect.plan_content</c> and the legacy GC retires the old rows by age, so once the
-/// store has run <c>plan_content_retention_days</c> + 1 + <see cref="GraceDays"/> days past the rung only long-lived rows are left. The drain
-/// copies those into today's day partition, routes their stamps there in the same statement, and then truncates the legacy table.
-///
-/// <para><b>The move.</b> One statement per batch of <see cref="BatchCap"/> stamps, in its own transaction, keyset-ordered by digest on the
-/// partial index <c>ix_query_plan_dim_seen_legacy</c>. The statement locks each legacy row (<c>FOR SHARE</c>) and its stamp (<c>FOR UPDATE</c>)
-/// before it copies, so a legacy GC delete that committed first removes the row from the batch and one that is still open makes the statement
-/// wait and then skip it. A stamp moves only together with a content row, so no stamp is ever routed to a day without content: <c>plan_content</c>
-/// holds one row per (digest, day), so a digest whose content today's day already holds is not inserted again (<c>ON CONFLICT (digest, day) DO
-/// NOTHING</c>) and its stamp routes to the row that is there. A NULL-routed
-/// stamp with no legacy row holds no content: the same statement deletes it (locked <c>FOR UPDATE</c>, with the missing legacy row and the NULL
-/// route checked again in the delete), because a touch keeps its <c>last_seen</c> fresh, the legacy GC would never retire it and the finish would
-/// never find the table free of NULL-routed stamps. Its next sighting reports the digest absent and writes the content under a routed stamp.</para>
-///
-/// <para><b>The pass cap.</b> A pass covers at most <see cref="DrainStampsPerPass"/> stamps and routes them all to today's partition, so no one
-/// day receives the whole long-lived set, whose copy-forward when that day expires is one statement. A pass that stops on the cap says so and
-/// does not try the finish; the retention purge runs about once a day, so the cap is about a day of moves.</para>
-///
-/// <para><b>The finish.</b> When no NULL-routed stamp is left, a transaction takes <c>ACCESS EXCLUSIVE</c> on <c>query_plan_dim</c> under a short
-/// <c>lock_timeout</c>, checks again and truncates it. A lock timeout leaves it for the next pass. The drain runs every pass afterwards: an
-/// older build rolled back to writes NULL-routed stamps again, and they move later.</para>
+/// The legacy drain of the plan dimension (#11516). A stamp with NULL <c>content_day</c> reads its plan from
+/// <c>collect.query_plan_dim</c>. After retention + 1 + <see cref="GraceDays"/> days past the rung only long-lived legacy
+/// rows are left: the drain copies them into today's partition, routes their stamps there in the same statement, then
+/// truncates the legacy table.
+/// <para><b>The move.</b> One transaction per <see cref="BatchCap"/> stamps, keyset-ordered by digest. It locks each legacy
+/// row (<c>FOR SHARE</c>) and stamp (<c>FOR UPDATE</c>) before copying, so a GC delete committed first removes the row from
+/// the batch. A stamp moves only with a content row. Existing (digest, day) content is not inserted again and the stamp
+/// routes to it. A NULL-routed stamp with no legacy row is deleted: touches keep it fresh, so GC would never retire it and
+/// the finish would never succeed.</para>
+/// <para><b>The pass cap.</b> At most <see cref="DrainStampsPerPass"/> stamps a pass, so no one day gets the whole set (its
+/// copy-forward at expiry is one statement). A pass that stops on the cap makes no finish attempt.</para>
+/// <para><b>The finish.</b> With no NULL-routed stamp left, take <c>ACCESS EXCLUSIVE</c> on <c>query_plan_dim</c> under a
+/// short <c>lock_timeout</c>, check again and truncate. A timeout waits for the next pass. The drain keeps running after,
+/// because a rolled-back older build writes NULL-routed stamps again.</para>
 /// </summary>
 public static class PlanContentLegacyDrain
 {
@@ -230,8 +222,7 @@ SELECT
 
     /// <summary>
     /// One move batch in its own transaction: the stamps after <paramref name="cursor"/> in digest order, up to <paramref name="cap"/>.
-    /// Returns the stamps re-routed, the NULL-routed stamps with no legacy row deleted, the stamps covered and the last digest covered
-    /// (the next cursor).
+    /// Returns the stamps re-routed, the NULL-routed stamps deleted, the stamps covered and the last digest covered (the next cursor).
     /// </summary>
     public static async Task<(int Moved, int Dropped, int Covered, byte[]? LastDigest)> MoveBatchAsync(
         NpgsqlConnection connection, byte[]? cursor, int cap, DateOnly today, CancellationToken cancellationToken)
@@ -308,12 +299,10 @@ SELECT
     }
 
     /// <summary>
-    /// One drain pass: the legacy index, then (once due) the move in batches and the finish. <paramref name="drainLoop"/> runs the batch
-    /// delegate until it reports fewer rows than its cap (the retention pass hands in its paced loop); <paramref name="readWal"/> and
-    /// <paramref name="walSince"/> measure each batch's WAL for the pacer. <paramref name="afterBatch"/> is a test seam that runs after
-    /// each batch with its number. <paramref name="planContentRetentionDays"/> is the effective retention in days, the value the plan content
-    /// lifecycle gets (<c>DarlingRetention.EffectivePlanContentDays</c>), so the move is due when the legacy GC has left only the long-lived rest.
-    /// <paramref name="stampsPerPass"/> caps the stamps the pass covers (<see cref="DrainStampsPerPass"/>; a test hands in a small one).
+    /// One drain pass: the legacy index, then (once due) the move in batches and the finish. <paramref name="drainLoop"/> runs the batch delegate until it
+    /// reports fewer rows than its cap. <paramref name="readWal"/> and <paramref name="walSince"/> measure each batch's WAL for the pacer.
+    /// <paramref name="afterBatch"/> is a test seam that runs after each batch. <paramref name="planContentRetentionDays"/> is the effective retention
+    /// (<c>DarlingRetention.EffectivePlanContentDays</c>). <paramref name="stampsPerPass"/> caps the stamps the pass covers (<see cref="DrainStampsPerPass"/>).
     /// </summary>
     public static async Task<DrainResult> RunAsync(
         NpgsqlDataSource postgres,

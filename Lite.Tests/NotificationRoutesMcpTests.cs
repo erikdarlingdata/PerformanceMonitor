@@ -427,6 +427,55 @@ public sealed class NotificationRoutesMcpTests : IDisposable
         Assert.False(McpWritePolicy.IsWrite("get_notification_routes"));
     }
 
+    [Fact]
+    public async Task AnExactMetricRoute_ReportsWhetherItsMetricIsNamedSeenInHistoryOrCarriedByNoAlert()
+    {
+        /* #12401: a family route gets no status, an exact route in the taxonomy is in_taxonomy, one whose metric only the alert log carries
+           is seen_in_history with the newest time, and one nobody raises is no_alert_carries. The alert log is read once, for the two
+           names no family carries. */
+        await _store.InsertAsync(Route("Performance", teams: TeamsUrl));
+        await _store.InsertAsync(Route("High CPU", teams: TeamsUrl));
+        await _store.InsertAsync(Route("  Raised Only By A Script  ", teams: TeamsUrl));
+        await _store.InsertAsync(Route("Nobody Raises This", teams: TeamsUrl));
+        var history = new DuckDbAlertHistoryStore(_initializer);
+        foreach (var metric in new[] { "Raised Only By A Script", "Raised Only By A Script", "Something Else Entirely" })
+        {
+            await history.RecordAlertAsync(new AlertHistoryRecord(
+                _serverA.ToString(), "SQLA", metric, "1", "1", 1, 1, AlertDelivery.NoChannelApplies(), false, null, null));
+        }
+
+        var asked = new List<string>();
+        var read = JsonDocument.Parse(await McpAlertTools.ReadNotificationRoutesAsync(
+            _store, _servers, await _data.GetServerTagsAsync(), NoUse(),
+            names => { asked.AddRange(names); return _data.GetAlertMetricLastSeenAsync(names); })).RootElement;
+
+        var routes = read.GetProperty("routes").EnumerateArray().ToDictionary(r => r.GetProperty("metric_match").GetString()!.Trim());
+        Assert.True(read.GetProperty("match_status_read").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, routes["Performance"].GetProperty("match_status").ValueKind);
+        Assert.Equal("in_taxonomy", routes["High CPU"].GetProperty("match_status").GetString());
+        Assert.Equal("seen_in_history", routes["Raised Only By A Script"].GetProperty("match_status").GetString());
+        var seen = DateTime.Parse(routes["Raised Only By A Script"].GetProperty("last_seen_utc").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.InRange(DateTime.UtcNow - seen, TimeSpan.FromSeconds(-5), TimeSpan.FromMinutes(5));
+        Assert.Equal("no_alert_carries", routes["Nobody Raises This"].GetProperty("match_status").GetString());
+        Assert.Equal(JsonValueKind.Null, routes["Nobody Raises This"].GetProperty("last_seen_utc").ValueKind);
+        Assert.Equal(["Nobody Raises This", "Raised Only By A Script"], asked.OrderBy(n => n, StringComparer.Ordinal));
+
+    }
+
+    [Fact]
+    public async Task WhenNoExactMetricIsOutsideTheTaxonomy_TheAlertHistoryIsNotRead()
+    {
+        await _store.InsertAsync(Route("Performance", teams: TeamsUrl));
+        await _store.InsertAsync(Route("High CPU", teams: TeamsUrl));
+        var reads = 0;
+        var read = JsonDocument.Parse(await McpAlertTools.ReadNotificationRoutesAsync(
+            _store, _servers, await _data.GetServerTagsAsync(), NoUse(),
+            names => { reads++; return _data.GetAlertMetricLastSeenAsync(names); })).RootElement;
+
+        Assert.Equal(0, reads);
+        Assert.True(read.GetProperty("match_status_read").GetBoolean());
+    }
+
     // ---- field-name parity with Darling's twin ---------------------------------------------------
 
     private static IReadOnlyList<string> DarlingRouteFields(string section)
@@ -460,7 +509,7 @@ public sealed class NotificationRoutesMcpTests : IDisposable
         /* Darling has ONE route projection: get_notification_routes lists it and set_notification_route_enabled returns it. */
         /* #5632: the projection's body sits on the overload that takes the route list's agent use; the one-argument form
            delegates to it (DarlingRoutePayloadTests pins that), so this is still the one body. */
-        var darling = DarlingRouteFields("internal static object RoutePayload(PgNotificationRouteStore.RouteSummary r, IReadOnlyDictionary<int, (int LastHour, int LastDay)>? agentUse) => new");
+        var darling = DarlingRouteFields("(string? Status, DateTime? LastSeenUtc) matchStatus = default) => new");
         Assert.NotEmpty(darling);
         /* #5825: the route's send-resolutions override is Darling's alone (Lite is out of that issue's scope, decision 4).
            #5820: Lite has the agent channel now, so its five settings and the route's two request counts are in both. */
@@ -483,7 +532,7 @@ public sealed class NotificationRoutesMcpTests : IDisposable
         Assert.All(darlingOnly, f => Assert.Contains(f, darling));
         Assert.Equal(darling.Except(darlingOnly).OrderBy(n => n, StringComparer.Ordinal), lite.OrderBy(n => n, StringComparer.Ordinal));
         var source = Lite.Tests.ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs");
-        Assert.Contains("routes = routes.Select(r => RoutePayload(r, agentUse))", source, StringComparison.Ordinal);
+        Assert.Contains("routes = routes.Select(r => RoutePayload(r, agentUse, matchStatus(r.MetricMatch)))", source, StringComparison.Ordinal);
         Assert.DoesNotContain("routes.Select(r => new", source, StringComparison.Ordinal);
     }
 

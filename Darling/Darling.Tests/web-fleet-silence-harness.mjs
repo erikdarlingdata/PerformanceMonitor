@@ -1,5 +1,5 @@
 /* Runs the shipped Fleet page (wwwroot/js/pages/fleet.js) under Node against a fake DOM and a fake fetch and
-   prints a scenario's result as one line of JSON. FleetSilenceBehaviourTests starts it as
+   prints a scenario's result as one line of JSON. FleetSilenceBehaviourTests and FleetPageAttentionFilterTests start it as
        node web-fleet-silence-harness.mjs <path to wwwroot/js> <scenario>
    The page and every module are copied unchanged into a scratch folder and imported as the browser would. */
 import fs from "node:fs";
@@ -69,11 +69,13 @@ let fleetSilenced = false;
 let rules = [];
 let gate = null;
 let extraCards = null;
+let fleetReply = null;
 const calls = [];
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
 globalThis.fetch = async (url, init = {}) => {
   const method = init.method || "GET";
   if (url === "/api/session") return reply(200, { can_edit: canEdit });
+  if (url === "/api/fleet" && fleetReply) return reply(200, fleetReply);
   if (url === "/api/fleet") return reply(200, { total_servers: extraCards ? extraCards.length : 1, critical_count: 0, warning_count: 0, offline_count: 0, tags: [], cards: extraCards || [card(10, "srv-a", fleetSilenced)] });
   if (url.startsWith("/api/read/get_mute_rules")) { calls.push({ method, url }); return reply(200, { mute_rules: rules }); }
   calls.push({ method, url, body: init.body ? JSON.parse(init.body) : null });
@@ -186,6 +188,78 @@ try {
       const shown = all(main, (n) => n.attrs.role === "status").length;
       await draw();
       return { shown, afterRebuild: all(main, (n) => n.attrs.role === "status").length };
+    },
+    /* #12501: the needs-attention filter. FLEET_REPLY_FILE holds the /api/fleet answer as the service serialized it (FLEET_CARDS_FILE just its cards),
+       FLEET_TAGGED=1 puts every card under one tag, FLEET_DROP_CARDS=1 empties the card list, and FLEET_STEPS is the reader's actions in order. */
+    drive: async () => {
+      if (process.env.FLEET_REPLY_FILE) {
+        fleetReply = JSON.parse(fs.readFileSync(process.env.FLEET_REPLY_FILE, "utf8"));
+      } else {
+        const cards = JSON.parse(fs.readFileSync(process.env.FLEET_CARDS_FILE, "utf8"));
+        fleetReply = { total_servers: cards.length, critical_count: 0, warning_count: 0, offline_count: 0, tags: [], cards };
+      }
+      if (process.env.FLEET_TAGGED === "1") {
+        fleetReply.tags = [{ id: 1, name: "Prod", parent_id: null, sort_order: 0, colour: null }];
+        for (const c of fleetReply.cards) c.tags = [{ id: 1, name: "Prod", colour: null }];
+      }
+      if (process.env.FLEET_DROP_CARDS === "1") fleetReply.cards = [];
+
+      const text = (n) => (n ? n.textContent : null);
+      const one = (cls) => all(main, (n) => n.className === cls)[0];
+      const fire = async (node, type, event) => {
+        for (const fn of node.handlers[type] || []) await fn(event);
+        await settle();
+      };
+      const collectorsChip = (cardNode) => {
+        const chip = all(cardNode, (n) => n.className.startsWith("metric-chip") && n.children[0] && n.children[0].textContent.startsWith("Collectors"))[0];
+        return chip ? { cls: chip.className, value: text(all(chip, (n) => n.className === "value")[0]) } : null;
+      };
+      const snapshot = () => {
+        const cards = all(main, (n) => n.className.startsWith("server-card"));
+        const note = all(main, (n) => n.className.startsWith("attention-note"))[0];
+        const toggle = one("attention-toggle");
+        return {
+          toggle: toggle ? toggle.checked === true : null,
+          titles: cards.map((c) => text(all(c, (n) => n.className === "title")[0])),
+          collectors: cards.map(collectorsChip),
+          noticeClass: note ? note.className : null,
+          noticeRole: note ? note.attrs.role || null : null,
+          notice: note ? text(note.children[0]) : null,
+          links: all(main, (n) => n.className === "attention-link").map((n) => ({ text: n.textContent, role: n.attrs.role || null, tabindex: n.attrs.tabindex || null })),
+          emptyLine: text(all(main, (n) => n.className === "muted" && n.textContent.startsWith("No servers"))[0]),
+          groupHeaders: all(main, (n) => n.className === "tag-group-header").length,
+          storage: [...mem.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([k, v]) => k + "=" + v),
+        };
+      };
+
+      const states = [];
+      await draw();
+      states.push(snapshot());
+      for (const s of JSON.parse(process.env.FLEET_STEPS || "[]")) {
+        if (s.refresh) await draw();
+        if ("toggle" in s) {
+          const cb = one("attention-toggle");
+          cb.checked = s.toggle;
+          await fire(cb, "change", {});
+        }
+        if ("search" in s) {
+          const input = one("search-input");
+          input.value = s.search;
+          await fire(input, "input", {});
+        }
+        if ("group" in s) {
+          const cb = one("group-toggle");
+          cb.checked = s.group;
+          await fire(cb, "change", {});
+        }
+        if (s.press) {
+          const link = all(main, (n) => n.className === "attention-link" && (s.press === "overflow" ? n.textContent.startsWith("+") : n.textContent === "Show all servers"))[0];
+          if (s.key === "click") await fire(link, "click", { stopPropagation() {} });
+          else await fire(link, "keydown", { key: s.key, preventDefault() {}, stopPropagation() {} });
+        }
+        states.push(snapshot());
+      }
+      return { states };
     },
     hung: async () => {
       page.silenceTimeouts.writeMs = 50;

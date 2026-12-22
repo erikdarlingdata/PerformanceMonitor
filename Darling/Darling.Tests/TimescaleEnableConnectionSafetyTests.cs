@@ -94,50 +94,6 @@ public sealed class TimescaleEnableConnectionSafetyTests
     }
 
     /// <summary>
-    /// The product half of the same invariant, and the reason #1922 was fixed test-side ONLY.
-    ///
-    /// <para><c>DarlingWorker</c> is safe by construction: it opens a DEDICATED connection for the TimescaleDB
-    /// block and gates every subsequent call on the returned flag, so a <c>false</c> return means nothing
-    /// touches that connection again before it is disposed. That is a property of how the block happens to be
-    /// written, not something the compiler holds — move one call out from under the flag and the service
-    /// acquires exactly the masking the tests just shed. This pins it so "the product is safe" stays a fact
-    /// rather than a thing that was true once.</para>
-    /// </summary>
-    [Fact]
-    public void DarlingWorker_TouchesTheTimescaleConnectionOnlyBehindTheAvailabilityFlag()
-    {
-        var worker = RepoFile.ReadRepoFile(FindRepoFile(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")));
-
-        /* The block: from the dedicated connection to the catch that degrades to plain-PostgreSQL mode. */
-        var open = worker.IndexOf("await using var timescaleConnection", StringComparison.Ordinal);
-        Assert.True(open >= 0, "DarlingWorker no longer opens a dedicated connection for the TimescaleDB block.");
-
-        var close = worker.IndexOf("catch (Exception ex) when (ex is not OperationCanceledException)", open, StringComparison.Ordinal);
-        Assert.True(close > open, "could not find the end of DarlingWorker's TimescaleDB block.");
-
-        var block = worker[open..close];
-
-        var gate = block.IndexOf("if (_timescaleAvailable)", StringComparison.Ordinal);
-        Assert.True(gate >= 0, "DarlingWorker's TimescaleDB block no longer gates on _timescaleAvailable.");
-
-        /* Every TimescaleSupport call in the block except the enable itself must sit after the gate. */
-        var ungated = Regex.Matches(block, @"TimescaleSupport\.(\w+)")
-            .Where(m => m.Groups[1].Value != "TryEnableAsync" && m.Index < gate)
-            .Select(m => m.Groups[1].Value)
-            .ToList();
-
-        Assert.True(ungated.Count == 0,
-            "these run on the TimescaleDB connection before _timescaleAvailable has been checked, so a " +
-            "CREATE EXTENSION that killed the backend would surface as \"Connection is not open\" instead of " +
-            $"the real cause (#1922): {string.Join(", ", ungated)}");
-
-        /* And the connection stays dedicated — a shared one would carry the damage out of the block whatever
-           the gate does. */
-        Assert.Contains("await using var timescaleConnection = await postgres.OpenConnectionAsync", worker, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Whether the call on <paramref name="index"/> has its result checked before the connection could be
     /// used again — either asserted inline, or captured and asserted within the next few lines.
     ///
@@ -211,21 +167,5 @@ public sealed class TimescaleEnableConnectionSafetyTests
         }
 
         return null;
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
     }
 }

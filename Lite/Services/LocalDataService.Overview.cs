@@ -27,10 +27,8 @@ public partial class LocalDataService
     /// <summary>
     /// Gets a summary of server health for the overview dashboard.
     /// </summary>
-    /// <param name="registeredAtUtc">When the server was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>),
-    /// or null when the caller has none. Required rather than defaulted (#3967): it is what tells a server whose
-    /// history has aged out of the archive from one that has never collected, and a caller that kept the old
-    /// call would compile and band the first as the second.</param>
+    /// <param name="registeredAtUtc">When the server was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>), or null when
+    /// the caller has none. Required (#3967): it tells a server whose history has aged out of the archive from one that never collected.</param>
     public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
     {
         /* #10946: the 1-hour blocking and deadlock counts read a table's hot rows alone when its Parquet archive holds nothing in
@@ -256,14 +254,9 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     internal static readonly TimeSpan CpuFreshnessFloor = TimeSpan.FromMinutes(CollectorScheduleDefaults.CpuReadingFreshnessFloorMinutes);
 
     /// <summary>
-    /// How old the newest CPU reading may be and still show (#7196): the larger of <see cref="CpuFreshnessFloor"/> and
-    /// twice the interval <c>cpu_utilization</c> is scheduled at on this server, read the way the scheduler reads it
-    /// (<see cref="CollectorFrequencyMinutes"/>, the per-server schedule else the global one, else the shipped
-    /// default). The twin of Darling's <c>CpuReadingFreshnessSql.Cutoff</c>.
-    ///
-    /// <para>#9139: when <c>cpu_utilization</c> is switched off for the server (<see cref="CollectorEnabled"/>), no newer
-    /// reading is coming, so the bound is the floor alone and the last reading does not stay current for twice its
-    /// last interval. A collector the schedule cannot answer for is read as enabled.</para>
+    /// How old the newest CPU reading may be and still show (#7196): the larger of <see cref="CpuFreshnessFloor"/> and twice the
+    /// <c>cpu_utilization</c> interval (<see cref="CollectorFrequencyMinutes"/>). Twin of Darling's <c>CpuReadingFreshnessSql.Cutoff</c>.
+    /// <para>#9139: with the collector off (<see cref="CollectorEnabled"/>) the floor alone applies. Unknown counts as enabled.</para>
     /// </summary>
     internal TimeSpan CpuFreshnessBound(int serverId)
     {
@@ -281,25 +274,18 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     }
 
     /// <summary>
-    /// Where a newest-row read looks, in order (#3895): the hot table, then the <c>v_</c> view that unions it
-    /// with every archived parquet file. The Lite twin of Darling's per-server <c>LIMIT 1</c> fleet probes.
-    ///
-    /// <para><b>Why the hot table can answer alone.</b> <c>ArchiveService</c> moves only rows OLDER than its
-    /// cutoff out of the hot table, so whenever the hot table holds a row for a server, that server's newest
-    /// row is among the hot rows and the archive cannot outrank it. The view read it replaced scanned every
-    /// archived month on every Overview refresh for a value the hot table already held: on a store holding
-    /// June-to-September archives it cost 5-28 ms per read against about 1 ms hot, three reads per server.
-    /// The view stays the fallback, so a server with nothing hot — one that stopped reporting before the last
-    /// archive cycle, or any server just after the emergency reset — still reads its newest archived row,
-    /// exactly as before.</para>
+    /// The relations a newest-row read tries in order (#3895): the hot table, then the <c>v_</c> view that adds archived parquet.
+    /// Lite's twin of Darling's per-server <c>LIMIT 1</c> fleet probes.
+    /// <para>A hot row is the newest, since <c>ArchiveService</c> archives only rows older than its cutoff. The view covers a server
+    /// with nothing hot (stopped reporting before the last archive cycle, or just after the emergency reset).</para>
     /// </summary>
     private static string[] NewestFirstRelations(string table) => new[] { table, "v_" + table };
 
     /// <summary>
-    /// #7167: when the server with this storage id was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>), or null for an unknown
-    /// one. The MCP host wires it from the server list. It is what tells a server that has never once succeeded since before the log's
-    /// retention horizon (offline) from one just added (not yet collected) when <see cref="GetLastSuccessfulCollectionAsync"/> finds nothing.
-    /// Null, as on a hand-built service, keeps every no-success server on the never-collected reading.
+    /// #7167: when the server with this storage id was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>), or null for an
+    /// unknown one. The MCP host wires it from the server list. It tells a server that never succeeded since before the log's
+    /// retention horizon (offline) from one just added when <see cref="GetLastSuccessfulCollectionAsync"/> finds nothing. Null keeps
+    /// every no-success server on the never-collected reading.
     /// </summary>
     internal Func<int, DateTime?>? RegisteredAtUtcLookup { get; set; }
 
@@ -310,10 +296,10 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     internal Func<int, string?>? ServerDisplayNameLookup { get; set; }
 
     /// <summary>
-    /// #7167: when this server's newest SUCCESSFUL collector run landed (<c>collection_log.status = 'SUCCESS'</c>, the status Collection
-    /// Health counts as a run that reached the server), or null when the store holds none. A server Lite cannot reach logs ERROR,
-    /// PERMISSIONS, SKIPPED or CANCELLED rows every cycle while nothing is being read, so this read leaves them out, as the card's
-    /// Last Collect read in <see cref="GetServerSummaryAsync"/> does (#8304). The loop's skipped-slots row is not a collector run (#5643).
+    /// #7167: when this server's newest successful collector run landed (<c>collection_log.status = 'SUCCESS'</c>), or null when
+    /// the store holds none. An unreachable server logs ERROR, PERMISSIONS, SKIPPED or CANCELLED rows every cycle, so they are left
+    /// out, as the card's Last Collect read in <see cref="GetServerSummaryAsync"/> does (#8304). The loop's skipped-slots row is not
+    /// a collector run (#5643).
     /// </summary>
     public async Task<DateTime?> GetLastSuccessfulCollectionAsync(int serverId)
     {
@@ -338,10 +324,9 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     }
 
     /// <summary>
-    /// #8464: whether any collector has run against the server, a failed attempt included: the fact that, beside a null
-    /// <see cref="GetLastSuccessfulCollectionAsync"/>, tells a server the collectors reach and are refused by (Offline) from one no
-    /// collector has reached yet (awaiting its first collection). The loop's skipped-slots row is not a collector run and does not count.
-    /// Reads the live table first and then the archive, and stops at the first row found.
+    /// #8464: whether any collector has run against the server, a failed attempt included. Beside a null
+    /// <see cref="GetLastSuccessfulCollectionAsync"/>, it tells a server the collectors reach and are refused by (Offline) from one
+    /// awaiting its first collection. The loop's skipped-slots row does not count. Reads the live table, then the archive.
     /// </summary>
     public async Task<bool> HasAnyCollectorRowAsync(int serverId)
     {
@@ -418,32 +403,12 @@ public sealed class ServerTagPill
 }
 
 /// <summary>
-/// The Overview card's status-line state, as a VALUE rather than a rendered string. The word on the card
-/// (<see cref="ServerSummaryItem.StatusDisplay"/>), the colour it is painted
-/// (<see cref="ServerSummaryItem.StatusBrush"/>), the card's border
-/// (<see cref="ServerSummaryItem.CardBorderBrush"/>), the "--" the Blocking and Deadlocks rows read on a dark server
-/// (<see cref="ServerSummaryItem.IsOffline"/>) and the first line of its tooltip
-/// (<see cref="ServerSummaryItem.StatusTooltip"/>) are all renderings OF THIS — the
-/// (<c>IsOnline</c>, <c>HasCollectorErrors</c>) pair is read by <see cref="ServerCardStatusRules.Classify"/>
-/// and nowhere else in Lite, so no two of them can land on different answers for the same server — including
-/// the sidebar row's dot, which carried its own copy of this ladder until #2458 and could therefore disagree
-/// with the card about a server both of them were showing. The Darling viewer's twin exists
-/// because two review passes on #2429 each found a flag combination where two independent readings disagreed;
-/// the word and the colour here already carried their own copy of the ladder, and the tooltip would have been
-/// a third.
-///
-/// <para>Review on #2451 found the fifth: <c>CardBorderBrush</c> read <c>IsOffline</c> and
-/// <c>HasCollectorErrors</c> raw, agreeing with the status word by coincidence rather than by construction.
-/// It disagreed on one pair already — an unchecked card carrying a collector-error marker drew the amber
-/// "collectors failing" border while its word read "Unknown". The Overview loader only sets that marker when
-/// the connection check SUCCEEDED, so the pair is unreached in practice, which is exactly the argument for
-/// making it unrepresentable rather than leaving it to a caller to keep avoiding.</para>
-///
-/// <para><b>The amber state is NOT the viewer's.</b> The viewer derives its status from collection freshness
-/// and calls this member <c>Stale</c>; Lite's <c>IsOnline</c> comes from a live connection check and
-/// <c>HasCollectorErrors</c> from <c>ErroringCollectors > 0</c> — collectors that are actually failing. Same
-/// amber, same word "Warning", different cause. That is precisely why the tooltip has to say which one it is
-/// rather than leaving the reader to infer it from a colour.</para>
+/// The Overview card's status as a value (#2451, #2458). <see cref="ServerSummaryItem.StatusDisplay"/>,
+/// <see cref="ServerSummaryItem.StatusBrush"/>, <see cref="ServerSummaryItem.CardBorderBrush"/>,
+/// <see cref="ServerSummaryItem.IsOffline"/> and <see cref="ServerSummaryItem.StatusTooltip"/> all render it, and only
+/// <see cref="ServerCardStatusRules.Classify"/> reads (<c>IsOnline</c>, <c>HasCollectorErrors</c>). The Darling viewer has a twin (#2429).
+/// <para>Unlike Lite, the viewer derives status from collection freshness, and its member here is <c>Stale</c>. Lite's comes from
+/// a live connection check and <c>ErroringCollectors > 0</c>, so the tooltip says which cause applies.</para>
 /// </summary>
 public enum ServerCardStatus
 {
@@ -469,18 +434,9 @@ public enum ServerCardStatus
 }
 
 /// <summary>
-/// The ladder itself, in ONE function, plus the two renderings every surface shares. #2451 collapsed the
-/// Overview card's word, colour, border, greyed rows and tooltip onto <see cref="ServerCardStatus"/>; #2458 found
-/// the sidebar row's dot (<c>ServerConnection.DotStatus</c>) deriving the same four words from its own copy of
-/// the same flag pair, on a different type, on a different surface — so the sidebar and the card could say
-/// different things about one server and nothing would notice. They now read this.
-///
-/// <para><b>The word is a CONNECTION word on both surfaces, and that is deliberate.</b> #2457 kept collection
-/// freshness out of it — freshness bands its own row on the card, in its own vocabulary — because #2429 found
-/// the Darling viewer rendering one amber word for a stale collection AND for a metric breach with nothing
-/// telling them apart, which is the card @ehaar wrote in about in #2422. So nothing here takes a freshness
-/// argument, and it must not grow one: a green dot means the last connection check succeeded and says nothing
-/// about whether anything is being collected. <see cref="Headline"/> is where the reader is told that.</para>
+/// The status ladder and its two renderings (#2451, #2458), shared by the Overview card and the sidebar row's dot
+/// (<c>ServerConnection.DotStatus</c>). The word is a connection word: green means the last connection check succeeded and says
+/// nothing about collection, which bands its own card row (#2457, #2429). <see cref="Headline"/> tells the reader that.
 /// </summary>
 public static class ServerCardStatusRules
 {
@@ -534,10 +490,9 @@ public class ServerSummaryItem
     public int ServerId { get; set; }
 
     /// <summary>
-    /// True when this card is <paramref name="server"/>'s card. The card was loaded under the server's storage
-    /// server id (<see cref="RemoteCollectorService.GetServerId"/>), and that id is what identifies the server.
-    /// The host name does not: several monitored databases on one Azure SQL Database server share one
-    /// <see cref="ServerName"/> and differ only in database, so a name match picks the first of them for every card.
+    /// True when this card is <paramref name="server"/>'s card. The card was loaded under the server's storage server id
+    /// (<see cref="RemoteCollectorService.GetServerId"/>), not the host name, because several monitored databases on one Azure SQL
+    /// Database server share one <see cref="ServerName"/>.
     /// </summary>
     internal bool IsCardFor(ServerConnection server) =>
         ServerId == RemoteCollectorService.GetServerId(server);
@@ -589,21 +544,16 @@ public class ServerSummaryItem
     public double? OtherProcessCpuPercent { get; set; }
 
     /// <summary>
-    /// The <c>sample_time</c> of the CPU reading <see cref="CpuPercent"/> came from (#3282) — the monitored
-    /// server's LOCAL wall clock, and the shared engine's persistence-gate observation identity on a row that
-    /// has no <see cref="CpuSampleTimeUtc"/> (#3744). NOT display data. Distinct from
-    /// <see cref="LastCollectionTime"/>, which is the newest collection of anything and is what the
-    /// freshness band is computed from.
+    /// The <c>sample_time</c> of the CPU reading <see cref="CpuPercent"/> came from (#3282): the monitored server's local wall clock,
+    /// and the persistence gate's observation identity on a row with no <see cref="CpuSampleTimeUtc"/> (#3744). Not display data.
+    /// Distinct from <see cref="LastCollectionTime"/>, which is the newest collection of anything and drives the freshness band.
     /// </summary>
     public DateTime? CpuSampleTime { get; set; }
 
     /// <summary>
-    /// The same sample's instant in UTC — the row's <c>sample_time_utc</c> twin (Lite v63, #3730), null on a
-    /// row written before that rung. Where present it is the gate's observation identity in place of
-    /// <see cref="CpuSampleTime"/> (#3744); <c>MainWindow.AlertEngine</c> folds the pair as <c>twin ?? local</c>
-    /// when it builds the snapshot, the same rule Darling's <c>ReadLatestCpuAsync</c> applies, so both SKUs hand
-    /// the shared gate the same identity for the same row. Two properties rather than one pre-folded value so
-    /// this summary never holds a timestamp without saying which clock it is in.
+    /// The same sample's instant in UTC, the row's <c>sample_time_utc</c> twin (Lite v63, #3730), null on an older row. Where present
+    /// it is the gate's observation identity in place of <see cref="CpuSampleTime"/> (#3744): <c>MainWindow.AlertEngine</c> folds the
+    /// pair as <c>twin ?? local</c>, as Darling's <c>ReadLatestCpuAsync</c> does.
     /// </summary>
     public DateTime? CpuSampleTimeUtc { get; set; }
 
@@ -657,11 +607,9 @@ public class ServerSummaryItem
         }
     }
 
-    /// <summary>The CPU reading in the headline's words, with no gate on it: "64% (SQL 60%)", or "SQL CPU 60%" when the host
-    /// total is unknown (#7682: SQL Server on Linux before 2025 CU1 cannot report host CPU, so the figure is the SQL Server's own
-    /// and says so). <see cref="CpuDisplay"/> shows it only for a reading the card can stand behind; <see cref="StatusReason"/>
-    /// quotes it for an offline card too, because the reason is the card's own account of the numbers it holds and the tooltip
-    /// decides whether to show them (#8465).</summary>
+    /// <summary>The CPU reading in the headline's words, with no gate on it: "64% (SQL 60%)", or "SQL CPU 60%" when the host total is
+    /// unknown (#7682: SQL Server on Linux before 2025 CU1 cannot report host CPU). <see cref="CpuDisplay"/> shows it only for a
+    /// reading the card can stand behind, and <see cref="StatusReason"/> quotes it for an offline card too (#8465).</summary>
     private string CpuFigure =>
         !OtherProcessCpuPercent.HasValue ? $"SQL CPU {CpuPercent:F0}%" : $"{TotalCpuPercent:F0}% (SQL {CpuPercent:F0}%)";
     /// <summary>#8162: the CPU row's detail column, the host's other-process share ("Other: 5%"). Empty when the CPU figure is not shown
@@ -690,30 +638,19 @@ public class ServerSummaryItem
     public string DeadlockDisplay => ShowsNoLiveFigures ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
 
     /// <summary>
-    /// How old the newest collection_log row for this server is, banded by the SHARED
-    /// <see cref="ServerHealthClassifier.ClassifyFreshness"/> — the same Fresh / Stale / Offline /
-    /// NeverCollected ladder the Darling viewer bands, off the same <see cref="ServerHealthThresholds"/>
-    /// numbers, so the two SKUs cannot drift on when a collection has gone quiet (#2452).
-    ///
-    /// <para>NULL means nobody classified it. <see cref="ApplyCollectionFreshness"/> always produces a band
-    /// and every ServerSummaryItem the app builds goes through it, so null is unreachable in the shipped
-    /// app; a hand-built item can still produce one, which is why it is a named "not classified" rather
-    /// than a fall-through onto a band that would be a guess. It renders as the card's existing unknown
-    /// grey with no band word — exactly what this row rendered before it had a band.</para>
+    /// How old the newest collection_log row for this server is, banded by the shared <see cref="ServerHealthClassifier.ClassifyFreshness"/>
+    /// off the same <see cref="ServerHealthThresholds"/> as the Darling viewer (#2452).
+    /// <para>NULL means nobody classified it. <see cref="ApplyCollectionFreshness"/> always produces a band, so null only arises on a
+    /// hand-built item, and renders as the card's unknown grey with no band word.</para>
     /// </summary>
     public ServerFreshness? CollectionFreshness { get; set; }
 
     /// <summary>
-    /// Stamp <see cref="CollectionFreshness"/> from this card's own <see cref="LastCollectionTime"/>. Pure
-    /// over (last collection, registration, now): the instants are UTC (the DuckDB store is naive UTC and
-    /// <paramref name="nowUtc"/> is <see cref="DateTime.UtcNow"/>), so the subtraction inside the classifier
-    /// is a true elapsed time regardless of Kind. Stamped rather than computed on read so the band cannot
-    /// change between the row's brush binding and the tooltip that explains it.
-    ///
-    /// <para>#3967: the newest-collection read has no window, but the archive's retention bounds what it can
-    /// see (<see cref="RetentionService.OldestRetainedInstant"/>), so a server whose whole history has aged out
-    /// comes back null. Added before that instant, it bands Offline; added after it, or with no registration,
-    /// it keeps the ladder's never-collected reading. The same rule the Darling viewer and fleet card apply.</para>
+    /// Stamps <see cref="CollectionFreshness"/> from <see cref="LastCollectionTime"/> (all UTC). Stamped, not computed on read, so
+    /// the row brush and the tooltip agree.
+    /// <para>#3967: the newest-collection read stops at retention (<see cref="RetentionService.OldestRetainedInstant"/>), so a null
+    /// for a server added before that instant bands Offline. Added after it, or unregistered, it reads never-collected. The Darling
+    /// viewer and fleet card agree.</para>
     /// </summary>
     public void ApplyCollectionFreshness(DateTime nowUtc, DateTime? registeredAtUtc, bool attempted = false)
     {
@@ -727,21 +664,18 @@ public class ServerSummaryItem
     public bool HistoryAgedOut { get; private set; }
 
     /// <summary>
-    /// The clock of the server this card is for, stamped by the overview refresh: the server's own collected clock,
-    /// else its open tab's, else the machine's (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>),
-    /// the chain Alert History and Job History use. <see cref="LastCollectionDisplay"/> converts on it in Server
-    /// mode, so the card reads the same wall clock as that server's alert and job rows. Null on a hand-built item,
-    /// which then takes the machine's clock (#8645), never the active server tab's.
+    /// The clock of the server this card is for, stamped by the overview refresh: its collected clock, else its open tab's, else the
+    /// machine's (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>), the chain Alert History and Job History
+    /// use. <see cref="LastCollectionDisplay"/> converts on it in Server mode. Null on a hand-built item, which takes the machine's
+    /// clock (#8645), never the active server tab's.
     /// </summary>
     public ServerClock? Clock { get; set; }
 
     /// <summary>
-    /// The Last Collect time as the card words it: <paramref name="lastCollectionUtc"/> (naive UTC) in the selected
-    /// "Show timestamps in" mode on <paramref name="clock"/> (the same zone choice as the Alert History and Job History
-    /// rows), as "HH:mm:ss" when that wall time falls on today's date in the same zone, and with its date
-    /// ("yyyy-MM-dd HH:mm:ss") otherwise, so a collection from nine days ago does not read as one from this morning. In Server
-    /// Time each card is on its own server's clock, so the text ends with that clock's offset, "12:30:15 (UTC-08:00)"
-    /// (<see cref="ServerTimeHelper.WithServerZoneLabel"/>).
+    /// The Last Collect time as the card words it: <paramref name="lastCollectionUtc"/> (naive UTC) in the selected "Show timestamps
+    /// in" mode on <paramref name="clock"/>, as "HH:mm:ss" when that wall time is today's date in the same zone and with its date
+    /// otherwise. In Server Time each card is on its own server's clock, so the text ends with that clock's offset, "12:30:15
+    /// (UTC-08:00)" (<see cref="ServerTimeHelper.WithServerZoneLabel"/>).
     /// </summary>
     internal static string FormatLastCollect(DateTime lastCollectionUtc, TimeDisplayMode mode, ServerClock? clock, DateTime nowUtc)
     {
@@ -753,10 +687,8 @@ public class ServerSummaryItem
     }
 
     /// <summary>
-    /// The Last Collect row. Names its band in words when the collection is not current, because a colour
-    /// alone is what this row already had against it: it was a bare "HH:mm:ss" in the plain foreground
-    /// brush, so a timestamp from four hours ago looked exactly like one from four seconds ago and nothing
-    /// on the card asked anyone to read it (#2452).
+    /// The Last Collect row. Names its band in words when the collection is not current, so a timestamp from four hours ago does
+    /// not look like one from four seconds ago (#2452).
     /// </summary>
     public string LastCollectionDisplay
     {
@@ -782,10 +714,7 @@ public class ServerSummaryItem
     }
 
     /// <summary>
-    /// The Last Collect row's band brush — the row's own palette, alongside CPU / Blocking / Deadlocks,
-    /// rather than the neutral foreground it used to be painted in. NeverCollected is amber, never red: a
-    /// server that has not been collected yet is queued, not dead, and red there sent a 24-server field
-    /// report chasing a phantom scheduler bug on the viewer side (see
+    /// The Last Collect row's band brush. NeverCollected is amber, never red: a server not yet collected is queued, not dead (see
     /// <see cref="ServerFreshness.NeverCollected"/>). An unclassified band gets the card's unknown grey.
     /// </summary>
     public SolidColorBrush LastCollectionBrush => MakeBrush(CardStatus == ServerCardStatus.Disabled ? "#888888" : CollectionFreshness switch
@@ -798,16 +727,10 @@ public class ServerSummaryItem
     });
 
     /// <summary>
-    /// What the Last Collect row's band MEANS, for the tooltip that row carries.
-    ///
-    /// <para>The second sentence is the point of the wording rather than padding. #2429 found the Darling
-    /// viewer says the same word — "Warning" — for a stale collection and for a metric breach, with nothing
-    /// on the card telling them apart; that was the card @ehaar wrote in about (#2422). So Lite says which
-    /// axis it is about, in words, on the row the band is on. It is deliberately NOT folded into the status
-    /// word: see the note on <see cref="CardStatus"/>.</para>
-    ///
-    /// <para>The thresholds are read from <see cref="ServerHealthThresholds"/> rather than typed, so the
-    /// sentence cannot come to disagree with the band it is explaining.</para>
+    /// What the Last Collect row's band means, for that row's tooltip. It says which axis the band is about (collection freshness,
+    /// not a metric breach) because the Darling viewer says "Warning" for both (#2429, #2422), and it is not folded into the status
+    /// word (see <see cref="CardStatus"/>). The thresholds are read from <see cref="ServerHealthThresholds"/> so the sentence
+    /// cannot disagree with the band.
     /// </summary>
     public string? CollectionFreshnessTooltip => CardStatus == ServerCardStatus.Disabled
         ? "Data collection is off for this server, so Last Collect is the last collection before it was turned off, if there was one."
@@ -964,22 +887,10 @@ public class ServerSummaryItem
     private string StatusHeadline => CardStatus.Headline();
 
     /// <summary>
-    /// The metric rows that are not green, in the card's OWN display strings — "CPU 96% (SQL 90%), Deadlocks 2".
-    /// Assembled from the displays rather than from the underlying numbers so the sentence and the rows cannot
-    /// render differently, and gated on the same predicates the row brushes use so it cannot name a different
-    /// set of rows than the ones that are coloured. Empty when every row is green.
-    ///
-    /// <para>Memory is absent deliberately: the Memory row carries no severity brush on this card, so there is
-    /// no band to report. Inventing a threshold here would be the one thing this property exists to prevent —
-    /// a tooltip asserting something the rows underneath it do not.</para>
-    ///
-    /// <para>Last Collect joined the list when it gained a band (#2452), and it goes FIRST. It is the row
-    /// that says whether the other four can be believed at all: a card whose collection stopped four hours
-    /// ago is showing four-hour-old CPU, and reading "CPU 4%" before learning that is the wrong order to
-    /// meet the two facts in. It quotes <see cref="LastCollectionDisplay"/> verbatim, like every other part
-    /// here, so the clause and the row cannot render different things — and because that display already
-    /// carries the band word, the clause says which axis it is about without borrowing a metric's
-    /// vocabulary.</para>
+    /// The non-green metric rows in the card's display strings ("CPU 96% (SQL 90%), Deadlocks 2"), gated on the row brushes'
+    /// predicates so it names exactly the coloured rows. Empty when all are green. Memory has no severity brush, so it is absent.
+    /// <para>Last Collect goes first (#2452): it says whether the other rows can be believed.
+    /// <see cref="LastCollectionDisplay"/> is quoted verbatim.</para>
     /// </summary>
     public string StatusReason
     {
@@ -1019,12 +930,9 @@ public class ServerSummaryItem
     }
 
     /// <summary>
-    /// The Overview card's status tooltip (#2437, answering #2422 on Lite's surface): what the status word
-    /// means, what the metric rows say, and what to do next.
-    ///
-    /// <para>The metric line is omitted on an Offline card. Its Blocking and Deadlocks rows read "--" (#8304)
-    /// precisely because the numbers behind them are the last ones collected before the server went dark, so
-    /// demanding attention for them would contradict the card while the reader is looking at it.</para>
+    /// The Overview card's status tooltip (#2437, #2422): what the status word means, what the metric rows say, and what to do next.
+    /// <para>The metric line is omitted on an Offline card, whose Blocking and Deadlocks rows read "--" (#8304) because the numbers
+    /// are the last ones collected before the server went dark.</para>
     /// </summary>
     public string StatusTooltip
     {

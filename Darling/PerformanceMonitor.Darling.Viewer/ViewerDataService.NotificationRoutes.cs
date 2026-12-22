@@ -18,20 +18,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane writes to <c>config.config_notification_routes</c> (#3598, V131) — the sparse
-/// routes the Settings window's Notifications section authors beside the parent channel fields. Same
-/// discipline as <see cref="ViewerDataService"/>'s other write partials: public-const SQL (Darling.Tests pin
-/// the column parity with the service's <c>StoreConfigProvider.NotificationRoutesSelectSql</c>), bound
-/// <c>$N</c> parameters, routed through <see cref="ExecuteWriteAsync"/> so a read-only seat degrades to
-/// <see cref="ViewerReadOnlyException"/>. The V131 trigger bumps <c>config_version</c> on every statement
-/// here, so the running service re-reads the routes on its next sweep — no IPC.
+/// The viewer's writes to <c>config.config_notification_routes</c> (#3598, V131). SQL is public-const because
+/// Darling.Tests pin column parity with <c>StoreConfigProvider.NotificationRoutesSelectSql</c>. The V131 trigger bumps
+/// <c>config_version</c>, so the service re-reads routes on its next sweep.
 ///
-/// <para><b>The secret columns, and the read-only seat.</b> Four of the five destination columns are the
-/// same bearer secrets the parent row's are and are column-REVOKEd from the <c>viewer</c> role
-/// (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>), so a read-only seat reads the secret-free
-/// projection (<see cref="NotificationRoutesSelectNoSecretSql"/>) — <c>configured_channels</c>, the
-/// GENERATED presence column, says which channels each route sets without disclosing a value, which is
-/// what the read-only grid renders. An <c>admin</c> seat reads the full row and edits it.</para>
+/// <para>Four of the five destination columns are bearer secrets column-REVOKEd from the <c>viewer</c> role
+/// (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>), so a read-only seat reads
+/// <see cref="NotificationRoutesSelectNoSecretSql"/>, whose GENERATED <c>configured_channels</c> names the set
+/// channels without values.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -124,11 +118,11 @@ public sealed partial class ViewerDataService
 
     public const string NotificationRouteDeleteSql = NotificationRouteWriter.DeleteSql;
 
-    /// <summary>Which of the newer route columns the list reads (V229 severities, V233 report notice, V238 approval, V252 bot channel; #6928, #6979,
-    /// #7109, #7656). A probe that cannot tell (null: timed out, or a network blip) reads as "all present", as the People and Proposals reads do (#7208).
-    /// The connect gate already refuses a store below V238, so a null probe is a current store, and a failed read of it throws. Reading the older
-    /// statement instead would show every stored severity filter, report notice, approval setting and bot channel as its default, and the next save
-    /// would write those defaults over the real ones.</summary>
+    /// <summary>Which of the newer route columns the list reads (V229 severities, V233 report notice, V238 approval, V252 bot
+    /// channel; #6928, #6979, #7109, #7656). A probe that cannot tell (null: timed out) reads as "all present", as the People
+    /// and Proposals reads do (#7208). The connect gate refuses a store below V238, so a null probe is a current store. The
+    /// older statement would show every stored severity filter, report notice, approval setting and bot channel as its
+    /// default, and the next save would write those defaults over the real ones.</summary>
     internal static (bool Severities, bool ReportNotice, bool Approval, bool SlackBotChannel) RouteColumnsPresent(int? version) =>
         version is not int known
             ? (true, true, true, true)
@@ -209,11 +203,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Saves a route with its webhook destinations sealed (#5366) and returns its <c>route_id</c>. The save itself is
-    /// <see cref="NotificationRouteWriter.SaveAsync"/>, the one copy the MCP route tools share (#6231). <paramref name="stored"/> is the
-    /// row as read, for the values a blank box keeps; <paramref name="parent"/> is the settings row, which holds each channel's proxy.
-    /// #6274: the stored row's <c>ModifiedAtUtc</c> is the version this save expects (a route saved elsewhere since is refused, not
-    /// overwritten), and <paramref name="login"/> is the person, whose change to the route's agent level, limits, scope or match is journaled.
+    /// Saves a route with webhook destinations sealed (#5366) and returns its <c>route_id</c>, via
+    /// <see cref="NotificationRouteWriter.SaveAsync"/>, shared with the MCP route tools (#6231).
+    /// <paramref name="stored"/> is the row as read, for the values a blank box keeps. <paramref name="parent"/> is the
+    /// settings row, which holds each channel's proxy. The stored <c>ModifiedAtUtc</c> is the expected version, so a
+    /// route saved elsewhere since is refused, and <paramref name="login"/> is journaled for changes to the route's
+    /// agent level, limits, scope or match (#6274).
     /// </summary>
     public Task<int> SaveNotificationRouteSealedAsync(
         NotificationRouteRow typed, NotificationRouteRow? stored, NotificationRow parent, ViewerPasswordSealer? sealer,
@@ -347,12 +342,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The write-side validation the edit dialog also runs (#6231: the rules are <see cref="NotificationRouteWriter.Validate"/>, shared with
-    /// the MCP route tools), so a row the dialog accepts is a row the store accepts: a non-blank match (the V131 CHECK's twin), and at least one destination — a route with every
-    /// column empty inherits everything and would read in the grid as a configured route that does nothing. Since
-    /// V181 (#5750) it also refuses a route scoped to both a server and a tag, and the every-metric match
-    /// (<see cref="NotificationRoute.WildcardMatch"/>) on a route with no scope: the store's two CHECKs, said in words
-    /// before the statement runs.
+    /// The write-side validation the edit dialog also runs (rules in <see cref="NotificationRouteWriter.Validate"/>, shared
+    /// with the MCP route tools, #6231): a non-blank match (the V131 CHECK's twin), at least one destination (a route with every
+    /// column empty inherits everything and looks configured), and since V181 (#5750) no route scoped to both a server and a
+    /// tag, and no every-metric match (<see cref="NotificationRoute.WildcardMatch"/>) without a scope.
     /// </summary>
     public static string? ValidateNotificationRoute(NotificationRouteRow row)
     {
@@ -433,10 +426,10 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// A <c>config.config_notification_routes</c> row as the viewer authors and reads it (#3598) — the desired-state
-/// twin of the service's <see cref="NotificationRoute"/>. Empty destination = inherit the parent channel's;
-/// <see cref="ConfiguredChannels"/> is the store's GENERATED presence list, read back rather than derived so a
-/// read-only seat that cannot see the URLs still shows which channels a route sets.
+/// A <c>config.config_notification_routes</c> row as the viewer authors and reads it (#3598), the twin of the service's
+/// <see cref="NotificationRoute"/>. An empty destination inherits the parent channel's. <see cref="ConfiguredChannels"/> is
+/// the store's GENERATED presence list, read back so a read-only seat that cannot see the URLs still shows which channels a
+/// route sets.
 /// </summary>
 public sealed class NotificationRouteRow
 {
@@ -575,12 +568,10 @@ public sealed class NotificationRouteRow
     };
 
     /// <summary>
-    /// When the route was last saved (#4766, #6457). <see cref="ModifiedAtUtc"/> is the store's <c>modified_at</c>,
-    /// written as <c>now() AT TIME ZONE 'UTC'</c>, so it is one UTC instant. A route belongs to the whole fleet and no
-    /// one server, so "Server" display mode has no clock to apply: it used to apply the active server's offset and
-    /// showed a route saved at 10:07 UTC as 03:07. It reads as every fleet-wide window does
-    /// (<see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string)"/>): this machine's time in Local mode, UTC in
-    /// the others, always followed by the zone's name. Empty for a route that has not been stored yet.
+    /// When the route was last saved (#4766, #6457). <see cref="ModifiedAtUtc"/> is the store's <c>modified_at</c>, one UTC
+    /// instant. A route belongs to the whole fleet, so "Server" display mode has no clock to apply. It reads as every
+    /// fleet-wide window does (<see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string)"/>): this machine's time in Local
+    /// mode, UTC otherwise, followed by the zone's name. Empty for a route not yet stored.
     /// </summary>
     public string ModifiedDisplay => ModifiedAtUtc == default ? "" : ViewerTimeHelper.FormatFleetWide(ModifiedAtUtc, "yyyy-MM-dd HH:mm:ss");
 

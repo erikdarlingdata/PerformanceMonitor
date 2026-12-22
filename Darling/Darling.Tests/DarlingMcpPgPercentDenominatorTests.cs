@@ -343,6 +343,26 @@ public sealed class DarlingMcpPgPercentDenominatorTests
         Assert.DoesNotContain("was REACHED", whole.GetProperty("note").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>#12059 review: "(shared relations)" is a legal database name, so a target can return it beside the NULL-named
+    /// shared-relations row. Each keeps its own counters, and the read does not throw on the duplicate label.</summary>
+    [Fact]
+    public void DatabaseStats_ADatabaseNamedLikeTheSharedLabel_KeepsItsOwnCounters()
+    {
+        DarlingPgDatabaseReader.PgDatabaseRow Row(string? name) => Database(0) with { DatabaseName = name };
+        DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(string? name, long tupReturned) =>
+            new(name, null, null, tupReturned, null, null, null, null, null, null, null, null, null, null, null);
+
+        var page = DatabasePage(Row(DarlingPgDatabaseReader.SharedRelationsLabel), Row(null));
+        var root = Parse(DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson("srv", 24, page, limit: 5,
+            counters: [Counters(DarlingPgDatabaseReader.SharedRelationsLabel, 11), Counters(null, 22)]));
+
+        var databases = root.GetProperty("databases");
+        Assert.False(databases[0].GetProperty("is_shared_relations").GetBoolean());
+        Assert.Equal(11, databases[0].GetProperty("tup_returned").GetInt64());
+        Assert.True(databases[1].GetProperty("is_shared_relations").GetBoolean());
+        Assert.Equal(22, databases[1].GetProperty("tup_returned").GetInt64());
+    }
+
     /// <summary>The window figures are NOT recomputed from the rows: a page handed window totals that disagree
     /// with its rows reports what it was handed. A projection that summed the rows would fail this.</summary>
     [Fact]

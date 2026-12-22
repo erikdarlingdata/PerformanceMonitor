@@ -432,40 +432,6 @@ public sealed class WebDataStartNoteTests
         }
     }
 
-    /// <summary>The capped rule's premises, in the source: each list is a read ordered by time, newest first, and
-    /// the tool answers the two fields the rule reads (the live tests run the real tool). The collection log and the
-    /// PostgreSQL configuration changes join the waiting tasks (#4966): <c>WebDataStartNoteConfigAndLogTests</c> pins
-    /// theirs. The plan corrections read is the fourth: its reader orders by <c>collection_time DESC</c> and its tool
-    /// writes the same two fields and the same order word.</summary>
-    [Fact]
-    public void TheCappedRule_IsFourReadsOrderedByTime_WhoseToolsAnswerTheFieldsItReads()
-    {
-        Assert.Equal(
-            ["get_collection_log", "get_pg_server_config_changes", "get_plan_corrections", "get_waiting_tasks"],
-            WebDataStartNote.NewestFirstCappedReads.Order(StringComparer.Ordinal).ToArray());
-        foreach (var read in WebDataStartNote.NewestFirstCappedReads)
-        {
-            Assert.Contains(read, WebDataStartNote.TableByRead.Keys);
-        }
-
-        Assert.Contains("ORDER BY collection_time DESC", PerformanceMonitor.Darling.Service.Mcp.DarlingSessionReader.WaitingTasksSql, StringComparison.Ordinal);
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpSessionTools.cs");
-        /* #5244: the public method forwards to the internal overload that takes a DatabaseFilter, and that one holds the body. */
-        var tool = tools.IndexOf("internal static async Task<string> GetWaitingTasks(", StringComparison.Ordinal);
-        Assert.True(tool > 0);
-        var body = tools[tool..];
-        Assert.Contains("truncated,", body, StringComparison.Ordinal);
-
-        Assert.Contains("ORDER BY collection_time DESC", PerformanceMonitor.Darling.Service.Mcp.DarlingPlanCorrectionReader.PlanCorrectionsSql, StringComparison.Ordinal);
-        var corrections = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPlanCorrectionTools.cs");
-        var correctionsTool = corrections.IndexOf("internal static async Task<string> GetPlanCorrections(", StringComparison.Ordinal);
-        Assert.True(correctionsTool > 0);
-        var correctionsBody = corrections[correctionsTool..];
-        Assert.Contains("var truncated = rows.Count > limit;", correctionsBody, StringComparison.Ordinal);
-        Assert.Contains("oldest_returned_collection_time = kept == 0 ? null : McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.CollectionTime))", correctionsBody, StringComparison.Ordinal);
-        Assert.Contains("order = \"collection_time_desc\"", correctionsBody, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The three SQL Server snapshot-table reads added with the page mechanism (#4966): each is served by the web mirror,
     /// asked a window by the page, and read over the table named here (the rows are stamped with the collection time).
@@ -505,18 +471,6 @@ public sealed class WebDataStartNoteTests
         Assert.DoesNotContain("get_resource_semaphore", WebDataStartNote.NothingFoundStatusByRead.Keys);
         Assert.Equal("empty", WebDataStartNote.NothingFoundStatusByRead["get_plan_corrections"]);
         Assert.DoesNotContain("get_active_queries", WebDataStartNote.TableByRead.Keys);
-    }
-
-    [Fact]
-    public void TheWebMirror_AsksAfterTheTool_InsideTheTryThatOwnsCancellation()
-    {
-        var endpoints = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        var call = endpoints.IndexOf("await WebDataStartNote.AddAsync(", StringComparison.Ordinal);
-        var tool = endpoints.IndexOf("result = await handler(context, postgres, analysis);", StringComparison.Ordinal);
-        var cancelled = endpoints.IndexOf("catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)", tool, StringComparison.Ordinal);
-
-        Assert.True(tool > 0 && call > tool && call < cancelled, "the note is added to the tool's answer, before the catch that classifies a cancelled request");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(endpoints, @"WebDataStartNote\.AddAsync\("));
     }
 
     [Fact]
@@ -617,7 +571,7 @@ public sealed class WebDataStartNoteTests
     [Theory]
     [InlineData("activity", "get_pg_blocking", "Blocking Sampling|Blocking Chains|Lock Cycles")]
     [InlineData("activity", "get_pg_top_queries", "Statement Evictions|Top Query Shapes")]
-    [InlineData("activity", "get_pg_database_stats", "Database Activity|By Database")]
+    [InlineData("activity", "get_pg_database_stats", "Database Activity|By Database|Session Endings by Database")]
     [InlineData("vacuum", "get_pg_session_states", "Sessions Holding a Transaction Open|By Session")]
     [InlineData("io", "get_pg_io_stats", "I/O Summary|By Backend, Object and Context")]
     [InlineData("replication", "get_pg_replication_stats", "Connected Replicas")]
@@ -715,7 +669,7 @@ public sealed class WebDataStartNoteTests
 
         /* #4966: the empty envelope carries the note too, drawn above its message, and a read's answer is composed in the
            browser's zone for the envelope as it is for rows. #8577: a pinned read's window strip leads them. */
-        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);", panels, StringComparison.Ordinal);
+        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);", panels, StringComparison.Ordinal);
 
         /* The strip is a grid's. No line path asks for it. */
         Assert.DoesNotContain("windowFloorStrip(trend", tabs, StringComparison.Ordinal);

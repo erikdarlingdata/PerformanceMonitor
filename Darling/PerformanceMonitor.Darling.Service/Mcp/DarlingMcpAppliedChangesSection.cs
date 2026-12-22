@@ -23,12 +23,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10536: the applied-change keys of <c>get_change_watches</c>: <c>applied_changes</c> (a server's recorded applied changes, newest applied
-/// time first, at most <see cref="PageSize"/>), <c>applied_classes</c> (per change class over the whole store, its record: recorded, measured, the median delivered share of the
-/// ceiling and far_below) and
-/// <c>applied_note</c>, and <c>applied_suggestions</c> (the server's recent manual plan forces offered as records, with the record call's
-/// arguments; nothing is written). Nothing is computed here: each entry shows what the hourly applied-change pass wrote. The keys take at
-/// most <see cref="CapBytes"/> of the reply, cut first, suggestions before applied changes, and control servers are counted, never named.
+/// #10536: the applied-change keys of <c>get_change_watches</c>: <c>applied_changes</c> (a server's recorded applied changes, newest first,
+/// at most <see cref="PageSize"/>), <c>applied_classes</c> (per change class over the whole store: recorded, measured, the median delivered
+/// share of the ceiling and far_below), <c>applied_note</c>, and <c>applied_suggestions</c> (the server's recent manual plan forces offered
+/// as records, with the record call's arguments, writing nothing). Each entry shows what the hourly applied-change pass wrote.
+/// The keys take at most <see cref="CapBytes"/> of the reply, cut first, suggestions before applied changes. Control servers are counted, never named.
 /// </summary>
 internal static class DarlingMcpAppliedChangesSection
 {
@@ -60,17 +59,16 @@ internal static class DarlingMcpAppliedChangesSection
 
     /// <summary>
     /// #10536: the server's plan forces offered as applied-change records: every one the read kept (newest capture first), the offerable
-    /// forces in the whole window (#11185), the window's count left out for a missing query hash, the server name the record tool takes,
-    /// and the reason when the read failed (then nothing else).
+    /// forces in the whole window (#11185), the count left out for a missing query hash, the server name the record tool takes, and the
+    /// reason when the read failed (then nothing else).
     /// </summary>
     internal sealed record Suggestions(
         IReadOnlyList<PerfCastPlanForceCandidate> Offered, int OfferableTotal, int WithoutHash, string ServerName, string? UnavailableReason = null);
 
     /// <summary>
-    /// Reads one page of the server's rows from <paramref name="offset"/>, the store's class counts, which are read whether or not this
-    /// server has a row, and the server's suggested records as of <paramref name="nowUtc"/>. A store with no applied-change table (below
-    /// V346) or a login with no SELECT on it answers a section that names the reason, so the watches still answer. A failed suggestions
-    /// read marks only the suggestions unavailable.
+    /// Reads one page of the server's rows from <paramref name="offset"/>, the store's class counts (read whether or not this server has a
+    /// row), and the suggested records as of <paramref name="nowUtc"/>. A store with no applied-change table (below V346) or a login with no
+    /// SELECT on it answers a section naming the reason, so the watches still answer. A failed suggestions read marks only the suggestions unavailable.
     /// </summary>
     internal static async Task<Read> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, int offset, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -137,10 +135,10 @@ internal static class DarlingMcpAppliedChangesSection
     }
 
     /// <summary>
-    /// The candidates offered as suggested records, every one the read took: its SQL leaves out the AUTO forces (automatic plan correction,
-    /// SQL Server's action) and the NONE forces (an unforce) by <see cref="ChangeWatchPlanForcing.Parse"/>'s rule, so each candidate's
-    /// forcing type is MANUAL or unknown, and it leaves out the recorded forces and the forces without a query hash, all before its limit,
-    /// and takes both counts over the whole window from the same test (#11185, #11188). Nothing is filtered here.
+    /// The candidates offered as suggested records. The SQL leaves out the AUTO forces (automatic plan correction) and NONE forces (an
+    /// unforce) by <see cref="ChangeWatchPlanForcing.Parse"/>'s rule, so each candidate is MANUAL or unknown. It also leaves out recorded
+    /// forces and forces without a query hash, before its limit, and counts both over the whole window from the same test (#11185, #11188).
+    /// Nothing is filtered here.
     /// </summary>
     internal static Suggestions Pick(PerfCastPlanForceSuggestions read, string serverName)
     {
@@ -271,16 +269,16 @@ internal static class DarlingMcpAppliedChangesSection
             node["applied_changes_left_out"] = leftOut;
             node["applied_next_offset"] = offset + keep;
             node["applied_budget_note"] = string.Create(CultureInfo.InvariantCulture,
-                $"applied_changes holds {keep:#,0} of the {total - offset:#,0} applied changes from applied_offset {offset:#,0} (at most {PageSize} per call, newest applied_at first, held to {CapBytes:#,0} bytes), so {leftOut:#,0} were left out. Call get_change_watches with applied_offset {offset + keep} to read the next ones.");
+                $"applied_changes holds {keep:#,0} of the {total - offset:#,0} applied changes from applied_offset {offset:#,0} (at most {PageSize} per call, newest applied_at first, held to {CapBytes:#,0} bytes), so {leftOut:#,0} {CountText.WasOrWere(leftOut)} left out. Call get_change_watches with applied_offset {offset + keep} to read the next ones.");
         }
 
         return node;
     }
 
     /// <summary>
-    /// #10536: one class's record over the store: its counts, the median delivered fraction over its changes measured with an effect
-    /// number and a ceiling above 0, <c>far_below</c> (<see cref="PerfCastAppliedClassRecord.FarBelow"/>) and a sentence in those numbers.
-    /// The median is the record's, rounded where it is read, so far_below, median_delivered_fraction and the sentence use one value.
+    /// #10536: one class's record over the store: its counts, the median delivered fraction over its changes measured with an effect number
+    /// and a ceiling above 0, <c>far_below</c> (<see cref="PerfCastAppliedClassRecord.FarBelow"/>) and a sentence in those numbers.
+    /// The median is rounded where it is read, so all three use one value.
     /// </summary>
     internal static JsonObject ClassEntry(PerfCastAppliedClassRecord record)
     {

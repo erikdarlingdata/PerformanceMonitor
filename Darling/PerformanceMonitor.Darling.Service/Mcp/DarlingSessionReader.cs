@@ -16,22 +16,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the session MCP tools (<see cref="DarlingMcpSessionTools"/>) — the SAME
-/// collected data Lite's <c>McpSessionTools</c> / <c>McpWaitTools</c> and the viewer read, adapted here
-/// so the MCP host never references the WPF viewer project. Each is a STORED read (no live
-/// monitored-server hit) keyed by <c>server_id</c>.
-///
-/// <para>
-/// get_session_stats reads the LATEST per-application snapshot from <c>v_session_stats</c> (Lite's
-/// <c>GetLatestSessionStatsAsync</c> — the store-faithful per-<c>program_name</c> shape, NOT the
-/// Dashboard's server-wide <c>session_summary_stats</c> summary; where the two diverge slices 1+2 follow
-/// Lite). get_active_queries reads the <c>query_snapshots</c> base table over the window (the viewer's
-/// <c>LatestQuerySnapshotsSql</c>). get_waiting_tasks reads the <c>waiting_tasks</c> BASE table (there is
-/// no <c>v_waiting_tasks</c> passthrough view — the base table has existed since V1, and the viewer's
-/// trend reads hit it directly the same way); <c>resource_description</c> is stored but the collector
-/// writes it NULL ("no longer collected"). Every SQL string is a public const so Darling.Tests can pin the
-/// dialect + columns without a live Postgres.
-/// </para>
+/// Service-side reads for the session MCP tools (<see cref="DarlingMcpSessionTools"/>), over the same collected data as Lite, so the
+/// MCP host never references the WPF viewer project. All are stored reads keyed by <c>server_id</c>.
+/// <para>get_session_stats reads the latest per-application snapshot from <c>v_session_stats</c>. get_active_queries and
+/// get_waiting_tasks read base tables (there is no <c>v_waiting_tasks</c>). The collector writes <c>resource_description</c> NULL.
+/// SQL strings are public consts so tests can pin them without a live Postgres.</para>
 /// </summary>
 internal static class DarlingSessionReader
 {
@@ -109,12 +98,10 @@ internal static class DarlingSessionReader
     /* ─────────────────────────── active queries (query snapshots over the window) ─────────────────────────── */
 
     /// <summary>
-    /// The row test that makes a snapshot row part of the population, over a row alias and the alias of its left join to the head
-    /// blockers (<see cref="HeadBlockersCte"/>): the WAITFOR trim, then the database, query tag, blocking_only, wait_type and
-    /// include-monitor filters at $5, $6, $7 and $8. The row read, its count, its blocker probe and the snapshot list all take their
-    /// rows through this one text, so a snapshot the picker lists (#6302) holds exactly the rows the table then shows.
-    /// A monitor session that heads a blocking chain stays, as a WAITFOR head does: a monitor query that blocks has to be findable,
-    /// and its victim's blocker is then named instead of reading as filtered. A NULL program name is never hidden (#7573).
+    /// The row test for a snapshot row's membership in the population: the WAITFOR trim, then the database, query tag, blocking_only,
+    /// wait_type and include-monitor filters ($5 to $8). The row read, count, blocker probe and snapshot list share this text, so a listed
+    /// snapshot holds exactly the table's rows (#6302). A monitor or WAITFOR session heading a chain stays. NULL program names are never
+    /// hidden (#7573).
     /// </summary>
     private static string PopulationPredicate(string row, string head) => $$"""
         ({{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
@@ -126,9 +113,8 @@ internal static class DarlingSessionReader
         """;
 
     /// <summary>
-    /// The (capture, session) pairs some OTHER session in the SAME capture points at, over the window at $1, $2 and $3: keys only, with
-    /// no query text, so the set stays small beside the window's wide rows. A session naming itself is not its own victim. Materialized
-    /// so the row read, its count and its blocker probe read one copy rather than each deriving the DISTINCT again.
+    /// The (capture, session) pairs some other session in the same capture points at, over the window at $1, $2 and $3. Keys only, so the set stays small beside the
+    /// window's wide rows. A session naming itself is not its own victim. Materialized so the row read, its count and its blocker probe share one copy.
     /// </summary>
     private const string HeadBlockersCte = """
         heads AS MATERIALIZED (
@@ -143,11 +129,9 @@ internal static class DarlingSessionReader
         """;
 
     /// <summary>
-    /// The snapshot list's population (#6302, #9148): <c>window_rows</c> (the server's snapshots in $2..$3), the head blockers, and
-    /// <c>population</c> (the row test above). The list keeps only the capture time and a count, but <c>window_rows</c> is read by
-    /// three CTEs, so left to the planner's default it materializes every row of the window with all of its columns, the query text
-    /// among them, and a week of that spills to temp files before a count is taken. Inlined, each read takes only the columns it uses,
-    /// the text is decompressed once for the trim, and nothing spills.
+    /// The snapshot list's population (#6302, #9148): <c>window_rows</c> (the server's snapshots in $2..$3), the head blockers, and <c>population</c> (the row test above).
+    /// The list needs only the capture time and a count, but three CTEs read <c>window_rows</c>, so the planner's default materializes every row with all its
+    /// columns, query text included, and a week of that spills to temp files. Inlined, each read takes only the columns it uses and the text is decompressed once for the trim.
     /// </summary>
     private static readonly string ActiveQuerySnapshotsPopulationCtes = PopulationCtes();
 
@@ -213,61 +197,19 @@ internal static class DarlingSessionReader
         """;
 
     /// <summary>
-    /// The captured query snapshots over the window — the viewer's <c>LatestQuerySnapshotsSql</c> projected
-    /// to the columns Lite's get_active_queries surfaces, from the base <c>query_snapshots</c> table (the
-    /// viewer reads base here too). granted_query_memory_gb is <c>numeric(18,2)</c> → double precision.
-    /// $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 database filter (<c>text[]</c>, NULL = all; #5245), $6 blocking_only,
-    /// $7 wait_type filter (NULL = all; #5235).
-    ///
-    /// <para><b>The database predicate is the list form (#5245).</b> <see cref="DatabaseFilter.Clause"/> on <c>w.database_name</c>
-    /// at $5, so one name and several names are the same statement text; <see cref="DatabaseFilter.Parameter"/> binds the set.
-    /// This read has ONE tier (the base <c>query_snapshots</c> table), so the clause is in the one place the filter belongs: the
-    /// population, which also feeds <c>blocker_in_population</c>, so a head blocker outside the set stays off the page.</para>
-    ///
-    /// <para><b>Every filter is part of the query (#3541 A13).</b> The filters are predicates on the same statement, so
-    /// <c>population_count</c> is the count of the FILTERED rows and the page is the newest of them, and the cap is the
-    /// caller's, fetched at <c>limit + 1</c> so truncation is observed rather than inferred.</para>
-    ///
-    /// <para><b>Nothing wide is held (#10110).</b> The count is its own aggregate (<c>matched_count</c>) over the population
-    /// predicate, not a <c>COUNT(*) OVER ()</c> beside the rows: a window aggregate keeps every matched row, query text
-    /// among them, in a tuplestore until the count is known, and a wide window passes the store's <c>temp_file_limit</c>
-    /// (53400). The page is a plain top-N sort over the base table with the same predicate, and it holds keys only: its output is <c>collection_time</c>
-    /// and <c>collection_id</c>, the id the collector stamps on every row, and the sort carries the three further sort columns beside them. The head-blocker flag is not in the page:
-    /// <c>is_head_blocker</c> is computed in the outer scan's join to <c>heads</c>. So the sort keeps at most the
-    /// newest <c>$4</c> narrow keys, however the scan feeds it and however wide the query text is. The page's columns are then read
-    /// for those rows in one more scan of the same window: the page's keys are an <c>InitPlan</c> array (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound,
-    /// so the scan keeps the window's chunk exclusion and holds no join to the page. A per-row lookup of the page's keys is the shape this read does not take: over compressed chunks every probe decompresses a
-    /// batch, and the planner prices each at the same cost whatever the chunk is. The population text repeats on the scan, so the array test runs on the page's rows and the boundary capture's, and the
-    /// scan's sort holds exactly the page's rows. The two blocker flags are probes of the base table made for those rows alone, after the cap.
-    /// The head-blocker set is the one materialized CTE and holds keys only. The outer <c>ORDER BY</c> keeps the page in order
-    /// and its <c>LIMIT</c> repeats the cap on the statement's own tail. The rows, their order and the counts are the
-    /// same as a window aggregate over the whole population. Ties on the capture time and CPU break on session and request id,
-    /// so a page is the same page on every read.</para>
-    ///
-    /// <para><b>Head blockers are never stripped (#3541 A13).</b> The WAITFOR trim exists to drop the idle
-    /// shells a monitoring session leaves in dm_exec_requests, but the classic head blocker IS a session
-    /// sitting in <c>WAITFOR</c> with an open transaction — and this read dropped it while its victims'
-    /// <c>blocking_session_id</c> pointed at the session that was no longer on the page. A row is kept
-    /// whatever its text when some row in the SAME capture names it as its blocker. Same capture, not same
-    /// window: session ids are reused, so "any row in the window points at this session id" would resurrect
-    /// unrelated sessions from other snapshots, which is what the old C# arm did.</para>
-    ///
-    /// <para><b>The two blocker-presence flags.</b> <c>blocker_in_capture</c>: the victim's blocker had a row
-    /// in the same capture at all — FALSE is the other classic head blocker, a session idle in an open
-    /// transaction, which sys.dm_exec_requests never lists and so was never captured; the tool says so on the
-    /// row rather than leaving a dangling id. <c>blocker_in_population</c>: the blocker also passes the
-    /// caller's own filters (a head blocker in another database under a <c>database_name</c> filter does
-    /// not) — the caller asked for that database, so the row is honoured and the victim says its blocker was
-    /// filtered. A blocker that passes both but falls past the page is detected by the tool, which has the
-    /// page.</para>
-    ///
-    /// <para><b>The wait_type filter (#5235)</b> is a population predicate beside <c>database_name</c>, so
-    /// <c>population_count</c> and <c>LIMIT</c> see it and it ANDs with the other filters. It matches the request's
-    /// OWN wait at the capture (<c>query_snapshots.wait_type</c>; a NULL wait never matches), by exact name with
-    /// the case ignored: one equality, so a <c>%</c> or <c>_</c> in the input is literal. Case is ignored because a
-    /// case miss would read as a true <c>empty</c>. The stored value may carry the trailing space an older
-    /// collector wrote, so the match takes the name with and without one. A head blocker on another
-    /// wait leaves the page, and its victims say <c>blocker_not_shown = filtered</c> (the database filter's rule).</para>
+    /// Captured query snapshots over the window, from the base <c>query_snapshots</c> table. $1 server_id, $2/$3 window (naive UTC),
+    /// $4 row cap, $5 databases (<c>text[]</c>, NULL = all, #5245), $6 blocking_only, $7 wait_type (NULL = all, #5235).
+    /// <para>Every filter is in the statement (#3541), so <c>population_count</c> counts filtered rows. The cap is fetched at
+    /// <c>limit + 1</c> to observe truncation. Ties break on session and request id.</para>
+    /// <para>#10110: nothing wide is held. The count is its own aggregate, not <c>COUNT(*) OVER ()</c>, which keeps every row in a
+    /// tuplestore and hits <c>temp_file_limit</c> (53400). The page is a top-N sort of keys only, and a second scan reads the columns
+    /// with the keys as an <c>InitPlan</c> array and a time lower bound, keeping chunk exclusion without per-row decompression.</para>
+    /// <para>Head blockers are never stripped: the classic one is in <c>WAITFOR</c> with an open transaction, so a row named as a blocker
+    /// in the SAME capture is kept (session ids are reused across captures).</para>
+    /// <para><c>blocker_in_capture</c> is FALSE when the blocker has no row there (idle in an open transaction), and
+    /// <c>blocker_in_population</c> is FALSE when it fails the caller's filters.</para>
+    /// <para>wait_type matches the request's own wait exactly, case ignored, <c>%</c> and <c>_</c> literal, with and without a trailing
+    /// space that some stored rows carry.</para>
     /// </summary>
     public static readonly string ActiveQueriesSql = $$"""
         WITH {{HeadBlockersCte}},
@@ -402,11 +344,10 @@ internal static class DarlingSessionReader
     public sealed record ActiveQueriesPage(List<ActiveQueryRow> Rows, long PopulationCount);
 
     /// <summary>
-    /// The newest <paramref name="cap"/> snapshots over the window that pass the filters, with the filtered
-    /// population's count (#3541 A13). Callers detecting truncation pass <c>limit + 1</c> and read the extra
-    /// row as the signal. <paramref name="databaseName"/> null = every database; <paramref name="blockingOnly"/>
-    /// keeps victims and the head blockers of victims in the same capture; <paramref name="waitType"/> null = every
-    /// wait (#5235), else only the rows waiting on that wait type at the capture, any case. One database name, as <see cref="DatabaseFilter.One"/>.
+    /// The newest <paramref name="cap"/> snapshots over the window that pass the filters, with the filtered population's count (#3541 A13). Callers detecting truncation
+    /// pass <c>limit + 1</c> and read the extra row as the signal. <paramref name="databaseName"/> null = every database. <paramref name="blockingOnly"/> keeps victims
+    /// and the head blockers of victims in the same capture. <paramref name="waitType"/> null = every wait (#5235), else only rows waiting on that wait type at the capture,
+    /// any case. One database name, as <see cref="DatabaseFilter.One"/>.
     /// </summary>
     #pragma warning disable CA1068 // #7573: includeMonitor trails the token on purpose; putting it before would shift every positional caller
     public static Task<ActiveQueriesPage> GetActiveQueriesAsync(
@@ -492,11 +433,9 @@ internal static class DarlingSessionReader
     }
 
     /// <summary>
-    /// The snapshot list (#6302): one row per distinct <c>collection_time</c> in the population (the same one the row read above sees,
-    /// so the WAITFOR trim and the database, blocking_only and wait_type filters apply), newest first, with the rows each holds.
-    /// A snapshot is a capture instant, and the row read's cap is on ROWS, not captures: a busy hour's 50-row page can hold two
-    /// snapshots and hide the rest, so the web's picker cannot be built from that page. $4 caps the snapshots; <c>snapshot_count</c>
-    /// is the population's whole count above the cap (the #3613 idiom).
+    /// The snapshot list (#6302): one row per distinct <c>collection_time</c> in the population (the row read's own, so the WAITFOR trim and the database, blocking_only
+    /// and wait_type filters apply), newest first, with the rows each holds. The row read's cap is on rows, not captures: a busy hour's 50-row page can hold two snapshots
+    /// and hide the rest, so the web's picker cannot be built from that page. $4 caps the snapshots. <c>snapshot_count</c> is the population's whole count above the cap (the #3613 idiom).
     /// </summary>
     public static readonly string ActiveQuerySnapshotsSql = $$"""
         {{ActiveQuerySnapshotsPopulationCtes}}
@@ -558,33 +497,13 @@ internal static class DarlingSessionReader
     /* ─────────────────────────── waiting tasks (base table over the window) ─────────────────────────── */
 
     /// <summary>
-    /// The recently-captured waiting tasks over the window — the base <c>waiting_tasks</c> table (there is no
-    /// <c>v_waiting_tasks</c> view), newest first then longest wait. resource_description is stored but always
-    /// NULL (the collector no longer collects it). $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the databases as one
-    /// <c>text[]</c> (#5244, <see cref="DatabaseFilter.Clause"/>): SQL NULL is every database, otherwise only the named databases'
-    /// rows. The predicate sits in the WHERE, ahead of the cap, so the page is the newest N of the chosen databases.
-    ///
-    /// <para><b>One row per session and wait type (#5633 item 18).</b> The collector stores one row per waiting TASK (thread), so a
-    /// parallel query's exchange waits came back as dozens of identical-looking rows, all blocked by their own session id.
-    /// The read rolls the threads of one session and wait type up within a snapshot: <c>thread_count</c> says how many, the
-    /// duration is the longest, and a blocker equal to the session itself is not reported as a blocker (it is the query's own
-    /// threads waiting on each other) but flagged <c>intra_query_parallelism</c>. A different session blocking any of the threads
-    /// is kept as <c>blocking_session_id</c>. The cap applies to the rolled-up rows.</para>
-    ///
-    /// <para><b>The row is one thread's wait, not a blend (#5633 review L-a).</b> <c>wait_duration_ms</c>, <c>resource_description</c>
-    /// and <c>blocking_session_id</c> all come from the LONGEST-waiting thread of the group (an ordered <c>array_agg</c>), where they used
-    /// to be three independent <c>MAX</c>es: the alphabetically greatest resource text printed beside another thread's duration, and
-    /// a lower-numbered second blocker was hidden. When that thread waits on its own session (parallelism) the blocker is the
-    /// longest-waiting thread blocked by another session, so a real blocker is never dropped. <c>blocking_session_ids</c> lists every
-    /// distinct blocker other than the session itself, only when the threads have more than one.</para>
-    ///
-    /// <para><b>The wait type is grouped and projected trimmed (#5633 review).</b> Rows written before #4884 carry a trailing space
-    /// (<c>'LCK_M_X '</c>), and a raw <c>GROUP BY wait_type</c> split one wait into two rows; <c>rtrim(wait_type)</c> is what Lite and
-    /// <c>ViewerDataService.BlockingTrends</c> already group on.</para>
-    ///
-    /// <para>The cap is a PARAMETER, not a literal (#3541 A3). It was <c>LIMIT 500</c> under a tool that
-    /// advertised <c>limit</c>, applied it with <c>Take(limit)</c>, and then published a bare envelope with no
-    /// window, no count and no bound — so a caller could not tell thirty tasks from thirty of five thousand.</para>
+    /// Recent waiting tasks over the window, newest first then longest wait. $1 server_id, $2/$3 window (naive UTC), $4 row cap,
+    /// $5 databases as <c>text[]</c> (#5244, SQL NULL = all), filtered ahead of the cap (#3541).
+    /// <para>One row per session and wait type per snapshot (#5633): <c>thread_count</c>, the longest duration. A self-blocker is flagged
+    /// <c>intra_query_parallelism</c>, not reported. Duration, resource and blocker come from the longest-waiting thread (ordered
+    /// <c>array_agg</c>), since independent <c>MAX</c>es would mix threads. A real blocker from another thread is never dropped, and
+    /// <c>blocking_session_ids</c> lists them when there is more than one.</para>
+    /// <para>The wait type is grouped trimmed, since some stored rows carry a trailing space (#4884).</para>
     /// </summary>
     public static readonly string WaitingTasksSql = $$"""
         SELECT

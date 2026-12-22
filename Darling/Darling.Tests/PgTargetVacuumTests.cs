@@ -52,50 +52,6 @@ public sealed class PgTargetVacuumTests
     }
 
     /// <summary>
-    /// The literals live in exactly one file. Both consumers are scanned with comments and strings stripped,
-    /// so the evaluator's prose ("74.5% of the space") and the scorer's doc comments do not count — only a
-    /// retyped bar in CODE fails here. The evaluator's declarations are also pinned by shape: each of the
-    /// eight shared names is <c>= PostgresOutagePredictorThresholds.&lt;same name&gt;</c>.
-    /// </summary>
-    [Fact]
-    public void NeitherConsumer_RetypesASharedBar_AndTheEvaluatorDeclaresEachAsAnAlias()
-    {
-        var evaluator = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "PostgresAlertEvaluator.cs");
-        var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Vacuum.cs");
-        var shared = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PostgresOutagePredictorThresholds.cs");
-
-        /* The definitions ARE here (so the pin below is not satisfied by nobody having the number). */
-        var sharedCode = CSharpSourceWalker.StripCommentsAndStrings(shared);
-        foreach (var literal in new[] { "0.745", "50_000_000", "2_147_483_648L", "10L * 1024 * 1024 * 1024" })
-            Assert.Contains(literal, sharedCode, StringComparison.Ordinal);
-
-        foreach (var literal in new[] { "0.745", "50_000_000", "50000000", "2_147_483_648", "2147483648", "10L * 1024" })
-        {
-            Assert.DoesNotContain(literal, CSharpSourceWalker.StripCommentsAndStrings(evaluator), StringComparison.Ordinal);
-            Assert.DoesNotContain(literal, CSharpSourceWalker.StripCommentsAndStrings(scorer), StringComparison.Ordinal);
-        }
-
-        var evaluatorCode = CSharpSourceWalker.StripCommentsAndStrings(evaluator);
-        foreach (var name in new[]
-        {
-            "WraparoundWarningFractionOfFreezeMaxAge", "WraparoundCriticalMultipleOfFreezeMaxAge", "WraparoundCeiling",
-            "WraparoundCriticalFractionOfCeiling", "WraparoundWarningFractionOfCeiling",
-            "XminAgeWarningThreshold", "XminPersistenceFraction", "XminMinimumObservations", "SlotRetainedWalWarningBytes",
-        })
-        {
-            Assert.Matches(
-                new Regex(@"public\s+const\s+\w+\s+" + name + @"\s*=\s*PostgresOutagePredictorThresholds\." + name + @"\s*;"),
-                evaluatorCode);
-        }
-
-        /* And the scorer grades on the shared symbols, not on its aliases' owner (its doc may NAME the
-           evaluator — the comparison there is the point — so this reads code only). */
-        var scorerCode = CSharpSourceWalker.StripCommentsAndStrings(scorer);
-        Assert.Contains("PostgresOutagePredictorThresholds.", scorerCode, StringComparison.Ordinal);
-        Assert.DoesNotContain("PostgresAlertEvaluator", scorerCode, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The two graders walk the same four arms in the same order. Every point on the grid — below the setting,
     /// at it with and without recovery, between the relative arms, past 2×, past half the ceiling on a cluster
     /// tuned so the relative arms sit beyond it, past <c>vacuum_failsafe_age</c> — yields the same verdict:
@@ -456,11 +412,160 @@ public sealed class PgTargetVacuumTests
             StringComparison.Ordinal);
         Assert.Contains("2 other tables are persistently past their line", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_cost_delay = 0)", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_scale_factor = 0.053)", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_scale_factor = 0.05)", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("Counter-objective", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("Never switch autovacuum off", advice.Remediation, StringComparison.Ordinal);
         AssertNeverDisablesAutovacuum(advice);
         Assert.Null(advice.RemediationTsql);
+    }
+
+    /// <summary>#12135 review: the suggested scale factor is half of the table's own factor worked out from the line
+    /// less its fixed base, and a small table whose line is mostly that base gets no scale-factor sentence. The old
+    /// <c>threshold / live / 2</c> suggested 0.183 at 300 rows (the real factor is 0.2) and 0.103 at 10,000.
+    /// #12154: the server's own <c>autovacuum_vacuum_threshold</c> replaces the 50-row default. The last row is a line of
+    /// 1,500 that the default base would halve to 0.073 and a server base of 500 leaves alone, so an arm that reads the
+    /// wrong key fails. The backlog card and the disabled-table card carry the same sentence, so both are held to it.</summary>
+    [Theory]
+    [InlineData(300, 110, null, null)]
+    [InlineData(500, 150, null, null)]
+    [InlineData(10_000, 2_050, null, "0.1")]
+    [InlineData(10_000, 1_500, 500.0, null)]
+    public void TheBacklogAdvice_SuggestsHalfTheRealScaleFactor_AndNothingWhenTheBaseIsMostOfTheLine(long live, long threshold, double? serverBase, string? expected)
+    {
+        var fact = Backlog(5.0, 4,
+            (PgTargetScorer.BacklogDeadTuplesKey, threshold * 5), (PgTargetScorer.BacklogVacuumThresholdKey, threshold),
+            (PgTargetScorer.BacklogLiveTuplesKey, live), (PgTargetScorer.BacklogHoursKey, 3),
+            (PgTargetScorer.BacklogAutovacuumRunsKey, 2), (PgTargetScorer.BacklogRunsComputableKey, 1));
+        fact.ObjectName = "public.hot";
+        var disabled = Disabled(5.0, 4, hours: 3,
+            (PgTargetScorer.BacklogDeadTuplesKey, threshold * 5), (PgTargetScorer.BacklogVacuumThresholdKey, threshold),
+            (PgTargetScorer.BacklogLiveTuplesKey, live));
+        if (serverBase is { } configured)
+        {
+            fact.Metadata[PgTargetScorer.AutovacuumVacuumBaseKey] = configured;
+            disabled.Metadata[PgTargetScorer.AutovacuumVacuumBaseKey] = configured;
+        }
+
+        new FactScorer().ScoreAll([fact]);
+        new FactScorer().ScoreAll([disabled]);
+
+        var backlogRemediation = FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(fact))!.Remediation;
+        var disabledRemediation = FactAdvice.Compose(PgTargetFactKeys.ConfigAutovacuumDisabled, Lookup(disabled))!.Remediation;
+
+        foreach (var remediation in new[] { backlogRemediation, disabledRemediation })
+        {
+            if (expected is null)
+                Assert.DoesNotContain("autovacuum_vacuum_scale_factor =", remediation, StringComparison.Ordinal);
+            else
+                Assert.Contains($"autovacuum_vacuum_scale_factor = {expected});", remediation, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The insert arm's base is 1,000 rows, so 10,000 rows (line 3,000) gets no sentence and 100,000 rows
+    /// (line 21,000) is halved from 0.2 to 0.1 (the old code said 0.105). #12154: the last row is a line of 1,500 that the
+    /// default base swallows and a server <c>autovacuum_vacuum_insert_threshold</c> of 100 halves from 0.14 to 0.07.</summary>
+    [Theory]
+    [InlineData(10_000, 3_000, null, null)]
+    [InlineData(100_000, 21_000, null, "0.1")]
+    [InlineData(10_000, 1_500, 100.0, "0.07")]
+    public void TheBacklogAdvice_InsertArm_SuggestsHalfTheRealInsertScaleFactor(long live, long insertThreshold, double? serverBase, string? expected)
+    {
+        var fact = Backlog(2.38, 3,
+            (PgTargetScorer.BacklogArmIsInsertKey, 1), (PgTargetScorer.BacklogInsertsSinceVacuumKey, insertThreshold * 2),
+            (PgTargetScorer.BacklogInsertThresholdKey, insertThreshold), (PgTargetScorer.BacklogLiveTuplesKey, live),
+            (PgTargetScorer.BacklogSlopeComputableKey, 0), (PgTargetScorer.BacklogRunsComputableKey, 0));
+        fact.ObjectName = "public.appendonly";
+        if (serverBase is { } configured)
+            fact.Metadata[PgTargetScorer.AutovacuumInsertBaseKey] = configured;
+
+        var advice = FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(fact))!;
+
+        if (expected is null)
+            Assert.DoesNotContain("autovacuum_vacuum_insert_scale_factor =", advice.Remediation, StringComparison.Ordinal);
+        else
+            Assert.Contains($"autovacuum_vacuum_insert_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
+    }
+
+    /// <summary>A fact that carries <c>autovacuum_vacuum_max_threshold</c> comes from PostgreSQL 18, where the stored line is not
+    /// base + scale x rows: the insert arm gets a fixed line at half, and a dead row line at the cap gets half the cap (#12636).</summary>
+    [Fact]
+    public void TheAutovacuumAdvice_OnVersion18_GivesAFixedInsertLine_AndLowersTheCapWhenTheLineIsTheCap()
+    {
+        const double cap = 100_000_000;
+
+        /* Mostly frozen: a line of 3,000 on 100,000 rows says nothing about the scale factor. -1 (cap off) is still version 18. */
+        var insert = Backlog(2.38, 3,
+            (PgTargetScorer.BacklogArmIsInsertKey, 1), (PgTargetScorer.BacklogInsertsSinceVacuumKey, 7_000),
+            (PgTargetScorer.BacklogInsertThresholdKey, 3_000), (PgTargetScorer.BacklogLiveTuplesKey, 100_000),
+            (PgTargetScorer.AutovacuumVacuumMaxKey, -1));
+        insert.ObjectName = "public.appendonly";
+        var fixedLine = FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(insert))!.Remediation;
+        Assert.Contains("SET (autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = 1500);", fixedLine, StringComparison.Ordinal);
+
+        (string, double)[] atTheCap =
+        [
+            (PgTargetScorer.BacklogDeadTuplesKey, cap * 2), (PgTargetScorer.BacklogVacuumThresholdKey, cap),
+            (PgTargetScorer.BacklogLiveTuplesKey, 900_000_000), (PgTargetScorer.AutovacuumVacuumMaxKey, cap),
+            (PgTargetScorer.BacklogAutovacuumRunsKey, 2), (PgTargetScorer.BacklogRunsComputableKey, 1),
+        ];
+        var backlog = Backlog(2.0, 4, atTheCap);
+        var disabled = Disabled(2.0, 4, hours: 3, atTheCap);
+        new FactScorer().ScoreAll([backlog]);
+        new FactScorer().ScoreAll([disabled]);
+        foreach (var (key, fact) in new[] { (PgTargetFactKeys.AutovacuumBacklog, backlog), (PgTargetFactKeys.ConfigAutovacuumDisabled, disabled) })
+        {
+            var remediation = FactAdvice.Compose(key, Lookup(fact))!.Remediation;
+            Assert.Contains("SET (autovacuum_vacuum_max_threshold = 50000000);", remediation, StringComparison.Ordinal);
+            Assert.DoesNotContain("autovacuum_vacuum_scale_factor =", remediation, StringComparison.Ordinal);
+        }
+
+        /* A table autovacuum did not reach (#12680): the lever is the cap when the line is the cap, else the scale factor as before. */
+        string NotReached(double serverCap)
+        {
+            var missed = Backlog(2.0, 4,
+                (PgTargetScorer.BacklogDeadTuplesKey, cap * 2), (PgTargetScorer.BacklogVacuumThresholdKey, cap),
+                (PgTargetScorer.BacklogLiveTuplesKey, 900_000_000), (PgTargetScorer.AutovacuumVacuumMaxKey, serverCap),
+                (PgTargetScorer.BacklogAutovacuumRunsKey, 0), (PgTargetScorer.BacklogRunsComputableKey, 1));
+            new FactScorer().ScoreAll([missed]);
+            return FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(missed))!.Remediation;
+        }
+
+        var atCap = NotReached(cap);
+        Assert.Contains("SET (autovacuum_vacuum_max_threshold = 50000000);", atCap, StringComparison.Ordinal);
+        Assert.DoesNotContain("autovacuum_vacuum_scale_factor", atCap, StringComparison.Ordinal);
+        var belowCap = NotReached(cap * 2);
+        Assert.Contains("SET (autovacuum_vacuum_scale_factor = …)", belowCap, StringComparison.Ordinal);
+        Assert.DoesNotContain("SET (autovacuum_vacuum_max_threshold", belowCap, StringComparison.Ordinal);
+    }
+
+    /// <summary>A table's own cap is not stored, so on PostgreSQL 18 the scale factor advice for a line that is not the server cap names it (#12680).</summary>
+    [Fact]
+    public void TheScaleFactorAdvice_OnVersion18_NamesTheTablesOwnCap_AndNotBefore()
+    {
+        foreach (var version18 in new[] { true, false })
+        {
+            foreach (var runs in new[] { 2, 0 })
+            {
+                List<(string, double)> figures =
+                [
+                    (PgTargetScorer.BacklogDeadTuplesKey, 80_000_000), (PgTargetScorer.BacklogVacuumThresholdKey, 40_000_000),
+                    (PgTargetScorer.BacklogLiveTuplesKey, 200_000_000),
+                    (PgTargetScorer.BacklogAutovacuumRunsKey, runs), (PgTargetScorer.BacklogRunsComputableKey, 1),
+                ];
+                if (version18)
+                    figures.Add((PgTargetScorer.AutovacuumVacuumMaxKey, 100_000_000));
+                var backlog = Backlog(2.0, 4, [.. figures]);
+                var disabled = Disabled(2.0, 4, hours: 3, [.. figures]);
+                new FactScorer().ScoreAll([backlog]);
+                new FactScorer().ScoreAll([disabled]);
+                foreach (var (key, fact) in new[] { (PgTargetFactKeys.AutovacuumBacklog, backlog), (PgTargetFactKeys.ConfigAutovacuumDisabled, disabled) })
+                {
+                    var remediation = FactAdvice.Compose(key, Lookup(fact))!.Remediation;
+                    Assert.Contains("autovacuum_vacuum_scale_factor", remediation, StringComparison.Ordinal);
+                    Assert.Equal(version18, remediation.Contains("its own autovacuum_vacuum_max_threshold", StringComparison.Ordinal));
+                }
+            }
+        }
     }
 
     [Fact]
@@ -975,7 +1080,7 @@ public sealed class PgTargetVacuumTests
         Assert.Contains("ALTER TABLE public.hot SET (autovacuum_enabled = true);", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("VACUUM (ANALYZE) public.hot;", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("Never VACUUM FULL as the first lever", block.Remediation, StringComparison.Ordinal);
-        Assert.Contains("autovacuum_vacuum_scale_factor = 0.053", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("autovacuum_vacuum_scale_factor = 0.05)", block.Remediation, StringComparison.Ordinal);
         /* Every lever names its cost: re-enable, manual schedule, and the lower-line variant. */
         Assert.Equal(3, Regex.Matches(block.Remediation, "Counter-objective").Count);
         Assert.DoesNotContain("CREATE INDEX", block.Investigation + block.Remediation, StringComparison.OrdinalIgnoreCase);

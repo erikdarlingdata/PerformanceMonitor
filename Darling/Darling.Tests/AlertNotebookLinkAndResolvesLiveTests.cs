@@ -1,0 +1,484 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Darling.Tests;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Hosting;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
+using Xunit;
+
+namespace PerformanceMonitor.Darling.Tests;
+
+/// <summary>
+/// Which row <c>/api/alert-notebook</c> opens for a link, and whether a cleared alert reads as resolved (#12627). Clear rows
+/// are written by the product's own record builder and history store, so the stored context is the real one.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class AlertNotebookLinkAndResolvesLiveTests
+{
+    private const int Mine = -1262701;
+    private const int Other = -1262702;
+
+    private static string RequireLivePostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the alert-notebook link and resolution live tests.");
+        return connectionString!;
+    }
+
+    private sealed class Store : IAsyncDisposable
+    {
+        public required ScratchPostgres Scratch { get; init; }
+        public required NpgsqlDataSource Postgres { get; init; }
+        public required NpgsqlConnection Connection { get; init; }
+        public required TestServer Server { get; init; }
+        public required CapturingTestLogger Log { get; init; }
+
+        public async ValueTask DisposeAsync()
+        {
+            Server.Dispose();
+            await Connection.DisposeAsync();
+            await Postgres.DisposeAsync();
+            await Scratch.DisposeAsync();
+        }
+    }
+
+    private static async Task<Store> OpenAsync(CancellationToken ct)
+    {
+        var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+        {
+            SearchPath = PgSchemaGenerator.SearchPath,
+        }.ConnectionString;
+        var postgres = NpgsqlDataSource.Create(connectionString);
+        var connection = await postgres.OpenConnectionAsync(ct);
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
+            WebRootPath = "wwwroot",
+        });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(postgres);
+        var app = builder.Build();
+        var log = new CapturingTestLogger();
+        DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), log);
+        await app.StartAsync(ct);
+
+        return new Store { Scratch = scratch, Postgres = postgres, Connection = connection, Server = app.GetTestServer(), Log = log };
+    }
+
+    private static DateTime HoursAgo(int hours) => DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddHours(-hours));
+
+    private static string Stamp(DateTime value) => value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+
+    private static Task RegisterAsync(Store store, int serverId, string serverName, string displayName, bool enabled, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(store.Connection, ct, @"
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, created_date, modified_date)
+VALUES ($1, $2, $3, $4, $5, $5)",
+            serverId, serverName, displayName, enabled, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-30)));
+
+    private static Task FireAsync(
+        Store store, DateTime at, int serverId, string serverName, string metric, CancellationToken ct, string? alertKey = null) =>
+        DarlingMcpTestData.ExecAsync(store.Connection, ct, @"
+INSERT INTO config_alert_log
+    (alert_time, server_id, server_name, metric_name, current_value, threshold_value,
+     alert_sent, notification_type, send_error, muted, dismissed, detail_text, context_json, alert_key)
+VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $5)",
+            DarlingMcpTestData.Naive(at), serverId, serverName, metric, (object?)alertKey ?? DBNull.Value);
+
+    private static Task ClearAsync(Store store, DateTime at, int serverId, string serverName, string metric, string title) =>
+        new PgAlertHistoryStore(store.Postgres, 30).RecordAlertAsync(
+            DarlingSelfAlertEvaluator.BuildResolutionRecord(new AlertResolution(
+                serverId.ToString(CultureInfo.InvariantCulture), serverName, metric, title, "cleared"))
+                with { AlertTimeUtc = at });
+
+    private static Task<JsonDocument> OpenNotebookAsync(Store store, string server, string metric, DateTime at, CancellationToken ct) =>
+        OpenLinkAsync(store, "/api/alert-notebook", server, metric, at, ct);
+
+    private static async Task<JsonDocument> OpenLinkAsync(Store store, string path, string server, string metric, DateTime at, CancellationToken ct)
+    {
+        var context = await store.Server.SendAsync(ctx =>
+        {
+            ctx.Request.Method = "GET";
+            ctx.Request.Path = path;
+            ctx.Request.QueryString = new QueryString("?server=" + Uri.EscapeDataString(server)
+                + "&metric=" + Uri.EscapeDataString(metric) + "&at=" + Uri.EscapeDataString(Stamp(at)));
+        }, ct);
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        using var reader = new StreamReader(context.Response.Body);
+        return JsonDocument.Parse(await reader.ReadToEndAsync(ct));
+    }
+
+    private static async Task<string> StatusOfAsync(Store store, string server, string metric, DateTime at, CancellationToken ct)
+    {
+        using var document = await OpenNotebookAsync(store, server, metric, at, ct);
+        return document.RootElement.GetProperty("status").GetString()!;
+    }
+
+    private static DateTime AlertTimeOf(JsonElement alert) =>
+        DateTime.Parse(alert.GetProperty("alert_time").GetString()!, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+
+    [Fact]
+    public async Task UnresolvedServer_WithNoRowOfItsOwn_ShowsNoOtherServersAlert()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Other, "other-box", "other-box", true, ct);
+        await FireAsync(store, anchor, Other, "other-box", "High CPU", ct);
+
+        using var document = await OpenNotebookAsync(store, "gone-box", "High CPU", anchor, ct);
+
+        Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("alert").ValueKind);
+        Assert.Contains("No matching alert-history row", document.RootElement.GetProperty("notes").GetRawText(), StringComparison.Ordinal);
+        Assert.False(document.RootElement.TryGetProperty("scope_server", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DisabledOrRemovedServer_ShowsItsOwnRow_NotANearerOneFromAnotherServer(bool stillRegisteredButDisabled)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Other, "other-box", "other-box", true, ct);
+        if (stillRegisteredButDisabled)
+        {
+            await RegisterAsync(store, Mine, "gone-box", "Gone Box", false, ct);
+        }
+
+        var own = anchor.AddMinutes(-5);
+        await FireAsync(store, own, Mine, "Gone Box", "High CPU", ct);
+        await FireAsync(store, anchor, Other, "other-box", "High CPU", ct);
+
+        /* A removed server has only the name its rows stored. */
+        var link = stillRegisteredButDisabled ? "gone-box" : "Gone Box";
+        using var document = await OpenNotebookAsync(store, link, "High CPU", anchor, ct);
+
+        Assert.Equal(own, AlertTimeOf(document.RootElement.GetProperty("alert")));
+    }
+
+    /* #12681: SQL1 is part of SQL10's name. Only SQL10 is monitored, and every SQL10 row below is nearer or later than SQL1's. */
+    private static async Task<(DateTime Anchor, DateTime Own)> SeedRemovedSql1Async(Store store, CancellationToken ct)
+    {
+        var anchor = HoursAgo(3);
+        var own = anchor.AddMinutes(-5);
+        await RegisterAsync(store, Other, "SQL10", "SQL10", true, ct);
+        await FireAsync(store, own, Mine, "SQL1", "High CPU", ct);
+        await FireAsync(store, anchor, Other, "SQL10", "High CPU", ct);
+        await ClearAsync(store, anchor.AddMinutes(30), Other, "SQL10", "High CPU", "CPU Resolved");
+        return (anchor, own);
+    }
+
+    [Fact]
+    public async Task RemovedServer_WhoseNameIsPartOfAnothers_OpensItsOwnAlert_WithNoPanels()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, own) = await SeedRemovedSql1Async(store, ct);
+
+        using var document = await OpenNotebookAsync(store, "SQL1", "High CPU", anchor, ct);
+        var root = document.RootElement;
+
+        Assert.Equal(own, AlertTimeOf(root.GetProperty("alert")));
+        Assert.StartsWith("Unknown", root.GetProperty("status").GetString(), StringComparison.Ordinal);
+        Assert.False(root.TryGetProperty("scope_server", out _));
+        Assert.DoesNotContain(
+            root.GetProperty("definition").GetProperty("cells").EnumerateArray(),
+            cell => cell.GetProperty("type").GetString() is "read" or "panel");
+        Assert.DoesNotContain("SQL10", root.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RemovedServer_WhoseNameIsPartOfAnothers_TriageReadsOnlyItsOwnRows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, own) = await SeedRemovedSql1Async(store, ct);
+
+        using var document = await OpenLinkAsync(store, "/api/triage", "SQL1", "High CPU", anchor, ct);
+        var root = document.RootElement;
+
+        Assert.Equal(own, AlertTimeOf(root.GetProperty("alert")));
+        Assert.Empty(root.GetProperty("related_alerts").EnumerateArray());
+        Assert.Empty(root.GetProperty("sections").EnumerateArray());
+        Assert.DoesNotContain("SQL10", root.GetRawText(), StringComparison.Ordinal);
+
+        /* A name with no rows at all reads no history, not every server's. */
+        using var none = await OpenLinkAsync(store, "/api/triage", "SQL", "High CPU", anchor, ct);
+        Assert.Equal(JsonValueKind.Null, none.RootElement.GetProperty("alert").ValueKind);
+        Assert.DoesNotContain("SQL10", none.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExternalAlert_ForAPartOfAMonitoredName_ReadsTheNoServerBucket()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        const string metric = "External:probe:disk";
+        await RegisterAsync(store, Other, "SQL10", "SQL10", true, ct);
+        await FireAsync(store, anchor.AddMinutes(-5), 0, "SQL1", metric, ct);
+        await FireAsync(store, anchor, Other, "SQL10", metric, ct);
+
+        using var document = await OpenNotebookAsync(store, "SQL1", metric, anchor, ct);
+
+        Assert.Equal(anchor.AddMinutes(-5), AlertTimeOf(document.RootElement.GetProperty("alert")));
+        Assert.DoesNotContain("SQL10", document.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FullDisplayName_AndARenamedServersOldName_ReadThatServer_AndTypedPartialNamesStillResolve()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "sql1-host", "SQL1 Prod", true, ct);
+        await RegisterAsync(store, Other, "sql1-dr", "SQL1 Prod DR", true, ct);
+        await FireAsync(store, anchor, Mine, "Old Name", "High CPU", ct);
+
+        foreach (var link in new[] { "sql1 prod", "Old Name" })
+        {
+            using var document = await OpenNotebookAsync(store, link, "High CPU", anchor, ct);
+            var root = document.RootElement;
+            Assert.Equal("sql1-host", root.GetProperty("scope_server").GetString());
+            var servers = root.GetProperty("definition").GetProperty("cells").EnumerateArray()
+                .Where(cell => cell.GetProperty("type").GetString() == "read")
+                .Select(cell => cell.GetProperty("params").GetProperty("server").GetString())
+                .Distinct();
+            Assert.Equal("sql1-host", Assert.Single(servers));
+
+            using var triage = await OpenLinkAsync(store, "/api/triage", link, "High CPU", anchor, ct);
+            Assert.Equal(Mine, triage.RootElement.GetProperty("server_id").GetInt32());
+            Assert.NotEmpty(triage.RootElement.GetProperty("sections").EnumerateArray());
+        }
+
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(store.Postgres, "Prod DR", ct);
+        Assert.Null(error);
+        Assert.Equal(Other, resolved.ServerId);
+    }
+
+    /* Puts a view over the registry that fails the enabled-server list read from its Nth call on. Every other read of
+       the table still works. One server row means one call per list read. */
+    private static Task FailServerListFromAsync(Store store, int call, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(store.Connection, ct, $@"
+CREATE SEQUENCE server_list_reads;
+CREATE FUNCTION server_list_gate(flag boolean) RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF position('WHERE is_enabled' in current_query()) > 0 THEN
+        IF nextval('server_list_reads') >= {call} THEN
+            RAISE EXCEPTION 'server list gate closed';
+        END IF;
+    END IF;
+    RETURN flag;
+END $f$;
+ALTER TABLE servers RENAME TO servers_real;
+DO $d$
+BEGIN
+    EXECUTE (
+        SELECT 'CREATE VIEW servers AS SELECT '
+            || string_agg(CASE WHEN column_name = 'is_enabled' THEN 'server_list_gate(is_enabled) AS is_enabled'
+                               ELSE quote_ident(column_name) END, ', ' ORDER BY ordinal_position)
+            || ' FROM servers_real'
+        FROM information_schema.columns
+        WHERE table_name = 'servers_real');
+END $d$;");
+
+    private static List<string?> NotesOf(JsonDocument document) =>
+        document.RootElement.GetProperty("notes").EnumerateArray().Select(note => note.GetString()).ToList();
+
+    /* failFrom 1: the link's own lookup fails. failFrom 2: that one works and finds no match, and the next one fails. */
+    [Theory]
+    [InlineData("/api/triage", 1)]
+    [InlineData("/api/triage", 2)]
+    [InlineData("/api/alert-notebook", 1)]
+    [InlineData("/api/alert-notebook", 2)]
+    public async Task ServerListReadFails_ThePageSaysSo_AndTheLogRecordsItOnce(string path, int failFrom)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, _) = await SeedRemovedSql1Async(store, ct);
+        await FailServerListFromAsync(store, failFrom, ct);
+
+        using var document = await OpenLinkAsync(store, path, "SQL1", "High CPU", anchor, ct);
+        var notes = NotesOf(document);
+
+        Assert.Single(notes, note => note == DarlingWebFailureLog.GenericMessage);
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, notes);
+        Assert.Single(store.Log.Lines, line => line.Contains("server list gate closed", StringComparison.Ordinal));
+        Assert.DoesNotContain("SQL10", document.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/api/triage")]
+    [InlineData("/api/alert-notebook")]
+    public async Task ServerListReadWorks_AndNothingMatches_TheNoteSaysNoServerMatched(string path)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, _) = await SeedRemovedSql1Async(store, ct);
+
+        using var document = await OpenLinkAsync(store, path, "SQL1", "High CPU", anchor, ct);
+
+        Assert.Contains(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(document));
+    }
+
+    [Fact]
+    public async Task RenamedServersOldName_WithNoRowOfTheMetric_KeepsThatServersPanelsOnBothPages()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "sql1-host", "SQL1 Prod", true, ct);
+        await FireAsync(store, anchor, Mine, "Old Name", "High CPU", ct);
+
+        using var document = await OpenNotebookAsync(store, "Old Name", "Blocking Detected", anchor, ct);
+        var root = document.RootElement;
+
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("alert").ValueKind);
+        Assert.Equal("sql1-host", root.GetProperty("scope_server").GetString());
+        var servers = root.GetProperty("definition").GetProperty("cells").EnumerateArray()
+            .Where(cell => cell.GetProperty("type").GetString() == "read")
+            .Select(cell => cell.GetProperty("params").GetProperty("server").GetString())
+            .Distinct();
+        Assert.Equal("sql1-host", Assert.Single(servers));
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(document));
+
+        using var triage = await OpenLinkAsync(store, "/api/triage", "Old Name", "Blocking Detected", anchor, ct);
+        Assert.NotEmpty(triage.RootElement.GetProperty("sections").EnumerateArray());
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(triage));
+    }
+
+    [Fact]
+    public async Task SharedName_PicksNeitherServer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "box-one", "twin", true, ct);
+        await RegisterAsync(store, Other, "box-two", "twin", true, ct);
+        await FireAsync(store, anchor, Mine, "twin", "High CPU", ct);
+
+        using var document = await OpenNotebookAsync(store, "twin", "High CPU", anchor, ct);
+
+        Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("alert").ValueKind);
+    }
+
+    [Fact]
+    public async Task NewerRowsOfOtherMetrics_DoNotPushTheLinkedAlertPastTheCap()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "my-box", "my-box", true, ct);
+        await FireAsync(store, anchor, Mine, "my-box", "High CPU", ct);
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct, @"
+INSERT INTO config_alert_log
+    (alert_time, server_id, server_name, metric_name, current_value, threshold_value,
+     alert_sent, notification_type, muted, dismissed)
+SELECT $1 + n * INTERVAL '1 second', $2, 'my-box', 'Blocking Detected', 1, 1, TRUE, 'webhook', FALSE, FALSE
+FROM generate_series(1, 201) AS n",
+            DarlingMcpTestData.Naive(anchor), Mine);
+
+        using var document = await OpenNotebookAsync(store, "my-box", "High CPU", anchor, ct);
+
+        Assert.Equal(anchor, AlertTimeOf(document.RootElement.GetProperty("alert")));
+    }
+
+    [Theory]
+    [InlineData("Custom:7", "Orders backlog Resolved")]
+    [InlineData("Runnable Queue", "Runnable Queue Cleared")]
+    [InlineData("Client Timeouts", "Client Timeouts Cleared")]
+    [InlineData("Agent Not Running", "Agent Restarted")]
+    [InlineData("Backup Overdue", "Backup Overdue Cleared")]
+    [InlineData("Collector Cost Regression", "Cost Regression Cleared")]
+    public async Task ClearedAlert_ReadsResolved_AndItsClearRowNamesTheFiring(string metric, string clearTitle)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var fired = HoursAgo(5);
+        var cleared = fired.AddHours(1);
+        await RegisterAsync(store, Mine, "my-box", "my-box", true, ct);
+        await FireAsync(store, fired, Mine, "my-box", metric, ct);
+        /* Another server's earlier clear of the same metric is not this alert's. */
+        await ClearAsync(store, fired.AddMinutes(10), Other, "other-box", metric, clearTitle);
+        await ClearAsync(store, cleared, Mine, "my-box", metric, clearTitle);
+
+        Assert.Equal("Resolved at " + Stamp(cleared), await StatusOfAsync(store, "my-box", metric, fired, ct));
+        Assert.Equal(
+            "Resolution of the " + metric + " alert that fired at " + Stamp(fired),
+            await StatusOfAsync(store, "my-box", clearTitle, cleared, ct));
+    }
+
+    [Fact]
+    public async Task ClearRowStoredWithoutTheMember_StillResolvesByItsName()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var fired = HoursAgo(5);
+        await RegisterAsync(store, Mine, "my-box", "my-box", true, ct);
+        await FireAsync(store, fired, Mine, "my-box", "High CPU", ct);
+        await FireAsync(store, fired.AddHours(1), Mine, "my-box", "CPU Resolved", ct);
+
+        Assert.Equal("Resolved at " + Stamp(fired.AddHours(1)), await StatusOfAsync(store, "my-box", "High CPU", fired, ct));
+    }
+
+    [Fact]
+    public async Task KeyedStoreAlert_IsNotResolvedOrFiredAgainByAnotherKey()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var fired = HoursAgo(5);
+        const string metric = "Keyed Store Alert";
+        await FireAsync(store, fired, 0, "store", metric, ct, alertKey: "job-a");
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct, @"
+INSERT INTO config_alert_log
+    (alert_time, server_id, server_name, metric_name, current_value, threshold_value,
+     alert_sent, notification_type, muted, dismissed, context_json, alert_key)
+VALUES ($1, 0, 'store', 'Keyed Store Cleared', 0, 0, FALSE, 'none', FALSE, FALSE, $2, 'job-b')",
+            DarlingMcpTestData.Naive(fired.AddHours(1)), "{\"Resolves\":\"" + metric + "\"}");
+        await FireAsync(store, fired.AddHours(2), 0, "store", metric, ct, alertKey: "job-b");
+        var matched = new DarlingAlertReader.AlertHistoryReadRow(
+            fired, 0, "store", metric, 1, 1, true, "webhook", null, false, null, false);
+
+        var rows = await AlertNotebookEndpoint.ReadStatusRowsAsync(
+            store.Postgres, serverId: null, fleetLevelStore: true, metric, fired, DateTime.UtcNow, matched, ct);
+
+        Assert.Empty(rows);
+
+        await FireAsync(store, fired.AddHours(3), 0, "store", metric, ct, alertKey: "job-a");
+        rows = await AlertNotebookEndpoint.ReadStatusRowsAsync(
+            store.Postgres, serverId: null, fleetLevelStore: true, metric, fired, DateTime.UtcNow, matched, ct);
+
+        Assert.Equal(fired.AddHours(3), Assert.Single(rows).AlertTime);
+    }
+}

@@ -13,26 +13,39 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The sentence an event-list read (get_memory_pressure_events, get_default_trace_events) adds to its
-/// <see cref="McpResponseBudget.PageCutNote(int, int, string, string, string)"/> when the page of events it chose still ran past the
-/// response budget (#11243). The page's own row cap (<c>limit</c>) is a separate statement the tool keeps: this one is about size.
-/// Shared by Lite and Darling so both products word the cut the same way.
+/// <see cref="McpResponseBudget.PageCutNote(int, int, string, string, string)"/> when the page still ran past the response budget
+/// (#11243). The row cap (<c>limit</c>) is a separate statement the tool keeps. Shared by Lite and Darling.
 /// </summary>
 public static class McpEventListBudget
 {
     /// <summary>
-    /// The <c>limit_note</c> of a page the response budget cut below its row cap (#11243). The row-cap wording says to raise <c>limit</c>,
-    /// but once the budget has cut the page a larger limit returns no more rows, and it names the requested limit while the page holds
-    /// fewer events. This one names the events kept, the window's total, and leaves the way to the older events to <c>budget_note</c>.
+    /// The <c>limit_note</c> of a page the response budget cut below its row cap (#11243). Raising <c>limit</c> returns no more
+    /// rows once the budget cut the page, so this names the events kept and the window's total, and leaves the way to the older
+    /// events to <c>budget_note</c>.
     /// </summary>
-    public static string BudgetCutLimitNote(long shownEvents, long totalEvents) =>
-        string.Create(CultureInfo.InvariantCulture,
-            $"Showing the newest {shownEvents} of {totalEvents} events in the window. The older {Math.Max(0, totalEvents - shownEvents)} are left out, and the reply ran out of room before the row cap did. budget_note says how to read them. summary counts the whole window.");
+    public static string BudgetCutLimitNote(long shownEvents, long totalEvents)
+    {
+        var leftOut = Math.Max(0, totalEvents - shownEvents);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window. {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out, and the reply ran out of room before the row cap did. budget_note says how to read the older events. summary counts the whole window.");
+    }
 
     /// <summary>
-    /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the events not
-    /// shown: a shorter <c>hours_back</c>, and an earlier <c>as_of</c> when <paramref name="oldestShownUtc"/> is known, so the window ends
-    /// at the oldest event the reply carries. Asking for the same window with a smaller limit returns the same newest events, so the
-    /// limit is offered only as the size that fits, never as the way to the events left off.
+    /// The <c>limit_note</c> of a page the row cap (<paramref name="limit"/>) cut while the response budget did not (#12519): the events
+    /// shown of the window's total, how many older events were left out, and the ways to read them. <paramref name="maxLimit"/> is the
+    /// tool's largest accepted <c>limit</c>.
+    /// </summary>
+    public static string RowCapLimitNote(long shownEvents, long totalEvents, int? limit, int maxLimit)
+    {
+        var leftOut = Math.Max(0, totalEvents - shownEvents);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window (limit {limit:#,0}); {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out. Raise limit (max {maxLimit:#,0}) or narrow the window with hours_back and as_of to see them. summary counts the whole window.");
+    }
+
+    /// <summary>
+    /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the
+    /// events not shown: a shorter <c>hours_back</c>, and an earlier <c>as_of</c> when <paramref name="oldestShownUtc"/> is known.
+    /// A smaller limit returns the same newest events, so it is offered only as the size that fits.
     /// </summary>
     public static string CutRemedy(int kept, string leftOff, DateTime? oldestShownUtc)
     {

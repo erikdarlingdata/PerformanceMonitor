@@ -55,13 +55,9 @@ public class ServerManager
     private static int ConnectionCheckTimeoutSeconds => App.ConnectionTimeoutSeconds;
 
     /// <summary>
-    /// Detection query for the connectivity check - engine edition, version, UTC offset, RDS and
-    /// msdb access, all from scalar functions that need NO special permission. Deliberately carries
-    /// NO <c>FROM sys.dm_os_sys_info</c>: that DMV requires VIEW DATABASE STATE, which an Azure SQL
-    /// DB monitoring login often lacks, and coupling edition detection to it made the whole probe
-    /// throw and silently mis-detect Azure SQL DB (EngineEdition 5) as on-prem (#1535). Must
-    /// succeed for any connected login. Columns: 0 sql_version, 1 major_version, 2 utc_offset,
-    /// 3 engine_edition, 4 is_aws_rds, 5 has_msdb_access, 6 edition_name (#6893).
+    /// The connectivity check's detection query, using only scalar functions needing no special permission.
+    /// <para>No <c>FROM sys.dm_os_sys_info</c>: it needs VIEW DATABASE STATE, often missing on Azure SQL DB, and the failure
+    /// mis-detected it as on-prem (#1535).</para>
     /// </summary>
     internal const string DetectionQueryText = @"
         SELECT /* PerformanceMonitorLite */
@@ -74,10 +70,9 @@ public class ServerManager
             CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name";
 
     /// <summary>
-    /// Best-effort start-time read - <c>sqlserver_start_time</c> is the ONLY probe fact that
-    /// genuinely needs <c>sys.dm_os_sys_info</c> (VIEW SERVER/DATABASE STATE). Run in its OWN
-    /// try/catch so a permission failure leaves ServerStartTime unset without flipping IsOnline or
-    /// failing platform detection.
+    /// Best-effort start-time read. <c>sqlserver_start_time</c> is the only probe fact that needs <c>sys.dm_os_sys_info</c>
+    /// (VIEW SERVER/DATABASE STATE), so it runs in its own try/catch and a permission failure leaves ServerStartTime unset
+    /// without flipping IsOnline or failing platform detection.
     /// </summary>
     internal const string ServerStartTimeQueryText =
         "SELECT /* PerformanceMonitorLite */ sqlserver_start_time FROM sys.dm_os_sys_info";
@@ -85,10 +80,8 @@ public class ServerManager
     /// <param name="configDirectory">The folder holding servers.json (the shared one in the app).</param>
     /// <param name="logger">Optional logger.</param>
     /// <param name="hostBindingsPath">This user's record of confirmed hosts (<see cref="ServerHostBindings"/>). Null takes
-    /// <see cref="ServerHostBindings.FileName"/> in the app's per-user config folder; with no per-user folder (tests) the
-    /// record is kept in memory only.</param>
-    /// <param name="credentialService">The credential store; null takes Lite's own (tests pass one under a key prefix of
-    /// their own).</param>
+    /// <see cref="ServerHostBindings.FileName"/> in the app's per-user config folder, or memory only when there is none (tests).</param>
+    /// <param name="credentialService">The credential store; null takes Lite's own.</param>
     public ServerManager(string configDirectory, ILogger<ServerManager>? logger = null, string? hostBindingsPath = null, CredentialService? credentialService = null)
     {
         _configFilePath = Path.Combine(configDirectory, "servers.json");
@@ -117,13 +110,10 @@ public class ServerManager
     public string? HostRecordSaveProblem => _hostBindings.SaveProblem;
 
     /// <summary>
-    /// The first-run step for a user with no record of confirmed settings (see <see cref="ServerHostBindings.BindOnFirstRun"/>).
-    /// <paramref name="hadLiteData"/> is whether this is the first start of this build with a data folder an earlier Lite used
-    /// (<see cref="ServerHostBindings.IsFirstStartInUsedFolder"/>); otherwise nothing is bound. An upgrading user gets bound
-    /// only the servers they collected from: one whose storage name (host, database and read-only intent, as
-    /// <see cref="RemoteCollectorService.GetServerNameForStorage"/> writes it) is in <paramref name="storedServerNames"/>, the
-    /// server_name values in this user's collector tables, compared case-insensitively. A saved password alone does not
-    /// count: it is kept by server id and says nothing about the host. Returns how many servers were bound.
+    /// First-run binding for a user with no confirmed settings (<see cref="ServerHostBindings.BindOnFirstRun"/>). Binds nothing
+    /// unless <paramref name="hadLiteData"/>, and then only servers whose storage name is in
+    /// <paramref name="storedServerNames"/> (case-insensitive). A saved password alone does not count, as it says nothing
+    /// about the host. Returns the number bound.
     /// </summary>
     public int BindHostsOnFirstRun(bool hadLiteData, IReadOnlyCollection<string> storedServerNames)
     {
@@ -173,19 +163,15 @@ public class ServerManager
     public string ConfigFilePath => _configFilePath;
 
     /// <summary>
-    /// Late-injected profile lookup (§3.1, B1-R2). Default null = today's no-profile behavior: every
-    /// server resolves to its own inline auth. When wired (after <see cref="ProfileManager"/> exists),
-    /// <see cref="CheckConnectionAsync"/> resolves profile-backed servers through the SAME fail-closed
-    /// atomic-tuple logic as the external consumers, rather than flipping them "Offline" under the
-    /// wrong identity. <see cref="ServerManager"/> holds only this abstraction — never ProfileManager —
-    /// so coupling stays acyclic.
+    /// Late-injected profile lookup. When wired (after <see cref="ProfileManager"/> exists),
+    /// <see cref="CheckConnectionAsync"/> resolves profile-backed servers through the same fail-closed logic as the external
+    /// consumers instead of flipping them Offline under the wrong identity. Holding only this abstraction keeps coupling acyclic.
     /// </summary>
     public IProfileLookup? ProfileLookup { get; set; }
 
     /// <summary>
-    /// A resolver bound to this manager's credential service + current profile lookup. Hand this to
-    /// connection-string consumers (ServerTab, FinOpsTab, the collector, the MCP path, etc.) so they
-    /// all resolve through the same profile-or-self/fail-closed path.
+    /// A resolver bound to this manager's credential service and profile lookup, so every connection-string consumer resolves
+    /// through the same profile-or-self, fail-closed path.
     /// </summary>
     public CredentialResolver CredentialResolver => new(_credentialService, ProfileLookup, _hostBindings);
 
@@ -215,17 +201,10 @@ public class ServerManager
     }
 
     /// <summary>
-    /// The #1236 per-server alert delivery-mode override for the id the alert engine keys on, or <c>null</c>
-    /// to inherit <c>App.AlertDeliveryMode</c>. The id is the deterministic hash of the storage name, which
-    /// is not stored on the <see cref="ServerConnection"/>, so the mapping back is a scan.
-    ///
-    /// <para>One authority rather than a copy per caller. Three places need it — the deliverer, the
-    /// connection-edge alert and the AG alert — and #3430 gave the answer a second consumer beyond the
-    /// #1141 split: it now also decides whether the shared send core's per-metric repeat ceiling applies,
-    /// so a caller that resolved it differently, or not at all, would silently exempt its own alerts from a
-    /// bound every other alert on the same store obeys. A caller holding the
-    /// <see cref="ServerConnection"/> itself should read
-    /// <see cref="ServerConnection.AlertDeliveryModeOverride"/> directly and skip the scan.</para>
+    /// The per-server delivery-mode override (#1236) for the engine's id, or <c>null</c> to inherit
+    /// <c>App.AlertDeliveryMode</c>. The id is a hash not stored on <see cref="ServerConnection"/>, hence the scan.
+    /// <para>Resolve it here only, as it also decides the per-metric repeat ceiling (#3430). A holder of the
+    /// <see cref="ServerConnection"/> reads <see cref="ServerConnection.AlertDeliveryModeOverride"/>.</para>
     /// </summary>
     public AlertNotificationMode? ResolveAlertDeliveryModeOverride(int serverId)
     {
@@ -266,18 +245,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// The server that already holds the id <paramref name="candidate"/> would collect under (#4789), or
-    /// <c>null</c> when that id is free.
-    ///
-    /// <para>servers.json is keyed by GUID, but everything Lite collects is keyed by
-    /// <see cref="RemoteCollectorService.GetServerId"/>, a 32-bit hash of the storage name (address, database,
-    /// read-only intent). Two DIFFERENT servers can hash to one id, and both then collect into one DuckDB
-    /// server_id: every tab shows both servers' rows and nothing says so. Nothing is overwritten, but the
-    /// histories mix, and the GUID check in <see cref="AddServer"/> cannot see it.</para>
-    ///
-    /// <para>The holder is the first OTHER server (a different <see cref="ServerConnection.Id"/>), so a server
-    /// never holds its own id against itself. Callers tell the two cases apart with <see cref="IsSameServer"/>:
-    /// the same storage name is the same server already monitored, a different one is an id collision.</para>
+    /// The other server that already holds the id <paramref name="candidate"/> would collect under (#4789), or <c>null</c>.
+    /// <para>Rows are keyed by a 32-bit hash of the storage name, so two servers can collide and mix histories, which
+    /// <see cref="AddServer"/>'s GUID check cannot see. <see cref="IsSameServer"/> tells a duplicate from a collision.</para>
     /// </summary>
     internal ServerConnection? FindServerIdHolder(ServerConnection candidate)
     {
@@ -288,12 +258,10 @@ public class ServerManager
     }
 
     /// <summary>
-    /// The holder that stops an EDIT (#4789): <paramref name="stored"/> is the server as it is saved now,
-    /// <paramref name="edited"/> is what the edit would make it. Only an edit that CHANGES the derived id can
-    /// land on another server's id, so an edit that keeps it (a new display name, credentials, a setting) is
-    /// never refused, even when another server already shares the id: a pair saved before this check existed
-    /// stays editable. The caller passes the server as it was BEFORE the edit, because the edit dialog changes the
-    /// live object in place, so after that the stored server and the edited one are the same object.
+    /// The holder that stops an edit (#4789). <paramref name="stored"/> is the server as saved, <paramref name="edited"/> is
+    /// what the edit would make it. Only an edit that changes the derived id can land on another server's id, so an edit that
+    /// keeps it is never refused. The caller passes the server as it was before the edit, because the edit dialog changes the
+    /// live object in place.
     /// </summary>
     internal ServerConnection? FindServerIdHolderForEdit(ServerConnection stored, ServerConnection edited)
     {
@@ -333,9 +301,8 @@ public class ServerManager
     }
 
     /// <summary>
-    /// <see cref="IsSameServer"/> without the letter case: the same address, database and read-only intent spelled
-    /// in another case is still the server already monitored. The import's duplicate check uses it, so a
-    /// servers.json that spells a host in capitals does not add a second copy.
+    /// <see cref="IsSameServer"/> without letter case, so an import of a servers.json that spells a host in capitals does not
+    /// add a second copy.
     /// </summary>
     internal static bool IsSameServerIgnoringCase(ServerConnection a, ServerConnection b)
     {
@@ -352,10 +319,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// What it means that <paramref name="holder"/> already holds the id <paramref name="candidate"/> would use
-    /// (#4789). The same server again reads as already monitored; a different server that hashes to the same id
-    /// is named as a collision, because that is the one the operator has to reconcile with. Both name the
-    /// holder. Used by the dialogs and by the exception the manager throws, so they cannot drift.
+    /// What it means that <paramref name="holder"/> already holds the id <paramref name="candidate"/> would use (#4789): the
+    /// same server reads as already monitored, a different one is named as a collision. Shared by the dialogs and the
+    /// manager's exception so they cannot drift.
     /// </summary>
     internal static string DescribeIdHolder(ServerConnection candidate, ServerConnection holder, bool isEdit = false)
     {
@@ -372,11 +338,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// #6352: null when <paramref name="newHost"/> may be saved, otherwise the sentence to refuse with. A host that
-    /// SqlClient would read as a named pipe or an admin connection is refused for a NEW server
-    /// (<paramref name="existingHost"/> null) and for an edit that CHANGES the host; an edit that keeps the host it has
-    /// is not held to it, so a server saved before the rule stays editable and collected. Lite's add and edit dialogs
-    /// call this for the same answer <see cref="AddServer"/> and <see cref="UpdateServer"/> give.
+    /// #6352: null when <paramref name="newHost"/> may be saved, otherwise the sentence to refuse with. A host that SqlClient
+    /// would read as a named pipe or an admin connection is refused for a new server (<paramref name="existingHost"/> null)
+    /// and for an edit that changes the host, so a server saved before the rule stays editable.
     /// </summary>
     public static string? HostRefusal(string? newHost, string? existingHost) =>
         /* Ordinal, no trim: a stored "<U+00A0>np:x" is not a pipe and "np:x" is, so they are not the same host. */
@@ -385,10 +349,9 @@ public class ServerManager
             : ServerHostSetting.Refusal(newHost);
 
     /// <summary>
-    /// #6254: null when <paramref name="newReplica"/> may be saved as a server's Query Store replica, otherwise the sentence to
-    /// refuse with. The replica becomes the Data Source of a connection Lite opens with the server's own credentials, so it is held
-    /// to the host rule (<see cref="HostRefusal"/>): a new server's replica and a changed one are, an edit that keeps the replica it
-    /// has is not (<paramref name="existingReplica"/> null means there is none to keep). A blank replica means none and is not refused.
+    /// #6254: null when <paramref name="newReplica"/> may be saved as a Query Store replica, otherwise the sentence to refuse
+    /// with. The replica becomes the Data Source of a connection opened with the server's own credentials, so it is held to
+    /// the host rule (<see cref="HostRefusal"/>) when new or changed. A blank replica means none.
     /// </summary>
     public static string? ReplicaRefusal(string? newReplica, string? existingReplica)
     {
@@ -499,10 +462,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// The sentence to refuse an edit with when a text field the edit CHANGES holds a character the save rule refuses (#9787), or null.
-    /// A field that keeps its saved text is not checked, so a row saved before the rule stays editable on its other fields. The
-    /// user name is judged against the one in the credential store, and only when it holds a refused character, so the store is
-    /// not read for an ordinary edit. Caller holds <c>_serversLock</c>.
+    /// The sentence to refuse an edit with when a field the edit changes holds a character the save rule refuses (#9787), or
+    /// null. A field that keeps its saved text is not checked. The user name is judged against the credential store only when
+    /// it holds a refused character. Caller holds <c>_serversLock</c>.
     /// </summary>
     private string? ChangedFieldRefusal(ServerConnection server, string? username)
     {
@@ -526,8 +488,8 @@ public class ServerManager
     /// <summary>
     /// Updates an existing server.
     /// </summary>
-    /// <remarks>#6352: the host check compares against the manager's own copy of the last saved host, never against the
-    /// live list object, which the edit dialog changes before it calls this. No caller has to remember an argument.</remarks>
+    /// <remarks>#6352: the host check compares against the manager's own copy of the last saved host, never the live list
+    /// object, which the edit dialog changes before it calls this.</remarks>
     public void UpdateServer(ServerConnection server, string? username = null, string? password = null)
     {
         lock (_serversLock)
@@ -610,15 +572,9 @@ public class ServerManager
                  server.AuthenticationType == AuthenticationTypes.EntraDeviceCode ||
                  server.AuthenticationType == AuthenticationTypes.EntraMFA)
         {
-            // Zero-touch auth (Windows / Managed Identity / existing Azure sign-in / device code):
-            // remove any stored credential. This also deletes an orphaned secret left behind when switching
-            // away from SqlServer or ServicePrincipal (e.g. SP -> MI, SP -> Windows).
-            //
-            // EntraMFA reaches this arm ONLY when the MFA username is blank, because the
-            // earlier EntraMFA arm (which requires a non-blank username) runs first and stores
-            // the username. The blank-username case is exactly the orphan case: switching e.g.
-            // SP -> EntraMFA with no username must delete the stale SP client secret rather than
-            // leaving it in Credential Manager indefinitely.
+            // Zero-touch auth: remove any stored credential, including an orphan left by switching away from SqlServer or
+            // ServicePrincipal. EntraMFA reaches this arm only with a blank username, so SP -> EntraMFA with no username
+            // deletes the stale SP client secret.
             _credentialService.DeleteCredential(server.Id);
         }
 
@@ -626,11 +582,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// Persists an in-place change to an existing server's NON-credential settings (e.g. the #1319
-    /// per-server view database filter) by re-serializing servers.json. Unlike <see cref="UpdateServer"/>
-    /// this NEVER touches Windows Credential Manager, so it is safe to call for settings unrelated to
-    /// auth (calling UpdateServer with no username/password would delete an EntraMFA server's stored
-    /// username). The passed instance is normally the same reference already in the list, mutated in place.
+    /// Persists an in-place change to an existing server's non-credential settings (e.g. #1319's per-server view database
+    /// filter) by re-serializing servers.json. Unlike <see cref="UpdateServer"/> it never touches Credential Manager:
+    /// UpdateServer with no username/password would delete an EntraMFA server's stored username.
     /// </summary>
     public void UpdateServerSettings(ServerConnection server)
     {
@@ -735,7 +689,7 @@ public class ServerManager
     /// Checks the connection status of a server.
     /// </summary>
     /// <param name="serverId">The server ID to check.</param>
-    /// <param name="allowInteractiveAuth">Whether to allow interactive authentication (e.g., MFA). Set to false for background checks.</param>
+    /// <param name="allowInteractiveAuth">Whether to allow interactive authentication (e.g., MFA). False for background checks.</param>
     public async Task<ServerConnectionStatus> CheckConnectionAsync(string serverId, bool allowInteractiveAuth = false)
     {
         var server = GetServerById(serverId);
@@ -772,14 +726,9 @@ public class ServerManager
             return unconfirmed;
         }
 
-        // Skip interactive authentication methods during background checks.
-        //
-        // Asked as a question about the MODE rather than as an equality test against EntraMFA, so
-        // that adding an Entra mode is a decision about whether it can raise a window and not an
-        // omission at whichever gate nobody remembered. EntraDefaultCredential answers false and is
-        // therefore collected on schedule like Windows or SQL auth: the driver excludes the
-        // interactive browser from its credential chain outright, so there is no prompt to suppress
-        // and suppressing it would leave a perfectly unattended mode uncollected.
+        // Skip interactive modes during background checks. Asked of the mode, not as an equality test against EntraMFA, so a
+        // new Entra mode forces a decision here. EntraDefaultCredential answers false: the driver leaves the interactive
+        // browser out of its chain, so there is no prompt to suppress.
         if (!allowInteractiveAuth && AuthenticationTypes.RequiresInteractiveSignIn(server.AuthenticationType))
         {
             // Determine appropriate message based on whether user cancelled
@@ -1020,14 +969,9 @@ public class ServerManager
     }
 
     /// <summary>
-    /// Checks the connection status of every server whose data collection is on.
-    /// Background operation - will skip servers requiring interactive authentication (e.g., MFA).
-    ///
-    /// <para>#9084: a server whose collection is off gets no query from this check, the same as it gets none from the collectors.
-    /// Turning collection off is how a person tells Lite to leave a server alone, so the check also forgets the answer it last had
-    /// for it: nothing shows a live status for a server Lite is no longer looking at. A person's own Connect (or the Edit dialog's
-    /// Test) calls <see cref="CheckConnectionAsync"/> directly and can still check it. Turning collection back on puts the server
-    /// back in the next cycle's check, with no restart.</para>
+    /// Checks every server with collection on, skipping those needing interactive authentication.
+    /// <para>#9084: a server with collection off gets no query here and its last answer is forgotten. Connect and the Edit
+    /// dialog's Test call <see cref="CheckConnectionAsync"/> directly.</para>
     /// </summary>
     public Task CheckAllConnectionsAsync() =>
         CheckAllConnectionsAsync(id => CheckConnectionAsync(id, allowInteractiveAuth: false));
@@ -1125,20 +1069,11 @@ public class ServerManager
     }
 
     /// <summary>
-    /// Imports server connections from an external servers.json file.
-    /// A server this installation already monitors (the same address, database and read-only intent, in any
-    /// letter case) is skipped, and every other one is added with its original GUID so Credential Manager
-    /// entries still resolve. Another database on an address already here is a different server and is added.
-    ///
-    /// <para>An entry whose derived id a DIFFERENT server already holds is not added (#4789): both would collect
-    /// into one DuckDB server_id, which is what <see cref="AddServer"/> refuses. It is counted apart from a skipped
-    /// duplicate and logged as a warning that names the entry and the holder. The holder is looked for among the
-    /// servers already here PLUS the entries this import has accepted so far, so the second of two colliding
-    /// entries in one file is refused too. A server that is already here (same name, or same GUID) is a
-    /// duplicate however the ids fall: a pair saved before this check existed, imported again, is skipped and not
-    /// reported as a collision.</para>
-    ///
-    /// Returns (imported count, skipped count, collided count).
+    /// Imports servers from an external servers.json, keeping GUIDs so Credential Manager entries resolve. A server already
+    /// monitored (address, database, read-only intent, any case, or same name or GUID) is skipped.
+    /// <para>An entry whose derived id a different server holds, here or earlier in this import, is refused, counted apart
+    /// and logged (#4789).</para>
+    /// Returns (imported, skipped, collided).
     /// </summary>
     public (int Imported, int Skipped, int Collided) ImportServersFromFile(string serversJsonPath)
     {

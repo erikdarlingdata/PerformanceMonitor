@@ -30,7 +30,7 @@ namespace Darling.Tests;
    The seed's FinishAsync runs ALTER SYSTEM SET timescaledb.enable_job_execution_logging = on, which changes the whole cluster, so the class runs in the
    pg-cluster-roles collection (alone, like StoreJobRunsToolLiveTests) and puts the setting back when it is done, so no other class sees it change (#11715). */
 [Collection("pg-cluster-roles")]
-public sealed partial class DarlingSpeedBudgetStateTests
+public sealed partial class DarlingSpeedBudgetStateTests(DarlingSpeedBudgetStateTests.QueryStoreSeedFixture seedFixture) : IClassFixture<DarlingSpeedBudgetStateTests.QueryStoreSeedFixture>
 {
     private const int FixtureDays = 6;
     private const int RowsPerDayPerTable = 96;

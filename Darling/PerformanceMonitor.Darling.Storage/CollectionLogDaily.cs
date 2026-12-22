@@ -18,25 +18,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V359 (#11247): <c>collect.collection_log_daily</c>, the per-day run and error counts of <c>collect.collection_log</c> that the Daily
-/// Summary's <c>coll</c> family reads for the closed days of its window. One row per (server, closed day). The read plans only the chunks
-/// of the days the table does not hold (the head of the window, a gap, today), so a 366-day window no longer plans every raw chunk.
-///
-/// <para><b>What a row holds.</b> <c>runs</c> and <c>errs</c> of the day, with the raw arm's own filter
-/// (<see cref="CollectionCycleRow.NotCycleRowSql"/>, the filter <see cref="CollectionLogHourly"/> bakes into every hourly row). A day with no run
-/// for a server holds a row with <c>runs = 0</c>, so the stored run of days stays contiguous across a quiet day; the read filters
-/// <c>runs &gt; 0</c> so its rows equal the raw read's (which has no row for an empty day).</para>
-///
-/// <para><b>How it is kept.</b> <see cref="RollUpAsync"/> runs after <see cref="CollectionLogHourly.RollUpAsync"/>. It finds the closed days
-/// the table lacks with an indexed read of the primary key, then stores one day per statement (so each statement's bounds are plain
-/// parameters and only that day's chunks are planned): the day's hourly rows wherever the hourly table covers an hour (an hour with no hourly
-/// row for the server reads raw, the rule the read uses), and the raw log only for the hours it does not cover. So a steady pass reads 24 hourly
-/// rows per server, and only the first backfill of days older than the hourly table reads raw. A day is stored once its last hour is
-/// <see cref="CollectionLogHourly.RecomputeHours"/> old, the hourly rollup's grace for a late writer. The trim deletes the days whose raw rows
-/// the raw retention may have removed.</para>
-///
-/// <para><b>Read run.</b> <see cref="ReadRunAsync"/> returns the contiguous run of stored days inside a window as <c>[lo, hi)</c>. The statement binds
-/// them as plain parameters, so its raw arms outside the run plan only their own chunks.</para>
+/// V359 (#11247): <c>collect.collection_log_daily</c>, per (server, closed day) run and error counts for the Daily Summary's
+/// <c>coll</c> family, so a long window does not plan every raw chunk.
+/// <para><c>runs</c> and <c>errs</c> use the raw arm's filter (<see cref="CollectionCycleRow.NotCycleRowSql"/>). A day with no run
+/// holds <c>runs = 0</c> so the stored run of days stays contiguous, and the read filters <c>runs &gt; 0</c>.</para>
+/// <para><see cref="RollUpAsync"/> runs after <see cref="CollectionLogHourly.RollUpAsync"/>, one day per statement so only that
+/// day's chunks are planned. <see cref="ReadRunAsync"/> returns <c>[lo, hi)</c>, bound as plain parameters for the same reason.
+/// A day is stored once its last hour is <see cref="CollectionLogHourly.RecomputeHours"/> old.</para>
 /// </summary>
 public static class CollectionLogDaily
 {
@@ -64,10 +52,9 @@ CREATE TABLE IF NOT EXISTS collect.collection_log_daily
     private const int PurgeMarginDays = 1;
 
     /// <summary>
-    /// The first whole day a stored row may name: the whole day must be in raw, so it is the day after the oldest raw row
-    /// (or that instant when it is a midnight) and the day after <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> back,
-    /// the later of the two, plus <see cref="PurgeMarginDays"/> so a purge between two passes cannot remove the raw rows of a stored day. The purge
-    /// drops chunks or deletes rows older than its own cutoff, so the oldest raw row is the horizon that holds, not the constant alone.
+    /// The first whole day a stored row may name: the later of the day after the oldest raw row and the day after
+    /// <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> back, plus <see cref="PurgeMarginDays"/> so a purge between two passes
+    /// cannot remove the raw rows of a stored day. The purge works from its own cutoff, so the oldest raw row is the horizon that holds.
     /// </summary>
     public static DateTime FirstStorableDay(DateTime? oldestRawUtc, DateTime nowUtc)
     {
@@ -114,10 +101,9 @@ WHERE EXISTS
 ORDER BY g.d DESC;";
 
     /// <summary>
-    /// One day's rows for every monitored server that has none: <c>$1</c> the day, <c>$2</c> the day's end. The hourly table's rows
-    /// where it covers an hour for the server (<c>hr</c>), the raw log only for the (server, hour) pairs it does not (<c>unc</c>, one bounded probe
-    /// per pair, <c>OFFSET 0</c> so the planner does not flatten it into a scan of the day), and a row with zero runs for a server with neither. The raw
-    /// filter is <see cref="CollectionCycleRow.NotCycleRowSql"/>, which every hourly row also carries.
+    /// One day's rows for every monitored server that has none: <c>$1</c> the day, <c>$2</c> the day's end. The hourly table's rows where it
+    /// covers an hour for the server (<c>hr</c>), the raw log only for the (server, hour) pairs it does not (<c>unc</c>, one bounded probe per pair,
+    /// <c>OFFSET 0</c> so the planner does not flatten it into a scan of the day), and a zero-runs row for a server with neither.
     /// </summary>
     internal static readonly string StoreDaySql = $@"
 WITH srv AS
@@ -181,9 +167,8 @@ DELETE FROM collect.collection_log_daily WHERE day < $1::timestamp;";
 
     /// <summary>
     /// One pass, on the connection the hourly pass used. Trims first (a trimmed day must not be answered), then stores each missing closed day
-    /// from <see cref="FirstStorableDay"/> on, newest first, until the token is canceled. One Information line when it stored or trimmed rows.
-    /// Each day is its own autocommit statement, so a cancel keeps the days stored before it and the next pass stores the days it lacks.
-    /// <paramref name="afterDayStored"/> is called with the number of days stored so far after each day that stored rows, for a caller that cancels at a known point.
+    /// from <see cref="FirstStorableDay"/> on, newest first, until the token is canceled. Each day is its own autocommit statement, so a cancel
+    /// keeps the days stored. <paramref name="afterDayStored"/> is called with the days stored so far after each day that stored rows.
     /// </summary>
     public static async Task<RollUpResult> RollUpAsync(
         NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken, Action<int>? afterDayStored = null)
@@ -267,9 +252,9 @@ FROM l;";
     public readonly record struct Run(DateTime HourlyFloor, DateTime Lo, DateTime Hi);
 
     /// <summary>
-    /// Opens the transaction both statements of a Daily Summary read run in: <c>REPEATABLE READ READ ONLY</c>, so a writer pass or trim between the run read and
-    /// the statement cannot move a stored day out from under the run, and <c>plan_cache_mode = force_custom_plan</c> for it, so the statement is planned
-    /// with its bound values whatever the connection prepares (a generic plan holds every raw chunk). Dispose or commit it after the statement.
+    /// Opens the transaction both statements of a Daily Summary read run in: <c>REPEATABLE READ READ ONLY</c>, so a writer pass or trim cannot
+    /// move a stored day out from under the run, and <c>plan_cache_mode = force_custom_plan</c>, because a generic plan holds every raw chunk.
+    /// Dispose or commit it after the statement.
     /// </summary>
     public static async Task<NpgsqlTransaction> BeginReadAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {

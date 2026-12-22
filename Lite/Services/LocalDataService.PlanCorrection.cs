@@ -20,22 +20,14 @@ public partial class LocalDataService
     public const int PlanCorrectionGridCap = 200;
 
     /// <summary>
-    /// The engine's automatic plan correction recommendations (#1952) from <c>v_plan_correction</c> (the
-    /// archive union view), for the Plan Corrections grid. <c>recommendation_name IS NOT NULL</c> drops the
-    /// enablement-only row the collector emits for a database the engine has nothing to recommend for —
-    /// that half of the payload feeds <see cref="GetLatestAutomaticTuningAsync"/> instead. The grid applies
-    /// a view-only DESCENDING-by-score sort, so the SQL keeps the chronological ORDER BY (mirrors the
-    /// long-query reader).
-    ///
-    /// <para>The cap is a PARAMETER with the grid's value as its default (#3541 A3). It was <c>LIMIT 200</c>
-    /// under an MCP tool that advertised <c>limit</c> and took that many off the top — and this table is the
-    /// one where a fixed cap most misrepresents a window, because the collector RE-CAPTURES every open
-    /// recommendation on every cycle: a handful of recommendations on a five-minute cadence fills 200 rows in
-    /// roughly sixteen hours, so a week-long request was answered from its newest sixteen and nothing said
-    /// so. The MCP tool passes <c>limit + 1</c> and publishes the page's reach; the grids pass nothing.</para>
-    ///
-    /// <para><paramref name="queryId"/> (#10845) narrows the rows to that Query Store query id before the cap; null, the default, keeps
-    /// every query.</para>
+    /// The engine's automatic plan correction recommendations (#1952) from <c>v_plan_correction</c>, for the Plan Corrections grid.
+    /// <c>recommendation_name IS NOT NULL</c> drops the enablement-only row the collector emits for a database with nothing to
+    /// recommend (<see cref="GetLatestAutomaticTuningAsync"/> reads that half). The grid sorts by score in the view, so the SQL keeps
+    /// the chronological ORDER BY.
+    /// <para>The cap is a parameter (#3541 A3) because the collector re-captures every open recommendation each cycle, so a fixed
+    /// cap fills in hours. The MCP tool passes <c>limit + 1</c> and publishes the page's reach.</para>
+    /// <para><paramref name="queryId"/> (#10845) narrows the rows to that Query Store query id before the cap. Null keeps every
+    /// query.</para>
     /// </summary>
     public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap, long? queryId = null)
     {
@@ -136,12 +128,10 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// The latest FORCE_LAST_GOOD_PLAN enablement snapshot per database (#1952), for the Automatic Tuning
-    /// grid. The enablement columns repeat on every one of a database's recommendation rows, so this takes
-    /// the newest capture for the server and DISTINCTs it back to one row per database. reason is NULL when
-    /// the desired state was honoured and carries the engine's own explanation (QUERY_STORE_OFF /
-    /// NOT_SUPPORTED / AUTO_CONFIGURED) when it was not — that is the whole diagnostic value of the grid, so
-    /// null-reason rows are kept.
+    /// The latest FORCE_LAST_GOOD_PLAN enablement snapshot per database (#1952), for the Automatic Tuning grid. The enablement
+    /// columns repeat on every recommendation row, so this takes the server's newest capture and DISTINCTs it to one row per
+    /// database. reason is NULL when the desired state was honoured, else the engine's explanation (QUERY_STORE_OFF / NOT_SUPPORTED /
+    /// AUTO_CONFIGURED), so null-reason rows are kept.
     /// </summary>
     public async Task<List<AutomaticTuningRow>> GetLatestAutomaticTuningAsync(int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
@@ -205,10 +195,9 @@ ORDER BY lower(database_name), database_name";
 }
 
 /// <summary>
-/// One automatic plan correction recommendation grid row (#1952): the engine's own regression finding for a
-/// Query Store query — its state, the regressed and last-good plans with their per-execution CPU, and what
-/// the engine did or could do about it. All of it is erased by a restart, so a captured row may be the only
-/// surviving record that the regression happened.
+/// One automatic plan correction recommendation grid row (#1952): the engine's regression finding for a Query Store query, its
+/// state, the regressed and last-good plans with per-execution CPU, and what the engine did or could do. A restart erases all of it,
+/// so a captured row may be the only record the regression happened.
 /// </summary>
 public class PlanCorrectionRow
 {

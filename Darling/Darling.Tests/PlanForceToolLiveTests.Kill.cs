@@ -75,7 +75,7 @@ public sealed partial class PlanForceToolLiveTests
     }
 
     /// <summary>The login time as <c>get_blocking</c> would hand it back: UTC, ISO 8601.</summary>
-    private static string UtcText(Victim v, int offsetMinutes) => v.LoginLocal.AddMinutes(-offsetMinutes).ToString("o", CultureInfo.InvariantCulture);
+    private static string UtcText(Victim v, int offsetMinutes) => v.LoginLocal.AddMinutes(-offsetMinutes).ToString("o", CultureInfo.InvariantCulture) + "Z";
 
     private static async Task<bool> SessionAliveAsync(Ctx c, Victim v)
     {
@@ -429,7 +429,7 @@ public sealed partial class PlanForceToolLiveTests
             Assert.Equal("dry_run", (string?)json["status"]);
             Assert.Equal(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER"), (string?)json["session"]!["login_name"]);
             Assert.Equal(VictimProgram, (string?)json["session"]!["program_name"]);
-            Assert.Equal(victim.LoginLocal.AddMinutes(-offset).ToString("o", CultureInfo.InvariantCulture), (string?)json["session"]!["login_time"]);
+            Assert.Equal(UtcText(victim, offset), (string?)json["session"]!["login_time"]);
             Assert.Empty(json["warnings"]!.AsArray());
             Assert.True(await SessionAliveAsync(c, victim));
             Assert.Equal(0, await JournalActionRowsAsync(c));

@@ -20,55 +20,28 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The background steps behind the day-partitioned Query Store interval tables (#5571): arm, validate and promote the
-/// legacy table, create the day partitions ahead of the clock (draining DEFAULT as each is created), drop the expired
-/// ones, and ANALYZE the parent. The migration rungs (V171 wide, V172 latest) only RENAME each table to <c>X_legacy</c>,
-/// create the partitioned parent <c>X</c> and attach the legacy table as <c>MINVALUE..MAXVALUE</c>: they copy no data and
-/// scan nothing. Everything that needs a heap read or a wait is done here instead, in short transactions under a 5 s
-/// <c>lock_timeout</c>, so no step can hold a collector's upsert for longer than that.
+/// Background steps for the day-partitioned Query Store interval tables (#5571): arm, validate and promote legacy,
+/// create day partitions ahead, drop expired ones, ANALYZE the parent. Migrations only rename to <c>X_legacy</c> and
+/// attach it as <c>MINVALUE..MAXVALUE</c>. Heap reads and waits run here under a 5 s <c>lock_timeout</c>.
 ///
-/// <para><b>Why the legacy table is bounded before it can be dropped.</b> A partition can only be dropped as a whole.
-/// The legacy table holds up to 9 (wide) or 15 (latest) days of rows and rows keep landing in it until a day partition
-/// takes over. So <see cref="ArmAsync"/> adds <c>CHECK (first_execution_time &lt; S) NOT VALID</c> (a brief lock; every
-/// new row is checked from then on, so the table stops growing past S),
-/// <see cref="ValidateAsync"/> proves the old rows (a heap read under <c>SHARE UPDATE EXCLUSIVE</c>, which blocks no
-/// upsert), and <see cref="PromoteAsync"/> re-attaches legacy as <c>MINVALUE..S</c> in one millisecond-long
-/// transaction. The valid CHECK plus the column's NOT NULL imply the new partition constraint, so the re-attach scans
-/// nothing. A row at or after S that arrives before promotion is refused (23514); the collector's pending path holds it
-/// and replays it after promotion (the pending horizon is the table's horizon, so nothing is lost).</para>
+/// <para>Legacy is bounded first: <see cref="ArmAsync"/> adds <c>CHECK (first_execution_time &lt; S) NOT VALID</c>,
+/// <see cref="ValidateAsync"/> proves it, <see cref="PromoteAsync"/> re-attaches as <c>MINVALUE..S</c> without a scan.
+/// A row at or after S before promotion is refused (23514) and replayed later.</para>
 ///
-/// <para><b>Why a CHECK never refuses a current row (#5571 review H1).</b> Until the table is promoted the CHECK is a
-/// wall at S, and S is 24 to 48 h away when it is armed. So two loops keep S ahead of the clock. The hourly convergence
-/// step (<see cref="ConvergeUnpromotedAsync"/>, on the sweep loop, bounded by 5 s lock waits) arms when there is no CHECK,
-/// tries one promote of a valid CHECK, and re-arms (valid or not, a valid one costs a new VALIDATE) when the table is
-/// still not promoted and S is closer than <see cref="ReArmWithin"/>. The background loop
-/// (<see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/>,
-/// off the sweep loop, every hour until shutdown) does the long work: a VALIDATE, which never starts when S is closer than
-/// <see cref="ValidateGuard"/> (it re-arms first), and the promotion retries. S is the later of <see cref="ArmBound"/> and
-/// the day after the legacy table's newest first_execution_time, read under the arm's own lock through the legacy
-/// first-execution index (and once before the lock, to refuse a far-future row without it: #5589); a maximum more than one retention horizon past the normal S is not armed over (see
-/// <see cref="IsLegacyMaxBeyondHorizon"/>: the table stays unpartitioned, with one warning, until that row is gone). A
-/// VALIDATE that fails with 23514 drops its CHECK and logs that newest time; when the time could be read the same
-/// background pass arms again with a later S, and when it could not the next pass does. No day partition is created below S (<see cref="CreateAheadDays"/> starts at the newest upper bound,
-/// which is S while only the legacy table bounds it), and the legacy table is dropped only when S is at or below the cutoff.</para>
+/// <para>S stays ahead of the clock (#5571): <see cref="ConvergeUnpromotedAsync"/> re-arms within
+/// <see cref="ReArmWithin"/> and VALIDATE never starts within <see cref="ValidateGuard"/>. S is the later of
+/// <see cref="ArmBound"/> and the day after legacy's newest row (#5589, <see cref="IsLegacyMaxBeyondHorizon"/>).
+/// No day partition goes below S, and legacy drops only when S is at or below the cutoff.</para>
 ///
-/// <para><b>Locks.</b> Arm: first an unlocked read of the legacy maximum, which returns not-ready for a row beyond the
-/// horizon without any lock request (a request for ACCESS EXCLUSIVE cancels a running autovacuum, and a stuck table would
-/// ask hourly: #5589); then ACCESS EXCLUSIVE on legacy for the ADD CONSTRAINT, 5 s lock_timeout, 55P03 retried three
-/// times 30 s apart. Validate: SHARE UPDATE EXCLUSIVE on legacy (upserts and reads continue), lock_timeout 5 s, a
-/// 7200 s command deadline. Promote: ACCESS EXCLUSIVE on the parent for the DETACH, ATTACH and the CREATEs, held for
-/// milliseconds plus a lock wait of 5 s at most. Create-ahead: SHARE UPDATE EXCLUSIVE on the parent and ACCESS
-/// EXCLUSIVE on DEFAULT and on the new table, for the drain and the attach. Drop: ACCESS EXCLUSIVE on the parent for
-/// the DROP. A lock timeout is never an error: the step returns <see cref="StepOutcome.RetryLater"/>.</para>
+/// <para>Locks: ACCESS EXCLUSIVE to add the CHECK (legacy) and to promote and drop (parent), which cancels a running
+/// autovacuum, so a stuck table is never asked hourly (#5589). Validate and create-ahead take SHARE UPDATE EXCLUSIVE.
+/// A lock timeout is <see cref="StepOutcome.RetryLater"/>, never an error.</para>
 ///
-/// <para><b>Whole-table identity.</b> The upsert's identity includes <c>first_execution_time</c>, and no ON CONFLICT
-/// update assigns it, so a row never changes partition. A day's rows are in exactly one partition, so the parent's
-/// unique index is a real uniqueness proof. A <c>ctid</c> repeats across partitions, so any
-/// <c>DELETE ... WHERE ctid IN (SELECT ctid ...)</c> must name <c>X_legacy</c>, never the parent.</para>
+/// <para>No ON CONFLICT update assigns <c>first_execution_time</c>, so the parent's unique index really proves
+/// uniqueness. <c>ctid</c> repeats across partitions, so a <c>DELETE ... WHERE ctid IN</c> names <c>X_legacy</c>, never
+/// the parent.</para>
 ///
-/// <para><b>Precision.</b> The key is a naive-UTC <c>timestamp</c>. FROM is inclusive and TO exclusive, so
-/// 23:59:59.999999 is in day d and 00:00:00 is in day d+1, with no tie. Every bound written here is a whole day, so
-/// no microsecond is ever lost to a literal.</para>
+/// <para>Keys are naive UTC, FROM inclusive, TO exclusive, whole days.</para>
 /// </summary>
 public static class QueryStoreIntervalPartitions
 {
@@ -112,10 +85,8 @@ public static class QueryStoreIntervalPartitions
     public static readonly TimeSpan AnalyzeEvery = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// A VALIDATE never starts when S is closer than this: its deadline plus <see cref="ReArmWithin"/> (14 h). A VALIDATE
-    /// that starts is then over before the re-arm window opens, so no hourly convergence pass ever queues its ACCESS
-    /// EXCLUSIVE lock behind a running VALIDATE (which stalls the upserts for the whole lock wait), and the re-arm that has
-    /// to follow a failed one is not racing S (#5571 review H1, round 2 L1).
+    /// A VALIDATE never starts when S is closer than this: its deadline plus <see cref="ReArmWithin"/>. It ends before the re-arm
+    /// window opens, so no convergence pass queues its ACCESS EXCLUSIVE lock behind it and stalls the upserts (#5571).
     /// </summary>
     public static readonly TimeSpan ValidateGuard = TimeSpan.FromSeconds(ValidateTimeoutSeconds) + ReArmWithin;
 
@@ -155,16 +126,16 @@ public static class QueryStoreIntervalPartitions
 
     /// <summary>One table partitioned by day.</summary>
     /// <param name="Name">The table's name inside <c>collect</c>.</param>
-    /// <param name="HorizonDays">How many days of <paramref name="KeyColumn"/> the table keeps (the retention horizon).</param>
-    /// <param name="KeyColumn">The partition key, a <c>timestamp</c> (the interval tables) or a <c>date</c> (#11220).</param>
-    /// <param name="KeyIsDate">True when <paramref name="KeyColumn"/> is a <c>date</c>: bounds are written as dates.</param>
-    /// <param name="BoundIndexName">The name, in <c>collect</c> before the rename, of the btree whose first column is <paramref name="BoundIndexLeadColumn"/>:
-    /// the one that answers the legacy table's newest key in index probes. The legacy table's copy is that name plus <c>_legacy</c>.</param>
+    /// <param name="HorizonDays">How many days of <paramref name="KeyColumn"/> the table keeps.</param>
+    /// <param name="KeyColumn">The partition key, a <c>timestamp</c> or a <c>date</c> (#11220).</param>
+    /// <param name="KeyIsDate">True when <paramref name="KeyColumn"/> is a <c>date</c>.</param>
+    /// <param name="BoundIndexName">The pre-rename <c>collect</c> btree led by <paramref name="BoundIndexLeadColumn"/> that finds
+    /// legacy's newest key. Legacy's copy adds <c>_legacy</c>.</param>
     /// <param name="BoundIndexLeadColumn">The first column of that index.</param>
-    /// <param name="NewestKeySql">The SELECT of the legacy table's newest key; null reads <c>max(KeyColumn)</c>, which one backward probe of an index led by it answers.</param>
-    /// <param name="CheckNameOverride">The legacy table's NOT VALID CHECK; null names it from the table.</param>
-    /// <param name="PartitionOptions">The storage parameters every partition is created with: a partitioned parent refuses them.</param>
-    /// <param name="Label">What the table is called in a log line, so a warning about the daily table does not say "Query Store interval table" (#11522).</param>
+    /// <param name="NewestKeySql">SELECT of legacy's newest key. Null reads <c>max(KeyColumn)</c>.</param>
+    /// <param name="CheckNameOverride">The legacy NOT VALID CHECK. Null names it from the table.</param>
+    /// <param name="PartitionOptions">Storage parameters for each partition, which a partitioned parent refuses.</param>
+    /// <param name="Label">The log name, so the daily table is not called a Query Store interval table (#11522).</param>
     public sealed record IntervalTable(
         string Name,
         int HorizonDays,
@@ -214,11 +185,10 @@ public static class QueryStoreIntervalPartitions
     }
 
     /// <summary>
-    /// The wide table's retention horizon in days: the ONE constant behind the partition maintenance (<see cref="Wide"/>), the
-    /// purge and the wide read's floor (<c>DarlingRetention.QueryStoreIntervalWideRetentionDays</c>), and the compose rollup's floor
-    /// (<see cref="QueryStoreComposeStamp.FloorHour"/>, #5582): a rollup hour must not outlive, or start below, what the table keeps.
-    /// Raising it can build a closed day from a table the purge has already thinned (#9287): a day inside the old thinned zone passes
-    /// <see cref="QueryStoreClosedDayRollup.MayBeThinned"/> under the larger value, but its rows below the old edge are gone.
+    /// The wide table's retention horizon in days: the one constant behind the partition maintenance, the purge, the wide read's floor
+    /// and the compose rollup's floor (<see cref="QueryStoreComposeStamp.FloorHour"/>, #5582). Raising it can build a closed day from
+    /// a table the purge has thinned (#9287): rows below the old edge are gone but <see cref="QueryStoreClosedDayRollup.MayBeThinned"/>
+    /// passes under the larger value.
     /// </summary>
     public const int WideHorizonDays = 10;
 
@@ -229,13 +199,10 @@ public static class QueryStoreIntervalPartitions
     public static readonly IntervalTable Latest = new("query_store_interval_latest", 15);
 
     /// <summary>
-    /// <c>collect.plan_regression_daily</c> (#11220), partitioned by <c>day</c> (a date) by V360 with the same steps as the interval
-    /// tables. Its horizon is the hourly cleanup's (<see cref="PlanRegressionDaily.MarkLateWindowDays"/>): the partition drop (a partition whose
-    /// upper bound is at or before now less the horizon) and the cleanup's built-row delete (<c>day &lt; (now - horizon)::date</c>) select
-    /// exactly the same days, so the two expire the same days together and whichever step runs first goes first. The legacy table's newest day is read through its own
-    /// <c>(server_id, day)</c> btree, because no index of the table leads with <c>day</c>: a recursive skip-scan walks the distinct
-    /// <c>server_id</c> values of the legacy table itself (never <c>plan_regression_daily_built</c>'s, which a server with rows and no built row
-    /// is missing from) and takes one backward <c>max(day)</c> probe per server.
+    /// <c>collect.plan_regression_daily</c> (#11220), partitioned by <c>day</c> (V360). Its horizon is
+    /// <see cref="PlanRegressionDaily.MarkLateWindowDays"/>, so partition drop and built-row delete expire the same days.
+    /// No index leads with <c>day</c>, so legacy's newest day comes from a skip-scan over its own <c>server_id</c> values
+    /// (a server can have rows but no built row).
     /// </summary>
     public static readonly IntervalTable Daily = new(
         "plan_regression_daily",
@@ -404,9 +371,9 @@ public static class QueryStoreIntervalPartitions
     internal static string Literal(DateTime day) => day.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// Whether an armed CHECK should be dropped and added again with a new S: its S is closer than
-    /// <see cref="ReArmWithin"/>. It applies to a valid CHECK as well, once the table could not be promoted in time: until
-    /// the table is promoted the CHECK is the only thing between a current row and a refusal (#5571 review H1).
+    /// Whether an armed CHECK should be dropped and added again with a new S because S is closer than <see cref="ReArmWithin"/>.
+    /// It applies to a valid CHECK too: until the table is promoted the CHECK is all that stands between a current row and a
+    /// refusal (#5571 review H1).
     /// </summary>
     public static bool ShouldReArm(DateTime checkBound, DateTime utcNow) =>
         checkBound - DateTime.SpecifyKind(utcNow, DateTimeKind.Unspecified) < ReArmWithin;
@@ -416,10 +383,9 @@ public static class QueryStoreIntervalPartitions
         checkBound - DateTime.SpecifyKind(utcNow, DateTimeKind.Unspecified) >= ValidateGuard;
 
     /// <summary>
-    /// The bound S to arm: <see cref="ArmBound"/>, or the day after the legacy table's newest first_execution_time when
-    /// that is later (a monitored clock ahead of the store's put a row there; with the normal S the VALIDATE would fail
-    /// on it). No day partition is ever created below S, so a later S only lets the legacy table keep the rows up to it.
-    /// A maximum too close to the end of <see cref="DateTime"/> to add a day to is ignored.
+    /// The bound S to arm: <see cref="ArmBound"/>, or the day after the legacy table's newest first_execution_time when later (a
+    /// monitored clock ahead of the store's put a row there, and the VALIDATE would fail on it). A maximum too close to the end of
+    /// <see cref="DateTime"/> to add a day to is ignored.
     /// </summary>
     public static DateTime ArmBoundFor(DateTime utcNow, DateTime? legacyMax)
     {
@@ -434,14 +400,9 @@ public static class QueryStoreIntervalPartitions
     }
 
     /// <summary>
-    /// Whether the legacy table's newest first_execution_time is too far ahead to arm over: S would land more than one
-    /// retention horizon (<paramref name="horizonDays"/>) past the normal bound, or the maximum is so close to the end of
-    /// <see cref="DateTime"/> that <see cref="ArmBoundFor"/> ignores it (the CHECK could then never validate). A
-    /// promoted table is never re-armed, so one such row would keep every new row in the legacy table for as long as it
-    /// is dated ahead, and deleting it afterwards would not help. The arm waits until the row is gone instead
-    /// (#5571 review round 2 M1). A maximum inside the horizon is armed over, with S the day after it. The arm checks this
-    /// before it takes the ACCESS EXCLUSIVE lock as well as under it (#5589): a later row only moves the maximum later, so
-    /// a verdict without the lock holds under it, and the hourly retry of a stuck table does not cancel autovacuum.
+    /// Whether legacy's newest first_execution_time is too far ahead to arm over: S would pass the normal bound by more
+    /// than <paramref name="horizonDays"/>, or the value is too near <see cref="DateTime"/>'s end. A promoted table is
+    /// never re-armed, so one such row would keep new rows in legacy (#5571). Also checked before the lock (#5589).
     /// </summary>
     public static bool IsLegacyMaxBeyondHorizon(DateTime utcNow, DateTime? legacyMax, int horizonDays)
     {
@@ -467,9 +428,8 @@ public static class QueryStoreIntervalPartitions
     public static IReadOnlyList<DateTime> PromotionDays(DateTime s, DateTime utcNow) => DaysBetween(s, DayStart(utcNow).AddDays(DaysAhead));
 
     /// <summary>
-    /// The days the create-ahead step adds: from the newest partition's upper bound through today plus
-    /// <see cref="DaysAhead"/>, with no holes, so a catch-up row after an outage never falls into DEFAULT. Days older than
-    /// the horizon are not created (the next drop would remove them at once).
+    /// The days the create-ahead step adds: from the newest partition's upper bound through today plus <see cref="DaysAhead"/>,
+    /// with no holes, so a catch-up row after an outage never falls into DEFAULT. Days older than the horizon are skipped.
     /// </summary>
     public static IReadOnlyList<DateTime> CreateAheadDays(DateTime? newestUpper, DateTime utcNow, int horizonDays)
     {
@@ -497,8 +457,7 @@ public static class QueryStoreIntervalPartitions
 
     /// <summary>
     /// The partitions to drop, oldest first: a bounded partition whose upper bound is at or before <paramref name="cutoff"/>.
-    /// That is a whole expired day, and the legacy table once S is at or before the cutoff. DEFAULT and an unbounded
-    /// legacy table are never returned, and a day that straddles the cutoff is kept.
+    /// DEFAULT, an unbounded legacy table and a day straddling the cutoff are never returned.
     /// </summary>
     public static IReadOnlyList<PartitionInfo> ExpiredPartitions(IEnumerable<PartitionInfo> partitions, DateTime cutoff) =>
         partitions
@@ -703,12 +662,10 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// The legacy table's newest <c>first_execution_time</c>, read through the legacy first-execution index
-    /// (<c>idx_X_first_exec_legacy</c>, which leads with the column, so the maximum is one backward index probe) under
-    /// <c>SET LOCAL statement_timeout</c> of <see cref="LegacyMaxTimeoutSeconds"/> s. Null when the table is empty, when
-    /// that index is missing, invalid, partial or not led by the column (the read would scan the heap, so it is not
-    /// attempted), and when the read times out (rolled back to a savepoint, so the caller's transaction and its lock
-    /// survive). <paramref name="transaction"/> is required: the timeout is transaction-local and is reset afterwards.
+    /// The legacy table's newest <c>first_execution_time</c>, read as one backward probe of the legacy first-execution index under
+    /// <c>SET LOCAL statement_timeout</c> of <see cref="LegacyMaxTimeoutSeconds"/> s. Null when the table is empty, when that index
+    /// is missing, invalid, partial or not led by the column (the read would scan the heap), or when the read times out (rolled
+    /// back to a savepoint, so the caller's lock survives). <paramref name="transaction"/> is required for the local timeout.
     /// </summary>
     internal static async Task<DateTime?> ReadLegacyMaxAsync(
         NpgsqlConnection connection, IntervalTable table, NpgsqlTransaction transaction, ILogger logger, CancellationToken cancellationToken)
@@ -763,9 +720,8 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// <see cref="ReadLegacyMaxAsync"/> in its own short transaction that takes no lock beyond the read's ACCESS SHARE
-    /// (#5589): the arm's far-future check before it requests ACCESS EXCLUSIVE, which would cancel a running autovacuum.
-    /// The transaction is only there for the transaction-local statement timeout and is rolled back.
+    /// <see cref="ReadLegacyMaxAsync"/> in its own rolled-back transaction that takes only ACCESS SHARE (#5589): the arm's
+    /// far-future check before it requests ACCESS EXCLUSIVE, which would cancel a running autovacuum.
     /// </summary>
     private static async Task<DateTime?> ReadLegacyMaxUnlockedAsync(
         NpgsqlConnection connection, IntervalTable table, ILogger logger, CancellationToken cancellationToken)
@@ -777,11 +733,9 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// Phase A step 1. Adds <c>CHECK (first_execution_time &lt; S) NOT VALID</c> to the legacy table, or re-arms a CHECK
-    /// that is still not valid with S closer than <see cref="ReArmWithin"/>. A valid CHECK is left alone here
-    /// (<see cref="ConvergeUnpromotedAsync"/> re-arms a valid one that cannot be promoted in time). S is
-    /// <see cref="ArmBoundFor"/>: the normal bound, or the day after the legacy table's newest row when that is later.
-    /// A lock timeout is retried <see cref="ArmRetries"/> times, <see cref="ArmRetryDelay"/> apart, then returns
+    /// Phase A step 1. Adds <c>CHECK (first_execution_time &lt; S) NOT VALID</c> to the legacy table, or re-arms a not-yet-valid
+    /// CHECK with S closer than <see cref="ReArmWithin"/>. A valid CHECK is left to <see cref="ConvergeUnpromotedAsync"/>. A lock
+    /// timeout is retried <see cref="ArmRetries"/> times, <see cref="ArmRetryDelay"/> apart, then returns
     /// <see cref="StepOutcome.RetryLater"/>.
     /// </summary>
     public static Task<StepResult> ArmAsync(
@@ -793,15 +747,10 @@ SELECT COALESCE
         ArmCoreAsync(connection, table, utcNow, logger, retryDelay, ArmRetries, reArmValid: false, cancellationToken);
 
     /// <summary>
-    /// First, before any lock, the far-future check (#5589): the legacy maximum is read with no ACCESS EXCLUSIVE and, when
-    /// it is beyond the horizon, the step returns <see cref="StepOutcome.NotReady"/> without locking (a lock request
-    /// cancels a running autovacuum, and a table stuck in that state would ask every hour). Otherwise it arms or re-arms
-    /// in one transaction: <c>lock_timeout</c>, <c>LOCK TABLE legacy IN ACCESS EXCLUSIVE MODE</c> (so no
-    /// row can arrive between the next two reads and the CHECK), the state again (a concurrent arm, re-arm or promotion
-    /// wins and this step does nothing), the legacy maximum, then the DROP of the old CHECK when re-arming and the ADD
-    /// of the new one. <paramref name="retries"/> lock timeouts are retried <paramref name="retryDelay"/> apart; the
-    /// hourly convergence step passes 0 so it never sleeps inside its budget. <paramref name="reArmValid"/> lets a
-    /// valid CHECK be re-armed (it costs a new VALIDATE).
+    /// Checks far-future (#5589) without a lock. Then one transaction takes <c>ACCESS EXCLUSIVE</c> on legacy so no row
+    /// arrives before the CHECK, re-reads state and maximum, drops the old CHECK and adds the new.
+    /// <paramref name="retries"/> lock timeouts are retried (the hourly step passes 0 so it never sleeps).
+    /// <paramref name="reArmValid"/> re-arms a valid CHECK, costing a new VALIDATE.
     /// </summary>
     internal static async Task<StepResult> ArmCoreAsync(
         NpgsqlConnection connection,
@@ -918,11 +867,10 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// The hourly convergence step for a table that is not promoted (#5571 review H1), cheap and bounded by 5 s lock
-    /// waits, with no VALIDATE and no sleeping: no CHECK, arm; a valid CHECK, one promote; and when the table is still
-    /// not promoted and S is closer than <see cref="ReArmWithin"/>, re-arm with a later S, valid or not (a valid one
-    /// costs a new VALIDATE, which is accepted). That is what keeps the CHECK from ever refusing a current row while
-    /// the table waits for its promotion. A promoted table returns <see cref="StepOutcome.NothingToDo"/>.
+    /// The hourly convergence step for a table that is not promoted (#5571 review H1): bounded by 5 s lock waits, no VALIDATE, no
+    /// sleeping. No CHECK arms, a valid CHECK gets one promote, and a table still unpromoted with S closer than
+    /// <see cref="ReArmWithin"/> re-arms with a later S, valid or not, so the CHECK never refuses a current row. A promoted table
+    /// returns <see cref="StepOutcome.NothingToDo"/>.
     /// </summary>
     public static async Task<StepResult> ConvergeUnpromotedAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -976,15 +924,10 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// Phase A step 2, run only by the background loop, never by a convergence step. Validates the legacy CHECK: a heap
-    /// read of the legacy table under SHARE UPDATE EXCLUSIVE, so upserts and reads continue. It never starts when S is
-    /// closer than <see cref="ValidateGuard"/> (the command deadline plus <see cref="ReArmWithin"/>): the result is
-    /// <see cref="StepOutcome.ReArmFirst"/>. The transaction also sets <c>statement_timeout</c> to the deadline, so the
-    /// server ends an orphaned VALIDATE itself. A lock timeout (autovacuum, a concurrent index build) returns
-    /// <see cref="StepOutcome.RetryLater"/>. A 23514 means the legacy table holds a row at or after S: the CHECK is
-    /// dropped, the table's newest <c>first_execution_time</c> is logged, and the result is
-    /// <see cref="StepOutcome.Refused"/> when that time was read (the loop re-arms with a later S at once), or
-    /// <see cref="StepOutcome.RetryLater"/> when it was not (a second VALIDATE would fail the same way).
+    /// Validates the legacy CHECK under SHARE UPDATE EXCLUSIVE, so upserts and reads continue. Background loop only.
+    /// Never starts within <see cref="ValidateGuard"/> of S (<see cref="StepOutcome.ReArmFirst"/>).
+    /// <c>statement_timeout</c> ends an orphaned VALIDATE. A 23514 drops the CHECK and logs the newest time:
+    /// <see cref="StepOutcome.Refused"/> if read, else <see cref="StepOutcome.RetryLater"/>.
     /// </summary>
     public static async Task<StepResult> ValidateAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -1041,10 +984,9 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// A VALIDATE failed with 23514: the legacy table holds a row at or after S (a monitored clock ahead of the store's).
-    /// Do not leave a CHECK armed that can never validate. Read the table's newest first_execution_time for the log (it
-    /// is only for the log, and it is the value the next arm uses for S), then drop the CHECK. If the drop hits a lock
-    /// timeout the CHECK stays, and the next background pass finds the same failure and tries the drop again.
+    /// A VALIDATE failed with 23514: legacy holds a row at or after S (a monitored clock ahead of the store's). Reads the newest
+    /// first_execution_time for the log, then drops the CHECK so none stays armed that can never validate. A lock timeout on the
+    /// drop leaves the CHECK, and the next background pass retries.
     /// </summary>
     private static async Task<StepResult> DropViolatedCheckAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime s, ILogger logger, CancellationToken cancellationToken)
@@ -1095,11 +1037,10 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// Phase A step 3. In one transaction under a 5 s lock timeout: LOCK the parent, refuse (ROLLBACK, log) when a parent
-    /// index has no valid child on the legacy table (the re-attach would build it on the whole legacy heap), DETACH
-    /// legacy, ATTACH it <c>MINVALUE..S</c>, create the day partitions S through today plus
-    /// <see cref="DaysAhead"/>, and create DEFAULT last. A lock timeout returns <see cref="StepOutcome.RetryLater"/>.
-    /// Needs a valid CHECK; otherwise <see cref="StepOutcome.NotReady"/>.
+    /// Phase A step 3. In one transaction under a 5 s lock timeout: LOCK the parent, refuse (ROLLBACK, log) when a parent index has
+    /// no valid child on legacy (the re-attach would build it on the whole legacy heap), DETACH legacy, ATTACH it
+    /// <c>MINVALUE..S</c>, create the day partitions S through today plus <see cref="DaysAhead"/>, then DEFAULT. A lock timeout
+    /// returns <see cref="StepOutcome.RetryLater"/>. Needs a valid CHECK, else <see cref="StepOutcome.NotReady"/>.
     /// </summary>
     public static async Task<StepResult> PromoteAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -1205,19 +1146,11 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// ANALYZE of the parent. Autovacuum never analyzes a partitioned table, so the parent's statistics only exist when
-    /// this runs. In one transaction under a <c>lock_timeout</c> of half of <c>deadlock_timeout</c>
-    /// (<see cref="QueryStoreIntervalBrin.SummarizeLockTimeoutMs"/>, #7353): a leaf held by a vacuum, an anti-wraparound vacuum or
-    /// an index build gives <see cref="StepOutcome.RetryLater"/>, not a wait, and a <c>deadlock_timeout</c> too short to wait
-    /// below is <see cref="StepOutcome.NotReady"/>. The locks differ by version. On PostgreSQL 18 and later it is
-    /// <c>ANALYZE ONLY parent</c>: the leaves are analyzed by autovacuum already, and the statement takes only the parent's
-    /// SHARE UPDATE EXCLUSIVE lock and an AccessShareLock on each leaf to sample it. Before 18 the statement is a plain <c>ANALYZE parent</c>,
-    /// which recurses into the partitions, and each is analyzed as a table of its own, under
-    /// SHARE UPDATE EXCLUSIVE, which a regular autovacuum on the current partition holds (#5571 review M1: it samples every
-    /// leaf again, the 91 GB legacy table included). A waiter that sits past <c>deadlock_timeout</c> there makes PostgreSQL
-    /// cancel that autovacuum (#5594), so the wait is below it on every version. A retry is the next hourly pass of
-    /// <see cref="AnalyzeIfDueAsync"/>, which reads <c>last_analyze</c> again. Never called from a convergence step: it runs on
-    /// the background loop and once after a promotion.
+    /// ANALYZE of the parent, which autovacuum never does. Runs on the background loop and after a promotion, never from a
+    /// convergence step. PostgreSQL 18+ runs <c>ANALYZE ONLY</c>, earlier versions recurse into every leaf including
+    /// legacy (#5571). The <c>lock_timeout</c> is half <c>deadlock_timeout</c>, because a longer waiter makes PostgreSQL
+    /// cancel autovacuum (#5594, #7353). A held leaf is <see cref="StepOutcome.RetryLater"/>, a too-short
+    /// <c>deadlock_timeout</c> <see cref="StepOutcome.NotReady"/>.
     /// </summary>
     public static async Task<StepResult> AnalyzeAsync(
         NpgsqlConnection connection, IntervalTable table, ILogger logger, CancellationToken cancellationToken)
@@ -1295,9 +1228,8 @@ SELECT COALESCE
     }
 
     /// <summary>
-    /// The partition of <paramref name="partitions"/> whose bounds hold <paramref name="utcNow"/>: a day partition with both
-    /// bounds, never the DEFAULT and never the legacy table (its lower bound is MINVALUE). Null when no day partition holds
-    /// it. The partition is found by its bounds, never by its name (#7353).
+    /// The day partition of <paramref name="partitions"/> whose bounds hold <paramref name="utcNow"/>, found by its bounds and
+    /// never by name (#7353). Never DEFAULT or the legacy table (MINVALUE lower bound). Null when none holds it.
     /// </summary>
     public static PartitionInfo? CurrentPartition(IEnumerable<PartitionInfo> partitions, DateTime utcNow)
     {
@@ -1355,12 +1287,10 @@ FROM pg_stat_user_tables AS s
 WHERE s.relid = to_regclass($1);";
 
     /// <summary>
-    /// Whether the day partition of <paramref name="table"/> that holds <paramref name="utcNow"/> was analyzed within
-    /// <see cref="FreshStatisticsSeconds"/> (#7353). The partition is the one <see cref="AnalyzeCurrentPartitionAsync"/> analyzes,
-    /// found by the same bounds. False when no day partition holds the clock, or the partition was never analyzed: the wide read's
-    /// tail is only cheap with statistics, so the guard prices it at the cold rate then. <paramref name="utcNow"/> picks the partition
-    /// and, unless <paramref name="ageClock"/> is given, the age is measured to the database's <c>now()</c>; a test passes
-    /// <paramref name="ageClock"/> to put the age on either side of <see cref="FreshStatisticsSeconds"/>.
+    /// Whether the day partition holding <paramref name="utcNow"/> was analyzed within <see cref="FreshStatisticsSeconds"/> (#7353),
+    /// found as <see cref="AnalyzeCurrentPartitionAsync"/> finds it. False when no partition holds the clock or it was never
+    /// analyzed: the wide read's tail is only cheap with statistics, so the guard prices it cold then. The age is measured to the
+    /// database's <c>now()</c> unless <paramref name="ageClock"/> is given (a test puts the age on either side of the threshold).
     /// </summary>
     public static async Task<bool> CurrentPartitionHasFreshStatisticsAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, CancellationToken cancellationToken, DateTime? ageClock = null)
@@ -1387,19 +1317,11 @@ WHERE s.relid = to_regclass($1);";
     internal static void ResetNotPermittedWarnings() => NotPermittedWarned.Clear();
 
     /// <summary>
-    /// The hourly ANALYZE of the day partition that holds <paramref name="utcNow"/> (#7353), and the closed day
-    /// partitions of the same table whose late rows landed after their last ANALYZE (#11493, <see cref="AnalyzeClosedPartitionsAsync"/>). Autovacuum
-    /// can leave a new day's partition without statistics for most of the day when its workers are busy on bigger tables, and the
-    /// planner then estimated a few hundred rows for millions and chose the wrong index. The partition is found by its bounds
-    /// (<see cref="CurrentPartition"/>), so it works the same on every store, and only day partitions are analyzed: never
-    /// the legacy table, never the DEFAULT. Each partition is one transaction under a <c>lock_timeout</c> of half of <c>deadlock_timeout</c>
-    /// (<see cref="QueryStoreIntervalBrin.SummarizeLockTimeoutMs"/>, so it is never the waiter that cancels a regular autovacuum,
-    /// #5594) and the <see cref="AnalyzeTimeoutSeconds"/> deadline. A partition that <c>pg_stat_progress_vacuum</c> or
-    /// <c>pg_stat_progress_analyze</c> shows a worker on is not asked for a lock, and a lock timeout is
-    /// <see cref="StepOutcome.RetryLater"/> too. A role that may not ANALYZE the partition (a store the service does not own) is
-    /// <see cref="StepOutcome.NotReady"/>, logged once per process, and so is a <c>deadlock_timeout</c> too short to wait below.
-    /// The current partition goes first. Its outcome is the step's, unless no day partition holds the clock, and then the closed
-    /// partitions' is.
+    /// Hourly ANALYZE of the current day partition (#7353) and closed ones with late rows (#11493). Autovacuum can leave a
+    /// new day without statistics and the planner badly underestimates. Never legacy or DEFAULT.
+    /// <para><c>lock_timeout</c> is half <c>deadlock_timeout</c> so it never cancels autovacuum (#5594). A partition under
+    /// vacuum or analyze is not locked. A role that may not ANALYZE is <see cref="StepOutcome.NotReady"/>, logged once.
+    /// The current partition's outcome is the step's.</para>
     /// </summary>
     public static async Task<StepResult> AnalyzeCurrentPartitionAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -1428,12 +1350,9 @@ WHERE s.relid = to_regclass($1);";
             result.Count + closed.Count);
     }
 
-    /// <summary>The most closed day partitions one pass asks for a lock on, per table (#11493). The hourly step's budget is
-    /// <see cref="BackgroundInterval"/>, one hour, and each ANALYZE has its own <see cref="AnalyzeTimeoutSeconds"/> deadline. An ANALYZE
-    /// samples a fixed number of rows, so it takes seconds, not a scan of the partition. The steady state is two partitions (the day
-    /// before and the day before that, each until <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> past its upper bound), so two
-    /// covers it, and the first pass over a store whose closed days all lack the late rows' statistics reaches the rest on the next
-    /// hourly passes, newest first, instead of making one pass long.</summary>
+    /// <summary>The most closed day partitions one pass asks for a lock on, per table (#11493). An ANALYZE samples a fixed number
+    /// of rows, and the steady state is two partitions (until <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> past each upper
+    /// bound), so a first pass over a store with many unanalyzed days reaches the rest on later hourly passes, newest first.</summary>
     public const int ClosedPartitionsPerPass = 2;
 
     /* Whether the relation $1 is a closed partition still owed an ANALYZE (#11493): rows changed since its newest ANALYZE (by hand or by
@@ -1448,21 +1367,10 @@ FROM pg_stat_user_tables AS s
 WHERE s.relid = to_regclass($1);";
 
     /// <summary>
-    /// The ANALYZE of the closed day partitions of an interval table that still owe one (#11493), newest first, at most
-    /// <see cref="ClosedPartitionsPerPass"/> a pass. A closed day's last ANALYZE runs before midnight, and the late tail lands after
-    /// it: rows whose <c>first_execution_time</c> is in that day and whose <c>collection_time</c> is up to the edge margin past
-    /// midnight. With no later ANALYZE the day's <c>collection_time</c> histogram ends before midnight, an edge range just after
-    /// midnight is estimated at one row, and the planner reads it by the <c>collection_time</c> BRIN index alone, which holds every
-    /// server's rows. So a closed partition is analyzed while its newest ANALYZE is earlier than its upper bound plus
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> and rows changed since. The margin is the longest one, not
-    /// <see cref="QueryStoreIntervalWide.EdgeMarginFor"/> of one server's span, because a partition holds every server's rows and
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is the most any of them can land late. That covers the previous day while its late
-    /// tail lands, stops once rows stop changing or the margin has passed, and on the first pass catches up the closed days already
-    /// in that state, each once. Each partition follows the current partition's rules (<see cref="AnalyzePartitionAsync"/>). A
-    /// partition that hit a lock timeout or a vacuum leaves the others to be analyzed and is tried again on the next pass. The result is
-    /// <see cref="StepOutcome.Done"/> when one was analyzed, <see cref="StepOutcome.RetryLater"/> when only skipped ones were owed,
-    /// <see cref="StepOutcome.NotReady"/> when the role or <c>deadlock_timeout</c> forbids it before any was analyzed (a refusal after one was analyzed is
-    /// <see cref="StepOutcome.Done"/> with the refusal named in the detail, and the loop stops there), and <see cref="StepOutcome.NothingToDo"/> otherwise.
+    /// ANALYZE of closed day partitions that still owe one (#11493), newest first, at most
+    /// <see cref="ClosedPartitionsPerPass"/>. A day's late rows land after its last ANALYZE, and the planner then
+    /// estimates one row. Owed while the last ANALYZE predates the upper bound plus
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> and rows changed. Lock timeouts wait for the next pass.
     /// </summary>
     internal static async Task<StepResult> AnalyzeClosedPartitionsAsync(
         NpgsqlConnection connection,
@@ -1618,12 +1526,10 @@ WHERE s.relid = to_regclass($1);";
     }
 
     /// <summary>
-    /// Phase A as one call, one pass of the background loop: arm (or re-arm a not-yet-valid CHECK that is close to S),
-    /// validate (never when S is closer than <see cref="ValidateGuard"/>), promote (a lock timeout is retried
-    /// <see cref="PromoteRetries"/> times, <see cref="PromoteRetryDelay"/> apart), and ANALYZE the parent only when this
-    /// call did the promotion (#5571 review L1). When the table is still not promoted and S is closer than
-    /// <see cref="ReArmWithin"/>, the CHECK is re-armed, valid or not. Stops at the first step that is not done and
-    /// returns it; the next pass of the loop continues from the catalogs' state.
+    /// Phase A as one call, one pass of the background loop: arm (or re-arm a not-yet-valid CHECK close to S), validate (never when S
+    /// is closer than <see cref="ValidateGuard"/>), promote (a lock timeout is retried <see cref="PromoteRetries"/> times,
+    /// <see cref="PromoteRetryDelay"/> apart), and ANALYZE the parent only when this call promoted (#5571 review L1). A table still
+    /// unpromoted with S closer than <see cref="ReArmWithin"/> is re-armed, valid or not. Stops at the first step that is not done.
     /// </summary>
     public static Task<StepResult> RunPromotionAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
@@ -1694,11 +1600,9 @@ WHERE s.relid = to_regclass($1);";
     }
 
     /// <summary>
-    /// Phase B, create-ahead. Creates every missing day from the newest partition's upper bound through today plus
-    /// <see cref="DaysAhead"/>. Each day is one transaction under a 5 s lock timeout: <c>CREATE TABLE ... (LIKE parent)</c>
-    /// with fillfactor 50, LOCK DEFAULT, move the day's rows out of DEFAULT into the new table (so the ATTACH's DEFAULT
-    /// scan finds none and the attach cannot fail), then ATTACH. Any DEFAULT row is logged at Warning. Only after
-    /// promotion; before it the result is <see cref="StepOutcome.NotReady"/>. Count is the days created.
+    /// Creates each missing day from the newest upper bound through today plus <see cref="DaysAhead"/>, one transaction
+    /// each: LOCK DEFAULT, move the day's rows out so ATTACH cannot fail, then ATTACH. DEFAULT rows are logged.
+    /// <see cref="StepOutcome.NotReady"/> before promotion. Count is days created.
     /// </summary>
     public static async Task<StepResult> CreateAheadAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -1805,11 +1709,9 @@ WHERE s.relid = to_regclass($1);";
     }
 
     /// <summary>
-    /// Retention for the partitions: drops every bounded partition whose upper bound is at or before
-    /// <c>utcNow - HorizonDays</c> (a whole expired day, and the legacy table once S is at or before the cutoff), oldest
-    /// first, each in its own transaction under a 5 s lock timeout. A day that straddles the cutoff is kept until the whole
-    /// day has expired. A lock timeout, or a deadlock with another session (#6317), stops the pass with <see cref="StepOutcome.RetryLater"/> (not an error); the rest
-    /// waits for the next pass. Only after promotion. Count is the partitions dropped.
+    /// Retention for the partitions: drops every bounded partition whose upper bound is at or before <c>utcNow - HorizonDays</c>,
+    /// oldest first, each in its own transaction under a 5 s lock timeout. A lock timeout, or a deadlock with another session
+    /// (#6317), stops the pass with <see cref="StepOutcome.RetryLater"/>. Only after promotion. Count is the partitions dropped.
     /// </summary>
     public static async Task<StepResult> DropExpiredAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -1851,9 +1753,9 @@ WHERE s.relid = to_regclass($1);";
     }
 
     /// <summary>
-    /// Phase B as one call, for the start step and the hourly pass: converge a table that is not promoted yet
-    /// (<see cref="ConvergeUnpromotedAsync"/>), then create-ahead and drop-expired. Returns the create-ahead result unless
-    /// it was not done, then the drop's; a convergence that changed something adds to the count.
+    /// Phase B as one call, for the start step and the hourly pass: <see cref="ConvergeUnpromotedAsync"/>, then create-ahead and
+    /// drop-expired. Returns the create-ahead result unless it was not done, then the drop's. A convergence that changed something
+    /// adds to the count.
     /// </summary>
     public static async Task<StepResult> RunMaintenanceAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -1879,14 +1781,9 @@ WHERE s.relid = to_regclass($1);";
     public readonly record struct PassResult(int Changed, int Failed);
 
     /// <summary>
-    /// The hourly step (#5571): for each table, in order, <see cref="RunMaintenanceAsync"/> (converge a table that is not
-    /// promoted: arm, one promote of a valid CHECK, re-arm before S; then create ahead with the DEFAULT drain, then drop
-    /// expired days and the legacy table once it is bounded below the cutoff). It never validates and never ANALYZEs: both
-    /// run on the background loop, off the sweep loop (#5571 review H1, M1). One table's failure is logged and counted and
-    /// never stops the other table; a lock timeout (55P03) is <see cref="StepOutcome.RetryLater"/>, already logged once by
-    /// the step, and is not a failure. If a failure closed the connection it is reopened for the next table. Shutdown
-    /// (cancellation) propagates. It runs on <see cref="DayPartitioned"/>, and the BRIN and covering-index steps only on the
-    /// tables of <see cref="All"/> (#11220).
+    /// The hourly step (#5571): <see cref="RunMaintenanceAsync"/> per table. Never validates or ANALYZEs, which run in the
+    /// background. One table's failure never stops another, and 55P03 is <see cref="StepOutcome.RetryLater"/>.
+    /// Runs on <see cref="DayPartitioned"/>, BRIN and covering-index steps on <see cref="All"/> only (#11220).
     /// </summary>
     public static Task<PassResult> RunMaintenancePassAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken, string? applicationName = null) =>
@@ -2003,18 +1900,12 @@ WHERE s.relid = to_regclass($1);";
     }
 
     /// <summary>
-    /// The background task (#5571), launched at start, never awaited on the startup path and never throwing: wait
-    /// <paramref name="delay"/>, then loop until shutdown, every <see cref="BackgroundInterval"/>: Phase A for each table
-    /// that is not promoted (arm, validate, promote; each table on its own connection, one table's failure never stops the
-    /// other), then, on the first pass and after any refusal, the Query Store index ensures
+    /// The never-throwing background loop (#5571), never awaited at startup. Each pass runs Phase A per unpromoted table,
+    /// then on the first pass and after a refusal the index ensures
     /// (<see cref="QueryStoreBackgroundIndexes.RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/>)
-    /// and promotion again for any table whose promotion was <see cref="StepOutcome.Refused"/> (a parent index had no
-    /// legacy child, which the index ensure has just built), then the once-a-day ANALYZE of each promoted parent and the hourly
-    /// ANALYZE of each table's current day partition (<see cref="AnalyzeCurrentPartitionAsync"/>, #7353). The
-    /// VALIDATE and a concurrent <c>CREATE INDEX CONCURRENTLY</c> on the legacy table conflict, so the indexes wait for
-    /// Phase A. The loop is serial, so one VALIDATE runs at a time per table, and none of it ever runs inside a
-    /// convergence step's budget (#5571 review H1, M1). Promotion runs on <see cref="DayPartitioned"/> (the daily table too, #11220);
-    /// the once-a-day parent ANALYZE runs on them too, and every other step runs on <see cref="All"/>.
+    /// and promotion again for a <see cref="StepOutcome.Refused"/> table, then the ANALYZEs (#7353).
+    /// <para>Indexes wait for Phase A because VALIDATE and <c>CREATE INDEX CONCURRENTLY</c> conflict. Promotion and parent
+    /// ANALYZE run on <see cref="DayPartitioned"/> (#11220), the rest on <see cref="All"/>.</para>
     /// </summary>
     public static Task RunDelayedAsync(
         NpgsqlDataSource postgres,
@@ -2052,9 +1943,8 @@ WHERE s.relid = to_regclass($1);";
             DayPartitioned);
 
     /// <summary>
-    /// <see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the three actions injected, so the order, the repetition and the isolation run without a store.
-    /// <paramref name="promoteTables"/> (#11220) is the tables the promotion step runs on, the daily table among them; null runs it on <paramref name="tables"/>,
-    /// which every other step uses.
+    /// <see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the three actions injected, so the order, repetition and isolation run without a store.
+    /// <paramref name="promoteTables"/> (#11220) is the tables the promotion step runs on; null runs it on <paramref name="tables"/>.
     /// </summary>
     internal static async Task RunDelayedAsync(
         ILogger logger,
@@ -2153,9 +2043,8 @@ WHERE s.relid = to_regclass($1);";
 
     /// <summary>
     /// The wait before the next background pass (#7353): <paramref name="interval"/>, or less when the UTC day changes sooner. A new
-    /// day's partition has no statistics until the hourly ANALYZE reaches it, and a pass that fell anywhere in the hour left the wide
-    /// read's newest hours without them for up to an hour after midnight. A pass <see cref="DayChangeGrace"/> past midnight closes
-    /// that to about a minute. The clock is passed in, so the figure is a pure function of it.
+    /// day's partition has no statistics until the hourly ANALYZE reaches it, so a pass <see cref="DayChangeGrace"/> past midnight
+    /// closes that gap to about a minute. The clock is passed in so the result is a pure function of it.
     /// </summary>
     internal static TimeSpan NextPassDelay(DateTime utcNow, TimeSpan interval)
     {

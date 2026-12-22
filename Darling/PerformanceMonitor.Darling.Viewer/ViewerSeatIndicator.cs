@@ -11,26 +11,16 @@ using System;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Which seat this viewer is connected with, as one status-bar field (#2479, items 3 and 4).
+/// Which seat this viewer is connected with, as one status-bar field (#2479).
 ///
-/// <para><b>Why this exists.</b> #2400 asked why "Current Active Queries" refuses on a read-write-looking
-/// connection, and #2403 answered it by rewriting the individual refusals. That improved every refusal and
-/// left the question intact: you still discover your seat one surface at a time, at the moment a write is
-/// denied, which is the worst moment to learn it. The viewer has known the answer since V8 — one
-/// <c>has_table_privilege</c> probe at connect — and never showed it anywhere you could look on purpose.</para>
+/// <para>The viewer learns its seat once at connect (<c>has_table_privilege</c>), and shows it so an operator does not
+/// find out when a write is refused. A local seat takes <c>postgres.connectAs</c> (default <c>admin</c>, read-write), a
+/// seat over the LAN takes <c>postgres.network.role</c> (default <c>viewer</c>, read-only), so read-only is the expected
+/// state for a remote desktop.</para>
 ///
-/// <para><b>Why it matters more in UAT than it did before.</b> The two defaults are deliberately opposite:
-/// a local seat takes <c>postgres.connectAs</c>, which defaults to <c>admin</c> (read-write), while a seat
-/// reached over the LAN takes <c>postgres.network.role</c>, which defaults to <c>viewer</c> (read-only). A
-/// UAT tester connecting from their own desktop is the second case by construction, so the read-only seat
-/// is the EXPECTED default rather than a misconfiguration — and nothing in the product said so.</para>
-///
-/// <para><b>Unreachable is its own state, not a read-only verdict.</b> <c>DetectReadOnlyAsync</c> fails safe
-/// to read-only for an unexpected RESPONSE, but raises <see cref="ViewerStoreUnreachableException"/> for a
-/// failure to REACH the store — a distinction #2117 built deliberately and this field must not undo. A
-/// status line claiming "read-only" when the service is simply down would send an operator to fix a role
-/// they do not need to touch. So the state machine carries four values and the two failures never share
-/// one.</para>
+/// <para>Unreachable is its own state, not a read-only verdict. <c>DetectReadOnlyAsync</c> fails safe to read-only for
+/// an unexpected response but raises <see cref="ViewerStoreUnreachableException"/> when the store cannot be reached
+/// (#2117), and a "read-only" line for a down service would send an operator to fix a role that is fine.</para>
 /// </summary>
 internal enum ViewerSeatState
 {
@@ -67,13 +57,9 @@ internal static class ViewerSeatIndicator
     };
 
     /// <summary>
-    /// The tooltip, which is where the ANSWER lives rather than in a doc.
-    ///
-    /// <para><paramref name="storeIsOnThisMachine"/> orders the two defaults by which one is likelier to
-    /// have decided this seat; it never claims which one DID. A non-loopback store host does not prove a
-    /// remote seat — a bring-your-own store on another host reached from the service host reads
-    /// identically — so the wording says the role arrived in the connection string and then names both
-    /// defaults, which is true either way.</para>
+    /// The tooltip. <paramref name="storeIsOnThisMachine"/> orders the two defaults by which is likelier to have decided this
+    /// seat and never claims which did, since a non-loopback host does not prove a remote seat. The wording says the role
+    /// arrived in the connection string and names both defaults.
     /// </summary>
     public static string ToolTip(ViewerSeatState state, bool storeIsOnThisMachine) => state switch
     {

@@ -23,15 +23,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>Why a read was refused: the sentence the caller sees, the seconds to wait, and the counts it names.</summary>
 internal sealed record ReadAdmissionRefusal(string Sentence, int RetryAfterSeconds, int Running, int Queued);
 
-/// <summary>#6390 S2c: the pieces of a composed-panel run that only a host can supply. The service passes its own (the
-/// server-name resolver with its refusals and peer lookups, the registry lookup, the store-setting deadline read); the Viewer
-/// passes ones built on what it has. The run itself, <see cref="ComposePanelRunner.RunComposedPanelCoreAsync"/>, is the same
-/// code for both.</summary>
-/// <param name="ResolveServerNames">Places the scoped names through the host's resolver. The second value is the refusal
-/// as the resolver wrote it (several servers match), else null.</param>
-/// <param name="FindUnregistered">The scoped names no registry row carries; the last argument is called when the lookup faulted.</param>
-/// <param name="ResolveComposedQuerySeconds">The operator's compose statement timeout, read from the store once per run.</param>
-/// <param name="AddDataStartInstants">Adds the data-start sentence and the instants it names to the answer (web only).</param>
+/// <summary>What only a host can supply to <see cref="ComposePanelRunner.RunComposedPanelCoreAsync"/> (service and Viewer).</summary>
+/// <param name="ResolveServerNames">Resolves the scoped names. The second value is the resolver's refusal, else null.</param>
+/// <param name="FindUnregistered">The scoped names no registry row carries. The last argument is called on a lookup fault.</param>
+/// <param name="ResolveComposedQuerySeconds">The operator's compose statement timeout, read once per run.</param>
+/// <param name="AddDataStartInstants">Adds the data-start sentence and its instants to the answer (web only).</param>
 internal sealed record ComposeRunHost(
     Func<NpgsqlDataSource, List<string>?, CancellationToken, ILogger?, Task<(List<string>? Scope, string? Refusal)>> ResolveServerNames,
     Func<NpgsqlDataSource, IReadOnlyList<string>?, CancellationToken, ILogger?, Action?, Task<IReadOnlyList<string>?>> FindUnregistered,
@@ -93,16 +89,11 @@ internal static class ComposeReadSources
     internal const string HourlySummary = "hourly_summary";
 }
 
-    /// <summary>The discriminated outcome of <see cref="RunComposedPanelAsync"/>: the <c>{sql, rows,
-    /// annotations}</c> payload on success, or an error the caller maps onto its own surface (HTTP status /
-    /// MCP envelope). <see cref="IsServerError"/> distinguishes a client-correctable error — a bad spec or a
-    /// bounded query failure (statement_timeout / Postgres error), i.e. HTTP 400 — from an unexpected internal
-    /// failure (HTTP 500). <see cref="Fault"/> (#4283 review round 1, M1) rides along on a BadRequest for a
-    /// PostgresException the panel author cannot act on — the real exception, so the WEB endpoint mapping can
-    /// answer it through the same backstop as an uncaught one; <see cref="Error"/>/<see cref="IsServerError"/>
-    /// stay what they always were either way, so run_custom_view_panel's MCP answer never changes.
-    /// <see cref="AuthorSqlState"/> (#4293 round 2) is set only on the author-actionable PostgresException arm,
-    /// so the web log line can name the SQLSTATE without re-deriving it.</summary>
+    /// <summary>The outcome of <see cref="RunComposedPanelAsync"/>: the <c>{sql, rows, annotations}</c> payload, or an error the
+    /// caller maps onto its own surface. <see cref="IsServerError"/> separates a client-correctable error (bad spec, bounded query
+    /// failure, HTTP 400) from an internal failure (500). <see cref="Fault"/> (#4283) carries the PostgresException the panel author
+    /// cannot act on, so the web endpoint answers it through the same backstop as an uncaught one. <see cref="AuthorSqlState"/>
+    /// (#4293) is set only for an author-actionable PostgresException, so the web log can name the SQLSTATE.</summary>
     internal readonly record struct ComposeRunOutcome(JsonObject? Payload, string? Error, bool IsServerError, PostgresException? Fault = null, string? AuthorSqlState = null, bool IsNotFound = false, ReadAdmissionRefusal? Busy = null, string? PayloadText = null)
     {
         /// <summary>#5506 part 3: the panel was refused at admission. The MCP tool answers <c>busy</c>, the web route 429.</summary>
@@ -135,36 +126,24 @@ internal static class ComposePanelRunner
     /// <summary>The SQLSTATE of a store <c>temp_file_limit</c> / configuration-limit refusal (53400); <c>ReadOutcomeClassifier</c> in the service shares it.</summary>
     internal const string ConfigurationLimitExceededSqlState = "53400";
 
-    /// <summary>#4283 review round 1 (M1): the PostgresException SQLSTATEs a Custom Views panel author can act
-    /// on by editing their own panel — a statement_timeout cancel, or a class-22/class-42 error other than
-    /// 42501 (insufficient_privilege, which names a STORE role problem, not the panel), or (#4605) a 53400
-    /// <c>configuration_limit_exceeded</c> — the viewer/mcp role's <c>temp_file_limit</c> refusing the panel's
-    /// own on-disk spill, which the author fixes the same way they fix a statement_timeout cancel: narrow the
-    /// panel. Everything else (28P01 auth failure, 53300 too-many-connections, 57P01 admin shutdown, 3D000
-    /// unknown database, ...) is a STORE fault the author cannot fix.</summary>
+    /// <summary>#4283: the SQLSTATEs a panel author can fix by editing the panel: a statement_timeout cancel, a class-22 or
+    /// class-42 error other than 42501 (a STORE role problem), or 53400 (#4605, the role's <c>temp_file_limit</c> refusing the
+    /// panel's spill). Anything else (28P01, 53300, 57P01, 3D000) is a store fault.</summary>
     internal static bool IsComposeRunAuthorActionable(string? sqlState) =>
         sqlState == "57014"
         || sqlState == ConfigurationLimitExceededSqlState
         || (sqlState is { Length: 5 } && sqlState.StartsWith("22", StringComparison.Ordinal))
         || (sqlState is { Length: 5 } && sqlState.StartsWith("42", StringComparison.Ordinal) && sqlState != "42501");
 
-    /// <summary>#4605: the caller-facing text for a composed read the viewer/mcp role's <c>temp_file_limit</c>
-    /// refused (SQLSTATE 53400) — named separately from the generic "Query failed: {MessageText}" text
-    /// (#4283) because the store's own wording ("temporary file size exceeds temp_file_limit") names an
-    /// internal setting the panel author has no way to change; this names the ACTIONS they can take
-    /// instead.</summary>
+    /// <summary>#4605: the text for a read the role's <c>temp_file_limit</c> refused (53400). The store's own wording names a setting
+    /// the panel author cannot change, so this names what they can.</summary>
     internal const string TempFileLimitExceededMessage =
         "This panel needed more temporary disk space than a dashboard read may use. Narrow the time window, choose an hourly or daily grain, or add a filter.";
 
-    /// <summary>Seconds the WEB compose path adds to the resolved <c>compose_statement_timeout_seconds</c> when it
-    /// sets the client <c>CommandTimeout</c>, so the server's 57014 (recorded as Timeout, with the actionable
-    /// text) arrives before Npgsql's own client timer fires. The client deadline is then a backstop for a server
-    /// that never answers. The client deadline still fires first in two cases, and the outcome is Timeout in
-    /// both: pooled sessions keep an older, higher <c>statement_timeout</c> after an operator lowers
-    /// <c>compose_statement_timeout_seconds</c> (the new value takes effect on each role's next session), and the
-    /// owner-login fallback has no server-side <c>statement_timeout</c>, so the client deadline is the only bound.
-    /// The MCP <c>run_custom_view_panel</c> caller passes no headroom and keeps its equal-deadline race; either
-    /// side's timeout answers the same statement-timeout text there, because it passes the remap flag too.</summary>
+    /// <summary>Seconds the WEB compose path adds to <c>compose_statement_timeout_seconds</c> for the client <c>CommandTimeout</c>, so
+    /// the server's 57014 arrives before Npgsql's own timer. The client deadline still fires first when pooled sessions keep an older,
+    /// higher <c>statement_timeout</c> after an operator lowers the setting, and on the owner-login fallback, which has no server-side
+    /// timeout. Both record Timeout. MCP <c>run_custom_view_panel</c> passes no headroom and answers the same text either way.</summary>
     internal const int ComposeClientDeadlineHeadroomSeconds = 5;
 
     /// <summary>W13: the plain message for a composed run whose scope names only unregistered servers and whose rows hold no value,
@@ -193,13 +172,9 @@ internal static class ComposePanelRunner
     /// 57014 or the client's own timer got there first.</summary>
     internal const string StatementTimeoutText = "Query failed: canceling statement due to statement timeout";
 
-    /// <summary>Raised by the compose runners when Npgsql's own client timer fires inside
-    /// <c>ExecuteReaderAsync</c> or the row <c>ReadAsync</c> loop of a connection that was already open. The
-    /// original <see cref="NpgsqlException"/> rides as the inner exception. Two cases look the same to the driver
-    /// and both become this marker: a stalled send of the query (the write timeout is the command's
-    /// <c>CommandTimeout</c>), and a pooled connection whose peer went away, whose first I/O happens inside
-    /// <c>ExecuteReaderAsync</c>. A failure to open the connection never becomes this marker (see
-    /// <see cref="ComposeStoreOpenException"/>).</summary>
+    /// <summary>Raised when Npgsql's client timer fires inside <c>ExecuteReaderAsync</c> or the row <c>ReadAsync</c> loop of an already
+    /// open connection. The <see cref="NpgsqlException"/> rides as the inner exception. A stalled query send and a pooled connection
+    /// whose peer went away look the same to the driver. A failed open never becomes this (see <see cref="ComposeStoreOpenException"/>).</summary>
     internal sealed class ComposeStatementClientTimeoutException : Exception
     {
         internal ComposeStatementClientTimeoutException(NpgsqlException inner)
@@ -284,14 +259,10 @@ internal static class ComposePanelRunner
         }
     }
 
-    /// <summary>The generic-exception arm of the compose runner, pulled out so a test runs it. When
-    /// <paramref name="remapClientTimeout"/> is true (the web route and the MCP <c>run_custom_view_panel</c>
-    /// caller), a client timer that fired while the statement executed
-    /// (<see cref="ComposeStatementClientTimeoutException"/>) is the same event as the server's 57014, so it
-    /// records Timeout and answers with the same text; with the flag false it stays a server error carrying the
-    /// original message. A failure to open the store connection (<see cref="ComposeStoreOpenException"/>) is
-    /// never a statement timeout: it answers a server error whose text says whether the open timed out, and is
-    /// logged at Error with the original message.</summary>
+    /// <summary>The generic-exception arm of the compose runner. With <paramref name="remapClientTimeout"/> true (web route and MCP
+    /// <c>run_custom_view_panel</c>), a client timer that fired during execution (<see cref="ComposeStatementClientTimeoutException"/>)
+    /// records Timeout like the server's 57014. With false it stays a server error with the original message. A failed store open
+    /// (<see cref="ComposeStoreOpenException"/>) is never a statement timeout: it answers a server error and logs at Error.</summary>
     internal static ComposeRunOutcome FromRunException(Exception ex, bool remapClientTimeout = false)
     {
         if (ex is ComposeStatementClientTimeoutException marker)
@@ -325,12 +296,8 @@ internal static class ComposePanelRunner
                 : ComposeRunOutcome.BadRequest($"Query failed: {ex.MessageText}", ex);
 
 
-    /// <summary>The compile-and-run body <see cref="RunComposedPanelAsync"/> wraps with latency recording --
-    /// unchanged from before #4442 scope 2 added the wrapper. <paramref name="logger"/> is the one the host's
-    /// read-latency recorder carries (<see cref="ReadLatencyRecorder.Logger"/>), where the data-start probe reports
-    /// a failure it swallows.</summary>
-    /// <summary>The one answer a scoped caller gets for a scope that names no server it may see: an unknown name, a name outside the
-    /// grant and a name the registry cannot resolve all look the same.</summary>
+    /// <summary>The one answer a scoped caller gets for a scope naming no server it may see: an unknown name, a name outside the grant
+    /// and a name the registry cannot resolve all look the same.</summary>
     private static ComposeRunOutcome EmptyScopedAnswer() =>
         ComposeRunOutcome.Ok(new JsonObject { ["sql"] = "", ["rows"] = new JsonArray(), ["annotations"] = new JsonArray() });
 
@@ -342,7 +309,8 @@ internal static class ComposePanelRunner
 
     internal static async Task<ComposeRunOutcome> RunComposedPanelCoreAsync(
         ComposeRunHost host, NpgsqlDataSource postgres, JsonObject body, int clientDeadlineHeadroomSeconds, bool remapClientTimeout, bool includeDataStartFields, System.Threading.CancellationToken cancellationToken,
-        ILogger? logger = null, Action<Exception>? onRunException = null, IReadOnlyList<int>? authorizedServerIds = null, DateTime? nowUtc = null)
+        ILogger? logger = null, Action<Exception>? onRunException = null, IReadOnlyList<int>? authorizedServerIds = null, DateTime? nowUtc = null,
+        int? responseByteBudget = null)
     {
         if (body["panel"] is not JsonObject panel)
         {
@@ -731,6 +699,13 @@ internal static class ComposePanelRunner
                 payload["warnings"] = list;
             }
 
+            /* #11920: the MCP reply is held to its byte budget, as every other windowed read is. The web page and the Viewer pass no budget and
+               keep every row. */
+            if (responseByteBudget is int budget)
+            {
+                ApplyResponseBudget(payload, plan.Mode, budget);
+            }
+
             return ComposeRunOutcome.Ok(payload);
         }
         catch (PostgresException ex)
@@ -754,12 +729,131 @@ internal static class ComposePanelRunner
         }
     }
 
-    /// <summary>The #4605 minimum window: below this, the wide table's own gate round trips
-    /// (one per server, each a fixed handful of small reads) cost more than the read they would save, so a
-    /// composed Query Store panel stays raw regardless of coverage — the same pattern
-    /// <see cref="QueryStoreIntervalWide.GridWideMinWindow"/> already applies to the grid. A composed panel
-    /// may span the WHOLE FLEET rather than one server, so this site keeps its own constant rather than
-    /// sharing the grid's; it starts at the grid's own measured 12h pending a composer-specific measurement.</summary>
+    /// <summary>
+    /// #11920: cuts <c>rows</c> to fit <paramref name="budgetBytes"/>, counting the whole reply, and sets <c>budget_truncated</c>
+    /// and <c>budget_note</c>. A time series keeps its NEWEST rows, other panels their first. The row cap's <c>notice</c> stays.
+    /// #11949: <c>annotations</c> count too. Over half the budget, they are cut first, the newest events of each source.
+    /// </summary>
+    internal static void ApplyResponseBudget(JsonObject payload, PanelMode mode, int budgetBytes)
+    {
+        if (BudgetBytes(payload) <= budgetBytes)
+        {
+            return;
+        }
+
+        var overlayNote = CutAnnotationsToShare(payload, budgetBytes);
+        if (overlayNote is not null)
+        {
+            payload["budget_truncated"] = true;
+            payload["budget_note"] = "TRUNCATED: " + overlayNote;
+            if (BudgetBytes(payload) <= budgetBytes)
+            {
+                return;
+            }
+        }
+
+        var timeSeries = mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries;
+        const string timeSeriesRemedy = "Narrow the window (a smaller 'hours', or 'windowStart' and 'windowEnd' for the part you need), use a coarser timeBucket, add a filter, or lower topN to see the rest.";
+        const string otherRemedy = "Add a filter or lower topN, or narrow the window, to see the rest.";
+        McpResponseBudget.CapArray(
+            payload, "rows", timeSeries ? "newest rows kept, oldest first" : "ranked order", "rows",
+            _ => (timeSeries ? timeSeriesRemedy : otherRemedy) + (overlayNote is null ? "" : " " + overlayNote),
+            budgetBytes, "budget_truncated", "budget_note", null, keepNewest: timeSeries);
+
+        /* #11964: with 0 or 1 rows CapArray cannot cut (RowsThatFit returns early), so it wrote budget_truncated false and a null note over the
+           overlay sentence. The overlays were cut, so the reply says so. When it did cut rows, its note already carries the overlay sentence. */
+        if (overlayNote is not null && payload["budget_truncated"]?.GetValue<bool>() != true)
+        {
+            payload["budget_truncated"] = true;
+            payload["budget_note"] = "TRUNCATED: " + overlayNote;
+        }
+    }
+
+    private static int BudgetBytes(JsonObject payload) =>
+        System.Text.Encoding.UTF8.GetByteCount(payload.ToJsonString(McpHelpers.JsonOptions));
+
+    /// <summary>
+    /// #11949: cuts <c>annotations</c> so the reply without rows takes at most half of <paramref name="budgetBytes"/>. Every source keeps
+    /// its newest <c>k</c> events, the largest <c>k</c> that fits (bisection). Returns the sentence that says so, or null when the
+    /// overlays already fit.
+    /// </summary>
+    private static string? CutAnnotationsToShare(JsonObject payload, int budgetBytes)
+    {
+        if (payload["annotations"] is not JsonArray overlays || overlays.Count == 0)
+        {
+            return null;
+        }
+
+        var sources = overlays.Select(o => (Node: o as JsonObject, Events: (o as JsonObject)?["events"] as JsonArray)).ToList();
+        var totalEvents = sources.Sum(s => s.Events?.Count ?? 0);
+        var longest = sources.Max(s => s.Events?.Count ?? 0);
+        var share = budgetBytes / 2;
+
+        JsonArray Newest(int k)
+        {
+            var cut = new JsonArray();
+            foreach (var (node, events) in sources)
+            {
+                if (node is null || events is null)
+                {
+                    cut.Add(node?.DeepClone());
+                    continue;
+                }
+
+                var copy = new JsonObject();
+                foreach (var (name, value) in node)
+                {
+                    copy[name] = name == "events"
+                        ? new JsonArray(events.Skip(Math.Max(0, events.Count - k)).Select(e => e?.DeepClone()).ToArray())
+                        : value?.DeepClone();
+                }
+
+                cut.Add(copy);
+            }
+
+            return cut;
+        }
+
+        int BytesWithNoRows(int k)
+        {
+            var probe = new JsonObject();
+            foreach (var (name, value) in payload)
+            {
+                probe[name] = name == "rows" ? new JsonArray() : name == "annotations" ? Newest(k) : value?.DeepClone();
+            }
+
+            return BudgetBytes(probe);
+        }
+
+        if (BytesWithNoRows(longest) <= share)
+        {
+            return null;
+        }
+
+        var low = 0;
+        var high = longest - 1;
+        while (low < high)
+        {
+            var mid = (low + high + 1) / 2;
+            if (BytesWithNoRows(mid) <= share)
+            {
+                low = mid;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        payload["annotations"] = Newest(low);
+        var kept = sources.Sum(s => Math.Min(s.Events?.Count ?? 0, low));
+        return string.Create(CultureInfo.InvariantCulture,
+            $"The annotation overlays were cut to the newest {low:#,0} events per source ({kept:#,0} of {totalEvents:#,0} events kept) to fit the {budgetBytes:#,0}-byte response budget. Ask for fewer annotation sources, or narrow the window, to see the rest.");
+    }
+
+    /// <summary>#4605: below this window the wide table's per-server gate round trips cost more than the read they save, so a composed
+    /// Query Store panel stays raw. Its own constant, not the grid's, because a composed panel may span the whole fleet. It starts
+    /// at the grid's measured 12h.</summary>
     internal static readonly TimeSpan ComposeQueryStoreWideMinWindow = QueryStoreIntervalWide.GridWideMinWindow;
 
     /// <summary>#9960: whether the relation named by <c>$1</c> exists, for the hour ledger guard's sample-count form.</summary>
@@ -775,16 +869,9 @@ internal static class ComposePanelRunner
         "SELECT server_id, server_name, is_enabled FROM collect.servers WHERE ($1::text[] IS NULL OR server_name = ANY($1)) ORDER BY server_id";
 
     /// <summary>
-    /// #4605: whether a composed Query Store panel over <paramref name="start"/>..<paramref name="end"/>
-    /// may read <c>collect.query_store_interval_wide</c> (V145) instead of deduping raw — decided here, in the
-    /// runner, BEFORE <see cref="ComposeCompiler.Compile"/> runs, because the compiler stays pure and never
-    /// opens a connection. Reuses the pure <see cref="QueryStoreIntervalWide.UseTable"/> decision (through
-    /// <see cref="QueryStoreIntervalWide.ReadsTableAsync"/>, which also applies the literal-end-before-applied_through
-    /// refusal; clause 6, the legacy-row probe, is not asked for here, because the composed panels read the newest snapshot per interval) for EVERY server in scope: a fleet panel
-    /// (null/empty <paramref name="serverScope"/>) must pass for every server the store has rows for, or the
-    /// hybrid would silently under-read a server whose table coverage lags. Any fault, a schema below V145, or
-    /// a refused clause on any server in scope makes the whole panel raw — every input here leans toward raw,
-    /// the same rule #3953 already applies to the single-server reads.
+    /// #4605: whether a composed Query Store panel may read <c>collect.query_store_interval_wide</c> (V145) instead of
+    /// deduping raw. Every server in scope must pass (null or empty <paramref name="serverScope"/>: every server with rows).
+    /// A fault, a schema below V145 or one refusal makes the whole panel raw (#3953).
     /// </summary>
     internal static async Task<(bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady)> ResolveQueryStoreWideEligibleAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime start, DateTime end,
@@ -951,16 +1038,10 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>
-    /// #5582 part 3: the first hour of the window the compose rollup (V173) cannot answer. The hours checked run from
-    /// <c>date_trunc('hour', wideStart)</c> to the hour of the window end. An hour is unusable when it is missing from
-    /// <c>query_store_compose_stamp_hours</c> (never built). A stale pair (<c>built_seq IS DISTINCT FROM late_seq</c>, a late write
-    /// since the build) no longer ends the rollup here (#7762): one late write on one server of 210 used to send every later hour to the
-    /// tail. The statement's stale arm reads the rows of each stale (server, hour) from the wide table, once per stale hour, and the rollup
-    /// arm leaves those pairs out, so every row is read once (see <c>ComposeCompiler.BuildStampRelation</c>); this is only where the
-    /// rollup arm stops and the wide-table tail starts.
-    /// Null means today's route: the schema is below V173, the very first hour is already unusable (nothing to gain), or
-    /// the lookup faulted (it leans toward the route that needs no rollup). A usable run to the end is capped at the window
-    /// end, because a later instant makes the rollup arm read rows the statement's outer WHERE throws away.
+    /// #5582: the first hour from <c>date_trunc('hour', wideStart)</c> missing from <c>query_store_compose_stamp_hours</c>
+    /// (rollup V173), capped at <paramref name="end"/> so the rollup arm never reads rows the outer WHERE drops.
+    /// A stale pair (<c>built_seq IS DISTINCT FROM late_seq</c>) does not end the rollup: the stale arm reads it (#7762).
+    /// Null means no rollup: schema below V173, first hour already unusable, or a lookup fault.
     /// </summary>
     internal static async Task<DateTime?> ResolveQueryStoreStampThroughAsync(
         NpgsqlConnection connection, DateTime wideStart, DateTime end, int schemaVersion, System.Threading.CancellationToken cancellationToken)
@@ -1111,10 +1192,9 @@ internal static class ComposePanelRunner
     internal const string ModuleMapExistsSql = "SELECT to_regclass('collect.module_map') IS NOT NULL";
 
     /// <summary>
-    /// #5811: whether <c>collect.module_map</c> is missing from this store, so a raw-route module join compiles the window-wide
-    /// ranking CTE that needs no map, and otherwise the map's watermark (<see cref="DarlingModuleMap.ReadWatermarkAsync"/>, null when
-    /// there is none or its read fails), which bounds the module CTE's procedure_stats overlay (ruling C). A lookup that faults answers
-    /// missing: the old CTE is slower, but it runs on any store.
+    /// #5811: whether <c>collect.module_map</c> is missing, so a raw-route module join compiles the window-wide ranking CTE that needs
+    /// no map, else the map's watermark (<see cref="DarlingModuleMap.ReadWatermarkAsync"/>, null when none or its read fails), which
+    /// bounds the module CTE's procedure_stats overlay. A faulted lookup answers missing: the old CTE is slower but runs anywhere.
     /// </summary>
     private static async Task<(bool Missing, DateTime? Through)> ProbeModuleMapAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -1205,11 +1285,9 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>Opens the run's connection, begins the snapshot transaction and runs the count guard in it. A failed OPEN throws
-    /// <see cref="ComposeStoreOpenException"/> to the caller. A fault after the open (the begin, the read-only step, a guard
-    /// rollback that itself failed) returns null and the panel opens a fresh connection and reads raw; a guard fault that was
-    /// undone cleanly returns a snapshot whose verdict is null and the panel reads raw on it. A cancellation propagates.
-    /// When the panel joins modules and the guard passed, the module map's watermark is read in the same transaction, so the
-    /// watermark and the panel statement see one snapshot.</summary>
+    /// <see cref="ComposeStoreOpenException"/>. A fault after the open returns null and the panel reads raw on a fresh connection. A
+    /// guard fault undone cleanly returns a snapshot with a null verdict, also raw. A cancellation propagates. When the panel joins
+    /// modules and the guard passed, the module map's watermark is read in the same transaction, so both see one snapshot.</summary>
     private static async Task<HourlyEdgesSnapshot?> BeginHourlyEdgesSnapshotAsync(
         NpgsqlDataSource postgres, ComposeHourlyEdgesCandidate candidate, IReadOnlyList<string>? serverScope, int composedSeconds,
         bool readModuleMapWatermark, System.Threading.CancellationToken cancellationToken, IReadOnlyList<string>? unregisteredServers = null)
@@ -1268,11 +1346,9 @@ internal static class ComposePanelRunner
         return watermark;
     }
 
-    /// <summary>Opens a REPEATABLE READ transaction on a composed panel's own connection and makes it read only before any statement runs, the
-    /// way the hourly-edges snapshot does. The isolation level rides the BEGIN, so it costs no statement of its own. Every statement of the
-    /// transaction reads one snapshot: a statement that follows the registry id lookup (<see cref="ResolveServerIdsAsync"/>) reads the
-    /// registry and the facts as the lookup read them. The pool this reads on holds write grants, so a compiled statement that tried to
-    /// change anything is refused by the store here (SQLSTATE 25006) instead of relying on the SQL the compiler writes. The caller disposes
+    /// <summary>Opens a REPEATABLE READ transaction on a composed panel's connection and makes it read only before any statement runs.
+    /// Every statement reads one snapshot, including those after the registry id lookup (<see cref="ResolveServerIdsAsync"/>). The pool
+    /// holds write grants, so a compiled statement that tried to change anything is refused here (SQLSTATE 25006). The caller disposes
     /// it (a rollback).</summary>
     internal static async Task<NpgsqlTransaction> BeginComposeReadOnlyTransactionAsync(
         NpgsqlConnection connection, System.Threading.CancellationToken cancellationToken)
@@ -1298,24 +1374,13 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>
-    /// #4605: runs <see cref="IntervalRollupCountGuard.QueryStatsSql"/> (or, for a procedure_stats cell, <see cref="IntervalRollupCountGuard.ProcedureStatsSql"/>, #9357:
-    /// the guard for the candidate's source, over that source's ledger and rollup) on the run's snapshot connection and returns the verdict
-    /// the compiler needs to take the hourly-plus-raw-edges route, or null. The guard runs under its own 15 s
-    /// <c>statement_timeout</c>, which is put back to the compose deadline before the panel statement. Only a count of 0 is a
-    /// pass; any other count, a ledger that does not cover the window (<see cref="IntervalRollupCountGuard.UncoveredResult"/>, noted as
-    /// <see cref="ReadFallback.LedgerUncovered"/> with no log line), any fault and any timeout return null, and the panel reads raw.
-    /// A store before V164 has no ledger table, and it is found by its schema version, not by the guard's fault: right after the
-    /// savepoint, and before the guard's statement timeout and SQL, the run reads the version (<see cref="QueryStoreWideSchemaVersionSql"/>,
-    /// the Query Store route's own probe). Below the source's ledger rung (<see cref="IntervalRollupCountGuard.RungVersionFor"/>, V164 for query_stats and V300 for procedure_stats) the guard never runs; the read is
-    /// noted <see cref="ReadFallback.GateFailed"/> with no log line, for a state the store's migration ends. An undefined table on a
-    /// store at the rung is a real fault and takes the normal path below: one Warning. The guard's <c>$3</c> is bound
-    /// from <see cref="ComposeSourceRouter.NormalizeServerScope"/> alone, and the verdict carries that same scope, so a verdict
-    /// proven for one scope never serves another. The guard proves the rollup over the scope the panel read takes: by server id, plus
-    /// <c>$4</c> (<paramref name="unregisteredServers"/>, the names the registry does not hold) when the run has any (#5525).
-    /// <paramref name="resolvedServerIds"/> (#10279) is the registry ids of the scoped names, resolved in this transaction ahead of the guard: the guard
-    /// binds them as its <c>$3</c> (an <c>int[]</c>) on every side, and the panel statement binds the same array, so the guard counts exactly the rows
-    /// the read takes. Null for a fleet scope, or for a caller that resolved nothing, and the guard then scopes by the names. A failed guard is undone to its savepoint so the transaction stays usable
-    /// for the raw panel statement. If that undo itself fails, the failure is rethrown and the snapshot is abandoned.
+    /// #4605: runs the <see cref="IntervalRollupCountGuard"/> query or procedure stats SQL (#9357) on the snapshot connection
+    /// under its own <c>statement_timeout</c>. Only a count of 0 passes. Any other count, an uncovered ledger, a fault or a
+    /// timeout returns null and the panel reads raw.
+    /// A store below the source's ledger rung is found by schema version, not by a fault, and logs nothing.
+    /// The verdict carries the normalized scope, so it never serves another scope. <paramref name="unregisteredServers"/> (#5525)
+    /// and <paramref name="resolvedServerIds"/> (#10279, resolved in this transaction) make the guard count the rows the
+    /// panel reads. A failed guard rolls back to its savepoint. If that fails, it rethrows and the snapshot is abandoned.
     /// </summary>
     internal static async Task<ComposeHourlyEdgesVerdict?> ResolveHourlyEdgesVerdictAsync(
         NpgsqlConnection connection, ComposeHourlyEdgesCandidate candidate, IReadOnlyList<string>? serverScope, int composedSeconds,
@@ -1445,11 +1510,10 @@ internal static class ComposePanelRunner
         }
     }
 
-    /// <summary>#9883: the short reason noted with the read's source. A split Query Store read says <c>split_raw_servers</c>. A raw read of a
-    /// source the hourly-edges route serves says why that route was not taken: the router's first failed gate
-    /// (<paramref name="hourlyEdgesRefusal"/>), or <c>hourly_edges_guard_not_passed</c> when the cell was a candidate and its count guard did
-    /// not pass (the fallback note says whether the ledger did not cover the window, the counts differed or the guard faulted).
-    /// Null for a read that took the interval table or the hourly route and for a source the route does not serve.</summary>
+    /// <summary>#9883: the short reason noted with the read's source. A split Query Store read says <c>split_raw_servers</c>. A raw read
+    /// of a source the hourly-edges route serves says why that route was not taken: the router's first failed gate
+    /// (<paramref name="hourlyEdgesRefusal"/>), or <c>hourly_edges_guard_not_passed</c> for a candidate whose count guard failed.
+    /// Null for an interval-table or hourly read and for a source the route does not serve.</summary>
     internal static string? ReadSourceReason(string readSource, bool splitRawServers, bool hourlyEdgesCandidate, string? hourlyEdgesRefusal)
     {
         if (splitRawServers)
@@ -1465,7 +1529,7 @@ internal static class ComposePanelRunner
         return hourlyEdgesCandidate ? "hourly_edges_guard_not_passed" : hourlyEdgesRefusal;
     }
 
-    /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written as <c>yyyy-MM-ddTHH:mm:ss</c> by <see cref="DbValueToJson"/>), or null when no row
+    /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written with a Z by <see cref="BucketAwareJson"/>), or null when no row
     /// carries one. The row-cap notice names it as where the capped data starts.</summary>
     internal static DateTime? EarliestBucket(JsonArray rows)
     {
@@ -1524,7 +1588,7 @@ internal static class ComposePanelRunner
                 var row = new JsonObject();
                 for (var i = 0; i < reader.FieldCount; i++)
                 {
-                    row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DbValueToJson(reader.GetValue(i));
+                    row[reader.GetName(i)] = reader.IsDBNull(i) ? null : BucketAwareJson(reader.GetName(i), reader.GetValue(i));
                 }
 
                 rows.Add(row);
@@ -1566,13 +1630,9 @@ FROM prior");
     private const string RestoreHashMemMultiplierSql = "SELECT set_config('hash_mem_multiplier', $1, true)";
 
     /// <summary>
-    /// #9960: the hash limit guard of the ad hoc fold. A statement whose module pre-aggregate folds the ad hoc handles tests each fact
-    /// row's (server_name, sql_handle) with an uncorrelated IN over m's keys, which PostgreSQL hashes only when its estimate of the key
-    /// set fits <c>work_mem</c> times <c>hash_mem_multiplier</c>, and otherwise scans the keys once per fact row. For such a statement
-    /// this raises the multiplier in the transaction the statement runs in (<see cref="RaiseModuleKeyHashLimitSql"/>) and returns the
-    /// multiplier in force before; a statement without the fold changes nothing and returns null. The multiplier sizes every hash node
-    /// of the statement (its hash aggregates and hash joins too), so each may use up to the raised limit; <c>work_mem</c>, which sizes
-    /// every sort, is unchanged.
+    /// #9960: the ad hoc fold tests fact rows with an uncorrelated IN, which PostgreSQL hashes only if the key estimate fits
+    /// <c>work_mem</c> times <c>hash_mem_multiplier</c>, else it scans per row. Raises the multiplier for this transaction
+    /// (every hash node of the statement may use it) and returns the earlier value, or null without the fold.
     /// </summary>
     internal static async Task<string?> RaiseModuleKeyHashLimitAsync(
         NpgsqlConnection connection, ComposeCompiled compiled, System.Threading.CancellationToken cancellationToken)
@@ -1610,10 +1670,9 @@ FROM prior");
     internal static readonly System.Threading.AsyncLocal<Func<System.Threading.CancellationToken, Task>?> AfterServerIdsLookup = new();
 
     /// <summary>
-    /// #10279: the registry ids of <paramref name="names"/> (<see cref="ServerScopeSql.ResolveIdsSql"/>, one small read of
-    /// <c>collect.servers</c>), on the caller's connection and in its open transaction. A name two registry rows carry resolves to both
-    /// ids, and a name no row carries to none, so the answer can be empty: a scope with no registered row, which the compiled statement
-    /// reads as no registered rows (never as the fleet).
+    /// #10279: the registry ids of <paramref name="names"/> (<see cref="ServerScopeSql.ResolveIdsSql"/>), on the caller's connection and
+    /// open transaction. A name two rows carry resolves to both ids, and an unregistered name to none, so the answer can be empty. The
+    /// compiled statement reads an empty scope as no registered rows, never as the fleet.
     /// </summary>
     internal static async Task<int[]> ResolveServerIdsAsync(
         NpgsqlConnection connection, IReadOnlyList<string> names, System.Threading.CancellationToken cancellationToken)
@@ -1672,13 +1731,10 @@ FROM prior");
         }
     }
 
-    /// <summary>Compiles + runs the panel's event-annotation overlays (design D5) on the viewer pool, returning
-    /// the added top-level <c>annotations</c> array: one <c>{source, events:[{ts, label}]}</c> object per requested
-    /// source (an EMPTY events list when a source has no events in the window). Each query is catalog-only,
-    /// schema-qualified <c>collect.*</c>, window + server-scoped, and capped — the same discipline and viewer
-    /// <c>statement_timeout</c> backstop as the measure query. An annotation query failure surfaces through the
-    /// caller's try/catch exactly like the measure query's (a runaway overlay fails the run with a clear 400,
-    /// rather than silently dropping markers the caller can't tell are missing).</summary>
+    /// <summary>Compiles and runs the panel's event-annotation overlays on the viewer pool, returning the top-level <c>annotations</c>
+    /// array: one <c>{source, events:[{ts, label}]}</c> per requested source (empty events when a source has none in the window). Each
+    /// query is catalog-only, schema-qualified <c>collect.*</c>, window and server scoped, and capped, under the viewer
+    /// <c>statement_timeout</c>. A failing overlay query fails the run with a clear 400 instead of silently dropping markers.</summary>
     private static async Task<JsonArray> RunAnnotationsAsync(
         NpgsqlDataSource postgres, PanelPlan plan, ComposeRunContext runContext, int clientDeadlineSeconds, IReadOnlyList<int>? resolvedServerIds,
         System.Threading.CancellationToken cancellationToken)
@@ -1738,6 +1794,13 @@ FROM prior");
             throw new ComposeStatementClientTimeoutException(ex);
         }
     }
+
+    /// <summary>#11922: a row's <c>bucket</c> is the date_bin of a collection time, a UTC instant, so it carries the Z like the window's own
+    /// instants. Any other time column keeps <see cref="DbValueToJson"/>'s bare text: its zone depends on the source.</summary>
+    internal static JsonValue? BucketAwareJson(string column, object value) =>
+        value is DateTime at && string.Equals(column, "bucket", StringComparison.Ordinal)
+            ? JsonValue.Create(McpHelpers.FormatUtcInstant(at))
+            : DbValueToJson(value);
 
     internal static JsonValue? DbValueToJson(object value) => value switch
     {

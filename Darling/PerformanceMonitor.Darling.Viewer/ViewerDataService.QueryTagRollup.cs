@@ -18,10 +18,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #5988 part B: what the "Resource use by tag" view reads. The grouped facts per section come from the shared
-/// <see cref="DarlingQueryTagRollupReader"/> (the code <c>get_resource_use_by_tag</c> runs), so the viewer writes no roll-up SQL of its own.
-/// <see cref="Unavailable"/> names each section that could not be served and why; <see cref="Refused"/> names the servers the Query Store gate refused.
-/// <see cref="Notes"/> carries a section's reach disclosure (a window the raw tier no longer holds in full).
+/// #5988 part B: what the "Resource use by tag" view reads, from the shared <see cref="DarlingQueryTagRollupReader"/> (the code <c>get_resource_use_by_tag</c> runs).
+/// <see cref="Unavailable"/> names each section that could not be served and why, <see cref="Refused"/> the servers the Query Store gate refused,
+/// and <see cref="Notes"/> a section's reach disclosure (a window the raw tier does not hold in full).
 /// </summary>
 public sealed record QueryTagRollupData(
     IReadOnlyList<QueryTagNode> Tags,
@@ -30,18 +29,19 @@ public sealed record QueryTagRollupData(
     bool ScanTruncated,
     IReadOnlyDictionary<string, string> Unavailable,
     IReadOnlyDictionary<int, string> Refused,
-    IReadOnlyDictionary<string, string> Notes);
+    IReadOnlyDictionary<string, string> Notes,
+    IReadOnlyCollection<int>? PgServerIds = null);
 
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Reads every section's facts for <paramref name="serverIds"/> over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]. Each section is read
-    /// on its own and never added to another. Plan cache and procedures read the hourly io rollup when it reaches the window's start and the
-    /// retention tier left raw (the rule the grids use, <see cref="IoHourlyCoversWindow"/>), else raw; a raw read that starts after the window does
-    /// says so in <c>Notes</c>. Query Store reads the interval table only, through the same gate the MCP tool applies.
-    /// <para>#6794: a read for more than one server also takes the hourly io rollup inside raw retention when it serves most of the
-    /// window, by the rule the MCP tool calls (<see cref="QueryTagFleetRoute.ReadsHourlyInsideRaw"/>), because raw there is every server's
-    /// raw rows for the whole window. An hourly-served section says so in <c>Notes</c>, with the edges the hour buckets move.</para>
+    /// Reads every section's facts for <paramref name="serverIds"/> over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], each section on its own.
+    /// Plan cache and procedures read the hourly io rollup when it reaches the window's start and the retention tier left raw
+    /// (<see cref="IoHourlyCoversWindow"/>), else raw, and a raw read that starts after the window does says so in <c>Notes</c>.
+    /// Query Store reads the interval table only, through the gate the MCP tool applies.
+    /// <para>#6794: a read for more than one server also takes the hourly io rollup inside raw retention when it serves most of the window
+    /// (<see cref="QueryTagFleetRoute.ReadsHourlyInsideRaw"/>), because raw there is every server's rows for the whole window.
+    /// An hourly-served section says so in <c>Notes</c>, with the edges the hour buckets move.</para>
     /// </summary>
     public async Task<QueryTagRollupData> GetQueryTagRollupDataAsync(
         IReadOnlyList<int> serverIds, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -57,7 +57,7 @@ public sealed partial class ViewerDataService
         var at = QueryTagUsageNotes.Stamper(ids.Length);
 
         async Task StatsAsync(
-            QueryTagRollupSection section, string hourlySql, string rawSql, string ioView,
+            QueryTagRollupSection section, string hourlySql, string rawSql, string midSql, string ioView,
             bool grainHourly, string hourlyView, string dailyView, RawWindowFloor.Table floorTable)
         {
             var tier = RetentionTierRouter.Resolve(now, startUtc, grainHourly, dailyAvailable: false, coverage.For(hourlyView, dailyView));
@@ -67,8 +67,13 @@ public sealed partial class ViewerDataService
             var ceiling = hourly ? measured : null;
             try
             {
-                sections[section.Name] = await DarlingQueryTagRollupReader.ReadFactsAsync(
-                    _dataSource, hourly ? hourlySql : rawSql, section, ids, startUtc, endUtc, ceiling, cancellationToken, seconds);
+                /* #11982: a section the route left on raw reads the window's whole hours from the io rollup where the store holds them for each
+                   server (the MCP tool's read), and the two edges from raw, so the figures are the raw statement's. */
+                sections[section.Name] = hourly
+                    ? await DarlingQueryTagRollupReader.ReadFactsAsync(
+                        _dataSource, hourlySql, section, ids, startUtc, endUtc, ceiling, cancellationToken, seconds)
+                    : await DarlingQueryTagRollupReader.ReadRawOrMidFactsAsync(
+                        _dataSource, coverage, ioView, rawSql, midSql, section, ids, startUtc, endUtc, cancellationToken, seconds);
                 if (hourly)
                 {
                     notes[section.Name] = QueryTagUsageNotes.Hourly(HourlyWindowEdges.Describe(startUtc, null, endUtc, ceiling), at);
@@ -93,7 +98,7 @@ public sealed partial class ViewerDataService
             }
         }
 
-        await StatsAsync(QueryTagRollupSection.PlanCache, QueryTagRollupSql.PlanCacheHourlySql, QueryTagRollupSql.PlanCacheRawSql,
+        await StatsAsync(QueryTagRollupSection.PlanCache, QueryTagRollupSql.PlanCacheHourlySql, QueryTagRollupSql.PlanCacheRawSql, QueryTagRollupSql.PlanCacheMidSql,
             TimescaleSupport.QueryStatsIoHourlyView, rollups.QueryGrainHourly,
             TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView, RawWindowFloor.Table.QueryStats);
 
@@ -126,7 +131,7 @@ public sealed partial class ViewerDataService
             }
         }
 
-        await StatsAsync(QueryTagRollupSection.Procedures, QueryTagRollupSql.ProceduresHourlySql, QueryTagRollupSql.ProceduresRawSql,
+        await StatsAsync(QueryTagRollupSection.Procedures, QueryTagRollupSql.ProceduresHourlySql, QueryTagRollupSql.ProceduresRawSql, QueryTagRollupSql.ProceduresMidSql,
             TimescaleSupport.ProcedureStatsIoHourlyView, rollups.ProcedureGrainHourly,
             TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsDailyView, RawWindowFloor.Table.ProcedureStats);
 
@@ -158,15 +163,51 @@ public sealed partial class ViewerDataService
             unavailable[QueryTagRollupSection.Deadlocks.Name] = QueryTagUsageNotes.Missing(QueryTagRollupSection.Deadlocks.Name);
         }
 
-        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes);
+        /* #12363: the PostgreSQL targets in scope get a section of their own, the stored active-session samples counted per tag by the rules
+           whose field has a PostgreSQL meaning (the read get_resource_use_by_tag runs). Sampled sessions, never CPU time. */
+        var pgIds = await PostgresServerIdsAsync(ids, seconds, cancellationToken);
+        if (pgIds.Count > 0)
+        {
+            try
+            {
+                var rules = (await new QueryTagRuleStore(_dataSource, seconds).ListRulesAsync(cancellationToken)).Select(r => r.ToRule()).ToList();
+                sections[QueryTagRollupSection.PgActiveSessions.Name] = await DarlingQueryTagRollupReader.ReadPgSessionFactsAsync(
+                    _dataSource, pgIds.ToArray(), startUtc, endUtc, rules, cancellationToken, seconds);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+            {
+                sections[QueryTagRollupSection.PgActiveSessions.Name] = [];
+                unavailable[QueryTagRollupSection.PgActiveSessions.Name] = QueryTagUsageNotes.Missing(QueryTagRollupSection.PgActiveSessions.Name);
+            }
+        }
+
+        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes, pgIds);
+    }
+
+    /// <summary>#12363: the servers among <paramref name="serverIds"/> whose registry row names a PostgreSQL engine (the question the MCP tool asks).</summary>
+    private async Task<HashSet<int>> PostgresServerIdsAsync(int[] serverIds, int seconds, CancellationToken cancellationToken)
+    {
+        var found = new HashSet<int>();
+        await using var command = _dataSource.CreateCommand("SELECT server_id, engine_kind FROM servers WHERE server_id = ANY($1) AND engine_kind IS NOT NULL");
+        command.CommandTimeout = seconds;
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (PerformanceMonitor.Collectors.MonitoredEngineKind.IsPostgres(reader.GetString(1)))
+            {
+                found.Add(reader.GetInt32(0));
+            }
+        }
+
+        return found;
     }
 
     /// <summary>
-    /// #7376: the servers whose Query Store section reads not_collected because each is a readable secondary Darling does not collect Query Store
-    /// from, with the reason <c>get_query_store_top</c> gives (<see cref="DarlingQueryStoreReadableSecondary"/>, the one source of the wording). It is
-    /// asked AFTER the read, and only of a server the Query Store gate refused that holds no Query Store rows and is not already in
-    /// <paramref name="skip"/> (a server that reads not_collected in every section): a server with Query Store rows keeps them. One small read
-    /// per such server, and none when the gate refused nobody.
+    /// #7376: the servers whose Query Store section reads not_collected because each is a readable secondary Darling does not collect Query Store from,
+    /// with the reason <c>get_query_store_top</c> gives (<see cref="DarlingQueryStoreReadableSecondary"/>).
+    /// Asked after the read, and only of a server the gate refused that holds no Query Store rows and is not in <paramref name="skip"/>.
+    /// A server with Query Store rows keeps them. One small read per such server.
     /// </summary>
     public async Task<Dictionary<int, string>> GetQueryStoreNotCollectedAsync(
         QueryTagRollupData data, IEnumerable<DarlingServer> servers, IReadOnlyDictionary<int, string> skip, CancellationToken cancellationToken = default)
@@ -217,13 +258,11 @@ public sealed partial class ViewerDataService
         "SELECT (SELECT MAX(h.capture_time) FROM v_query_store_health AS h WHERE h.server_id = $1), (now() AT TIME ZONE 'UTC')";
 
     /// <summary>
-    /// #8541: why a Query Store read on this server has no rows, for the Query Store panel's empty window. A server that is a readable
-    /// secondary Darling does not collect Query Store from answers <paramref name="ReadableSecondary"/>, the sentence the MCP reads
-    /// give (<see cref="DarlingQueryStoreReadableSecondary"/>, with the <c>query_store_health</c> collector's effective schedule read
-    /// from the store's rows). Otherwise a server whose newest <c>query_store_health</c> capture is older than
-    /// <see cref="PerformanceMonitor.Common.QueryStoreSnapshotStaleness.Threshold"/> on the store's clock answers
-    /// <paramref name="StaleCapture"/>, which says whether that collector's schedule still takes a capture and at what cadence. Both are null when the
-    /// store has no reason to give, and when a read fails: the panel has already said its window is empty.
+    /// #8541: why a Query Store read on this server has no rows. A readable secondary Darling does not collect from answers
+    /// <paramref name="ReadableSecondary"/>, the sentence the MCP reads give (<see cref="DarlingQueryStoreReadableSecondary"/>).
+    /// Otherwise a server whose newest <c>query_store_health</c> capture is older than
+    /// <see cref="PerformanceMonitor.Common.QueryStoreSnapshotStaleness.Threshold"/> on the store's clock answers <paramref name="StaleCapture"/>,
+    /// which says whether that collector's schedule still takes a capture and at what cadence. Both are null when there is no reason to give or a read fails.
     /// </summary>
     public async Task<(string? ReadableSecondary, string? StaleCapture)> GetQueryStoreEmptyReasonAsync(
         int serverId, string displayName, CancellationToken cancellationToken = default)

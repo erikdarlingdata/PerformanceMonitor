@@ -203,8 +203,8 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.Contains("    interval_length_minutes bigint,\n    query_capture_mode text,\n    wait_stats_capture_mode text\n);", v76, StringComparison.Ordinal);
 
         /* No table, no collector: the censuses did not move; the health payload grew by exactly two. */
-        Assert.Equal(72, TimescaleSupport.HypertableCount);
-        Assert.Equal(71, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(76, TimescaleSupport.HypertableCount);
+        Assert.Equal(75, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(12, QueryStoreHealthCollector.Instance.PayloadColumns.Count);
     }
 
@@ -345,7 +345,7 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.True(ProbeOrdinal < arity - 1);
 
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
         Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);

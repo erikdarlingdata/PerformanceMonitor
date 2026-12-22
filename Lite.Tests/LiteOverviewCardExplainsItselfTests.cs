@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Windows.Media;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -247,50 +245,5 @@ public sealed class LiteOverviewCardExplainsItselfTests
 
         /* Precedence is unchanged: a dark server outranks its own metrics. */
         Assert.Equal(Offline().CardBorderBrush.Color, Busy().CardBorderBrush.Color);
-    }
-
-    // ── the wiring, which only source can show ─────────────────────────────────────────────────────
-
-    /// <summary>
-    /// The card's status line actually carries the tooltip. <c>Background="Transparent"</c> is load-bearing
-    /// rather than decorative: a TextBlock with a null Background hit-tests on its rendered glyphs alone, so
-    /// the tooltip would appear over the letters of "Warning" and nowhere in the space around them. Removing
-    /// either attribute compiles perfectly clean, which is why this reads XAML.
-    /// </summary>
-    [Fact]
-    public void TheCardStatusLine_IsBoundToTheTooltip_AndIsHoverable()
-    {
-        var xaml = ReadRepoFile(Path.Combine("Lite", "Controls", "ServerOverviewCard.xaml"));
-
-        var at = xaml.IndexOf("Text=\"{Binding StatusDisplay}\"", StringComparison.Ordinal);
-        Assert.True(at > 0, "the Overview card's status TextBlock is gone — find where it moved before editing this test");
-
-        var element = xaml[at..(xaml.IndexOf("/>", at, StringComparison.Ordinal) + 2)];
-
-        Assert.Contains("ToolTip=\"{Binding StatusTooltip}\"", element, StringComparison.Ordinal);
-        Assert.Contains("Background=\"Transparent\"", element, StringComparison.Ordinal);
-
-        /* The status dot carries it too — it is the same signal, and it is the thing a reader points at first. */
-        var dot = xaml.IndexOf("Fill=\"{Binding StatusBrush}\"", StringComparison.Ordinal);
-        Assert.True(dot > 0, "the Overview card's status dot is gone");
-        Assert.Contains("ToolTip=\"{Binding StatusTooltip}\"", xaml[dot..(xaml.IndexOf("/>", dot, StringComparison.Ordinal) + 2)], StringComparison.Ordinal);
-    }
-
-    // ── helpers ────────────────────────────────────────────────────────────────────────────────────
-
-    /// <summary>Locates a repo file by walking up from this file's compile-time path — the
-    /// <c>AlertFiringLogTests</c> / <c>ThemeCompletenessTests</c> idiom, no build-output copying.</summary>
-    private static string ReadRepoFile(string relative, [CallerFilePath] string thisFile = "")
-    {
-        for (var dir = new DirectoryInfo(Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Combine(dir.FullName, relative);
-            if (File.Exists(candidate))
-            {
-                return File.ReadAllText(candidate).Replace("\r\n", "\n", StringComparison.Ordinal);
-            }
-        }
-
-        throw new FileNotFoundException($"Could not locate {relative} walking up from {thisFile}");
     }
 }

@@ -3,12 +3,9 @@ using System.Diagnostics;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Paces content-fetch calls against the store: after every batch, sleep for as long as the call took, at least 50 ms
-/// and at most 2 s. This is the one shared implementation for every content batch -- <see
-/// cref="PgStatementTextExporter"/> had its own copy of this math (<c>PaceSleepMs</c>/<c>DefaultSleep</c>) before this
-/// type existed; that copy now delegates here so there is exactly one pacing implementation. The clock and sleeper are
-/// both injectable, so a test can assert the pacing math and the call/sleep sequence without a real clock or a real
-/// delay.
+/// Paces content-fetch calls against the store: after every batch, sleep for as long as the call took, at least 50 ms and at most
+/// 2 s. The one pacing implementation for every content batch, with the clock and sleeper injectable so a test asserts the math and
+/// the call/sleep sequence without a real delay.
 /// </summary>
 public sealed class ContentFetchPacer
 {
@@ -25,10 +22,8 @@ public sealed class ContentFetchPacer
     private long _totalSleepMs;
 
     /// <summary>
-    /// Builds a pacer. <paramref name="timestampNow"/> defaults to <see
-    /// cref="Stopwatch.GetTimestamp"/>, and <paramref name="sleep"/> defaults to
-    /// <see cref="Task.Delay(int, CancellationToken)"/> -- both are injectable so tests can
-    /// run the pacing math against a fake clock and a no-op sleeper.
+    /// Builds a pacer. <paramref name="timestampNow"/> defaults to <see cref="Stopwatch.GetTimestamp"/> and <paramref name="sleep"/>
+    /// to <see cref="Task.Delay(int, CancellationToken)"/>, both injectable so tests use a fake clock and a no-op sleeper.
     /// </summary>
     public ContentFetchPacer(bool allowCompressed = false, Func<long>? timestampNow = null, Func<int, CancellationToken, Task>? sleep = null)
     {
@@ -42,9 +37,8 @@ public sealed class ContentFetchPacer
     public long TotalSleepMs => Interlocked.Read(ref _totalSleepMs);
 
     /// <summary>
-    /// The pacing sleep for a call that took <paramref name="callElapsedMs"/>: clamped to
-    /// [<see cref="MinSleepMs"/>, <see cref="MaxSleepMs"/>], then doubled (and re-clamped to
-    /// the same ceiling) when <c>--allow-compressed</c> is set for this run.
+    /// The pacing sleep for a call that took <paramref name="callElapsedMs"/>: clamped to [<see cref="MinSleepMs"/>,
+    /// <see cref="MaxSleepMs"/>], then doubled (and re-clamped to the ceiling) when <c>--allow-compressed</c> is set.
     /// </summary>
     public static int SleepMsFor(double callElapsedMs, bool allowCompressed = false)
     {
@@ -59,10 +53,8 @@ public sealed class ContentFetchPacer
     }
 
     /// <summary>
-    /// Times <paramref name="call"/>, sleeps for the paced amount, and returns the call's
-    /// result. Every content batch in the exporter (plan digests, query text digests,
-    /// Query Store plan-map lookups, Query Store text lookups, pg_statement_text) should run
-    /// through this instead of timing and sleeping by hand.
+    /// Times <paramref name="call"/>, sleeps for the paced amount, and returns the call's result. Every content batch in the exporter
+    /// (plan digests, query text digests, Query Store plan-map and text lookups, pg_statement_text) runs through this.
     /// </summary>
     public async Task<T> RunAsync<T>(Func<Task<T>> call, CancellationToken ct)
     {

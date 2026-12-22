@@ -68,11 +68,11 @@ public sealed record ServerActionSwitchResult(
 }
 
 /// <summary>
-/// The one writer of <c>config.config_server_actions</c> (#6269). Every surface (the Viewer's <c>set_server_action</c> command, the web
-/// route, the MCP tool) calls <see cref="SetAsync"/> with the store OWNER's data source: no other role holds a write on the table, and
-/// none is given one. It checks the action against the fixed list and the server's engine, writes the row and journals
-/// <c>server_action_switched</c> in ONE transaction, with who made the change, from which surface, and the state before and after.
-/// A change is journaled as the caller made it (<c>person:&lt;login&gt;</c> or <c>mcp:&lt;token and client&gt;</c>): it never reads as an agent's.
+/// The one writer of <c>config.config_server_actions</c> (#6269). Every surface (the Viewer's <c>set_server_action</c> command, the
+/// web route, the MCP tool) calls <see cref="SetAsync"/> with the store OWNER's data source, the only role with a write on the
+/// table. It checks the action against the fixed list and the server's engine, then writes the row and journals
+/// <c>server_action_switched</c> in ONE transaction, with who, from which surface, and the state before and after. A change is
+/// journaled as the caller made it (<c>person:&lt;login&gt;</c> or <c>mcp:&lt;token and client&gt;</c>), never as an agent's.
 /// </summary>
 public static class ServerActionSwitches
 {
@@ -96,18 +96,29 @@ LEFT JOIN collect.servers AS c ON c.server_id = s.server_id
 LEFT JOIN config.config_server_actions AS a ON a.server_id = s.server_id
 ORDER BY s.name, s.server_id";
 
+    /// <summary>#12361: whether one server's switch for one action is on. No row is off, as the gate reads it. One indexed read of the table's key.</summary>
+    public static async Task<bool> IsOnAsync(NpgsqlDataSource store, int serverId, string action, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+
+        await using var command = store.CreateCommand("SELECT enabled FROM config.config_server_actions WHERE server_id = $1 AND action = $2");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, action);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /* The registry holds the raw darling.json spelling ("pg", "aurora"), so the engine is read through the one parser the collectors use (#6269). */
     private static bool IsPostgres(string? engine) =>
         MonitoredEngineKind.ParseConfiguredEngine(engine) == CollectorTargetEngine.PostgreSql;
 
     /// <summary>
-    /// Sets one server's switch for one action. <paramref name="actor"/> is the journal actor, already in the shape of its surface
-    /// (<see cref="AgentChangeUndo.PersonActor"/> for a person); it is also stored as the row's <c>set_by</c>. Never throws for a refusal.
+    /// Sets one server's switch for one action. <paramref name="actor"/> is the journal actor, already in its surface's shape
+    /// (<see cref="AgentChangeUndo.PersonActor"/> for a person), and is stored as the row's <c>set_by</c>. Never throws for a refusal.
     /// A change to the state the switch already holds writes and journals nothing.
-    /// <para>The change takes the exclusive form of <see cref="ServerActionSwitchLock"/> first, for on and off alike, so it waits for an agent write
-    /// in flight on that (server, action) and a write that starts after it reads the committed switch. Every statement of the change waits at most
-    /// <paramref name="lockWaitSeconds"/> (60 s, the wait a switch-off already has); past that nothing is changed and the answer is
-    /// <c>switch_busy</c>.</para>
+    /// <para>The change takes the exclusive form of <see cref="ServerActionSwitchLock"/> first, on and off alike, so it waits for an
+    /// agent write in flight on that (server, action). Every statement waits at most <paramref name="lockWaitSeconds"/> (60 s, the
+    /// wait a switch-off already has), past which nothing is changed and the answer is <c>switch_busy</c>.</para>
     /// </summary>
 #pragma warning disable CA1068 // #6269: lockWaitSeconds is a test knob that trails the token; putting it first would shift every positional caller
     public static async Task<ServerActionSwitchResult> SetAsync(
@@ -120,9 +131,9 @@ ORDER BY s.name, s.server_id";
             throw new ArgumentException("A switch change needs the name of who made it.", nameof(actor));
 
         var name = (action ?? string.Empty).Trim();
-        if (!ServerActionNames.All.Contains(name, StringComparer.Ordinal))
+        if (!ServerActionNames.Switchable.Contains(name, StringComparer.Ordinal))
         {
-            return Refused("unknown_action", $"'{Clip(name)}' is not a server action. The actions are {string.Join(", ", ServerActionNames.All)}.", null, null, null);
+            return Refused("unknown_action", $"'{Clip(name)}' is not a server action. The actions are {string.Join(", ", ServerActionNames.Switchable)}.", null, null, null);
         }
 
         await using var connection = await owner.OpenConnectionAsync(cancellationToken);

@@ -12,16 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #8461: the investigation tools by kind, one list for both apps. A shared tool name is gated by the same rule in Lite and in
-/// Darling, so each app's MCP policy builds its gated set from <see cref="StateChanging"/> and treats <see cref="Reads"/> as ordinary
-/// reads, and a tool added to one app has to be placed here before the other app's classification test passes.
+/// #8461: the investigation tools by kind, one list for both apps, so each app's MCP policy builds its gated set from
+/// <see cref="StateChanging"/> and treats <see cref="Reads"/> as ordinary reads. A name an app has no tool for is a no-op in its gate.
 /// <para>
-/// The state-changing tools (a claim, a report, a correction to a report, a message to the request's thread) write investigation state and nothing else. Both
-/// apps serve them only with their investigations setting on, the configuration writes off and a usable token, because one token cannot
-/// tell an agent from a person, so an agent that holds it must not also hold the configuration writes. The reads answer in every
-/// configuration, like every other read, at the served data-detail level: a client gets an empty list rather than an unknown tool when
-/// there is nothing to show. Darling alone has the evidence read, the wait tool and the thread message; a name an app has no tool for
-/// is a no-op in its gate.
+/// The state-changing tools write investigation state and nothing else. Both apps serve them only with their investigations
+/// setting on, the configuration writes off and a usable token, because one token cannot tell an agent from a person. The
+/// reads answer in every configuration at the served data-detail level, and an empty list is an answer, not an unknown tool.
 /// </para>
 /// </summary>
 public static class InvestigationToolNames

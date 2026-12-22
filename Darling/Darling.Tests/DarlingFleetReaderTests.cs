@@ -153,7 +153,7 @@ public sealed class DarlingFleetReaderSqlTests
         var predicate = DarlingFleetReader.SqlServerCollectedTargetSql;
 
         Assert.StartsWith("(s.engine_kind IS NULL OR ", predicate, StringComparison.Ordinal);
-        Assert.Contains("lower(btrim(s.engine_kind)) NOT IN ('" + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "')", predicate, StringComparison.Ordinal);
+        Assert.Contains("lower(btrim(s.engine_kind)) NOT IN ('" + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "')", predicate, StringComparison.Ordinal);
 
         /* Every PostgreSQL token the vocabulary has is named, and no SQL Server one. */
         foreach (var kind in MonitoredEngineKind.All)
@@ -237,7 +237,7 @@ public sealed class DarlingFleetReaderSqlTests
         Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
         Assert.Contains("collection_time >= $1", sql, StringComparison.Ordinal);
         /* #3895: bounded is not enough — as a GROUP BY the 48 hours still aggregated every collector run of
-           every server in them (490,940 rows on DARLING01) for one timestamp each. One probe per enabled
+           every server in them for one timestamp each. One probe per enabled
            registry server, the window kept. #3935 made the join LEFT: a long-dark server is reported with an
            empty window rather than dropped, so the card can tell it from one never collected
            (FleetCardTellsDarkFromNeverCollectedTests). */

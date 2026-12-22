@@ -8,16 +8,11 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #9994: a compare's three store steps run at the same time: the two-window plan regression cost read and the two windows' fact
-/// passes. Run one after another, a first call waits for the sum of them. A DuckDB.NET read completes on the thread that calls it,
-/// so each step gets a thread of its own.
-///
-/// <para>What the steps share, and how each is kept right. The two fact passes have a context and a fact list each. The cost read
-/// writes the keep only, which locks. The plan regression collector of a window waits for the cost read and starts no scan of
-/// its own while it runs, so the archive is still read once. The two windows' plan checks stay in order, the first window's
-/// before the second's, because they share the outcome cache and the call's fetch allowance: the second window answers from
-/// what the first judged, and run together they would fetch one plan twice and leave a pair the allowance no longer reaches.
-/// Every store read still takes the read lock for its own statement and lets it go, on the thread that took it.</para>
+/// #9994: a compare's three store steps run at the same time (the two-window plan regression cost read and the two windows' fact passes),
+/// each on its own thread because a DuckDB.NET read completes on the thread that calls it.
+/// The cost read writes the keep only, under a lock. A window's plan regression collector waits for the cost read and starts no scan of its own
+/// while it runs, so the archive is read once. The two windows' plan checks stay in order because they share the outcome cache and the fetch
+/// allowance: the second window answers from what the first judged. Every store read takes the read lock for its own statement, on its own thread.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -66,17 +61,16 @@ public partial class DuckDbFactCollector
     internal Action? SecondWindowWaitsForFirstPlanCheckForTests { get; set; }
 
     /// <summary>
-    /// A test seam: runs in a compare's two-window cost read once it has resolved both windows, before its first statement and with no store lock
-    /// held, so a test can keep the read in flight while the windows' other collectors run. The store lock is one for the whole process, so a read
-    /// held inside it would hold every other reader in the process behind any writer that arrives meanwhile. Null in production.
+    /// A test seam: runs in a compare's two-window cost read once both windows are resolved, before its first statement and with no store lock held,
+    /// so a test can keep the read in flight. The store lock is process-wide, so a read inside it would hold every other reader behind a waiting
+    /// writer. Null in production.
     /// </summary>
     internal Action? ComparePairReadInFlightForTests { get; set; }
 
     /// <summary>
     /// Both windows' facts of one compare, read at the same time, with the two-window cost read beside them when
-    /// <paramref name="pairCostReads"/> is set. Each list is the list <see cref="CollectFactsAsync"/> returns for that window. Every
-    /// step runs to its end before this returns or throws, and a call that throws throws what the steps run in order would have:
-    /// the cost read's exception first, then the first window's, then the second's.
+    /// <paramref name="pairCostReads"/> is set. Each list is what <see cref="CollectFactsAsync"/> returns for that window. Every step runs to its
+    /// end before this returns or throws. The exception thrown is the cost read's first, then the first window's, then the second's.
     /// </summary>
     internal async Task<(List<Fact> First, List<Fact> Second)> CollectFactsForBothAsync(AnalysisContext first, AnalysisContext second, bool pairCostReads)
     {
@@ -123,9 +117,9 @@ public partial class DuckDbFactCollector
     }
 
     /// <summary>
-    /// The failures of <paramref name="context"/>'s window from the compare's one read of both windows (#9994), once that read has
-    /// finished. Null for a pass that is not part of an overlapping compare, and when the compare made no such read or it failed: the
-    /// window then reads its own. No store lock is held here. The wait is how long the window waited for the read.
+    /// The failures of <paramref name="context"/>'s window from the compare's one read of both windows (#9994), once it has finished.
+    /// Null for a pass outside an overlapping compare, and when the read was not made or failed, in which case the window reads its own.
+    /// No store lock is held here.
     /// </summary>
     private async Task<(List<PlanRegressionFailureRule.Failure> Rows, TimeSpan Waited)?> TakeCompareFailuresAsync(AnalysisContext context)
     {
@@ -137,11 +131,9 @@ public partial class DuckDbFactCollector
     }
 
     /// <summary>
-    /// Holds a compare window's plan regression collector until the two-window cost read has ended, so it takes its rows from the
-    /// keep and runs no scan of its own, and holds the second window's until the first window's plan check has ended. Returns at
-    /// once for a pass that is not part of an overlapping compare. No store lock is held here. The cost read catches and reports
-    /// every fault but the abandonment of the call's token, which both windows share, and the window's own statement then runs, so
-    /// only the pass's own cancellation leaves this.
+    /// Holds a compare window's plan regression collector until the two-window cost read has ended, and the second window's until the first
+    /// window's plan check has ended. Returns at once for a pass outside an overlapping compare. No store lock is held here.
+    /// The cost read reports every fault but the abandonment of the call's token (shared by both windows), so only the pass's own cancellation leaves this.
     /// </summary>
     private async Task WaitForCompareOverlapAsync(AnalysisContext context)
     {

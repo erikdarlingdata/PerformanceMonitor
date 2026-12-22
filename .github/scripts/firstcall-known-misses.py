@@ -4,10 +4,10 @@
 The three nightly first-call jobs (lite-first-call-budget, darling-first-call-budget, darling-first-call-budget-viewer) each write a
 JSON report of one row per timed read. A row misses when it is over the 2 s bar (or crashed or timed out) the first time AND again on the harness's one re-time (a single row can spike on a
 shared runner, a slow read misses both times). This script reads that report
-and .github/firstcall-known-misses.json, which names for each known miss the job, the tool (or the exact row label) and the open issue
-that tracks it, and:
+and .github/firstcall-known-misses.json, which names for each known miss the job, the tool (or the exact row label) and either the open issue
+that tracks it or, for a slow read the owner accepted for good, an `accepted` reason (#11985), and:
 
-  - fails (exit 1, one ::error line per row) on a miss no entry with an OPEN issue covers, when the miss is also over the 6 s fail line
+  - fails (exit 1, one ::error line per row) on a miss no entry with an OPEN issue (or an `accepted` reason) covers, when the miss is also over the 6 s fail line
     (--fail-ms) on both timings, or crashed, timed out or errored. The 2 s line is the products' slow-read log line, which flags what to
     look at, not a requirement every read must meet (Erik, 12-16). A read between 2 and 6 s gets a ::notice and does not fail the job:
     work on reads already under 6 s has diminishing returns (Erik, 12-15);
@@ -42,9 +42,13 @@ def load_entries(path, job):
         fail(f"cannot read the known-misses list {path}: {ex}")
     entries = []
     for i, e in enumerate(data.get("entries", [])):
-        if not isinstance(e, dict) or not e.get("job") or not isinstance(e.get("issue"), int) \
-                or not e.get("note") or bool(e.get("tool")) == bool(e.get("label")):
-            fail(f"entry {i} of {path} needs job, issue (a number), note, and exactly one of tool or label")
+        if not isinstance(e, dict) or not e.get("job") or not e.get("note") or bool(e.get("tool")) == bool(e.get("label")):
+            fail(f"entry {i} of {path} needs job, note, and exactly one of tool or label")
+        # An entry names an open issue (`issue`, a number) or is accepted for good (`accepted`, the reason), never both and never neither (#11985).
+        has_issue, has_accepted = "issue" in e, "accepted" in e
+        if has_issue == has_accepted or (has_issue and not isinstance(e["issue"], int)) \
+                or (has_accepted and not (isinstance(e["accepted"], str) and e["accepted"].strip())):
+            fail(f"entry {i} of {path} needs exactly one of issue (a number) or accepted (the reason, a non-empty string)")
         if e["job"] == job:
             entries.append(e)
     return entries
@@ -117,7 +121,11 @@ def main():
     rows = [normalize(r, budget, args.fail_ms) for r in report.get("rows", [])]
     entries = load_entries(args.list, args.job)
 
-    open_state = {n: issue_is_open(args.repo, n) for n in sorted({e["issue"] for e in entries})}
+    # An accepted entry has no issue to look up and covers its misses for good (#11985).
+    open_state = {n: issue_is_open(args.repo, n) for n in sorted({e["issue"] for e in entries if "issue" in e})}
+
+    def live(entry):
+        return "accepted" in entry or open_state[entry["issue"]]
 
     def covers(entry, label, tool):
         return entry.get("tool") == tool if entry.get("tool") else entry.get("label") == label
@@ -127,7 +135,7 @@ def main():
         if not miss:
             continue
         hit = [e for e in entries if covers(e, label, tool)]
-        if any(open_state[e["issue"]] for e in hit):
+        if any(live(e) for e in hit):
             continue
         shown = f"{ms:.0f} ms" if isinstance(ms, (int, float)) else "no time"
         if isinstance(retry_ms, (int, float)):
@@ -148,10 +156,11 @@ def main():
     for e in entries:
         mine = [r for r in rows if covers(e, r[0], r[1])]
         name = e.get("tool") or e.get("label")
-        if not open_state[e["issue"]]:
+        if "accepted" not in e and not open_state[e["issue"]]:
             print(f"::notice title=First-call known misses::{args.job}: {name} is listed against #{e['issue']}, which is closed. Remove the entry from .github/firstcall-known-misses.json")
         elif mine and full_scale and not any(r[4] for r in mine):
-            print(f"::notice title=First-call known misses::{args.job}: {name} no longer misses. Remove its entry (#{e['issue']}) from .github/firstcall-known-misses.json")
+            tied = f"#{e['issue']}" if "issue" in e else "accepted"
+            print(f"::notice title=First-call known misses::{args.job}: {name} no longer misses. Remove its entry ({tied}) from .github/firstcall-known-misses.json")
 
     missed = sum(1 for r in rows if r[4])
     reported = report.get("misses")

@@ -46,7 +46,7 @@ public sealed class AttentionPlainTableTests
         /* Every opt-out is a table that is NOT in the hypertable grid. The list is exact, so the exception cannot spread
            silently: a second entry reddens here, and its author has to argue the grid decision again. */
         var optedOut = CollectorCatalog.All.Where(c => c.StaysPlainTable).Select(c => c.TargetTable).ToArray();
-        Assert.Equal(new[] { "query_store_forced_plans", "query_store_hints", "database_protection", "agent_alerts", "identity_capacity", "object_inventory", "object_dependencies", "schema_capture_passes", "column_stats_runs", "resource_governor_stats", "ssrs_execution_log" }, optedOut);
+        Assert.Equal(new[] { "query_store_forced_plans", "query_store_hints", "database_protection", "agent_alerts", "identity_capacity", "object_inventory", "object_dependencies", "schema_capture_passes", "column_stats_runs", "resource_governor_stats", "ssrs_execution_log", "pg_standby_stats", "pg_slru_stats", "pg_sequence_capacity", "pg_index_gaps", "pg_subscription_stats", "pg_wraparound_tables", "pg_wait_insights", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "pg_disk_usage", "pg_cron_job_runs", "pg_host_stats", "pg_autovacuum_workers", "pg_progress" }, optedOut);
 
         /* A hypertable that joins none of the compression grid is declared too, and the list is exact for the same reason. */
         var deferred = CollectorCatalog.All.Where(c => c.CompressionOffGrid).Select(c => c.TargetTable).ToArray();
@@ -61,8 +61,8 @@ public sealed class AttentionPlainTableTests
         Assert.Equal(TimescaleSupport.HypertableTables.Count + deferred.Length, TimescaleSupport.ConvertedTables.Count);
 
         /* The grid did not move: 71 catalog hypertables plus collection_log. */
-        Assert.Equal(71, TimescaleSupport.HypertableTables.Count);
-        Assert.Equal(72, TimescaleSupport.HypertableCount);
+        Assert.Equal(75, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(76, TimescaleSupport.HypertableCount);
     }
 
     [Fact]

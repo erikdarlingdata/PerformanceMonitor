@@ -11,63 +11,19 @@ using System;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The single, app-agnostic source of truth for classifying an alert-history row by its metric
-    /// NAME. The row-styling predicates (<see cref="IsResolution"/> / <see cref="IsCritical"/> /
-    /// <see cref="IsWarning"/>) are used by ALL THREE Alert History grids — Lite's, the Darling
-    /// Viewer's and the deprecated Dashboard's — and by the Dashboard sidebar's Alert badge count.
-    ///
-    /// <para><b>Since #3539 A8e the two SKU grids reach <see cref="IsCritical"/> / <see cref="IsWarning"/>
-    /// only as a FALLBACK</b>, through <c>AlertHistoryRowSeverity</c> (Alerting): a row that persisted
-    /// the tier the alert fired at (the serializer's <c>Severity</c> member) is styled by that tier, and
-    /// the name decides only for rows that carry none — written before the member existed, fired with no
-    /// runtime grade, or a resolution. <see cref="IsResolution"/> stays the primary arm it always was: a
-    /// resolution is a naming convention, not a tier. The Dashboard still calls the name predicates
-    /// directly; its own engine fires presence-flat, so for its rows the name IS the tier.</para>
-    ///
-    /// Alert classification across this codebase is metric-name based — there is no structural "kind"
-    /// field on a row — so this centralizes a string convention that was previously duplicated inline
-    /// in Dashboard's AlertsHistoryContent and Lite's AlertHistoryRow, and had drifted: both copies
-    /// recognized only the "Cleared"/"Resolved" resolution suffixes and missed "Restored", even though
-    /// the UI legend documents "Server Restored" as a resolved/green state (#1225).
-    ///
-    /// <para><b>The VALUE members below are a narrower set — read this before "fixing" the Dashboard to
-    /// use them (#1913).</b> <see cref="IsStateOnly"/>, <see cref="StateOnlyDisplay"/> and
-    /// <see cref="FormatHistoryValue"/> apply ONLY to the two stores that persist an alert's value as a
-    /// <c>double</c>: Lite's DuckDB <c>config_alert_log</c> and Darling's PostgreSQL one. The em dash
-    /// exists because those columns are NOT NULL doubles, so a metric whose value is a state
-    /// ("DISCONNECTED", "Blocking and Deadlock") has nowhere to put it and stores a 0 that would render
-    /// as "0.00".</para>
-    ///
-    /// <para>The deprecated Dashboard is <b>structurally immune and deliberately excluded</b>. Its store
-    /// (<c>JsonAlertHistoryStore</c>) keeps <c>CurrentValue</c>/<c>ThresholdValue</c> as STRINGS and
-    /// discards <c>AlertHistoryRecord</c>'s numeric slots entirely, so its grid renders the producer's
-    /// display text verbatim — "Blocking and Deadlock", not a dash. It never coerces, so it never had
-    /// the defect, and routing it through <see cref="FormatHistoryValue"/> would mean inventing a
-    /// numeric column in order to REPLACE readable text with an em dash. That is a regression, not a
-    /// parity fix. The dash is damage control for a lossy store, not the better rendering.</para>
+    /// Classifies alert-history rows by metric name. <see cref="IsResolution"/>, <see cref="IsCritical"/> and
+    /// <see cref="IsWarning"/> style the Lite, Viewer and Dashboard grids and the Dashboard badge.
+    /// <para>Lite and the Viewer use the last two only as a fallback for rows with no persisted tier
+    /// (<c>AlertHistoryRowSeverity</c>, #3539).</para>
+    /// <para><see cref="IsStateOnly"/>, <see cref="StateOnlyDisplay"/> and <see cref="FormatHistoryValue"/> are only for
+    /// Lite's and Darling's stores, whose NOT NULL double columns hold 0 for a state value. The Dashboard stores strings
+    /// and must not use them (#1913).</para>
     /// </summary>
     public static class AlertMetricClassifier
     {
         /// <summary>
-        /// True when the metric name denotes a resolution / good-news notice — a condition that
-        /// previously alerted has cleared — rather than an actionable alert. Recognizes every
-        /// resolution suffix the alert engines emit: "&#8230; Cleared", "&#8230; Resolved",
-        /// "&#8230; Restored" (e.g. Blocking Cleared, CPU Resolved, Capture Restored, Server Restored),
-        /// plus "&#8230; Resumed", "&#8230; Restarted", "&#8230; Recovered", "&#8230; Reconnected" and
-        /// "&#8230; Renewed".
-        ///
-        /// Those middle four were the same #1225 drift one layer down: Darling's self-alert recoveries have
-        /// been emitting "Collection Resumed", "Agent Restarted" and "Compression Job Recovered" — genuine
-        /// resolution rows, written by the very same <c>RecordResolutionAsync</c> path as the recognized
-        /// "Capture Restored" — and every one of them was landing in the history grids styled as a live
-        /// actionable alert, because the suffix list had never caught up with the alerts. The AG family
-        /// (#991) adds "AG Replica Reconnected", "AG Sync Recovered" and "AG Data Movement Resumed", and the
-        /// web-dashboard TLS certificate expiry self-alert (#3514) adds "&#8230; Renewed" ("Web TLS
-        /// Certificate Renewed", the natural word for a certificate replaced before it lapsed), so the list is
-        /// completed here rather than emitting an unrecognized suffix.
-        ///
-        /// No actionable metric name in either app contains any of these words, so widening the match
-        /// cannot turn a real alert green.
+        /// Whether the metric name is a resolution notice, by its suffix (Cleared, Resolved, Restored, Resumed, Restarted,
+        /// Recovered, Reconnected, Renewed, #1225). No actionable metric name contains any of these words.
         /// </summary>
         public static bool IsResolution(string? metricName)
         {
@@ -101,14 +57,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// True when the metric name denotes a critical-severity alert (deadlock or poison wait),
-        /// used for row emphasis in the history grids. Mirrors the long-standing inline convention.
-        ///
-        /// <para>"Poison" stays here although Poison Wait is GRADED at both engines' fire sites now (#2711,
-        /// #3539 A4), because this predicate is what a row with NO persisted tier is styled by, and every
-        /// SQL Server Poison Wait row written before #3539 A4 was a presence-flat CRITICAL fire — so red is
-        /// the faithful replay for exactly the rows that still reach this by name. A graded row never
-        /// does: <c>AlertHistoryRowSeverity</c> reads its tier first (#3539 A8e).</para>
+        /// Whether the name is critical (deadlock or poison wait). Poison Wait is graded at fire time (#3539), but old rows
+        /// with no stored tier were all CRITICAL.
         /// </summary>
         public static bool IsCritical(string? metricName)
         {
@@ -120,31 +70,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// True for the metrics that are informational BY DESIGN — reports to read, not conditions to
-        /// act on. These are the deliberate INFO arms of <c>AlertSeverity.ForMetric</c> (#3443's
-        /// collector-cost digest and #3466's fleet sweep rollup), which is the surface email and
-        /// webhooks style from; the pins beside those arms exist so no fall-through sweep ever
-        /// "corrects" them into WARNING. This list is that same declaration for the surface THIS class
-        /// styles: the Alert History grids in both apps (Lite's <c>AlertsHistoryTab</c> and the Darling
-        /// Viewer's) derive their row's <c>IsWarning</c> from <see cref="IsWarning"/>, so without a
-        /// carve-out here the very rows the severity map keeps blue on purpose arrive in the one grid an
-        /// operator actually reads wearing the same amber "needs attention" highlight as a live alert —
-        /// the INFO design undone through an untouched second classifier (#3448 review).
-        ///
-        /// <para>The two lists must stay in step by hand, because they cannot by reference:
-        /// <c>AlertSeverity</c> is internal to the Notifications assembly, which references this one.
-        /// The from-source census beside <c>CollectorCostDigest_IsInfoBlueOnPurpose</c> is what holds
-        /// them there: it reads <c>ForMetric</c>'s deliberate INFO arms out of that method's SOURCE and
-        /// this method's names out of THIS file's, and asserts set-equality — so a third INFO arm
-        /// declared there fails the census even when both this list and the behavior theory's
-        /// InlineData rows were forgotten, the both-forgotten hole an InlineData theory structurally
-        /// cannot close (#3476 review).</para>
-        ///
-        /// <para>#3783 adds the first two CONDITIONS to the list — the store's own TOAST slack and checkpointer
-        /// pressure. They are entered and left (each writes a resolution row) but are INFO by design all the
-        /// same: a maintenance-window reclaim and a WAL-sizing decision are the maintainer's to weigh, not the
-        /// on-call's to act on tonight, and a history grid that highlighted them amber would tell the operator
-        /// otherwise.</para>
+        /// Metrics that are informational by design. Without this the history grids style them amber (#3448).
+        /// <para>Must match the INFO arms of <c>AlertSeverity.ForMetric</c> by hand (that class is internal to a dependent
+        /// assembly). A test compares both from source (#3476).</para>
         /// </summary>
         public static bool IsInformational(string? metricName) =>
             metricName is "Collector Cost Digest" or "Fleet Sweep Rollup" or "Analysis Singles Digest" or "Daily Health Report"
@@ -155,11 +83,8 @@ namespace PerformanceMonitor.Common
                 or "Store Job Failing";
 
         /// <summary>
-        /// True for an ordinary (warning-severity) alert: actionable, neither a resolution notice nor
-        /// critical — nor one of the <see cref="IsInformational"/> reports, whose exclusion leaves NO
-        /// predicate true, so no history-grid DataTrigger fires and the row renders in the default
-        /// chrome. That is deliberate: the grids have no INFO tier, and unhighlighted IS the
-        /// informational treatment — the row that asks for nothing gets styled like it.
+        /// An ordinary warning alert: not a resolution, critical or <see cref="IsInformational"/>. An informational row gets no
+        /// highlight, as the grids have no INFO tier.
         /// </summary>
         public static bool IsWarning(string? metricName) =>
             !IsResolution(metricName) && !IsCritical(metricName) && !IsInformational(metricName);
@@ -172,21 +97,8 @@ namespace PerformanceMonitor.Common
         public const string StateOnlyDisplay = "—";
 
         /// <summary>
-        /// Renders one stored alert-history double with the unit and precision that match its metric
-        /// (#1134), for the Value and Threshold columns of the two grids whose stores are double-typed:
-        /// Lite's and the Darling Viewer's. The deprecated Dashboard's is string-typed and does not call
-        /// this — see the class summary for why that is correct rather than a gap.
-        ///
-        /// <para>This lived as two copies — Lite's <c>AlertHistoryRow.FormatValue</c> and the Darling
-        /// Viewer's, the second one carrying the comment "Copied from Lite's ... so both grids read
-        /// identically". They had stayed identical, but by hand: every metric added since had to be
-        /// added twice, and the #1846 dash arm below is now load-bearing rather than cosmetic, because
-        /// #1881 made the producers guarantee the 0 sentinel it keys on. Two copies of a rule that
-        /// decides whether a full disk shows "0.00" or "no value" is one copy too many.</para>
-        ///
-        /// <para>The fallback is <c>:F2</c> and never <c>:G</c>, so an unmapped metric — an
-        /// "Analysis: &lt;category&gt; [&lt;hash&gt;]" finding severity, say — cannot render as a raw
-        /// full-precision float (the reported Volume Free Space 0.9746057751382348).</para>
+        /// Formats one stored alert-history double by its metric (#1134) for Lite's and the Viewer's grids (the Dashboard
+        /// stores strings). The fallback is <c>:F2</c>, never <c>:G</c>, so no full-precision float shows.
         /// </summary>
         public static string FormatHistoryValue(string? metricName, double value) => metricName switch
         {
@@ -275,49 +187,11 @@ namespace PerformanceMonitor.Common
         };
 
         /// <summary>
-        /// True when the metric's "current value" is a STATE, not a measurement — so the double stored
-        /// in the NOT NULL <c>current_value</c>/<c>threshold_value</c> columns is a sentinel rather than
-        /// data, and rendering it as "0.00" invents a number the alert never had (#1846).
-        ///
-        /// <para>Callers apply it ONLY to a stored 0 — a nonzero value on one of these metrics means some
-        /// future producer started passing a real numeric, and that number is shown rather than hidden
-        /// behind a dash.</para>
-        ///
-        /// <para><b>The producers now guarantee the 0 rather than happening to store one (#1881).</b>
-        /// #1846 shipped this list read-side only and left the write side to luck: producers hand the
-        /// stores a display STRING, and <c>AlertValueParser.ParseOrDefault</c> returns 0 only when that
-        /// string carries no digit at all. That parser scans to the first digit ANYWHERE rather than
-        /// requiring a leading number, so the guarantee was never real — "AG Sync Fell Behind" spells the
-        /// lag seconds into its prose, "Server Unreachable" carries whatever number the driver put in its
-        /// error message, and ANY of them can pick a digit out of an object name ("SQL01", "Sales2024").
-        /// Every metric named below now passes an explicit 0 at its fire site, so membership here and a
-        /// stored 0 mean the same thing instead of merely correlating. The 0-gate stays as the read-side
-        /// half of the contract: it is what lets a metric graduate to a real measurement later without
-        /// touching this list.</para>
-        ///
-        /// <para>Two families, both verified at their fire sites rather than assumed:</para>
-        /// <list type="bullet">
-        /// <item><b>Every resolution notice</b>, via <see cref="IsResolution"/>. Darling's
-        /// <c>BuildResolutionRecord</c> hardcodes <c>CurrentValueText: "resolved"</c> and
-        /// <c>ThresholdValueText: ""</c> with both numerics null, for BOTH its own self-alert recoveries
-        /// (Collection Resumed, Capture Restored, Agent Restarted, Store Disk Pressure Resolved,
-        /// Compression Job Recovered) and the shared engine's resolution callback (CPU Resolved, Blocking
-        /// Cleared, Blocking Wait Cleared, Deadlocks Cleared, Poison Waits Cleared, Long-Running Queries
-        /// Cleared, tempdb Space Resolved, Volume Free Space Resolved, Long-Running Jobs Cleared). Reusing
-        /// the classifier instead of listing those fourteen is deliberate: a fifteenth resolution metric
-        /// gets the right rendering for free, which is the drift this class exists to stop. It also
-        /// absorbs four of the AG/connection metrics below — "Server Restored", "AG Replica Reconnected",
-        /// "AG Sync Recovered" and "AG Data Movement Resumed" are resolutions by name.</item>
-        /// <item><b>The actionable state metrics</b> enumerated here, whose value is a role, a connection
-        /// state, a suspend reason, a version, or a prose explanation.</item>
-        /// </list>
-        ///
-        /// <para><b>"Store Disk Pressure" is the one metric that must NEVER be added.</b> Its value is
-        /// percent-free, which is a genuine measurement, and a genuine 0 there means a FULL volume — the
-        /// single reading an operator most needs to see as a number. It is the only self-alert whose
-        /// threshold text is a real bound ("10% free") rather than an English phrase, which is the tell
-        /// that separates it from everything listed below; it passes its percent-free explicitly as of
-        /// #1881, so it no longer depends on the parser finding it either.</para>
+        /// True when the metric's value is a state, so the stored 0 is a sentinel, not data (#1846). Callers apply it only to
+        /// a stored 0, so a real nonzero value still shows. Each listed metric passes an explicit 0 at its fire site, because
+        /// the value parser would pick digits out of text (#1881).
+        /// <para>Every <see cref="IsResolution"/> name counts. The others are roles, states, reasons, versions or prose.</para>
+        /// <para>Never add "Store Disk Pressure": its value is percent free, and 0 means a full volume.</para>
         /// </summary>
         public static bool IsStateOnly(string? metricName)
         {
@@ -344,6 +218,10 @@ namespace PerformanceMonitor.Common
                     or "AG Replica Disconnected"
                     or "AG Sync Fell Behind"
                     or "AG Database Suspended"
+                    /* #12342: the distributed AG link alerts carry a state, a health value and the lag reason prose. */
+                    or "Distributed AG Link Disconnected"
+                    or "Distributed AG Link Not Healthy"
+                    or "Distributed AG Lag"
                     /* The connection-loss reason string ("Login timeout", "Network error", …). */
                     or "Server Unreachable"
 

@@ -67,8 +67,8 @@ public sealed class ViewerFinOpsRecommendationsTests
 
         var rec = Assert.Single(recs);
         Assert.Equal("High", rec.Severity);
-        Assert.Equal("High", rec.Confidence);
-        Assert.Equal("Enterprise Edition with no Enterprise-only features detected", rec.Finding);
+        Assert.Equal("Medium", rec.Confidence);
+        Assert.Equal("Enterprise Edition: no database uses TDE (only TDE was checked)", rec.Finding);
         Assert.Equal(400m, rec.EstMonthlySavings);
         Assert.Contains("Transparent Data Encryption", rec.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("Basic Availability Groups", rec.Detail, StringComparison.Ordinal);
@@ -135,7 +135,7 @@ public sealed class ViewerFinOpsRecommendationsTests
     }
 
     [Fact]
-    public void EditionAudit_EnterprisePre2019_NoTde_PrimaryReplica_ConfidenceMedium_AndReviewFinding()
+    public void EditionAudit_EnterprisePre2019_NoTde_PrimaryReplica_ConfidenceLow_AndReviewFinding()
     {
         var recs = ViewerDataService.BuildEditionAuditRecommendations(
             "Enterprise Edition (64-bit)", majorVersion: 13, cpuCount: 8, Array.Empty<string>(), monthlyCost: 1000m,
@@ -143,7 +143,7 @@ public sealed class ViewerFinOpsRecommendationsTests
 
         var rec = Assert.Single(recs);
         Assert.Equal("High", rec.Severity);
-        Assert.Equal("Medium", rec.Confidence);              // downgraded from High by the AG signal
+        Assert.Equal("Low", rec.Confidence);              // downgraded from High by the AG signal
         Assert.Equal("Enterprise Edition: review Availability Group requirements before downgrading", rec.Finding);
         Assert.Equal(400m, rec.EstMonthlySavings);
         Assert.Contains("Basic Availability Groups", rec.Detail, StringComparison.Ordinal);

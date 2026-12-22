@@ -184,21 +184,21 @@ public sealed class ReadLatencyBuildSplitLiveTests
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
             /* With no split_at: the two stored starts, newest first, and the old row's NULL start is not listed. */
-            using (var plain = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatency(postgres, hours: 48, cancellationToken: ct)))
+            using (var plain = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, NoRunningStart, hours: 48, cancellationToken: ct)))
             {
                 var starts = plain.RootElement.GetProperty("process_starts").EnumerateArray().Select(e => e.GetString()).ToArray();
                 Assert.Equal(new[] { Utc(startB), Utc(startA) }, starts);
             }
 
             /* A filter that matches no read still answers the starts, in the empty answer's hints. */
-            using (var empty = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatency(postgres, hours: 48, route: "no_such_route", cancellationToken: ct)))
+            using (var empty = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, NoRunningStart, hours: 48, route: "no_such_route", cancellationToken: ct)))
             {
                 Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
                 Assert.Equal(2, empty.RootElement.GetProperty("hints").GetProperty("process_starts").GetArrayLength());
             }
 
             /* The value copied from process_starts is the split: B's reads, and only B's, are after it. */
-            using (var split = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatency(postgres, hours: 48, route: "get_wait_stats", split_at: Utc(startB), cancellationToken: ct)))
+            using (var split = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, NoRunningStart, hours: 48, route: "get_wait_stats", split_at: Utc(startB), cancellationToken: ct)))
             {
                 var s = split.RootElement.GetProperty("reads").EnumerateArray().Single().GetProperty("split");
                 Assert.Equal(3, s.GetProperty("before").GetProperty("count").GetInt64());
@@ -208,13 +208,86 @@ public sealed class ReadLatencyBuildSplitLiveTests
 
             /* More than 20 starts: the newest 20, newest first. */
             await ExecAsync(connection, "INSERT INTO collect.read_latency (metric_time, surface, route, outcome, run_count, total_ms, max_ms, bucket_counts, process_started_at) SELECT date_trunc('hour', now()) - interval '1 hour', 'web', 'many', 'ok', 1, 1, 1, " + Buckets(1) + ", now() - interval '1 hour' - make_interval(mins => g) FROM generate_series(1, 25) AS g", ct);
-            using (var capped = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatency(postgres, hours: 48, cancellationToken: ct)))
+            using (var capped = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, NoRunningStart, hours: 48, cancellationToken: ct)))
             {
                 var starts = capped.RootElement.GetProperty("process_starts").EnumerateArray()
                     .Select(e => DateTime.Parse(e.GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal)).ToArray();
                 Assert.Equal(20, starts.Length);
                 Assert.Equal(starts.OrderByDescending(x => x), starts);
                 Assert.DoesNotContain(startA, starts);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* A running start older than every window these tests read: the answer lists stored starts only, as before #11971. */
+    private static readonly DateTime NoRunningStart = DateTime.SpecifyKind(new DateTime(2020, 1, 1), DateTimeKind.Utc);
+
+    [Fact]
+    public async Task TheRunningProcessStart_IsListedFirstBeforeItsFirstFlush_ListedOnceAfter_AndOnlyInsideTheWindowAndTheCap()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the running process start pin.");
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        try
+        {
+            /* Only an older process has written rows. The running one started 50 minutes ago, on a millisecond as the recorder stamps it. */
+            var h = Hour(6);
+            var startA = h.AddMinutes(-30);
+            var now = DateTime.UtcNow;
+            var running = DateTime.SpecifyKind(new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc).AddMinutes(-50), DateTimeKind.Utc);
+
+            var a = new ReadLatencyAccumulator(startA);
+            a.Record(ReadSurface.Web, "get_wait_stats", ReadOutcome.Ok, 100);
+            await a.FlushAsync(connection, h, logger: null, ct);
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            /* The empty reply's hint lists the running start first, then the stored one. */
+            using (var empty = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, running, hours: 48, route: "no_such_route", cancellationToken: ct)))
+            {
+                Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
+                var starts = empty.RootElement.GetProperty("hints").GetProperty("process_starts").EnumerateArray().Select(e => e.GetString()).ToArray();
+                Assert.Equal(new[] { Utc(running), Utc(startA) }, starts);
+            }
+
+            /* A running start older than the window is not added: a 2 hour window holds no stored start and the running start here is almost 4 hours old. */
+            using (var narrow = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, running.AddHours(-3), hours: 2, route: "no_such_route", cancellationToken: ct)))
+            {
+                Assert.Equal(0, narrow.RootElement.GetProperty("hints").GetProperty("process_starts").GetArrayLength());
+            }
+
+            /* The running process flushes its first bucket: the same instant is now stored, and it is listed once. */
+            var r = new ReadLatencyAccumulator(running);
+            r.Record(ReadSurface.Web, "get_wait_stats", ReadOutcome.Ok, 2_000);
+            await r.FlushAsync(connection, Hour(0), logger: null, ct);
+            using (var after = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, running, hours: 48, route: "get_wait_stats", split_at: Utc(running), cancellationToken: ct)))
+            {
+                var starts = after.RootElement.GetProperty("process_starts").EnumerateArray().Select(e => e.GetString()).ToArray();
+                Assert.Equal(new[] { Utc(running), Utc(startA) }, starts);
+                var s = after.RootElement.GetProperty("reads").EnumerateArray().Single().GetProperty("split");
+                Assert.Equal(1, s.GetProperty("before").GetProperty("count").GetInt64());
+                Assert.Equal(1, s.GetProperty("after").GetProperty("count").GetInt64());
+            }
+
+            /* More than 20 stored starts: the running one is still first, and the list is still 20 long. */
+            await ExecAsync(connection, "DELETE FROM collect.read_latency WHERE process_started_at = '" + Utc(running) + "'", ct);
+            await ExecAsync(connection, "INSERT INTO collect.read_latency (metric_time, surface, route, outcome, run_count, total_ms, max_ms, bucket_counts, process_started_at) SELECT date_trunc('hour', now()) - interval '1 hour', 'web', 'many', 'ok', 1, 1, 1, " + Buckets(1) + ", now() - interval '1 hour' - make_interval(mins => g) FROM generate_series(1, 25) AS g", ct);
+            using (var capped = JsonDocument.Parse(await DarlingMcpReadLatencyTools.GetReadLatencyCore(postgres, running, hours: 48, cancellationToken: ct)))
+            {
+                var starts = capped.RootElement.GetProperty("process_starts").EnumerateArray().Select(e => e.GetString()).ToArray();
+                Assert.Equal(DarlingReadLatencyReader.MaxProcessStarts, starts.Length);
+                Assert.Equal(Utc(running), starts[0]);
             }
 
             bodySucceeded = true;

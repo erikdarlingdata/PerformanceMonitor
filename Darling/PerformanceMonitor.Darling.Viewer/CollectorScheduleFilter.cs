@@ -11,9 +11,8 @@ using System;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The rule behind the Collector Schedules window's search box and "Disabled only" box (#6768): a row is shown when its collector
-/// name contains the typed text (any letter case) AND, with "Disabled only" on, the collector is turned off. Empty text and the box
-/// cleared show every row. The window applies this to the grid's view only, never to the list that Save writes.
+/// The rule behind the Collector Schedules window's search box and "Disabled only" box (#6768). The window applies it to the
+/// grid's view only, never to the list that Save writes.
 /// </summary>
 public static class CollectorScheduleFilter
 {

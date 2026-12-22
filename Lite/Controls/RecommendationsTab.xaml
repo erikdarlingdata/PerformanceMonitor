@@ -204,6 +204,11 @@
             <TextBlock x:Name="WindowEmptyMessage" Style="{StaticResource LiteEmptyStateMessage}"
                        MaxWidth="520" TextWrapping="Wrap" TextAlignment="Center"/>
 
+            <!-- Failed: the read or the analysis ended on an error (#11994), so this is not the all-clear. -->
+            <TextBlock x:Name="FailedMessage" Style="{StaticResource LiteEmptyStateMessage}"
+                       MaxWidth="520" TextWrapping="Wrap" TextAlignment="Center"
+                       Text="The recommendations could not be read, so this is not an all-clear. The application log has the error. Try again."/>
+
             <!-- Loading spinner. -->
             <controls:LoadingOverlay x:Name="LoadingOverlay"/>
         </Grid>

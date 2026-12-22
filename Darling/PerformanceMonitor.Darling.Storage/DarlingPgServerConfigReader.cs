@@ -11,33 +11,18 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored <c>pg_settings</c> snapshots (#2658): the server's configuration as of the newest
-/// snapshot, and the changes between consecutive snapshots.
-///
-/// <para><b>Session-scoped rows are excluded here, not at collection.</b> <c>pg_settings</c> is a
-/// per-BACKEND view, so a row whose <c>source</c> is <c>client</c> or <c>session</c> describes the
-/// collector's own connection rather than the server. The collector stores them deliberately — dropping
-/// them there would make the evidence unrecoverable — and both reads filter them out, because presenting
-/// one as the server's configuration would be wrong, and reporting one as a CHANGE would be worse: the
-/// collector reconnects, <c>application_name</c> differs, and the read would announce a configuration
-/// change nobody made.</para>
+/// Reads the stored <c>pg_settings</c> snapshots (#2658): the server's configuration as of the newest snapshot, and the changes between consecutive snapshots.
+/// <para>Session-scoped rows are excluded here and not at collection. A row whose <c>source</c> is <c>client</c> or <c>session</c> describes the
+/// collector's own connection, and the collector stores them so the evidence stays recoverable. Reporting one as a CHANGE would announce a configuration
+/// change nobody made, because the collector reconnects with a different <c>application_name</c>.</para>
 /// </summary>
 public static class DarlingPgServerConfigReader
 {
     /// <summary>
-    /// The <c>source</c> values that describe THIS connection rather than the server. Deliberately a
-    /// whitelist of what to exclude rather than of what to keep: PostgreSQL adds source values between
-    /// majors, and an unknown one is far more likely to be a real server source than a new kind of
-    /// session state, so an unrecognised value should show up rather than vanish.
-    ///
-    /// <para><b>Spelled out inline in both statements rather than substituted into them.</b> The first
-    /// version of this reader used a <c>SESSION_SCOPED</c> token replaced at call time, which meant the
-    /// SQL constants were not SQL: <c>DarlingPgReadSqlParsesLiveTests</c> runs parse analysis on every
-    /// shipped read against a real server and both failed with <c>42703 column "session_scoped" does not
-    /// exist</c>. A read whose text only becomes valid after a string substitution cannot be checked by
-    /// anything, which is worth more than the deduplication. The list stays honest because
-    /// <c>PgServerConfigTests</c> asserts both statements contain <c>NOT IN (</c> plus this exact
-    /// string.</para>
+    /// The <c>source</c> values that describe THIS connection rather than the server. A list of what to exclude and not of what to keep, because
+    /// PostgreSQL adds source values between majors and an unknown one is more likely a real server source.
+    /// <para>Spelled out inline in both statements and not substituted, so <c>DarlingPgReadSqlParsesLiveTests</c> can run parse analysis on the SQL
+    /// constants. <c>PgServerConfigTests</c> asserts both statements contain <c>NOT IN (</c> plus this exact string.</para>
     /// </summary>
     public const string SessionScopedSources = "'client', 'session', 'override'";
 
@@ -62,26 +47,17 @@ public static class DarlingPgServerConfigReader
         DateTime CollectionTimeUtc);
 
     /// <summary>
-    /// The paged current-config read: the rows the caller's cap admitted, and beside them the ONE figure the
-    /// page cannot supply — how many settings of the whole snapshot are not at their default (#3653, the
-    /// #3541 A3 residue on this tool). <c>get_pg_server_config</c> used to publish <c>rows.Count(!IsDefault)</c>
-    /// as <c>non_default_count</c>: a count over the rows FETCHED, so at <c>limit = 25</c> against a server with
-    /// forty chosen settings it said 25 and read as a fact about the server. <see cref="SnapshotNonDefaultCount"/>
-    /// is computed on the same statement as the rows, above the <c>LIMIT</c>, so it is the same number at every
-    /// page size. The MCP tool asks for <c>limit + 1</c> rows so it can OBSERVE truncation rather than infer it
-    /// from a page that happens to be exactly <c>limit</c> long.
+    /// The paged current-config read: the rows the caller's cap admitted, and the ONE figure the page cannot supply, how many settings of the whole
+    /// snapshot are not at their default (#3653, #3541 A3). <see cref="SnapshotNonDefaultCount"/> is computed on the same statement above the <c>LIMIT</c>,
+    /// so it is the same number at every page size. The MCP tool asks for <c>limit + 1</c> rows to OBSERVE truncation.
     /// </summary>
     public sealed record PgConfigPage(List<PgConfigRow> Rows, int SnapshotNonDefaultCount);
 
     /// <summary>
-    /// One row of the change feed. A server-wide row has <see cref="DatabaseName"/> and <see cref="RoleName"/>
-    /// both NULL and <see cref="ChangeKind"/> <c>changed</c> - the only kind the server-wide read can observe,
-    /// since a setting appearing is not reported and a pg_settings row never disappears. An override row
-    /// (#3937) carries at least one of the two scope names and one of <c>changed</c>, <c>set</c>
-    /// (<see cref="OldValue"/> NULL: nothing was there before) or <c>reset</c> (<see cref="NewValue"/> NULL:
-    /// nothing is there now), and no unit, context or description, which the catalog does not hold.
-    /// <see cref="PlatformResized"/> and <see cref="PlatformResizeUndecided"/> (#9500) are set in C# by
-    /// <see cref="GetConfigChangesAsync"/>, never by the SQL.
+    /// One row of the change feed. A server-wide row has <see cref="DatabaseName"/> and <see cref="RoleName"/> NULL and
+    /// kind <c>changed</c>. An override row (#3937) has a scope name, kind <c>changed</c>, <c>set</c> or <c>reset</c>, and no
+    /// unit, context or description. <see cref="PlatformResized"/> and <see cref="PlatformResizeUndecided"/> (#9500) are
+    /// set in C#, never by SQL.
     /// </summary>
     public readonly record struct PgConfigChangeRow(
         DateTime ChangedAtUtc,
@@ -108,25 +84,18 @@ public static class DarlingPgServerConfigReader
     }
 
     /// <summary>
-    /// #3974: the lower bounds every <c>pg_server_config</c> TOOL read runs with, in order — the day before
-    /// now, then no bound at all. Mirrors <c>PgTargetFactCollector.ConfigSnapshotLowerBounds</c> (#3928),
-    /// which bounds the same table's ANALYSIS reads; these reads have no window — they answer "the
-    /// configuration NOW" — so the day is counted back from the instant of the call rather than from a
-    /// window's end. Bound on both the anchor's <c>MAX(collection_time)</c> and the outer row scan,
-    /// TimescaleDB plans the day's one or two chunks instead of the whole retained year (365 one-day chunks
-    /// cost 4.0-8.3 s of cold planning unbounded, 0.6-21 ms bounded — the issue's measurement). The fallback
-    /// is what keeps a target whose config collector has been dark for more than a day answering with its
-    /// newest snapshot however old, the rule these reads had before #3974.
+    /// #3974: the lower bounds every <c>pg_server_config</c> TOOL read runs with, in order: the day before now, then no bound. Mirrors
+    /// <c>PgTargetFactCollector.ConfigSnapshotLowerBounds</c> (#3928). These reads have no window, so the day counts back from the call. Bounding the
+    /// anchor's <c>MAX(collection_time)</c> and the outer scan lets TimescaleDB plan one or two chunks and not the retained year (4.0-8.3 s cold unbounded,
+    /// 0.6-21 ms bounded). The fallback keeps a target whose config collector has been dark for a day answering with its newest snapshot.
     /// </summary>
     internal static DateTime[] ConfigSnapshotLowerBounds(DateTime nowUtc) =>
         [DateTime.SpecifyKind(nowUtc - TimeSpan.FromHours(24), DateTimeKind.Unspecified), DateTime.MinValue];
 
     /// <summary>
-    /// #7409: the default in the same base as <c>setting</c>. PostgreSQL shows <c>log_file_mode</c>,
-    /// <c>unix_socket_permissions</c> and <c>data_directory_mode</c> in octal (<c>0640</c>) but reports their
-    /// <c>boot_val</c> in decimal (<c>384</c>), so a reader saw two unrelated numbers. Converted here, in the
-    /// statement that builds the reply, so rows already stored read right and the web page, the tool and the
-    /// desktop viewer (all one reader) agree. Four octal digits like PostgreSQL's own <c>%04o</c>.
+    /// #7409: the default in the same base as <c>setting</c>. PostgreSQL shows <c>log_file_mode</c>, <c>unix_socket_permissions</c> and
+    /// <c>data_directory_mode</c> in octal (<c>0640</c>) but reports <c>boot_val</c> in decimal (<c>384</c>). Converted in the reply statement so stored rows
+    /// read right and the web page, tool and viewer agree. Four octal digits like <c>%04o</c>.
     /// </summary>
     public const string DefaultAsSettingSql = """
         CASE WHEN c.name IN ('log_file_mode', 'unix_socket_permissions', 'data_directory_mode')
@@ -140,14 +109,10 @@ public static class DarlingPgServerConfigReader
         """;
 
     /// <summary>
-    /// #7409: true when the setting is not at its default. A source other than <c>default</c> is necessary, as
-    /// before (PostgreSQL's own verdict still keeps <c>archive_command</c> and <c>commit_timestamp_buffers</c>
-    /// default, whose displayed value differs from <c>boot_val</c> by convention), and no longer enough: a
-    /// setting written into the configuration file at the compiled-in value (<c>max_connections</c> 100, which
-    /// <c>initdb</c> writes) has source <c>configuration file</c> and the same value as the default, which
-    /// is not a difference. Compared as text after <see cref="DefaultAsSettingSql"/>'s conversion, because
-    /// <c>setting</c> and <c>boot_val</c> are stored in the same form for every other setting, and an empty
-    /// default compares against an empty value (NULL and '' are the same here).
+    /// #7409: true when the setting is not at its default. A source other than <c>default</c> is necessary (PostgreSQL's own verdict keeps
+    /// <c>archive_command</c> and <c>commit_timestamp_buffers</c> default) but not enough: a setting written to the configuration file at the compiled-in
+    /// value (<c>max_connections</c> 100, which <c>initdb</c> writes) is not a difference. Compared as text after <see cref="DefaultAsSettingSql"/>'s
+    /// conversion, and NULL and '' are the same here.
     /// </summary>
     public const string DiffersFromDefaultSql = $$"""
         (coalesce(c.source, 'default') <> 'default'
@@ -155,35 +120,13 @@ public static class DarlingPgServerConfigReader
         """;
 
     /// <summary>
-    /// The newest snapshot, session-scoped rows removed. Anchored on <c>MAX(collection_time)</c> for the
-    /// server rather than on "within the last N hours": a configuration read has no window — it is the
-    /// state now — and an hours filter would return NOTHING on a server whose hourly collector last ran
-    /// just outside it, which reads as "this server has no configuration".
-    ///
-    /// <para><b>#3974: bounded from below by <see cref="ConfigSnapshotLowerBounds"/>, day first.</b> Both the
-    /// anchor's <c>MAX(collection_time)</c> and the outer row scan carry <c>collection_time >= $4</c>; bounding
-    /// only the anchor is not enough because the outer <c>collection_time = (…)</c> can exclude chunks only at
-    /// run time. <see cref="GetCurrentConfigPageAsync"/> runs the day first and falls back to every retained
-    /// snapshot only when that returned no rows, so a server whose config collector has gone dark for more than
-    /// a day still gets its newest snapshot however old — the same "state now, however stale" contract the
-    /// paragraph above already promises, just planned against a day's chunks instead of the whole table.</para>
-    ///
-    /// <para><b>The default-view filter is IN the statement</b> (#3653, from #3541 A3/A13). <c>$2</c> is the
-    /// tool's <c>include_defaults</c>; when false the population is the settings somebody chose plus any row
-    /// whose file value is waiting on a restart, and the <c>LIMIT</c> cuts THAT population. The first version
-    /// cut the whole snapshot at <c>limit</c> and filtered the defaults out in C# afterwards, which made
-    /// <c>truncated</c> true on nearly every default-view call (a server has several hundred parameters, the
-    /// default limit is 100) even when every chosen setting was on the page — a flag that is always up says
-    /// nothing. A pending-restart row is kept in the default view whatever its <c>source</c>, because the
-    /// ordering already put it first for the reason the tool's description gives: it is the one row that
-    /// says the file and the running server disagree, and hiding it while counting it was the old shape.</para>
-    ///
-    /// <para><b>The snapshot's non-default count rides on the row statement.</b> <c>COUNT(*) FILTER (WHERE …)
-    /// OVER ()</c> is a window aggregate over the filtered result, which PostgreSQL evaluates BEFORE
-    /// <c>ORDER BY</c> and <c>LIMIT</c> — the #3613 idiom — so it is the same figure whether the caller asked
-    /// for 5 rows or 500, and whether or not defaults are included (the FILTER counts only the non-default
-    /// rows, and every non-default row is in both populations). Identical on every row; the reader takes it
-    /// off any one of them.</para>
+    /// The newest snapshot, session-scoped rows removed. Anchored on <c>MAX(collection_time)</c>, not a time window,
+    /// which would miss an hourly collector's last run.
+    /// <para>#3974: bounded below by <see cref="ConfigSnapshotLowerBounds"/> (a day first). Both scans carry
+    /// <c>collection_time >= $4</c>: the outer <c>collection_time = (...)</c> excludes chunks only at run time.</para>
+    /// <para>The default-view filter (<c>$2</c>) is in the statement so <c>LIMIT</c> cuts the filtered population and
+    /// <c>truncated</c> means something (#3653, #3541). A pending-restart row is always in the default view.</para>
+    /// <para>The non-default count is a window aggregate evaluated before <c>LIMIT</c> (#3613), so any row carries it.</para>
     /// </summary>
     public const string CurrentConfigSql = $$"""
         SELECT
@@ -233,6 +176,9 @@ public static class DarlingPgServerConfigReader
            so an override row cannot move the anchor. */
         AND   c.database_name IS NULL
         AND   c.role_name IS NULL
+        /* #12642: an older snapshot also holds ALTER ROLE ALL SET as a second server-wide row, source
+           'database' with no vartype (pg_settings always has one). */
+        AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
         /* #3653: the default view's population, decided here rather than after the cut. */
         AND   ($2::boolean
                OR coalesce(c.source, 'default') <> 'default'
@@ -251,14 +197,9 @@ public static class DarlingPgServerConfigReader
         """;
 
     /// <summary>
-    /// Value changes between consecutive snapshots, newest first. <c>LAG</c> over the per-setting series,
-    /// so a row appears only where the value actually moved.
-    ///
-    /// <para><b>A setting that APPEARS is not a change.</b> <c>LAG</c> returns NULL for the first snapshot
-    /// of every setting, and reporting that as "changed from nothing to 4MB" would turn the first
-    /// collection after an upgrade into hundreds of fabricated changes — and would do it again for every
-    /// extension whose GUCs appear when it is loaded. The <c>prev IS NOT NULL</c> guard is what makes this
-    /// read say only what it actually observed.</para>
+    /// Value changes between consecutive snapshots, newest first. <c>LAG</c> over the per-setting series, so a row appears only where the value moved.
+    /// <para>A setting that APPEARS is not a change: <c>LAG</c> is NULL for the first snapshot of every setting, and reporting "changed from nothing to 4MB"
+    /// would fabricate hundreds of changes after an upgrade and again for each extension whose GUCs appear on load. The <c>prev IS NOT NULL</c> guard prevents it.</para>
     /// </summary>
     public const string ConfigChangesSql = """
         WITH ordered AS (
@@ -271,7 +212,8 @@ public static class DarlingPgServerConfigReader
                 c.source,
                 c.short_desc,
                 LAG(c.setting) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_setting,
-                LAG(c.collection_time) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_time
+                LAG(c.collection_time) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_time,
+                LAG(c.source) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_source
             FROM pg_server_config AS c
             WHERE c.server_id = $1
             AND   c.collection_time >= $2
@@ -287,6 +229,9 @@ public static class DarlingPgServerConfigReader
                rows and their order stay exactly what they were. */
             AND   c.database_name IS NULL
             AND   c.role_name IS NULL
+            /* #12642: the second ALTER ROLE ALL row of an older snapshot, see CurrentConfigSql. Left in, it
+               and the setting's own row swap places and each swap reads as a change. */
+            AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
         )
         SELECT
             collection_time,
@@ -300,55 +245,35 @@ public static class DarlingPgServerConfigReader
         FROM ordered
         WHERE prev_time IS NOT NULL
         AND   setting IS DISTINCT FROM prev_setting
+        /* #12642: beside the second ALTER ROLE ALL row, an older snapshot could hold the collector's own role or
+           database value where a newer one holds the ALTER ROLE ALL value. That is the collector reading it
+           differently, not a change. With no second row in the previous snapshot the move is a real one. */
+        AND   NOT (coalesce(source, '') = 'global'
+                   AND coalesce(prev_source, '') IN ('database', 'user', 'database user')
+                   AND EXISTS (
+                       SELECT 1
+                       FROM pg_server_config AS older
+                       WHERE older.server_id = $1
+                       AND   older.collection_time = ordered.prev_time
+                       AND   older.name = ordered.name
+                       AND   older.database_name IS NULL
+                       AND   older.role_name IS NULL
+                       AND   older.source = 'database'
+                       AND   older.vartype IS NULL))
         ORDER BY collection_time DESC, name
         LIMIT $4
         """;
 
     /// <summary>
-    /// The per-database and per-role overrides' changes (#3937, from #3691/V138): an override's value moving
-    /// (<c>changed</c>), an override being SET where the previous snapshot had none (<c>set</c>), and one being
-    /// RESET so the next snapshot has none (<c>reset</c>). Newest first, capped at <c>$4</c>, the same window
-    /// parameters as <see cref="ConfigChangesSql"/>; <see cref="GetConfigChangesAsync"/> runs both and
-    /// interleaves them by <c>collection_time</c>.
-    ///
-    /// <para><b>Why a second statement rather than a UNION ALL in the first.</b> The server-wide read's rows and
-    /// their order are a published contract and its text is pinned (the LAG partition, the <c>prev_time</c>
-    /// guard, both scope columns <c>IS NULL</c>, and the scope census's assertion that it never carries the
-    /// positive arm). Folding the overrides into it would change all four; beside it, the server-wide read is
-    /// the same bytes and this one is the reader census's second override-SELECTING read, carrying the positive
-    /// arm on its own <c>FROM</c>.</para>
-    ///
-    /// <para><b>Why not LAG per scope.</b> Partitioning the server-wide LAG by <c>(name, database_name,
-    /// role_name)</c> would see a value change on an override that exists in both snapshots and nothing else:
-    /// an override appearing is a first row, which <c>prev_time IS NOT NULL</c> hides (and must hide for
-    /// server-wide settings, where a first row is an upgrade or an extension load), and an override removed is
-    /// an ABSENT row, which a window over the rows that exist never visits. So this read walks the SERVER's
-    /// snapshot sequence instead of the key's: <c>snapshots</c> pairs each snapshot instant in the window with
-    /// the one before it, and each override is compared across that pair — present in both with a different
-    /// <c>setting</c> is <c>changed</c>, present only in the later one is <c>set</c> (<c>prev_setting</c>
-    /// NULL), present only in the earlier one is <c>reset</c> (<c>setting</c> NULL). A snapshot with no
-    /// override rows at all still has its server-wide rows, which is why the instant sequence is read off the
-    /// whole table: RESETting the last override leaves a snapshot that holds none, and the pair must still
-    /// exist for the reset to be seen.</para>
-    ///
-    /// <para><b>Overrides present when the collector began reading them are baseline, not SETs.</b> Snapshots
-    /// taken before V138 carry no override rows because the collector was not reading
-    /// <c>pg_db_role_setting</c>, so the first snapshot after the upgrade would report every override the
-    /// cluster already had as "set" - the same fabricated-history defect the server-wide read's first-row
-    /// guard exists to prevent. The cut is <c>darling_schema_version.applied_at</c> for version 138: a SET
-    /// is reported only when the snapshot it is compared against was itself taken at or after V138 was
-    /// applied, i.e. it could have held the override and did not. A store with no V138 stamp compares
-    /// against NULL and reports no SETs, which is the conservative failure. RESET and value changes need no
-    /// cut: neither can be manufactured by a snapshot that predates the rows.</para>
-    ///
-    /// <para><b>Bounded like the server-wide read.</b> Both snapshots of every pair are inside
-    /// <c>[$2, $3]</c> (the pairing is over the windowed instants, so the window's first snapshot has no
-    /// predecessor and reports nothing, exactly as the LAG read does), both <c>FROM</c>s are
-    /// <c>server_id = $1</c> plus the window and ride <c>idx_pg_server_config_time</c>, and no index is
-    /// added. The session-scoped <c>source</c> filter the server-wide read carries is not repeated: an override
-    /// row's <c>source</c> is the collector's own <c>database</c> / <c>role</c> / <c>database+role</c>
-    /// stamp, never a pg_settings session source. An override has no unit, context or description in the
-    /// catalog, so none is projected.</para>
+    /// Per-database and per-role override changes (#3937, V138): <c>changed</c>, <c>set</c> and <c>reset</c>, newest first.
+    /// <para>Separate from <see cref="ConfigChangesSql"/>, whose text is pinned.</para>
+    /// <para>Not LAG per scope: a new override is a first row and a removed one is an absent row. So this pairs each
+    /// snapshot instant with the previous one and compares overrides across the pair. The instants come off the whole
+    /// table so a snapshot with no override rows can still pair for a reset.</para>
+    /// <para>Overrides already present when collection began are not SETs: a SET needs a previous snapshot at or after
+    /// V138's <c>applied_at</c>. With no V138 stamp the compare is NULL and reports no SETs.</para>
+    /// <para>Both snapshots of a pair are inside <c>[$2, $3]</c>. An override's <c>source</c> is the collector's own stamp,
+    /// so the session-scoped filter is not repeated.</para>
     /// </summary>
     public const string ScopedConfigChangesSql = """
         WITH snapshots AS (
@@ -432,10 +357,8 @@ public static class DarlingPgServerConfigReader
         (await GetCurrentConfigPageAsync(postgres, serverId, limit, includeDefaults: true, cancellationToken)).Rows;
 
     /// <summary>
-    /// The paged read (#3653): up to <paramref name="limit"/> rows of the population
-    /// <paramref name="includeDefaults"/> selects, pending-restart first, then non-default, then by name, and
-    /// the whole snapshot's non-default count beside them. The MCP tool passes <c>limit + 1</c> and reads the
-    /// extra row as the truncation signal.
+    /// The paged read (#3653): up to <paramref name="limit"/> rows of the population <paramref name="includeDefaults"/> selects, pending-restart first,
+    /// then non-default, then by name, and the whole snapshot's non-default count. The MCP tool passes <c>limit + 1</c> to observe truncation.
     /// </summary>
     public static async Task<PgConfigPage> GetCurrentConfigPageAsync(
         NpgsqlDataSource postgres, int serverId, int limit, bool includeDefaults,
@@ -484,21 +407,9 @@ public static class DarlingPgServerConfigReader
     }
 
     /// <summary>
-    /// One per-database or per-role override in the newest snapshot (#3691, V138): the scope it belongs to,
-    /// the setting's name and the text value that scope was given.
-    ///
-    /// <para>Both scope fields are nullable because <c>pg_db_role_setting</c> has three shapes and the
-    /// collector stores all of them: a database with no role (<c>ALTER DATABASE … SET</c>), a role with no
-    /// database (<c>ALTER ROLE … SET</c>, cluster-wide for that role), and both (<c>ALTER ROLE … IN
-    /// DATABASE … SET</c>). A row with neither cannot exist here — that is a server-wide
-    /// <c>pg_settings</c> row, which the read below excludes by the same predicate every other reader
-    /// uses.</para>
-    ///
-    /// <para><see cref="CollectionTime"/> is the snapshot the row came from — the same newest capture the
-    /// server-wide page read anchors on, projected here because every latest-anchored read in this store
-    /// projects its anchor (<c>McpPayloadContractCensusTests.EveryLatestAnchoredRead_ProjectsItsAnchorColumn_OrIsRostered</c>):
-    /// a row that says WHEN it was true can never be mistaken for the current state after the collector has
-    /// stopped, and the live pin asserts it equals the page's <c>captured_at</c>.</para>
+    /// One per-database or per-role override in the newest snapshot (#3691, V138). Both scope fields are nullable: an
+    /// override sets a database, a role, or both. A row with neither is server-wide and excluded.
+    /// <para><see cref="CollectionTime"/> is the snapshot the row came from (the page's <c>captured_at</c>).</para>
     /// </summary>
     public readonly record struct PgConfigOverrideRow(
         string? DatabaseName,
@@ -508,40 +419,13 @@ public static class DarlingPgServerConfigReader
         DateTime CollectionTime);
 
     /// <summary>
-    /// The newest snapshot's per-database and per-role setting overrides (#3691, V138) — the ONE read in the
-    /// repo that asks for the rows every other <c>pg_server_config</c> read filters out.
-    ///
-    /// <para><b>Why this is a second statement rather than a relaxed filter on <see cref="CurrentConfigSql"/>.</b>
-    /// That read is paged, ordered by "what somebody chose" and read as the SERVER's configuration; an
-    /// override is a different subject with a different key (scope + name, not name), and mixing them would
-    /// put two rows named <c>work_mem</c> on one page with nothing but a column to say they are not both the
-    /// server's. Separate statement, separate section in the tool's answer, no ambiguity — and
-    /// <c>get_pg_server_config</c>'s existing counts stay counts of the server-wide population, which is
-    /// what their names have always promised.</para>
-    ///
-    /// <para><b>Anchored on the same <c>MAX(collection_time)</c> as the server-wide read</b>, and
-    /// deliberately as its own subquery rather than a parameter passed in from the caller: both statements
-    /// run against the same snapshot because they ask the same store for its newest one, and a caller that
-    /// threaded an instant between them could pin a snapshot that no longer exists after retention. The
-    /// snapshot is a few hundred rows behind the <c>(server_id, collection_time)</c> index, so this is a
-    /// second cheap read on a tool path, not on the alert path.</para>
-    ///
-    /// <para>No session-source exclusion: an override row's <c>source</c> is the collector's own scope
-    /// spelling (<c>database</c> / <c>role</c> / <c>database+role</c>), never a <c>pg_settings</c> backend
-    /// source, so there is nothing session-scoped in this population to exclude. Ordered by scope then name
-    /// so a tenant's overrides read together. NOT NULL on <c>name</c> is asserted rather than assumed:
-    /// <c>split_part</c> cannot return NULL, but the column is nullable in the schema like every payload
-    /// column, and a NULL name here would be an unusable row.</para>
-    ///
-    /// <para><b>#3974: the anchor is bound like <see cref="CurrentConfigSql"/>'s, but rides its OWN column
-    /// rather than the row count.</b> Most servers have zero per-database or per-role overrides, so a naive
-    /// day-then-fallback loop keyed on "the read returned rows" would run the unbounded fallback on nearly
-    /// every call — exactly the cost this fix removes. The anchor is instead a one-row CTE
-    /// (<c>MAX(collection_time)</c> bound to <c>$2</c>), LEFT JOINed to the override rows at that instant, so
-    /// the statement always returns the anchor's <c>collection_time</c> even when the snapshot has no
-    /// overrides — a phantom row with every override column NULL. <see cref="GetOverridesAsync"/> reads that
-    /// column to tell "no snapshot in the day" (retry wider) from "a snapshot, with zero overrides" (done),
-    /// and drops the phantom row rather than returning it. $1 server_id, $2 the lower bound.</para>
+    /// The newest snapshot's per-database and per-role overrides (#3691, V138), the only read that asks for them.
+    /// <para>Separate from <see cref="CurrentConfigSql"/>: an override's key is scope plus name, so mixing them would put
+    /// two <c>work_mem</c> rows on one page. Anchored on its own <c>MAX(collection_time)</c> so retention cannot remove a
+    /// threaded instant. An override row's <c>source</c> is the scope spelling, so there is no session filter.</para>
+    /// <para>#3974: the anchor is a one-row CTE bound to <c>$2</c> and LEFT JOINed to the rows, so the statement always
+    /// returns its <c>collection_time</c> (with NULL override columns when there are none). <see cref="GetOverridesAsync"/>
+    /// uses it to tell "no snapshot in the day" (retry wider) from "zero overrides". $1 server_id, $2 lower bound.</para>
     /// </summary>
     public const string OverrideSql = """
         WITH anchor AS (
@@ -567,10 +451,8 @@ public static class DarlingPgServerConfigReader
         """;
 
     /// <summary>
-    /// The newest snapshot's overrides (#3691). Empty on every store whose cluster has no
-    /// <c>pg_db_role_setting</c> row and on every snapshot taken before V138 — which the tool publishes as
-    /// the ABSENCE of its section rather than as an empty list, because "no overrides" and "this snapshot
-    /// predates the collector reading them" are both honestly reported by saying nothing.
+    /// The newest snapshot's overrides (#3691). Empty when the cluster has no <c>pg_db_role_setting</c> row and for any snapshot before V138. The tool
+    /// publishes that as the ABSENCE of its section and not an empty list, since both cases are honestly reported by saying nothing.
     /// </summary>
     public static async Task<List<PgConfigOverrideRow>> GetOverridesAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
@@ -618,15 +500,10 @@ public static class DarlingPgServerConfigReader
     }
 
     /// <summary>
-    /// #9500: for each server-wide change (<c>$2</c> names, <c>$3</c> the snapshot times that first reported the new
-    /// value), the <c>postmaster_start_time</c> of the newest <c>pg_write_stats</c> row at or before the PREVIOUS snapshot of
-    /// that setting, and of the EARLIEST row at or after the snapshot that reported the move. The previous snapshot is
-    /// found the way <see cref="ConfigChangesSql"/>'s <c>LAG</c> finds it: the newest earlier row of the same
-    /// name, server-wide, with the same source exclusion. The two reads bracket the move, so two equal start times
-    /// prove the server did not restart between them, however long the gap. A row comes back only when a previous
-    /// snapshot exists. A start time is NULL when no <c>pg_write_stats</c> row exists on that side or the row was written
-    /// before V139. The fifth column is the time of the row after the move, NULL when none exists yet (the row is then
-    /// undecided, not a restart).
+    /// #9500: for each server-wide change (<c>$2</c> names, <c>$3</c> times), the <c>postmaster_start_time</c> from the
+    /// newest <c>pg_write_stats</c> row at or before the previous snapshot and the earliest at or after the change.
+    /// Equal times prove no restart between them. A start time is NULL without a row or before V139. The fifth column is
+    /// the time of the row after the move, NULL when none exists yet (undecided, not a restart).
     /// </summary>
     public const string PlatformResizeProbeSql = """
         SELECT
@@ -646,6 +523,7 @@ public static class DarlingPgServerConfigReader
             AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
             AND   c.database_name IS NULL
             AND   c.role_name IS NULL
+            AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
             ORDER BY c.collection_time DESC
             LIMIT 1
         ) AS prev
@@ -670,15 +548,10 @@ public static class DarlingPgServerConfigReader
         """;
 
     /// <summary>
-    /// A setting is RESIZED BY THE PLATFORM (#9500) when a serverless PostgreSQL target's <c>postmaster</c> setting
-    /// (<c>shared_buffers</c> follows the allocated capacity) moves with no restart. A <c>postmaster</c> setting
-    /// takes effect only at a restart, so a move the server's own start time says had none can only come from the
-    /// platform. All three must hold: the target is Aurora PostgreSQL, the row's context is <c>postmaster</c>, and
-    /// the start time read before the previous snapshot and the one read after the move are known and equal
-    /// (<see cref="PostmasterRestart.BothKnownAndEqual"/>). Anything missing leaves the row exactly as it was reported
-    /// before. The context decides, not a named list of settings. When the earlier start is known and no write-stats row
-    /// exists after the move yet, the row is UNDECIDED (<see cref="PgConfigChangeRow.PlatformResizeUndecided"/>): it is
-    /// reported unflagged, and Change Watch reads it again on its next detect, when the after row exists.
+    /// A setting is resized by the platform (#9500) when an Aurora PostgreSQL <c>postmaster</c> setting moves with no
+    /// restart: the start times before and after are known and equal (<see cref="PostmasterRestart.BothKnownAndEqual"/>).
+    /// With no write-stats row after the move yet it is undecided (<see cref="PgConfigChangeRow.PlatformResizeUndecided"/>)
+    /// and Change Watch reads it again.
     /// </summary>
     private static async Task<List<PgConfigChangeRow>> MarkPlatformResizedAsync(
         NpgsqlDataSource postgres, int serverId, List<PgConfigChangeRow> serverWide, CancellationToken cancellationToken)
@@ -746,13 +619,10 @@ public static class DarlingPgServerConfigReader
     }
 
     /// <summary>
-    /// The change feed (#3937): the server-wide read and the scoped read, each capped at
-    /// <paramref name="limit"/>, merged newest first. At one <c>collection_time</c> the server-wide rows come
-    /// first (by name, their order unchanged) and the override rows after them (by name, then database, then
-    /// role). Each statement is asked for the full <paramref name="limit"/> because the merged first
-    /// <paramref name="limit"/> can come entirely from either one - so the tool's <c>limit + 1</c> over-fetch
-    /// still observes truncation over the union rather than over one half of it. On a store with no override
-    /// rows the scoped read returns nothing and the result is the server-wide read's rows exactly.
+    /// The change feed (#3937): the server-wide read and the scoped read, each capped at <paramref name="limit"/>, merged newest first. At one
+    /// <c>collection_time</c> the server-wide rows come first (by name) and the override rows after (by name, database, role). Each statement is asked for the
+    /// full <paramref name="limit"/> because the merged first <paramref name="limit"/> can come entirely from either one, so the tool's <c>limit + 1</c>
+    /// over-fetch observes truncation over the union.
     /// </summary>
     public static async Task<List<PgConfigChangeRow>> GetConfigChangesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,

@@ -27,14 +27,12 @@ public enum MaintenanceJobKind
     Other,
 }
 
-/// <summary>One Agent job the user tags as maintenance, and its window (#10527). <see cref="JobName"/> matches job
-/// history's job name, case-insensitive through the store's <c>lower()</c>, with leading and trailing white space
-/// ignored. The engine meets a tag and its runs by the exact trimmed name the store hands the runs back under, and a tag
-/// with no history under that name by a history no tag claims that matches it ignoring case (#10632).
-/// The name is the key, so a job
-/// dropped and recreated under the same name keeps its tag and its runs pool across the two job ids, which is accepted.
-/// <see cref="MustFinishBy"/> is a time of day on the server's local clock, the clock job history records run starts
-/// in.</summary>
+/// <summary>One Agent job the user tags as maintenance, and its window (#10527). <see cref="JobName"/> matches job history's job name,
+/// case-insensitive through the store's <c>lower()</c>, with leading and trailing white space ignored. The engine meets a tag and its
+/// runs by the exact trimmed name the store returns, and a tag with no history under that name by a history no tag claims that matches
+/// it ignoring case (#10632). The name is the key, so a job dropped and recreated under the same name keeps its tag and its runs pool
+/// across the two job ids. <see cref="MustFinishBy"/> is a time of day on the server's local clock, the clock job history records
+/// run starts in.</summary>
 public sealed record MaintenanceJobTag(string JobName, MaintenanceJobKind Kind, TimeOnly MustFinishBy);
 
 /// <summary>A job run's outcome, by its <c>sysjobhistory</c> run status (0 failed, 1 succeeded, 2 retry, 3 canceled).</summary>
@@ -97,16 +95,11 @@ public enum MaintenanceFitQuality
 public sealed record MaintenanceDurationFit(
     double InterceptSeconds, double SecondsPerMb, double RSquared, double ResidualSeconds, int Runs, MaintenanceFitQuality Quality);
 
-/// <summary>One tagged job's projection (#10527). <see cref="WindowSeconds"/> is the median over the fitted runs of the
-/// time from each run's start to the first <see cref="MaintenanceJobTag.MustFinishBy"/> at or after it.
-/// <see cref="LatestStartLocal"/> is the newest run of any outcome, shown and never used for the window.
-/// <see cref="CurrentDataSizeMb"/> is today's data size, null when it is not known (the newest total is too old, or no
-/// run has a size).
-/// <see cref="CrossingGrowth"/> is the data multiplier at which the fitted duration fills the window.
-/// <see cref="ProjectedSecondsAtMultiplier"/> is the fitted duration at the multiplier times today's size, never below 0.
-/// It is null when the status gives no growth number for want of runs, sizes or a fit, when the line does not grow with
-/// size, and when the fit is weak, in any status, <see cref="MaintenanceProjectionStatus.PastWindowToday"/> included. Runs
-/// left out of the fit are counted by outcome.</summary>
+/// <summary>One tagged job's projection (#10527). <see cref="WindowSeconds"/> is the median over the fitted runs of run
+/// start to the next <see cref="MaintenanceJobTag.MustFinishBy"/>. <see cref="LatestStartLocal"/> (newest run of any
+/// outcome) is shown only. <see cref="CrossingGrowth"/> is the data multiplier at which the fitted duration fills the
+/// window. <see cref="ProjectedSecondsAtMultiplier"/> (never below 0) is null when the status gives no growth number, the
+/// line does not grow with size, or the fit is weak.</summary>
 public sealed record MaintenanceJobProjection(
     string JobName,
     MaintenanceJobKind Kind,
@@ -126,20 +119,14 @@ public sealed record MaintenanceJobProjection(
     int RunsWithoutSizeLeftOut,
     string Summary);
 
-/// <summary>What the store says about one server beside its runs (#10527). <see cref="JobHistoryCollected"/> is whether
-/// the server has any job history at all. <see cref="HasAgentBackupJob"/> is whether it runs an Agent backup job.
-/// <see cref="CurrentDataSizeMb"/> is the newest collected data size, null to take the newest run's size.
-/// <see cref="UnreadDatabases"/> counts databases left out of every size total because no collection read their used
-/// size. <see cref="ClockCollected"/> is false when no time zone or UTC offset is collected, so run starts were read as
-/// UTC. <see cref="StaleDataSizeAtUtc"/> is the collection time of the newest total when it is more than
-/// <see cref="MaintenanceWindowProjection.MaxDataSizeAgeHours"/> hours before the as-of instant: today's size is then
-/// not known, and no job gets a growth number. <see cref="JobHistoryEngineCapable"/> is true when the caller found no
-/// engine reason that keeps the job history collector off the server (#10632): a SQL Server target, one whose engine the
-/// registry does not know yet, and, in <c>get_maintenance_jobs</c>, one whose registry read failed. It is false when the
-/// server's engine has no Agent job history (a PostgreSQL target or an Azure SQL Database), and false by default for a
-/// caller that does not say. <see cref="JobHistoryCollectorSucceeded"/> is whether the job history collector has a
-/// successful run recorded for the server. Both are read only when <see cref="JobHistoryCollected"/> is false, and they
-/// pick which sentence the server gets for its missing job history.</summary>
+/// <summary>What the store says about one server beside its runs (#10527). A null <see cref="CurrentDataSizeMb"/> takes the
+/// newest run's size. <see cref="UnreadDatabases"/> had no used size read and are left out of size totals. With
+/// <see cref="ClockCollected"/> false, run starts were read as UTC. <see cref="StaleDataSizeAtUtc"/> is set when the newest
+/// total is more than <see cref="MaintenanceWindowProjection.MaxDataSizeAgeHours"/> hours before the as-of instant: no job
+/// gets a growth number. <see cref="JobHistoryEngineCapable"/> (#10632) is true for a SQL Server target, an engine the
+/// registry does not know yet, or a failed registry read in <c>get_maintenance_jobs</c>, and false for PostgreSQL, Azure
+/// SQL Database and by default. It and <see cref="JobHistoryCollectorSucceeded"/> pick the missing-history sentence and are
+/// read only when <see cref="JobHistoryCollected"/> is false.</summary>
 public sealed record MaintenanceServerFacts(
     bool JobHistoryCollected = true,
     bool HasAgentBackupJob = true,
@@ -160,26 +147,17 @@ public sealed record MaintenanceWindowResult(
     IReadOnlyList<string> Assumptions);
 
 /// <summary>
-/// PerfCast's maintenance window engine (#10527, part of #10523). Pure: it reads no store and no clock, and the caller
-/// passes the as-of instant.
-///
-/// <para>Per tagged job it fits a least-squares line of run duration on the data size at each run, over the successful
-/// runs that have a size. Failed, retried and canceled runs are left out of the fit and counted, because their duration
-/// is where they stopped, not how long the work takes. Jobs with no tag are ignored.</para>
-///
-/// <para>The window is a time of day on the server's local clock. A run's deadline is the first time the clock shows that
-/// time at or after the run's start, so a run that starts at 23:00 with a deadline of 02:00 has 3 hours and is on time
-/// when it ends by 02:00. Run starts and the deadline are both wall clock, so a 06:00 deadline stays 06:00 local on both
-/// sides of a daylight-saving change. Each fitted run's window is measured from its own start, and the projection uses
-/// the median of those, so a manual daytime run or a failed run at an odd hour does not set it.</para>
-///
-/// <para>The data multiplier at which the line's duration fills the window is the crossing growth, against the newest
-/// collected data size. A newest total more than <see cref="MaxDataSizeAgeHours"/> hours old is not today's size, so it
-/// gives no growth number and the answer names its date. Beyond <see cref="MaxProjectedGrowth"/> times today's data the answer is "fits at up to" that,
-/// because a straight line carried that far is a guess. A crossing past the largest size the runs measured is marked as
-/// beyond measured size. A fit with R squared under <see cref="ModerateFitRSquared"/> is weak: the answer states the fit
-/// and gives no growth number. The cutoffs, 0.7 for strong and 0.4 for moderate, are the usual reading of R squared for
-/// one predictor and are not yet scored against held-out history.</para>
+/// PerfCast's maintenance window engine (#10527, part of #10523). Pure: it reads no store and no clock.
+/// <para>Per tagged job it fits a least-squares line of run duration on data size over successful runs with a size. Failed,
+/// retried and canceled runs are counted but not fitted: their duration is where they stopped.</para>
+/// <para>The window is server local wall-clock time, so a deadline stays put across daylight saving. A run's deadline is
+/// the first time the clock shows it at or after the start. The projection takes the median of the fitted runs' windows,
+/// so a manual run at an odd hour does not set it.</para>
+/// <para>A newest data total over <see cref="MaxDataSizeAgeHours"/> hours old gives no growth number, and the answer names
+/// its date. Past <see cref="MaxProjectedGrowth"/> times today's data the answer is "fits at up to", because a straight
+/// line carried that far is a guess. A crossing past the largest measured size is marked. An R squared under
+/// <see cref="ModerateFitRSquared"/> is weak: the fit is stated with no growth number. The R squared cutoffs are the usual
+/// reading, not yet scored against held-out history.</para>
 /// </summary>
 public static class MaintenanceWindowProjection
 {
@@ -259,14 +237,11 @@ public static class MaintenanceWindowProjection
         decimal dataMultiplier) =>
         Project(tags, histories, new MaintenanceServerFacts(HasAgentBackupJob: serverHasAgentBackupJob), asOfUtc, dataMultiplier);
 
-    /// <summary>Projects every job in <paramref name="tags"/> from the runs in <paramref name="histories"/>, with data size
-    /// scaled by <paramref name="dataMultiplier"/> (above 0, 1 for today's data). <paramref name="facts"/> says what the
-    /// store holds about the server. A backup tag counts as an Agent backup job. Today's data size, the base of every
-    /// growth number, is <see cref="MaintenanceServerFacts.CurrentDataSizeMb"/>, else the size of the newest run that has
-    /// one, whatever its outcome. With <see cref="MaintenanceServerFacts.StaleDataSizeAtUtc"/> set it is not known, and
-    /// a job that can be fitted gets no growth number. The multiplier scales the projected duration
-    /// (<see cref="MaintenanceJobProjection.ProjectedSecondsAtMultiplier"/>) only. The status and the crossing are always
-    /// against today's size.</summary>
+    /// <summary>Projects every job in <paramref name="tags"/> from <paramref name="histories"/> with data size times
+    /// <paramref name="dataMultiplier"/> (above 0). A backup tag counts as an Agent backup job. Today's size is
+    /// <see cref="MaintenanceServerFacts.CurrentDataSizeMb"/>, else the newest sized run's, and is unknown when
+    /// <see cref="MaintenanceServerFacts.StaleDataSizeAtUtc"/> is set. The multiplier scales only
+    /// <see cref="MaintenanceJobProjection.ProjectedSecondsAtMultiplier"/>: status and crossing use today's size.</summary>
     public static MaintenanceWindowResult Project(
         IReadOnlyList<MaintenanceJobTag> tags,
         IReadOnlyList<MaintenanceJobHistory> histories,

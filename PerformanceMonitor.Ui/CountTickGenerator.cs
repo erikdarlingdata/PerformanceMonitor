@@ -14,9 +14,8 @@ namespace PerformanceMonitor.Ui
 {
     /// <summary>
     /// #7606: the left-axis ticks of a chart that counts things (blocked sessions, deadlocks, tasks, events). The stock automatic
-    /// ticks step by 0.5 when the counts are small, so Blocked Sessions labelled "0.5" and "1.5" sessions. A count has only whole
-    /// ticks, and at least one above zero whenever the axis reaches 1 (the two-tick floor of <see cref="MinimumTickGenerator"/>,
-    /// kept here with whole numbers). Install it with <see cref="ChartStyle.UseCountAxis"/>.
+    /// ticks step by 0.5 for small counts. A count has only whole ticks, and at least one above zero when the axis reaches 1 (the
+    /// two-tick floor of <see cref="MinimumTickGenerator"/>). Install it with <see cref="ChartStyle.UseCountAxis"/>.
     /// </summary>
     public sealed class CountTickGenerator : ScottPlot.ITickGenerator
     {
@@ -39,9 +38,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// <paramref name="ticks"/> with every tick at a fractional position removed, then whole numbers added at the low and high
-        /// ends of <paramref name="min"/>..<paramref name="max"/> when fewer than two major ticks remain inside it (a zero-width range
-        /// gets <c>min</c> and <c>min + 1</c>). An axis shorter than 1 has no whole number above zero to label, so it keeps what it has.
+        /// <paramref name="ticks"/> with fractional ticks removed, then whole numbers added at the low and high ends of
+        /// <paramref name="min"/>..<paramref name="max"/> when fewer than two major ticks remain (a zero-width range gets
+        /// <c>min</c> and <c>min + 1</c>). An axis shorter than 1 has no whole number above zero, so it keeps what it has.
         /// </summary>
         public static ScottPlot.Tick[] WholeOnly(ScottPlot.Tick[] ticks, double min, double max)
         {

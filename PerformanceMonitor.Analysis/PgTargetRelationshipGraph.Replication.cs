@@ -9,27 +9,14 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The replication chain (filled by lane 12 of #3691, design §3.5 / §3.10): <c>PG_SLOT_XMIN</c> ↔ <c>PG_XMIN_HOLD</c>
-/// (a slot's horizon is one of the causes the vacuum family names — "vacuum cannot advance because a slot holds
-/// xmin", declared as a MESH for the reason the vacuum chain is one: whichever of the two roots first must reach
-/// the other or the one incident becomes two cards), <c>PG_REPLICATION_LAG</c> → <c>PG_SLOT_RETENTION</c> → <c>PG_SLOT_XMIN</c>
-/// (a standby's unreplayed WAL is its slot's retained WAL; a retaining slot may be pinning the horizon too — the
-/// two independent harms of one abandoned slot, walked in the order an operator meets them), and
-/// <c>ANOMALY_PG_REPLICATION_LAG</c> → <c>PG_REPLICATION_LAG</c> (the baseline-relative judgment leads to the fact
-/// that names the standby and the stage).
-///
-/// <para><b>No WAL-volume edge, and why (#3691 between waves, lane 15's report).</b> Lane 12 declared
-/// <c>PG_WAL_VOLUME_SHIFT</c> → <c>PG_SLOT_RETENTION</c> against the constant, expecting lane 15's fact to fire
-/// it. Lane 15 shipped the shift as a CONTEXT fact — base severity 0 by design, the WAL numbers for the advice to
-/// state — with the judgment in <c>ANOMALY_PG_WAL_VOLUME</c>, and <c>InferenceEngine</c> walks edges only from
-/// facts in the fired set, so the edge could never open. It is gone; the co-fire lives where lane 15 put the
-/// checkpoint family's: an amplifier on the slot-retention fact (<c>PgTargetScorer.Replication.cs</c>) that reads
-/// the anomaly's base severity. No edge from the anomaly either — it folds onto <c>PG_CHECKPOINT_PRESSURE</c>
-/// (<c>PgTargetFactKeys.AnomalyToFamilies</c>) and <c>PgTargetWriteTests</c> pins that it has no edges at all.</para>
-///
-/// <para>Predicates read the destination fact's <see cref="Fact.BaseSeverity"/>, never a bar of their own and
-/// never <see cref="Fact.Severity"/> — an edge must not be opened by an amplifier the edge itself would then
-/// corroborate (the write chain's rule). The bars live in <see cref="PgTargetScorer"/> with their lineage.</para>
+/// The replication chain: <c>PG_SLOT_XMIN</c> and <c>PG_XMIN_HOLD</c> (a mesh, so the incident stays one card),
+/// <c>PG_REPLICATION_LAG</c> to <c>PG_SLOT_RETENTION</c> to <c>PG_SLOT_XMIN</c>, and <c>ANOMALY_PG_REPLICATION_LAG</c> to
+/// <c>PG_REPLICATION_LAG</c>.
+/// <para>No <c>PG_WAL_VOLUME_SHIFT</c> edge: it has base severity 0 and <c>InferenceEngine</c> walks only from fired facts.
+/// Its co-fire amplifies the slot-retention fact (<c>PgTargetScorer.Replication.cs</c>). The anomaly folds onto
+/// <c>PG_CHECKPOINT_PRESSURE</c> and <c>PgTargetWriteTests</c> pins that it has no edges.</para>
+/// <para>Predicates read the destination's <see cref="Fact.BaseSeverity"/>, never <see cref="Fact.Severity"/>, so an
+/// amplifier cannot open the edge it would corroborate.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {
@@ -52,6 +39,13 @@ public sealed partial class PgTargetRelationshipGraph
         AddEdge(PgTargetFactKeys.SlotRetention, PgTargetFactKeys.SlotXmin, ReplicationCategory,
             "PG_SLOT_XMIN fired, a slot is pinning the vacuum horizon as well as the disk: the second independent harm of an abandoned slot",
             facts => FiredBase(facts, PgTargetFactKeys.SlotXmin));
+
+        /* a slot holding WAL while its decoding spills is one consumer falling behind (#12755); only when it is the same slot. */
+        AddEdge(PgTargetFactKeys.SlotRetention, PgTargetFactKeys.SlotDecodingSpill, ReplicationCategory,
+            "PG_SLOT_DECODING_SPILL fired on the same slot: its decoding spills to disk, so the consumer is slower than the changes arrive",
+            facts => FiredBase(facts, PgTargetFactKeys.SlotDecodingSpill)
+                && facts.TryGetValue(PgTargetFactKeys.SlotRetention, out var held)
+                && held.ObjectName == facts[PgTargetFactKeys.SlotDecodingSpill].ObjectName);
 
         /* anomaly → the fact it folds into: the baseline-relative judgment leads to the standby and stage. */
         AddEdge(PgTargetFactKeys.AnomalyReplicationLag, PgTargetFactKeys.ReplicationLag, ReplicationCategory,

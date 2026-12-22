@@ -409,6 +409,126 @@ public sealed class StoreIndexRebuildLiveTests
         Assert.Matches(@"\(\+\d+ more\)$", detail);
     }
 
+    /// <summary>
+    /// #11499: an index whose last recorded rebuild left it at a size it has not grown past by the threshold is not rebuilt again, though the
+    /// estimate still says the threshold would come back. The step row's detail is where the pass reads that size.
+    /// </summary>
+    [Fact]
+    public async Task AnIndexRebuiltBeforeAndNotGrownPastItsFloorByTheThreshold_IsNotRebuiltAgain()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await BloatTheIndexAsync(connection, ct);
+            var size = await SizeAsync(connection, ct);
+            var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
+            Assert.True(size > 4 * TestThresholdBytes, $"the loop should leave a bloated index, it holds {size} bytes");
+
+            /* The last rebuild left the index 100 KB under today's size: it has grown by less than the threshold since. The older row's floor would
+               rebuild it, so the newest row has to win. */
+            await RecordARebuildAsync(connection, $"rebuilt ux_query_stats_host_hourly {size * 3}->{size / 4}", DateTime.UtcNow.AddHours(-10), ct);
+            await RecordARebuildAsync(connection, $"rebuilt ux_query_stats_host_hourly {size * 3}->{size - 100 * 1024}", DateTime.UtcNow.AddHours(-5), ct);
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct);
+
+            Assert.Equal(0, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            Assert.Equal(size, await SizeAsync(connection, ct));
+            Assert.Equal(oidBefore, await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #11499: a floor does not hide real growth, and it does not block for good an index dropped and created again under the same name. A quarter
+    /// of today's size as the floor is an index that grew several thresholds since its rebuild. Twice today's size is an index now under its floor:
+    /// its name was reused by a new index, so the floor is not its own. Both are rebuilt.
+    /// </summary>
+    [Theory]
+    [InlineData(0.25)]
+    [InlineData(2.0)]
+    public async Task AnIndexThatGrewPastItsFloorByTheThreshold_OrFellUnderIt_IsRebuilt(double floorShareOfToday)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await BloatTheIndexAsync(connection, ct);
+            var size = await SizeAsync(connection, ct);
+            Assert.True(size > 4 * TestThresholdBytes, $"the loop should leave a bloated index, it holds {size} bytes");
+            var floor = (long)(size * floorShareOfToday);
+            await RecordARebuildAsync(connection, $"rebuilt ux_query_stats_host_hourly {size * 3}->{floor}", DateTime.UtcNow.AddHours(-5), ct);
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct);
+
+            Assert.Equal(1, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            Assert.True(await SizeAsync(connection, ct) < size / 2);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #11499: the floor is read from the newest step detail that names the index, through a detail whose rebuilt section the budget cut short, and
+    /// from no other section.
+    /// </summary>
+    [Fact]
+    public void TheFloor_IsTheNewestRebuiltSizeOfAnIndex_ReadThroughACutTail_AndOnlyFromTheRebuiltSection()
+    {
+        var floors = StoreIndexRebuild.ParseFloors(
+        [
+            "failed ix_a 1->2; dropped ix_b_ccnew; rebuilt ix_c 900->500, ix_d 800->300 (+3 more)",
+            "rebuilt ix_c 700->650",
+            "rebuilt ix_c 99->98, ix_e 40->30",
+        ]);
+
+        Assert.Equal(500L, floors["ix_c"]);
+        Assert.Equal(300L, floors["ix_d"]);
+        Assert.Equal(30L, floors["ix_e"]);
+        Assert.False(floors.ContainsKey("ix_a"));
+        Assert.False(floors.ContainsKey("ix_b_ccnew"));
+        Assert.Equal(3, floors.Count);
+    }
+
+    private static async Task RecordARebuildAsync(NpgsqlConnection connection, string detail, DateTime startedUtc, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(StorePassSteps.InsertSql, connection);
+        command.Parameters.AddWithValue(StorePassSteps.StoreMaintenancePass);
+        command.Parameters.AddWithValue(StoreIndexRebuild.StepName);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startedUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startedUtc.AddMinutes(1), DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(StorePassSteps.OutcomeOk);
+        command.Parameters.AddWithValue(1L);
+        command.Parameters.AddWithValue(0L);
+        command.Parameters.AddWithValue(detail);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     private static string SeedSql(string table) => table switch
     {
         "query_store_clutter_plan_hourly" =>

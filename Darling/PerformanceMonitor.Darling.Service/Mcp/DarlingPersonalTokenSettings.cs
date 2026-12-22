@@ -25,9 +25,9 @@ internal sealed record PersonalTokenSettings(int MaxLifetimeDays, int MaxTokensP
 }
 
 /// <summary>
-/// Decides, from <c>darling.json</c> alone, whether personal MCP tokens are served and with which settings (#8737). Never serves wider than
-/// asked: an out-of-range number is clamped, an unknown <c>adminRole</c> becomes <c>reader</c>, and an unparseable <c>dataDetail</c> keeps
-/// the feature off (the #7023 rule). A start that cannot serve it names why in one warning.
+/// Decides from <c>darling.json</c> alone whether personal MCP tokens are served (#8737). Never serves wider than asked: an
+/// out-of-range number is clamped, an unknown <c>adminRole</c> becomes <c>reader</c>, and an unparseable <c>dataDetail</c> keeps the
+/// feature off (#7023).
 /// </summary>
 internal static class DarlingPersonalTokenSettings
 {

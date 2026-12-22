@@ -33,12 +33,16 @@ const keyOf = (spec) => [spec.viz || "", spec.title || "", spec.span ?? 2].join(
 
 function placeholder(spec) {
   const title = spec.title || "";
-  const body = el("div", { class: loadingBodyClass({ viz: spec.viz }) }, [loadingStrip()]);
-  return el("div", { class: "panel card" + ((spec.span ?? 2) === 2 ? " span-2" : ""), "data-title": title }, [el("h3", {}, [title]), body]);
+  /* #11930: the placeholder holds what its panel's loading shell holds, so the panel does not grow when it comes in: the height of its viz
+     and of the note under a chart (`noteKind`, as panels.js loadingBodyClass reads it), and, for a panel with a picker row under its title
+     (`pickerReserve`), that row (app.css `.picker-row-reserve`). */
+  const body = el("div", { class: loadingBodyClass({ viz: spec.viz, noteKind: spec.noteKind }) }, [loadingStrip()]);
+  const picker = spec.pickerReserve ? el("div", { class: "picker-row picker-row-reserve" }) : null;
+  return el("div", { class: "panel card" + ((spec.span ?? 2) === 2 ? " span-2" : ""), "data-title": title }, [el("h3", {}, [title]), picker, body]);
 }
 
 /**
- * `factory` returns the panels (one node each, in the order of `specs`: `{ title, viz, span }`). With IntersectionObserver this returns a
+ * `factory` returns the panels (one node each, in the order of `specs`: `{ title, viz, noteKind, pickerReserve, span }`). With IntersectionObserver this returns a
  * placeholder for each and runs `factory` when one comes near. Without it, this is `factory()`.
  */
 export function lazyPanels(specs, factory) {

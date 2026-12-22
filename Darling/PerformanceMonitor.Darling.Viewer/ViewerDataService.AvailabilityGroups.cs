@@ -17,17 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Availability Group topology read for the viewer's fleet-level AG tab (#991) — the STORE half only. Every
-/// banding rule and the card projection live in <see cref="AgTopology"/> (PerformanceMonitor.Common), shared
-/// with the web dashboard and Lite's AG tab, so the three surfaces cannot reach different verdicts about the
-/// same AG. This file maps <see cref="DarlingAgStatesReader"/>'s rows (#4228) into
-/// <see cref="AgTopologyReplicaRow"/> / <see cref="AgTopologyDatabaseRow"/>; it decides nothing.
-///
-/// <para>The statement text and the two-step, floor-bounded read used to be a separate copy here — the Viewer
-/// had no route to the Service assembly that carried the other copy. Both now call
-/// <see cref="DarlingAgStatesReader"/> in <c>PerformanceMonitor.Darling.Storage</c>, which both projects already
-/// reference, so there is one implementation instead of two that could disagree about what "the newest
-/// snapshot" means.</para>
+/// The store read for the viewer's AG tab (#991). Banding and card projection are in <see cref="AgTopology"/>, shared with the web
+/// dashboard and Lite so all three agree. This maps <see cref="DarlingAgStatesReader"/> rows (#4228) and decides nothing.
+/// The reader is shared with the Service.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -53,6 +45,77 @@ public sealed partial class ViewerDataService
         ApplyNames(cards, byId);
         return cards;
     }
+
+    /// <summary>
+    /// The fleet's distributed availability group links (#12342), one per (reporting server, DAG), from each server's newest
+    /// <c>dag_link_states</c> and <c>dag_link_db_states</c> snapshots. A fleet with no distributed AG, the common case, costs one indexed
+    /// read that returns nothing, and the database read is skipped. The reporting server shows by its display name, as the cards do.
+    /// </summary>
+    public async Task<List<DagLinkView>> GetDagLinksAsync(CancellationToken cancellationToken = default)
+    {
+        var nowUtc = DateTime.UtcNow;
+        var rawLinks = await DarlingDagLinkReader.GetLinkStatesAsync(_dataSource, null, nowUtc, cancellationToken);
+        if (rawLinks.Count == 0)
+        {
+            return new List<DagLinkView>();
+        }
+
+        var rawDatabases = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(_dataSource, null, nowUtc, cancellationToken);
+        var byId = DisplayNamesByServerId(await GetServersAsync(cancellationToken));
+        var views = DagLinkTopology.BuildLinks(MapDagLinks(rawLinks), MapDagDatabases(rawDatabases), nowUtc);
+        foreach (var view in views)
+        {
+            if (byId.TryGetValue(view.ServerId, out var name) && !string.IsNullOrWhiteSpace(name))
+            {
+                view.ServerName = name;
+            }
+        }
+
+        return views;
+    }
+
+    /// <summary>Maps the store reader's rows into the shared projection's, field for field. <c>internal</c> so a test drives the mapping.</summary>
+    internal static List<DagLinkRow> MapDagLinks(IEnumerable<DarlingDagLinkReader.LinkStateRow> raw) =>
+        raw.Select(row => new DagLinkRow
+        {
+            ServerId = row.ServerId,
+            ServerName = row.ServerName,
+            CollectionTime = row.CollectionTime,
+            DagName = row.DagName,
+            MemberAgName = row.MemberAgName,
+            RoleDesc = row.RoleDesc,
+            OperationalStateDesc = row.OperationalStateDesc,
+            ConnectedStateDesc = row.ConnectedStateDesc,
+            SynchronizationHealthDesc = row.SynchronizationHealthDesc,
+            AvailabilityModeDesc = row.AvailabilityModeDesc,
+            IsLocal = row.IsLocal,
+            LastConnectErrorNumber = row.LastConnectErrorNumber is { } n ? (int)n : null,
+            LastConnectErrorDescription = row.LastConnectErrorDescription,
+            LastConnectErrorTime = row.LastConnectErrorTime,
+        }).ToList();
+
+    internal static List<DagLinkDatabaseRow> MapDagDatabases(IEnumerable<DarlingDagLinkReader.LinkDatabaseStateRow> raw) =>
+        raw.Select(row => new DagLinkDatabaseRow
+        {
+            ServerId = row.ServerId,
+            ServerName = row.ServerName,
+            CollectionTime = row.CollectionTime,
+            DagName = row.DagName,
+            MemberAgName = row.MemberAgName,
+            DatabaseName = row.DatabaseName,
+            IsLocal = row.IsLocal,
+            SynchronizationStateDesc = row.SynchronizationStateDesc,
+            SynchronizationHealthDesc = row.SynchronizationHealthDesc,
+            IsSuspended = row.IsSuspended,
+            SuspendReasonDesc = row.SuspendReasonDesc,
+            LogSendQueueKb = row.LogSendQueueSize,
+            LogSendRateKbPerSec = row.LogSendRate,
+            RedoQueueKb = row.RedoQueueSize,
+            RedoRateKbPerSec = row.RedoRate,
+            SecondaryLagSeconds = row.SecondaryLagSeconds,
+            LastCommitTime = row.LastCommitTime,
+            LastHardenedTime = row.LastHardenedTime,
+        }).ToList();
 
     private static Dictionary<int, string?> DisplayNamesByServerId(IEnumerable<DarlingServer> servers) =>
         servers.GroupBy(s => s.ServerId).ToDictionary(g => g.Key, g => (string?)g.First().DisplayName);

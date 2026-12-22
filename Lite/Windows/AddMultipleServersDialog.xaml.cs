@@ -24,13 +24,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// "Add Multiple Servers" — paste a server list, set one shared authentication + encryption block, optionally
-/// probe every server, and add all non-duplicate rows in one shot. SQL / service-principal credentials are
-/// entered ONCE and minted as a single shared <see cref="CredentialProfile"/> that every added row references
-/// (never N per-server secrets). Duplicates of already-monitored servers are skipped via the shared
-/// <see cref="ServerIdHelper"/> identity, case-folded. Deliberately excludes Entra MFA (an interactive popup
-/// per row is a popup storm — single-add remains the MFA path) and the single-dialog's per-server niceties
-/// (favorite, description, utility DB, read-only intent, monthly cost). The single AddServerDialog is not edited.
+/// "Add Multiple Servers": paste a list with one shared authentication and encryption block, optionally probe, and add
+/// non-duplicate rows. SQL and service-principal credentials become one shared <see cref="CredentialProfile"/>.
+/// Duplicates are found case-folded via <see cref="ServerIdHelper"/>. Entra MFA (a popup per row) and the single
+/// dialog's per-server fields are excluded.
 /// </summary>
 public partial class AddMultipleServersDialog : Window
 {
@@ -594,17 +591,12 @@ public partial class AddMultipleServersDialog : Window
         _ => "Bulk credential"
     };
 
-    /// <summary>Maps one parsed row + the shared settings into a <see cref="ServerConnection"/> (the single
-    /// source of truth feeding BOTH the Test-All probes and the Add path). REJECTS any resolved
-    /// INTERACTIVE mode at this one choke point (the interactive belt) — no supported bulk path mints one,
-    /// but a hand-edited profiles.json could, and bulk would amplify it into a prompt storm.
+    /// <summary>Maps one parsed row plus shared settings into a <see cref="ServerConnection"/>, for both Test-All and
+    /// Add. Rejects interactive modes: a hand-edited profiles.json could mint one and bulk would make a prompt storm.
     ///
-    /// <para>The belt asks <see cref="AuthenticationTypes.RequiresInteractiveSignIn"/> rather than testing
-    /// against <see cref="AuthenticationTypes.EntraMFA"/>, so a new interactive mode is rejected here on the
-    /// day it is added rather than on the day someone remembers to add it — the whitelist reasoning
-    /// <c>ServerStoreCredential.MapAuth</c> spells out, applied to the one gate bulk add has. Device code
-    /// makes the amplification worse than MFA does rather than the same: each row would mint its own code,
-    /// each code lives about three minutes, and they cannot be entered in parallel.</para></summary>
+    /// <para>Asks <see cref="AuthenticationTypes.RequiresInteractiveSignIn"/>, not
+    /// <see cref="AuthenticationTypes.EntraMFA"/>, so a new interactive mode is rejected too (device code would need
+    /// a separate short-lived code per row).</para></summary>
     internal static (ServerConnection? Server, string? Error) BuildServerConnection(BulkServerParseLine row, BulkSharedSettings shared)
     {
         if (AuthenticationTypes.RequiresInteractiveSignIn(shared.AuthType))
@@ -653,16 +645,12 @@ public partial class AddMultipleServersDialog : Window
         IReadOnlyList<(BulkServerParseLine Line, ServerConnection Holder)> Collisions);
 
     /// <summary>
-    /// Decides a built batch against the servers already monitored (#4789). The dedupe gate is seeded from the
-    /// existing servers' REAL (name, db, ro) keys, and each candidate's key derives FROM THE BUILT row (one
-    /// composition feeds the gate AND the stored identity); candidates are always read-write. First occurrence in
-    /// the paste wins.
+    /// Decides a built batch against monitored servers (#4789). The dedupe gate is seeded from their (name, db, ro)
+    /// keys, and each candidate's key comes from the built row. Candidates are read-write. First occurrence wins.
     ///
-    /// <para>A row whose storage name is already there, or already in the batch, is a duplicate (the same server
-    /// again). Otherwise its id is derived, and when a DIFFERENT server (an existing one, or a row accepted earlier
-    /// in this paste) already holds it the row collides: adding it would make both collect into one history. A
-    /// collided row's key stays out of the gate, so a repeat of the same line collides again instead of reading as
-    /// a duplicate of a server that was never added. Pure, so the batch decision pins without a window.</para>
+    /// <para>A storage name already there or in the batch is a duplicate. Otherwise, if a different server holds the
+    /// derived id, the row collides, and its key stays out of the gate so a repeat collides again. Pure, so it is
+    /// testable without a window.</para>
     /// </summary>
     internal static AdditionPlan PlanAdditions(
         IEnumerable<(BulkServerParseLine Line, ServerConnection Server)> built,
@@ -697,10 +685,9 @@ public partial class AddMultipleServersDialog : Window
     }
 
     /// <summary>
-    /// The server a batch row must not be added beside (#4789): one, among the servers already monitored and the
-    /// rows accepted so far, that holds the id the row would derive but is a DIFFERENT server (a different
-    /// storage name). <c>null</c> when the id is free, or held only by the same server, which the dedupe gate
-    /// reports as a duplicate before this is asked.
+    /// The server a batch row must not be added beside (#4789): one, among the monitored servers and the rows accepted so
+    /// far, that holds the id the row would derive but is a different server. <c>null</c> when the id is free or held only by
+    /// the same server, which the dedupe gate reports as a duplicate first.
     /// </summary>
     internal static ServerConnection? FindIdCollision(
         ServerConnection row, IEnumerable<ServerConnection> existing, IEnumerable<ServerConnection> acceptedRows)

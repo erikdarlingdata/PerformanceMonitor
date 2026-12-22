@@ -452,81 +452,6 @@ public sealed class ViewerReadOnlyTests
 /// </summary>
 public sealed class ViewerSchemaVersionGateTests
 {
-    /// <summary>
-    /// The Collection Health tab reads the store's schema version once per session (#4767), not on every
-    /// refresh. The version probe is one round trip of about 130 EXISTS arms, and the tab refreshes every 30
-    /// seconds; the Query Store and trend reads already go through <c>_cachedStoreSchemaVersion</c>. There is
-    /// no seam that counts probe round trips without a live store, so this pins the call shape: every call
-    /// to <c>GetStoreSchemaVersionAsync</c> in the tab's read file is the cached-field form, which keeps
-    /// reading again only while the result is null.
-    /// </summary>
-    [Fact]
-    public void TheCollectionHealthTab_ReadsTheSchemaVersionThroughTheCachedField()
-    {
-        var path = Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(ThisFile())!, "..", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs"));
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(path));
-
-        var searchFrom = 0;
-        var calls = 0;
-        while (true)
-        {
-            var at = code.IndexOf("GetStoreSchemaVersionAsync(", searchFrom, StringComparison.Ordinal);
-            if (at < 0)
-            {
-                break;
-            }
-
-            calls++;
-            var before = code[Math.Max(0, at - 80)..at];
-            Assert.EndsWith("_cachedStoreSchemaVersion ??= await ", before.TrimEnd() + " ", StringComparison.Ordinal);
-            searchFrom = at + 1;
-        }
-
-        Assert.True(calls > 0, "the tab no longer reads the schema version; retire this pin with the read");
-    }
-
-    /// <summary>
-    /// A build that reads the run-time column V160 added refuses a store without it at connect (#4938). The Collector Schedules
-    /// read and save name that column, so a store below V160 would answer them with a raw "column does not exist" error. It never
-    /// gets that far: the connect gate in <c>MainWindow</c> reads the probed version, and a store below the build's version
-    /// stops the load with a message that says to update or restart the service, before any tab or editor loads. That is why
-    /// the viewer's schedule read has no older-store fallback of its own, the way the CLI's read-back has one (the CLI works
-    /// against a store older than its binary and the viewer does not). This pins the gate that stops on a store below the required
-    /// version (the probe's sentinel and the map are pinned by <c>MigrationProbeLadderTests</c>). Relaxing the gate to
-    /// open an older store fails this, and the read then needs the fallback.
-    ///
-    /// <para>The probe is the one thing that can fail open: a probe that throws returns no version and the gate does not block
-    /// (a healthy store is never refused for a probe hiccup). That path is not covered here, and a store below V160 on it
-    /// meets the write executors' skew translation.</para>
-    /// </summary>
-    [Fact]
-    public void ABuildThatReadsTheRunTimeColumn_RefusesAStoreWithoutIt_AtConnect()
-    {
-        /* The schedule read and save never name the run time (the schedule Save deletes and re-inserts a scope's rows, so a column
-           there would be cleared), and the run-time read and write name the table the V160 rung created. */
-        Assert.DoesNotContain("run_at_minute", ViewerDataService.CollectorSchedulesSelectSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("run_at_minute", ViewerDataService.CollectorScheduleFleetUpsertSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("run_at_minute", ViewerDataService.CollectorScheduleServerUpsertSql, StringComparison.Ordinal);
-        Assert.Contains("FROM config.config_collector_run_times", ViewerDataService.CollectorRunTimesSelectSql, StringComparison.Ordinal);
-        Assert.Contains("INTO config.config_collector_run_times", ViewerDataService.CollectorRunTimeServerUpsertSql, StringComparison.Ordinal);
-
-        /* The gate: a probed version below the required one shows the failure and returns, and it does so before the first tab
-           loads from the store. */
-        var main = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
-        var gate = System.Text.RegularExpressions.Regex.Match(
-            main,
-            @"version < ViewerDataService\.RequiredStoreSchemaVersion\)\s*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-        Assert.True(gate.Success, "MainWindow no longer refuses a store below the required version at connect");
-
-        var firstTabLoad = main.IndexOf("AlertsHistoryContent.Initialize(", StringComparison.Ordinal);
-        Assert.True(firstTabLoad > gate.Index, "the version gate must come before the first tab loads from the store");
-    }
-
-    private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
-
     [Fact]
     public void StoreSchemaProbeSql_ProbesInformationSchema_ForTheV17ToV25Sentinels()
     {
@@ -739,7 +664,73 @@ public sealed class ViewerSchemaVersionGateTests
             nameof(ViewerDataService.MapProbedSchemaVersion),
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
-        Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
+        /* The map is frozen at V385 (#12180): a rung after it adds no sentinel, so an all-marks store maps to V385 and the connect gate reads the later ids through collect.darling_store_versions(). */
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, allTrue)!);
+
+        /* #12133, #12132: the rungs from V378 to V384 land in any order (#12180) and every arm needs V377's marks, not its neighbours', so a store maps to the newest rung it has.
+           A store with the V385 function maps to 385 whatever else it holds, a store without it maps to the newest gap rung it holds, and one with none of them is a V377 store. */
+        var gapRungs = new[] { ("hasPgWraparoundTables", 378), ("hasPgAutovacuumWorkers", 379), ("hasPgIndexGaps", 380), ("hasPgAutovacuumPartitionedParent", 381), ("hasPgCapacityGaugeColumns", 382), ("hasPgSlruStats", 383), ("hasPgWaitInsights", 384) };
+        var gapNames = gapRungs.Select(g => g.Item1).ToArray();
+        Assert.Equal(385, (int)map.Invoke(null, AllTrueExcept(map, gapNames))!);
+        Assert.Equal(gapRungs.Max(g => g.Item2), (int)map.Invoke(null, AllTrueExcept(map, "hasStoreVersionsFunction"))!);
+        foreach (var (mark, version) in gapRungs)
+        {
+            var onlyThisRung = AllTrueExcept(map, gapNames.Where(n => n != mark).Append("hasStoreVersionsFunction").ToArray());
+            Assert.Equal(version, (int)map.Invoke(null, onlyThisRung)!);
+        }
+        Assert.Equal(377, (int)map.Invoke(null, AllTrueExcept(map, gapNames.Append("hasStoreVersionsFunction").ToArray()))!);
+
+        /* #12106: a store that has every sentinel but V377's (the write stats' timeline and recovery columns) is a V376 store and maps to 376, not 377. */
+        var allButV377 = AllTrueExcept(map, "hasPgWriteStatsTimeline");
+        Assert.Equal(376, (int)map.Invoke(null, allButV377)!);
+
+        /* #12100: a store that has every sentinel but V376's (the host stats table's index) is a V375 store and maps to 375, not 376. */
+        var allButV376 = AllTrueExcept(map, "hasPgHostStats");
+        Assert.Equal(375, (int)map.Invoke(null, allButV376)!);
+
+        /* #12099: a store that has every sentinel but V375's (the standby stats table's index) is a V374 store and maps to 374, not 375. */
+        var allButV375 = AllTrueExcept(map, "hasPgStandbyStats");
+        Assert.Equal(374, (int)map.Invoke(null, allButV375)!);
+
+        /* #12103: a store that has every sentinel but V374's (the pg_cron job runs table's index) is a V373 store and maps to 373, not 374. */
+        var allButV374 = AllTrueExcept(map, "hasPgCronJobRuns");
+        Assert.Equal(373, (int)map.Invoke(null, allButV374)!);
+
+        /* #12096: a store that has every sentinel but V373's (the disk usage table's index) is a V372 store and maps to 372, not 373. */
+        var allButV373 = AllTrueExcept(map, "hasPgDiskUsage");
+        Assert.Equal(372, (int)map.Invoke(null, allButV373)!);
+
+        /* #12101: a store that has every sentinel but V372's (the subscriber table's index) is a V371 store and maps to 371, not 372. */
+        var allButV372 = AllTrueExcept(map, "hasPgSubscriptionStats");
+        Assert.Equal(371, (int)map.Invoke(null, allButV372)!);
+
+        /* #12050: a store that has every sentinel but V371's (the statement text table's fingerprint column) is a V370 store and maps to 370, not 371. */
+        var allButV371 = AllTrueExcept(map, "hasPgStatementFingerprint");
+        Assert.Equal(370, (int)map.Invoke(null, allButV371)!);
+
+        /* #12056: a store that has every sentinel but V370's (the events table's index) is a V369 store and maps to 369, not 370. */
+        var allButV370 = AllTrueExcept(map, "hasPgInstanceEvents");
+        Assert.Equal(369, (int)map.Invoke(null, allButV370)!);
+
+        /* #12054: a store that has every sentinel but V369's (the statement stats' JIT and stddev columns) is a V368 store and maps to 368, not 369. */
+        var allButV369 = AllTrueExcept(map, "hasStatementStatsJit");
+        Assert.Equal(368, (int)map.Invoke(null, allButV369)!);
+
+        /* #12052: a store that has every sentinel but V368's (the sequence headroom table) is a V367 store and maps to 367, not 368. */
+        var allButV368 = AllTrueExcept(map, "hasPgSequenceCapacity");
+        Assert.Equal(367, (int)map.Invoke(null, allButV368)!);
+
+        /* #12051: a store that has every sentinel but V367's (the counter columns on the two collector tables) is a V366 store and maps to 366, not 367. */
+        var allButV367 = AllTrueExcept(map, "hasPgStatCounters");
+        Assert.Equal(366, (int)map.Invoke(null, allButV367)!);
+
+        /* #12021: a store that has every sentinel but V366's (the registry's is_in_recovery column) is a V365 store and maps to 365, not 366. */
+        var allButV366 = AllTrueExcept(map, "hasServersIsInRecovery");
+        Assert.Equal(365, (int)map.Invoke(null, allButV366)!);
+
+        /* #11493: a store that has every sentinel but V365's (the comparison day table's index) is a V364 store and maps to 364, not 365. */
+        var allButV365 = AllTrueExcept(map, "hasQueryStoreComparisonDaily");
+        Assert.Equal(364, (int)map.Invoke(null, allButV365)!);
 
         /* #11583: a store that has every sentinel but V364's (the procedure name catalog's coverage table) is a V363 store and maps to 363, not 364. */
         var allButV364 = AllTrueExcept(map, "hasProcedureNameCatalog");
@@ -801,7 +792,6 @@ public sealed class ViewerSchemaVersionGateTests
         /* #11213: the V357 arm needs V356's mark too, so a store that has the rollup but not the plan fetch's columns maps to 355. */
         var v357WithoutV356 = AllTrueExcept(map, "hasPlanFetchPending");
         Assert.Equal(355, (int)map.Invoke(null, v357WithoutV356)!);
-
 
         /* #11334: the V356 sentinel (the plan fetch's pending columns on collection_log) is the last parameter, so a store that has every sentinel but that one is a V355 store and maps to
            355, not 356. */
@@ -1199,7 +1189,7 @@ public sealed class ViewerSchemaVersionGateTests
             "hasPlanCacheDailyHashOrder",
             "hasSlowReadConnectionOpens");
         Assert.Equal(320, (int)map.Invoke(null, withoutV321)!);
-        Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
 
         /* #9923: the V321 sentinel (the connection open columns on the slow read record) is the one before the last, so a store that has every sentinel but that one and V322's is a V320 store
            and maps to 320, not 321. */

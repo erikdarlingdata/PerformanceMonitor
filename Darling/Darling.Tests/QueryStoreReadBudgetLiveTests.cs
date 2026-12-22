@@ -982,13 +982,23 @@ public sealed class QueryStoreReadBudgetLiveTests
         rig.Runner.QueryStorePlanFetchBudgetSpan = span;
         var collector = QueryStoreCollector.Instance.Name;
 
-        /* One plan at 500 ms leaves a measured time per plan, which sizes every chunk after it at four ids (3200 x 0.75 / 500 is 4.8). */
+        /* One plan at 500 ms plus the pass's real overhead leaves a measured time per plan. The width of a chunk is floor(span x 0.75 / measured), so a fixed
+           3200 ms span made the first chunk four wide only while measured stayed at or under 600 ms. On a loaded runner it passed that and the first chunk
+           came out three wide (the intermittent failure on #12105 and #12064, "Expected: 4, Actual: 3"). Three wide ships 101 to 103, so the owed 104 is no
+           longer in the first chunk and the test stops reaching #11562. The span is therefore set from the measured value below, not fixed. */
         var now = WholeSecondNow();
         var target = new Target { PlanXmlChars = 115_000, ShipPerPlan = TimeSpan.FromMilliseconds(500) };
         target.Rows[Alpha] = [Row(100, now.AddMinutes(-20))];
         await PassAsync(rig, target, token, Alpha);
         target.ShipPerPlan = TimeSpan.Zero;
         var measured = rig.Runner.PlanFetchMsPerPlanForTests(LiveServerId, Alpha, collector);
+        Assert.NotNull(measured);
+
+        /* Six times the measured time per plan gives a first chunk of floor(6 x 0.75) = 4 ids whatever the runner's speed (4.5, in the middle of the 4 to 5 band).
+           The second chunk is sized from the time left after the first, 4.5 less 0.75 x (that chunk's time / measured). It stays at 3 or more while the first chunk
+           takes under twice the measured time per plan, which a chunk that ships nothing slow does by a wide margin. Width 3 there holds 5, 6 and 7 (see below). */
+        span = TimeSpan.FromMilliseconds(measured.Value * 6);
+        rig.Runner.QueryStorePlanFetchBudgetSpan = span;
         Assert.Equal(4, QueryStoreReadBudget.PlanFetchWidth(span, measured, 400, firstChunk: true));
 
         /* Plans 101 to 104 are owed after a pass whose read threw. */

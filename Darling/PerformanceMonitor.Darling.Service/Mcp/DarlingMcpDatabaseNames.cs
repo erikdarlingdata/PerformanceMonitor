@@ -20,33 +20,21 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #9065: Darling's read behind <see cref="McpDatabaseNameFilter"/>: the stored spellings of a database name on one server, from
-/// that server's database lists. A SQL Server's list is a <c>database_states</c> snapshot, the same list <c>find_database</c> and
-/// the dropped-database scope read; a PostgreSQL target's is a <c>pg_database_stats</c> snapshot. A server writes one of the two,
-/// so the second is read only when the first holds no list. Lite's twin is <c>McpDatabaseNames</c>.
-///
-/// <para>The newest list gives the spellings that equal the given name ignoring case. When none of them is the given spelling,
-/// one more read asks whether one of the server's hourly lists in the look-back holds the given spelling exactly
-/// (<see cref="SeenSql"/>), and adds it when one does: a database renamed or recreated in another letter case keeps its earlier
-/// history reachable under the spelling that history was stored with. The hourly lists, not every list, are read because the
-/// lists are collected as often as once a minute and no index holds the name: every list of a week is millions of rows for a
-/// large server, the hourly ones are at most 167 lists however often they are collected. A spelling the server carried for less
-/// than an hour can fall between two of them and is then not recognised. A name that is on the newest list as given, and a name
-/// the newest list holds in no letter case, never pay for that read.</para>
-///
-/// <para>The server is resolved as the tool resolves it (<see cref="DarlingServerResolver.ResolveOrErrorAsync"/>, with
-/// <see cref="NameClash.Refuse"/> for a tool that changes state), so the name is looked up on the server the tool then uses; a
-/// server that does not resolve is left to the tool, which reports it. A server with neither list in
-/// <see cref="DarlingMcpFindDatabaseTools.LookBack"/> (an Azure SQL Database, which writes none, or a stopped collector) has
-/// nothing to resolve against. Every statement carries the lookup's own short timeout.</para>
+/// <c>database_states</c> (SQL Server) or, only when that holds no list, <c>pg_database_stats</c> (PostgreSQL). Lite's twin is
+/// <c>McpDatabaseNames</c>.
+/// <para>The newest list gives spellings equal to the name ignoring case. If none matches exactly, <see cref="SeenSql"/> checks the hourly
+/// lists in the look-back, so history under an earlier letter case stays reachable. Not every list: they arrive up to once a minute and no
+/// index holds the name, so a spelling held under an hour can be missed.</para>
+/// <para>The server resolves through <see cref="DarlingServerResolver.ResolveOrErrorAsync"/> (<see cref="NameClash.Refuse"/> for a tool
+/// that changes state). A server with no list in <see cref="DarlingMcpFindDatabaseTools.LookBack"/> resolves nothing.
+/// Every statement has a short timeout.</para>
 /// </summary>
 internal static class DarlingMcpDatabaseNames
 {
     /// <summary>
     /// The names on a SQL Server's newest database list that equal <c>$3</c> ignoring case: no row when the server has no list newer
-    /// than <c>$2</c>, one row with a NULL name when the list holds no such name. <c>$1</c> server_id. The newest stamp and the rows
-    /// at it both read <c>idx_database_states_server_time_cover (server_id, collection_time) INCLUDE (database_name)</c>; only the matching names leave the store,
-    /// each with the time the list was taken. The join side carries the same floor as the newest stamp: <c>d.collection_time = n.t</c> already
-    /// implies it, and stated on <c>d</c> it lets the planner leave every chunk below the floor out of the plan instead of opening them all (#11556).
+    /// than <c>$2</c>, one row with a NULL name when the list holds no such name. <c>$1</c> server_id. Reads <c>idx_database_states_server_time_cover</c>.
+    /// The join side repeats the floor so the planner leaves chunks below it out of the plan (#11556).
     /// </summary>
     public const string CandidatesSql = @"
 SELECT d.database_name, n.t
@@ -62,8 +50,7 @@ LEFT JOIN database_states d
 WHERE n.t IS NOT NULL";
 
     /// <summary>
-    /// <see cref="CandidatesSql"/> for a PostgreSQL target, over its newest <c>pg_database_stats</c> snapshot and
-    /// <c>idx_pg_database_stats_time (server_id, collection_time)</c>. The snapshot's shared-relations row has a NULL name and
+    /// <see cref="CandidatesSql"/> for a PostgreSQL target, over its newest <c>pg_database_stats</c> snapshot. The shared-relations row has a NULL name and
     /// matches nothing.
     /// </summary>
     public const string PgCandidatesSql = @"
@@ -81,9 +68,7 @@ WHERE n.t IS NOT NULL";
 
     /// <summary>
     /// Whether one of a SQL Server's hourly database lists newer than <c>$2</c> holds the name <c>$3</c> exactly, for server
-    /// <c>$1</c>. The hourly lists are the newest list at or before each of <c>$4</c> points one hour apart, counted forward
-    /// from <c>$2</c>. Each point is one backward probe of <c>idx_database_states_server_time_cover</c> and each list one range read of it, so
-    /// the cost is bounded by the points and the size of one list, not by how often the lists are collected.
+    /// <c>$1</c>, over <c>$4</c> hourly points from <c>$2</c>. Cost is bounded by the points and one list's size, not the collection rate.
     /// </summary>
     public const string SeenSql = @"
 SELECT EXISTS (
@@ -156,8 +141,8 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// The read itself, for one resolved server: null for no list, empty for a list without the name, else the newest list's
-    /// spellings of it plus the given spelling when an earlier hourly list holds it. The time is the newest list's. Each statement has
+    /// The read for one resolved server: null for no list, empty for a list without the name, else the newest list's
+    /// spellings plus the given spelling when an earlier hourly list holds it. Each statement has
     /// <paramref name="lookupDeadline"/>, <see cref="McpDatabaseNameFilter.LookupDeadline"/> when none is given.
     /// </summary>
     internal static async Task<McpDatabaseNameLookup?> CandidatesAsync(

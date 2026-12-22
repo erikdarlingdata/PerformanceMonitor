@@ -12,23 +12,16 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The window the next Query Store backfill slice uses on each server, shared by both products' workers so they
-/// size a slice by the same rule (#4771). A server whose hour-wide slices die at the command timeout digs in
-/// narrower chunks until one fits (<see cref="QueryStoreBackfillState.AdaptiveSpan"/>, #2111): each failed slice
-/// halves the server's span, floored at <see cref="QueryStoreBackfillState.MinAdaptiveSpan"/>.
-///
-/// <para>A completed slice keeps the span that just worked. It used to send the server straight back to the full
-/// hour, so a database whose 30-minute slice fit but whose 60-minute slice did not ran 60 (timed out), 30, 60
-/// (timed out), 30 and so on, a full command-timeout read wasted on every other tick. Now the span stays where it
-/// fit, and only a run of <see cref="QueryStoreBackfillState.WidenAfterConsecutiveSuccesses"/> completed slices
-/// widens it by one halving step, never above <see cref="QueryStoreBackfillState.MaxSliceSpan"/>, so a server that
-/// has recovered still works its way back to the full width.</para>
-///
-/// <para>Per server, not per database, for the reason <see cref="QueryStoreBackfillFailureLedger"/> gives: a command
-/// timeout usually means the whole server is loaded, and sizing the slice per database would add timed-out
-/// queries against a server that is already struggling. In memory on purpose, like the ledger: a restart forgets
-/// it and costs one full-width slice. Thread-safe for symmetry with the ledger, though each worker is
-/// single-threaded today.</para>
+/// The window the next Query Store backfill slice uses on each server, shared by both products' workers (#4771). A
+/// server whose hour-wide slices die at the command timeout digs in narrower chunks until one fits
+/// (<see cref="QueryStoreBackfillState.AdaptiveSpan"/>, #2111): each failed slice halves the server's span, floored at
+/// <see cref="QueryStoreBackfillState.MinAdaptiveSpan"/>.
+/// <para>A completed slice keeps the span that worked, so a database whose 30-minute slice fits and 60-minute slice
+/// does not does not waste a command-timeout read every other tick. A run of
+/// <see cref="QueryStoreBackfillState.WidenAfterConsecutiveSuccesses"/> completed slices widens it by one halving step,
+/// never above <see cref="QueryStoreBackfillState.MaxSliceSpan"/>.</para>
+/// <para>Per server, not per database, for the reason <see cref="QueryStoreBackfillFailureLedger"/> gives. In memory,
+/// a restart costs one full-width slice. Thread-safe for symmetry with the ledger.</para>
 /// </summary>
 public sealed class QueryStoreBackfillSliceSpans
 {

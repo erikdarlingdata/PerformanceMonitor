@@ -14,37 +14,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// A thread-safe cache of what the <c>v_{table}</c> archive views return for a watermark read. The caller
-/// reads the live table every cycle and combines it with the cached archive value (the greater maximum, the
-/// lesser minimum), so rows the archive-and-reset moved into Parquet still count.
-///
-/// <para><b>Why it exists.</b> Without it every cycle would scan the Parquet files. The view's answer
-/// cannot change within a generation except by live rows being added, which the live read sees on its own,
-/// because Parquet files only change when <see cref="Database.DuckDbInitializer"/> rebuilds the views.</para>
-///
-/// <para><b>Bounded.</b> A key names the read (table, column), never a moving bound such as a
-/// collection-time floor, so there is one entry per key and each is overwritten in place. A read whose
-/// answer depends on a slowly moving bound (the per-database floored read) carries that bound's bucket as
-/// the entry's <c>variant</c> rather than in the key: a new bucket overwrites the entry instead of adding
-/// one.</para>
-///
-/// <para><b>The generation rule.</b> Each entry stores the
-/// <see cref="Database.DuckDbInitializer.ArchiveViewGeneration"/> it was read in, and is reused only while
-/// the current generation is equal. The generation is sampled BEFORE the view is queried, so a rebuild that
-/// lands mid-read leaves a stale-tagged entry that the next call re-reads rather than trusts. A null value
-/// is a valid cached answer ("the archive holds nothing for this key"). A read that finishes after a newer
-/// generation's entry landed never overwrites it.</para>
-///
-/// <para><b>Single flight (#5377).</b> Concurrent first callers for one key (one generation, one variant)
-/// share ONE read: the first runs it and the rest await its result. Without that, a cold generation made
-/// every per-database caller of a table start its own whole-archive scan at once. A joiner leaves on its own
-/// token without disturbing the read; if the read itself is abandoned because ITS caller was cancelled, each
-/// remaining joiner retries (one of them runs the read again) rather than inheriting that caller's
-/// cancellation. A read that fails for any other reason fails every joiner with the same exception and
-/// stores nothing, so the next call tries again. A caller that finds an OLDER generation's read still in
-/// flight takes the flight over, so a newly bumped generation costs one read, not one per caller.</para>
-///
-/// <para>One instance lives on each <c>RemoteCollectorService</c>, which the app creates once.</para>
+/// Thread-safe cache of the <c>v_{table}</c> archive views' watermark values. The caller reads the live table every cycle and combines it
+/// with the cached value, so rows moved into Parquet still count. Parquet changes only when <see cref="Database.DuckDbInitializer"/>
+/// rebuilds the views. A key names the read, never a moving bound, which is the entry's <c>variant</c> instead.
+/// <para>An entry is reused only while its <see cref="Database.DuckDbInitializer.ArchiveViewGeneration"/> is current. The generation is
+/// sampled BEFORE the view is queried, so a mid-read rebuild leaves a stale tag. Null is a valid cached value. An older read never
+/// overwrites a newer generation's entry.</para>
+/// <para>Single flight (#5377): concurrent first callers for one key, generation and variant share one read. A joiner leaves on its own
+/// token without disturbing it. If the read's own caller cancels, joiners retry. Any other failure fails every joiner and stores nothing.
+/// A caller finding an OLDER generation's flight takes it over.</para>
+/// <para>One instance per <c>RemoteCollectorService</c>.</para>
 /// </summary>
 internal sealed class ArchiveWatermarkCache
 {
@@ -61,12 +40,10 @@ internal sealed class ArchiveWatermarkCache
     }
 
     /// <summary>
-    /// Returns the cached view result for <paramref name="key"/> when it was read in
-    /// <paramref name="generation"/> (and with <paramref name="variant"/>); otherwise runs
-    /// <paramref name="readView"/> once however many callers ask at the same time, stores its result and
-    /// returns it. An exception from <paramref name="readView"/> propagates and stores nothing.
-    /// <paramref name="cancellationToken"/> bounds only this caller's wait for a read another caller is
-    /// running; <paramref name="readView"/> carries whatever token the running caller wants.
+    /// Returns the cached view result for <paramref name="key"/> when it was read in <paramref name="generation"/> (and with
+    /// <paramref name="variant"/>), otherwise runs <paramref name="readView"/> once however many callers ask at once, stores its result and
+    /// returns it. An exception from <paramref name="readView"/> propagates and stores nothing. <paramref name="cancellationToken"/> bounds
+    /// only this caller's wait for another caller's read, and <paramref name="readView"/> carries whatever token the running caller wants.
     /// </summary>
     internal async Task<object?> GetOrReadAsync(
         string key, long generation, Func<Task<object?>> readView,
@@ -120,6 +97,13 @@ internal sealed class ArchiveWatermarkCache
             }
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="key"/> holds a value read in <paramref name="generation"/> with <paramref name="variant"/>, so
+    /// <see cref="GetOrReadAsync"/> would answer it without a read (#12229).
+    /// </summary>
+    internal bool IsCurrent(string key, long generation, long variant = 0) =>
+        _entries.TryGetValue(key, out var entry) && entry.Generation == generation && entry.Variant == variant;
 
     private async Task<object?> RunFlightAsync(
         string key, long generation, long variant, Flight flight, Func<Task<object?>> readView)

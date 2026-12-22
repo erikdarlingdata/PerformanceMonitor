@@ -18,28 +18,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The rolling pre-aggregate of <c>collect.plan_regression_daily</c> (#9225): the sums of whole blocks of days at the grain the
-/// PLAN_REGRESSION read already groups by (database, query, plan, replica, plan hash), kept by the same builder that keeps the
-/// daily rows. The read takes a whole block where it took <see cref="BlockDays"/> sets of daily rows, and the daily rows only for the days
-/// at the edges of its window. The daily rows stay the source and the fallback: a store with no block, a missing table or a block
-/// that is not valid reads exactly as it did before.
-///
-/// <para><b>Why <see cref="BlockDays"/> is 4.</b> The read's window is the 14 days before the analysis window plus the day the edge falls
-/// in, so up to 15 days, and an anchored read's first day moves with its as_of, so the blocks cannot line up with the window. Blocks are
-/// aligned to a fixed day number (<see cref="BlockStart"/>), and a window of 15 days always holds at least three whole blocks of 4
-/// (a block of 5 only guarantees two, a block of 7 only one). The worst case reads 3 block sets and 3 loose days where it read 15 day sets;
-/// the average window reads about 6. A longer block saves less on the edges, a shorter one saves less in the middle.</para>
-///
-/// <para><b>Validity.</b> A block row set is the sum of the daily rows of its days, and it is stamped (<c>day_seqs</c>) with each day's
-/// <c>built_seq</c> at the moment it was summed. It is valid only while every one of its days is still a whole build
-/// (<c>built_seq = late_seq</c>) and still carries the <c>built_seq</c> the block was summed from: a late row moves <c>late_seq</c>, and
-/// the day's rebuild stamps a new <c>built_seq</c>, so either one makes the block stale until the next pass sums it again. This is the
-/// rule <c>plan_regression_daily_built</c> applies to a day, applied to a block of days. Only whole days count, so a block never holds an
-/// open day.</para>
-///
-/// <para><b>Same values.</b> The call count and the CPU and duration totals are sums of the same numerics, the last execution is the
-/// maximum, the forced flag is a boolean or and the failure count a maximum. The rows figure keeps the daily rule: it is NULL when any day
-/// of the plan has none, so a block's figure is NULL exactly when one of its days' is.</para>
+/// The rolling pre-aggregate of <c>collect.plan_regression_daily</c> (#9225): sums of <see cref="BlockDays"/>-day blocks at the
+/// PLAN_REGRESSION grain. The read uses whole blocks and daily rows for window edges. Daily rows stay the source and fallback.
+/// <para>Size 4 so a 15-day window, which cannot align to fixed blocks (<see cref="BlockStart"/>), holds at least three.</para>
+/// <para>A block is stamped with each day's <c>built_seq</c> and is valid only while every day is a whole build
+/// (<c>built_seq = late_seq</c>) with that seq, so late rows or rebuilds make it stale and an open day never counts.</para>
+/// <para>Counts and totals are sums, last execution the max, forced a boolean or, failures the max. Rows is NULL when any day's is.</para>
 /// </summary>
 public static class PlanRegressionBlock
 {
@@ -64,9 +48,8 @@ public static class PlanRegressionBlock
     private const int CommandTimeoutSeconds = PlanRegressionDaily.BuildStatementTimeoutSeconds + 30;
 
     /// <summary>
-    /// The two tables as the V295 rung runs them. Idempotent and empty when created: no data moves, the builder fills the blocks as it
-    /// runs. Editing this text edits a shipped rung: add a new rung instead. The column types follow <c>plan_regression_daily</c>, whose
-    /// sums are numeric.
+    /// The two tables as the V295 rung runs them. Idempotent and empty when created, so the builder fills the blocks. Editing this text edits a shipped rung, so
+    /// add a new rung instead. Column types follow <c>plan_regression_daily</c>, whose sums are numeric.
     /// </summary>
     public const string CreateSql = @"
 /* V295 (#9225): the rolling pre-aggregate of collect.plan_regression_daily, blocks of whole days at the grain the PLAN_REGRESSION read
@@ -108,11 +91,10 @@ CREATE TABLE IF NOT EXISTS collect.plan_regression_block_built
     public static DateOnly BlockStart(DateOnly day) => day.AddDays(-(day.DayNumber % BlockDays));
 
     /// <summary>
-    /// The blocks due now. $1 the first block start (date), $2 the last (date), $3 the cap. A block is due when all of its
-    /// <see cref="BlockDays"/> days are whole valid builds, at or after the day the server's coverage claim starts, and the block has no stamp or its stamp
-    /// no longer equals the days' <c>built_seq</c>. Blocks never summed first, then the oldest stamp, then the newest block. This one
-    /// statement is also the backfill of an existing store: its complete blocks have no stamp, so they are due, <see cref="MaxBuildsPerTick"/>
-    /// at a time.
+    /// The blocks due now. $1 the first block start (date), $2 the last (date), $3 the cap. A block is due when all of its <see cref="BlockDays"/> days are
+    /// whole valid builds at or after the day the server's coverage claim starts, and the block has no stamp or its stamp differs from the days'
+    /// <c>built_seq</c>. Order: never summed first, then oldest stamp, then newest block. This statement is also the backfill of an existing store,
+    /// <see cref="MaxBuildsPerTick"/> at a time.
     /// </summary>
     public static readonly string PlanSql = $@"
 WITH s AS
@@ -173,9 +155,8 @@ WHERE server_id = $1::integer
 AND   block_start = $2::date;";
 
     /// <summary>
-    /// Sums one block from the daily rows of its days. $1 server_id, $2 block start. Returns the rows inserted. The grain is the unique key
-    /// of <c>plan_regression_daily</c> without its day, so a plan that ran on several of the days is one row. The rows figure is NULL
-    /// when any day's row has none, the rule the read's <c>plan_agg</c> applies across days.
+    /// Sums one block from the daily rows of its days. $1 server_id, $2 block start. Returns the rows inserted. The grain is the unique key of
+    /// <c>plan_regression_daily</c> without its day. The rows figure is NULL when any day's row has none, the rule the read's <c>plan_agg</c> applies across days.
     /// </summary>
     public static readonly string BuildBlockSql = $@"
 WITH built AS
@@ -222,9 +203,8 @@ RETURNING server_id, block_start;";
     public const string GcBlockSql = DeleteBlockSql;
 
     /// <summary>
-    /// The blocks the PLAN_REGRESSION read may take, as a list of block starts. $1 server_id, $2 the window's day-aligned start. A block is valid
-    /// when each of its days is still a whole build and still carries the <c>built_seq</c> the block was summed from. The read runs this in
-    /// the snapshot of the built-days read and the daily read, so the stamp, the sums and the days are one view.
+    /// The blocks the PLAN_REGRESSION read may take, as block starts. $1 server_id, $2 the window's day-aligned start. A block is valid when each of its days
+    /// is still a whole build carrying the <c>built_seq</c> the block was summed from. The read runs this in the snapshot of the built-days and daily reads.
     /// </summary>
     public static readonly string ValidBlocksSql = $@"
 SELECT k.block_start
@@ -244,9 +224,8 @@ ORDER BY k.block_start;";
     public readonly record struct BlockStepResult(int Built, int Skipped, int Failed, int Removed);
 
     /// <summary>
-    /// Which blocks the read takes and which days it still reads from the daily rows. A block is taken only when every one of its days is a
-    /// whole built day in <paramref name="builtDays"/> (the list the read already filtered: valid, past the coverage claim and, for an anchored
-    /// read, whole by its end), so a block never reaches a day the read would not take from the totals. The days the blocks cover leave the daily list.
+    /// Which blocks the read takes and which days it still reads from the daily rows. A block is taken only when every one of its days is a whole built day in
+    /// <paramref name="builtDays"/> (already filtered: valid, past the coverage claim, whole by an anchored read's end). The days the blocks cover leave the daily list.
     /// </summary>
     public static (List<DateOnly> Blocks, List<DateOnly> Days) Select(
         IReadOnlyList<PlanRegressionDaily.BuiltDay> builtDays, IReadOnlyCollection<DateOnly> validBlocks)
@@ -271,9 +250,8 @@ ORDER BY k.block_start;";
     }
 
     /// <summary>
-    /// Reads the valid block starts inside a savepoint of <paramref name="transaction"/>: a failed read (a store whose rung has not run
-    /// has no stamp table, or a timeout) rolls back to the savepoint and answers with none, so the read goes on with the daily rows as it did
-    /// before blocks existed and the snapshot is not aborted. A cancelled pass is not swallowed.
+    /// Reads the valid block starts inside a savepoint of <paramref name="transaction"/>. A failed read (no stamp table before the rung, or a timeout) rolls back
+    /// to the savepoint and answers none, so the read uses the daily rows and the snapshot is not aborted. A cancelled pass is not swallowed.
     /// </summary>
     public static async Task<List<DateOnly>> ReadValidBlocksAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime windowFloor, int commandTimeoutSeconds,
@@ -311,9 +289,9 @@ ORDER BY k.block_start;";
     }
 
     /// <summary>
-    /// Sums one block under the server's advisory lock, in one transaction: rechecks that its days are whole valid builds and reads their
-    /// <c>built_seq</c>, clears the block's rows, sums the days, stamps the block. Returns the rows inserted, or null when the lock was not free
-    /// or a day stopped being a whole valid build since the plan (the next pass plans it again).
+    /// Sums one block under the server's advisory lock, in one transaction: rechecks that its days are whole valid builds and reads their <c>built_seq</c>,
+    /// clears the block's rows, sums the days, stamps the block. Returns the rows inserted, or null when the lock was busy or a day stopped being a whole
+    /// valid build since the plan.
     /// </summary>
     public static async Task<long?> BuildBlockAsync(
         NpgsqlConnection connection, int serverId, DateOnly blockStart, DateTime nowUtc, CancellationToken cancellationToken)
@@ -381,9 +359,8 @@ ORDER BY k.block_start;";
     }
 
     /// <summary>
-    /// The block half of a builder tick: removes the expired blocks, then sums the blocks that are due (<see cref="PlanSql"/>) while
-    /// <paramref name="elapsed"/> is under <see cref="PlanRegressionDaily.MaxTickDuration"/>. A failed block is logged and the tick goes on: the daily rows
-    /// are the source and the fallback, so a block that is not summed costs the read nothing but the gain.
+    /// The block half of a builder tick: removes expired blocks, then sums the due blocks (<see cref="PlanSql"/>) while <paramref name="elapsed"/> is under
+    /// <see cref="PlanRegressionDaily.MaxTickDuration"/>. A failed block is logged and the tick goes on, since the daily rows are the fallback.
     /// </summary>
     public static async Task<BlockStepResult> RunStepAsync(
         NpgsqlConnection connection, DateTime nowUtc, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken)

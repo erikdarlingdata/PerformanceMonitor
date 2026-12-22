@@ -127,7 +127,7 @@ public sealed class PersonalTokenRungTests
         }
 
         /* The unmodified probed row of the fully migrated store maps to the build's own top, whatever rung that is. */
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, probed)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, probed)!);
 
         Assert.True((bool)sentinels[ordinal]);
         Assert.Equal(PersonalTokenSchema.Version, (int)method.Invoke(null, sentinels)!);

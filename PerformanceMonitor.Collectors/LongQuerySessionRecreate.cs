@@ -20,22 +20,18 @@ namespace PerformanceMonitor.Collectors;
 public sealed record LongQuerySessionRecreateRequest(string? DatabaseName, long CurrentLimit);
 
 /// <summary>
-/// #8146: a session keeps the <c>max_events_limit</c> it was created with, so a raised setting never reaches a long-query
-/// session that already runs. The long-query read knows the live limit, and when it is below the setting the read asks the
-/// host to recreate the session. Only this install's own long-query session is ever recreated: the deadlock and
-/// blocked-process sessions are shared by name with other installs, so they are never dropped or altered for this.
+/// #8146: a session keeps the <c>max_events_limit</c> it was created with, so a raised setting never reaches a running
+/// long-query session. The read knows the live limit and asks the host to recreate the session when it is below the
+/// setting. Only this install's own long-query session is recreated: the deadlock and blocked-process sessions are shared
+/// by name with other installs.
 /// </summary>
 public static class LongQuerySessionRecreate
 {
     /// <summary>
-    /// Stages a recreate request with the item (<see cref="CollectorContext.StagedItemSessionRecreate"/>) when the session runs
-    /// and its limit is above 0 and below the setting. Staged, not applied: the host recreates the session only after this
-    /// item's rows were written, so the events just read are stored before the session that held them is dropped.
-    ///
-    /// <para>A session that does not run asks for nothing. The position fragment reports 1000 for the limit of a session it
-    /// cannot find (<see cref="RingBufferXml"/>), so only <see cref="RingBufferObservation.Created"/>, which comes from the
-    /// running session, tells a real limit from that default. A missing session is the reconcile's to create, in the places it
-    /// creates sessions; a stopped one is started by it and read again. A limit of 0 is no count limit at all.</para>
+    /// Stages a recreate request (<see cref="CollectorContext.StagedItemSessionRecreate"/>) when the session runs with a limit
+    /// above 0 and below the setting. Staged so the host drops the session only after this pass's events are stored.
+    /// <para>A missing session reads as limit 1000 (<see cref="RingBufferXml"/>), so only
+    /// <see cref="RingBufferObservation.Created"/> tells a real limit from that default. A limit of 0 means no count limit.</para>
     /// </summary>
     public static void StageWhenBelowSetting(CollectorContext context, RingBufferObservation observation)
     {
@@ -50,9 +46,8 @@ public static class LongQuerySessionRecreate
 
     /// <summary>
     /// Whether the host may recreate the session a request names: always for the server's session, and on Azure SQL Database
-    /// only in a database the long-query create list keeps after <see cref="XeSessionDatabaseList.Apply"/>. The read list is not
-    /// narrowed by the server's XE session database list, so a database left off it can still hold an older own session; that
-    /// session is left alone, as the list promises.
+    /// only in a database the create list keeps after <see cref="XeSessionDatabaseList.Apply"/>. The read list is not narrowed
+    /// by that list, so a database left off it can still hold an older own session, which is left alone.
     /// </summary>
     public static bool IsOnCreateList(LongQuerySessionRecreateRequest request, IEnumerable<string>? xeSessionDatabases) =>
         request.DatabaseName is not { } database || XeSessionDatabaseList.Apply(new[] { database }, xeSessionDatabases).Count > 0;
@@ -60,11 +55,9 @@ public static class LongQuerySessionRecreate
 
 /// <summary>
 /// #8146: when a recreate of the own long-query session may run, held in memory per server, database and target limit.
-///
-/// <para>An attempt that completed is final for its key for the life of the process: an engine that refuses or ignores the
-/// option leaves the session below the setting, and recreating it again would lose the events that arrive in between, every
-/// time, for nothing. An attempt that failed may run again after <see cref="Interval"/>. A restart starts fresh, and so does a
-/// changed setting value, because the target limit is part of the key.</para>
+/// <para>A completed attempt is final for the process: an engine that refuses or ignores the option stays below the setting,
+/// and recreating again would only lose events. A failed attempt may retry after <see cref="Interval"/>. A changed target
+/// limit starts a new key.</para>
 /// </summary>
 public sealed class LongQuerySessionRecreateThrottle
 {

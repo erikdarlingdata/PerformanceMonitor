@@ -16,9 +16,8 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects server memory statistics via the shared <see cref="MemoryStatsCollector"/>
-    /// definition (on-prem vs. Azure SQL DB variants, incl. the #857 elastic-pool schedulers
-    /// skip, live there — the cross-SKU parity contract).
+    /// Collects server memory statistics via the shared <see cref="MemoryStatsCollector"/> definition, which holds the on-prem and
+    /// Azure SQL DB variants and the elastic-pool schedulers skip (#857).
     /// </summary>
     private Task<int> CollectMemoryStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(MemoryStatsCollector.Instance, server, cancellationToken);
@@ -30,9 +29,8 @@ public partial class RemoteCollectorService
         => RunCollectorDefinitionAsync(MemoryClerksCollector.Instance, server, cancellationToken);
 
     /// <summary>
-    /// Collects memory pressure notifications via the shared
-    /// <see cref="MemoryPressureEventsCollector"/> definition (not applicable on Azure SQL DB —
-    /// the definition's AppliesTo skips the cycle; watermark dedup lives there too).
+    /// Collects memory pressure notifications via the shared <see cref="MemoryPressureEventsCollector"/> definition. Not applicable
+    /// on Azure SQL DB: the definition's AppliesTo skips the cycle.
     /// </summary>
     private Task<int> CollectMemoryPressureEventsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(MemoryPressureEventsCollector.Instance, server, cancellationToken);

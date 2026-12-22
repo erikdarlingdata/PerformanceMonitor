@@ -18,11 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8789: the collector's write of one cycle's over-cap sightings, with the trim's limits filled in. The write leaves out the new
-/// rows the sweep's trim would drop in the same pass, so it needs the pending cap and the per-pass drop limit the trim uses
+/// #8789: the collector's write of one cycle's over-cap sightings, with the trim's limits filled in. The write skips new rows the sweep's trim
+/// would drop in the same pass, so it needs the pending cap and the per-pass drop limit
 /// (<see cref="OversizedPlanBacklogSweep.PendingRowsPerServerCap"/>, <see cref="OversizedPlanBacklogSweep.MaxRowsDroppedPerServerPerTick"/>).
-/// This is the only place that reads them for the collector, so the collector runner stays free of the sweep: it records sightings
-/// and never fetches.
+/// It is the one place that reads them for the collector, which records sightings and never fetches.
 /// </summary>
 internal static class OversizedPlanBacklogIntake
 {

@@ -9,13 +9,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Times each fact collector of one analysis pass (#9195). The pass awaits its collectors one after another, and a field
-/// log could only say the whole pass was slow (get_analysis_facts took 8.5 s), never which collectors the time went to.
-/// Each collector gets one Debug line with its own elapsed time, and a pass that takes longer than
-/// <see cref="SlowPassThreshold"/> gets one Info line naming its three slowest collectors, which is the line a default-level
-/// log carries. Nothing here runs collectors concurrently or touches what they read. A compare runs one collector beside
-/// the others of its pass (#9994), so the timings are kept under a lock. The anomaly detector times its parts the same way
-/// (#11246), under its own pass name, part word and log source.
+/// Times each fact collector of one analysis pass (#9195). Each gets one Debug line with its elapsed time, and a pass longer than
+/// <see cref="SlowPassThreshold"/> gets one Info line naming its three slowest. Timings are kept under a lock because a compare
+/// runs one collector beside the others (#9994). The anomaly detector times its parts the same way (#11246).
 /// </summary>
 internal sealed class CollectorPassTimer
 {

@@ -4,9 +4,8 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Maps a PostgreSQL data type name (as Npgsql's GetDataTypeName reports it) to the DuckDB
-/// column type the exporter writes. Anything not in the map fails loudly, naming the column,
-/// rather than silently guessing.
+/// Maps a PostgreSQL data type name (as Npgsql's GetDataTypeName reports it) to the DuckDB column type the exporter writes.
+/// A type not in the map fails loudly, naming the column.
 /// </summary>
 public static partial class DuckDbTypeMapper
 {

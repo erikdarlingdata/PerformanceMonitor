@@ -13,16 +13,12 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8219: two charts that stack when the tab is tall enough for both and sit side by side when it is not (Current Waits at
-/// Lite's 900x600 minimum, where the tab has about 377 high and two stacked charts need about 460).
+/// #8219: two charts that stack when the tab is tall enough for both and sit side by side when it is not.
 /// </summary>
 /// <remarks>
-/// The tab's Grid has two columns, a banner row (0), a first-chart row (1), a second-chart row (2) and a note row (3), each
-/// card spanning both columns when stacked. The Grid's XAML <see cref="FrameworkElement.MinHeight"/> is the height one chart row
-/// needs with the banner and note; the stacked layout needs the second row's own minimum
-/// (<see cref="ChartLayout.MinPlotHeight"/>) on top of it. The mode is chosen from the scroll viewer's own height on every
-/// resize. Neither mode changes that height (only the content is rearranged, and the vertical scroll bar takes width, not
-/// height), so the choice cannot feed back into itself.
+/// The Grid's XAML <see cref="FrameworkElement.MinHeight"/> is the height one chart row needs with the banner and note. Stacking
+/// needs the second row's own minimum (<see cref="ChartLayout.MinPlotHeight"/>) on top. The mode is chosen from the scroll
+/// viewer's height on every resize. Neither mode changes that height, so the choice cannot feed back into itself.
 /// </remarks>
 public static class ChartPairLayout
 {

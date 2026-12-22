@@ -12,29 +12,17 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// A system-wide single-instance lock for the Darling service (#1581). The field incident: a stray
-/// <c>Service.exe --version</c> fell through into a real startup and spun up a SECOND service instance, which
-/// fought the first over the bundled PostgreSQL shared-memory segment and the MCP/web ports — a ~7.5-hour
-/// outage. This guard is the defense-in-depth backstop (the arg handling in <see cref="DarlingCliCommands"/>
-/// stops the specific <c>--version</c> path; this stops ANY second invocation that reaches startup): acquire a
-/// named mutex BEFORE running the host (which is what touches Postgres); if another instance already holds it,
-/// the caller logs and exits without starting.
+/// A system-wide single-instance lock for the Darling service (#1581): a second instance fights the first over the bundled
+/// PostgreSQL shared memory and the MCP/web ports. Acquired BEFORE the host runs, and a caller that finds it held logs and exits.
 ///
-/// <para>The production name is <see cref="ServiceMutexName"/> in the <c>Global\</c> namespace so it spans
-/// terminal-services sessions — the service runs in session 0 and an interactive <c>Service.exe</c> run (the
-/// incident) is in the user session, so a session-local (<c>Local\</c>) mutex would NOT collide. Creating a
-/// <c>Global\</c> object needs <c>SeCreateGlobalPrivilege</c>, which the service account and elevated consoles
-/// hold; tests pass a <c>Local\</c> name to stay permission-independent.</para>
+/// <para>The name is <see cref="ServiceMutexName"/> in <c>Global\</c>, because the service runs in session 0 and an interactive run
+/// does not. Creating it needs <c>SeCreateGlobalPrivilege</c> (the service account and elevated consoles). Tests pass a <c>Local\</c>
+/// name.</para>
 ///
-/// <para>An <see cref="AbandonedMutexException"/> (a previous instance crashed or was force-killed without a
-/// clean shutdown) is treated as acquired, with <see cref="WasAbandoned"/> set so the caller warns — a stale
-/// abandoned mutex must never wedge every future start. The owning instance releases the mutex on graceful
-/// shutdown (<see cref="Dispose"/>), so a normal SCM stop→start re-acquires cleanly (the SCM serializes the two
-/// processes, and each start is a fresh process).</para>
+/// <para>An <see cref="AbandonedMutexException"/> (crashed or killed owner) counts as acquired, with <see cref="WasAbandoned"/> set so
+/// the caller warns. <see cref="Dispose"/> releases it.</para>
 ///
-/// <para>Windows-guarded by the CALLER (<c>OperatingSystem.IsWindows()</c>), matching how the codebase gates
-/// Windows-only behavior: the <c>Global\</c> namespace and the managed-Postgres shared-memory fight are Windows
-/// concerns, and the managed bootstrap already fail-closes on non-Windows.</para>
+/// <para>The CALLER gates it with <c>OperatingSystem.IsWindows()</c>.</para>
 /// </summary>
 internal sealed class SingleInstanceGuard : IDisposable
 {
@@ -59,11 +47,10 @@ internal sealed class SingleInstanceGuard : IDisposable
     public bool WasAbandoned { get; private set; }
 
     /// <summary>
-    /// Attempts to become the single running instance under <paramref name="mutexName"/>. Never throws for the
-    /// expected "already held" / "abandoned" outcomes — inspect <see cref="Owns"/> / <see cref="WasAbandoned"/>.
-    /// Must be paired with <see cref="Dispose"/> on the SAME thread (a mutex has thread affinity — the acquiring
-    /// thread must release it), which the caller satisfies by disposing in the finally around the blocking
-    /// <c>host.Run()</c>.
+    /// Attempts to become the single running instance under <paramref name="mutexName"/>. It never throws for the expected
+    /// "already held" or "abandoned" outcomes, so inspect <see cref="Owns"/> and <see cref="WasAbandoned"/>. Pair it with
+    /// <see cref="Dispose"/> on the SAME thread (a mutex has thread affinity), which the caller satisfies by disposing in the
+    /// finally around the blocking <c>host.Run()</c>.
     /// </summary>
     public static SingleInstanceGuard TryAcquire(string mutexName)
     {

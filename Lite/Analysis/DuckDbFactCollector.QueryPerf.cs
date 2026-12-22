@@ -35,14 +35,11 @@ ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
 
     /// <summary>
-    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection:
-    /// the first row inside the window that the read covers. Lite has no query or procedure rollup, so the family reads the window from
-    /// <c>v_query_stats</c> or <c>v_procedure_stats</c> through <c>PlanArchiveReadAsync</c> (hot table and archived months together), and the
-    /// minimum reads the same relation under the same plan the family's read uses (<paramref name="plan"/> null when the family already named
-    /// the one relation it reads). A read that fails claims nothing: the family's own read reports
-    /// its own failures. The read filters <c>collection_time</c> at or after <see cref="AnalysisContext.TimeRangeStart"/>, so a family
-    /// whose plan lists archive files (#11634) passes that start as <paramref name="readsFrom"/> and the read opens only the files that
-    /// can hold it.
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its read, on its own connection:
+    /// the first row inside the window. Lite has no query or procedure rollup, so this reads the same relation under the same plan as the
+    /// family's read (<paramref name="plan"/> null when the family named the one relation it reads). A read that fails claims nothing. The read
+    /// filters <c>collection_time</c> at or after <see cref="AnalysisContext.TimeRangeStart"/>, so a family whose plan lists archive files (#11634)
+    /// passes that start as <paramref name="readsFrom"/> to open only the files that can hold it.
     /// </summary>
     private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan? plan, AnalysisContext context, string family, string relation, DateTime? readsFrom = null)
     {
@@ -75,7 +72,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
     /// <summary>#11634: the archive window of a fact read over <c>v_query_stats</c> whose every view reference filters <c>collection_time</c> at or after
     /// the analysis window's start. The plan opts in to the files cut, and each statement passes that start to <see cref="ArchiveReadPlan.Apply"/>.</summary>
     private ArchiveWindow QueryStatsWindow(AnalysisContext context) =>
-        new("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: QueryStatsPruneFilesForTests);
+        new(FactArchiveSpans.QueryStats.Table, FactArchiveSpans.QueryStats.Column, context.TimeRangeStart, PruneFiles: QueryStatsPruneFilesForTests);
 
     /// <summary>#11657: the plan of a read of <c>v_query_stats</c> by <paramref name="family"/> (<see cref="QueryStatsWindow"/>), noted for the pass's
     /// slow line, which says how many archive files the read kept.</summary>
@@ -247,11 +244,9 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
     }
 
     /// <summary>
-    /// Detects parameter-sensitive cached plans: a single query_plan_hash whose
-    /// per-execution worker time varies wildly — one plan serving very different
-    /// parameter values. Emits one aggregate PARAMETER_SENSITIVITY fact.
-    /// Note min_*/max_* are cumulative over the plan's cached lifetime, so the
-    /// finding means "this plan, active now, has a history of widely varying cost".
+    /// Detects parameter-sensitive cached plans: a single query_plan_hash whose per-execution worker time varies wildly. Emits one aggregate
+    /// PARAMETER_SENSITIVITY fact. min_*/max_* are cumulative over the plan's cached lifetime, so the finding means "this plan, active now,
+    /// has a history of widely varying cost".
     /// </summary>
     private async Task CollectParameterSensitivityFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -473,12 +468,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#9888: true when the rows came from the kept result of an earlier read, so no statement ran.</summary>
         public bool FromKeep;
 
-        /// <summary>#9994: true when a read through the kept buckets found more to build than a compare builds under its gate (the larger of one build hold's rows and the pre-fit hold budget) and returned no rows: the compare answers through the keyed read.</summary>
-        public bool BuildTooLarge;
-
-        /// <summary>#9994: why a read through the kept buckets returned no rows (a day past the row cap, the hold budget, an abandoned read, an edge cap), set with <see cref="BuildTooLarge"/> and logged.</summary>
-        public string? BucketLeftReason;
-
         /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
         public int KeepHitsSincePreviousStatement;
 
@@ -486,17 +475,41 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         public FirstBatchPricing? FirstBatch;
 
         /// <summary>
-        /// #9994: on a window of a compare whose failures came from the compare's one read of both windows, how long the pass waited for
-        /// that read. The pass ran no statement for them, so <see cref="Statement"/>, <see cref="Wait"/> and <see cref="Held"/> stay zero.
-        /// Null on a read the pass made itself.
+        /// #9994: on a window of a compare whose failures came from the compare's one read of both windows, how long the pass waited for that read.
+        /// <see cref="Statement"/>, <see cref="Wait"/> and <see cref="Held"/> stay zero. Null on a read the pass made itself.
         /// </summary>
         public TimeSpan? WaitedForCompareFailures;
+
+        /// <summary>#11246: on a cost read that ran, the time before its first hold that no lock covers: the text files' id bounds and the derived files' bounds, read ahead of the holds.</summary>
+        public TimeSpan BeforeRead;
+
+        /// <summary>#12229: the archive footers <see cref="BeforeRead"/> read for the text files' id bounds. 0 when every file had its ranges kept.</summary>
+        public int BeforeFooters;
+
+        /// <summary>#12229: the part of <see cref="BeforeRead"/> the text files' footer read took.</summary>
+        public TimeSpan BeforeFootersTime;
+
+        /// <summary>#11246: on a read by day, its time in all less its holds' lock waits and statements: the day map, the day files' listing, bounds and sums, and the merging of the holds' rows. No store lock covers any of it.</summary>
+        public TimeSpan OutsideHolds;
+
+        /// <summary>#11246: the part of <see cref="OutsideHolds"/> before the first hold: the day map and the day files' listing and bounds.</summary>
+        public TimeSpan DayFilesPrepare;
+
+        /// <summary>#11246: the part of <see cref="OutsideHolds"/> that reads the day files' rows and sums them in the engine.</summary>
+        public TimeSpan DayFileSums;
     }
 
     /// <summary>
-    /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the
-    /// estimate is priced from), the estimated hold (the time held before the statement plus the statement's estimate, per row) and the
-    /// first hold's actual time. The estimate is scaled by <c>PriceFactor</c> (<see cref="PlanRegressionHoldPrice"/>, 1 or more).
+    /// #11246: how the plan regression pass's own time divides, on its thread: the window resolve, the failures (<c>FailuresPart</c> says whether
+    /// the pass read them itself, waited for the read beside its cost read, or waited for a compare's one read of both windows), the cost read,
+    /// and the plan check.
+    /// </summary>
+    internal readonly record struct PlanRegressionPassParts(TimeSpan WindowResolve, TimeSpan Failures, string FailuresPart, TimeSpan CostWall);
+
+    /// <summary>
+    /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the estimate is
+    /// priced from), the estimated hold and the actual first hold. The estimate is scaled by <c>PriceFactor</c>
+    /// (<see cref="PlanRegressionHoldPrice"/>, 1 or more).
     /// </summary>
     internal readonly record struct FirstBatchPricing(long ListedRows, TimeSpan EstimatedHold, TimeSpan ActualHold, double PriceFactor = 1.0);
 
@@ -522,27 +535,47 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     internal TimeSpan? PlanRegressionHoldTargetForTests { get; set; }
 
     /// <summary>
-    /// #9195, #9353: one Information line when the plan regression pass took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
-    /// with the time split between its steps: the archive read plan, each statement (its read lock wait, its own time and its rows),
-    /// the longest single hold of the read lock, and the plan check that follows once the lock is let go with the plan fetches it
-    /// made. A fast pass logs nothing. Counts and times only. #11657: <paramref name="archiveFiles"/> is the plan's
-    /// <see cref="ArchiveReadPlan.DescribeArchiveFiles"/>, the archive files the pass's read kept, and follows the plan's time.
+    /// #9195, #9353: one Information line when the plan regression pass took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>, with the
+    /// time split between its steps: the archive read plan, each statement (read lock wait, own time, rows), the longest single hold of the
+    /// read lock, and the plan check after the lock is let go. A fast pass logs nothing. Counts and times only. #11657:
+    /// <paramref name="archiveFiles"/> is the plan's <see cref="ArchiveReadPlan.DescribeArchiveFiles"/>.
     /// </summary>
     private static void ReportSlowPlanRegressionPass(
         AnalysisContext context, TimeSpan total, TimeSpan archivePlan, string archiveFiles, PlanRegressionStatementTime failures,
-        PlanRegressionStatementTime cost, TimeSpan verify, int planFetches, DuckDbProfileTrail profiles)
+        PlanRegressionStatementTime cost, TimeSpan verify, int planFetches, DuckDbProfileTrail profiles, PlanRegressionPassParts parts)
     {
         if (total <= ReadLockWaitTally.SlowReadThreshold) return;
 
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
         var longestHold = failures.Held > cost.Held ? failures.Held : cost.Held;
+        /* #11246: what the pass's thread spent, named, so the next timing accounts for the whole: the window's resolve, the archive plan, the failures read
+           (or the wait for the one beside the cost read), the cost read and the plan check. The rest is the pass's own work between them. */
+        var accounted = parts.WindowResolve + archivePlan + parts.Failures + parts.CostWall + verify;
+        var unaccounted = total > accounted ? total - accounted : TimeSpan.Zero;
         AppLogger.Info("DuckDbFactCollector",
             string.Create(CultureInfo.InvariantCulture,
                 $"Plan regression read took {Ms(total)} ms for {context.ServerName} (server {context.ServerId}): archive read plan {Ms(archivePlan)} ms" +
                 $"{(archiveFiles.Length == 0 ? "" : $" (archive files kept: {archiveFiles})")}, " +
                 $"{DescribeFailuresRead(failures)}, " +
                 $"cost read {Ms(cost.Statement)} ms for {cost.Rows} candidates{DescribeCostRead(cost)} (read lock wait {Ms(cost.Wait)} ms), " +
-                $"longest single read lock hold {Ms(longestHold)} ms, plan check {Ms(verify)} ms with {planFetches} plan fetches{profiles.Describe()}"));
+                $"longest single read lock hold {Ms(longestHold)} ms, plan check {Ms(verify)} ms with {planFetches} plan fetches" +
+                $"{DescribePassParts(parts, cost, unaccounted)}{profiles.Describe()}"));
+    }
+
+    /// <summary>
+    /// #11246: the slow line's account of the pass thread's time: the window resolve, the failures read (its wait, when it ran beside the cost
+    /// read), the cost read's wall time with the parts of it no hold covers, and the time no part names.
+    /// </summary>
+    internal static string DescribePassParts(PlanRegressionPassParts parts, PlanRegressionStatementTime cost, TimeSpan unaccounted)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        return string.Create(CultureInfo.InvariantCulture,
+            $", pass thread: window resolve {Ms(parts.WindowResolve)} ms, " +
+            $"{parts.FailuresPart} {Ms(parts.Failures)} ms, " +
+            $"cost read in all {Ms(parts.CostWall)} ms (before its holds {Ms(cost.BeforeRead)} ms" +
+            $"{(cost.BeforeFooters > 0 ? $" of which footer ranges {cost.BeforeFooters} files in {Ms(cost.BeforeFootersTime)} ms" : "")}" +
+            $"{(cost.OutsideHolds > TimeSpan.Zero ? $", outside its holds {Ms(cost.OutsideHolds)} ms of which day files prepared {Ms(cost.DayFilesPrepare)} ms and summed {Ms(cost.DayFileSums)} ms" : "")}), " +
+            $"unaccounted {Ms(unaccounted)} ms");
     }
 
     /// <summary>
@@ -570,14 +603,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         + (cost.Rows == 0 && !cost.FromKeep ? " (found no candidate, so this is the floor of the statement's scan)" : "");
 
     /// <summary>
-    /// Detects plan regressions: a query whose currently-active plan has per-execution
-    /// cost >= 2x the best plan that query is known to perform well with. Emits one
-    /// aggregate PLAN_REGRESSION fact. Sourced from Query Store (v_query_store_stats);
-    /// no fact when Query Store is not enabled on the monitored databases.
-    /// Unlike other collectors this windows on last_execution_time (14-day comparison
-    /// window), NOT collection_time — see plan note.
-    /// #5630/#5631: a candidate whose statement carries OPTION (RECOMPILE), whose newer plan only returns more rows,
-    /// or whose two plans differ in compiled values alone, is dropped before the fact
+    /// Detects plan regressions: a query whose currently-active plan has per-execution cost >= 2x the best plan that query is known to perform
+    /// well with. Emits one aggregate PLAN_REGRESSION fact from Query Store (v_query_store_stats), none when Query Store is not enabled.
+    /// Windows on last_execution_time (14-day comparison window), NOT collection_time. #5630/#5631: a candidate whose statement carries
+    /// OPTION (RECOMPILE), whose newer plan only returns more rows, or whose two plans differ in compiled values alone, is dropped
     /// (<see cref="VerifyPlanRegressionInputsAsync"/>).
     /// </summary>
     internal async Task CollectPlanRegressionFactsAsync(AnalysisContext context, List<Fact> facts)
@@ -590,6 +619,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /* #11246: and what the drill-down takes from this pass, for the same reason. */
         PlanRegressionHandover.Clear(context);
 
+        Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)>? failuresBeside = null;
+        System.Threading.CancellationTokenSource? failuresBesideCancel = null;
         try
         {
             var passStarted = Stopwatch.GetTimestamp();
@@ -603,10 +634,14 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             /* #9957: the cost statement's window first, because the archive plan must be taken for its start: a read whose end is the clock
                ends at the newest row the store holds, so its start is earlier than the context's. */
             var costWindow = await ResolvePlanRegressionCostWindowAsync(context);
+            /* #11246: the window's resolve and the plan are timed apart, so the slow line says which of the two the first of them took. */
+            var windowResolveTime = Stopwatch.GetElapsedTime(passStarted);
             /* #11246: the drill-down of this pass reads the window the fact is scored on, from here on. */
             PlanRegressionHandover.SetWindow(context, costWindow);
-            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", costWindow.ScanStart, PruneFiles: true));
-            var archivePlanTime = Stopwatch.GetElapsedTime(passStarted);
+            var planStarted = Stopwatch.GetTimestamp();
+            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow(FactArchiveSpans.QueryStoreStats.Table, FactArchiveSpans.QueryStoreStats.Column, costWindow.ScanStart, PruneFiles: true));
+            var archivePlanTime = Stopwatch.GetElapsedTime(planStarted);
+            var failuresWall = TimeSpan.Zero;
 
             /* #9994: a window of a compare takes its failures from the compare's one read of both windows, which runs beside the
                compare's cost read, so the window waits here for that one read and makes none of its own. A window with none handed
@@ -616,14 +651,29 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             {
                 failures = handed.Value.Rows;
                 failuresRead.WaitedForCompareFailures = handed.Value.Waited;
+                failuresWall = handed.Value.Waited;
                 failuresRead.Rows = failures.Count;
             }
 
             /* #9353: one lock acquisition and one connection per statement, not one across both. The two reads are independent
                facts, so a write that lands between them changes neither's meaning, and a housekeeping writer waiting on its 5 s
                budget now gets in between the statements instead of waiting out both. */
-            if (handed is null)
+            if (handed is null && context.FamilyParallelism > 1)
             {
+                /* #11246: an on-demand pass starts its own failures read on a thread of its own, beside the cost read, as a compare's one read of both
+                   windows runs beside the compare's cost read. The read needs the plan and nothing the cost read learns, and each of its holds of the
+                   read lock is taken and let go on its thread: nothing here waits for it while a hold is open, so the most holds the pass has open is
+                   two. The pass ends it in its finally, by cancelling and waiting. A scheduled pass reads one statement after the other. */
+                System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
+                failuresBesideCancel = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+                var besideToken = failuresBesideCancel.Token;
+                failuresBeside = Task.Run(() => ReadPlanRegressionFailuresInSlicesAsync(
+                    _duckDb, context, plan, PlanRegressionHoldTargetForTests, BetweenPlanRegressionFailureSlicesForTests,
+                    InPlanRegressionFailuresOwnHoldForTests, token: besideToken));
+            }
+            else if (handed is null)
+            {
+                var failuresStarted = Stopwatch.GetTimestamp();
                 /* #6267: the queries whose timeouts or errors rose. The cost read below counts Regular runs only, so a plan
                    that regresses into timeouts or errors is found here. A failed read costs the failure half only. #11484, #11656: the
                    statement runs over day-aligned slices of collection time, each under a hold of the read lock of its own, so no hold
@@ -642,19 +692,41 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 }
 
                 failuresRead.Rows = failures.Count;
+                failuresWall = Stopwatch.GetElapsedTime(failuresStarted);
             }
 
-            AfterPlanRegressionFailuresReadForTests?.Invoke();
+            if (failuresBeside is null) AfterPlanRegressionFailuresReadForTests?.Invoke();
 
             BeforePlanRegressionCostReadForTests?.Invoke(context);
 
             /* #9994: one window of a compare takes its cost rows from the compare's two-window read, and the second window's
                check follows the first's. The read lock is not held here. */
+            var costStarted = Stopwatch.GetTimestamp();
             await WaitForCompareOverlapAsync(context);
 
             /* #9353: the cost statement is the pass's longest hold of the read lock, so it is read one database at a time. */
             (candidates, costRead) = await ReadPlanRegressionCostAsync(context, plan, costWindow);
             costRead.Rows = candidates.Count;
+            var costWall = Stopwatch.GetElapsedTime(costStarted);
+
+            if (failuresBeside is not null)
+            {
+                /* #11246: the cost read has let go of its last hold, and the failures read is the one thing the pass still waits for. A fault of the
+                   read is reported here, on the pass's own flow, as the serial pass's catch reports it. An abandonment leaves the read to the finally. */
+                var waitStarted = Stopwatch.GetTimestamp();
+                try
+                {
+                    (failures, failuresRead) = await failuresBeside.WaitAsync(context.CancellationToken);
+                }
+                catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
+                {
+                    ReportCollectionFailure(ex, context);
+                }
+
+                failuresBeside = null;
+                failuresRead.Rows = failures.Count;
+                failuresWall = Stopwatch.GetElapsedTime(waitStarted);
+            }
 
             /* #9888: a read that found nothing raises no fact, so the reply carries the floor of its scan through the context. */
             if (candidates.Count == 0 && !costRead.FromKeep)
@@ -666,7 +738,13 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             var verification = await VerifyPlanRegressionInputsAsync(context, candidates);
             ReportSlowPlanRegressionPass(
                 context, Stopwatch.GetElapsedTime(passStarted), archivePlanTime, plan.DescribeArchiveFiles(), failuresRead, costRead,
-                Stopwatch.GetElapsedTime(verifyStarted), verification.PlanFetches, profiles);
+                Stopwatch.GetElapsedTime(verifyStarted), verification.PlanFetches, profiles,
+                new PlanRegressionPassParts(
+                    windowResolveTime, failuresWall,
+                    handed is not null ? "wait for the compare's failures"
+                        : context.FamilyParallelism > 1 ? "wait for the failures read beside the cost read"
+                        : "failures read",
+                    costWall));
             var kept = verification.Kept;
 
             var offenderCount = kept.Count;
@@ -712,12 +790,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             context.PlanRegressionFailures = failures;
             /* #11246: the kept rows, the drill-down's reply. A pass that kept none hands over none: its drill-down reads, as it always did. */
             if (kept.Count > 0) PlanRegressionHandover.SetKept(context, kept);
-
-            /* #11561: a scheduled pass's own reads have ended without a fault or a cancel, and a pass that raised no fact is as clean as one
-               that did: the buckets of the compare of its window against the day before are built or refreshed on a thread of their own,
-               one group of days for each hold, so the pass never waits for them and no hold of theirs passes the one-hold ceiling. A window
-               of a compare, an on-demand read and a pass that faulted or was cancelled start none (PlanRegressionBuckets). */
-            if (!_compareOverlaps.TryGetValue(context, out _)) StartPlanRegressionBucketBuildAfterPass(context);
 
             if (offenderCount == 0 && failures.Count == 0) return;
 
@@ -785,6 +857,18 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         }
         finally
         {
+            /* #11246: a failures read that ran beside the cost read and was not waited for (the cost read failed, or the pass was abandoned) is
+               cancelled and awaited here, so no read of the pass outlives it. Its outcome is the pass's already. */
+            if (failuresBeside is not null)
+            {
+                failuresBesideCancel!.Cancel();
+                /* The read's outcome is the pass's already (the cost read failed or the pass was abandoned): this waits for it to end and looks at its fault so
+                   it is never an unobserved task exception, and throws nothing over the pass's own exception. */
+                await failuresBeside.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+            }
+
+            failuresBesideCancel?.Dispose();
+
             /* #9994: the second window of a compare starts its plan check when the first window's has ended, however it ended. */
             if (_compareOverlaps.TryGetValue(context, out var overlap))
             {
@@ -800,7 +884,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("procedure_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.ProcedureStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -865,11 +949,10 @@ AND   sample_interval_seconds IS DISTINCT FROM 0";
     }
 
     /// <summary>
-    /// The plan fetch of the plan advisory fact (<see cref="CollectPlanAdvisoryFactsAsync"/>) and of its drill-down: $1 server, $2 window start, $3 window end.
-    /// #8570: the rank reads only thin columns (the row's collection_id and its sort keys), and the ten winning rows' plan XML is read by collection_id after the
-    /// limit. The earlier statement carried every in-window row's plan XML through the window's sort, so a window of a few hundred thousand rows sorted gigabytes of
-    /// plan text to keep ten plans. The plan column is only tested for NULL in the rank. The result is the same ten plans in the same order (the Darling twin is
-    /// <c>PgFactCollector.PlanAdvisorySql</c>).
+    /// The plan fetch of the plan advisory fact (<see cref="CollectPlanAdvisoryFactsAsync"/>) and of its drill-down: $1 server, $2 window start,
+    /// $3 window end. #8570: the rank reads only thin columns and the ten winning rows' plan XML is read by collection_id after the limit, so
+    /// the window's sort does not carry plan text. The plan column is only tested for NULL in the rank. Darling twin:
+    /// <c>PgFactCollector.PlanAdvisorySql</c>.
     /// </summary>
     internal const string PlanAdvisorySql = @"
 SELECT w.query_plan_xml
@@ -908,11 +991,9 @@ AND   w.collection_time <= $3
 ORDER BY top.delta_worker_time DESC";
 
     /// <summary>
-    /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by
-    /// cost with the shared ShowPlanParser/PlanAnalyzer and emits two advise-only facts —
-    /// MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable
-    /// warnings). The specifics ride in the finding drill-down (DrillDownCollector); Fact.Metadata
-    /// is numeric only. Mirrors the Dashboard SqlServerFactCollector against query_stats.query_plan_xml.
+    /// Plan-XML advisories: parses the collected query plans of the top queries by cost with the shared ShowPlanParser/PlanAnalyzer and emits
+    /// two advise-only facts, MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable warnings). The specifics
+    /// ride in the finding drill-down (DrillDownCollector), and Fact.Metadata is numeric only.
     /// </summary>
     private async Task CollectPlanAdvisoryFactsAsync(AnalysisContext context, List<Fact> facts)
     {

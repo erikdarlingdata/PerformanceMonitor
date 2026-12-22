@@ -17,18 +17,13 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The store read behind the Analysis Singles Digest (#3712): every alert-history row the corroboration gate
-/// routed to the digest inside a span. The ledger is the source rather than <c>analysis_findings</c>, on
-/// purpose — a ledger row exists for exactly the findings the gate DECIDED about (notify-worthy, and
-/// uncorroborated), one per fresh-or-worsening story rather than one per analysis cycle, and it already
-/// carries the two things the digest owes the reader: the reason (<see cref="AlertContext.Routing"/>) and the
-/// dedup fingerprints a page would have carried (<see cref="AlertContext.Incidents"/>). The findings table
-/// has neither, and would make the digest re-derive a decision the write path already recorded.
+/// The store read behind the Analysis Singles Digest (#3712): every alert-history row the corroboration gate routed to
+/// the digest inside a span. The ledger is the source, not <c>analysis_findings</c>, because it holds one row per
+/// decided story and already carries the routing reason (<see cref="AlertContext.Routing"/>) and the dedup fingerprints
+/// (<see cref="AlertContext.Incidents"/>).
 ///
-/// <para>Discriminated on <c>notification_type = 'digest'</c> (<see cref="AlertDelivery.ChannelDigest"/>),
-/// the disposition the two finding senders write for this route and nothing else writes — so the predicate
-/// is the route, not a name pattern over <c>metric_name</c>. Schema-qualified like the other self-alert
-/// readers, for the scratch-database live test that carries no search path.</para>
+/// <para>Discriminated on <c>notification_type = 'digest'</c> (<see cref="AlertDelivery.ChannelDigest"/>), which only the
+/// two finding senders write. Schema-qualified for the scratch-database live test that carries no search path.</para>
 /// </summary>
 public static class AnalysisSinglesDigestReader
 {
@@ -38,11 +33,7 @@ public static class AnalysisSinglesDigestReader
     public sealed record DigestRoutedRow(
         DateTime AlertTime, int ServerId, string ServerName, string MetricName, double Severity, string? ContextJson);
 
-    /// <summary>
-    /// The span read. Ordered oldest-first so the extraction's "last seen" per story is the LAST row it
-    /// meets; the extraction dedups (server, metric) pairs itself, so a story re-recorded after a restart
-    /// counts once.
-    /// </summary>
+    /// <summary>The span read, oldest first so the extraction's "last seen" per story is the last row it meets.</summary>
     internal const string DigestRoutedSql = @"
 SELECT alert_time, server_id, server_name, metric_name, current_value, context_json
 FROM config.config_alert_log
@@ -57,8 +48,7 @@ ORDER BY alert_time";
 
     /// <summary>
     /// Every digest-routed row with <c>alert_time</c> in [<paramref name="sinceUtc"/>, <paramref name="untilUtc"/>).
-    /// May throw — the evaluator isolates and counts the failure, the FleetSweepStore posture: the caller is
-    /// the one place that knows a failed read means "skip the tick without consuming the interval".
+    /// May throw: the caller treats a failed read as "skip the tick without consuming the interval".
     /// </summary>
     public static async Task<List<DigestRoutedRow>> GetDigestRoutedRowsAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, DateTime untilUtc, CancellationToken cancellationToken)

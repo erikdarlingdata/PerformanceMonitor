@@ -11,12 +11,8 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One parsed process inside a deadlock graph — the raw, host-neutral fields produced by the shared
-/// sp_BlitzLock-style graph walk (<see cref="DeadlockGraphProcessParser"/>). Both apps' grid rows derive
-/// from this: Lite's <c>DeadlockProcessDetail</c> and the Darling viewer's <c>DeadlockProcessDetail</c>
-/// each add ONLY their host-specific, display-time getters (per-server <c>ServerTimeHelper</c> vs the
-/// viewer's <c>ViewerTimeHelper</c>) on top of these settable properties, so the ~145-line XML walk that
-/// fills them lives once. WPF-free by design (this is the shared leaf project); no display strings here.
+/// One parsed process inside a deadlock graph, produced by <see cref="DeadlockGraphProcessParser"/>. Lite's and the Darling
+/// viewer's <c>DeadlockProcessDetail</c> derive from it and add only host-specific display getters. WPF-free, no display strings.
 /// </summary>
 public class DeadlockProcessInfo
 {
@@ -40,9 +36,8 @@ public class DeadlockProcessInfo
     public bool HasDeadlockXml => !string.IsNullOrEmpty(DeadlockGraphXml);
 
     /// <summary>
-    /// The deadlock's BEST-EFFORT victim plan (deadlocks.victim_query_plan_xml, #1368 / V7 — resolved at
-    /// collection time from the victim's sql_handle, only when the host sets CapturePlanXml; often NULL,
-    /// always NULL under Lite). The Darling viewer threads it onto every parsed detail; Lite leaves it null.
+    /// The best-effort victim plan (deadlocks.victim_query_plan_xml, #1368 / V7), resolved at collection time and often NULL.
+    /// The Darling viewer sets it on every parsed detail. Lite leaves it null.
     /// </summary>
     public string? VictimQueryPlanXml { get; set; }
 

@@ -9,6 +9,8 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -50,6 +52,21 @@ public sealed class WebDatabaseBlankRuleTests
 
     private static JsonElement RunNode(string[] list)
     {
+        // #12525: the harness reads its texts from a file. A node child that waits on a stdin pipe the test is still filling can exit 0xC0000374 (heap corruption).
+        var input = Path.Combine(Path.GetTempPath(), "blank-rule-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(input, JsonSerializer.Serialize(list.Select(t => t.Select(c => (int)c).ToArray()).ToArray()));
+            return RunNodeOn(input);
+        }
+        finally
+        {
+            File.Delete(input);
+        }
+    }
+
+    private static JsonElement RunNodeOn(string inputPath)
+    {
         var psi = new ProcessStartInfo("node")
         {
             RedirectStandardInput = true,
@@ -59,6 +76,7 @@ public sealed class WebDatabaseBlankRuleTests
         };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "viewer-local-blank-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "viewer-local.js"));
+        psi.ArgumentList.Add(inputPath);
 
         Process proc;
         try
@@ -75,16 +93,16 @@ public sealed class WebDatabaseBlankRuleTests
         {
             var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEndAsync();
-            var json = JsonSerializer.Serialize(list.Select(t => t.Select(c => (int)c).ToArray()).ToArray());
-            proc.StandardInput.Write(json);
             proc.StandardInput.Close();
+
             if (!proc.WaitForExit(60000))
             {
                 proc.Kill(entireProcessTree: true);
-                Assert.Fail("the blank-rule harness did not finish in 60 s");
+                proc.WaitForExit();
+                Assert.Fail("the blank-rule harness did not finish in 60 s: " + error.Result);
             }
 
-            Assert.True(proc.ExitCode == 0, "the blank-rule harness failed: " + error.Result);
+            Assert.True(proc.ExitCode == 0, "the blank-rule harness failed with exit code 0x" + proc.ExitCode.ToString("X8", CultureInfo.InvariantCulture) + ": " + error.Result);
             using var doc = JsonDocument.Parse(output.Result.Trim());
             return doc.RootElement.Clone();
         }

@@ -18,18 +18,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One tempdb space-usage sample for the tempdb tab's usage and allocated-size charts — a mirror of
-/// Lite's <c>TempDbRow</c> (<c>LocalDataService.TempDb.cs</c>). The usage chart plots the three
-/// reserved-space series; the allocated chart plots <c>TotalReservedMb + UnallocatedMb</c>. The
-/// session columns (<see cref="TotalSessionsUsingTempDb"/>/<see cref="TopSessionId"/>/
-/// <see cref="TopSessionTempDbMb"/>) are carried to keep the port of Lite's query column-for-column,
-/// even though the three charts don't render them yet.
-/// <para>#4349: bucketed like <see cref="TempDbFileIoSample"/> — <c>CollectionTime</c> is a <c>date_bin</c>
-/// bucket start, EXCEPT when every bucket the call returned holds exactly one physical collection, in
-/// which case every point is stamped at its own raw collection time instead — see
-/// <see cref="ViewerDataService.GetTempDbTrendAsync"/>. Every column is a gauge, averaged per bucket,
-/// except <see cref="TopSessionId"/> (the top session's identity picks the bucket's LAST raw collection's
-/// value, not an average — averaging a session ID number is meaningless).</para>
+/// One tempdb space-usage sample for the tempdb tab's usage and allocated-size charts, a mirror of Lite's <c>TempDbRow</c> (<c>LocalDataService.TempDb.cs</c>).
+/// The allocated chart plots <c>TotalReservedMb + UnallocatedMb</c>. The session columns keep Lite's query column-for-column, though no chart renders them.
+/// <para>#4349: bucketed like <see cref="TempDbFileIoSample"/>. <c>CollectionTime</c> is a <c>date_bin</c> bucket start, except when every bucket holds one
+/// physical collection, and then every point is stamped at its own raw time (<see cref="ViewerDataService.GetTempDbTrendAsync"/>). Every column is a gauge
+/// averaged per bucket, except <see cref="TopSessionId"/>, which takes the last raw collection's value because averaging a session ID is meaningless.</para>
 /// </summary>
 public sealed record TempDbSample(
     DateTime CollectionTime,
@@ -44,13 +37,10 @@ public sealed record TempDbSample(
     double? LogUsedMb = null);
 
 /// <summary>
-/// One tempdb file's I/O-latency point — a bucket (or, for a singleton bucket, a raw collection) time,
-/// the file name, and the read/write average latencies (ms). Mirror of Lite's <c>FileIoTrendPoint</c> as
-/// the tempdb file-I/O chart consumes it; the chart sums read+write latency per file and cycles a color
-/// per file.
-/// <para>#4234: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, EXCEPT when every bucket the call
-/// returned holds exactly one physical collection, in which case every point is stamped at its own raw
-/// collection time instead — see <see cref="ViewerDataService.GetTempDbFileIoTrendAsync"/>.</para>
+/// One tempdb file's I/O-latency point: a bucket (or for a singleton bucket a raw collection) time, the file name, and the read/write average latencies
+/// (ms). Mirror of Lite's <c>FileIoTrendPoint</c>.
+/// <para>#4234: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, except when every bucket holds one physical collection, and then every point is
+/// stamped at its own raw time (<see cref="ViewerDataService.GetTempDbFileIoTrendAsync"/>).</para>
 /// </summary>
 public sealed record TempDbFileIoSample(
     DateTime CollectionTime,
@@ -61,15 +51,10 @@ public sealed record TempDbFileIoSample(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The tempdb usage/size read — Lite's <c>GetTempDbTrendAsync</c> ported to Postgres, then bucketed
-    /// (#4349). Reads <c>v_tempdb_stats</c> (a <c>SELECT *</c> passthrough over <c>tempdb_stats</c> in the
-    /// Darling store) to mirror Lite's view-based query verbatim, then AVERAGES every gauge per bucket
-    /// (all columns here are point-in-time readings, not accumulating counters — no #3540 rated split
-    /// applies). <c>total_sessions_using_tempdb</c>'s bigint average rounds back to bigint (an AVG of
-    /// integers is fractional). <c>top_session_id</c> and its paired <c>top_session_tempdb_mb</c> are NOT
-    /// averaged — an average of a session ID is meaningless — so both take the bucket's LAST raw
-    /// collection's pair together via <c>array_agg(... ORDER BY collection_time DESC)[1]</c>. $1 server_id,
-    /// $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
+    /// The tempdb usage/size read, Lite's <c>GetTempDbTrendAsync</c> ported to Postgres and bucketed (#4349). Reads <c>v_tempdb_stats</c> as Lite's
+    /// view-based query does and averages every gauge per bucket (all are point-in-time readings, so no #3540 rated split applies). <c>top_session_id</c>
+    /// and its paired <c>top_session_tempdb_mb</c> are not averaged: both take the bucket's last raw collection's pair via
+    /// <c>array_agg(... ORDER BY collection_time DESC)[1]</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
     /// </summary>
     public const string TempDbTrendSql = $$"""
         WITH per_collection AS (
@@ -108,23 +93,14 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The tempdb per-file I/O-latency read — Lite's <c>GetTempDbFileIoTrendAsync</c> ported to Postgres,
-    /// then bucketed (#4234), matching Lite's own bucketed twin (<c>LocalDataService.FileIo.cs</c>,
-    /// #4340) column-for-column. Reads <c>v_file_io_stats</c> (a <c>SELECT *</c> passthrough over
-    /// <c>file_io_stats</c>) to mirror Lite's view-based query, filtered to tempdb, and computes average
-    /// read/write latency per bucket (stall ms / operation count) with the delta-stall sums CAST to
-    /// double precision before division. Grouped by file_name so each tempdb data file is its own series
-    /// — no top-10 ranking pass, unlike <see cref="FileIoLatencyTrendSql"/>, since tempdb's own file count
-    /// is already small.
-    /// <para>#3540, carried into the bucket exactly like <see cref="FileIoLatencyTrendSql"/>: a row whose
-    /// stored <c>sample_interval_seconds</c> is 0 (no delta knowable — first sighting, counter reset, a
-    /// gap past the policy) has its deltas nulled out of the sums via the <c>rated</c> CTE rather than
-    /// contributing a confident 0, exactly as the pre-bucket read dropped the row outright. <c>IS DISTINCT
-    /// FROM 0</c> still keeps pre-V127 rows (NULL: interval never recorded). The row is NOT removed from
-    /// the FROM clause — it still counts toward <c>collection_count</c> below, so a bucket is never
-    /// mistaken for a true singleton just because its one physical collection happened to be unrated.
-    /// <c>HAVING COUNT(rated_reads) &gt; 0</c> drops a bucket whose every row was unrated, matching the
-    /// pre-bucket read's "absent, not 0.00 ms" answer for that case.</para>
+    /// The tempdb per-file I/O-latency read, Lite's <c>GetTempDbFileIoTrendAsync</c> ported to Postgres and bucketed (#4234), matching Lite's twin
+    /// (<c>LocalDataService.FileIo.cs</c>, #4340). Reads <c>v_file_io_stats</c> filtered to tempdb and averages read/write latency per bucket (stall ms
+    /// over operation count) with the delta-stall sums CAST to double precision. One series per file, with no top-10 ranking pass as in
+    /// <see cref="FileIoLatencyTrendSql"/>, since tempdb's file count is small.
+    /// <para>#3540, as in <see cref="FileIoLatencyTrendSql"/>: a row whose <c>sample_interval_seconds</c> is 0 (no delta knowable) has its deltas nulled out
+    /// of the sums via the <c>rated</c> CTE rather than contributing a confident 0. <c>IS DISTINCT FROM 0</c> keeps pre-V127 rows (NULL). The row stays
+    /// in the FROM clause so it still counts toward <c>collection_count</c>, and a bucket is not mistaken for a singleton because its one collection was
+    /// unrated. <c>HAVING COUNT(rated_reads) &gt; 0</c> drops a bucket whose every row was unrated, so it reads "absent, not 0.00 ms".</para>
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
     /// </summary>
     public const string TempDbFileIoTrendSql = $$"""
@@ -157,10 +133,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// tempdb space-usage samples for one server over the window, bucket-ordered, for the tempdb tab's
-    /// usage and allocated-size charts. Bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4349);
-    /// a bucket holding exactly one physical collection is stamped at that collection's own raw time
-    /// rather than the bucket grid when EVERY bucket this call returned is such a singleton (ruling item 3).
+    /// tempdb space-usage samples for one server over the window, bucket-ordered, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4349).
+    /// A singleton bucket is stamped at its raw collection time when EVERY bucket returned is a singleton.
     /// </summary>
     public async Task<List<TempDbSample>> GetTempDbTrendAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -228,9 +202,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The newest tempdb collection in the window, as far as the log holder goes (#8881): the row the chart's last point comes from, read
-    /// beside the chart so the screen can say who holds the oldest open tempdb transaction. Null when the window has no collection. The
-    /// holder columns are NULL below 50 percent of the log used. $1 server_id, $2/$3 the window (naive UTC).
+    /// The newest tempdb collection in the window, for the log holder (#8881). Null when the window has no collection.
+    /// The holder columns are NULL below 50 percent of the log used. $1 server_id, $2/$3 the window (naive UTC).
     /// </summary>
     public const string TempDbLogHolderSql = """
         SELECT
@@ -275,12 +248,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// tempdb per-file I/O-latency points for one server over the window, file- then bucket-ordered, for
-    /// the tempdb tab's file-I/O chart.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget, exactly like
-    /// <see cref="GetFileIoLatencyTrendAsync"/> — see its remarks for the width and singleton-stamping
-    /// rules, which this read shares verbatim (<paramref name="endUtc"/> replaces the old start-only
-    /// window so the SQL can bucket on a known width).</para>
+    /// tempdb per-file I/O-latency points over the window, file- then bucket-ordered (#4234). Buckets and stamps
+    /// singletons exactly like <see cref="GetFileIoLatencyTrendAsync"/>, see its remarks.
     /// </summary>
     public async Task<List<TempDbFileIoSample>> GetTempDbFileIoTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

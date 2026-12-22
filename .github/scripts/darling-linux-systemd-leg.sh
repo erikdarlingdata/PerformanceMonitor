@@ -25,7 +25,8 @@ set -euo pipefail
 
 usage="usage: darling-linux-systemd-leg.sh <PerformanceMonitorDarling-linux-x64 tarball>"
 tarball="${1:?${usage}}"
-store_image="${STORE_IMAGE:-timescale/timescaledb:2.32.3-pg17}"
+# The pulled reference, from Docker Hub or its mirror when Hub refuses the pull (#11895).
+store_image="$(bash "$(dirname "${BASH_SOURCE[0]}")/pull-hub-image.sh" "${STORE_IMAGE:-timescale/timescaledb:2.32.3-pg17}")"
 store="${DARLING_SYSTEMD_STORE_NAME:-darling-systemd-store}"
 store_port="${DARLING_SYSTEMD_STORE_PORT:-55432}"
 health_port="${DARLING_SYSTEMD_HEALTH_PORT:-5154}"
@@ -224,7 +225,7 @@ POSTGRES_PASSWORD="${admin_password}" docker run -d --name "${store}" -p "127.0.
   -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD \
   "${store_image}" \
   postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
-    -c timescaledb.max_background_workers=74 -c max_worker_processes=85 -c work_mem=16MB \
+    -c timescaledb.max_background_workers=96 -c max_worker_processes=107 -c work_mem=16MB \
     -c timescaledb.telemetry_level=off -c timezone=UTC -c random_page_cost=1.1 >/dev/null
 store_started=1
 

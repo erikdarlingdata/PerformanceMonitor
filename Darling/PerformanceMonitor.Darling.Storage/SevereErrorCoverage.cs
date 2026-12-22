@@ -18,18 +18,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11361: whether the Severe Error alert would page for a server now, so the Agent alerts check can count what it covers
-/// (<see cref="AgentAlertStatus.Evaluate(IReadOnlyList{AgentAlertFact}, bool)"/>). The one resolver every caller uses: the Agent Alert Gaps
-/// alert, the fleet card, <c>get_agent_alerts</c>, the Agent Alerts tab and the Viewer chip. It reads only the store, so the Viewer and the
-/// service answer the same.
-///
-/// <para>A server is covered only when all of these hold, the conditions under which the engine's Severe Error check runs and pages:
-/// the master alerts switch (<c>enabled</c>) and the global <c>severe_error_enabled</c> switch are both on, the server is not an Azure SQL Database (it has no system_health session), its
-/// system_health collector is enabled (the alert reads what that collector stores), and no mute rule matches the Severe Error alert for it.
-/// The engine's own "suppressed" input is always false in Darling, so there is nothing to read for it.</para>
-///
-/// <para>Any matching mute rule removes coverage, even a narrow one: a rule limited to one database is read as if it named every database.
-/// Showing the gap is the safe side. The rule is judged by <see cref="MuteRule.MatchesAt"/>, the matcher the engine uses.</para>
+/// #11361: whether the Severe Error alert would page for a server now, for the Agent alerts check
+/// (<see cref="AgentAlertStatus.Evaluate(IReadOnlyList{AgentAlertFact}, bool)"/>). The one resolver shared by the Agent Alert Gaps alert,
+/// fleet card, <c>get_agent_alerts</c>, Agent Alerts tab and Viewer chip. Reads only the store, so Viewer and service agree.
+/// <para>Covered only when <c>enabled</c> and <c>severe_error_enabled</c> are both on, the server is not Azure SQL Database (no
+/// system_health), its system_health collector is enabled and no mute rule matches. Darling's engine "suppressed" input is always
+/// false.</para>
+/// <para>Any matching mute rule (<see cref="MuteRule.MatchesAt"/>) removes coverage, even a database-limited one: showing the gap is the
+/// safe side.</para>
 /// </summary>
 public static class SevereErrorCoverage
 {
@@ -40,16 +36,15 @@ public static class SevereErrorCoverage
     public const string MetricName = AlertEngine.SevereErrorMetric;
 
     /// <summary>
-    /// The two switches the engine checks before the Severe Error alert can page: the master alerts switch (<c>enabled</c>, which
-    /// <c>AlertEngine.EvaluateServerAsync</c> checks before any alert) and the alert's own <c>severe_error_enabled</c>. A store older than
-    /// V328 has no second column, which reads as off.
+    /// The two switches the engine checks before the Severe Error alert can page: the master alerts switch (<c>enabled</c>, checked
+    /// by <c>AlertEngine.EvaluateServerAsync</c> before any alert) and <c>severe_error_enabled</c>. A store older than V328 has no
+    /// second column, which reads as off.
     /// </summary>
     public const string SwitchSql = "SELECT enabled AND severe_error_enabled FROM config.config_alert_settings WHERE id = 1";
 
     /// <summary>
-    /// The servers that can be covered before mutes: not Azure SQL Database (edition 5) and with the system_health collector enabled, by the
-    /// same layering the scheduler uses (the server's own row, then the fleet row, then the shipped default). $1 is one server id, or NULL
-    /// for every server.
+    /// The servers that can be covered before mutes: not Azure SQL Database (edition 5) and with the system_health collector enabled,
+    /// by the scheduler's layering (the server's own row, the fleet row, the shipped default). $1 is one server id, or NULL for all.
     /// </summary>
     public static readonly string CandidateServersSql = $@"
 SELECT s.server_id, COALESCE(s.display_name, s.server_name)

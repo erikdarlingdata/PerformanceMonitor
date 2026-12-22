@@ -11,9 +11,8 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// get_collection_health's <c>collector_detail_note</c>, shared by both products so the words cannot drift. It says how the
 /// default cut shaped the rows: how many of the collectors that run on the server are healthy and compacted, how many need a
-/// look and carry the leaner partial shape, and, when the reply also lists collectors the server does not run (an engine that
-/// never runs them, Always On off, a Query Store that is a readable secondary), how many of those sit below as not collected,
-/// so the note's count and the reply's <c>collectors_total</c> describe the same list. Every verb agrees with its count.
+/// look and carry the leaner partial shape, and, when the reply also lists collectors the server does not run, how many of
+/// those sit below as not collected, so the note's count and the reply's <c>collectors_total</c> describe the same list.
 /// </summary>
 public static class CollectorDetailNote
 {
@@ -21,15 +20,16 @@ public static class CollectorDetailNote
     public const string FullDetail = "full_detail=true: every field is served for every collector below.";
 
     /// <summary>
-    /// The default cut's note. <paramref name="compactCount"/> healthy rows of the <paramref name="shownCount"/> collectors that run on the
-    /// server are compacted, <paramref name="partialCount"/> need a look, and <paramref name="notCollectedCount"/> more rows below are
-    /// collectors the server does not run, listed as not collected and counted in <c>collectors_total</c> but not here.
+    /// The default cut's note. <paramref name="compactCount"/> healthy rows of the <paramref name="shownCount"/> collectors
+    /// that run on the server are compacted, <paramref name="partialCount"/> need a look, and
+    /// <paramref name="notCollectedCount"/> more rows below are collectors the server does not run, counted in
+    /// <c>collectors_total</c> but not here.
     /// </summary>
     public static string Build(int compactCount, int shownCount, int partialCount, int notCollectedCount, int explainedZeroCount = 0)
     {
         var note =
-            $"{compactCount} of {CountText.Plural(shownCount, "collector")} below {(compactCount == 1 ? "is" : "are")} HEALTHY with nothing to report (no errors, denials, session/extension-missing runs or abandoned cycles this window) and {(compactCount == 1 ? "is" : "are")} compacted to collector/status/compact/total_runs/rows_stored/avg_duration_ms/last_success. "
-            + $"{partialCount} {(partialCount == 1 ? "needs" : "need")} a look (failing, stale, stopped, erroring, denied, regressed, or an unexplained zero) and {(partialCount == 1 ? "carries" : "carry")} a leaner partial_detail shape instead of full detail: in a partial row a missing key means null, false or 0, and only collector, status, partial_detail, total_runs and errors are always present.";
+            $"{compactCount} of {CountText.Plural(shownCount, "collector")} below {(compactCount == 1 ? "is" : "are")} HEALTHY with nothing to report (no errors, denials, session/extension-missing runs or abandoned cycles this window, and no newest run that did not look) and {(compactCount == 1 ? "is" : "are")} compacted to collector/status/compact/total_runs/rows_stored/avg_duration_ms/last_success. "
+            + $"{partialCount} {(partialCount == 1 ? "needs" : "need")} a look (failing, stale, stopped, erroring, denied, regressed, an unexplained zero, or a newest run that did not look) and {(partialCount == 1 ? "carries" : "carry")} a leaner partial_detail shape instead of full detail: in a partial row a missing key means null, false or 0, and only collector, status, partial_detail, total_runs and errors are always present.";
         /* #9086: a HEALTHY collector that stored nothing and says why is counted apart, so the "need a look" count agrees with the rows. It carries
            the partial shape because its output_finding is the reason. Nothing is added when there is none, so the note reads as before. */
         if (explainedZeroCount > 0)

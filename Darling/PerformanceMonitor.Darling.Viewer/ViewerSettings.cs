@@ -19,11 +19,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Which of <see cref="ViewerSettings.ResolveConfigPath"/>'s rules produced the path the viewer read.
-/// Reported verbatim in the startup diagnostics (#1954): "it read the wrong file" is only diagnosable
-/// when the viewer says WHICH rule won, because the four candidates are indistinguishable from the path
-/// alone (an operator who set DARLING_CONFIG and also has a darling.json beside the binary cannot
-/// otherwise tell which one the viewer is honoring).
+/// Which of <see cref="ViewerSettings.ResolveConfigPath"/>'s rules produced the path the viewer read, reported in the startup
+/// diagnostics (#1954). The four candidates are indistinguishable from the path alone.
 /// </summary>
 public enum ViewerConfigSource
 {
@@ -47,10 +44,9 @@ public enum ViewerConfigSource
 }
 
 /// <summary>
-/// Where the viewer's darling.json came from: the rule that won, the path it named (verbatim and
-/// fully resolved), and whether that file exists. Produced by
-/// <see cref="ViewerSettings.ResolveConfigLocation"/>, which IS the resolver — <see cref="ViewerSettings.ResolveConfigPath"/>
-/// delegates to it, so the diagnostics can never describe a different resolution than the one performed.
+/// Where the viewer's darling.json came from: the winning rule, the path (verbatim and resolved) and whether it exists.
+/// Produced by <see cref="ViewerSettings.ResolveConfigLocation"/>, which <see cref="ViewerSettings.ResolveConfigPath"/>
+/// delegates to, so the diagnostics cannot describe a different resolution than the one performed.
 /// </summary>
 public sealed class ViewerConfigLocation
 {
@@ -85,9 +81,8 @@ public sealed class ViewerConfigLocation
     public string FullPath { get; }
 
     /// <summary>
-    /// The folder holding this darling.json — the anchor a relative <c>Root Certificate</c> resolves against
-    /// (#1970), defined here ONCE so the connection-string rewrite and the startup diagnostics measure from
-    /// the same directory rather than each deriving it. Null only for a path with no directory part.
+    /// The folder holding this darling.json, the anchor a relative <c>Root Certificate</c> resolves against (#1970). Defined here
+    /// once so the connection-string rewrite and the diagnostics measure from the same directory. Null for a path with no directory part.
     /// </summary>
     public string? Directory { get; }
 
@@ -99,36 +94,19 @@ public sealed class ViewerConfigLocation
 }
 
 /// <summary>
-/// The viewer's read of darling.json — the SAME file the Darling service uses, but the viewer
-/// only needs the postgres section (it talks to the central store, never to monitored
-/// SQL Servers). This intentionally duplicates a sliver of the service's DarlingConfig — the
-/// resolution order and the postgres section — rather than referencing the service project;
-/// a shared config library is not warranted for one section yet.
-/// Resolution order matches the service — explicit path → DARLING_CONFIG environment
-/// variable → darling.json next to the binary — plus one viewer-only fallback: the parent
-/// directory, because the release zip puts the viewer in a viewer\ subfolder under the
-/// service root where the operator's darling.json lives. Comments and trailing commas are
-/// allowed, property names are case-insensitive.
-/// Managed mode (<c>postgres.managed = true</c>, the shipped default): the SERVICE bootstraps
-/// and owns the bundled Postgres; the viewer only derives the same connection string —
-/// 127.0.0.1 + port + the darling user with the password the service generated on first run,
-/// unprotected from the DPAPI-LocalMachine credential file beside the data directory. The
-/// derivation constants (user/database name, credential path convention, DPAPI entropy) are
-/// the service's <c>DarlingManagedPostgres</c>/<c>DarlingSecrets</c> values, duplicated under
-/// the same sliver rule and pinned against the service by a Darling.Tests round-trip test.
-/// Bring-your-own mode (<c>postgres.connectionString</c>) is otherwise used VERBATIM, with one rewrite: a
-/// relative <c>Root Certificate</c> is anchored to this file's own directory rather than the process working
-/// directory (#1970, <see cref="ViewerCertificateAnchor"/>).
+/// The viewer's read of the service's darling.json: only the postgres section, duplicated so the viewer does not reference the
+/// service project. Order: explicit path, DARLING_CONFIG, beside the binary, parent directory.
+/// Managed mode (default): derives the connection string from the port and the service's DPAPI-LocalMachine credential file.
+/// The derivation constants are the service's, pinned by a Darling.Tests round-trip test.
+/// Bring-your-own mode uses <c>postgres.connectionString</c> verbatim, except a relative <c>Root Certificate</c> is anchored to
+/// this file's directory (#1970, <see cref="ViewerCertificateAnchor"/>).
 /// </summary>
 public sealed class ViewerSettings
 {
     /// <summary>
-    /// #4535: the last successfully loaded darling.json's <see cref="AnalyzerConfig"/>, so every
-    /// window that constructs its own <c>PlanViewerControl</c> (the main window's tabs, and the
-    /// procedure/query-stats/query-store/wait history popouts) can set the control's
-    /// <c>AnalyzerConfig</c> property without threading a settings reference through each call site.
-    /// <see cref="PerformanceMonitor.PlanAnalysis.AnalyzerConfig.Default"/> until the first load
-    /// completes (matches <c>MainWindow</c>'s own pre-load state: no analyzer section applies yet).
+    /// #4535: the last loaded darling.json's <see cref="AnalyzerConfig"/>, so every window that builds its own
+    /// <c>PlanViewerControl</c> can set its <c>AnalyzerConfig</c> without a settings reference. Defaults to
+    /// <see cref="PerformanceMonitor.PlanAnalysis.AnalyzerConfig.Default"/> until the first load completes.
     /// </summary>
     public static PerformanceMonitor.PlanAnalysis.AnalyzerConfig CurrentAnalyzerConfig { get; private set; } =
         PerformanceMonitor.PlanAnalysis.AnalyzerConfig.Default;
@@ -157,13 +135,9 @@ public sealed class ViewerSettings
     internal const string ManagedSearchPath = DarlingStoreConnection.StoreSearchPath;
 
     /// <summary>
-    /// The viewer's own store connection's <c>ApplicationName</c> (#4479) — the twin, under the same
-    /// sliver rule as the role/credential constants above, of the service's
-    /// <c>DarlingManagedPostgres.WebApplicationName</c>. NOT the same string: the web dashboard host's
-    /// STORE pool (which the service opens on its own, unattended, as part of the running service) and
-    /// this desktop app opening its own connection from the operator's machine are different backends in
-    /// <c>pg_stat_activity</c>, and #4442 only named the former. Pinned equal to the service's constant
-    /// only where the two are meant to agree — nowhere yet, since this is the viewer's own surface.
+    /// The viewer's own store connection's <c>ApplicationName</c> (#4479). A different string from the service's
+    /// <c>DarlingManagedPostgres.WebApplicationName</c>: the web host's store pool and this desktop connection are different
+    /// backends in <c>pg_stat_activity</c> (#4442 named only the former).
     /// </summary>
     public const string ApplicationName = "PerformanceMonitorDarling-Viewer";
 
@@ -171,9 +145,9 @@ public sealed class ViewerSettings
     internal const int MaxApplicationNameBytes = 63;
 
     /// <summary>
-    /// The name every Viewer store connection carries (#9436): <see cref="ApplicationName"/> plus <c>/</c> plus the
-    /// running build, so <c>pg_stat_activity</c> says which build holds a backend. The prefix is kept whole, so
-    /// <c>MonitorApplicationNames</c> still recognizes the session as the monitor's own.
+    /// The name every Viewer store connection carries (#9436): <see cref="ApplicationName"/> plus <c>/</c> plus the build,
+    /// so <c>pg_stat_activity</c> shows which build holds a backend. The prefix stays whole, so
+    /// <c>MonitorApplicationNames</c> still recognizes the session.
     /// </summary>
     public static string BuiltApplicationName { get; } = ComposeApplicationName(
         typeof(ViewerSettings).Assembly
@@ -181,9 +155,8 @@ public sealed class ViewerSettings
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion);
 
     /// <summary>
-    /// <see cref="ApplicationName"/> + "/" + the build, with any "+source hash" removed from the build and the
-    /// whole name cut to <see cref="MaxApplicationNameBytes"/> UTF-8 bytes. Only the build part is ever cut. A
-    /// missing or empty build leaves the bare <see cref="ApplicationName"/>.
+    /// <see cref="ApplicationName"/> + "/" + the build without any "+source hash", cut to <see cref="MaxApplicationNameBytes"/>
+    /// UTF-8 bytes. Only the build part is cut. A missing or empty build leaves the bare <see cref="ApplicationName"/>.
     /// </summary>
     internal static string ComposeApplicationName(string? informationalVersion)
     {
@@ -217,12 +190,9 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// The viewer seat's connection-pool ceiling (#1566), named rather than left a literal in the
-    /// builder below because it is not only a resource bound: it is the DIVISOR in the interactive read
-    /// deadline (<see cref="ViewerCommandDeadlines.FanOutReadSeconds"/>, #3004). A read issued as one of
-    /// many concurrent reads can only contend with as many siblings as there are permits, so the pool
-    /// size is what caps the contention a deadline has to cover. Referenced rather than copied so the
-    /// two cannot drift apart, which is the mistake the deadline it feeds was itself fixing.
+    /// The viewer seat's connection-pool ceiling (#1566). It is also the divisor in the interactive read deadline
+    /// (<see cref="ViewerCommandDeadlines.FanOutReadSeconds"/>, #3004): a fan-out read contends with at most as many
+    /// siblings as there are permits. Referenced, not copied, so the two cannot drift.
     /// </summary>
     public const int ManagedMaxPoolSize = 10;
 
@@ -245,26 +215,22 @@ public sealed class ViewerSettings
     public string ConnectionString { get; }
 
     /// <summary>
-    /// The string exactly as the file carried it (or as the managed derivation built it), before the
-    /// certificate anchoring. What the startup diagnostics summarize, so the block can show the operator the
-    /// value they WROTE alongside the absolute path it resolves to — the pair that separates "the certificate
-    /// is not where you think" from "the certificate is not there at all".
+    /// The string as the file carried it (or as the managed derivation built it), before certificate anchoring. The startup
+    /// diagnostics show it beside the resolved absolute path, which separates "the certificate is not where you think" from
+    /// "not there at all".
     /// </summary>
     public string ConfiguredConnectionString { get; }
 
     /// <summary>
-    /// True when the connection string was DERIVED by the viewer from <c>postgres.managed = true</c> rather
-    /// than read out of the file. Reported in the startup diagnostics (#1954), because it decides whether
-    /// <c>postgres.connectionString</c> in the file is even being consulted — an operator editing that
-    /// property on a managed install is editing something nothing reads.
+    /// True when the viewer derived the connection string from <c>postgres.managed = true</c> instead of reading it from the
+    /// file (#1954). On a managed install <c>postgres.connectionString</c> is not consulted at all.
     /// </summary>
     public bool Managed { get; }
 
     /// <param name="configDirectory">
-    /// The directory of the darling.json this was read from — the anchor for a relative
-    /// <c>Root Certificate</c> (#1970). Applied HERE, the one place every construction passes through, so no
-    /// parse branch can produce settings whose certificate still hangs off the process working directory.
-    /// Null (the string-only <see cref="Parse(string)"/> overload) leaves the string alone.
+    /// The directory of the darling.json this was read from, the anchor for a relative <c>Root Certificate</c> (#1970).
+    /// Applied here because every construction passes through. Null (the string-only <see cref="Parse(string)"/> overload)
+    /// leaves the string alone.
     /// </param>
     private ViewerSettings(string connectionString, bool managed, string? configDirectory, PerformanceMonitor.PlanAnalysis.AnalyzerConfig? analyzerConfig = null)
     {
@@ -276,35 +242,28 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// #4535: the plan analyzer's per-rule config, read from darling.json's optional "analyzer"
-    /// section — the same section the service reads (<see cref="PerformanceMonitor.Darling.Service.DarlingConfig.Analyzer"/>,
-    /// via <see cref="PerformanceMonitor.PlanAnalysis.ConfigLoader.Parse"/>). Never <c>null</c>; a missing
-    /// or malformed section is <see cref="PerformanceMonitor.PlanAnalysis.AnalyzerConfig.Default"/>.
+    /// #4535: the plan analyzer's per-rule config from darling.json's optional "analyzer" section, the one the service reads
+    /// (<see cref="PerformanceMonitor.Darling.Service.DarlingConfig.Analyzer"/>, via <see cref="PerformanceMonitor.PlanAnalysis.ConfigLoader.Parse"/>).
+    /// Never <c>null</c>: a missing or malformed section gives <see cref="PerformanceMonitor.PlanAnalysis.AnalyzerConfig.Default"/>.
     /// </summary>
     public PerformanceMonitor.PlanAnalysis.AnalyzerConfig AnalyzerConfig { get; }
 
     /// <param name="explicitPath">A path handed on the command line; wins outright.</param>
-    /// <param name="baseDirectory">The viewer binary's directory; null means AppContext.BaseDirectory (tests pass a temp directory).</param>
+    /// <param name="baseDirectory">The viewer binary's directory; null means AppContext.BaseDirectory.</param>
     /// <param name="installedServiceFolder">
-    /// Looks up the folder the installed Darling service runs from, or returns null; null here means the real
-    /// lookup in <see cref="ViewerInstalledService"/>. Tests pass their own so no real service is consulted.
+    /// Looks up the folder the installed Darling service runs from; null means the real lookup in <see cref="ViewerInstalledService"/>.
     /// </param>
     public static string ResolveConfigPath(
         string? explicitPath = null, string? baseDirectory = null, Func<string?>? installedServiceFolder = null) =>
         ResolveConfigLocation(explicitPath, baseDirectory, installedServiceFolder).Path;
 
     /// <summary>
-    /// The resolver itself: the same explicit path → <c>DARLING_CONFIG</c> → beside-the-viewer →
-    /// service-root order, but reporting WHICH rule won and whether the file exists, for the startup
-    /// diagnostics (#1954). <see cref="ResolveConfigPath"/> is a projection of this, so the diagnostics and
-    /// the load can never disagree about which file was chosen.
+    /// Explicit path, then <c>DARLING_CONFIG</c>, then beside the viewer, then the service root. Reports which rule won, for
+    /// startup diagnostics (#1954). <see cref="ResolveConfigPath"/> projects this, so they cannot disagree with the load.
     /// </summary>
-    /// <param name="explicitPath">A path handed on the command line; wins outright.</param>
-    /// <param name="baseDirectory">The viewer binary's directory; null means AppContext.BaseDirectory (tests pass a temp directory).</param>
-    /// <param name="installedServiceFolder">
-    /// Looks up the folder the installed Darling service runs from (#6473), or returns null; null here means the
-    /// real lookup in <see cref="ViewerInstalledService"/>. Tests pass their own so no real service is consulted.
-    /// </param>
+    /// <param name="explicitPath">A command-line path, which wins outright.</param>
+    /// <param name="baseDirectory">The viewer binary's directory; null means AppContext.BaseDirectory.</param>
+    /// <param name="installedServiceFolder">The installed service's folder lookup (#6473); null means the real one.</param>
     public static ViewerConfigLocation ResolveConfigLocation(
         string? explicitPath = null, string? baseDirectory = null, Func<string?>? installedServiceFolder = null)
     {
@@ -361,9 +320,8 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// Loads the resolved config file, or returns null when it does not exist (the window shows
-    /// the copy-the-sample hint instead of crashing). Malformed content still throws — the
-    /// caller turns that into a readable message too.
+    /// Loads the resolved config file, or returns null when it does not exist (the window shows the copy-the-sample hint).
+    /// Malformed content throws, and the caller turns that into a readable message.
     /// </summary>
     public static ViewerSettings? TryLoad(string? explicitPath = null)
     {
@@ -435,14 +393,9 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// The managed-mode derivation, mirroring the service: data directory = configured or
-    /// %ProgramData%\PerformanceMonitorDarling\pg, and connection = 127.0.0.1 + port + the
-    /// least-privilege role <c>postgres.connectAs</c> selects (admin by default, or viewer),
-    /// authenticated with that role's DPAPI credential file beside the data directory and carrying
-    /// the collect/config search path. The Viewer never connects as the superuser <c>darling</c> —
-    /// the service provisions and owns that. A missing credential means the service has not completed
-    /// its first run (which provisions the roles + writes their credentials) yet — a readable message,
-    /// because the main window shows parse failures to the user.
+    /// Managed mode, mirroring the service: 127.0.0.1, the port and the role <c>postgres.connectAs</c> selects (admin default, or
+    /// viewer) with its DPAPI credential file. The Viewer never connects as the superuser <c>darling</c>. A missing credential
+    /// means the service has not finished its first run.
     /// </summary>
     private static string DeriveManagedConnectionString(PostgresDto postgres, Func<ViewerServiceRunState> serviceState)
     {
@@ -524,19 +477,9 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// What to tell the person when the managed store's credential is not there (#6470, on top of #2197). Three situations
-    /// want three different messages, and the facts that tell them apart are the Windows service's state and whether the
-    /// store exists yet:
-    /// <list type="bullet">
-    /// <item><description>The service is Running or starting: it is still starting. Its first start creates the store and
-    /// the role credentials, which takes minutes (the bundled initdb alone is allowed three), so wait and try again.
-    /// This wins over the evidence of a part-made store, because a first start that is part-way through leaves exactly
-    /// that evidence. Only a service that is NOT running can have a bootstrap that "stopped before it got this far".</description></item>
-    /// <item><description>The service is not running and a store was started: the bootstrap failed (#2197).</description></item>
-    /// <item><description>The service is not running and nothing of the store exists: it has never run (not installed, or
-    /// installed and never started).</description></item>
-    /// </list>
-    /// State Unknown gives the earlier wording, which hedges both ways.
+    /// The message when the managed store's credential is missing (#6470, #2197). Running or starting: wait, since the first start
+    /// takes minutes, and this wins over part-made-store evidence. Not running with a store started: the bootstrap failed (#2197).
+    /// Not running with no store: never run. Unknown state hedges both ways.
     /// </summary>
     internal static string DescribeMissingCredential(string subject, ViewerServiceRunState service, string? evidence)
     {
@@ -581,10 +524,9 @@ public sealed class ViewerSettings
     }
 
     /// <summary>
-    /// The service's own log, named rather than referred to, and named as a SHAPE rather than today's file:
-    /// the run that failed may have been days ago. <c>%ProgramData%</c>, not the viewer's own
-    /// <c>%APPDATA%</c> log — a managed derivation is by definition loopback, so the service that wrote it
-    /// is on this machine. Mirrors the service's DarlingFileLoggerProvider.DefaultLogDirectory.
+    /// The service's own log, named as a shape because the failed run may have been days ago. It is <c>%ProgramData%</c>,
+    /// not the viewer's <c>%APPDATA%</c> log: a managed derivation is loopback, so the service is on this machine. Mirrors
+    /// the service's DarlingFileLoggerProvider.DefaultLogDirectory.
     /// </summary>
     private static string ServiceLogPath() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
@@ -593,10 +535,9 @@ public sealed class ViewerSettings
         "darling-service_yyyyMMdd.log");
 
     /// <summary>
-    /// What on disk proves a bootstrap was ATTEMPTED against THIS store, as the phrase the message quotes —
-    /// null when nothing does. The viewer half of the service's DarlingStoreBootstrapEvidence, and the same
-    /// rule: every path read here sits under or beside <c>postgres.dataDirectory</c>, so it can only describe
-    /// the store being asked about, and nothing is ever inferred from a machine-global signal.
+    /// What on disk proves a bootstrap was attempted against this store, as the phrase the message quotes, or null. The viewer
+    /// half of the service's DarlingStoreBootstrapEvidence: every path sits under or beside <c>postgres.dataDirectory</c>, so
+    /// nothing is inferred from a machine-global signal.
     /// </summary>
     private static string? FindBootstrapEvidence(string dataDirectory, string? storeFolder)
     {

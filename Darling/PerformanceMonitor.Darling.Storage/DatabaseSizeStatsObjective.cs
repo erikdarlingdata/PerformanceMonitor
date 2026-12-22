@@ -19,18 +19,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V343 (#10597): <c>collect.database_size_stats.service_objective</c> and <c>max_size_bytes</c>, an Azure SQL Database's own service
-/// objective (<c>DATABASEPROPERTYEX(DB_NAME(), 'ServiceObjective')</c>) and max size (<c>'MaxSizeInBytes'</c>), stored on the file rows of the
-/// same collection run so the PerfCast limits check each database's size against its own limits. Both are NULL on every other engine and on a
-/// row stored before this rung, and NULL means unknown, never no limit.
-///
-/// <para>Both are written by a follow-up UPDATE onto the rows the COPY just stored, rather than as payload columns:
-/// <c>DatabaseSizeStatsCollector.PayloadColumns</c> is shared with Lite's DuckDB schema and its positional appender, which have neither
-/// column (the way #10573 stamps <c>server_properties</c>). The stamp keys on server, collection time and database name, so it only ever
-/// touches the rows of the run that read the values.</para>
-///
-/// <para><b>Rolling back.</b> Two nullable columns with no DEFAULT. An older build's COPY names its own columns, so the columns stay NULL on the
-/// rows it writes, and no older read names them, so a rollback needs no step and its README line is not changed.</para>
+/// V343 (#10597): <c>collect.database_size_stats.service_objective</c> and <c>max_size_bytes</c>, an Azure SQL Database's own
+/// limits on the file rows of the same run, so PerfCast checks each database against them. NULL means unknown, never no
+/// limit (other engines, and rows older than this rung).
+/// <para>A follow-up UPDATE writes them, keyed on server, collection time and database name, because <c>PayloadColumns</c>
+/// are shared with Lite's DuckDB schema and positional appender (#10573). Rollback needs no step: nullable with no DEFAULT,
+/// and older builds name only their own columns.</para>
 /// </summary>
 public static class DatabaseSizeStatsObjective
 {
@@ -38,9 +32,9 @@ public static class DatabaseSizeStatsObjective
     public const int Version = 343;
 
     /// <summary>
-    /// Nullable with no DEFAULT, so the ADD COLUMN is catalog-only on a compressed hypertable. Appended last, after <c>is_autogrow_all_files</c>,
-    /// so a fresh store and an upgraded one share one column order. The trailing view refresh re-expands <c>v_database_size_stats</c>' pinned
-    /// <c>SELECT *</c>.
+    /// Nullable with no DEFAULT, so the ADD COLUMN is catalog-only on a compressed hypertable. Appended last, after
+    /// <c>is_autogrow_all_files</c>, so a fresh and an upgraded store share one column order. The view refresh re-expands
+    /// <c>v_database_size_stats</c>' pinned <c>SELECT *</c>.
     /// </summary>
     public const string MigrationSql = @"
 ALTER TABLE collect.database_size_stats ADD COLUMN IF NOT EXISTS service_objective text;
@@ -60,9 +54,9 @@ WHERE server_id = $1
   AND database_name = $3";
 
     /// <summary>
-    /// Stamps each database in the batch with its objective and max size, on the COPY's transaction behind <see cref="SavepointName"/>.
-    /// Runs nothing for a database whose rows carry neither. A fault rolls back to the savepoint and is logged: the rows are stored with both
-    /// NULL, which the limits read as unknown.
+    /// Stamps each database in the batch with its objective and max size, on the COPY's transaction behind
+    /// <see cref="SavepointName"/>. Runs nothing for a database whose rows carry neither. A fault rolls back to the savepoint and is
+    /// logged: the rows are stored with both NULL, which the limits read as unknown.
     /// </summary>
     public static async Task<int> StampAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime collectionTime,

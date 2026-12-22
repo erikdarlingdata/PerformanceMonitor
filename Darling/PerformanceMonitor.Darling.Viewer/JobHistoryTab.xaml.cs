@@ -21,12 +21,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Fleet-wide retained SQL Agent job-run history (issue #1433) — the Darling viewer twin of Lite's
-/// <c>JobHistoryTab</c>, a structural sibling of <see cref="AlertsHistoryTab"/> reading the Postgres store
-/// via <see cref="ViewerDataService.GetJobHistoryAsync"/>. Time-range + Server + Status + Category filters,
-/// per-column filter popups, failure / long-runtime / retry row color-coding, and CSV export. Job history
-/// is a durable record, so there is no dismiss/mute surface (unlike alerts). Load failures surface on the
-/// host status bar via <see cref="StatusChanged"/>.
+/// Fleet-wide retained SQL Agent job-run history (#1433), the Viewer twin of Lite's <c>JobHistoryTab</c> and a sibling of
+/// <see cref="AlertsHistoryTab"/>, read through <see cref="ViewerDataService.GetJobHistoryAsync"/>. Job history is a durable
+/// record, so there is no dismiss or mute surface. Load failures surface via <see cref="StatusChanged"/>.
 /// </summary>
 public partial class JobHistoryTab : UserControl
 {
@@ -98,21 +95,11 @@ public partial class JobHistoryTab : UserControl
     internal const int RowCap = 2000;
 
     /// <summary>
-    /// The "Showing since" note of the grid (#4966), through the event-surface step the server tab's grids share
-    /// (<see cref="ViewerServerTab.ShowEventDataStartAsync"/>). Job history is an event surface: the read windows on the run's
-    /// own time, and a server's first collection copies the history msdb already holds, so a run can sit long before the
-    /// coverage the probe found. The note names the earlier of the coverage start and the earliest run in <paramref name="read"/>.
-    /// The read lists the newest <see cref="RowCap"/> runs, so a full page names its oldest run whatever the store covers, with
-    /// no slack. <paramref name="read"/> is the read's own result, the runs the grid shows: the Status and Category filters are applied in the
-    /// read, ahead of the row cap (#5703), so a full page of matching runs names its oldest run and the cap label counts the same rows. The time prints in the zone the Run Time column does (the
-    /// display zone, see <see cref="ViewerJobHistoryRow.RunTimeLocal"/>). A step of its own so the tests run the tab's banner call.
-    /// The cap label beside the count (<see cref="PerformanceMonitor.Common.JobHistoryCap"/>) stays: it says how many runs the
-    /// page is cut to, and this note says the time that page reaches back to, so the tab says one thing about the cap.
+    /// The grid's "Showing since" note (#4966), through <see cref="ViewerServerTab.ShowEventDataStartAsync"/>. The first collection
+    /// copies msdb's history, so a run can predate the coverage start: the note names the earlier of the coverage start and the earliest
+    /// run in <paramref name="read"/>. The read lists the newest <see cref="RowCap"/> runs, so a full page names its oldest run. Status
+    /// and Category filter in the read, ahead of the cap (#5703), so the cap label counts the same rows. A separate step so tests run it.
     /// </summary>
-    /// <param name="banner">The grid's banner.</param>
-    /// <param name="probe">The data-start probe the tab started beside its read.</param>
-    /// <param name="startUtc">The window's start: the one the read and the probe took.</param>
-    /// <param name="read">The runs the read returned.</param>
     internal static Task ShowJobHistoryDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<ViewerJobHistoryRow> read) =>
         ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Job History", startUtc, read.Select(r => r.RunDateTimeUtc), RowCap);
 
@@ -127,9 +114,9 @@ public partial class JobHistoryTab : UserControl
         _oldestRetainedScope == serverId && DateTime.UtcNow - _oldestRetainedReadUtc < ViewerServerTab.ServerDataStartMaxAge;
 
     /// <summary>
-    /// Starts the read behind the picker's "Data starts" note (<see cref="ViewerDataService.GetJobHistoryOldestRetainedAsync"/>), or
-    /// returns null for a scope whose read is still within its life. The load starts it beside the page's read and awaits it after the
-    /// bind (#10112: the first open waited out the read's statements in series after the grid was on screen).
+    /// Starts the read behind the picker's "Data starts" note (<see cref="ViewerDataService.GetJobHistoryOldestRetainedAsync"/>),
+    /// or returns null for a scope whose read is still within its life. The load starts it beside the page's read and awaits it
+    /// after the bind (#10112).
     /// </summary>
     private Task<DateTime?>? StartPickerDataStartRead(int? serverId, ViewerLoadTimer timer, CancellationToken cancellationToken) =>
         _dataService == null || PickerDataStartCached(serverId)
@@ -137,14 +124,10 @@ public partial class JobHistoryTab : UserControl
             : ViewerServerTab.Timed(timer, "oldest retained read", _dataService.GetJobHistoryOldestRetainedAsync(serverId, cancellationToken));
 
     /// <summary>
-    /// Points the picker's "Data starts" note at the oldest job history the store holds for the scope on screen (the picked server's
-    /// own, or the fleet's at All Servers), from the read <see cref="StartPickerDataStartRead"/> started, or from the last read when it
-    /// started none. The note previews
-    /// whatever range a reader types, so it cannot take the "Showing since" probe's floor: a probe reads the oldest row inside the
-    /// window it was asked about, which for a covered window is the window's own start, not where the data starts. One read per
-    /// scope, at most once per <see cref="ViewerServerTab.ServerDataStartMaxAge"/>, as the server tab keeps its data start: the
-    /// start only moves later, when old rows are purged. A read that fails hides the note (null makes no claim) and leaves the read
-    /// time old, so the next load reads again. A load a newer one has superseded writes nothing.
+    /// Points the picker's "Data starts" note at the oldest job history stored for the scope on screen. It previews any typed range, so
+    /// it cannot use the "Showing since" probe's floor. One read per scope, at most once per
+    /// <see cref="ViewerServerTab.ServerDataStartMaxAge"/>, since the start moves only later (purge). A failed read hides the note and
+    /// leaves the read time old so the next load retries. A superseded load writes nothing.
     /// </summary>
     private async Task RefreshPickerDataStartAsync(int? serverId, int gen, Task<DateTime?>? read)
     {
@@ -345,9 +328,8 @@ public partial class JobHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Populates the header Agent indicator (issue #1433 Phase 2). With a server selected it shows that
-    /// server's Agent status + next scheduled run; across all servers it shows a running/stopped roll-up.
-    /// A stopped Agent is drawn in red. Best-effort — an agent_status read failure just clears the indicator.
+    /// Populates the header Agent indicator (#1433). With a server selected it shows that server's Agent status and next run,
+    /// across all servers a running/stopped roll-up. A stopped Agent is red. A failed agent_status read clears the indicator.
     /// </summary>
     private async Task UpdateAgentStatusAsync(int? serverId, ViewerLoadTimer? timer = null, CancellationToken cancellationToken = default)
     {
@@ -507,10 +489,9 @@ public partial class JobHistoryTab : UserControl
     private int? _categoryListServerId;
 
     /// <summary>
-    /// What the empty grid says (#6391): the plain no-SQL-Agent sentence the web's Job History uses for an Azure SQL Database, and the engine's own
-    /// sentence for a PostgreSQL target (#8564: the collector is written for SQL Server and never runs against another engine), else the usual note.
-    /// At All Servers the usual note gives way to the engine's sentence only when every registered server is such a target, so a fleet with no
-    /// SQL Server in it does not read as a true negative.
+    /// What the empty grid says (#6391): the no-SQL-Agent sentence the web's Job History uses for an Azure SQL Database, the
+    /// engine's own sentence for a PostgreSQL target (#8564: the collector never runs against another engine), else the usual
+    /// note. At All Servers the engine's sentence replaces the usual note only when every registered server is such a target.
     /// </summary>
     internal static string EmptyNote(int? pickedServerId, ViewerDataService.JobHistoryServers? servers)
     {
@@ -594,9 +575,9 @@ public partial class JobHistoryTab : UserControl
     }
 
     /// <summary>
-    /// #6391: the Category list is the picked server's categories (or the fleet's at All Servers). A different pick starts it over: what was
-    /// on offer, and the categories read for the earlier pick, belong to the earlier server. Run before a choices read is taken in, so the
-    /// new server's categories are not thrown away with the old ones.
+    /// #6391: the Category list is the picked server's categories (or the fleet's at All Servers). A different pick starts it
+    /// over, since the offered and read categories belong to the earlier server. Run before a choices read is taken in so the
+    /// new server's categories are kept.
     /// </summary>
     private void StartCategoriesOverWhenServerChanged()
     {

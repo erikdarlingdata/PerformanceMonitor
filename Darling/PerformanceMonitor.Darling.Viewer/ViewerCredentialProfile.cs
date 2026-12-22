@@ -13,18 +13,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// A named, reusable credential that many <see cref="ViewerServerEntry"/> definitions can reference via
-/// <see cref="ViewerServerEntry.CredentialProfileId"/> — the Darling viewer's port of Lite's
-/// <c>CredentialProfile</c>. One identity (a shared SQL login, an Azure service principal, or a managed
-/// identity) covers a whole fleet of servers without per-server secret entry, and the Darling service
-/// consumes the reference when it connects.
+/// A named, reusable credential that many <see cref="ViewerServerEntry"/> definitions reference through
+/// <see cref="ViewerServerEntry.CredentialProfileId"/>, the port of Lite's <c>CredentialProfile</c>. One identity (a shared SQL
+/// login, an Azure service principal or a managed identity) covers many servers, and the service consumes the reference.
 ///
-/// <para>SECURITY: this type holds NO secret. The SQL password / SP client secret lives ONLY in Windows
-/// Credential Manager (DPAPI), keyed by <c>profile_{Id}</c> under the viewer's <c>PerformanceMonitorDarling_</c>
-/// prefix, via <see cref="ViewerProfileStore"/> — mirroring the secret-free discipline of
-/// <see cref="ViewerServerEntry"/>. viewer-profiles.json never stores a secret. As with the rest of the
-/// Lite→Darling port the viewer persists these faithfully; the running SERVICE honoring a profile-backed
-/// server is the separate wiring flagged in the PR.</para>
+/// <para>SECURITY: this type holds NO secret. The SQL password or SP client secret lives only in Windows Credential Manager
+/// (DPAPI), keyed by <c>profile_{Id}</c> under the <c>PerformanceMonitorDarling_</c> prefix, via <see cref="ViewerProfileStore"/>.
+/// viewer-profiles.json never stores a secret.</para>
 /// </summary>
 public sealed class ViewerCredentialProfile
 {
@@ -35,10 +30,9 @@ public sealed class ViewerCredentialProfile
     public string Name { get; set; } = string.Empty;
 
     /// <summary>
-    /// Authentication type. Only the three profile-eligible modes are valid:
-    /// <see cref="AuthenticationTypes.SqlServer"/>, <see cref="AuthenticationTypes.ServicePrincipal"/>,
-    /// or <see cref="AuthenticationTypes.ManagedIdentity"/>. Windows (no credential) and EntraMFA
-    /// (interactive, per-user) are NOT profile-eligible — a shared profile is meaningless for them.
+    /// Authentication type: <see cref="AuthenticationTypes.SqlServer"/>, <see cref="AuthenticationTypes.ServicePrincipal"/> or
+    /// <see cref="AuthenticationTypes.ManagedIdentity"/>. Windows (no credential) and EntraMFA (interactive, per-user) are not
+    /// profile-eligible.
     /// </summary>
     public string AuthType { get; set; } = AuthenticationTypes.SqlServer;
 

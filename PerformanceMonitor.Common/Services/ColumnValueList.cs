@@ -14,9 +14,9 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The value list a column filter offers (#5565), like the filter in Excel: the distinct values of the column's
-/// cells (ordinal ignore-case), sorted ordinal ignore-case, with a (Blanks) entry first when any cell is null, empty
-/// or whitespace. No WPF dependency, so the popup and the tests drive the same code.
+/// The value list a column filter offers (#5565), like Excel's: the distinct cell values (ordinal ignore-case),
+/// sorted, with a (Blanks) entry first when any cell is null, empty or whitespace. No WPF dependency, so the popup
+/// and the tests drive the same code.
 /// </summary>
 public sealed class ColumnValueCatalog
 {
@@ -124,10 +124,9 @@ public sealed class ColumnValueListing
 }
 
 /// <summary>
-/// The ticks on a column's value list, from an existing filter state, and the state they make. Mode is chosen as
-/// the spec says: everything ticked is None; fewer unticked than ticked is Hide the unticked (so a value that
-/// first appears after a refresh still shows); otherwise ShowOnly the ticked (nothing ticked is ShowOnly of
-/// nothing: no rows). A value the stored filter names but the rows no longer hold is kept, not listed.
+/// The ticks on a column's value list, from an existing filter state, and the state they make. Everything ticked is None.
+/// Fewer unticked than ticked is Hide the unticked, so a value that first appears after a refresh still shows. Otherwise
+/// ShowOnly the ticked (nothing ticked is no rows). A value the stored filter names but the rows do not hold is kept, not listed.
 /// </summary>
 public sealed class ColumnValueSelection
 {

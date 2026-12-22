@@ -22,9 +22,8 @@ namespace PerformanceMonitor.Ui
         public const string AutoConfirm = "--upgrade-takeover";
 
         /// <summary>
-        /// The command line for the elevated relaunch, PURE: <see cref="AutoConfirm"/> exactly once and FIRST
-        /// (so it can never become a dangling option's value), then the first launch's other arguments in
-        /// order, each quoted for the Windows command line.
+        /// The command line for the elevated relaunch: <see cref="AutoConfirm"/> exactly once and FIRST (so it never becomes a
+        /// dangling option's value), then the first launch's other arguments in order, each quoted for the Windows command line.
         /// </summary>
         public static string BuildRelaunchArguments(IEnumerable<string> originalArgs)
         {
@@ -92,6 +91,9 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>Info-only: an elevated previous version must be closed from its tray icon.</summary>
         void ShowMustCloseElevatedManually(string oldVersion);
+
+        /// <summary>Info-only: the running version has no upgrade listener open (#12563), so it is not closed.</summary>
+        void ShowStillStarting(string oldVersion);
     }
 
     /// <summary>Per-app configuration for <see cref="SingleInstanceCoordinator"/>.</summary>
@@ -140,13 +142,9 @@ namespace PerformanceMonitor.Ui
     }
 
     /// <summary>
-    /// Version-aware single-instance enforcement with upgrade handoff. Replaces the old inline
-    /// "mutex held → surface + exit" block: when a NEWER build launches over an OLDER running one
-    /// (the post-upgrade case), it closes the old one and takes over instead of being handed back
-    /// the stale in-memory version. See plans/single-instance-upgrade-handoff.md.
-    ///
-    /// Lifetime: the owning process keeps the instance (it holds the mutex + the exit listener) and
-    /// disposes it on exit.
+    /// Version-aware single-instance enforcement with upgrade handoff: a NEWER build launched over an OLDER running one
+    /// closes it and takes over. See plans/single-instance-upgrade-handoff.md. The owning process holds the mutex and the
+    /// exit listener and disposes the instance on exit.
     /// </summary>
     public sealed class SingleInstanceCoordinator : IDisposable
     {
@@ -174,18 +172,14 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Set when <see cref="TryBecomeOwner"/> returned false because the start FAILED (#9197): the single-instance mutex
-        /// could not be created or opened, and no other instance is running to hand off to. The text names the cause. Null
-        /// for every other false result (a peer was found and surfaced, the user declined, an elevated relaunch started),
-        /// which are not failures. The app reports it: Lite headless exits with its init-failed code, a windowed start shows
-        /// one dialog.
+        /// Set when <see cref="TryBecomeOwner"/> returned false because the start FAILED (#9197): the single-instance mutex could
+        /// not be created or opened and no other instance is running to hand off to. Null for every other false result.
         /// </summary>
         public string? FailureReason { get; private set; }
 
         /// <summary>
-        /// True if this instance should proceed with startup (it now owns the single-instance slot).
-        /// False if the caller should <c>Shutdown()</c> immediately (it surfaced an existing instance,
-        /// raised an integrity error, declined, or relaunched elevated).
+        /// True if this instance should proceed with startup (it owns the single-instance slot). False if the caller should
+        /// <c>Shutdown()</c> immediately (it surfaced an existing instance, raised an integrity error, declined, or relaunched elevated).
         /// </summary>
         public bool TryBecomeOwner()
         {
@@ -259,7 +253,7 @@ namespace PerformanceMonitor.Ui
                     case HandoffAction.TakeOver:
                         if (!_options.AutoConfirm && !_options.Prompts.ConfirmCloseAndContinue(oldText, newText))
                             return SurfaceAndExit();
-                        return TakeOverFrom(others) || SurfaceAndExit();
+                        return TakeOverFrom(others, oldText) || SurfaceAndExit();
 
                     case HandoffAction.IntegrityErrorWithRunas:
                         if (_options.Prompts.ConfirmRestartAsAdmin(oldText))
@@ -284,7 +278,7 @@ namespace PerformanceMonitor.Ui
             }
         }
 
-        private bool TakeOverFrom(List<Process> others)
+        private bool TakeOverFrom(List<Process> others, string oldText)
         {
             /* Ask the old instance(s) to shut down gracefully (it runs its real exit path: flush DuckDB,
                dispose tray, release the mutex). The shared exit event broadcasts to whoever is listening. */
@@ -297,7 +291,8 @@ namespace PerformanceMonitor.Ui
                 if (!delivered)
                 {
                     /* No listener existed → the old instance may be mid-startup (e.g. building the DuckDB
-                       schema). Killing then is riskier than a stale alert; bail to surface instead. */
+                       schema). Killing then is riskier than a stale alert; say so, then bail to surface (#12563). */
+                    _options.Prompts.ShowStillStarting(oldText);
                     return false;
                 }
 
@@ -339,12 +334,10 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Opens the "exit for upgrade" channel — the app calls this once it is past its risky startup
-        /// (DuckDB initialized, MCP bound, etc.). Deferring it here (rather than in <see cref="BecomeOwner"/>)
-        /// preserves the safety rule that a newer build won't disturb an instance that is still
-        /// initializing: while no listener exists, a launching newer build sees <c>TrySignal == false</c>
-        /// and surfaces instead of signaling/killing us mid-init. No-op if we don't own the slot or the
-        /// channel is already open. Idempotent and thread-safe to call from the UI thread.
+        /// Opens the "exit for upgrade" channel once the app is past its risky startup (DuckDB initialized, MCP bound).
+        /// Deferred from <see cref="BecomeOwner"/> so a newer build never disturbs an instance still initializing: with no
+        /// listener, <c>TrySignal == false</c> and the newer build surfaces instead of killing us mid-init. No-op if we do not
+        /// own the slot or the channel is open. Idempotent and thread-safe from the UI thread.
         /// </summary>
         public void EnableUpgradeHandoff()
         {
@@ -355,10 +348,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Closes the "exit for upgrade" channel again, so a later <see cref="EnableUpgradeHandoff"/> can open it anew. The
-        /// listener and its named event are gone when this returns, so a newer build that launches afterwards finds nobody
-        /// listening and surfaces instead of signaling/killing us. A headless start that retries its store open uses this to
-        /// keep the channel shut while an attempt runs (#9184). No-op when the channel is not open.
+        /// Closes the "exit for upgrade" channel so a later <see cref="EnableUpgradeHandoff"/> can open it anew. A newer build
+        /// that launches afterwards finds nobody listening and surfaces. A headless start that retries its store open keeps the
+        /// channel shut while an attempt runs (#9184). No-op when the channel is not open.
         /// </summary>
         public void DisableUpgradeHandoff()
         {
@@ -402,10 +394,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The other processes of this app that run in THIS session. The mutex and the show-window and exit events have no
-        /// Global prefix, so they are session-local: a peer in another session (a headless Lite under a dedicated account
-        /// while a user runs Lite on the desktop) cannot hold our mutex, hear the events, or be surfaced, so it is not a peer
-        /// (#9197). A process whose session id cannot be read counts as another session. Dropped processes are disposed.
+        /// The other processes of this app in THIS session. The mutex and the show-window and exit events have no Global prefix,
+        /// so a peer in another session (a headless Lite under a dedicated account) cannot hold our mutex or hear the events, and
+        /// is not a peer (#9197). A process whose session id cannot be read counts as another session. Dropped processes are disposed.
         /// </summary>
         private List<Process> FindOtherInstances()
         {

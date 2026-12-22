@@ -16,11 +16,10 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The words and the command arguments of the Collection Health tab's "Run all collectors now" and per-collector "Run now"
-/// (#6382). They are the web dashboard's pair (#5941, <c>pages/collector-run.js</c>): the same <c>snapshot_now</c> command, with the
-/// same optional <c>{"collectors":[...]}</c> argument, and the same result text, so the two surfaces say the same thing about the same run.
-/// Also the seat gate of the tab's three write buttons (#8103): whether each is on, and what its tooltip says, from the seat, the server's
-/// connection and a run in flight, so the tab and its tests take the state from one place.
+/// The words and command arguments of the Collection Health tab's "Run all collectors now" and per-collector "Run now" (#6382).
+/// They match the web dashboard's pair (#5941, <c>pages/collector-run.js</c>): the same <c>snapshot_now</c> command, optional
+/// <c>{"collectors":[...]}</c> argument and result text. Also the seat gate of the tab's three write buttons (#8103): whether
+/// each is on and its tooltip, from the seat, the server's connection and a run in flight.
 /// </summary>
 internal static class ViewerCollectorRun
 {
@@ -58,10 +57,9 @@ internal static class ViewerCollectorRun
     public const string ReadOnlyPurgeTip = "This viewer is connected read-only, so it cannot run the retention purge. " + ViewerReadOnlyException.HowToConnectAsAdmin;
 
     /// <summary>
-    /// #8103: the state of "Run all collectors now", applied as the tab is built and whenever the server's connection state is redrawn, so a
-    /// read-only seat sees the button off with the reason before it clicks. The seat is said first: no reconnect of the server makes a read-only
-    /// seat able to write. A writable seat's button is off with <see cref="ViewerServerTab.OfflineRunTip"/> while the service has no connection
-    /// to the server (a run would be skipped), and off with its ready tip while a run is in flight.
+    /// #8103: the state of "Run all collectors now", applied at build and on each connection redraw. The seat is said first,
+    /// since no reconnect lets a read-only seat write. A writable seat's button is off with <see cref="ViewerServerTab.OfflineRunTip"/>
+    /// while the service has no connection to the server (a run would be skipped), and off with its ready tip while a run is in flight.
     /// </summary>
     /// <param name="readOnly"><see cref="ViewerDataService.IsReadOnly"/>.</param>
     /// <param name="serverDown">Whether the service's connect to this server has failed.</param>
@@ -96,9 +94,8 @@ internal static class ViewerCollectorRun
         readOnly ? (false, ReadOnlyPurgeTip) : (true, null);
 
     /// <summary>
-    /// The status line for a finished command. A failed run reads "Not run: " and the service's own error, else its result status,
-    /// else "The run failed."; a finished one reads "Finished." and the counts and skipped collectors from the service's result.
-    /// A null result is the Viewer having stopped waiting (<see cref="StillRunningText"/>).
+    /// The status line for a finished command: "Not run: " plus the service's error or status for a failed run, "Finished." plus
+    /// counts and skipped collectors otherwise. A null result is the Viewer having stopped waiting (<see cref="StillRunningText"/>).
     /// </summary>
     public static string Describe(CommandResult? result, out bool succeeded)
     {

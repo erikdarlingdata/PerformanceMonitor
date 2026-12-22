@@ -249,6 +249,35 @@
             </Style.Triggers>
         </Style>
 
+        <!-- #12275 part 2: the Captured Plans grid's menu. A double-click on its rows already opens the statement (#12273), so the plan tree
+             opens from here instead. -->
+        <ContextMenu x:Key="PgCapturedPlanContextMenu" Opened="PgCapturedPlanMenu_Opened">
+            <MenuItem Header="Copy _Cell" Click="CopyCell_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4CB;"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Copy _Row" Click="CopyRow_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4C4;"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Copy _All Rows" Click="CopyAllRows_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4D1;"/></MenuItem.Icon>
+            </MenuItem>
+            <Separator/>
+            <MenuItem Header="_Export to CSV..." Click="ExportToCsv_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4CA;"/></MenuItem.Icon>
+            </MenuItem>
+            <Separator/>
+            <MenuItem Header="Open plan _tree" Click="OpenPgPlanTree_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F333;"/></MenuItem.Icon>
+            </MenuItem>
+            <!-- #12275 part 3: the grid is single-select, so the second plan is picked from a list of this statement's other plan shapes. The
+                 sub-items are built when the menu opens (PgCapturedPlanMenu_Opened), and the item is disabled when there are none. -->
+            <MenuItem Header="Compare _with..." Tag="compare" IsEnabled="False"/>
+        </ContextMenu>
+
+        <Style x:Key="PgCapturedPlanRowStyle" TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
+            <Setter Property="ContextMenu" Value="{StaticResource PgCapturedPlanContextMenu}"/>
+        </Style>
+
         <!-- Row style for the deadlock grid: Lite's DeadlockContextMenu on the DarkGridRow hover chrome. -->
         <Style x:Key="DeadlockRowStyle" TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
             <Setter Property="ContextMenu" Value="{StaticResource DeadlockContextMenu}"/>
@@ -1178,7 +1207,7 @@
                                         <DataGridTextColumn.Header><TextBlock Text="Base Execs" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" Width="80">
-                                        <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle>
                                             <Style TargetType="TextBlock">
                                                 <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -1438,7 +1467,7 @@
                                         <DataGridTextColumn.Header><TextBlock Text="Base Execs" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" Width="80">
-                                        <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold"/></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/><Setter Property="Padding" Value="0,0,5,0"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{Binding ExecutionDeltaBrush}"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding AvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
@@ -1745,7 +1774,7 @@
                                         <DataGridTextColumn.Header><TextBlock Text="Base Execs" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" Width="80">
-                                        <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold"/></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/><Setter Property="Padding" Value="0,0,5,0"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{Binding ExecutionDeltaBrush}"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding AvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
@@ -4639,6 +4668,8 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgEngineBanner" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="1">
@@ -4846,6 +4877,26 @@
                         <DataGridTextColumn Header="CPU %" Binding="{Binding CpuPercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                     </DataGrid.Columns>
                 </DataGrid>
+
+                <!-- #12100 the host of a self-hosted server through the optional system_stats extension: CPU, memory, load and the data directory's free space. -->
+                <TextBlock Grid.Row="13" x:Name="PgHostStatsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="14" x:Name="PgHostStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="160" SortMemberPath="CollectionTimeUtc"/>
+                        <DataGridTextColumn Header="CPU busy %" Binding="{Binding CpuBusyPercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Memory used %" Binding="{Binding MemoryUsedPercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Memory used" Binding="{Binding MemoryUsedBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Memory total" Binding="{Binding MemoryTotalBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Load 1m" Binding="{Binding Load1M, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Load 5m" Binding="{Binding Load5M, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Load 15m" Binding="{Binding Load15M, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Data dir mount" Binding="{Binding DataDirMount}" Width="160"/>
+                        <DataGridTextColumn Header="Data dir free" Binding="{Binding DataDirFreeBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Data dir free %" Binding="{Binding DataDirFreePercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                    </DataGrid.Columns>
+                </DataGrid>
             </Grid>
             </ScrollViewer>
         </TabItem>
@@ -4865,6 +4916,12 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
@@ -5002,6 +5059,56 @@
                                     <DataGridTextColumn Header="Sightings" Binding="{Binding TimesSeen}" Width="80"/>
                                 </DataGrid.Columns>
                             </DataGrid>
+                            <!-- #12056 instance events, under the log events: what the AWS control plane recorded about an Aurora
+                                 or RDS instance (a failover, a restart, a parameter change, maintenance, low storage), which no
+                                 database connection can see. Bounded at 220 like its neighbours. Aurora and RDS only: a stock
+                                 PostgreSQL target says so in the shared capability sentence.
+
+                                 LoadPgActivityAsync is the only caller of LoadPgInstanceEventsAsync. -->
+                            <TextBlock Grid.Row="7" x:Name="PgInstanceEventsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <DataGrid Grid.Row="8" x:Name="PgInstanceEventsGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="When" Binding="{Binding EventTime}" SortMemberPath="EventTimeUtc" Width="150"/>
+                                    <DataGridTextColumn Header="Kind" Binding="{Binding EventKind}" Width="110"/>
+                                    <DataGridTextColumn Header="Source" Binding="{Binding SourceType}" Width="110"/>
+                                    <DataGridTextColumn Header="Instance or Cluster" Binding="{Binding SourceId}" Width="200"/>
+                                    <DataGridTextColumn Header="AWS Categories" Binding="{Binding Categories}" Width="150"/>
+                                    <DataGridTextColumn Header="Message" Binding="{Binding Message}" ElementStyle="{StaticResource FreeTextCell}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <!-- #12056 the CloudWatch signals the same instance reports, the newest reading of each metric. Its own
+                                 collector and its own gate, so a role the events can be read with and the signals cannot leaves the
+                                 grid above filled and this one saying why. Every row carries its own time and age, because a metric the
+                                 engine stopped publishing keeps its last reading and must not read as current beside fresh neighbours. -->
+                            <TextBlock Grid.Row="9" x:Name="PgInstanceSignalsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <DataGrid Grid.Row="10" x:Name="PgInstanceSignalsGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Instance or Cluster" Binding="{Binding SourceId}" Width="200"/>
+                                    <DataGridTextColumn Header="Metric" Binding="{Binding MetricName}" Width="*" MinWidth="200"/>
+                                    <DataGridTextColumn Header="Value" Binding="{Binding Value, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                                    <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="110"/>
+                                    <DataGridTextColumn Header="Reading From" Binding="{Binding MetricTime}" SortMemberPath="MetricTimeUtc" Width="150"/>
+                                    <DataGridTextColumn Header="Age (min)" Binding="{Binding AgeMinutes}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <!-- #12056 the cluster the instance belongs to: its members with their role and parameter group status, and the
+                                 maintenance AWS has queued. The newest snapshot in the window, with the time AWS was asked on each member. Its
+                                 own collector and gate, like the two grids above. -->
+                            <TextBlock Grid.Row="11" x:Name="PgInstanceClusterNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <DataGrid Grid.Row="12" x:Name="PgInstanceClusterGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="110"/>
+                                    <DataGridTextColumn Header="Instance or Action" Binding="{Binding Name}" Width="220"/>
+                                    <DataGridTextColumn Header="Role or Status" Binding="{Binding Status}" Width="170"/>
+                                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" ElementStyle="{StaticResource FreeTextCell}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
                         </Grid>
                     </TabItem>
                     <!-- #2544 locks. A SIBLING of Blocking rather than part of it, because they answer
@@ -5071,6 +5178,11 @@
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <StackPanel Grid.Row="0">
+                                <!-- #12050: swaps the statement grid between the per-query rows and one row per statement fingerprint, summed over the server's databases. Off by default. -->
+                                <CheckBox x:Name="PgTopByStatementCheckBox" Content="By statement" Margin="0,0,0,6"
+                                          Foreground="{DynamicResource ForegroundBrush}"
+                                          ToolTip="Off: one row per query ID and database. On: one row per statement fingerprint (the first 16 bytes of the sha256 of the normalized text), summed over this server's databases, with the spread between the fastest and slowest database."
+                                          Checked="PgTopByStatementCheckBox_Changed" Unchecked="PgTopByStatementCheckBox_Changed"/>
                                 <TextBlock x:Name="PgStatementsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="PgStatementsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -5084,16 +5196,54 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Query ID" Binding="{Binding QueryId}" SortMemberPath="QueryIdSort" Width="170"/>
                                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseId}" Width="140"/>
+                                    <DataGridTextColumn Header="Fingerprint" Binding="{Binding StatementFingerprint}" Width="250"/>
                                     <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                                     <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalExecTimeMs}" SortMemberPath="TotalExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgExecTimeMs}" SortMemberPath="AvgExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <!-- #12201: the statement's top sampled waits, worded as the web grid words them. A ranking in text, so not sortable. -->
+                                    <DataGridTextColumn Header="Top Waits" Binding="{Binding TopWaits}" CanUserSort="False" Width="260"/>
                                     <DataGridTextColumn Header="Rows" Binding="{Binding RowsReturned}" SortMemberPath="RowsReturnedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="Cache Hit %" Binding="{Binding CacheHitPct}" SortMemberPath="CacheHitPctSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Temp Read" Binding="{Binding TempRead}" SortMemberPath="TempReadSort" Width="120"/>
                                     <DataGridTextColumn Header="Temp Written" Binding="{Binding TempWritten}" SortMemberPath="TempWrittenSort" Width="120"/>
                                     <DataGridTextColumn Header="Peak Memory" Binding="{Binding PeakMemory}" SortMemberPath="PeakMemorySort" Width="120"/>
-                                    <DataGridTextColumn Header="WAL" Binding="{Binding WalWritten}" SortMemberPath="WalWrittenSort" Width="110"/>
+                                    <!-- #12244: the header tooltip says why a cell shows a dash on a server where no statement in the window has a WAL figure.
+                                         The header stays plain text, so copy and export write it as WAL. -->
+                                    <DataGridTextColumn Header="WAL" Binding="{Binding WalWritten}" SortMemberPath="WalWrittenSort" Width="110">
+                                        <DataGridTextColumn.HeaderStyle>
+                                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource DarkGridHeader}">
+                                                <Setter Property="ToolTip" Value="The cell shows a dash when no statement in the window has a WAL figure above zero. That is how a server that does not account WAL per statement (Aurora) reads, so the figure is unknown, not zero."/>
+                                            </Style>
+                                        </DataGridTextColumn.HeaderStyle>
+                                    </DataGridTextColumn>
+                                    <DataGridTextColumn Header="JIT (ms)" Binding="{Binding JitTimeMs}" SortMemberPath="JitTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="JIT Functions" Binding="{Binding JitFunctions}" SortMemberPath="JitFunctionsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Std Dev (ms)" Binding="{Binding StddevExecTimeMs}" SortMemberPath="StddevExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTemplateColumn Header="Statement" Width="*">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding QueryText}"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <DataGrid Grid.Row="1" x:Name="PgTopFingerprintsGrid" Style="{StaticResource DarkGrid}" Visibility="Collapsed"
+                                      MinHeight="200" MaxHeight="360"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Fingerprint" Binding="{Binding Fingerprint}" Width="250"/>
+                                    <DataGridTextColumn Header="Databases" Binding="{Binding DatabaseCount}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalExecTimeMs}" SortMemberPath="TotalExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgExecTimeMs}" SortMemberPath="AvgExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="% of Time" Binding="{Binding PctOfTime}" SortMemberPath="PctOfTimeSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Rows" Binding="{Binding RowsReturned}" SortMemberPath="RowsReturnedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Fastest DB Avg (ms)" Binding="{Binding FastestDatabaseAvg}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                                    <DataGridTextColumn Header="Slowest DB Avg (ms)" Binding="{Binding SlowestDatabaseAvg}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                                    <DataGridTextColumn Header="Slowest / Fastest" Binding="{Binding SlowestToFastest}" SortMemberPath="SlowestToFastestSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                                     <DataGridTemplateColumn Header="Statement" Width="*">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
@@ -5182,11 +5332,14 @@
                                            Background="#22FFAA00"/>
                             </StackPanel>
                             <DataGrid Grid.Row="10" x:Name="PgCapturedPlansGrid" Style="{StaticResource DarkGrid}"
+                                      RowStyle="{StaticResource PgCapturedPlanRowStyle}"
                                       MinHeight="200" MaxHeight="360"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="170"/>
                                     <DataGridTextColumn Header="Top Node" Binding="{Binding TopNodeType}" Width="150"/>
+                                    <!-- #12361: Estimated is a plan from EXPLAIN (GENERIC_PLAN): no actual rows, timings or buffers, no duration. -->
+                                    <DataGridTextColumn Header="Source" Binding="{Binding PlanSourceText}" Width="85"/>
                                     <DataGridTextColumn Header="Nodes" Binding="{Binding NodeCount}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                                     <!-- Ranked by total: a plan that takes 40ms constantly costs more than
                                          one that took 900ms once, which is usually a cold cache. -->
@@ -5216,6 +5369,41 @@
                         </Grid>
                         </ScrollViewer>
                     </TabItem>
+                    <!-- #12757: its own sub-tab, so the grid does not squeeze the statement grid under Query Shapes. -->
+                    <TabItem Header="Functions">
+                        <Grid Margin="0,8,0,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.Row="0">
+                                <TextBlock Text="Ordered by self time. Self time excludes time spent in the functions that a function calls." FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgFunctionStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgFunctionStatsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Padding="8,4" FontWeight="Bold"
+                                           Foreground="{DynamicResource ForegroundBrush}"
+                                           Background="#22FFAA00"/>
+                            </StackPanel>
+                            <DataGrid Grid.Row="1" x:Name="PgFunctionStatsGrid" Style="{StaticResource DarkGrid}"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Function" Binding="{Binding Function}" SortMemberPath="Function" Width="320"/>
+                                    <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" SortMemberPath="DatabaseName" Width="140"/>
+                                    <DataGridTextColumn Header="Language" Binding="{Binding Language}" SortMemberPath="Language" Width="90"/>
+                                    <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Self Time (ms)" Binding="{Binding SelfTimeMs}" SortMemberPath="SelfTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                    <DataGridTextColumn Header="Self Share" Binding="{Binding SelfSharePct}" SortMemberPath="SelfSharePctSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    <DataGridTextColumn Header="Total Time (ms)" Binding="{Binding TotalTimeMs}" SortMemberPath="TotalTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                    <DataGridTextColumn Header="Avg Self (ms)" Binding="{Binding AvgSelfMs}" SortMemberPath="AvgSelfMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Avg Total (ms)" Binding="{Binding AvgTotalMs}" SortMemberPath="AvgTotalMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Last Seen" Binding="{Binding LastSeen}" SortMemberPath="LastSeenUtc" Width="140"/>
+                                    <DataGridTextColumn Header="Caveats" Binding="{Binding Caveats}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </TabItem>
                     <!-- #6385: the web's Database Trend and Query Duration Trend, as charts. Built in code
                          (ViewerServerTab.PgTrends.cs) into the two hosts below; the notes name the subject followed. -->
                     <TabItem Header="Trends">
@@ -5227,6 +5415,63 @@
                                 <TextBlock x:Name="PgQueryDurationTrendNote" FontSize="12" Margin="0,12,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <ui:ChartGridPanel x:Name="PgQueryDurationTrendHost" MaxColumns="2" HeightFill="0.5"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+                    <!-- #12769: connections by state, new sessions, who holds them and how sessions ended. -->
+                    <TabItem Header="Connections">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="0,4,0,0">
+                                <TextBlock x:Name="PgConnectionsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Padding="8,4" FontWeight="Bold"
+                                           Foreground="{DynamicResource ForegroundBrush}"
+                                           Background="#22FFAA00"/>
+                                <TextBlock x:Name="PgConnectionTrendNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <ui:ChartGridPanel x:Name="PgConnectionTrendHost" MaxColumns="2" HeightFill="0.5"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,4">
+                                    <TextBlock Text="Group by" VerticalAlignment="Center" Margin="0,0,6,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <ComboBox x:Name="PgConnectionGroupByCombo" AutomationProperties.Name="Group connections by" Width="140"
+                                              SelectedIndex="2" SelectionChanged="PgConnectionGroupByCombo_SelectionChanged">
+                                        <ComboBoxItem Content="State"/>
+                                        <ComboBoxItem Content="Database"/>
+                                        <ComboBoxItem Content="User"/>
+                                        <ComboBoxItem Content="Application"/>
+                                        <ComboBoxItem Content="Client"/>
+                                    </ComboBox>
+                                </StackPanel>
+                                <TextBlock x:Name="PgConnectionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <DataGrid x:Name="PgConnectionsGrid" Style="{StaticResource DarkGrid}" MinHeight="150" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="User" Binding="{Binding Name}" Width="220"/>
+                                        <DataGridTextColumn Header="Connections" Binding="{Binding Connections}" SortMemberPath="ConnectionsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                        <DataGridTextColumn Header="New" Binding="{Binding NewConnections}" SortMemberPath="NewConnectionsSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Idle 10 min+" Binding="{Binding LongIdle}" SortMemberPath="LongIdleSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                        <DataGridTextColumn Header="Longest in State (s)" Binding="{Binding MaxStateSeconds}" SortMemberPath="MaxStateSecondsSort" ElementStyle="{StaticResource NumericCell}" Width="160"/>
+                                        <DataGridTextColumn Header="Peak" Binding="{Binding Peak}" SortMemberPath="PeakSort" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                                        <DataGridTextColumn Header="Peak Time" Binding="{Binding PeakTime}" SortMemberPath="PeakTimeUtc" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="Session endings by database" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <TextBlock x:Name="PgSessionEndingsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgSessionEndingsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Padding="8,4" FontWeight="Bold"
+                                           Foreground="{DynamicResource ForegroundBrush}"
+                                           Background="#22FFAA00"/>
+                                <DataGrid x:Name="PgSessionEndingsGrid" Style="{StaticResource DarkGrid}" MinHeight="150" MaxHeight="300"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="220"/>
+                                        <DataGridTextColumn Header="Sessions" Binding="{Binding Sessions}" SortMemberPath="SessionsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Abandoned" Binding="{Binding Abandoned}" SortMemberPath="AbandonedSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                        <DataGridTextColumn Header="Fatal" Binding="{Binding Fatal}" SortMemberPath="FatalSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                        <DataGridTextColumn Header="Killed" Binding="{Binding Killed}" SortMemberPath="KilledSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
                             </StackPanel>
                         </ScrollViewer>
                     </TabItem>
@@ -5251,6 +5496,18 @@
                           PreviewMouseWheel="PgVacuumScroll_PreviewMouseWheel">
             <Grid Margin="8">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -5454,10 +5711,30 @@
                     </DataGrid.Columns>
                 </DataGrid>
             
-                <TextBlock Grid.Row="13" Text="5. Can this server capture execution plans at all, and if not, which step is missing" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="14" x:Name="PgPlanCaptureNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="13" Text="5. Which tables hold the freeze floor: the 20 oldest tables across all databases" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="14" x:Name="PgWraparoundTablesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="15" x:Name="PgPlanCaptureGrid" Style="{StaticResource DarkGrid}"
+                <DataGrid Grid.Row="15" x:Name="PgWraparoundTablesGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="110" MaxHeight="260"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding DatabaseName}" Width="160"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Relation" Binding="{Binding Relation}" Width="260"/>
+                        <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="80"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="TOAST Of" Binding="{Binding Owner}" Width="220"/>
+                        <DataGridTextColumn Header="XID Age" Binding="{Binding XidAge}" SortMemberPath="XidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="MultiXID Age" Binding="{Binding MultiXidAge}" SortMemberPath="MultiXidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Pages" Binding="{Binding Pages}" SortMemberPath="PagesSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Temporary" Binding="{Binding Temporary}" Width="90"/>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+
+                <TextBlock Grid.Row="16" Text="6. Can this server capture execution plans at all, and if not, which step is missing" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="17" x:Name="PgPlanCaptureNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="18" x:Name="PgPlanCaptureGrid" Style="{StaticResource DarkGrid}"
                           MinHeight="110" MaxHeight="260"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
                           AutoGenerateColumns="False" IsReadOnly="True">
@@ -5475,6 +5752,69 @@
                         <DataGridTextColumn Header="What it means / what to do" Binding="{Binding Detail}" Width="*"/>
                         <!-- Newest row per facet, so the rows can come from different snapshots. -->
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="19" Text="7. Autovacuum workers right now: which table each worker is on, how far it has got, and how long it has run" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="20" x:Name="PgAutovacuumWorkersNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="21" x:Name="PgAutovacuumWorkersGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="90" MaxHeight="220"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Table" Binding="{Binding Table}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Kind" Binding="{Binding Kind}" Width="170"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Phase" Binding="{Binding Phase}" Width="160"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Heap Scanned" Binding="{Binding Scanned}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Index Passes" Binding="{Binding IndexPasses}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Running For" Binding="{Binding Running}" SortMemberPath="RunningSort" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="22" Text="8. Operation progress: index builds, ANALYZE, CLUSTER, base backups and COPY" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="23" x:Name="PgProgressNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="24" x:Name="PgProgressGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="90" MaxHeight="260"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Operation" Binding="{Binding Operation}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Command" Binding="{Binding Command}" Width="200"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Relation" Binding="{Binding Relation}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Phase" Binding="{Binding Phase}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="State" Binding="{Binding State}" Width="80"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Percent of Phase" Binding="{Binding Percent}" SortMemberPath="PercentSort" Width="130"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Done" Binding="{Binding Done}" SortMemberPath="DoneSort" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Total" Binding="{Binding Total}" SortMemberPath="TotalSort" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Unit" Binding="{Binding Unit}" Width="70"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Not Moved For" Binding="{Binding NotMovedFor}" SortMemberPath="NotMovedForSort" Width="120"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Waiting On PID" Binding="{Binding WaitingOnPid}" SortMemberPath="WaitingOnPidSort" Width="120"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="PID" Binding="{Binding Pid}" SortMemberPath="PidSort" Width="80"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="First Seen" Binding="{Binding FirstSeen}" SortMemberPath="FirstSeenUtc" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Last Seen" Binding="{Binding LastSeen}" SortMemberPath="LastSeenUtc" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Last Moved" Binding="{Binding LastMoved}" SortMemberPath="LastMovedUtc" Width="140"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="25" Text="9. Recommendations: what to change so autovacuum keeps up (advice only, nothing here is run)" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="26" x:Name="PgVacuumAdviceNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="27" x:Name="PgVacuumAdviceGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="90" MaxHeight="260"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Scope" Binding="{Binding Scope}" Width="70"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Table or setting" Binding="{Binding Table}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Advice" Binding="{Binding Summary}" Width="420"/>
+                        <!-- The statement is the cell's text, so selecting the row and copying (Ctrl+C) puts it on the clipboard. -->
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="SQL" Binding="{Binding Sql}" Width="*"/>
                     </DataGrid.Columns>
                 </DataGrid>
 
@@ -5523,7 +5863,28 @@
                                Foreground="{DynamicResource ForegroundBrush}"
                                Background="#22FFAA00"/>
                 </StackPanel>
-                <ui:ViewportBox Grid.Row="3" Fraction="0.35" MinHeight="180"><DataGrid x:Name="PgWaitSamplingGrid" Style="{StaticResource DarkGrid}"
+                <!-- #12333: the web's Performance Insights columns, drawn instead of the sampler's grid below when Performance Insights holds rows for the window. -->
+                <ui:ViewportBox x:Name="PgWaitInsightsGridHost" Grid.Row="3" Fraction="0.35" MinHeight="180" Visibility="Collapsed"><DataGrid x:Name="PgWaitInsightsGrid" Style="{StaticResource DarkGrid}"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200" SortMemberPath="Statement">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Statement, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding Statement}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="180"/>
+                        <DataGridTextColumn Header="Type" Binding="{Binding EventType}" Width="110"/>
+                        <DataGridTextColumn Header="Event" Binding="{Binding Event}" Width="200"/>
+                        <DataGridTextColumn Header="Session-Seconds" Binding="{Binding SessionSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="% of Load" Binding="{Binding PctOfLoad, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <!-- A statement the statement stats did not hold in the window has no figure: the nullable binding draws a blank cell, never 0. -->
+                        <DataGridTextColumn Header="Calls" Binding="{Binding Calls, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Total Exec (ms)" Binding="{Binding TotalExecMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                    </DataGrid.Columns>
+                </DataGrid></ui:ViewportBox>
+                <ui:ViewportBox x:Name="PgWaitSamplingGridHost" Grid.Row="3" Fraction="0.35" MinHeight="180"><DataGrid x:Name="PgWaitSamplingGrid" Style="{StaticResource DarkGrid}"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <!-- CPU/Running is not a wait: it is the backend on processor, which the
@@ -5688,6 +6049,9 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgReplicationNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5725,6 +6089,13 @@
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="140"/>
                         <DataGridTextColumn Header="Plugin" Binding="{Binding Plugin}" Width="140"/>
                         <DataGridTextColumn Header="Invalidation" Binding="{Binding InvalidationReason}" Width="220"/>
+                        <DataGridTextColumn Header="Decoded" Binding="{Binding DecodedBytes}" SortMemberPath="DecodedBytesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Spilled" Binding="{Binding SpilledBytes}" SortMemberPath="SpilledBytesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Spilled Share" Binding="{Binding SpilledShare}" SortMemberPath="SpilledShareSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Streamed" Binding="{Binding StreamedBytes}" SortMemberPath="StreamedBytesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Spilled Txns" Binding="{Binding SpillTxns}" SortMemberPath="SpillTxnsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Counter Restarts" Binding="{Binding CounterRestarts}" SortMemberPath="CounterRestartsSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Decoding Note" Binding="{Binding Decoding}" Width="260"/>
                         <DataGridTextColumn Header="Measured" Binding="{Binding MeasuredAt}" Width="*" SortMemberPath="MeasuredAtUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>
@@ -5761,6 +6132,36 @@
                         <DataGridTextColumn Header="Connected Since" Binding="{Binding BackendStart}" Width="*" SortMemberPath="BackendStartUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>
+
+                <!-- #12101 logical replication SUBSCRIPTIONS, the subscriber side. A subscription with no apply worker
+                     or with errors in the window is tinted and listed first. A blank error cell is a server older than
+                     PostgreSQL 15 and is unknown, never zero. -->
+                <TextBlock Grid.Row="4" Text="Logical subscriptions - the subscriber side of logical replication" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="5" x:Name="PgSubscriptionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="6" x:Name="PgSubscriptionsGrid" Style="{StaticResource DarkGrid}" MinHeight="120" MaxHeight="300"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.RowStyle>
+                        <Style TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsStalled}" Value="True">
+                                    <Setter Property="Background" Value="#33FF6B6B"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGrid.RowStyle>
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="140"/>
+                        <DataGridTextColumn Header="Subscription" Binding="{Binding SubscriptionName}" Width="200"/>
+                        <DataGridTextColumn Header="State" Binding="{Binding State}" Width="110"/>
+                        <DataGridTextColumn Header="Sync Workers" Binding="{Binding SyncWorkers}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Lag" Binding="{Binding Lag}" SortMemberPath="LagSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Apply Errors" Binding="{Binding ApplyErrors}" SortMemberPath="ApplyErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Sync Errors" Binding="{Binding SyncErrors}" SortMemberPath="SyncErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Sequence Sync Errors" Binding="{Binding SyncSeqErrors}" SortMemberPath="SyncSeqErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="150"/>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
             </Grid>
         </TabItem>
 
@@ -5774,6 +6175,24 @@
                           PreviewMouseWheel="PgStorageScroll_PreviewMouseWheel">
             <Grid Margin="8">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -5981,33 +6400,260 @@
                 <TextBlock Grid.Row="10" x:Name="PgPredicateStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="11" x:Name="PgPredicateStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
-                          ContextMenu="{StaticResource PredicateStatsContextMenu}"
+                              ContextMenu="{StaticResource PredicateStatsContextMenu}"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
+                            <DataGridTextColumn Header="Schema" Binding="{Binding SchemaName}" Width="100"/>
+                            <DataGridTextColumn Header="Table" Binding="{Binding TableName}" Width="160"/>
+                            <DataGridTextColumn Header="Column" Binding="{Binding ColumnName}" Width="150"/>
+                            <!-- The operator changes whether an index would help at all: '~~' is LIKE. -->
+                            <DataGridTextColumn Header="Op" Binding="{Binding Operator}" Width="70"/>
+                            <DataGridTextColumn Header="Filtered %" Binding="{Binding FilteredPct}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                            <DataGridTextColumn Header="Rows Evaluated" Binding="{Binding RowsEvaluated}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                            <!-- Large means the plan was built on a wrong row count, which an index alone
+                                 will not fix - a different problem from poor selectivity. -->
+                            <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <!-- Usually NOT 1: the extension defaults to 1/max_connections, so these counts
+                                 are a sample and the panel has to say so. -->
+                            <DataGridTextColumn Header="Sample Rate" Binding="{Binding SampleRate}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="170"/>
+                            <!-- #7428: the statement behind the Query ID, last so the numbers stay in view. -->
+                            <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <!-- Newest row per predicate, so the rows can come from different snapshots. -->
+                            <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                <StackPanel Grid.Row="12">
+                    <!-- #12277 part C. The ranked candidates of the window, one tick per row (ten at most, one database), and ONE test_hypothetical_indexes command for the ticked rows.
+                         Results show below and replace nothing above. Same opt-in as the single check: no hypothetical-index login, no check. -->
+                    <TextBlock Text="Index candidates - tick up to 10 and check them against the planner at once" FontWeight="SemiBold" Margin="0,14,0,2"/>
+                    <TextBlock x:Name="PgIndexCandidatesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <DataGrid x:Name="PgIndexCandidatesGrid" Style="{StaticResource DarkGrid}" MinHeight="140" MaxHeight="360" AutoGenerateColumns="False"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Check" Width="70">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanCheck}"
+                                                  ToolTip="{Binding CheckTooltip}" HorizontalAlignment="Center"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Rank" Binding="{Binding Rank}" ElementStyle="{StaticResource NumericCell}" Width="60"/>
+                            <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="120"/>
+                            <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="180"/>
+                            <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
+                            <DataGridTextColumn Header="Overlap" Binding="{Binding Overlap}" Width="90"/>
+                            <DataGridTextColumn Header="Sources" Binding="{Binding Sources}" Width="110"/>
+                            <DataGridTextColumn Header="Statements" Binding="{Binding StatementCount}" SortMemberPath="StatementCountValue" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                            <DataGridTextColumn Header="Rows Filtered" Binding="{Binding RowsFiltered}" SortMemberPath="RowsFilteredValue" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                            <DataGridTemplateColumn Header="Create statement" Width="*" MinWidth="240">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
+                        <Button x:Name="PgCheckSelectedButton" Content="Check selected" Padding="14,4" IsEnabled="False" Click="PgCheckSelected_Click"/>
+                        <TextBlock x:Name="PgCheckSelectedReason" FontSize="12" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="900"
+                                   Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    </StackPanel>
+                    <TextBlock x:Name="PgIndexCandidateResultsNote" FontSize="12" Margin="0,2,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <DataGrid x:Name="PgIndexCandidateResultsGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="420" AutoGenerateColumns="False"
+                              RowDetailsVisibilityMode="VisibleWhenSelected"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Candidate" Width="*" MinWidth="260">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="260"/>
+                            <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" SortMemberPath="CostBeforeValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" SortMemberPath="CostAfterValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Saving %" Binding="{Binding SavingText}" SortMemberPath="SavingPct" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                            <DataGridTemplateColumn Header="Reason" Width="320">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Reason}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Reason}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                        <DataGrid.RowDetailsTemplate>
+                            <DataTemplate>
+                                <DataGrid ItemsSource="{Binding Statements}" Style="{StaticResource DarkGrid}" AutoGenerateColumns="False" IsReadOnly="True"
+                                          Margin="24,2,0,6" MaxHeight="200" HorizontalScrollBarVisibility="Auto">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Query ID" Binding="{Binding QueryId}" Width="170"/>
+                                        <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="110"/>
+                                        <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" SortMemberPath="CostBeforeValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" SortMemberPath="CostAfterValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Uses Index" Binding="{Binding UsesIndex}" Width="90"/>
+                                        <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" MinWidth="240"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DataTemplate>
+                        </DataGrid.RowDetailsTemplate>
+                    </DataGrid>
+                </StackPanel>
+
+                <!-- #12052 sequence headroom. Sequences and the key columns they feed, fullest first. A sequence the monitoring login cannot read
+                     shows its band as "not readable" and the Note column names the grant: it is never drawn as healthy. -->
+                <TextBlock Grid.Row="13" Text="Capacity forecast - when disk, IDs, sequences and connections run out" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="14" x:Name="PgCapacityForecastNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="15" x:Name="PgCapacityForecastGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
-                        <DataGridTextColumn Header="Schema" Binding="{Binding SchemaName}" Width="100"/>
-                        <DataGridTextColumn Header="Table" Binding="{Binding TableName}" Width="160"/>
-                        <DataGridTextColumn Header="Column" Binding="{Binding ColumnName}" Width="150"/>
-                        <!-- The operator changes whether an index would help at all: '~~' is LIKE. -->
-                        <DataGridTextColumn Header="Op" Binding="{Binding Operator}" Width="70"/>
-                        <DataGridTextColumn Header="Filtered %" Binding="{Binding FilteredPct}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                        <DataGridTextColumn Header="Rows Evaluated" Binding="{Binding RowsEvaluated}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <!-- Large means the plan was built on a wrong row count, which an index alone
-                             will not fix - a different problem from poor selectivity. -->
-                        <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <!-- Usually NOT 1: the extension defaults to 1/max_connections, so these counts
-                             are a sample and the panel has to say so. -->
-                        <DataGridTextColumn Header="Sample Rate" Binding="{Binding SampleRate}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="170"/>
-                        <!-- #7428: the statement behind the Query ID, last so the numbers stay in view. -->
-                        <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
+                        <DataGridTextColumn Header="Resource" Binding="{Binding Resource}" Width="120"/>
+                        <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="220"/>
+                        <DataGridTextColumn Header="Runs Out" Binding="{Binding RunsOut}" SortMemberPath="DateUtc" Width="130"/>
+                        <DataGridTextColumn Header="Days Left" Binding="{Binding DaysLeft}" SortMemberPath="DaysLeftSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Used" Binding="{Binding Used}" SortMemberPath="UsedSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Limit" Binding="{Binding Limit}" SortMemberPath="LimitSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Growth per Day" Binding="{Binding GrowthPerDay}" SortMemberPath="GrowthPerDaySort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTemplateColumn Header="What It Says" Width="*" MinWidth="200" SortMemberPath="Says">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                    <TextBlock Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <!-- Newest row per predicate, so the rows can come from different snapshots. -->
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="16" Text="Database growth - size and growth per database, fastest growing first" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <DataGrid Grid.Row="17" x:Name="PgDatabaseGrowthGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="220"/>
+                        <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Growth per Day" Binding="{Binding GrowthPerDay}" SortMemberPath="GrowthPerDaySort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Size in 90 Days" Binding="{Binding SizeIn90Days}" SortMemberPath="SizeIn90DaysSort" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTemplateColumn Header="What It Says" Width="*" MinWidth="200" SortMemberPath="Says">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="18" Text="Sequence capacity - how close each sequence and its key column are to the end of their range" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="19" x:Name="PgSequenceCapacityNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="20" x:Name="PgSequenceCapacityGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
+                        <DataGridTextColumn Header="Sequence" Binding="{Binding Sequence}" Width="220"/>
+                        <DataGridTextColumn Header="Feeds" Binding="{Binding Owner}" Width="240"/>
+                        <DataGridTextColumn Header="Column Type" Binding="{Binding ColumnType}" Width="110"/>
+                        <DataGridTextColumn Header="Sequence Type" Binding="{Binding SequenceType}" Width="120"/>
+                        <DataGridTextColumn Header="Used %" Binding="{Binding PercentUsed, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Values Left" Binding="{Binding ValuesRemaining, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="170"/>
+                        <DataGridTextColumn Header="Days Left" Binding="{Binding DaysToExhaustion, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Limited By" Binding="{Binding LimitedBy}" Width="90"/>
+                        <DataGridTextColumn Header="Band" Binding="{Binding Band}" Width="110"/>
+                        <DataGridTemplateColumn Header="Note" Width="*" MinWidth="200">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Note}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Note}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <!-- #12096, #12097 disk usage. The WAL archiver, its backlog, pg_wal, temp files, the log directory and the tablespaces of a self-hosted server.
+                     A part the login cannot read is blank with the reason in Detail: it is never drawn as zero. -->
+                <TextBlock Grid.Row="21" Text="Disk usage - the WAL archiver and the space PostgreSQL itself uses" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="22" x:Name="PgDiskUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="23" x:Name="PgDiskUsageGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Item" Binding="{Binding Item}" Width="240"/>
+                        <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeBytes" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Files" Binding="{Binding Files, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTemplateColumn Header="Detail" Width="*" MinWidth="240">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <!-- #12103 pg_cron jobs. Failing jobs first, with the outcome of the runs that finished in the window. -->
+                <TextBlock Grid.Row="24" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="25" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="26" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Job" Binding="{Binding Job}" Width="200"/>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="130"/>
+                        <DataGridTextColumn Header="Schedule" Binding="{Binding Schedule}" Width="120"/>
+                        <DataGridTextColumn Header="Active" Binding="{Binding Active}" Width="70"/>
+                        <DataGridTextColumn Header="Runs" Binding="{Binding Runs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Failures" Binding="{Binding Failures, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Avg Seconds" Binding="{Binding AvgSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Max Seconds" Binding="{Binding MaxSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Last Status" Binding="{Binding Outcome}" Width="90"/>
+                        <DataGridTextColumn Header="Last Run Ended" Binding="{Binding LastRunEnded}" Width="150" SortMemberPath="LastRunEndedUtc"/>
+                        <DataGridTemplateColumn Header="Last Failure" Width="*" MinWidth="240">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <!-- #12137 index gaps. Duplicate and overlapping indexes and foreign keys with no supporting index, from the newest daily capture. -->
+                <TextBlock Grid.Row="27" Text="Index gaps - duplicate and overlapping indexes, and foreign keys with no supporting index" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="28" x:Name="PgIndexGapsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="29" x:Name="PgIndexGapsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
+                        <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="100"/>
+                        <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="200"/>
+                        <DataGridTextColumn Header="Index / Constraint" Binding="{Binding Subject}" Width="200"/>
+                        <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
+                        <DataGridTextColumn Header="Covered By / References" Binding="{Binding CoveredBy}" Width="200"/>
+                        <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeBytes" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Table Size" Binding="{Binding TableBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Scans" Binding="{Binding Scans, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Covering Scans" Binding="{Binding CoveringScans, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Can It Go?" Binding="{Binding CanItGo}" Width="140"/>
+                        <DataGridTemplateColumn Header="Suggested Statement" Width="*" MinWidth="260">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Fix}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Fix}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
                         <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>

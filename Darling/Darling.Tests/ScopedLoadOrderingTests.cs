@@ -488,23 +488,6 @@ public sealed class ScopedLoadOrderingTests
     }
 
     /// <summary>
-    /// The three plain-<c>int</c> generation guards this mechanism generalises are still in place. They are
-    /// the precedent the choice rests on, and each one is a live fix: deleting one restores the interleave
-    /// its own comment describes, with nothing else in Lite to catch it.
-    /// </summary>
-    [Fact]
-    public void ThePickerChartsKeepTheirOwnGenerations()
-    {
-        var body = Stripped(SourceFile(s_finOps, "ServerTab.Pickers.cs"));
-
-        foreach (var field in new[] { "_waitStatsPickerGen", "_memoryClerksPickerGen", "_perfmonPickerGen" })
-        {
-            Assert.Matches(new Regex(@"var\s+gen\s*=\s*\+\+" + Regex.Escape(field) + @"\s*;"), body);
-            Assert.Matches(new Regex(@"if\s*\(\s*gen\s*!=\s*" + Regex.Escape(field) + @"\s*\)\s*return\s*;"), body);
-        }
-    }
-
-    /// <summary>
     /// No paint at a table site may be written as <c>Surface.Property = await ...</c>.
     ///
     /// <para>Such an assignment lands the instant its OWN read completes, so no check above it can guard

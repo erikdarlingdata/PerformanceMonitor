@@ -34,7 +34,7 @@ on:
       - 'Darling/Dockerfile'
       - 'Darling/PerformanceMonitor.Darling.Service/LaunchMemoryGuard.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingLaunchMemorySelfCheck.cs'
-      - 'Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands.cs'
+      - 'Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands*.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingStoreHostProfile.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingPasswordKey*.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingSecretSource.cs'
@@ -48,8 +48,10 @@ on:
       - 'Darling/Darling.Tests/Fixtures/PasswordSeal/**'
       - 'Darling/PerformanceMonitor.Darling.Storage/PgSchemaGenerator.cs'
       - 'Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs'
+      - 'Darling/PerformanceMonitor.Darling.Storage/PgMigrations.*.cs'
       - 'Darling/PerformanceMonitor.Darling.Storage/RollupBackfill.cs'
       - '.github/scripts/darling-nonroot-legs.sh'
+      - '.github/scripts/pull-hub-image.sh'
       - 'Darling/compose/setup.sh'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingServiceKeyFile.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingWorker.Bootstrap.cs'
@@ -78,12 +80,23 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      # The BuildKit image is pulled here, from Docker Hub or its mirror when Hub refuses, and the action runs that reference (#11895).
+      - name: Pull the BuildKit image
+        id: buildkit
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          buildkit_image="$(bash .github/scripts/pull-hub-image.sh moby/buildkit:buildx-stable-1)"
+          echo "image=${buildkit_image}" >> "$GITHUB_OUTPUT"
+
       # #7100: the build ran with no layer cache, 92 s a run. buildx keeps the layers in the Actions cache (no paid service,
       # no secret), so a run reuses every layer whose inputs did not change: the restored packages (the Dockerfile restores
       # before it copies the source) and the runtime stage's apt layer. A changed Dockerfile line or a changed COPY input
       # invalidates its layer and the ones after it as usual, so the cache never serves an image the files would not build.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
 
       - name: Build container image
         timeout-minutes: 12
@@ -137,12 +150,14 @@ jobs:
           echo "DARLING_STORE_CONNECTION=Host=store;Port=5432;Username=app;Password=${owner_password};Database=darling" >> "$GITHUB_ENV"
           echo "DARLING_STORE_ADMIN_PASSWORD=${admin_password}" >> "$GITHUB_ENV"
 
+          # The pulled reference: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          store_image="$(bash .github/scripts/pull-hub-image.sh "${STORE_IMAGE}")"
           docker network create darling-store-net
           docker run -d --name store --network darling-store-net \
             -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD="${admin_password}" \
-            "${STORE_IMAGE}" \
+            "${store_image}" \
             postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
-              -c timescaledb.max_background_workers=74 -c max_worker_processes=85 -c work_mem=16MB
+              -c timescaledb.max_background_workers=96 -c max_worker_processes=107 -c work_mem=16MB
 
           # The image starts a temporary server on the socket only, runs its init scripts, and starts the real one. A
           # pg_isready over TCP answers only from the real one, so wait for the init line first and then for TCP.
@@ -362,8 +377,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      # The BuildKit image is pulled here, from Docker Hub or its mirror when Hub refuses, and the action runs that reference (#11895).
+      - name: Pull the BuildKit image
+        id: buildkit
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          buildkit_image="$(bash .github/scripts/pull-hub-image.sh moby/buildkit:buildx-stable-1)"
+          echo "image=${buildkit_image}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
 
       - name: Build container image
         timeout-minutes: 12

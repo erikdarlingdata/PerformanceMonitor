@@ -20,13 +20,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
 /// <summary>
-/// #6234, the PostgreSQL pass: the evaluation of a PostgreSQL target's watch. The same three windows (the after-window from the first
-/// change to the window's end, the 60 minutes before it, and the after-window shifted back 7 days), the same thresholds
-/// (<see cref="WaitMoved"/>, <see cref="CpuMoved"/>, <see cref="DurationMoved"/>) and the same week-earlier rule as the SQL Server
-/// evaluation, over the PostgreSQL readers: wait load from <c>pg_wait_stats</c> (Aurora) or <see cref="DarlingPgWaitSamplingReader"/> (pg_wait_sampling), CPU from
-/// <see cref="DarlingPgCpuUtilizationReader"/>, and statement duration from <see cref="DarlingPgStatementReader"/>.
-/// <para>A target that lacks a signal (no CPU source, no wait collection, no statement statistics) reports that measure as NOT
-/// MEASURED with the reason, in <see cref="ChangeWatchEvaluation.NotMeasured"/>: absent data is never read as flat.</para>
+/// #6234, the PostgreSQL pass: the evaluation of a PostgreSQL target's watch. The same three windows, thresholds
+/// (<see cref="WaitMoved"/>, <see cref="CpuMoved"/>, <see cref="DurationMoved"/>) and week-earlier rule as the SQL Server
+/// evaluation, over the PostgreSQL readers: <c>pg_wait_stats</c> (Aurora) or <see cref="DarlingPgWaitSamplingReader"/> for
+/// waits, <see cref="DarlingPgCpuUtilizationReader"/> for CPU, <see cref="DarlingPgStatementReader"/> for duration.
+/// <para>A measure the target lacks a signal for is reported in <see cref="ChangeWatchEvaluation.NotMeasured"/> with the
+/// reason: absent data is never read as flat.</para>
 /// </summary>
 public sealed partial class ChangeWatchEvaluator
 {
@@ -106,12 +105,12 @@ SELECT coalesce(sum(wait_ms) FILTER (WHERE seconds > 0), 0)::double precision,
        count(*)::bigint
 FROM e";
 
-    /* The pg_wait_sampling profile is cumulative and DarlingPgWaitSamplingReader differences its newest reading against its oldest in the
-       window, so the figure covers the span between the window's first and last collection. The time the profile was OBSERVED over that span is
-       each later collection's sampled_ms (the service-sampled arm watches only part of each cycle), or the gap since the previous collection
-       where sampled_ms is NULL (the extension arm samples in-engine the whole time, and any row before V133). Columns: seconds observed, span
-       seconds, collections. */
-    private const string PgWaitSamplingCoverageSql = @"
+    /* The pg_wait_sampling profile is cumulative and DarlingPgWaitSamplingReader differences each series' newest reading in the window against the
+       value it held at the window's first collection, so the figure covers the span between the window's first and last collection. The time the
+       profile was OBSERVED over that span is each later collection's sampled_ms (the service-sampled arm watches only part of each cycle), or the gap
+       since the previous collection where sampled_ms is NULL (the extension arm samples in-engine the whole time, and any row before V133). Columns:
+       seconds observed, span seconds, collections. */
+    internal const string PgWaitSamplingCoverageSql = @"
 WITH c AS (
     SELECT collection_time, max(sampled_ms) AS sampled_ms
     FROM pg_wait_sampling
@@ -163,8 +162,8 @@ FROM d";
             return default;
         }
 
-        /* The reader differences against the row on its start as the baseline. The coverage above starts at the first collection after
-           the window's start, so the reader is given the same instant and both figures cover the same span. */
+        /* The reader differences each series from the value it held at the window's first collection. The coverage above starts at the first
+           collection after the window's start, so the reader is given the same instant and both figures cover the same span. */
         var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(_dataSource, serverId, Open(start), end, PostgresWaitSamplingRows, cancellationToken);
         var waitedMs = page.Rows.Where(r => !string.Equals(r.EventType, "CPU", StringComparison.OrdinalIgnoreCase)).Sum(r => (double)r.EstimatedWaitMs);
         return new RateSample(coverage.First > 0 ? waitedMs / coverage.First : 0, coverage.Second, coverage.Rows);
@@ -220,7 +219,7 @@ FROM d";
         var hadData = false;
 
         /* Wait load: pg_wait_stats where the target is an Aurora one (Performance Insights), pg_wait_sampling where it is stock PostgreSQL with
-           the extension. Whichever source holds rows for this target is the one read; with neither, the reason names both. A window with no
+           the extension. Whichever source holds rows for this target is the one read, pg_wait_stats first, so an Aurora target (which also holds sampler rows since #12055) reads its engine counters and never the sum of both; with neither, the reason names both. A window with no
            rows or too little coverage is not "no waits". */
         var waitAfter = await ReadPgWaitStatsRateAsync(id, afterStart, afterEnd, cancellationToken);
         var waitBefore = await ReadPgWaitStatsRateAsync(id, beforeStart, afterStart, cancellationToken);

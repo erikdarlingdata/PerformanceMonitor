@@ -14,64 +14,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The server's configuration, from <c>pg_settings</c> (#2658). SQL Server answers this three ways
-/// (<c>get_server_config</c>, <c>get_server_config_changes</c>, <c>get_database_scoped_config</c>) and
-/// PostgreSQL had no answer at all — nothing stored a setting, so "what is <c>work_mem</c> here" and
-/// "what changed last Tuesday" were both unanswerable after the fact.
-///
-/// <para><b>The value alone would not have been worth a collector.</b> What makes this one earn its place is
-/// the three columns beside it:</para>
-///
-/// <list type="bullet">
-/// <item><b><c>source</c></b> separates server configuration from session noise. <c>pg_settings</c> is a
-/// per-BACKEND view, so it reports what THIS connection sees: on the rig <c>application_name = psql</c> with
-/// <c>source = client</c> sits in the same result as <c>auto_explain.log_min_duration</c> from
-/// <c>command line</c>. Storing them undifferentiated would record the collector's own session as the
-/// server's configuration, and every snapshot would then "change" whenever the collector reconnected.</item>
-/// <item><b><c>boot_val</c> and <c>reset_val</c></b> give "differs from the default" without a hardcoded
-/// table of defaults that would rot at every major. That is the difference between an answer and a dump:
-/// 415 settings on the rig, 28 of them non-default.</item>
-/// <item><b><c>pending_restart</c></b> is a production trap with no symptom. Someone edits
-/// <c>postgresql.conf</c>, reloads, and the file now says one thing while the running server does another —
-/// until a restart months later silently changes behaviour, usually during an unrelated incident. SQL Server
-/// has no equivalent column; PostgreSQL hands it over for free and nothing was reading it.</item>
-/// </list>
-///
-/// <para><b><c>pg_settings.pending_restart</c> is backend-local, and that is #4251.</b> PostgreSQL flips it
-/// true only on the connection that was open when <c>pg_reload_conf()</c> ran; a NEW connection — including
-/// the collector's own on its next cycle — reads <c>false</c> for a setting that is genuinely still pending a
-/// restart, so this column alone silently loses the fact it exists to record. <c>pg_file_settings</c> names
-/// the same fact from the FILE rather than backend state: a row whose <c>error</c> is
-/// <c>'setting could not be applied'</c> for a setting whose <c>pg_settings.context</c> is
-/// <c>postmaster</c> is pending a restart regardless of which connection asks (the same error text also
-/// marks an outright rejected value at a non-<c>postmaster</c> context — PostgreSQL <c>guc.c</c> — which is
-/// why <c>context</c> is the discriminator, not the error text alone). Reading <c>pg_file_settings</c>
-/// needs a grant a least-privilege monitoring role usually lacks, so <see cref="PgFileSettingsCapability"/>
-/// decides — once an hour, never inline — whether <see cref="BuildQuery"/> sends the query below that folds
-/// it in or the query that does not; either way this stays the ONE place <c>pending_restart</c> is computed,
-/// and every reader is unchanged.</para>
-///
-/// <para><b>Everything is stored, nothing is filtered here.</b> A <c>client</c>-source row is evidence about
-/// the collector's own session and dropping it at collection time makes that unrecoverable; the READ decides
-/// what counts as server configuration. The rule that matters is the one the read enforces: a session-scoped
-/// row must never be presented as the server's setting.</para>
-///
-/// <para>Core catalog only, no extension, readable by any login — the same cheap tier as
-/// <see cref="PgWraparoundStatsCollector"/>. <c>pg_settings</c> is cluster-wide, so one connection sees
-/// everything and there is no per-database fan-out.</para>
-///
-/// <para><b>Per-database and per-role OVERRIDES ride the same table (#3691, V138).</b> <c>pg_settings</c> is
-/// the RESOLVED view for THIS backend, and the collector connects to one database as one role — so a
-/// cluster where one database carries <c>ALTER DATABASE … SET work_mem = '256MB'</c>, or one role carries
-/// <c>ALTER ROLE … SET statement_timeout = 0</c>, stored nothing about it and every reader presented the
-/// collector's own resolved value as "the server's configuration". The override lives in
-/// <c>pg_db_role_setting</c>, a cluster-wide catalog nothing was reading, and the read below
-/// <c>UNION ALL</c>s it onto the <c>pg_settings</c> rows. The two populations are told apart by the two
-/// columns V138 appended: <c>database_name</c> and <c>role_name</c> are NULL on every <c>pg_settings</c>
-/// row and carry one or both on an override row. Every shipped reader of this table filters the overrides
-/// OUT (<c>AND database_name IS NULL AND role_name IS NULL</c>) because each is a latest-per-setting-name
-/// shape a duplicate name would shadow; the one read that asks for them is
-/// <c>get_pg_server_config</c>'s <c>database_overrides</c> section.</para>
+/// The server's configuration from <c>pg_settings</c> (#2658), so past values stay answerable.
+/// <para><c>pg_settings</c> is per backend, so <c>source</c> is stored to tell server configuration from session settings. Nothing is
+/// filtered here, and a read must never present a session-scoped row as the server's setting.</para>
+/// <para><c>pg_settings.pending_restart</c> is backend-local (#4251): a new connection reads false. <c>pg_file_settings</c> knows
+/// (<c>error = 'setting could not be applied'</c> on a <c>postmaster</c>-context setting, since other contexts use that text for a
+/// rejected value) but needs a grant, so <see cref="PgFileSettingsCapability"/> decides whether <see cref="BuildQuery"/> folds it in.
+/// This is the one place <c>pending_restart</c> is computed.</para>
+/// <para>Per-database and per-role overrides (<c>pg_db_role_setting</c>, #3691) do not show in <c>pg_settings</c>, so they are unioned
+/// in with <c>database_name</c> or <c>role_name</c> set. Every reader filters them out (<c>database_name IS NULL AND role_name IS NULL</c>)
+/// because they would shadow a setting name, except <c>get_pg_server_config</c>'s <c>database_overrides</c> section.</para>
 /// </summary>
 public sealed class PgServerConfigCollector : PostgresCollectorDefinitionBase<PgServerConfigCollector.Row>
 {
@@ -138,6 +90,12 @@ public sealed class PgServerConfigCollector : PostgresCollectorDefinitionBase<Pg
        after every setting on it is RESET - yields zero rows from unnest and the CROSS JOIN LATERAL drops
        it, which is right: it has nothing to say.
 
+       #12642: a row with setdatabase = 0 and setrole = 0 is ALTER ROLE ALL SET. It is what a new session gets in
+       place of the configuration file, so it is folded into the setting's own row (the join in the first arm,
+       applied by ReadAsync) and never stored as a second server-wide row. The catalog is read and not pg_settings'
+       own value, which a session opened before the change does not have. A name pg_settings does not list keeps
+       its row here, with source 'global'.
+
        LEFT JOIN, not JOIN, on both catalogs: setdatabase = 0 means ALL databases and setrole = 0 means ALL
        roles, neither matches an oid, and the join's NULL is exactly the NULL this table stores for
        ""not scoped to one"". pg_db_role_setting is a core catalog readable by any login on both flavours,
@@ -158,8 +116,19 @@ SELECT
     s.pending_restart                       AS pending_restart,
     s.short_desc                            AS short_desc,
     NULL::text                              AS database_name,
-    NULL::text                              AS role_name
+    NULL::text                              AS role_name,
+    g.setting                               AS all_roles_setting
 FROM pg_catalog.pg_settings AS s
+LEFT JOIN (
+    SELECT
+        split_part(cfg.kv, '=', 1)                  AS name,
+        substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
+    FROM pg_catalog.pg_db_role_setting AS drs
+    CROSS JOIN LATERAL unnest(drs.setconfig) AS cfg(kv)
+    WHERE drs.setdatabase = 0
+    AND   drs.setrole = 0
+) AS g
+  ON lower(g.name) = lower(s.name)
 UNION ALL
 SELECT
     o.name                                  AS name,
@@ -169,6 +138,7 @@ SELECT
     NULL::text                              AS context,
     NULL::text                              AS vartype,
     CASE
+        WHEN drs.setdatabase = 0 AND drs.setrole = 0   THEN 'global'
         WHEN drs.setdatabase <> 0 AND drs.setrole <> 0 THEN 'database+role'
         WHEN drs.setrole <> 0                          THEN 'role'
         ELSE                                                'database'
@@ -180,7 +150,8 @@ SELECT
     false                                   AS pending_restart,
     NULL::text                              AS short_desc,
     d.datname                               AS database_name,
-    r.rolname                               AS role_name
+    r.rolname                               AS role_name,
+    NULL::text                              AS all_roles_setting
 FROM pg_catalog.pg_db_role_setting AS drs
 LEFT JOIN pg_catalog.pg_database AS d
   ON d.oid = drs.setdatabase
@@ -191,7 +162,10 @@ CROSS JOIN LATERAL (
     SELECT
         split_part(cfg.kv, '=', 1)                  AS name,
         substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
-) AS o";
+) AS o
+WHERE drs.setdatabase <> 0
+OR    drs.setrole <> 0
+OR    NOT EXISTS (SELECT 1 FROM pg_catalog.pg_settings AS p WHERE lower(p.name) = lower(o.name))";
 
     /* #4251: byte-for-byte QueryText, except the pg_settings arm's pending_restart column also looks at
        pg_file_settings. Only that ONE line differs - duplicated rather than templated because the two are
@@ -241,8 +215,19 @@ SELECT
             )))                             AS pending_restart,
     s.short_desc                            AS short_desc,
     NULL::text                              AS database_name,
-    NULL::text                              AS role_name
+    NULL::text                              AS role_name,
+    g.setting                               AS all_roles_setting
 FROM pg_catalog.pg_settings AS s
+LEFT JOIN (
+    SELECT
+        split_part(cfg.kv, '=', 1)                  AS name,
+        substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
+    FROM pg_catalog.pg_db_role_setting AS drs
+    CROSS JOIN LATERAL unnest(drs.setconfig) AS cfg(kv)
+    WHERE drs.setdatabase = 0
+    AND   drs.setrole = 0
+) AS g
+  ON lower(g.name) = lower(s.name)
 UNION ALL
 SELECT
     o.name                                  AS name,
@@ -252,6 +237,7 @@ SELECT
     NULL::text                              AS context,
     NULL::text                              AS vartype,
     CASE
+        WHEN drs.setdatabase = 0 AND drs.setrole = 0   THEN 'global'
         WHEN drs.setdatabase <> 0 AND drs.setrole <> 0 THEN 'database+role'
         WHEN drs.setrole <> 0                          THEN 'role'
         ELSE                                                'database'
@@ -263,7 +249,8 @@ SELECT
     false                                   AS pending_restart,
     NULL::text                              AS short_desc,
     d.datname                               AS database_name,
-    r.rolname                               AS role_name
+    r.rolname                               AS role_name,
+    NULL::text                              AS all_roles_setting
 FROM pg_catalog.pg_db_role_setting AS drs
 LEFT JOIN pg_catalog.pg_database AS d
   ON d.oid = drs.setdatabase
@@ -274,7 +261,10 @@ CROSS JOIN LATERAL (
     SELECT
         split_part(cfg.kv, '=', 1)                  AS name,
         substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
-) AS o";
+) AS o
+WHERE drs.setdatabase <> 0
+OR    drs.setrole <> 0
+OR    NOT EXISTS (SELECT 1 FROM pg_catalog.pg_settings AS p WHERE lower(p.name) = lower(o.name))";
 
     public override string Name => "pg_server_config";
 
@@ -284,11 +274,9 @@ CROSS JOIN LATERAL (
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// #4251: <see cref="CollectorContext.PgFileSettingsReadable"/> — resolved by the host through
-    /// <see cref="PgFileSettingsCapability"/> BEFORE this runs — picks which of the two byte-identical (bar
-    /// one column) query texts is sent. False, the default every host that never resolves it leaves this at,
-    /// keeps today's query: a target whose monitoring role cannot read <c>pg_file_settings</c> collects
-    /// exactly what it always has.
+    /// #4251: <see cref="CollectorContext.PgFileSettingsReadable"/>, resolved by the host through
+    /// <see cref="PgFileSettingsCapability"/> before this runs, picks which of the two query texts is sent. False, the
+    /// default for a host that never resolves it, sends the query without <c>pg_file_settings</c>.
     /// </summary>
     public override CollectorQuery BuildQuery(CollectorContext context) =>
         new(context.PgFileSettingsReadable ? QueryTextWithFileSettings : QueryText);
@@ -337,7 +325,7 @@ CROSS JOIN LATERAL (
                query text and every other column are untouched — this is the only place a stored row is
                shaped, so it is the only place that needs to change. A pattern that times out on this value
                masks it whole and traces the setting's NAME only, never the value. */
-            rows.Add(new Row(
+            var row = new Row(
                 Name: name,
                 Setting: PgSettingRedactor.Redact(name, reader.IsDBNull(1) ? null : reader.GetString(1), LogRedactorTimeout),
                 Unit: reader.IsDBNull(2) ? null : reader.GetString(2),
@@ -352,7 +340,16 @@ CROSS JOIN LATERAL (
                 PendingRestart: !reader.IsDBNull(11) && reader.GetBoolean(11),
                 ShortDescription: reader.IsDBNull(12) ? null : reader.GetString(12),
                 DatabaseName: reader.IsDBNull(13) ? null : reader.GetString(13),
-                RoleName: reader.IsDBNull(14) ? null : reader.GetString(14)));
+                RoleName: reader.IsDBNull(14) ? null : reader.GetString(14));
+
+            if (!reader.IsDBNull(15))
+            {
+                var value = PgSettingRedactor.Redact(name,
+                    PgSettingUnits.ToSettingUnit(reader.GetString(15), row.VarType, row.Unit), LogRedactorTimeout);
+                row = row with { Setting = value, ResetValue = value, Source = "global", SourceFile = null, SourceLine = 0 };
+            }
+
+            rows.Add(row);
         }
 
         return rows;

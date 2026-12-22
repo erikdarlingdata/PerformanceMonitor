@@ -63,10 +63,8 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
-    /// Selects the databases running Transparent Data Encryption from a collected database-config snapshot — the
-    /// monitor-side stand-in for Lite's live <c>dm_db_persisted_sku_features</c> probe: <c>is_encrypted = true</c>
-    /// marks a TDE database. System databases (Lite's <c>database_id &gt; 4</c>) and non-ONLINE databases are
-    /// excluded, mirroring Lite's probe. Ordered by name for stable output.
+    /// Selects the databases running Transparent Data Encryption from a collected database-config snapshot, the stand-in for Lite's live <c>dm_db_persisted_sku_features</c> probe:
+    /// <c>is_encrypted = true</c> marks a TDE database. System databases (<c>database_id &gt; 4</c>) and non-ONLINE databases are excluded, as in Lite. Ordered by name.
     /// </summary>
     public static List<string> SelectTdeDatabaseNames(IEnumerable<DatabaseEncryptionFact> configRows) =>
         configRows
@@ -78,9 +76,7 @@ public static class FinOpsRecommendationFigures
             .ToList();
 
     /// <summary>
-    /// Matches the collected database names against Lite's dev/test name patterns (<c>%dev% / %test% / %staging% /
-    /// %qa%</c>, case-insensitive) excluding the system databases (Lite's <c>database_id &gt; 4</c>). Pure so the
-    /// pattern logic is unit-testable without a store.
+    /// Matches database names against Lite's dev/test name patterns (<c>%dev% / %test% / %staging% / %qa%</c>, case-insensitive), excluding the system databases (<c>database_id &gt; 4</c>).
     /// </summary>
     public static List<string> MatchDevTestDatabases(IEnumerable<string> databaseNames)
     {
@@ -96,10 +92,8 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
-    /// True for an edition that is paid for as Enterprise, the only editions the licensing advice ("Enterprise may not be
-    /// required", the downgrade savings) can apply to. A Developer or Evaluation edition (including "Enterprise Developer Edition"
-    /// and "Enterprise Evaluation Edition") has no license fee to save, and Express is never Enterprise, so none of the three gets
-    /// licensing advice. Lite's recommendation reads the same rule.
+    /// True for an edition that is paid for as Enterprise, the only editions the licensing advice ("Enterprise may not be required", the downgrade savings) can apply to.
+    /// Developer and Evaluation editions (including "Enterprise Developer Edition") have no license fee to save, and Express is never Enterprise. Lite reads the same rule.
     /// </summary>
     public static bool EditionNeedsLicensingAdvice(string? edition) =>
         !string.IsNullOrEmpty(edition)
@@ -112,25 +106,22 @@ public static class FinOpsRecommendationFigures
     public static readonly TimeSpan Cpu24HourRuleMinOldestAge = TimeSpan.FromHours(23);
 
     /// <summary>
-    /// True when the 24-hour rule's window is watched: its oldest CPU sample inside the last 24 hours is at least 23 hours old. A span from
-    /// the oldest to the newest sample over 7 days is the wrong test for a rule that reads only 24 hours: a server with two days of
-    /// samples last week and 60 minutes since a restart spans days, yet its 24-hour window holds one hour.
+    /// True when the 24-hour rule's window is watched: its oldest CPU sample inside the last 24 hours is at least 23 hours old. A span of over 7 days from the oldest to the newest sample
+    /// is the wrong test for a 24-hour rule: a server with two days of samples last week and 60 minutes since a restart spans days, yet its 24-hour window holds one hour.
     /// </summary>
     public static bool Cpu24HourWindowWatched(DateTime? oldestSampleInWindowUtc, DateTime nowUtc) =>
         oldestSampleInWindowUtc is DateTime oldest && nowUtc - oldest >= Cpu24HourRuleMinOldestAge;
 
     /// <summary>
-    /// True when the prescriptive CPU row (the VM right-sizing one) replaces the compute row (the utilization one) or stands alone: it
-    /// does when no compute row exists (<paramref name="computeTargetCores"/> null) or when it keeps MORE cores than that row. At a
-    /// tie the compute row ("CPU over-provisioned") stays. One CPU right-sizing row per server, never two with savings that add up.
+    /// True when the prescriptive CPU row (the VM right-sizing one) replaces the compute row (the utilization one) or stands alone: when no compute row exists
+    /// (<paramref name="computeTargetCores"/> null) or when it keeps MORE cores. At a tie the compute row ("CPU over-provisioned") stays, so a server gets one CPU right-sizing row.
     /// </summary>
     public static bool PrescriptiveCpuRowWins(int? computeTargetCores, int prescriptiveTargetCores) =>
         computeTargetCores is not int compute || prescriptiveTargetCores > compute;
 
     /// <summary>
-    /// True when the Utilization view's own verdict for this server is OVER_PROVISIONED. Both CPU right-sizing rows start from this one
-    /// verdict, read off the same 24-hour window and the same P95 the Utilization view shows, so the recommendations cannot say
-    /// "over-provisioned" about a server the view calls RIGHT_SIZED (#5633 item 11, #5644 W18). A window with no CPU sample has no verdict.
+    /// True when the Utilization view's own verdict for this server is OVER_PROVISIONED. Both CPU right-sizing rows start from this verdict, from the same 24-hour window and P95
+    /// the view shows, so the recommendations never say "over-provisioned" about a server the view calls RIGHT_SIZED (#5633 item 11, #5644 W18). A window with no CPU sample has no verdict.
     /// </summary>
     public static bool CpuVerdictAllowsDownsizing(UtilizationEfficiencyDto? util) =>
         util != null && FinOpsUtilizationFigures.HasCpuSample(util) && util.ProvisioningStatus == ProvisioningVerdict.OverProvisioned;
@@ -156,18 +147,12 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
-    /// Builds the Edition / license audit recommendations from the collected facts (check 1 + Lite's check 10
-    /// license-cost math). Returns an empty list for non-Enterprise editions. The full Enterprise branching is
-    /// ported verbatim from Lite — 2019+ (TDE moved to Standard) vs pre-2019 (TDE is the last Enterprise-only
-    /// blocker, read from <paramref name="tdeDbNames"/>), the 40%-of-budget downgrade estimate, and the
-    /// $5,000/core/year list-price core math — INCLUDING the AG-aware branches driven by the collected
-    /// <paramref name="agReplicaRole"/> + <paramref name="isHadrEnabled"/>: the Availability-Group secondary-replica
-    /// branch (a downgrade decision belongs to the whole group, evaluated on the primary — no savings estimate), the
-    /// advanced-AG Basic-AG-limitation downgrade caveat, and the AG-driven confidence downgrades. Lite gates the
-    /// caveat/confidence on <c>GetAdvancedAgCountAsync() &gt; 0</c> (the non-basic <c>sys.availability_groups</c>
-    /// count, which Darling does not collect); on an Enterprise instance a hosted AG (role = <c>Primary</c>) is
-    /// effectively always advanced — Basic AGs are Standard-only — so the collected primary role + HADR flag is the
-    /// faithful stand-in. Standalone / feature-off keeps the standalone confidence and adds no caveat.
+    /// Builds the Edition / license audit recommendations from the collected facts (check 1 plus Lite's check 10 license-cost math). Returns an empty list for non-Enterprise editions.
+    /// The Enterprise branching is Lite's: 2019+ (TDE moved to Standard) vs pre-2019 (TDE is the last Enterprise-only blocker, read from <paramref name="tdeDbNames"/>), the downgrade
+    /// estimate and the list-price core math, including the AG-aware branches driven by <paramref name="agReplicaRole"/> and <paramref name="isHadrEnabled"/>:
+    /// a secondary replica gets no savings estimate (a downgrade is decided for the whole group on the primary), and the advanced-AG caveat and confidence downgrades apply.
+    /// Lite gates those on <c>GetAdvancedAgCountAsync() &gt; 0</c> (non-basic <c>sys.availability_groups</c>, which Darling does not collect). On an Enterprise instance a hosted AG
+    /// (role = <c>Primary</c>) is effectively always advanced, since Basic AGs are Standard-only, so the collected primary role plus the HADR flag stands in. Standalone or feature-off adds no caveat.
     /// </summary>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,
@@ -247,17 +232,18 @@ public static class FinOpsRecommendationFigures
         }
         else if (tdeDbNames.Count == 0)
         {
-            // Pre-2019: TDE is the only commonly-used feature still restricted to Enterprise since 2016 SP1.
+            // Pre-2019: only TDE is checked, so the other Enterprise-only features keep the confidence down.
             recommendations.Add(new FinOpsRecommendation
             {
                 Category = "Licensing",
                 Severity = "High",
-                Confidence = hasAdvancedAg ? "Medium" : "High",
+                Confidence = hasAdvancedAg ? "Low" : "Medium",
                 Finding = hasAdvancedAg
                     ? "Enterprise Edition: review Availability Group requirements before downgrading"
-                    : "Enterprise Edition with no Enterprise-only features detected",
-                Detail = "No databases use Transparent Data Encryption (TDE), the only feature " +
-                         "still restricted to Enterprise Edition since SQL Server 2016 SP1. " +
+                    : "Enterprise Edition: no database uses TDE (only TDE was checked)",
+                Detail = "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
+                         "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
+                         "can also need Enterprise Edition on this version. " +
                          "Review whether Standard Edition would meet workload requirements for potential license savings." +
                          agDowngradeCaveat,
                 EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
@@ -297,10 +283,8 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
-    /// Builds the Compression-candidate recommendation (check 5) from the collected per-index snapshot — the
-    /// monitor-side stand-in for Lite's live <c>sys.partitions</c> scan: uncompressed
-    /// (<c>data_compression_desc = 'NONE'</c>, which excludes columnstore) rowstore indexes / heaps whose reserved
-    /// size is at least 1 GB. Returns null when none qualify. Severity/wording ported verbatim from Lite.
+    /// Builds the Compression-candidate recommendation (check 5) from the collected per-index snapshot, the stand-in for Lite's live <c>sys.partitions</c> scan:
+    /// uncompressed (<c>data_compression_desc = 'NONE'</c>, which excludes columnstore) rowstore indexes and heaps above a reserved-size floor. Null when none qualify.
     /// </summary>
     public static FinOpsRecommendation? Compression(IEnumerable<IndexCleanupIndexInput> indexes)
     {
@@ -334,11 +318,9 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
-    /// The CPU right-sizing recommendation for one utilization row, or <c>null</c> when it has nothing to say. A window with no CPU
-    /// sample reads a P95 of 0, which is "idle" only because nothing was measured. The utilization row gives that window no verdict
-    /// (<c>HasCpuSample</c> is false), and the advice follows it. The count the text prints is the vCores the service objective
-    /// gives an Azure SQL Database, so there it is named "vCores", as the utilization card names it; on every other edition it
-    /// is the CPU count and the word stays "cores". Lite's recommendation reads the same rule.
+    /// The CPU right-sizing recommendation for one utilization row, or <c>null</c> when it has nothing to say. A window with no CPU sample reads a P95 of 0, "idle" only because
+    /// nothing was measured, so the advice follows the utilization row's no-verdict (<c>HasCpuSample</c> is false). The count the text prints is the vCores of the service objective
+    /// on an Azure SQL Database, named "vCores" as the utilization card does, and the CPU count ("cores") on every other edition. Lite reads the same rule.
     /// </summary>
     public static FinOpsRecommendation? CpuRightSizing(UtilizationEfficiencyDto? util, decimal monthlyCost)
     {
@@ -359,6 +341,26 @@ public static class FinOpsRecommendationFigures
         };
     }
 
+    /// <summary>The memory the compute row (<see cref="MemoryRightSizing"/>) advises keeping, and the floor of the prescriptive row.</summary>
+    public static int MemoryRightSizingTargetMb(int p95Mb) => Math.Max(8192, p95Mb * 2);
+
+    /// <summary>The memory the prescriptive row (<see cref="VmRightSizing"/>) advises keeping, or null when it advises nothing.</summary>
+    public static int? VmMemoryTargetMb(int physMb, int p95MemMb, long memSampleCount)
+    {
+        if (physMb < 4096 || memSampleCount < 16) return null;
+        var memRatio = (decimal)p95MemMb / physMb;
+        if (memRatio >= 0.40m) return null;
+        var targetMb = Math.Max(memRatio < 0.25m ? physMb / 4 : physMb / 2, MemoryRightSizingTargetMb(p95MemMb));
+        return targetMb / 1024 < physMb / 1024 ? targetMb : null;
+    }
+
+    /// <summary>
+    /// The memory twin of <see cref="PrescriptiveCpuRowWins"/>: the prescriptive row stands alone or replaces the compute row when it keeps
+    /// MORE memory. At a tie the compute row stays.
+    /// </summary>
+    public static bool PrescriptiveMemoryRowWins(int? computeTargetMb, int prescriptiveTargetMb) =>
+        computeTargetMb is not int compute || prescriptiveTargetMb > compute;
+
     /// <summary>The memory right-sizing advice: the 7-day P95 SQL Server memory against the physical RAM, or null when there are too few samples or the memory is already close to its use. The caller gates out an Azure SQL Database and a host of 8 GB or less.</summary>
     public static FinOpsRecommendation? MemoryRightSizing(UtilizationEfficiencyDto util, int p95Mb, long sampleCount, string window, decimal monthlyCost)
     {
@@ -366,7 +368,7 @@ public static class FinOpsRecommendationFigures
         if (sampleCount >= 16)
         {
             var memRatio = (decimal)p95Mb / util.PhysicalMemoryMb;
-            var targetMb = Math.Max(8192, p95Mb * 2);
+            var targetMb = MemoryRightSizingTargetMb(p95Mb);
             // Compared in the whole GB the text prints, so the advice never reads "of 8GB RAM ... reducing to ~8GB".
             if (memRatio < 0.50m && targetMb / 1024 < util.PhysicalMemoryMb / 1024)
             {
@@ -399,7 +401,8 @@ public static class FinOpsRecommendationFigures
     /// On an Availability Group secondary (<paramref name="isAgSecondary"/>, #7705) neither row is given and one informational row stands in: the
     /// replica's load is only its work as a secondary, not the load it must carry after a failover.</summary>
     public static List<FinOpsRecommendation> VmRightSizing(decimal p95Cpu24h, string cpuWindow, int cpuCount, int physMb,
-        int p95MemMb, long memSampleCount, string memWindow, decimal monthlyCost, bool includeCpuRow = true, bool isAgSecondary = false)
+        int p95MemMb, long memSampleCount, string memWindow, decimal monthlyCost, bool includeCpuRow = true, bool isAgSecondary = false,
+        bool includeMemoryRow = true)
     {
         if (isAgSecondary)
             return new List<FinOpsRecommendation> { SecondaryReplicaSizing() };
@@ -422,31 +425,22 @@ public static class FinOpsRecommendationFigures
             });
         }
 
-        // Memory prescription: needs >= 4 GB physical and a handful of samples.
-        if (physMb >= 4096 && physMb > 0 && memSampleCount >= 16)
+        // Memory prescription. includeMemoryRow is false when the compute row already settled the memory advice.
+        if (includeMemoryRow && VmMemoryTargetMb(physMb, p95MemMb, memSampleCount) is int targetMb)
         {
             var memRatio = (decimal)p95MemMb / physMb;
-            int targetMb = 0;
-            if (memRatio < 0.25m)
-                targetMb = Math.Max(4096, physMb / 4);
-            else if (memRatio < 0.40m)
-                targetMb = Math.Max(4096, physMb / 2);
-
-            if (targetMb > 0 && targetMb / 1024 < physMb / 1024)
+            recommendations.Add(new FinOpsRecommendation
             {
-                recommendations.Add(new FinOpsRecommendation
-                {
-                    Category = "Hardware",
-                    Severity = "Medium",
-                    Confidence = "Medium",
-                    Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
-                    Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
-                             $"Reducing to {targetMb / 1024}GB would still leave headroom.",
-                    EstMonthlySavings = monthlyCost > 0
-                        ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
-                        : null
-                });
-            }
+                Category = "Hardware",
+                Severity = "Medium",
+                Confidence = "Medium",
+                Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
+                Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
+                         $"Reducing to {targetMb / 1024}GB would still leave headroom.",
+                EstMonthlySavings = monthlyCost > 0
+                    ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
+                    : null
+            });
         }
         return recommendations;
     }

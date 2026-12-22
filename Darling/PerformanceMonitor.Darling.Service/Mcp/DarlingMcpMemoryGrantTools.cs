@@ -23,30 +23,20 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The memory-grant MCP tools — get_resource_semaphore, get_memory_grants — served over Darling's Postgres
-/// store through <see cref="DarlingMemoryGrantReader"/> (STORED reads, no live monitored-server hit). The two
-/// names are two lenses on the one collector table, so Darling hosts BOTH: get_resource_semaphore is the
-/// Dashboard's semaphore/ceiling shape (per resource semaphore, with the workspace-memory target/max-target
-/// ceiling); get_memory_grants is Lite's per-pool grant-detail shape. A client familiar with either SKU finds
-/// its tool.
-///
-/// <para><b>#3541 A10 — the window is read, and the snapshot says when it was taken.</b> Each tool serves two
-/// things under one <c>hours_back</c> / <c>as_of</c> window: <c>grants</c>, the NEWEST snapshot in the window
-/// (stamped once as <c>captured_at</c>, with <c>age_seconds</c> against the window's end), and <c>window</c>,
-/// the per-semaphore / per-pool aggregate over EVERY snapshot in it — peak waiters and when, peak grant, the
-/// available-workspace floor, and the summed timeout / forced-grant deltas. Before this the tools accepted
-/// <c>hours_back</c> and read only the latest row, so a three-hour-old grant storm was invisible behind a
-/// calm snapshot while the parameter read as a window. Dropping the parameter was the other honest shape;
-/// reading the window was chosen because "was there grant pressure in the last N hours" is the question an
-/// agent brings to this tool, and the store answers it in one bounded scan.</para>
+/// <c>get_resource_semaphore</c> and <c>get_memory_grants</c>, stored reads through <see cref="DarlingMemoryGrantReader"/>.
+/// Two lenses on one collector table: the Dashboard's per-semaphore shape (with the workspace-memory ceiling) and Lite's
+/// per-pool grant-detail shape.
+/// <para>Each serves, under one <c>hours_back</c> / <c>as_of</c> window, <c>grants</c> (the newest snapshot, stamped
+/// <c>captured_at</c> with <c>age_seconds</c> against the window's end) and <c>window</c> (the per-semaphore or per-pool
+/// aggregate over every snapshot: peak waiters, peak grant, workspace floor, summed timeout and forced-grant deltas), so a
+/// grant storm hours ago is not hidden behind a calm latest snapshot (#3541 A10).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpMemoryGrantTools
 {
     /// <summary>
-    /// #7010: the window-floor notice of the raw memory_grant_stats table (the table the web's memory grants panels probe), over
-    /// [<paramref name="start"/>, <paramref name="end"/>]. A failed probe answers <see cref="McpWindowNotice.Unavailable"/>, which costs the
-    /// notice and never the rows.
+    /// #7010: the window-floor notice of the raw memory_grant_stats table over [<paramref name="start"/>, <paramref name="end"/>].
+    /// A failed probe answers <see cref="McpWindowNotice.Unavailable"/>, which costs the notice and never the rows.
     /// </summary>
     private static Task<McpWindowNotice> NoticeAsync(
         NpgsqlDataSource postgres, string serverName, DateTime start, DateTime end, bool emptyAnswer, CancellationToken cancellationToken) =>
@@ -55,8 +45,8 @@ public sealed class DarlingMcpMemoryGrantTools
             start, end, "memory_grant_stats", emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
 
     /// <summary>
-    /// #7010: the answer for a window with no snapshot. A server whose engine never collects memory grants says so first, bare (that status
-    /// carries no notice, so it stays distinguishable from a quiet window); otherwise "unavailable" carries the window-floor notice under
+    /// #7010: the answer for a window with no snapshot. An engine that never collects memory grants says so first, bare (no
+    /// notice, so it stays distinguishable from a quiet window). Otherwise "unavailable" carries the window-floor notice under
     /// <c>hints</c>, because an empty answer over a window the store does not reach back to is not a true negative.
     /// </summary>
     private static async Task<string> UnavailableAsync(
@@ -72,7 +62,7 @@ public sealed class DarlingMcpMemoryGrantTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Windowed)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_resource_semaphore"), Description("Resource semaphore stats: granted/available memory vs target/max-target ceiling, waiters, timeout/forced pressure, window ends at as_of. TWO READS, per semaphore+pool: grants[] is the NEWEST snapshot (moment: captured_at/age_seconds); window[] aggregates EVERY snapshot (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (not_collected first). sample_interval_seconds/interval_known null/false on a restart-marker or pre-column row; its zero deltas aren't 'no timeouts'. <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory against the target/max-target ceiling, waiter counts, and timeout/forced grant pressure indicators. High waiter counts or rising timeout/forced deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per resource semaphore and pool), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per (resource_semaphore_id, pool_id): peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting for a grant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). Each grants[] row also carries sample_interval_seconds, the measured seconds its two deltas accrued over; it is null with interval_known false when the row is a restart marker (no delta was knowable, so the zero deltas beside it are not 'no timeouts') or predates the column. interval_seconds is the interval these deltas cover, null when it can't be known - the same name the latch and spinlock tools use; sample_interval_seconds carries the same value and is kept for existing readers. " + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
+    [McpServerTool(Name = "get_resource_semaphore"), Description("Same snapshots as get_memory_grants, per semaphore+pool, plus target/max-target ceilings its grants[]/window[] omit. Granted/available memory, waiters, timeout/forced pressure, window ends at as_of. TWO READS: grants[] is the NEWEST snapshot (moment: captured_at/age_seconds); window[] aggregates EVERY snapshot (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (not_collected first). interval_known false (restart marker or pre-column): zero deltas aren't 'no timeouts'. <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory against the target/max-target ceiling, waiter counts, and timeout/forced grant pressure indicators. High waiter counts or rising timeout/forced deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per resource semaphore and pool), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per (resource_semaphore_id, pool_id): peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting for a grant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). Each grants[] row also carries sample_interval_seconds, the measured seconds its two deltas accrued over; it is null with interval_known false when the row is a restart marker (no delta was knowable, so the zero deltas beside it are not 'no timeouts') or predates the column. interval_seconds is the interval these deltas cover, null when it can't be known - the same name the latch and spinlock tools use; sample_interval_seconds carries the same value and is kept for existing readers. " + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
     public static async Task<string> GetResourceSemaphore(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -161,7 +151,7 @@ public sealed class DarlingMcpMemoryGrantTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Windowed)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_memory_grants"), Description("Gets resource semaphore stats: granted vs available workspace memory per resource pool, waiters, timeout/forced grant deltas, over a window ending at as_of (default 1h). TWO READS: grants[] is the NEWEST snapshot in the window (a moment: captured_at/age_seconds), one row per pool; window[] aggregates EVERY snapshot in it, per pool (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (or not_collected first). <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory per resource pool, waiter counts, and timeout/forced grant deltas. High waiter counts or rising timeout deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per pool, summed across its semaphores), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per pool: peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting on the pool at one instant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). CHART=TRUE instead answers the whole window as a series: one point per bucket per pool (bucket_minutes picks the width, only with chart=true), each with granted/available/used/target MB, grantees, waiters and the timeout/forced-grant deltas summed in the bucket, and no grants[]/window[]. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
+    [McpServerTool(Name = "get_memory_grants"), Description("Per-pool read of the snapshots get_resource_semaphore keeps per semaphore (it adds the target/max-target ceilings). Granted vs available workspace memory, waiters, timeout/forced grant deltas, over a window ending at as_of (default 1h). TWO READS: grants[] is the NEWEST snapshot in the window (a moment: captured_at/age_seconds); window[] aggregates EVERY snapshot in it, per pool (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (or not_collected first). <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory per resource pool, waiter counts, and timeout/forced grant deltas. High waiter counts or rising timeout deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per pool, summed across its semaphores), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per pool: peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting on the pool at one instant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). CHART=TRUE instead answers the whole window as a series: one point per bucket per pool (bucket_minutes picks the width, only with chart=true), each with granted/available/used/target MB, grantees, waiters and the timeout/forced-grant deltas summed in the bucket, and no grants[]/window[]. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
     public static Task<string> GetMemoryGrants(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -306,10 +296,8 @@ public sealed class DarlingMcpMemoryGrantTools
         "window[] peaks are sampled once per collection interval and can miss a wait or grant shorter than it; a peak of 0 does not rule out grant pressure (check RESOURCE_SEMAPHORE in get_wait_stats). A peak of 0 has a null *_at.";
 
     /// <summary>
-    /// The window half's payload shape, shared by both lenses so the same key set describes a semaphore's
-    /// window and a pool's window (the pool lens carries a null <c>resource_semaphore_id</c>, which
-    /// <see cref="McpHelpers.JsonOptions"/> writes rather than drops — the key is present on both so a
-    /// caller can read one shape).
+    /// The window half's payload shape, shared by both lenses. The pool lens carries a null <c>resource_semaphore_id</c>, which
+    /// <see cref="McpHelpers.JsonOptions"/> writes rather than drops, so one key set describes both.
     /// </summary>
     internal static object WindowShape(MemoryGrantWindowRow w) => new
     {
@@ -406,7 +394,7 @@ public sealed class DarlingMcpMemoryGrantTools
                     McpHelpers.Status("empty", "No memory pressure events found in the requested time range.", notice.AsHints()), cancellationToken, windowStart);
 
             string? rowCapNote = page.Truncated
-                ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
+                ? McpEventListBudget.RowCapLimitNote(page.ShownEvents, page.TotalEvents, limit, McpHelpers.MaxTop)
                 : null;
             var payload = new
             {
@@ -440,7 +428,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 },
                 events = rows.Select(r => new
                 {
-                    sample_time = r.SampleTime.ToString("o"),
+                    sample_time = McpHelpers.FormatUtcInstant(r.SampleTime),
                     memory_notification = r.MemoryNotification,
                     memory_indicators_process = r.MemoryIndicatorsProcess,
                     memory_indicators_system = r.MemoryIndicatorsSystem,

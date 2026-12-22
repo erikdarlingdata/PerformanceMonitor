@@ -105,6 +105,53 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         }
     }
 
+    /// <summary>
+    /// #11715: a busy real store's three biggest raw tables hold 6 hour chunks, so the newest day is four chunks a table and a raw read of it scans one chunk
+    /// of a quarter of the day, not one daily chunk holding every server's rows. The seed sets that width before it writes, and the busy server's rows an hour
+    /// are a test store's measured ones (about 23,000, 30,000 and 28,000 an hour at scale 1.0), not the plan's figures.
+    /// </summary>
+    [Fact]
+    public async Task TheBusiestRawTables_HoldSixHourChunks_AtARealStoresDensity()
+    {
+        var seeded = Seeded;
+        var busy = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.Busy).ServerId;
+        var weekStart = seeded.StartUtc.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
+        foreach (var (table, perHour) in new[] { ("query_stats", 23_000.0), ("procedure_stats", 30_000.0), ("query_store_stats", 28_000.0) })
+        {
+            var width = await QueryAsync(seeded,
+                $"SELECT EXTRACT(EPOCH FROM time_interval)::bigint / 3600 FROM timescaledb_information.dimensions WHERE hypertable_schema = 'collect' AND hypertable_name = '{table}'");
+            Assert.Equal(6L, Convert.ToInt64(Assert.Single(width)[0]));
+
+            /* A day holds four 6 hour chunks, so the week holds at least 28 and none is a daily chunk. */
+            var chunks = await CountAsync(seeded, $"SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = '{table}'");
+            Assert.True(chunks >= 28, $"{table} holds {chunks} chunks for a week of 6 hour chunks.");
+
+            /* The week only: the Query Store tables also hold the days before it. */
+            var busyRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.{table} WHERE server_id = {busy} AND collection_time >= TIMESTAMP '{weekStart}'");
+            var seededPerHour = busyRows / (7.0 * 24) / DarlingSpeedBudgetSeedFixture.Scale;
+            Assert.InRange(seededPerHour, perHour / 1.5, perHour * 1.5);
+        }
+    }
+
+    /// <summary>
+    /// #12292: a real server holds one object type for a (database, schema, object) name, because a schema's object names are unique across procedures, triggers and
+    /// functions. The top procedures mid read ranks its winners by name and answers from the raw rows when a winner holds two types, so a seed that gave one name
+    /// several types sent the first-call read down both paths.
+    /// </summary>
+    [Fact]
+    public async Task AProcedureName_CarriesOneObjectType()
+    {
+        var seeded = Seeded;
+        Assert.True(await CountAsync(seeded, "SELECT count(*) FROM collect.procedure_stats") > 0);
+        Assert.True(await CountAsync(seeded, "SELECT count(DISTINCT object_type) FROM collect.procedure_stats") > 1);
+
+        var split = await QueryAsync(seeded,
+            "SELECT server_id, database_name, schema_name, object_name, count(DISTINCT object_type) FROM collect.procedure_stats " +
+            "GROUP BY server_id, database_name, schema_name, object_name HAVING count(DISTINCT object_type) > 1 ORDER BY 1, 2, 3, 4 LIMIT 5");
+        Assert.Empty(split);
+    }
+
     [Fact]
     public async Task RowsPerServer_FollowTheServerScale_AndTheStoresCadence()
     {
@@ -113,15 +160,21 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         var blocking = seeded.Servers.Single(s => s.Kind == DarlingSeededServerKind.Blocking).ServerId;
         var quiet = seeded.Servers.First(s => s.Kind == DarlingSeededServerKind.Quiet).ServerId;
 
-        /* 1,050,000 rows a day at scale 1.0, times 0.01, for 7 days. Each collection rounds its row count, so the bound is a quarter either way. */
-        var expectedBusy = 1_050_000 * DarlingSpeedBudgetSeedFixture.Scale * 7;
+        /* The busy server's daily rows at scale 1.0, times the scale, for 7 days. Each collection rounds its row count, so the bound is a quarter either way. */
+        var expectedBusy = DarlingSpeedBudgetStore.BusyRowsPerDay["query_stats"] * DarlingSpeedBudgetSeedFixture.Scale * 7;
         var busyRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_stats WHERE server_id = {busy}");
         Assert.InRange(busyRows, expectedBusy * 0.75, expectedBusy * 1.25);
 
         var blockingRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_stats WHERE server_id = {blocking}");
         var quietRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_stats WHERE server_id = {quiet}");
         Assert.InRange(blockingRows, expectedBusy * 0.25 * 0.5, expectedBusy * 0.25 * 1.5);
-        Assert.True(quietRows > 0 && quietRows < blockingRows, $"quiet {quietRows} should be under blocking {blockingRows}");
+        /* #11715: query_stats collects every minute, so at the test scale the measured busy rate puts the blocking server (0.25) and the quiet ones (0.05) both under
+           one row a collection, and the seed writes one row a collection at the least. They tie there, so the order of the two scales is read on query_store_stats,
+           which collects every 5 minutes and leaves the blocking server above that floor. */
+        Assert.True(quietRows > 0 && quietRows <= blockingRows, $"quiet {quietRows} should not be over blocking {blockingRows}");
+        var blockingStoreRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_store_stats WHERE server_id = {blocking}");
+        var quietStoreRows = await CountAsync(seeded, $"SELECT count(*) FROM collect.query_store_stats WHERE server_id = {quiet}");
+        Assert.True(quietStoreRows > 0 && quietStoreRows < blockingStoreRows, $"quiet {quietStoreRows} should be under blocking {blockingStoreRows}");
 
         /* The cadence is the store's own: a day of wait_stats has one collection time per interval of its schedule row. */
         var cadence = PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["wait_stats"].FrequencyMinutes;

@@ -33,8 +33,7 @@ public sealed partial class DarlingCollectorRunner
 {
     /// <summary>
     /// The choice this install has made for each deadlock and blocked-process session in each Azure SQL Database it monitors
-    /// (#4961): the shared session, or its own. The ensure sets it and the per-database read takes its name from it. In
-    /// memory only: a restart starts every database at the shared session, and the first ensure sets it again.
+    /// (#4961): the shared session, or its own. In memory only: a restart starts at the shared session and the first ensure sets it again.
     /// </summary>
     internal AlwaysOnXeChoices AlwaysOnChoices { get; } = new();
 
@@ -56,10 +55,8 @@ public sealed partial class DarlingCollectorRunner
     internal Func<ServerRuntime, string, CancellationToken, Task<IAlwaysOnXeDatabase>>? AlwaysOnXeDatabaseForTests { get; set; }
 
     /// <summary>
-    /// A test replaces each connection the always-on sessions' ensure would open to one Azure SQL Database, below
-    /// <see cref="AlwaysOnXeDatabaseForTests"/> (which wins when both are set): the server, the database, and the connection
-    /// string the open would use, so a test sees whether each statement goes over a connection with read-only intent (#4961).
-    /// Null in production.
+    /// Test hook (#4961), below <see cref="AlwaysOnXeDatabaseForTests"/>, which wins when both are set: replaces each connection the
+    /// always-on ensure would open to one Azure SQL Database, given the server, database and connection string. Null in production.
     /// </summary>
     internal Func<ServerRuntime, string, string, CancellationToken, Task<IAlwaysOnXeDatabase>>? AlwaysOnXeConnectionForTests { get; set; }
 
@@ -113,9 +110,9 @@ public sealed partial class DarlingCollectorRunner
     private readonly ConcurrentDictionary<(int ServerId, string Database), DateTime> _longQueryStartRefusedSince = new();
 
     /// <summary>
-    /// #8146: records a start the replica refused for a definition it does not show yet, and answers whether that refusal is
-    /// still the replica's lag: true while the first such refusal is at most <see cref="LongQueryTraceDatabases.RetryInterval"/>
-    /// old. Past it the refusal is a fault like any other, so a replica that never shows the definition is reported.
+    /// #8146: records a start the replica refused for a definition it does not show yet, and answers whether that is still the
+    /// replica's lag: true while the first such refusal is at most <see cref="LongQueryTraceDatabases.RetryInterval"/> old. Past
+    /// it the refusal is a fault like any other.
     /// </summary>
     internal bool LongQueryStartRefusalWithinGrace(int serverId, string databaseName, DateTime utcNow)
     {
@@ -154,19 +151,15 @@ public sealed partial class DarlingCollectorRunner
     internal Func<ServerRuntime, string, CancellationToken, Task<bool>>? LegacyLongQueryPresentForTests { get; set; }
 
     /// <summary>
-    /// Replaces one open-and-act step of the long-query trace's create, below
-    /// <see cref="LongQueryTraceDatabaseOverrideForTests"/>, which wins when both are set (#4961). Called with the server,
-    /// the database (empty for the server's own session), the connection string the step would open, the step, and the
-    /// session name. A test sees which connection each step uses, with or without read-only intent. The step's work is
-    /// not done. Null in production.
+    /// Test hook (#4961), below <see cref="LongQueryTraceDatabaseOverrideForTests"/>, which wins when both are set: replaces one
+    /// open-and-act step of the long-query trace's create. Called with the server, the database (empty for the server's own
+    /// session), the connection string, the step and the session name. The step's work is not done. Null in production.
     /// </summary>
     internal Func<ServerRuntime, string, string, LongQueryTraceStep, string, CancellationToken, Task>? LongQueryTraceStepOverrideForTests { get; set; }
 
     /// <summary>
-    /// Replaces what the read-only-intent ensure's <see cref="LongQueryTraceStep.Check"/> reads on the replica, with
-    /// <see cref="LongQueryTraceStepOverrideForTests"/> set (#4961): called with the server and the database, answers whether the
-    /// session's definition is visible and whether it runs there. Unset, the stand-in finds neither, as in a database that has
-    /// never had the session. Null in production.
+    /// Test hook (#4961) for what the read-only-intent ensure's <see cref="LongQueryTraceStep.Check"/> reads on the replica, with
+    /// <see cref="LongQueryTraceStepOverrideForTests"/> set. Unset, the stand-in finds no visible or running definition. Null in production.
     /// </summary>
     internal Func<ServerRuntime, string, LongQueryTraceReplicaState>? LongQueryTraceReplicaStateForTests { get; set; }
 
@@ -183,17 +176,16 @@ public sealed partial class DarlingCollectorRunner
     internal Func<ServerRuntime, string, CancellationToken, Task>? AttentionSessionDropForTests { get; set; }
 
     /// <summary>
-    /// #8146: replaces what the read-only-intent ensure finds on the primary when its replica shows no definition, with
-    /// <see cref="LongQueryTraceStepOverrideForTests"/> set: called with the server and the database, answers whether the
-    /// primary already holds the definition. True, the ensure sends no <see cref="LongQueryTraceStep.CreateDefinition"/>, as the
-    /// production create finds it and creates nothing. Unset, the primary holds none. Null in production.
+    /// #8146 test hook, with <see cref="LongQueryTraceStepOverrideForTests"/> set: answers whether the primary already holds the
+    /// definition when its replica shows none. True means the ensure sends no <see cref="LongQueryTraceStep.CreateDefinition"/>.
+    /// Unset, the primary holds none. Null in production.
     /// </summary>
     internal Func<ServerRuntime, string, bool>? LongQueryTraceDefinitionOnPrimaryForTests { get; set; }
 
     /// <summary>
-    /// The databases the long-query trace works in on Azure SQL Database. With <paramref name="allDatabases"/>, every
-    /// online database with no exclusions and no scope; otherwise the monitored ones, narrowed by
-    /// <paramref name="databaseScope"/>. A registration that names a database gets that database either way.
+    /// The databases the long-query trace works in on Azure SQL Database. With <paramref name="allDatabases"/>, every online
+    /// database with no exclusions and no scope, otherwise the monitored ones narrowed by <paramref name="databaseScope"/>. A
+    /// registration that names a database gets that database either way.
     /// </summary>
     internal async Task<List<string>> ListLongQueryTraceDatabasesAsync(ServerRuntime server, bool allDatabases, IReadOnlyList<string>? databaseScope, CancellationToken cancellationToken) =>
         LongQueryTraceListOverrideForTests is { } listOverride
@@ -209,30 +201,16 @@ public sealed partial class DarlingCollectorRunner
     internal TimeSpan? ItemBudgetOverrideForTests { get; set; }
 
     /// <summary>
-    /// The databases one Azure SQL DB registration's per-database sweep covers.
-    ///
-    /// <para><b>A registration that names a database sweeps that database, and nothing else</b> (#2220) —
-    /// which is the common case, since <c>server_id</c> hashes <c>host[:database][:RO]</c> and registering
-    /// each database separately is how you get separate identities. That path returns immediately and never
-    /// touches <c>master</c>.</para>
-    ///
-    /// <para>Only a registration naming NO database — or naming <c>master</c>, where a catalog-less Azure
-    /// connection lands — is a registration of the logical SERVER, and only that one enumerates: master
-    /// first with the per-server exclusion filter, and on a master-access error a fallback that has nothing
-    /// to fall back to and therefore throws (#857's shape, now the exceptional path rather than the default).
-    /// The re-probe throttle is deliberately NOT consulted there; see the comment at the call site.</para>
-    ///
-    /// <para>It read master unconditionally before #2220, sweeping every online database on the logical
-    /// server into whichever registration ran the sweep — N registrations of N databases meant N² collection
-    /// with every registration's history contaminated by its siblings'.</para>
+    /// The databases one Azure SQL DB registration's sweep covers. A registration naming a database sweeps only it and never
+    /// touches <c>master</c> (#2220). One naming none, or <c>master</c>, enumerates master first with the exclusion filter.
     /// </summary>
     internal Task<List<string>> GetAzureDatabaseListAsync(ServerRuntime server, IReadOnlyList<string>? databaseScope, CancellationToken cancellationToken) =>
         GetAzureDatabaseListAsync(server, databaseScope, applyExclusions: true, cancellationToken);
 
     /// <summary>
     /// <see cref="GetAzureDatabaseListAsync(ServerRuntime, IReadOnlyList{string}, CancellationToken)"/>, with a choice about the
-    /// server's excluded databases. The long-query trace's drop passes <paramref name="applyExclusions"/> false: a session
-    /// created before a database was excluded must still be dropped there.
+    /// server's excluded databases. The long-query trace's drop passes <paramref name="applyExclusions"/> false: a session created
+    /// before a database was excluded must still be dropped there.
     /// </summary>
     internal async Task<List<string>> GetAzureDatabaseListAsync(ServerRuntime server, IReadOnlyList<string>? databaseScope, bool applyExclusions, CancellationToken cancellationToken)
     {
@@ -303,9 +281,8 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// The master hop and the enumeration query behind <see cref="GetAzureDatabaseListAsync(ServerRuntime, IReadOnlyList{string}, bool, CancellationToken)"/>.
-    /// The server's excluded databases are in the query only when <paramref name="applyExclusions"/> is true, so a drop that
-    /// passes false lists the databases the registration excludes too. Its own member so a test reads the query, not a stand-in
-    /// for the list.
+    /// The excluded databases are in the query only when <paramref name="applyExclusions"/> is true. A member of its own so a
+    /// test reads the query.
     /// </summary>
     internal static (string ConnectionString, CollectorQuery Query) AzureDatabaseListPlan(
         ServerRuntime server, IReadOnlyList<string>? databaseScope, bool applyExclusions) =>
@@ -313,16 +290,10 @@ public sealed partial class DarlingCollectorRunner
             server.ConnectionString, applyExclusions ? server.Config.ExcludedDatabases : null, databaseScope);
 
     /// <summary>
-    /// The database list to use when master cannot be enumerated: the connection's own catalog.
-    ///
-    /// When there isn't one, database-scoped collectors have nowhere to read from. That used to be a
-    /// warning and an empty list, which made every one of them report success having collected zero
-    /// rows. Throwing puts the failure where it can actually be seen (#1506).
+    /// The fallback list when master cannot be enumerated: the connection's own catalog. With none it throws, because an
+    /// empty list reports success with zero rows (#1506).
     /// </summary>
-    /// <param name="quiet">
-    /// Set on the throttled path, which runs for every database-scoped collector on every cycle. Only
-    /// forming the verdict is worth an Information line; re-reading it is not.
-    /// </param>
+    /// <param name="quiet">Set on the throttled path, which runs every cycle, so only the first verdict logs at Information.</param>
     internal List<string> FallbackDatabaseList(
         ServerRuntime server, string? targetDb, string reason, bool quiet = false,
         int? errorNumber = null, string? serverMessage = null)
@@ -358,27 +329,10 @@ public sealed partial class DarlingCollectorRunner
             SqlServerTargetProvider.Instance, server, databaseName, cancellationToken);
 
     /// <summary>
-    /// #7419: the second half of a deferred query_stats text read. The main query returned the kept rows with no statement
-    /// text; this gives each its text, reading on the monitored server only the texts this host has not already committed.
-    ///
-    /// <para>A row whose identity (<see cref="QueryStatsPlanKey"/>, the plan the statement belongs to) is in the host's text
-    /// cache carries the cached digest, so the writer stores the digest and no text crosses the wire. The rest go to
-    /// <see cref="QueryStatsCollector.BuildTextFetchQuery"/>, split above <see cref="QueryStatsCollector.MaxPlanFetchKeys"/>
-    /// keys, on the same connection as the main read. A run keeps at most four times
-    /// <see cref="QueryStatsCollector.RowsPerRankingPerRun"/> rows, so the misses are bounded by that and no row waits for a
-    /// later run to get its first text.</para>
-    ///
-    /// <para><b>What a row stores when its text is not read.</b> A row whose plan left the cache between the two queries comes
-    /// back empty, a fetch that fails ships its rows with no text, and a text the statement filter could not judge in its
-    /// budget stores the filter's marker. None of them is cached or confirmed, so the next run that sees the statement reads its
-    /// text again, and the row is stored with a NULL <c>query_text_digest</c>, which the readers already treat as "no text
-    /// on this row" and answer from another row of the statement. The rows are never stored with an empty string as if it were final.</para>
-    ///
-    /// <para><b>Why the key is the plan, not the query hash.</b> Two statements that differ only in a literal share a
-    /// <c>query_hash</c> and have different texts, so a query_hash key would store one statement's text under the other's.
-    /// The plan identity (plan handle, offsets, creation time, plan generation) names one compiled statement, and a
-    /// statement recompile or an <c>ALTER</c> of a module presents a new creation time, so the key cannot serve an old text for a
-    /// changed statement.</para>
+    /// The second half of a deferred query_stats text read (#7419): fetches only texts the host has not committed.
+    /// <para>A failed or vanished text, or one the statement filter could not judge, is not cached, so the next run retries. The
+    /// row's <c>query_text_digest</c> is NULL, never an empty string. The key is the plan, not the query hash, because
+    /// statements differing only in a literal share a hash.</para>
     /// </summary>
     private async Task<List<QueryStatsPlanKey>> FetchDeferredQueryStatsTextAsync(
         ITargetProvider provider,
@@ -442,13 +396,10 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #7419: gives each fetched text to its row and remembers it. A row whose text came back empty (its plan left the cache
-    /// between the two queries) keeps a null text and is not cached, so a later run reads it. A text the statement filter
-    /// could not judge in its budget is the filter's marker: the row stores the marker, nothing is cached, and the next run reads
-    /// and judges it again. Every other text is cached as pending under the row's key, with the digest of the text the writer
-    /// stores, and its key joins <paramref name="pending"/> for the confirm after the commit.
+    /// Gives each fetched text to its row (#7419). An empty text (plan left the cache) stays null and uncached. A text the
+    /// statement filter could not judge stores the marker and is judged again next run. Every other text is cached as pending
+    /// and joins <paramref name="pending"/> for the confirm after the commit.
     /// </summary>
-    /// <returns>How many rows received a text.</returns>
     internal static int ApplyFetchedQueryStatsText(
         IReadOnlyList<(QueryStatsPlanKey Key, QueryStatsCollector.Row Row)> chunk,
         IReadOnlyDictionary<int, string?> fetched,
@@ -485,9 +436,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// The hit-or-miss split of <see cref="FetchDeferredQueryStatsTextAsync"/>, pulled out so it is testable without a target. A
-    /// row with a cached digest takes it and is not a miss (its <c>QueryText</c> is cleared, so the writer stores the digest
-    /// alone); a row with no usable plan handle cannot be read and is skipped; every other row is a miss, in input order.
+    /// The hit-or-miss split of <see cref="FetchDeferredQueryStatsTextAsync"/>, a member of its own so it is testable without a
+    /// target. A row with a cached digest takes it and is not a miss (its <c>QueryText</c> is cleared), a row with no usable plan
+    /// handle is skipped, and every other row is a miss, in input order.
     /// </summary>
     internal static List<(QueryStatsPlanKey Key, QueryStatsCollector.Row Row)> PartitionDeferredQueryStatsText(
         int serverId,
@@ -527,48 +478,12 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #5158: the second half of a deferred query_stats read. The main query returned stats rows with no plan; this
-    /// gives each row its plan, rendering on the monitored server only the plans this host has not already committed.
-    ///
-    /// <para>A row whose identity (<see cref="QueryStatsPlanKey"/>) is in the host's cache carries the cached digest and
-    /// measured size, so the writer stores the digest and no plan text crosses the wire. A plan over the capture cap
-    /// is cached with a null digest: its rows carry the size and a NULL plan, and it is not rendered again. The
-    /// rest go to <see cref="QueryStatsCollector.BuildPlanFetchQuery"/> on the same connection as the main read, in
-    /// the chunks and under the lock timeout and budget of <see cref="BoundedPlanFetch"/> (#9535). A plan
-    /// whose handle aged out between the two queries comes back with no plan and no size, the pairing the inline form
-    /// gives for the same case, and is not cached. A plan that waits on a schema lock past the lock timeout, or that
-    /// the budget did not reach, ships as a row without a plan, is not cached, and is counted in
-    /// <c>plan_fetch_skipped</c> or <c>plan_fetch_not_attempted</c>.</para>
-    ///
-    /// <para>A fetch that fails ships the rows without plans and does not fail the run: the plans not yet fetched
-    /// are fetched again next cycle. A chunk that fails keeps what the chunks before it already rendered (those
-    /// rows carry their plans, and their keys are returned as pending like any other); it caches nothing for the
-    /// failed chunk or any after it. A stop or the item budget expiring is not a fetch failure and propagates.
-    /// What this run rendered is returned as pending keys: they are confirmed after the batch commits, or discarded.</para>
-    ///
-    /// <para>A plan whose own ask ended in a lock timeout or a command timeout is remembered for this server
-    /// (<c>_queryStatsPlanFetchLater</c>): the next run asks for it after every other plan, on its own, while budget
-    /// remains, and forgets it once a command answers it. The lock timeout is put back on the connection in a
-    /// <c>finally</c> whatever ends the phase, a stop included.</para>
-    ///
-    /// <para><b>Timing.</b> The fetch loop runs after the main read, inside the same <c>sql:</c> slice but outside
-    /// the drain, so it has its own stopwatch: <see cref="CollectorContext.PerItemPlanFetchMs"/> and the
-    /// <c>plan_fetch_ms</c> measurement carry it, beside <c>plans_rendered</c> and <c>plans_rendered_bytes</c>, which are
-    /// rendered from <see cref="CollectorContext.PerItemPlanRenderedRows"/> and
-    /// <see cref="CollectorContext.PerItemPlanRenderedBytes"/>. A run with misses records the loop's elapsed
-    /// milliseconds; a run with none records 0, because it ran no fetch.</para>
-    ///
-    /// <para><b>Accepted race.</b> A statement recompile between the main query and this fetch can render the new
-    /// plan and store its digest under the old identity (<c>creation_time</c>, <c>plan_generation_num</c>). That
-    /// pairing is wrong for that one run's row only: the old identity leaves <c>dm_exec_query_stats</c> with the
-    /// recompile, so nothing reads it again, and the cache prunes it after an hour. The inline form has the same
-    /// race in a smaller window.</para>
-    ///
-    /// <para><b>One plan per shape (#8994).</b> A row whose identity misses but whose shape
-    /// (<see cref="QueryStatsPlanShapeKey"/>) this host committed takes that shape's digest and is not fetched, and of the
-    /// misses one row per shape is fetched: the other rows of that shape in this run carry the plan the first one fetched.
-    /// So the literal-only variants of an ad hoc statement store one plan between them. The shapes this run stored are
-    /// returned as pending beside the identities and settle with them.</para>
+    /// The second half of a deferred query_stats read (#5158): renders only plans the host has not committed, in bounded
+    /// chunks under a lock timeout and budget (#9535), one per plan shape (#8994). A skipped plan is not cached.
+    /// <para>A failed fetch ships rows without plans and does not fail the run. A stop or budget expiry propagates. Rendered
+    /// plans return as pending keys, confirmed after the batch commits or discarded. A plan that timed out is asked for last,
+    /// on its own, next run (<c>_queryStatsPlanFetchLater</c>). The lock timeout is restored in a <c>finally</c>.</para>
+    /// <para>A recompile between the main query and this fetch can store the new plan under the old identity, for one run.</para>
     /// </summary>
     internal async Task<(List<QueryStatsPlanKey> Plans, List<QueryStatsPlanShapeKey> Shapes)> FetchDeferredQueryStatsPlansAsync(
         ITargetProvider provider,
@@ -674,15 +589,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// One fetched plan, as <see cref="FetchDeferredQueryStatsPlansAsync"/> applies it to its row and the two caches. Returns
-    /// false for a plan that aged out between the two queries (no plan and no size: nothing is set, cached or pending), true
-    /// for every other result.
-    ///
-    /// <para>Only a real stored plan enters the shape cache (#8994). A plan over the cap carries its measured size to the
-    /// shape's other rows of this run, as each would have fetched it on its own, but the shape stays a miss. A plan the
-    /// filter's budget could not judge, one withheld whole for its own sake (the marker, A-L4) and one that aged out leave the
-    /// shape a miss too, so the next run picks the shape again; the shape's other rows of this run ship without a plan.
-    /// The identity cache keeps all of these exactly as before.</para>
+    /// Applies one fetched plan to its row and caches. Returns false for a plan that aged out (nothing set or cached).
+    /// Only a stored plan enters the shape cache (#8994). An over-cap, unjudged, withheld or aged-out plan leaves the shape a
+    /// miss so the next run picks it again.
     /// </summary>
     internal static bool ApplyFetchedDeferredPlan(
         int serverId,
@@ -744,9 +653,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #8994: records a plan this run fetched and stored as its shape's plan: pending in <paramref name="shapes"/> until the
-    /// batch commits, and in <paramref name="fetchedByShape"/> for this run's other rows of the shape. The row carries the
-    /// plan XML and its measured size already.
+    /// #8994: records a plan this run fetched and stored as its shape's plan: pending in <paramref name="shapes"/> until the batch
+    /// commits, and in <paramref name="fetchedByShape"/> for this run's other rows of the shape.
     /// </summary>
     internal static void RecordFetchedShape(
         int serverId,
@@ -768,10 +676,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #8994: gives each row this run left without a plan the plan fetched for its shape in the same run. Those are the rows
-    /// <see cref="ChooseDeferredQueryStatsMisses"/> did not fetch because an earlier row of their shape took the slot. They
-    /// carry the same XML, so the batch stores it once (one digest) and every row of the shape resolves it. A row with a
-    /// plan, a known digest or a size already is left alone.
+    /// #8994: gives each row this run left without a plan the plan fetched for its shape in the same run (the rows
+    /// <see cref="ChooseDeferredQueryStatsMisses"/> skipped because an earlier row of their shape took the slot). They carry the
+    /// same XML, so the batch stores it once. A row with a plan, a known digest or a size is left alone.
     /// </summary>
     internal static void ShareFetchedPlansByShape(
         int serverId,
@@ -800,12 +707,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// The hit-or-miss split of <see cref="FetchDeferredQueryStatsPlansAsync"/>, pulled out so the cap is testable
-    /// without a target (#7156). A row with a cached digest takes it (and the cached size) and is not a miss; a row
-    /// with no usable plan handle is skipped; of the rest, <see cref="ChooseDeferredQueryStatsMisses"/> picks one miss per
-    /// shape, in input (rank) order, up to <see cref="QueryStatsCollector.MaxPlansPerRun"/>, for the caller to fetch. A miss
-    /// past the cap, or a later miss of a shape already picked, is neither fetched nor cached by identity: it ships without
-    /// a plan, or with the plan its shape's picked row fetched this run, and is fetched on a later run once it ranks.
+    /// The hit-or-miss split of <see cref="FetchDeferredQueryStatsPlansAsync"/>, separate so the cap is testable (#7156).
+    /// A cached row takes its digest and size, and misses go to <see cref="ChooseDeferredQueryStatsMisses"/>. A miss past the
+    /// cap, or a repeat of a picked shape, is not fetched or cached by identity and is retried on a later run.
     /// </summary>
     internal static List<(QueryStatsPlanKey Key, QueryStatsCollector.Row Row)> PartitionDeferredQueryStatsPlans(
         int serverId,
@@ -849,14 +753,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #7344: picks the plans one deferred run fetches from the misses: one slot per shape (#8994),
-    /// in input order, up to <see cref="QueryStatsCollector.MaxPlansPerRun"/>, which is every miss when the shapes are
-    /// no more than that. Input order is the in-interval elapsed rank <c>QueryStatsCollector.SkipIdleAndRank</c> computes against the
-    /// counter baselines, so it already covers both a plan that just regressed (a large delta) and a heavy statement that
-    /// runs now and then (a large delta on the run it executes). The newest-and-heaviest split of #7337 belongs to the
-    /// inline apply only, because the inline query has no baselines and can rank only by <c>last_execution_time</c> and
-    /// the lifetime total. A miss past the cap is neither fetched nor cached: it ships without a plan and is fetched on a
-    /// later run once it ranks.
+    /// Picks the plans one deferred run fetches (#7344): one per shape (#8994), in input order, up to
+    /// <see cref="QueryStatsCollector.MaxPlansPerRun"/>. Input order is the in-interval elapsed rank, so a fresh regression
+    /// and a heavy occasional statement both fit. A miss past the cap is neither fetched nor cached.
     /// </summary>
     internal static List<(QueryStatsPlanKey Key, QueryStatsCollector.Row Row)> ChooseDeferredQueryStatsMisses(
         IReadOnlyList<(QueryStatsPlanKey Key, QueryStatsCollector.Row Row)> candidates)
@@ -885,9 +784,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #5158: records one deferred fetch on the context, then renders the run's measurements FROM the context, so the
-    /// stamp is the single source and the collection_log note only reads it. <c>PerItemPlanFetchMs</c> is "inside
-    /// <c>sql:</c>, not drain"; a procedure_stats change that shares these names will stamp the same fields.
+    /// #5158: records one deferred fetch on the context, then renders the run's measurements from the context, so the stamp is the
+    /// single source and the collection_log note only reads it. <c>PerItemPlanFetchMs</c> is "inside <c>sql:</c>, not drain".
     /// </summary>
     internal static void StampPlanFetch(CollectorContext context, int renderedRows, long renderedBytes, long fetchMs)
     {
@@ -917,11 +815,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #9535: puts the connection's lock timeout back after the plan fetch, so nothing that runs on it later, in the run
-    /// or on the pooled connection after it, inherits the short one. It is sent from a <c>finally</c> after a phase that
-    /// finished, failed or was cancelled alike, so it takes no token: a cancelled run's token is already cancelled, and
-    /// the command's own timeout (<see cref="BoundedPlanFetch.CommandTimeoutSeconds"/>) bounds it. It never throws,
-    /// because it runs on the way out of the phase; a connection that cannot answer is the owner's to discard.
+    /// Restores the connection's lock timeout after the plan fetch so later commands do not inherit the short one (#9535).
+    /// Runs from a <c>finally</c> with no token, because a cancelled run's token is already cancelled. Never throws.
     /// </summary>
     private async Task RestorePlanFetchLockTimeoutAsync(ITargetProvider provider, DbConnection targetConnection)
     {
@@ -938,9 +833,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #9535: the bounded fetch's skips in the run's note. <c>plan_fetch_skipped</c> counts the plans whose own command
-    /// ended in a lock timeout or a command timeout, and <c>plan_fetch_not_attempted</c> the plans the phase did not
-    /// ask for because its budget was spent. Neither is written for a run that skipped nothing.
+    /// #9535: the bounded fetch's skips in the run's note. <c>plan_fetch_skipped</c> counts plans whose own command ended in a
+    /// lock timeout or command timeout, and <c>plan_fetch_not_attempted</c> plans the phase did not ask for because its budget
+    /// was spent. Neither is written for a run that skipped nothing.
     /// </summary>
     internal static void StampPlanFetchBounds(CollectorContext context, BoundedPlanFetch.Outcome? bounds)
     {
@@ -961,9 +856,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #9535: the stall watch of one plan fetch phase run (<see cref="PlanFetchStallWatch"/>), or null where no
-    /// probe can be taken: a target that is not SQL Server, or a runner with no store. The probe runs on
-    /// <paramref name="cancellationToken"/>, the phase's token, so the service stopping cancels it.
+    /// #9535: the stall watch of one plan fetch phase run (<see cref="PlanFetchStallWatch"/>), or null where no probe can be
+    /// taken: a target that is not SQL Server, or a runner with no store. The probe runs on the phase's
+    /// <paramref name="cancellationToken"/>.
     /// </summary>
     private PlanFetchStallWatch? PlanFetchStallWatchFor(string collector, ServerRuntime server, CancellationToken cancellationToken)
     {
@@ -989,19 +884,11 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #5449: procedure_stats' plan phase. Asks the target for the first
-    /// <see cref="ProcedureStatsCollector.MaxPlansPerRun"/> kept rows with a parsable plan handle, on the main read's
-    /// connection and inside its budget, and merges each row's plan and identity onto it. A phase that renders plans
-    /// asks in the chunks and under the lock timeout and budget of <see cref="BoundedPlanFetch"/> (#9535); a phase
-    /// that reads only identities is one query. Closes the main reader first (one
-    /// command at a time on the connection), as the deferred fetch does. A plan that is skipped on a lock timeout or a
-    /// command timeout, or that the budget did not reach, has no result: its row ships without a plan and is marked
-    /// skipped, and a skipped plan is asked last on the next run (<c>_procedureStatsPlanFetchLater</c>). A query that
-    /// fails for any other reason ends the phase and drops every answer, those of the chunks that already succeeded
-    /// included: every row ships without a plan and is marked skipped, so the reuse pass counts no miss and caches
-    /// nothing, and the plans are fetched again next cycle. A stop or the item budget expiring is not a phase failure and
-    /// propagates, with the lock timeout put back first. Returns the phase's milliseconds, 0 when no query ran. A null <paramref name="mainReader"/> is a caller whose main reader is already disposed (the
-    /// Azure SQL Database per-database loop, see <see cref="RunProcedureStatsDatabasePlanPhaseAsync"/>).
+    /// procedure_stats' plan phase (#5449): fetches plans for the first <see cref="ProcedureStatsCollector.MaxPlansPerRun"/>
+    /// rows with a parsable handle, bounded by <see cref="BoundedPlanFetch"/> (#9535). Closes the main reader first (one
+    /// command at a time on the connection). A skipped plan ships marked skipped and is asked last next run. Any other query
+    /// failure drops every answer, so the reuse pass counts no miss. A stop or budget expiry propagates. Returns milliseconds.
+    /// A null <paramref name="mainReader"/> means it is already disposed (<see cref="RunProcedureStatsDatabasePlanPhaseAsync"/>).
     /// </summary>
     internal async Task<long> RunProcedureStatsPlanPhaseAsync(
         ITargetProvider provider,
@@ -1089,15 +976,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #6182: procedure_stats' plan phase for ONE database of an Azure SQL Database collection. That target is read per
-    /// database (<c>ProcedureStatsCollector.RunsPerDatabase</c>), through a loop that opens a connection per database and
-    /// never reaches the server-scoped branch that runs <see cref="RunProcedureStatsPlanPhaseAsync"/>, so until now no
-    /// procedure it read was stored with a plan. Azure always runs procedure_stats in Off mode (no identity columns, no deferred
-    /// fetch), so the plan phase renders the plans itself and there is no reuse pass: this stamps what it rendered as the
-    /// server-scoped Off mode does. The whole phase is one target query, so its time is also the run's target time for
-    /// <c>plan_fetch</c>. A failed query ships this database's rows without plans and does not fail the run (the phase's own
-    /// rule); a stop or the item budget expiring propagates. Sends nothing when the run captures no plans (a gated cycle) or
-    /// the database returned no rows.
+    /// The plan phase for ONE database of an Azure SQL Database collection (#6182). Azure runs procedure_stats in Off mode, so
+    /// the phase renders plans itself with no reuse pass. A failed query ships the rows without plans.
     /// </summary>
     internal async Task RunProcedureStatsDatabasePlanPhaseAsync(
         ITargetProvider provider,
@@ -1143,12 +1023,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #6009: procedure_stats' module phase, option C of D16. Reads the watch list from the store (once per collection, unless
-    /// <paramref name="watched"/> is given), and for each database that holds a watched module sends ONE small query on the target
-    /// connection: <c>sys.objects</c> joined to <c>sys.schemas</c> for those names only. A row of a watched module takes the module's
-    /// <c>modify_date</c>; every other row keeps null. With nothing watched, or no watched module among the rows, it sends nothing
-    /// at all. Closes the main reader first when it sends (one command at a time on the connection). A failed query is a warning and
-    /// the rows ship without a date; a stop or the budget expiring propagates. Returns how many queries it sent.
+    /// procedure_stats' module phase (#6009): per database with a watched module, one query for those objects' <c>modify_date</c>.
+    /// Nothing watched sends nothing. Closes the main reader first when it sends. A failed query warns and ships rows without
+    /// a date. Returns the queries sent.
     /// </summary>
     internal async Task<int> RunProcedureStatsModulePhaseAsync(
         ITargetProvider provider,
@@ -1198,9 +1075,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #5449: Off mode renders plans in the plan phase and has no reuse pass, so the run stamps what the phase rendered
-    /// (the rows that carry a plan or a size) and how long it took. A phase that failed leaves no row with a plan, so the
-    /// stamp reads zero rendered rows and still records the phase's milliseconds.
+    /// #5449: Off mode renders plans in the plan phase and has no reuse pass, so the run stamps what the phase rendered and how
+    /// long it took. A failed phase stamps zero rendered rows and still records the milliseconds.
     /// </summary>
     internal static void StampProcedureStatsOffPlanPhase(
         CollectorContext context, List<ProcedureStatsCollector.Row> rows, long planPhaseMs)
@@ -1224,23 +1100,10 @@ public sealed partial class DarlingCollectorRunner
         _procedureStatsPlanCaches.TryGetValue(serverId, out var cache) ? cache : null;
 
     /// <summary>
-    /// #5158: procedure_stats' plan reuse, after the main read. In shadow the rows already carry their inline plans (from the #5449 plan phase), and
-    /// this only measures whether each module plan's identity (<see cref="ProcedureStatsPlanKey"/>) would have been
-    /// recognized and right; nothing written changes. In on the rows carry no plan: recognized identities get their stored
-    /// digest, and on a cycle the cadence gate lets render, the others are rendered on this same
-    /// connection, inside the same wall-clock budget, at most <see cref="ProcedureStatsPlanReuse.MaxMissesPerRun"/>,
-    /// in the chunks and under the lock timeout and budget of <see cref="BoundedPlanFetch"/> (#9535). A plan skipped on
-    /// a lock timeout or a command timeout ships without a plan and is asked last on the next run
-    /// (<c>_procedureStatsPlanFetchLater</c>).
-    ///
-    /// <para>What this pass counts goes into the run's collection-log note beside <c>plans_rendered</c>:
-    /// <c>deferred_would_hit</c>, <c>deferred_false_hit</c> (the plan's shape changed, or could not be compared; split into <c>deferred_false_hit_shape</c>,
-    /// <c>_no_shape</c>, <c>_over_cap</c> and <c>_unparsed</c>, which sum to it), <c>deferred_same_shape</c> (the shape held; in the field
-    /// only the memory grant moved) and <c>deferred_miss</c> in shadow, <c>deferred_hit</c> and
-    /// <c>deferred_miss</c> in on. A second query that fails for any other reason than a lock timeout or a command timeout
-    /// ends the fetch and drops every answer, those of the chunks that already succeeded included: the rows ship without
-    /// plans, nothing is cached, and the run does not fail. Returns the keys to confirm after the batch commits, or
-    /// discard.</para>
+    /// procedure_stats' plan reuse (#5158). In shadow it only measures whether each plan identity
+    /// (<see cref="ProcedureStatsPlanKey"/>) would have been recognized and right. In "on" mode, recognized identities get the
+    /// stored digest and the others are rendered here, bounded by <see cref="BoundedPlanFetch"/> (#9535). A failed second
+    /// query drops every answer, ships rows without plans and does not fail the run. Returns the keys to confirm or discard.
     /// </summary>
     internal async Task<List<ProcedureStatsPlanKey>> ApplyProcedureStatsPlanReuseAsync(
         ITargetProvider provider,
@@ -1393,14 +1256,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// The connection for a collector that reads the server as a whole — engine-resolved from the probed
-    /// target, never constructed directly.
-    /// <para>Extracted so it can be PINNED by test. This is the exact seam that broke: the non-per-database
-    /// branch built a <c>SqlConnection</c> literally, so six of the seven PostgreSQL collectors then
-    /// shipping got a SQL Server connection and failed in the connection-string parser before running a query. Both engines'
-    /// providers were already correct and individually tested — nothing asserted that the RUNNER asked them.
-    /// A test that opens nothing and only checks the returned TYPE is enough to catch it, which is why it is
-    /// worth having.</para>
+    /// The connection for a collector that reads the server as a whole, engine-resolved from the probed target, never constructed
+    /// directly. Extracted so a test can pin it: the non-per-database branch once built a <c>SqlConnection</c> literally, so six
+    /// PostgreSQL collectors got a SQL Server connection and failed in the connection-string parser.
     /// </summary>
     internal static DbConnection CreateTargetConnection(ServerRuntime server, ITargetProvider? provider = null)
     {
@@ -1410,12 +1268,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// The engine-neutral per-database connection: same monitored server, one specific database.
-    /// <para>PostgreSQL has no alternative to this. A SQL Server collector can reach another database
-    /// without reconnecting (<c>EXECUTE [db].sys.sp_executesql</c>), but a PostgreSQL connection is
-    /// bound to one database for its lifetime, so a per-database collector there is necessarily one
-    /// connection per database per cycle. That is the cost of reading <c>pg_stat_user_tables</c> and
-    /// friends at all, and it is why per-database PostgreSQL collectors get slow cadences.</para>
+    /// The engine-neutral per-database connection: same monitored server, one specific database. A PostgreSQL connection is bound
+    /// to one database for its lifetime (SQL Server can use <c>EXECUTE [db].sys.sp_executesql</c>), so a per-database PostgreSQL
+    /// collector costs one connection per database per cycle, which is why those collectors get slow cadences.
     /// </summary>
     internal static async Task<DbConnection> OpenDatabaseConnectionAsync(
         ITargetProvider provider, ServerRuntime server, string databaseName, CancellationToken cancellationToken)
@@ -1425,7 +1280,9 @@ public sealed partial class DarlingCollectorRunner
 
         try
         {
-            await connection.OpenAsync(cancellationToken);
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
+            /* #12189: the per-database tick confirms the encrypted session too (see the server-wide open). */
+            await PostgresTargetProvider.ConfirmTlsStillInUseAsync(connection, cancellationToken);
             return connection;
         }
         catch
@@ -1439,12 +1296,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// Lists the databases to fan out over on a PostgreSQL target.
-    /// <para>No master-inaccessible fallback and no re-probe throttle, unlike the Azure twin, because
-    /// neither has a meaning here: <c>pg_database</c> is a shared catalog readable from the connected
-    /// database, so a failure means the login or the server is broken rather than that one catalog is
-    /// out of reach. Falling back to the connected database would convert a permissions problem into a
-    /// quiet partial collection, which is the failure mode that fallback exists to avoid elsewhere.</para>
+    /// Lists the databases to fan out over on a PostgreSQL target. Unlike the Azure twin it has no master-inaccessible fallback or
+    /// re-probe throttle: <c>pg_database</c> is a shared catalog readable from the connected database, so a failure means the
+    /// login or server is broken, and falling back would turn a permissions problem into a quiet partial collection.
     /// </summary>
     internal async Task<List<string>> GetPostgresDatabaseListAsync(ServerRuntime server, IReadOnlyList<string>? databaseScope, CancellationToken cancellationToken)
     {
@@ -1455,7 +1309,7 @@ public sealed partial class DarlingCollectorRunner
         var databases = new List<string>();
 
         using var connection = provider.CreateConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
+        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
         using var command = CreateCollectorCommand(provider, query, connection, CommandTimeoutSeconds);
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -1466,6 +1320,40 @@ public sealed partial class DarlingCollectorRunner
         return databases;
     }
 
+    /// <summary>
+    /// The value of one server setting, read on a server connection, or null when the server has none (#12103). <c>current_setting(name, true)</c>
+    /// answers NULL for an extension setting whose library is not loaded instead of raising, and an empty string is also read as none.
+    /// </summary>
+    internal static async Task<string?> ReadPostgresSettingAsync(DbConnection connection, string settingName, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.CommandText = "SELECT pg_catalog.current_setting(@name, true)";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "name";
+        parameter.Value = settingName;
+        command.Parameters.Add(parameter);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is string text && text.Length > 0 ? text : null;
+    }
+
+    private async Task<string?> ReadPostgresSettingAsync(ServerRuntime server, string settingName, CancellationToken cancellationToken)
+    {
+        using var connection = TargetProviders.For(server.Target).CreateConnection(server.ConnectionString);
+        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
+        return await ReadPostgresSettingAsync(connection, settingName, CommandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>
+    /// The sweep list for a collector that reads one database (#12103): the database the setting names, matched by exact name, or
+    /// none of the list when it names a database the sweep does not cover. With no setting value the first listed database stands
+    /// in, so the run still answers as the missing extension it is rather than reading nothing.
+    /// </summary>
+    internal static List<string> NarrowToSettingDatabase(List<string> databases, string? named) =>
+        named is null
+            ? databases.GetRange(0, Math.Min(1, databases.Count))
+            : databases.FindAll(database => string.Equals(database, named, StringComparison.Ordinal));
+
     /* #2220: delegates to the shared rule. Both runners carried their own copy of this predicate, and a
        sweep-scoping rule that disagrees between Lite and Darling is the same class of defect as the one
        #2220 fixes. */
@@ -1473,14 +1361,9 @@ public sealed partial class DarlingCollectorRunner
         AzureSweepScope.OwnDatabaseOrEmpty(targetDb);
 
     /// <summary>
-    /// Whether master enumeration failed in a way that means database-scoped collectors should fall back
-    /// to the connection's own catalog (#857). Deliberately broader than "this login cannot read master":
-    /// a 40615 firewall rejection at the logical server says nothing about the login's rights, but the
-    /// fallback still works, because Azure evaluates DATABASE-level firewall rules first and a user
-    /// database can be reachable while master is not (#1631). The list — and the reason a reachability
-    /// error must never be read as a rights verdict (#1506) — is owned by
-    /// <see cref="SqlErrorClassification"/>, shared with Lite so the two cannot drift. This bug reached
-    /// Darling because the list was duplicated here.
+    /// Whether a master enumeration error means database-scoped collectors fall back to the connection's own catalog (#857).
+    /// Broader than "cannot read master": a 40615 firewall rejection also falls back, because database-level rules apply
+    /// first (#1631). A reachability error is never a rights verdict (#1506). See <see cref="SqlErrorClassification"/>.
     /// </summary>
     internal static bool ShouldFallBackToSingleDatabaseError(int errorNumber) =>
         SqlErrorClassification.ShouldFallBackToSingleDatabase(errorNumber);

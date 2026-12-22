@@ -17,21 +17,15 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Add/Edit mute-rule editor — Lite's <c>MuteRuleDialog</c>
-/// (Lite/Windows/MuteRuleDialog.xaml.cs) ported field-for-field, including the metric-driven
-/// pattern-field show/hide and the "no filters = mute all" confirmation, dark-styled for the
-/// viewer. On Save it composes the edited <see cref="MuteRule"/>; the caller persists it straight
-/// to Postgres (config_mute_rules). New rules default to the operator's
-/// <see cref="ViewerAppSettings.MuteRuleDefaultExpiration"/> preference (via <see cref="DefaultExpiration"/>),
-/// mirroring Lite's <c>App.MuteRuleDefaultExpiration</c> / the Dashboard's <c>MuteRuleDialog.DefaultExpiration</c>.
+/// Add/Edit mute-rule editor, the viewer port of Lite's <c>MuteRuleDialog</c>. On Save it composes the edited
+/// <see cref="MuteRule"/> and the caller persists it. New rules default to <see cref="DefaultExpiration"/>.
 /// </summary>
 public partial class MuteRuleEditDialog : Window
 {
     /// <summary>
-    /// The default expiration selection for NEW rules ("1 hour" / "24 hours" / "7 days" / "Never"), seeded from
-    /// <see cref="ViewerAppSettings.MuteRuleDefaultExpiration"/> by <see cref="MainWindow"/> at startup and after
-    /// the Settings window saves — the viewer's static twin of the Dashboard's <c>MuteRuleDialog.DefaultExpiration</c>
-    /// (the viewer loads its app settings per-window, so a process-wide static carries the preference to every dialog).
+    /// The default expiration for NEW rules ("1 hour" / "24 hours" / "7 days" / "Never"), seeded from
+    /// <see cref="ViewerAppSettings.MuteRuleDefaultExpiration"/> by <see cref="MainWindow"/>. Static because the viewer
+    /// loads its app settings per window.
     /// </summary>
     public static string DefaultExpiration { get; set; } = "24 hours";
 
@@ -233,9 +227,8 @@ public partial class MuteRuleEditDialog : Window
     }
 
     /// <summary>
-    /// Selects <paramref name="metricName"/>, adding it to the list first when nothing names it: an analysis finding's or a
-    /// custom rule's metric is minted per finding or rule, and the engines still judge mute rules against that exact name,
-    /// so the rule keeps the alert's own type instead of falling back to "(any)" (#8350).
+    /// Selects <paramref name="metricName"/>, adding it first when the list lacks it. A finding's or custom rule's metric
+    /// is minted per finding or rule and the engines judge mute rules by that exact name (#8350).
     /// </summary>
     private void SelectMetric(string metricName)
     {
@@ -246,9 +239,8 @@ public partial class MuteRuleEditDialog : Window
     }
 
     /// <summary>
-    /// The Metric list names every alert type the engines judge mute rules for, read from the shared census
-    /// (<see cref="MuteRuleMetricList.Names"/>, every family, since the service raises them all), after the entries the markup
-    /// lists first, so an alert of any censused type can be muted by type alone.
+    /// Appends every alert type the engines judge mute rules for (<see cref="MuteRuleMetricList.Names"/>) after the
+    /// markup's entries, so any such alert can be muted by type alone.
     /// </summary>
     private void AppendCensusMetrics()
     {
@@ -261,9 +253,8 @@ public partial class MuteRuleEditDialog : Window
     }
 
     /// <summary>
-    /// #10326: the Metric list reads alphabetically after "(any)", so a name is found by scanning instead of by its place in the
-    /// markup. Inserts <paramref name="item"/> before the first entry (after index 0) that sorts after it, ignoring case, and
-    /// returns where it landed.
+    /// #10326: inserts <paramref name="item"/> before the first entry (after index 0) that sorts after it, ignoring case,
+    /// keeping the Metric list alphabetical after "(any)". Returns where it landed.
     /// </summary>
     private int InsertMetricSorted(ComboBoxItem item)
     {

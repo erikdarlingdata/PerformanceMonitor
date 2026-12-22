@@ -11,17 +11,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #6878: the words the Resource use by query tag screens put on a section heading and a column header, in one place for the Darling
-/// viewer and Lite. They are the labels the web Query Tag Usage page uses (<c>query-tag-usage.js</c>, <c>SECTIONS</c> and
-/// <c>MEASURE_LABELS</c>), so the three surfaces read alike. The MCP field names (<c>plan_cache</c>, <c>cpu_ms</c>) stay the keys of
-/// the answers; only what is drawn changes. A name that is not listed is returned as it came.
+/// #6878: the section heading and column header words of the Resource use by query tag screens, shared by the Darling viewer
+/// and Lite and matching the web Query Tag Usage page (<c>query-tag-usage.js</c>, <c>SECTIONS</c> and <c>MEASURE_LABELS</c>).
+/// MCP field names (<c>plan_cache</c>, <c>cpu_ms</c>) stay the keys of the answers. A name not listed is returned as it came.
 /// </summary>
 public static class QueryTagUsageLabels
 {
     /// <summary>
-    /// #8083: the answer of <c>get_resource_use_by_tag</c> on a store that defines no query tag, in Darling and Lite. Every row of every
-    /// section would be untagged and every untagged figure would equal its total, so no section is read and no server is gated; a caller
-    /// that wants those totals asks a top-queries read.
+    /// #8083: the answer of <c>get_resource_use_by_tag</c> on a store that defines no query tag, in Darling and Lite. Every
+    /// untagged figure would equal its total, so no section is read and no server is gated.
     /// </summary>
     public const string NoTagsMessage = "No query tags are defined, so there is nothing to roll up by tag: every row in the window would be untagged. create_query_tag adds a tag, and create_query_tag_rule puts work under it.";
     /// #8115: the Query Tag Usage window's whole answer, in Lite and the Darling Viewer, on a store that defines no query tag. Every row of
@@ -40,6 +38,7 @@ public static class QueryTagUsageLabels
         ["blocking_reports"] = "Blocking reports",
         ["blocking_snapshots"] = "Blocking snapshots",
         ["deadlocks"] = "Deadlocks",
+        ["pg_active_sessions"] = "PostgreSQL",
     };
 
     private static readonly Dictionary<string, string> Measures = new()
@@ -58,7 +57,15 @@ public static class QueryTagUsageLabels
         ["caused_snapshots"] = "Caused snapshots",
         ["deadlocks"] = "Deadlocks",
         ["processes"] = "Processes",
+        ["active_session_samples"] = "Sampled active sessions",
+        ["waiting_session_samples"] = "Of which waiting",
     };
+
+    /// <summary>
+    /// #12363: the line every PostgreSQL by-tag table carries (the web page and the Darling viewer): the figures count stored session samples
+    /// in the window, so they are never CPU or time and never added to another section.
+    /// </summary>
+    public const string PgSamplesNote = "Counts of session samples in the window, not CPU or time.";
 
     /// <summary>The section heading for a section's field name ("plan_cache" reads "Plan cache").</summary>
     public static string SectionTitle(string name) => Sections.TryGetValue(name, out var title) ? title : name;

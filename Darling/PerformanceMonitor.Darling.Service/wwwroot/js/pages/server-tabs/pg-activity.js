@@ -6,10 +6,12 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
-import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord } from "../../pg-grid-text.js";
+import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
+import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
-import { codeDisclosure, listCell, pgQueryIdText } from "./shared.js";
+import { setPanelSignal, getPanelSignal } from "../../panels.js";
+import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl, tablePanel, withPgQueryLinks } from "./shared.js";
+import { pgBlockingTreeColumn } from "../block-chain.js";
 
 /**
  * A duration cell that honours the PostgreSQL collectors' −1 "not applicable" sentinel.
@@ -107,6 +109,135 @@ export function pgQueryDurationTrendSpecs(ctx) {
   ];
 }
 
+/* #12769: connections. The words here are the Viewer's (ViewerPostgresDisplay.cs). */
+export const PG_CONNECTION_GROUPINGS = [
+  { value: "state", label: "State" },
+  { value: "database", label: "Database" },
+  { value: "user", label: "User" },
+  { value: "application", label: "Application" },
+  { value: "client", label: "Client" },
+];
+
+export const PG_CONNECTION_REDACTED_NOTE =
+  "Some session states and client addresses are hidden from the monitoring login. Grant it pg_read_all_stats to see them.";
+
+export const PG_CONNECTION_NO_RATE =
+  "No new sessions rate in this window. PostgreSQL 14 and later count new sessions, and a rate needs two captures no more than 5 minutes apart.";
+
+/** The trend points with the usable ceiling on each, when the answer has one. */
+export function pgConnectionStatePoints(data) {
+  const points = (data && data.points) || [];
+  const ceiling = data ? data.usable_ceiling : null;
+  return ceiling == null ? points : points.map((p) => ({ ...p, usable_ceiling: ceiling }));
+}
+
+export function pgConnectionTrendSpecs(ctx) {
+  const common = { viz: "line", rowsKey: "points", xKey: "collection_time", span: 2, hideEmptySeries: true, bucketKey: "bucket_minutes" };
+  const empty = "No connections were captured in this window.";
+  return [
+    {
+      ...common,
+      title: "Connections by State",
+      subtitle: ctx.label + ", one capture a minute; the ceiling is max_connections less the reserved slots",
+      pointsFrom: pgConnectionStatePoints,
+      series: [
+        { key: "active", label: "Active" },
+        { key: "idle", label: "Idle" },
+        { key: "idle_in_transaction", label: "Idle in transaction" },
+        { key: "hidden", label: "Hidden" },
+        { key: "other", label: "Other" },
+        { key: "usable_ceiling", label: "Usable ceiling" },
+      ],
+      format: "int",
+      unit: "connections",
+      emptyText: empty,
+    },
+    {
+      ...common,
+      title: "New Sessions per Minute",
+      subtitle: ctx.label + ", from the server's session counter",
+      series: [{ key: "new_sessions_per_minute", label: "New sessions/min" }],
+      format: "num2",
+      unit: "sessions/min",
+      emptyText: empty,
+      noSeriesText: PG_CONNECTION_NO_RATE,
+    },
+  ];
+}
+
+/** The breakdown grid's columns: the first one is headed by the grouping. */
+export function pgConnectionColumns(groupBy) {
+  const grouping = PG_CONNECTION_GROUPINGS.find((g) => g.value === groupBy) || PG_CONNECTION_GROUPINGS[0];
+  return [
+    { key: "name", label: grouping.label, wrap: true },
+    { key: "connections", label: "Connections", format: "int" },
+    { key: "new_connections", label: "New", format: "int" },
+    { key: "long_idle_connections", label: "Idle 10 min+", format: "int" },
+    { key: "max_state_seconds", label: "Longest in State (s)", format: "int" },
+    { key: "peak_connections", label: "Peak", format: "int" },
+    { key: "peak_time", label: "Peak Time", format: "time" },
+  ];
+}
+
+export function pgConnectionNote(data) {
+  return data && data.state_is_redacted === true ? PG_CONNECTION_REDACTED_NOTE : null;
+}
+
+let pgConnectionGroupBy = "user";
+
+export function pgConnectionBreakdownPanel(read, server, ctx) {
+  let current = null;
+  let drawing = null;
+  const outer = getPanelSignal();
+  const build = () => {
+    if (drawing) drawing.abort();
+    const mine = new AbortController();
+    drawing = mine;
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const prior = getPanelSignal();
+    setPanelSignal(mine.signal);
+    const control = pickerControl("Group by", PG_CONNECTION_GROUPINGS, (value) => {
+      pgConnectionGroupBy = value;
+      const next = build();
+      current.replaceWith(next);
+      current = next;
+    }, pgConnectionGroupBy);
+    const word = PG_CONNECTION_GROUPINGS.find((g) => g.value === pgConnectionGroupBy) || PG_CONNECTION_GROUPINGS[2];
+    const panel = tablePanel(
+      "Connections by " + word.label,
+      read,
+      { server, hours: ctx.hours, group_by: pgConnectionGroupBy, limit: 25 },
+      "groups",
+      pgConnectionColumns(pgConnectionGroupBy),
+      "newest capture, peak over " + ctx.label,
+      "No connections were captured in this window.",
+      2,
+      null,
+      null,
+      null,
+      control,
+      null,
+      null,
+      false,
+      null,
+      false,
+      { noteFrom: pgConnectionNote }
+    );
+    setPanelSignal(prior);
+    return panel;
+  };
+  current = build();
+  return current;
+}
+
+export const PG_SESSION_ENDING_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "sessions", label: "Sessions", format: "int" },
+  { key: "sessions_abandoned", label: "Abandoned", format: "int" },
+  { key: "sessions_fatal", label: "Fatal", format: "int" },
+  { key: "sessions_killed", label: "Killed", format: "int" },
+];
+
 /* Temp FILES beside temp BYTES, because the split is the finding: many small spill files is a work_mem
    slightly under what a constant plan needs, a few enormous ones is a plan or index problem no work_mem
    makes acceptable. Deadlocks stay a count - they are discrete events, and a per-second rate would render
@@ -190,6 +321,56 @@ export const PG_LOG_EVENT_COLUMNS = [
   { key: "times_seen", label: "Sightings", format: "int", small: true },
 ];
 
+/* #12056: the control plane's own events (failover, restart, parameter change, maintenance, low storage) of an Aurora or RDS instance. */
+export const PG_INSTANCE_EVENT_COLUMNS = [
+  { key: "event_time", label: "When", format: "time" },
+  { key: "event_kind", label: "Kind", small: true },
+  { key: "source_type", label: "Source", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+  { key: "categories", label: "AWS categories", small: true },
+  { key: "message", label: "Message" },
+];
+
+/* #12056: the newest CloudWatch datapoint of each metric the same read carries beside the events. Every row has its own time, because a
+   metric the exporter had not reached yet is older than its neighbours and the grid must not pass it off as current. */
+export const PG_INSTANCE_SIGNAL_COLUMNS = [
+  { key: "metric", label: "Metric" },
+  { key: "value", label: "Value", format: "num2" },
+  { key: "unit", label: "Unit", small: true },
+  { key: "metric_time", label: "Reading from", format: "time" },
+  { key: "age_minutes", label: "Age (min)", format: "int", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+];
+
+/* #12056: the instances of the cluster in the newest snapshot the same read carries. observed_time is when AWS was asked, which can be an hour
+   before the snapshot, so the grid shows it and its age rather than passing the shape off as live. */
+export const PG_INSTANCE_MEMBER_COLUMNS = [
+  { key: "member_id", label: "Instance" },
+  { key: "role", label: "Role", small: true },
+  { key: "parameter_group_status", label: "Parameter group", small: true },
+  { key: "pending_reboot", label: "Reboot pending", format: "bool", small: true },
+  { key: "observed_time", label: "AWS asked", format: "time" },
+  { key: "observed_age_minutes", label: "Age (min)", format: "int", small: true },
+];
+
+/* #12056: the maintenance AWS has queued for the instance or cluster. current_apply_date is when it applies now and auto_applied_after_date is
+   the date after which AWS applies it without being asked. */
+export const PG_INSTANCE_MAINTENANCE_COLUMNS = [
+  { key: "action", label: "Action" },
+  { key: "current_apply_date", label: "Applies", format: "time" },
+  { key: "auto_applied_after_date", label: "Auto-applied after", format: "time" },
+  { key: "opt_in_status", label: "Opt in", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+  { key: "description", label: "Description" },
+];
+
+/* The note over a grid that has rows is the explanation of what a row is, so the page says one sentence and keeps the read's text one click
+   away. A grid with no rows has a note that says why (a refused grant, the interval), and that is drawn as the read wrote it. */
+export function pgInstanceSignalsNoteShort(data) {
+  const rows = data && Array.isArray(data.instance_signals) ? data.instance_signals : [];
+  return rows.length > 0 ? "Each row is the newest CloudWatch reading of one metric, with its own time. A metric the engine does not publish has no row." : null;
+}
+
 /* n_distinct and correlation are the two the planner actually turns into a row estimate, so they lead.
    num2 throughout: correlation lives between -1 and 1 and num1 would round most real values to 0.0 or 1.0,
    which is the difference between "clustered" and "not" rendered as the same number. */
@@ -202,6 +383,168 @@ export const PG_COLUMN_STATS_COLUMNS = [
   { key: "null_frac", label: "Null Frac", format: "num2" },
   { key: "top_value_frequency", label: "Top Value Freq", format: "num2" },
   { key: "avg_width", label: "Avg Width", format: "int" },
+];
+
+/* #12052: the fullest sequences first, as the read returns them. percent_used and the band lead because they are the question, days_to_exhaustion
+   follows because it is the rate-based answer and is blank with one capture. */
+/* #12103: the pg_cron jobs get_pg_cron_jobs lists, failing first, with the outcome of their last run. */
+export const PG_CRON_JOB_COLUMNS = [
+  { key: "job_name", label: "Job" },
+  { key: "cron_database", label: "Database" },
+  { key: "schedule", label: "Schedule" },
+  { key: "active", label: "Active" },
+  { key: "runs", label: "Runs", format: "int" },
+  { key: "failures", label: "Failures", format: "int" },
+  { key: "avg_duration_seconds", label: "Avg Seconds", format: "num2" },
+  { key: "max_duration_seconds", label: "Max Seconds", format: "num2" },
+  { key: "last_run.status", label: "Last Run" },
+  { key: "last_run.ended", label: "Last Run Ended" },
+  { key: "last_failure.message", label: "Last Failure" },
+];
+
+/* #12096, #12097: the stored snapshots behind get_pg_disk_usage's archiving and disk figures. */
+export const PG_DISK_USAGE_COLUMNS = [
+  { key: "captured_at", label: "Captured" },
+  { key: "failed_count", label: "Archive Failures" },
+  { key: "archive_ready_files", label: "Files Waiting" },
+  { key: "wal_dir_bytes", label: "pg_wal Bytes" },
+  { key: "temp_dir_bytes", label: "Temp Bytes" },
+  { key: "log_dir_bytes", label: "Log Dir Bytes" },
+];
+
+/* #12132: the workers of get_pg_autovacuum_workers' newest sample. */
+export const PG_AUTOVACUUM_WORKER_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "relation", label: "Relation" },
+  { key: "operation", label: "Operation" },
+  { key: "phase", label: "Phase" },
+  { key: "percent_scanned", label: "% Scanned", format: "num1" },
+  { key: "index_vacuum_count", label: "Index Passes" },
+  { key: "running_seconds", label: "Running Seconds" },
+  { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+];
+
+/* A phase with no counter has no figure, and a byte count reads as a size. */
+function progressAmount(key) {
+  return (row) => (row[key] == null ? "—" : row.unit === "bytes" ? fmtBytes(row[key]) : fmtInt(row[key]));
+}
+
+/* #12756: the operations of get_pg_progress. */
+export const PG_PROGRESS_COLUMNS = [
+  { key: "operation", label: "Operation" },
+  { key: "command", label: "Command" },
+  { key: "relation", label: "Relation" },
+  { key: "database", label: "Database" },
+  { key: "phase", label: "Phase" },
+  { key: "running", label: "State", display: (row) => (row.running ? "Running" : "Finished"), sortValue: (row) => (row.running ? 1 : 0) },
+  { key: "percent", label: "Percent of Phase", format: "num1" },
+  { key: "done", label: "Done", display: progressAmount("done"), sortValue: (row) => row.done },
+  { key: "total", label: "Total", display: progressAmount("total"), sortValue: (row) => row.total },
+  { key: "unit", label: "Unit" },
+  { key: "unmoved_seconds", label: "Not Moved For", display: (row) => (row.unmoved_seconds == null ? "—" : fmtMs(row.unmoved_seconds * 1000)), sortValue: (row) => row.unmoved_seconds },
+  { key: "waiting_on_pid", label: "Waiting On PID", format: "id" },
+  { key: "pid", label: "PID", format: "id" },
+  { key: "started_seen_at", label: "First Seen", format: "time" },
+  { key: "last_seen_at", label: "Last Seen", format: "time" },
+  { key: "last_moved_at", label: "Last Moved", format: "time" },
+];
+
+/* #12770: get_pg_capacity_forecast is nested, one section per resource. These make its grids' rows, one per thing forecast.
+   A date is the answer's own: a wraparound with days left and no date shows none. */
+const moreThanAYear = (s) => (s.reason === "more_than_a_year" ? "more than a year" : null);
+const leftOut = (resource, count, noun) => ({ resource, name: null, says: count + " more " + noun + (count === 1 ? " is" : "s are") + " not listed." });
+
+export function pgCapacityRows(data) {
+  const rows = [];
+  const add = (resource, unit, name, s) => rows.push({
+    resource, unit, name: name ?? null, runs_out: s.date ?? moreThanAYear(s), days_left: s.days_left ?? null,
+    used: s.used ?? null, limit: s.limit ?? null, growth_per_day: s.growth_per_day ?? null, says: s.sentence ?? null,
+  });
+  const disk = data.disk;
+  /* An answer with no sections has no rows, so the panel says it is empty. */
+  if (!disk) return rows;
+  if (disk.volumes.length) disk.volumes.forEach((v) => add("Disk", "bytes", v.name, v));
+  else add("Disk", "bytes", null, disk);
+  if (disk.volumes_left_out) rows.push(leftOut("Disk", disk.volumes_left_out, "volume"));
+  for (const [word, w] of [["Transaction IDs", data.transaction_ids], ["MultiXacts", data.multixacts]]) {
+    add(word, "ids", w.oldest_database, {
+      ...w, used: w.oldest_age, growth_per_day: w.burn_per_day,
+      limit: w.oldest_age == null || w.ids_remaining == null ? null : w.oldest_age + w.ids_remaining,
+    });
+  }
+  const sequences = data.sequences.sequences.filter((s) => s.date != null);
+  sequences.forEach((s) => add("Sequence", "pct", s.database + "." + s.schema + "." + s.sequence, {
+    ...s, used: s.percent_used, limit: 100,
+    sentence: s.reason === "at_limit" ? "At the limit." : "Runs out on " + s.date + " at the current rate.",
+  }));
+  if (!sequences.length) add("Sequence", "pct", null, data.sequences);
+  if (data.sequences.sequences_left_out) rows.push(leftOut("Sequence", data.sequences.sequences_left_out, "sequence"));
+  add("Connections", "count", null, data.connections);
+  return rows;
+}
+
+const PG_GROWTH_WORDS = {
+  no_limit: "Growing. A database has no limit of its own.",
+  not_growing: "Not growing.",
+  growth_uneven: "Growth is uneven, so there is no size in 90 days.",
+  too_little_history: "Too little history.",
+  stale: "No sample in the last 3 days.",
+};
+
+export function pgDatabaseGrowthRows(data) {
+  const section = data.databases;
+  if (!section) return [];
+  const rows = section.databases.map((d) => ({
+    database: d.database, size: d.size_bytes, growth_per_day: d.growth_bytes_per_day ?? null,
+    size_in_90_days: d.size_in_90_days_bytes ?? null, says: PG_GROWTH_WORDS[d.reason] || d.reason,
+  }));
+  if (!rows.length) rows.push({ database: null, says: section.sentence });
+  if (section.databases_left_out) rows.push({ database: null, says: leftOut("", section.databases_left_out, "database").says });
+  return rows;
+}
+
+/* The unit differs by resource, so each value is formatted by its row's. */
+function capacityAmount(key) {
+  return (row) => {
+    const v = row[key];
+    if (v == null) return "\u2014";
+    if (row.unit === "bytes") return fmtBytes(v);
+    if (row.unit === "pct") return fmtPct(v);
+    return Number.isInteger(v) ? fmtInt(v) : fmtNum(v, 2);
+  };
+}
+
+export const PG_CAPACITY_COLUMNS = [
+  { key: "resource", label: "Resource" },
+  { key: "name", label: "Name" },
+  { key: "runs_out", label: "Runs Out" },
+  { key: "days_left", label: "Days Left", format: "num1" },
+  { key: "used", label: "Used", display: capacityAmount("used"), sortValue: (row) => row.used },
+  { key: "limit", label: "Limit", display: capacityAmount("limit"), sortValue: (row) => row.limit },
+  { key: "growth_per_day", label: "Growth per Day", display: capacityAmount("growth_per_day"), sortValue: (row) => row.growth_per_day },
+  { key: "says", label: "What It Says", wrap: true },
+];
+
+const bytesCell = (key) => ({ display: (row) => (row[key] == null ? "\u2014" : fmtBytes(row[key])), sortValue: (row) => row[key] });
+
+export const PG_DATABASE_GROWTH_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "size", label: "Size", ...bytesCell("size") },
+  { key: "growth_per_day", label: "Growth per Day", ...bytesCell("growth_per_day") },
+  { key: "size_in_90_days", label: "Size in 90 Days", ...bytesCell("size_in_90_days") },
+  { key: "says", label: "What It Says", wrap: true },
+];
+
+export const PG_SEQUENCE_CAPACITY_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "sequence", label: "Sequence" },
+  { key: "owner_table", label: "Owner Table" },
+  { key: "owner_column", label: "Owner Column" },
+  { key: "column_type", label: "Column Type" },
+  { key: "percent_used", label: "% Used", format: "num2" },
+  { key: "band", label: "Band" },
+  { key: "values_remaining", label: "Values Left" },
+  { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
 ];
 
 /* filtered_pct is the recommendation and worst_estimate_error_ratio is the counter-argument: high filtering
@@ -241,6 +584,8 @@ export const PG_LOCK_STATS_COLUMNS = [
 export const PG_PLAN_COLUMNS = [
   { key: "queryid", label: "Query ID", mono: true, display: pgQueryIdText() },
   { key: "top_node_type", label: "Top Node" },
+  /* #12361: Estimated is a plan from EXPLAIN (GENERIC_PLAN): no actual rows, timings or buffers, and no duration. */
+  { key: "plan_source", label: "Source", render: (row) => document.createTextNode(row.plan_source === "generic" ? "Estimated" : "Actual") },
   { key: "node_count", label: "Nodes", format: "int" },
   { key: "total_duration_ms", label: "Total", format: "ms" },
   { key: "max_duration_ms", label: "Max", format: "ms" },
@@ -270,6 +615,7 @@ const PLAN_CAPTURE_FACET_LABELS = {
   plan_attribution: "Plans carry a query id",
   message_locale: "Log messages are in English",
   log_line_prefix_readable: "Log line prefix is readable",
+  log_capture: "Server log is readable",
 };
 const planFacetUnconfirmed = (row) => row.facet === "extension_available" && row.is_satisfied !== true;
 
@@ -278,7 +624,7 @@ export const PG_PLAN_CAPTURE_READINESS_COLUMNS = [
   {
     key: "is_satisfied",
     label: "Ready",
-    /* #8912: an engine limit (plan_attribution on Aurora) is not a "no" to act on, so it says what it is. */
+    /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure) is not a "no" to act on, so it says what it is. From 14 the row reads "no" and its fix names log_destination (#12048). */
     display: (row) => (row.is_satisfied === true ? "yes" : row.engine_limit === true ? "engine limit" : row.is_satisfied === false ? (planFacetUnconfirmed(row) ? "can't tell" : "no") : "—"),
     sortValue: (row) => (row.is_satisfied === true ? 2 : planFacetUnconfirmed(row) || row.engine_limit === true ? 1 : 0),
   },
@@ -337,9 +683,37 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
    #7731: the Database is first, because one Query ID in two databases is two rows with different figures and the row has to say which.
    The reply always carries a name (`database <id>` when none was collected), so the cell is plain text. The three counters only some engines fill (temp blocks, WAL, peak memory) leave the grid when every row of the
    reply holds 0 or nothing, which the reply says, so no engine name is tested. */
+/* #12055: what an empty Top Waits cell says, by the row's waits_status. */
+const PG_WAITS_STATUS_WORDS = {
+  no_samples: "No samples",
+  sampler_off: "Sampler off",
+  unreadable: "Unreadable",
+};
+
+/** #12055: the grid's columns with the Top Waits hint worded by the answer's instrument. */
+export function pgTopQueryColumnsFor(data) {
+  const hint = pgTopWaitsHint(data);
+  return PG_TOP_QUERY_COLUMNS.map((c) => (c.key === "waits" ? { ...c, hint } : c));
+}
+
+/** One sampled wait as "Type:Event". CPU / Running is a sample where the backend was not waiting, so it reads "CPU". */
+function pgWaitLabel(w) {
+  if (w.event_type === "CPU") return "CPU";
+  return [w.event_type, w.event].filter((part) => part != null && part !== "").join(":") || "Unknown";
+}
+
+/** The Top Waits cell as one line, for Copy and the CSV (the cell itself is several lines). */
+function pgStatementWaitsText(row) {
+  const waits = Array.isArray(row.waits) ? row.waits : [];
+  if (!waits.length) return PG_WAITS_STATUS_WORDS[row.waits_status] || "";
+  return waits.map((w) => pgWaitLabel(w) + " " + Number(w.pct_of_statement_samples).toFixed(1) + "%").join(", ");
+}
+
 export const PG_TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database" },
   { key: "queryid", label: "Query ID", mono: true },
+  /* #12050: the first 16 bytes of the sha256 of the normalized text, the same in every database and on every server. Null where the text is withheld or not stored yet. */
+  { key: "statement_fingerprint", label: "Fingerprint", mono: true },
   { key: "query_text", label: "Query", wrap: true, valueList: false, cellClass: () => "query-cell", render: (row) => codeDisclosure(row.service_statement && row.query_text ? "[Performance Monitor's own statement] " + row.query_text : row.query_text) },
   { key: "calls", label: "Calls", format: "int" },
   { key: "total_exec_time_ms", label: "Total", format: "ms" },
@@ -348,11 +722,131 @@ export const PG_TOP_QUERY_COLUMNS = [
      says so here, because a "Max" beside two window-scoped columns would otherwise be read as one of them. */
   { key: "max_exec_time_ms", label: "Max (all time)", format: "ms" },
   { key: "pct_of_total_time", label: "% of Time", format: "num1" },
+  /* #12055: the three events the statement was sampled in most, from the session wait sampler. A share is of the statement's own samples, and the sampler is a
+     floor, so the header says so. A statement with no sample reads in words (the row's waits_status), never as a blank that looks like "no waits". */
+  {
+    key: "waits",
+    label: "Top Waits",
+    hint: "Sampled wait events of this statement, each with its share of the statement's samples. Sampled, so a ranking and not a duration.",
+    sortable: false,
+    wrap: true,
+    valueList: false,
+    cellClass: () => "flow-cell",
+    copyValue: (row) => pgStatementWaitsText(row),
+    render: (row) => {
+      const waits = Array.isArray(row.waits) ? row.waits : [];
+      if (!waits.length) return el("span", { class: "muted" }, [PG_WAITS_STATUS_WORDS[row.waits_status] || "—"]);
+      return el("div", { class: "cell-detail-text", title: (row.waits_samples ?? 0).toLocaleString("en-US") + " samples of this statement in this window" },
+        waits.map((w) => el("div", {}, [pgWaitLabel(w) + " " + Number(w.pct_of_statement_samples).toFixed(1) + "%"])));
+    },
+  },
   { key: "rows_returned", label: "Rows", format: "int" },
   { key: "temp_blks_written", label: "Temp Blocks Written", format: "int", hideWhenZero: true },
   { key: "wal_bytes", label: "WAL", format: "bytes", hideWhenZero: true },
   { key: "max_exec_peakmem_bytes", label: "Peak Mem", format: "bytes", hideWhenZero: true },
 ];
+
+/* #12050: the "By statement" grid (get_pg_top_queries with group_by=fingerprint): one row per statement fingerprint, summed over the server's
+   databases. The three spread columns are blank unless two databases ran the statement at least 50 times each. No block or WAL columns: the grouping has none. */
+export const PG_TOP_FINGERPRINT_COLUMNS = [
+  { key: "statement_fingerprint", label: "Fingerprint", mono: true },
+  { key: "database_count", label: "Databases", format: "int" },
+  { key: "query_text", label: "Query", wrap: true, valueList: false, cellClass: () => "query-cell", render: (row) => codeDisclosure(row.service_statement && row.query_text ? "[Performance Monitor's own statement] " + row.query_text : row.query_text) },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "total_exec_time_ms", label: "Total", format: "ms" },
+  { key: "avg_exec_time_ms", label: "Avg", format: "ms" },
+  { key: "max_exec_time_ms", label: "Max (all time)", format: "ms" },
+  { key: "pct_of_total_time", label: "% of Time", format: "num1" },
+  { key: "rows_returned", label: "Rows", format: "int" },
+  { key: "fastest_database_mean_exec_time_ms", label: "Fastest Database Avg", format: "ms" },
+  { key: "slowest_database_mean_exec_time_ms", label: "Slowest Database Avg", format: "ms" },
+  { key: "slowest_to_fastest_x", label: "Slowest / Fastest", format: "num1" },
+];
+
+/* #12757: the Top Functions grid (get_pg_top_functions). One row per function and overload, so the name carries its arguments. */
+const pgFunctionName = (row) => (row.schema ? row.schema + "." : "") + row.function + "(" + (row.identity_arguments || "") + ")";
+
+export const PG_TOP_FUNCTION_COLUMNS = [
+  { key: "function", label: "Function", mono: true, wrap: true, render: pgFunctionName, sortValue: pgFunctionName, copyValue: pgFunctionName },
+  { key: "database", label: "Database" },
+  { key: "language", label: "Language" },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "self_ms", label: "Self Time", format: "ms", hint: "Time in the function's own code. It excludes time spent in the functions that it calls." },
+  { key: "self_share_pct", label: "Self Share %", format: "num1", hint: "Share of the self time of every captured function active in this range, listed or not." },
+  { key: "total_ms", label: "Total Time", format: "ms" },
+  { key: "avg_self_ms", label: "Avg Self", format: "ms" },
+  { key: "avg_total_ms", label: "Avg Total", format: "ms" },
+  { key: "last_seen", label: "Last Seen", format: "time" },
+  { key: "counter_reset", label: "Counters Restarted", format: "bool", hideWhenZero: true, hint: "A counter fell or the server restarted in this range, so some activity around it is not counted." },
+];
+
+/* #12050: the pick, at MODULE scope so the 60 s rebuild of the tab (a new panel every time) keeps it. Off by default, so the grid is the per-query one. */
+let pgTopByStatement = false;
+
+/**
+ * The Statement Evictions tile and the Top Query Shapes grid over one `read` (get_pg_top_queries, named by the tab so its registry lists it), with a "By statement" switch on the grid. Off
+ * reads the default per-query rows. On sends group_by=fingerprint and draws the grouped columns. Both answers carry `queries` and `evictions`, so the
+ * tile and the note read the same keys either way. Returns the two panels. A pick builds two new ones and puts them where the old ones are, so
+ * the tab holds the same two siblings as before the switch existed. Each draw aborts the read before it (the same shape as tagFilteredCard).
+ */
+export function pgTopQueryPanels(read, server, ctx) {
+  let current = [];
+  let drawing = null;
+  /* The tab's signal, taken once: a pick comes long after the build, when the page's signal is no longer the one being set. */
+  const outer = getPanelSignal();
+  const build = () => {
+    if (drawing) drawing.abort();
+    const mine = new AbortController();
+    drawing = mine;
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const prior = getPanelSignal();
+    setPanelSignal(mine.signal);
+    const byStatement = pgTopByStatement;
+    const control = pickerControl(
+      "Group by",
+      [{ value: "query", label: "Query" }, { value: "statement", label: "By statement" }],
+      (value) => {
+        pgTopByStatement = value === "statement";
+        redraw();
+      },
+      byStatement ? "statement" : "query"
+    );
+    const panels = fanout(read, { server, hours: ctx.hours, limit: 20, ...(byStatement ? { group_by: "fingerprint" } : {}) }, [
+      {
+        title: "Statement Evictions",
+        emptyLine: "No query statistics were stored for this server in this window.",
+        subtitle: ctx.label + ", pg_stat_statements passes",
+        viz: "stat",
+        stats: PG_EVICTION_STATS,
+        span: 1,
+        emptyText: "No eviction figures: the extension's eviction counter was not read in this window.",
+      },
+      {
+        title: "Top Query Shapes",
+        subtitle: ctx.label + (byStatement ? ", by total execution time, one row per statement across databases" : ", by total execution time"),
+        viz: "table",
+        rowsKey: "queries",
+        /* #12273: the Query ID opens the statement's own page. The by-statement grid has no Query ID column. */
+        columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : withPgQueryLinks(PG_TOP_QUERY_COLUMNS, server),
+        /* #12055: the Top Waits hint by the answer's instrument, and one line under the grid when Performance Insights holds the window's waits. */
+        ...(byStatement ? {} : { columnsFrom: (data) => withPgQueryLinks(pgTopQueryColumnsFor(data), server), noteBelowFrom: pgInsightsNotJoinedLine }),
+        emptyText: "No query statistics in this window.",
+        noteKey: "evictions.note",
+        noteShort: evictionNoteShort,
+        control,
+      },
+    ]);
+    setPanelSignal(prior);
+    return panels;
+  };
+  const redraw = () => {
+    const next = build();
+    current.forEach((old, i) => old.replaceWith(next[i]));
+    current = next;
+  };
+  current = build();
+  return current;
+}
 
 export const PG_BLOCKING_CHAIN_COLUMNS = [
   { key: "captured_at", label: "When", format: "time" },
@@ -374,6 +868,11 @@ export const PG_BLOCKING_CHAIN_COLUMNS = [
   { key: "recommended_action", label: "Action", wrap: true },
 ];
 
+/** #12276: the Blocking Chains grid with its row action, which opens every blocking tree of the capture the row came from. */
+export function pgBlockingChainColumns(server, treeRead) {
+  return [...PG_BLOCKING_CHAIN_COLUMNS, pgBlockingTreeColumn(server, treeRead)];
+}
+
 export const PG_BLOCKING_CYCLE_COLUMNS = [
   { key: "captured_at", label: "When", format: "time" },
   { key: "participant_count", label: "Participants", format: "int" },
@@ -384,6 +883,14 @@ export const PG_BLOCKING_CYCLE_COLUMNS = [
   { key: "blocked_behind_pids", label: "Queued PIDs", render: (row) => listCell(row.blocked_behind_pids) },
   { key: "finding", label: "Finding", clamp: true },
 ];
+
+/* The tree read's name lives here, not in the tab registry, so the registry names each read once per tab (NoTab_FetchesTheSameReadTwice). */
+const PG_BLOCKING_TREE_READ = "get_pg_blocking_tree";
+
+/** #12276: the Lock Cycles grid with the same row action as the Blocking Chains grid. A cycle row carries the captured_at of the capture it came from. */
+export function pgBlockingCycleColumns(server) {
+  return [...PG_BLOCKING_CYCLE_COLUMNS, pgBlockingTreeColumn(server, PG_BLOCKING_TREE_READ)];
+}
 
 /* The read's own `*_finding` prose travels beside each number, because none of these three is actionable
    from the figure alone — a 99% cache hit ratio is meaningless without knowing the working set, and a

@@ -24,24 +24,16 @@ public sealed record MeasuredSizePass(RelationSizePass Pass, DateTime MeasuredAt
 public readonly record struct StoreRelationSizesWrite(int Deleted, int Upserted);
 
 /// <summary>
-/// #9374: the newest measured size of every relation the Store Health reads size, held in the store so the Viewer's first open shows them at
-/// once instead of waiting for a size pass of its own. On a store with thousands of chunks the size pass is most of the first open's wait, and
-/// relation sizes change slowly.
-///
-/// <para><b>Shape (V301).</b> <c>collect.store_relation_sizes_latest</c> holds one row per relation: <c>rel_oid</c> (the key), the relation's schema and
-/// name beside it, the oid of the heap an index hangs under (0 for a heap), the main-fork bytes, the other forks' bytes (indexes only) and the TOAST
-/// total (heaps only). Those are the columns of <see cref="RelationSizePass"/>, which both presized reads are fed from, so a read fed the stored rows
-/// runs the same statement a live pass would feed. <c>collect.store_relation_sizes_measured</c> holds one row: when the pass finished.</para>
-///
-/// <para><b>Key.</b> The relation oid, the key the presized reads join on. A dropped and recreated relation (a chunk, a table) is a new oid, so the
-/// old size never attaches to the new relation, and the old row goes at the next write. The schema and name are for a person reading the table.</para>
-///
-/// <para><b>Write.</b> <see cref="WriteAsync"/> runs in one transaction: it deletes the rows of relations not in the pass (or no longer in
-/// <c>pg_class</c>), then upserts the pass and updates a row only where a stored column differs. Between two passes a few dozen of about 25,000
-/// relations change size, so a full rewrite would leave about 25,000 dead row versions on every write. The measured time is its own one-row table and
-/// is written on every write: a per-row stamp would either go stale on the rows the upsert leaves alone or bring the dead rows back.</para>
-///
-/// <para><b>Retention.</b> None: the table is the newest pass and nothing else, kept in step by the delete above.</para>
+/// #9374: the newest measured size of every relation the Store Health reads size, held in the store so the Viewer's first
+/// open shows them at once. The size pass is most of the first open's wait on a store with many chunks, and sizes change slowly.
+/// <para>V301. <c>collect.store_relation_sizes_latest</c> holds one row per relation keyed by <c>rel_oid</c>, with the columns
+/// of <see cref="RelationSizePass"/>, so a read fed the stored rows runs the statement a live pass would feed.
+/// <c>collect.store_relation_sizes_measured</c> holds one row: when the pass finished. A dropped and recreated relation is a
+/// new oid, so an old size never attaches to it and its row goes at the next write.</para>
+/// <para><see cref="WriteAsync"/> runs in one transaction: it deletes rows of relations not in the pass, upserts the pass,
+/// and updates a row only where a stored column differs, because a full rewrite leaves a dead row version per relation on
+/// every write. The measured time is its own one-row table, since a per-row stamp would go stale on rows the upsert leaves
+/// alone or bring the dead rows back. No retention: the table is the newest pass and nothing else.</para>
 /// </summary>
 public static class StoreRelationSizesStore
 {
@@ -49,9 +41,8 @@ public static class StoreRelationSizesStore
     public const int Version = 301;
 
     /// <summary>
-    /// The rung (V301): two empty plain tables, no data moves. The latest table is <c>fillfactor = 80</c> so the size columns, which no index
-    /// covers, update in place (a HOT update) on the free space each page keeps, and a pass that changes a few dozen rows does not grow the
-    /// primary key's index. An older build never reads them.
+    /// The rung (V301): two empty plain tables, no data moves. The latest table is <c>fillfactor = 80</c> so the size columns,
+    /// which no index covers, update in place (HOT) and the primary key's index does not grow.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS collect.store_relation_sizes_latest
@@ -115,9 +106,9 @@ FROM collect.store_relation_sizes_latest AS l";
     private const string ReadStampSql = "SELECT measured_at FROM collect.store_relation_sizes_measured";
 
     /// <summary>
-    /// Replaces the stored sizes with <paramref name="measured"/> in one transaction (see the class remarks): relations not in the pass are
-    /// deleted, changed ones are updated, unchanged ones are left out of the upsert's SELECT, so they are neither locked nor rewritten (#9374; a DO UPDATE ... WHERE alone still locks every conflicting row), and the measured time is set. Returns how many relation rows the write
-    /// deleted and how many it inserted or updated, so a caller can log what moved.
+    /// Replaces the stored sizes with <paramref name="measured"/> in one transaction. Unchanged relations are left out of the
+    /// upsert's SELECT so they are neither locked nor rewritten (#9374, a DO UPDATE ... WHERE alone still locks every
+    /// conflicting row). Returns how many relation rows were deleted and how many inserted or updated.
     /// </summary>
     public static async Task<StoreRelationSizesWrite> WriteAsync(
         NpgsqlDataSource postgres, MeasuredSizePass measured, CancellationToken cancellationToken = default)
@@ -166,8 +157,8 @@ FROM collect.store_relation_sizes_latest AS l";
     /// <summary>
     /// The stored sizes and when they were measured, in the shape both presized reads take
     /// (<see cref="DarlingStoreTableHealthReader.GetAsync(NpgsqlDataSource, DateTime, RelationSizePass, CancellationToken)"/> and
-    /// <see cref="DarlingStoreTableHealthReader.GetIndexesAsync(NpgsqlDataSource, RelationSizePass, CancellationToken)"/>), or null for a store
-    /// behind V301 (no table) or one nothing has written to yet, so the caller reads live as it does today. The stamp and the rows are read in one
+    /// <see cref="DarlingStoreTableHealthReader.GetIndexesAsync(NpgsqlDataSource, RelationSizePass, CancellationToken)"/>), or
+    /// null for a store behind V301 or one nothing has written to, so the caller reads live. The stamp and rows are read in one
     /// snapshot, so a write between the two reads cannot pair an old time with new rows.
     /// </summary>
     public static Task<MeasuredSizePass?> ReadLastSizesAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken = default) =>

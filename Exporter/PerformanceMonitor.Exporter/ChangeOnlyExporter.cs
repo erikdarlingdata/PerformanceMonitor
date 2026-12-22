@@ -37,35 +37,26 @@ public sealed class ChangeOnlyExportResult
 }
 
 /// <summary>
-/// Exports one change-only ("&#916;") optional table for one window, in TWO passes so memory is bounded by bytes, not
-/// rows -- the same lesson <see cref="OptionalTableExporter"/> already applies. The original one-pass design loaded
-/// the whole window into a single DuckDB table and ran <c>to_json(struct_pack)</c> hashing, a
-/// <c>lag</c>/<c>row_number</c> window and a join over the FULL wide rows. DuckDB processes 2,048-row vectors, so a
-/// table with ~2 MB strings per row pins gigabytes at once; `plan_correction` (200 rows, ~2 MB each, ~400 MB total)
-/// exhausted the 4 GB `memory_limit` ("3.7 GiB/3.7 GiB used"). Pass 1 streams the reader exactly once (unchanged SQL).
-/// For each row it computes `key_hash`/`value_hash` in C# (streaming, never holding a wide struct in DuckDB -- see
-/// <see cref="ComputeCanonicalHash"/>), appends the full wide row plus `_ord`/`_key_hash`/`_value_hash` into
-/// byte-bounded chunk databases (reusing <see cref="OptionalTableExporter.BuildColumns"/>/<see
-/// cref="OptionalTableExporter.AppendColumnValue"/> and <see cref="ChunkedParquetWriter"/>'s chunk bounds), and ALSO
-/// appends a narrow `(_ord, _time, key_hash, value_hash)` row into one small `narrow` table -- narrow because it never
-/// holds the tracked columns' text. Decide then runs the existing `lag`/`row_number`/baseline/EmitOnce emission SQL
-/// over `narrow` ONLY, which is cheap because narrow rows are hashes, not wide text. That produces `emit(_ord,
-/// change_kind)`. Pass 2 revisits each chunk database (one at a time, so memory is bounded by one chunk, not the whole
-/// window), joins it against the slice of `emit` for that chunk's `_ord` range, and writes one sorted Parquet part per
-/// chunk that has at least one emitted row. A chunk with none writes no part. Everything downstream of `emit` -- the
-/// state write, `tracked_set_hash`, baseline forcing, `--ignore-state` and `Prune` -- is unchanged from the original
-/// one-pass design; only where the per-row hashing and the wide columns live has moved.
+/// Exports one change-only ("&#916;") optional table for one window in two passes, so memory is bounded by bytes, not rows (as in
+/// <see cref="OptionalTableExporter"/>). A single pass that hashed and windowed the full wide rows in DuckDB pinned gigabytes,
+/// because DuckDB processes 2,048-row vectors and `plan_correction` rows carry ~2 MB of text each, and exhausted the 4 GB `memory_limit`.
+/// Pass 1 streams the reader once, computes `key_hash`/`value_hash` in C# (<see cref="ComputeCanonicalHash"/>), appends the full wide
+/// row plus `_ord`/`_key_hash`/`_value_hash` to byte-bounded chunk databases (<see cref="OptionalTableExporter.BuildColumns"/>,
+/// <see cref="OptionalTableExporter.AppendColumnValue"/>, <see cref="ChunkedParquetWriter"/>'s chunk bounds), and appends a narrow
+/// `(_ord, _time, key_hash, value_hash)` row to one small `narrow` table. The `lag`/`row_number`/baseline/EmitOnce SQL then runs over
+/// `narrow` only and produces `emit(_ord, change_kind)`. Pass 2 reopens one chunk at a time, joins it to that chunk's slice of `emit`
+/// and writes one sorted Parquet part per chunk that has an emitted row. The state write, `tracked_set_hash`, baseline forcing,
+/// `--ignore-state` and `Prune` follow `emit`.
 /// </summary>
 public static class ChangeOnlyExporter
 {
     private const string PartParquetOptions = "FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1000, ROW_GROUP_SIZE_BYTES '64MB'";
 
     /// <summary>
-    /// Exports <paramref name="table"/> (which must have <see cref="OptionalTable.Grain"/> ==
-    /// <see cref="ExportGrain.Change"/> and a non-null <see cref="OptionalTable.Change"/> spec) for the window
-    /// [<paramref name="fromUtc"/>, <paramref name="toUtc"/>). <paramref name="readerFactory"/> is called exactly
-    /// once. When <paramref name="changeStateStore"/> is null (the <c>--ignore-state</c> path), no previous-hash
-    /// comparison happens and every row is emitted as 'new'; nothing is read from or written to state.
+    /// Exports <paramref name="table"/> (which must have <see cref="OptionalTable.Grain"/> == <see cref="ExportGrain.Change"/> and a
+    /// non-null <see cref="OptionalTable.Change"/> spec) for the window [<paramref name="fromUtc"/>, <paramref name="toUtc"/>).
+    /// <paramref name="readerFactory"/> is called once. When <paramref name="changeStateStore"/> is null (<c>--ignore-state</c>), no
+    /// previous-hash comparison happens, every row is emitted as 'new', and no state is read or written.
     /// </summary>
     public static async Task<ChangeOnlyExportResult> ExportAsync(
         OptionalTable table,
@@ -189,12 +180,9 @@ public static class ChangeOnlyExporter
         storeStopwatch.Stop();
         var writeStopwatch = Stopwatch.StartNew();
 
-        // "Change + Rollup": build the *_hourly rollup from the SAME chunk databases Pass 1 already wrote, instead of
-        // a second store read -- store-gentleness forbids two statements for the same table and window. These tables
-        // are narrow (a few AGs times databases times replicas, at 1-minute samples), so re-reading every chunk's full
-        // wide rows into one small `raw` table and running the rollup SQL over it is bytes, not gigabytes -- unlike
-        // ChangeOnlyExporter's own two-pass split (which exists because plan_correction's ~2 MB text rows can't sit in
-        // DuckDB's 2,048-row vectors all at once). No second pass is needed here.
+        // "Change + Rollup": the *_hourly rollup is built from the chunk databases Pass 1 wrote, not a second store read (store
+        // gentleness forbids two statements for one table and window). These tables are narrow (AGs x databases x replicas at
+        // 1-minute samples), so loading every chunk into one `raw` table is bytes, not gigabytes, and needs no second pass.
         HourlyRollupPart? rollupPart = null;
         long rollupRowCount = 0;
         if (table.RollupName is not null)
@@ -422,10 +410,9 @@ public static class ChangeOnlyExporter
     }
 
     /// <summary>
-    /// Builds the <c>*_hourly</c> rollup part for a "Change + Rollup" table, reading from Pass 1's already-written
-    /// chunk databases -- never a second store statement. Concatenates every chunk's wide rows (minus the
-    /// `_ord`/`_key_hash`/`_value_hash` bookkeeping columns) into one `raw` table, then reuses <see
-    /// cref="RollupSql.Build"/> exactly as <see cref="HourlyRollupExporter"/> does.
+    /// Builds the <c>*_hourly</c> rollup part for a "Change + Rollup" table from Pass 1's chunk databases, never a second store
+    /// statement. Concatenates the chunks' wide rows (minus `_ord`/`_key_hash`/`_value_hash`) into one `raw` table, then runs
+    /// <see cref="RollupSql.Build"/> as <see cref="HourlyRollupExporter"/> does.
     /// </summary>
     private static (HourlyRollupPart Part, long RowCount) BuildRollupFromChunks(
         OptionalTable table, List<ChunkInfo> chunks, List<ColumnShape> duckColumns,
@@ -506,13 +493,9 @@ public static class ChangeOnlyExporter
     }
 
     /// <summary>
-    /// The exporter's own canonical, streaming encoding for key_hash/value_hash: an ordered JSON object over the given
-    /// columns, hashed with SHA-256. It replaces the original design's `sha256(to_json(struct_pack(...)))` run inside
-    /// DuckDB, but byte-for-byte parity with that SQL expression is NOT required -- <see cref="ChangeStateStore"/>'s
-    /// state file only ever compares hashes this exporter itself produced. What matters, and what this preserves: a
-    /// fixed column order, NULL kept distinct from '' (a <c>JsonNode?</c> null is never the same JSON as an empty
-    /// string), and a type-stable text form per DuckDB type (a decimal or timestamp always renders the same way for
-    /// the same value). This one encoding is used for every row, streaming, and nothing here holds more than one row's
+    /// The exporter's canonical, streaming encoding for key_hash/value_hash: an ordered JSON object over the columns, hashed with
+    /// SHA-256. <see cref="ChangeStateStore"/> only compares hashes this exporter produced, so no parity with a DuckDB SQL hash is
+    /// needed. It keeps a fixed column order, NULL distinct from '' and a type-stable text form per DuckDB type. Holds one row's
     /// columns at a time.
     /// </summary>
     private static string ComputeCanonicalHash(DbDataReader reader, List<(string Name, int Ordinal, string DuckType)> plan)
@@ -607,12 +590,9 @@ public static class ChangeOnlyExporter
     private sealed record ChunkInfo(string Path, long MinOrd, long MaxOrd);
 
     /// <summary>
-    /// Writes Pass 1's wide rows (plus `_ord`/`_key_hash`/`_value_hash`) into a series of byte-bounded chunk
-    /// databases, exactly the memory shape <see cref="OptionalTableExporter"/>'s writer uses (a fresh DuckDB
-    /// instance per chunk, bounded by <see cref="OptionalTableExporter.ChunkRows"/>/<see cref="ChunkedParquetWriter.ChunkBytes"/>).
-    /// Unlike that writer, each chunk is written to a real on-disk DuckDB file (not :memory:) and its connection is
-    /// closed once full, so Pass 2 can reopen and finish exactly one chunk's data at a time -- the whole window's
-    /// raw rows are never open across two chunks at once.
+    /// Writes Pass 1's wide rows (plus `_ord`/`_key_hash`/`_value_hash`) into byte-bounded chunk databases, the memory shape of
+    /// <see cref="OptionalTableExporter"/>'s writer (<see cref="OptionalTableExporter.ChunkRows"/>/<see cref="ChunkedParquetWriter.ChunkBytes"/>).
+    /// Each chunk is an on-disk DuckDB file closed once full, so Pass 2 reopens one chunk at a time.
     /// </summary>
     private sealed class ChunkedRawWriter : IDisposable
     {

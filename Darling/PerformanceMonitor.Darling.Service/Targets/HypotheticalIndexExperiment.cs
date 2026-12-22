@@ -19,34 +19,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Plans one statement twice — once as the server would today, once with a hypothetical index visible —
-/// and reports whether the planner would switch (#2612).
-///
-/// <para>
-/// This is the one place the product ACTS on a monitored PostgreSQL server rather than reading it, so the
-/// blast radius is worth stating precisely rather than reassuringly. A hypothetical index costs no disk,
-/// is visible only inside the session that created it, and is never written anywhere.
-/// <c>EXPLAIN</c> without <c>ANALYZE</c> does not run the statement, but it does plan it, and planning can evaluate an
-/// IMMUTABLE function whose arguments are all constants, and a STABLE one while it estimates selectivity (#6170). So the connection is the hypothetical-index login
-/// (<see cref="HypotheticalIndexLogin"/>), never the monitoring login, and the experiment takes SELECT statements only. The
-/// whole experiment runs inside a transaction that is ROLLED BACK, so even the session-local catalog entry does not outlive the call.
-/// </para>
-///
-/// <para>
-/// <b><c>GENERIC_PLAN</c> is what makes this possible at all.</b> <c>pg_stat_statements</c> stores
-/// NORMALIZED text — literals replaced by <c>$1</c>, <c>$2</c> — which cannot be planned the ordinary way
-/// without values nobody has. PostgreSQL 16 added <c>EXPLAIN (GENERIC_PLAN)</c> for exactly this, so the
-/// statement is planned as the server would plan it before seeing parameters. On PostgreSQL 15 and older
-/// there is no such option and the experiment refuses rather than guessing at values, because inventing a
-/// parameter would produce a plan for a query nobody ran.
-/// </para>
-///
-/// <para>
-/// <b>A "no" is a result, not a failure.</b> The planner declining the candidate is the answer that saves
-/// someone from building an index — measured on the verification rig, where a candidate on an already
-/// well-served predicate left the plan and its cost completely unchanged. The report says so plainly
-/// rather than presenting an unchanged cost as an inconclusive run.
-/// </para>
+/// Plans one statement with and without a hypothetical index and reports whether the planner would switch (#2612).
+/// <para>The one place the product acts on a monitored PostgreSQL server. <c>EXPLAIN</c> without <c>ANALYZE</c> does
+/// not run the statement, but planning can evaluate an IMMUTABLE or STABLE function (#6170). So it connects as
+/// <see cref="HypotheticalIndexLogin"/>, never the monitoring login, accepts only SELECT, and rolls back.</para>
+/// <para>Needs <c>EXPLAIN (GENERIC_PLAN)</c> (PostgreSQL 16) because <c>pg_stat_statements</c> text is normalized. Older
+/// versions refuse rather than invent parameters. A "no" is a result, not a failure.</para>
 /// </summary>
 public static class HypotheticalIndexExperiment
 {
@@ -60,85 +38,20 @@ public static class HypotheticalIndexExperiment
     public const int StatementTimeoutSeconds = 15;
 
     /// <summary>
-    /// The client-side deadline on the experiment's FORWARD path — the <c>SET LOCAL</c> that arms
-    /// <see cref="StatementTimeoutSeconds"/>, the hypopg creation, and the six EXPLAIN statements (#2874).
-    ///
-    /// <para><b>These are MONITORED-TARGET commands, not store commands</b>, so they never inherited
-    /// Npgsql's undocumented 30 s: <c>MonitoredServerConnection</c> stamps <c>CommandTimeout = 60</c> on
-    /// every PostgreSQL target connection string. The defect here is subtler than an unchosen default — the
-    /// value was chosen for a COLLECTOR query and applies to these by adjacency.</para>
-    ///
-    /// <para><b>It is derived STRICTLY ABOVE <see cref="StatementTimeoutSeconds"/>, and that direction is
-    /// the whole point.</b> Seven of the nine statements this method executes run under the server-side
-    /// <c>SET LOCAL statement_timeout</c>, which ends an overrun as <c>57014 canceling statement due to
-    /// statement timeout</c> — a diagnosable error naming its own cause. A client-side deadline BELOW the
-    /// GUC would pre-empt that with Npgsql's <c>Exception while reading from stream</c>, which reads as a
-    /// network fault: the exact misdiagnosis #2826 exists to prevent. So the client deadline is only ever a
-    /// backstop for "the server's cancel never came back", and the margin it needs over the GUC is one
-    /// round trip. Measured against PostgreSQL 17 / hypopg 1.4.3: a statement cancelled by
-    /// <c>statement_timeout</c> reaches the client <b>3.1-6.7 ms</b> past the GUC at 1 s, 2 s and 5 s. Five
-    /// seconds is ~750x that, which is link margin rather than work margin.</para>
-    ///
-    /// <para><b>Bounded above by the command plane's claim lease</b>, because that is what actually
-    /// encloses this call: the only caller is <c>DarlingWorker.RunTestHypotheticalIndexAsync</c>, and
-    /// <c>DarlingCommandExecutor.StaleCommandTimeout</c> reclaims a claim after 5 minutes with NO
-    /// heartbeat — past it the reaper has already marked the command failed. Worst case with these two
-    /// constants is 15 s of connect budget + 20 s for the unbounded <c>SET LOCAL</c> + 7 x 15 s of
-    /// server-bounded statements + <see cref="ResetCommandTimeoutSeconds"/> = <b>260 s</b>, inside the
-    /// 300 s lease with 40 s to spare. At the inherited 60 s it is 15 + 60 + 105 + 60 = 240 s — also
-    /// inside, which is why this is a tightening rather than a fix for a live failure.</para>
-    ///
-    /// <para><b>Not derived from the store connection pool.</b> That argument belongs to the store-side
-    /// regimes (#2901's <c>MaxPoolSize</c> permit, #2928's connection-seconds); these commands do not
-    /// touch the store pool at all, and reusing it here would bound the wrong hop.</para>
+    /// Client deadline on the experiment's forward path (#2874), strictly above <see cref="StatementTimeoutSeconds"/> so an
+    /// overrun arrives as <c>57014</c>, not as a stream read error (#2826).
+    /// <para>Bounded above by the command plane's claim lease (<c>DarlingCommandExecutor.StaleCommandTimeout</c>), which
+    /// the worst case including <see cref="ResetCommandTimeoutSeconds"/> must fit.</para>
     /// </summary>
     public const int ForwardCommandTimeoutSeconds = StatementTimeoutSeconds + 5;
 
     /// <summary>
-    /// The client-side deadline on <c>hypopg_reset()</c> alone — and it is SIX TIMES
-    /// <see cref="ForwardCommandTimeoutSeconds"/> rather than equal to it, because this one site's failure
-    /// asymmetry is INVERTED relative to every other command in this sweep (#2874).
-    ///
-    /// <para><b>Three bounds that apply to the forward path do not apply here, and they compound.</b>
-    /// (1) The reset runs in the <c>finally</c>, AFTER the rollback, and <c>SET LOCAL</c> dies with its
-    /// transaction — measured, not assumed: inside the transaction a 2 s <c>SET LOCAL</c> ends
-    /// <c>pg_sleep(30)</c> at 2.01 s with <c>57014</c>, and immediately after <c>ROLLBACK</c>
-    /// <c>SHOW statement_timeout</c> reads <c>0</c> and <c>pg_sleep(8)</c> runs to completion in 8.01 s.
-    /// (2) It is called with <c>CancellationToken.None</c>, deliberately, because cleanup must run even
-    /// when the caller has given up — so no token bounds it either. (3) A monitored target sets no session
-    /// <c>statement_timeout</c> of ours. <b>Its <c>CommandTimeout</c> is therefore the ONLY bound that
-    /// exists on it.</b></para>
-    ///
-    /// <para><b>Why the number goes UP where the forward path's goes down.</b> A hypothetical index is held
-    /// in the extension's own session memory, not the catalog, so the rollback above cannot remove it and
-    /// the reset is what keeps a PHANTOM index out of the next borrower of this pooled session. Measured on
-    /// PostgreSQL 17 / hypopg 1.4.3, a client-side <c>CommandTimeout</c> expiring on a RESPONSIVE backend
-    /// throws <c>NpgsqlException</c>/<c>TimeoutException</c> and leaves the connection <c>Open</c>: the same
-    /// backend pid comes back out of the pool and <c>hypopg_list_indexes</c> still returns the phantom. So a
-    /// deadline that fires on a responsive-but-slow session CREATES the leak the reset exists to prevent —
-    /// and a responsive session would have finished, because the reset's real cost is <b>0.24-0.93 ms</b>
-    /// and is FLAT in the number of hypothetical indexes (100 of them reset faster than 1; it is a memory
-    /// free, and this path ever creates one). <b>There is no legitimate reason for this statement to be
-    /// slow, so any deadline short enough to fire can only fire on a session that would have succeeded.</b>
-    /// Hence generous, not tight.</para>
-    ///
-    /// <para><b>Why it is nonetheless FINITE rather than <c>CommandTimeout = 0</c></b>, which is what
-    /// "not running is worse than running long" argues for on its own. The other half of the same
-    /// measurement: when the backend is UNRESPONSIVE (container paused mid-command) the timeout breaks the
-    /// connection — <c>FullState=Broken</c>, a DIFFERENT backend pid on re-borrow, and
-    /// <c>hypopg_list_indexes</c> back to 0. <b>Timing out against a dead session does not leak; it
-    /// destroys the session that would have carried the leak.</b> So the harmful case is bounded away by
-    /// making the value large, and the remaining case is one where firing is the correct outcome — while
-    /// <c>0</c> would pin a command-plane worker and a pooled target connection on an unreachable server
-    /// forever. 120 s is ~129,000x the measured cost, 6x the forward deadline (so the reset can never be
-    /// the first statement in the experiment to time out), and leaves 40 s of the 5-minute claim lease.</para>
-    ///
-    /// <para><b>This NARROWS the leak rather than closing it</b>, following #2888's lock wait, #2901's
-    /// command plane and #2928's COPY start phase. A reset that fails for any reason other than a broken
-    /// connection — a permission error, a missing extension, a server-side cancel — still returns a usable,
-    /// phantom-carrying session to the pool, and the <c>catch</c> below swallows it by design so the real
-    /// failure reaches the caller. Bounding the statement cannot fix that; only refusing to return the
-    /// connection could, and this experiment does not own the connection.</para>
+    /// Client deadline on <c>hypopg_reset()</c> alone (#2874). <c>SET LOCAL</c> died with the rolled-back transaction and
+    /// the call passes <c>CancellationToken.None</c>, so this is the only bound.
+    /// <para>Large on purpose: the rollback cannot remove a hypothetical index from session memory, and a timeout on a
+    /// responsive backend returns that session, phantom index and all, to the pool. Finite, not 0, so a hung backend
+    /// breaks the connection rather than pinning a worker.</para>
+    /// <para>Narrows the leak without closing it: another reset failure still returns the session (#2888, #2901, #2928).</para>
     /// </summary>
     public const int ResetCommandTimeoutSeconds = ForwardCommandTimeoutSeconds * 6;
 
@@ -158,11 +71,7 @@ public static class HypotheticalIndexExperiment
         string Explanation);
 
     /// <summary>
-    /// Runs the experiment on an OPEN connection to the monitored server.
-    ///
-    /// <para>The caller owns the connection because the caller owns the decision about which server this
-    /// runs against, and that decision is the one thing about this feature that is not mine to make
-    /// implicitly.</para>
+    /// Runs the experiment on an open connection to the monitored server. The caller owns the connection because it owns the choice of server.
     /// </summary>
     public static async Task<Result> RunAsync(
         NpgsqlConnection connection,
@@ -317,7 +226,7 @@ public static class HypotheticalIndexExperiment
     /* #7567: every statement this experiment sends to the monitored server is marked (PgOwnStatement), so the hypothetical-index
        login's entries in pg_stat_statements are told apart from the application's. The marker trails: a DO block and a SET carry it
        before their semicolon the same as a SELECT, and the statement text the experiment binds into a GUC is untouched. */
-    private static async Task ExecuteAsync(
+    internal static async Task ExecuteAsync(
         NpgsqlConnection connection, DbTransaction transaction, string sql, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PgOwnStatement.Mark(sql), connection, (NpgsqlTransaction)transaction)
@@ -332,11 +241,10 @@ public static class HypotheticalIndexExperiment
     internal const string DefaultSearchPath = "\"$user\", public";
 
     /// <summary>
-    /// #6143: the schema hypopg was created in (NULL when it is not created here), and the search_path the database
-    /// gives this login at sign-in when nothing is sent with it: the <c>pg_db_role_setting</c> row for this role in this
-    /// database, then this role, then this database, then every role (<c>ALTER ROLE ALL</c>), the order PostgreSQL
-    /// applies them in. NULL when none names one; the caller then uses <see cref="DefaultSearchPath"/>. Run under the
-    /// pinned search_path, and every name in it is qualified all the same.
+    /// #6143: the schema hypopg was created in (NULL when absent) and the search_path the database gives this login at sign-in: the
+    /// <c>pg_db_role_setting</c> row for this role in this database, then this role, then this database, then every role
+    /// (<c>ALTER ROLE ALL</c>), the order PostgreSQL applies them in. NULL when none names one, and the caller uses
+    /// <see cref="DefaultSearchPath"/>. Every name in it is qualified under the pinned search_path anyway.
     /// </summary>
     internal const string ExperimentNamesSql = """
         SELECT
@@ -362,7 +270,7 @@ public static class HypotheticalIndexExperiment
              LIMIT 1) AS database_search_path
         """;
 
-    private static async Task<(string HypopgSchema, string ApplicationSearchPath)> ReadExperimentNamesAsync(
+    internal static async Task<(string HypopgSchema, string ApplicationSearchPath)> ReadExperimentNamesAsync(
         NpgsqlConnection connection, DbTransaction transaction, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PgOwnStatement.Mark(ExperimentNamesSql), connection, (NpgsqlTransaction)transaction)
@@ -380,7 +288,7 @@ public static class HypotheticalIndexExperiment
         return (schema, searchPath);
     }
 
-    private static async Task<string?> ScalarTextAsync(
+    internal static async Task<string?> ScalarTextAsync(
         NpgsqlConnection connection, DbTransaction transaction, string sql, string argument, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PgOwnStatement.Mark(sql), connection, (NpgsqlTransaction)transaction)
@@ -395,10 +303,8 @@ public static class HypotheticalIndexExperiment
     }
 
     /// <summary>
-    /// Whether <paramref name="statementText"/> starts with <c>SELECT</c> or <c>WITH</c>, after white space and comments (#6170).
-    /// The hypothetical-index login holds SELECT and no write grant, so planning an INSERT, UPDATE or DELETE would fail on its
-    /// table's privileges. The check refuses those with a plain sentence instead. This is a courtesy and not the barrier: a
-    /// <c>WITH</c> statement that writes in a CTE is stopped by the login's missing grants, whatever this returns.
+    /// Whether <paramref name="statementText"/> starts with <c>SELECT</c> or <c>WITH</c>, after white space and comments (#6170). A courtesy that
+    /// gives a plain refusal for INSERT, UPDATE or DELETE, not the barrier: a <c>WITH</c> that writes in a CTE is stopped by the login's missing grants.
     /// </summary>
     public static bool IsSelectStatement(string? statementText)
     {
@@ -460,42 +366,12 @@ public static class HypotheticalIndexExperiment
     }
 
     /// <summary>
-    /// Whether <paramref name="statementText"/> is EXACTLY ONE PostgreSQL statement — the deliberate
-    /// barrier under the concatenation at <see cref="ExplainThroughGucSql"/> (#3385).
-    ///
-    /// <para>
-    /// <b>It refuses; it never repairs.</b> Nothing is escaped, nothing is truncated at the first
-    /// statement, and a trailing <c>;</c> is not stripped. The text reaches the EXPLAIN byte-identical or
-    /// it does not reach it at all, which is also what keeps the <c>$1</c> placeholders
-    /// <c>GENERIC_PLAN</c> needs from being rewritten into something that is no longer a placeholder.
-    /// Sanitizing a value on its way into a dynamic-SQL sink converts a loud refusal into a quiet
-    /// transformation nobody reviews.
-    /// </para>
-    ///
-    /// <para>
-    /// <b>A <c>;</c> scan is NOT this check.</b> Real normalized <c>pg_stat_statements</c> text is full of
-    /// comments — tracing headers from agents and ORMs, and prose inside this product's own queries — and
-    /// #3385 measured ~45% of real normalized queries carrying a block comment, ~5% of them with a
-    /// <c>;</c> inside one. A <c>;</c> scan refuses those, so it costs legitimate index candidates without
-    /// buying anything. PostgreSQL's lexical rules therefore run FIRST and the <c>;</c> is looked for only
-    /// in what they leave: <c>--</c> to end of line; <c>/* … */</c>, which NESTS in PostgreSQL, so depth is
-    /// counted rather than matched to the first <c>*/</c>; <c>'…'</c> with <c>''</c> doubling and no
-    /// backslash escape, which is what <c>standard_conforming_strings</c> means; <c>E'…'</c>, where a
-    /// backslash DOES escape, recognized only where the <c>E</c> does not continue an identifier;
-    /// <c>$tag$…$tag$</c> and <c>$$…$$</c>, closed only by the byte-identical tag and told apart from the
-    /// <c>$1</c> placeholders; <c>"…"</c> with <c>""</c> doubling. <c>U&amp;'…'</c>, <c>B'…'</c> and
-    /// <c>X'…'</c> need no case of their own — their prefixes lex as ordinary characters and their bodies
-    /// follow the <c>'…'</c> rule.
-    /// </para>
-    ///
-    /// <para>
-    /// <b>Every uncertainty resolves toward refusal.</b> An unterminated comment, string, quoted identifier
-    /// or dollar-quoted body is refused rather than read to the end of the text, and so is text holding no
-    /// statement at all. An <c>E</c> that might belong to an identifier is scanned as a plain quote,
-    /// because reading a plain string as an escape string is the one direction that can hide a <c>;</c>:
-    /// in <c>'\'; x'</c> the backslash is data, the <c>;</c> separates statements, and only the plain
-    /// reading sees it.
-    /// </para>
+    /// Whether <paramref name="statementText"/> is exactly one PostgreSQL statement, the barrier under the concatenation
+    /// at <see cref="ExplainThroughGucSql"/> (#3385). Refuses and never repairs, keeping <c>$1</c> placeholders intact.
+    /// <para>Not a <c>;</c> scan, since comments often hold one: it skips <c>--</c>, nested <c>/* */</c>, <c>'…'</c>,
+    /// <c>E'…'</c>, <c>$tag$…$tag$</c> and <c>"…"</c>, then looks for <c>;</c>.</para>
+    /// <para>Uncertainty refuses (unterminated bodies, no statement). A doubtful <c>E</c> is read as a plain quote:
+    /// reading a plain string as an escape string can hide a <c>;</c>.</para>
     /// </summary>
     public static bool IsSingleStatement(string? statementText)
     {
@@ -581,11 +457,8 @@ public static class HypotheticalIndexExperiment
     }
 
     /// <summary>
-    /// Past a <c>/* … */</c> comment, or -1 when it never closes.
-    ///
-    /// <para>PostgreSQL block comments NEST, so this counts depth. Matching to the first <c>*/</c> would
-    /// leave the tail of a nested comment being read as code, and a <c>;</c> in that tail is exactly where
-    /// one hides from a scanner that looks like it handles comments.</para>
+    /// Past a <c>/* … */</c> comment, or -1 when it never closes. PostgreSQL block comments nest, so this counts depth: matching the first
+    /// <c>*/</c> would read the tail of a nested comment as code, where a <c>;</c> can hide.
     /// </summary>
     private static int EndOfBlockComment(string text, int start)
     {
@@ -621,13 +494,9 @@ public static class HypotheticalIndexExperiment
     }
 
     /// <summary>
-    /// Past a <c>'…'</c> string or a <c>"…"</c> quoted identifier, or -1 when it never closes. A doubled
-    /// delimiter is an embedded one in both forms.
-    ///
-    /// <para><paramref name="backslashEscapes"/> is true only for <c>E'…'</c>. A plain string honours no
-    /// backslash, which is what <c>standard_conforming_strings</c> means and has been the default since
-    /// PostgreSQL 9.1. With it OFF this reading refuses MORE rather than less: the <c>'</c> that an
-    /// ignored backslash exposes ends the string, and whatever follows is then read at top level.</para>
+    /// Past a <c>'…'</c> string or a <c>"…"</c> quoted identifier, or -1 when it never closes. A doubled delimiter is an embedded one.
+    /// <para><paramref name="backslashEscapes"/> is true only for <c>E'…'</c>. A plain string honours no backslash
+    /// (<c>standard_conforming_strings</c>, the default since PostgreSQL 9.1). With it off this reading refuses more, not less.</para>
     /// </summary>
     private static int EndOfQuoted(string text, int start, char quote, bool backslashEscapes)
     {
@@ -657,18 +526,8 @@ public static class HypotheticalIndexExperiment
     }
 
     /// <summary>
-    /// Past a <c>$tag$…$tag$</c> or <c>$$…$$</c> body, -1 when it never closes, or the next character when
-    /// this <c>$</c> opens nothing.
-    ///
-    /// <para><b>Telling those last two apart is the case this feature cannot afford to get wrong.</b>
-    /// Normalized text is built out of <c>$1</c>, <c>$2</c>, <c>$35</c> placeholders. A <c>$</c> before a
-    /// digit is a placeholder, a <c>$</c> at the end of the text is an ordinary character, and <c>$abc</c>
-    /// with no second <c>$</c> lexes as a <c>$</c> followed by an identifier. Reading any of them as an
-    /// opening delimiter would swallow the rest of the statement and every <c>;</c> in it.</para>
-    ///
-    /// <para>A tag follows the rules for an unquoted identifier except that it cannot hold a <c>$</c>, and
-    /// only the byte-identical tag closes the body — neither <c>$$</c> nor a different <c>$tag$</c> inside
-    /// a <c>$outer$</c> body ends it.</para>
+    /// Past a <c>$tag$…$tag$</c> or <c>$$…$$</c> body, -1 when unclosed, or the next character when this <c>$</c> opens
+    /// nothing. <c>$1</c>, a trailing <c>$</c> or <c>$abc</c> read as a delimiter would swallow every later <c>;</c>.
     /// </summary>
     private static int EndOfDollarQuoted(string text, int start)
     {
@@ -709,56 +568,15 @@ public static class HypotheticalIndexExperiment
         => IsDollarTagStart(character) || char.IsAsciiDigit(character);
 
     /// <summary>
-    /// The statement text is BOUND, never interpolated — and getting there took two failed designs worth
-    /// recording, because both look correct.
-    ///
-    /// <para>
-    /// The obvious one is <c>EXPLAIN (GENERIC_PLAN, FORMAT JSON) {text}</c> on an ordinary command. It
-    /// fails: normalized text carries <c>$1</c>, PostgreSQL's extended protocol parses that as a required
-    /// parameter, and the bind step supplies none — <c>08P01: bind message supplies 0 parameters, but
-    /// prepared statement "" requires 1</c>. Adding a NULL parameter makes the error go away and produces
-    /// a WRONG answer: <c>amount &gt; NULL</c> is provably NULL, so the planner returns a degenerate
-    /// <c>Result</c> node instead of the generic plan. The whole point of <c>GENERIC_PLAN</c> is to plan
-    /// without values, and binding one defeats it silently.
-    /// </para>
-    ///
-    /// <para>
-    /// So the statement travels as a VALUE into a transaction-local GUC (bound as <c>$1</c> to
-    /// <c>set_config</c>), a <c>DO</c> block runs the EXPLAIN through <c>EXECUTE</c>, and the plan comes back
-    /// through a second GUC. The bind step never sees a placeholder because the SQL passed to Npgsql never
-    /// contains one.
-    /// </para>
-    ///
-    /// <para>
-    /// <b>What keeps this safe is NOT the binding — do not read it that way (#3385).</b>
-    /// <c>current_setting('pm.stmt')</c> re-materializes the text and it is STRING-CONCATENATED into the
-    /// <c>EXECUTE</c> at <see cref="ExplainThroughGucSql"/>. Binding into the GUC solves the extended-protocol
-    /// placeholder problem above; it does NOT sanitize the value at the point it is concatenated. And the text
-    /// is untrusted: it originates in the monitored server's <c>pg_stat_statements</c> (resolved from this
-    /// product's <c>pg_statement_text</c> store by queryid), so anyone who can run queries on a monitored
-    /// server can influence it, and this EXPLAIN runs as the hypothetical-index login ON that server. Safety
-    /// rests, in order, on: (1) <c>EXPLAIN</c> WITHOUT <c>ANALYZE</c> only PLANS — the statement itself is not
-    /// run, but planning is not free of side effects: the planner can evaluate an IMMUTABLE function (and a STABLE one, while it estimates selectivity) with
-    /// constant arguments while it folds constants, so a function the text names can run during the EXPLAIN, under the
-    /// roles of the login that plans. That login is the hypothetical-index login (#6170), which holds CONNECT, USAGE and
-    /// SELECT and nothing else, and never the monitoring login; (2) the text is a single NORMALIZED <c>pg_stat_statements</c> entry, not a script;
-    /// (3) <c>FOR line IN EXECUTE</c> rejects a multi-statement string outright; (4) the whole call runs in a
-    /// ROLLED-BACK transaction as a least-privilege role. Barrier (1) is the strong one and stays first:
-    /// <see cref="IsSingleStatement"/> is defence in depth beneath it, never a replacement for it. That
-    /// guard is what makes barriers (2) and (3) DELIBERATE rather than incidental — it refuses anything
-    /// that is not exactly one statement, and it decides that with PostgreSQL's lexical rules rather than a
-    /// semicolon scan, which would refuse the ~5% of real normalized queries that carry a <c>;</c> inside a
-    /// block comment (#3385). So do NOT
-    /// "simplify" this to a plain <c>EXECUTE</c> of a bound value, and do not drop the
-    /// <c>GENERIC_PLAN</c>/no-<c>ANALYZE</c> shape, on the belief that the binding protects the concatenation:
-    /// it does not.
-    /// </para>
-    /// <para>
-    /// #6143: the connection's search_path is pinned to pg_catalog, so the block sets the database's own search_path
-    /// (staged in <c>pm.search_path</c>) just before the <c>EXECUTE</c>, for the application statement's unqualified
-    /// table names, and puts the pin back after the loop. Every function and operator the block itself calls is
-    /// named in pg_catalog, so that search_path never decides which of them runs.
-    /// </para>
+    /// Runs the EXPLAIN through a <c>DO</c> block with the text bound into a transaction-local GUC: a plain
+    /// <c>EXPLAIN (GENERIC_PLAN)</c> command reads <c>$1</c> as a required parameter (08P01).
+    /// <para>The binding is NOT the safety (#3385): the text is untrusted (<c>pg_stat_statements</c>) and concatenated into
+    /// <c>EXECUTE</c>. Barriers: (1) no <c>ANALYZE</c>, and the planner's function calls run as the low-privilege
+    /// hypothetical-index login (#6170), the strong one, (2) one normalized entry, (3) <c>FOR IN EXECUTE</c> rejects
+    /// multiple statements, (4) rolled back. <see cref="IsSingleStatement"/> is defence in depth. Do not simplify this to
+    /// <c>EXECUTE</c> of a bound value or drop the <c>GENERIC_PLAN</c>/no-<c>ANALYZE</c> shape.</para>
+    /// <para>#6143: search_path is pinned to pg_catalog, so the block sets the database's own just before
+    /// <c>EXECUTE</c> and restores it. Every function and operator it calls is schema-qualified.</para>
     /// </summary>
     private const string ExplainThroughGucSql = """
         DO $pm$
@@ -774,7 +592,7 @@ public static class HypotheticalIndexExperiment
         $pm$;
         """;
 
-    private static async Task<string?> ExplainAsync(
+    internal static async Task<string?> ExplainAsync(
         NpgsqlConnection connection, DbTransaction transaction, string statementText, CancellationToken cancellationToken)
     {
         /* The guard sits AT the sink as well as at the entry point, so a second caller of this method
@@ -811,9 +629,8 @@ public static class HypotheticalIndexExperiment
     }
 
     /// <summary>
-    /// The root node's <c>Total Cost</c>. Zero when the plan cannot be parsed, which the caller reads
-    /// alongside <c>PlannerWouldUseIt</c> — a zero cost with a false verdict is the shape of a plan that
-    /// could not be read, and neither number is quoted on its own.
+    /// The root node's <c>Total Cost</c>. Zero when the plan cannot be parsed. A zero cost with a false <c>PlannerWouldUseIt</c> is the shape of
+    /// an unreadable plan, so neither number is quoted on its own.
     /// </summary>
     public static double TotalCost(string? planJson)
     {

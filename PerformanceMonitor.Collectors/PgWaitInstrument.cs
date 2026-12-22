@@ -11,30 +11,16 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The three instruments a PostgreSQL target's wait history can come from, and the one token each read
-/// discloses so a caller knows what GRAIN they are looking at (#3604).
+/// The instruments a PostgreSQL target's wait history can come from, and the token each read discloses so a caller knows the GRAIN
+/// (#3604): a count of 300 is 3 seconds under the extension and 5 minutes under the sampler.
 ///
-/// <para><b>Why a vocabulary rather than a boolean.</b> Wait accumulation on PostgreSQL had two paths and a
-/// hole. Aurora targets get engine-cumulative wait TIME from <c>aurora_stat_system_waits()</c>
-/// (<see cref="PgWaitStatsCollector"/>); stock targets get a 10 ms sampled profile IF the
-/// <c>pg_wait_sampling</c> extension is loaded (<see cref="PgWaitSamplingCollector"/>'s extension arm); and a
-/// stock target WITHOUT the extension — most first installs, and every environment where adding a
-/// preload library needs a change ticket — got nothing at all. The same collector now has a third arm that
-/// samples <c>pg_stat_activity</c> from the service side, so the hole is a floor. But three sources with
-/// three different grains feeding two tables means a number without its instrument is uninterpretable: a
-/// count of 300 is 3 seconds of waiting under the extension and 5 minutes under the sampler. Every read
-/// that serves any of them names which one it is serving.</para>
+/// <para>Attach picks the source: Aurora native, then <c>pg_wait_sampling</c>, then the service sampler.
+/// <see cref="CollectorTargetInfo.IsAurora"/> routes the first (<see cref="PgWaitStatsCollector"/>) but does not switch the sampler
+/// off: the sampler also runs on Aurora as the only by-statement source there (#12055), and the two series are never added together.
+/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the last two on a stock target. The by-statement table
+/// has one arm per target, recorded in per-server state so reads disclose it from the store.</para>
 ///
-/// <para><b>The selection is ONE decision, made at target attach, in this order:</b> Aurora native &gt;
-/// <c>pg_wait_sampling</c> present &gt; service sampler. <see cref="CollectorTargetInfo.IsAurora"/> routes the
-/// first (and gates the other two off — Aurora cannot preload the module, and a second sampled series beside
-/// the engine's own counters would be a worse answer, not a redundant one);
-/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the last two. Exactly one
-/// instrument feeds each target's wait history at any time, and the collector records which one it took in
-/// its own per-server state so the reads disclose it from the store rather than re-deriving it.</para>
-///
-/// <para>Tokens are lower-snake because they travel on the MCP wire as JSON values beside <c>status</c>
-/// words of the same shape.</para>
+/// <para>Tokens are lower-snake because they travel on the MCP wire as JSON values.</para>
 /// </summary>
 public static class PgWaitInstrument
 {
@@ -54,9 +40,9 @@ public static class PgWaitInstrument
     public const string ServiceSampled = "service_sampled";
 
     /// <summary>
-    /// The honest limit of the service tier, in the words every read that serves it appends. One copy, so
-    /// the MCP read, the empty-state message and the Viewer cannot drift on what the caveat IS — the same
-    /// reason <c>CollectorEngineCapability</c> keeps its epilogue in one place.
+    /// The limit of the service tier, in the words every read that serves it appends. One copy, so the MCP read, the
+    /// empty-state message and the Viewer cannot drift on the caveat, as <c>CollectorEngineCapability</c> does with its
+    /// epilogue.
     /// </summary>
     public const string ServiceSampledCaveat =
         "service_sampled is a FLOOR, not parity with the pg_wait_sampling extension: this service polls "
@@ -72,19 +58,19 @@ public static class PgWaitInstrument
         + "extension_sampled tier with no other change.";
 
     /// <summary>
-    /// What the backends figure means on the extension tier (#7428), in the words every read that serves it uses. The
-    /// collector stores <c>count(DISTINCT pid)</c> over pg_wait_sampling's cumulative profile, which keeps a row for every
-    /// pid until a reset, so the figure can only rise between resets. One copy for the MCP read and the Viewer.
+    /// What the backends figure means on the extension tier (#7428), in the words every read that serves it uses. The collector
+    /// stores <c>count(DISTINCT pid)</c> over pg_wait_sampling's cumulative profile, which keeps a row per pid until a reset,
+    /// so the figure only rises between resets. One copy for the MCP read and the Viewer.
     /// </summary>
     public const string ExtensionBackendsMeaning =
         "On the pg_wait_sampling extension the backends figure is the number of distinct backends the profile has recorded "
         + "for that wait since it last started (a server restart or pg_wait_sampling_reset_profile()), a running total that "
         + "only rises until a reset. It is not how many backends waited in the window, nor how many waited at once.";
 
-    /// <summary>What the backends figure means on the service tier (#7428): the distinct backends seen in the last sampling window.</summary>
+    /// <summary>What the backends figure means on the service tier (#7428, #12245): the peak in one capture of the window.</summary>
     public const string ServiceBackendsMeaning =
-        "On the service sampler the backends figure is the number of distinct backends seen in the last sampling window, "
-        + "not a total since the profile started.";
+        "On the service sampler the backends figure is the peak in one capture of the window: the most distinct backends "
+        + "any one capture saw in that wait, not a total since the profile started.";
 
     /// <summary>True for exactly the three tokens above; the reads use it to keep an unrecognised state
     /// value from being echoed as an instrument.</summary>

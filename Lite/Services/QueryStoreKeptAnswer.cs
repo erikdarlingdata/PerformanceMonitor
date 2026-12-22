@@ -17,9 +17,9 @@ using PerformanceMonitorLite.Helpers;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #11757: everything about a Query Store by Duration grid read that is not the store's rows: the server, the window (a preset's width, or the exact
-/// custom bounds), the database filter, the query tag choice, the page size and the outcome and module filters. Two reads with an equal key read the
-/// same rows when the store has not changed.
+/// #11757: everything about a Query Store by Duration grid read that is not the store's rows: the server, the window (a preset's width
+/// or the exact custom bounds), the database filter, the query tag choice, the page size and the outcome and module filters. Two reads
+/// with an equal key read the same rows when the store has not changed.
 /// </summary>
 internal sealed record QueryStoreGridKey(
     int ServerId, int HoursBack, DateTime? From, DateTime? To, string? TagFilter, string DatabaseFilter, int Top, string? ExecutionType, string? ModuleName)
@@ -48,30 +48,22 @@ internal sealed record QueryStoreGridKey(
 }
 
 /// <summary>
-/// #11757: the whole answer of the Query Store by Duration grid read, kept and served again on the next read of the same tab when nothing the read reads has
-/// changed. A Refresh shortly after the last read slides the window by that much and asks the store the same thing, and the answer is the same unless the
-/// collector wrote a row, an archive pass moved rows, or an interval start crossed an edge of the window. The read ranks the whole window, and the probes that
-/// show nothing changed are a few small statements and a folder listing.
-///
-/// <para>An answer is served again only when every one of these holds, and any change reads again, and the read's answer becomes the kept one:</para>
+/// #11757: the Query Store by Duration grid answer, kept and served again on the next read of the tab when nothing it
+/// reads changed. Served only when all hold, else it reads again:
 /// <list type="number">
 /// <item>The key (<see cref="QueryStoreGridKey"/>) is equal.</item>
-/// <item>The server's newest hot row (id and time) and its hot row count are the ones the answer was read at.</item>
-/// <item>The archive files the read picks at the new floor are the same files with the same name, length and last write.</item>
-/// <item>No interval start left or entered the window: the answer keeps the sorted distinct interval starts of the rows it covered, built with the read, and
-/// neither edge of the window moved across one. The hot probe covers a row collected since.</item>
-/// <item>The archive view generation is the one the answer was read at. It is the store's own counter for rows that left a table: an archive pass, a
-/// retention cleanup and every archive view rebuild raise it. That is the purge signal.</item>
-/// <item>The query tag state (rules and built versions) and the tag map's row count and newest build time are the ones the answer was read at, as each
-/// row carries the tag the map gave it and a tag choice narrows the read.</item>
+/// <item>The newest hot row (id and time) and hot row count are unchanged.</item>
+/// <item>The archive files picked at the new floor have the same name, length and last write.</item>
+/// <item>No interval start of the kept rows left or entered the window.</item>
+/// <item>The archive view generation is unchanged: archive passes, retention cleanup and view rebuilds raise it (the
+/// purge signal).</item>
+/// <item>The query tag state and the tag map's row count and newest build time are unchanged.</item>
 /// </list>
-///
-/// <para>The collection floor is the window's start less a day less the server's clock skew (#10959), so a row the new floor would drop would have to be
-/// collected more than a day before its interval starts. The skew probe reads the server's newest rows, which the hot probe and the generation pin, and the
-/// floor is recomputed at every Refresh the way the read recomputes it.</para>
-///
-/// <para>The probes run before the read gate, so an answer that is served again never waits behind a strip or another read. A probe that fails, or a store
-/// whose files cannot be cut, keeps nothing and the read runs as it always did.</para>
+/// <para>The floor is window start less a day less server clock skew (#10959) and is recomputed at every Refresh. A
+/// dropped row would need collecting over a day before its interval starts. The hot probe and generation pin the rows
+/// the skew probe reads.</para>
+/// <para>Probes run before the read gate, so a served answer never waits behind another read. A failed probe, or a
+/// store whose files cannot be cut, keeps nothing.</para>
 /// </summary>
 internal sealed class QueryStoreKeptAnswer
 {
@@ -84,9 +76,10 @@ internal sealed class QueryStoreKeptAnswer
     private sealed record Kept(QueryStoreGridKey Key, QueryStoreGridProbe Probe, DateTime Start, DateTime End, DateTime[] IntervalStarts, List<QueryStoreRow> Rows);
 
     /// <summary>
-    /// The grid's rows for <paramref name="key"/>: the kept answer when every condition above holds, and otherwise <paramref name="read"/>'s, which is kept for the
-    /// next call. <paramref name="read"/> is handed the instant a preset window ends (null for a custom window), so the window it reads is the one
-    /// probed. A kept answer is a copy of the list over the same rows, and the load line names it (<see cref="TabFirstLoad.AnswerKeptPart"/>).
+    /// The grid's rows for <paramref name="key"/>: the kept answer when every condition above holds, otherwise <paramref name="read"/>'s,
+    /// which is kept for the next call. <paramref name="read"/> is handed the instant a preset window ends (null for a custom window), so
+    /// the window it reads is the one probed. A kept answer is a copy of the list, and the load line names it
+    /// (<see cref="TabFirstLoad.AnswerKeptPart"/>).
     /// </summary>
     internal async Task<List<QueryStoreRow>> ReadAsync(
         LocalDataService data, QueryStoreGridKey key, Func<DateTime?, Task<List<QueryStoreRow>>> read, CancellationToken ct)
@@ -139,9 +132,9 @@ internal sealed class QueryStoreKeptAnswer
     }
 
     /// <summary>
-    /// True when the kept answer (read at its probe over [its start, its end)) is the answer a read of <paramref name="key"/> at <paramref name="probe"/> over
-    /// [<paramref name="start"/>, <paramref name="end"/>) would give: there is a probe, the key is equal, every probe agrees, and no interval
-    /// start the answer covered lies between the old and the new start or between the old and the new end.
+    /// True when the kept answer is the answer a read of <paramref name="key"/> at <paramref name="probe"/> over
+    /// [<paramref name="start"/>, <paramref name="end"/>) would give: there is a probe, the key is equal, every probe agrees, and no
+    /// interval start the answer covered lies between the old and the new start or between the old and the new end.
     /// </summary>
     private static bool CanServe(Kept kept, QueryStoreGridKey key, QueryStoreGridProbe? probe, DateTime start, DateTime end) =>
         probe is not null

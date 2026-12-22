@@ -166,8 +166,7 @@ public sealed class WebDatabaseFilterReadsTests
         }
 
         var classes = Classes();
-        var catalog = new HashSet<string>(CatalogNames(ReadEndpoints()), StringComparer.Ordinal);
-        Assert.True(catalog.Count > 100, "The read catalog's entries were not found.");
+        var catalog = new HashSet<string>(PerformanceMonitor.Darling.Service.DarlingWebEndpoints.CatalogDescriptors.Keys, StringComparer.Ordinal);
 
         var named = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var (module, text) in closure)
@@ -229,7 +228,7 @@ public sealed class WebDatabaseFilterReadsTests
     [Fact]
     public void EveryClassedRead_IsInTheReadCatalog()
     {
-        var catalog = new HashSet<string>(CatalogNames(ReadEndpoints()), StringComparer.Ordinal);
+        var catalog = new HashSet<string>(PerformanceMonitor.Darling.Service.DarlingWebEndpoints.CatalogDescriptors.Keys, StringComparer.Ordinal);
         var unknown = Classes().SelectMany(kv => kv.Value.Select(read => (Read: read, Class: kv.Key))).Where(x => !catalog.Contains(x.Read)).Select(x => $"{x.Class}: {x.Read}").ToArray();
         Assert.True(unknown.Length == 0, "database-filter-reads.js names reads the catalog does not have:\n" + string.Join("\n", unknown));
     }

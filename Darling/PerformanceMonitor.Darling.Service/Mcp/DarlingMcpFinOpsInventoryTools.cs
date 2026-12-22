@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Storage;
@@ -24,9 +25,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The FinOps Server Inventory as one fleet-wide MCP tool (#4843): one row per server that has a collected
-/// properties snapshot, with the same figures the desktop viewer's Server Inventory grid shows. Every figure comes
-/// from <see cref="FinOpsInventoryFigures"/> and <see cref="FinOpsUtilizationFigures"/>; this class only shapes them.
+/// The FinOps Server Inventory as one fleet-wide MCP tool (#4843). Figures come from <see cref="FinOpsInventoryFigures"/> and
+/// <see cref="FinOpsUtilizationFigures"/>; this class only shapes them.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFinOpsInventoryTools
@@ -163,7 +163,9 @@ public sealed class DarlingMcpFinOpsInventoryTools
             monthly_cost_usd = hasCost ? s.MonthlyCost : (decimal?)null,
             annual_cost_usd = hasCost ? FinOpsCost.Annual(s.MonthlyCost) : (decimal?)null,
             cost_reason = hasCost ? null : "monthly cost not set",
-            license_warning = FinOpsInventoryFigures.LicenseWarning(s.Edition, s.EngineEdition, s.CpuCount, s.PhysicalMemoryMb),
+            license_warning = FinOpsInventoryFigures.LicenseWarning(s.Edition, s.EngineEdition,
+                StandardEditionLicenseWarning.MajorVersionOf(s.ProductVersion), s.CpuCount, s.SocketCount, s.CoresPerSocket,
+                s.VirtualMachineType, s.PhysicalMemoryMb),
             is_hadr_enabled = s.IsHadrEnabled,
             is_clustered = s.IsClustered,
             ag_replica_role = s.AgReplicaRole,

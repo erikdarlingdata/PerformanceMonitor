@@ -7,14 +7,16 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
 /// What a route's <c>metric_match</c> is, in the words the MCP read tools report it in (#5750). One definition for
-/// Lite's and Darling's <c>get_notification_routes</c> and <c>set_notification_route_enabled</c>, so the two products
-/// cannot name the same route differently. A <c>*</c> route is the LEAST specific scoped route; before this it fell
-/// through <see cref="AlertFamily.Of"/> to the Performance family and read as an exact performance metric.
+/// Lite's and Darling's <c>get_notification_routes</c> and <c>set_notification_route_enabled</c>. A <c>*</c> route is
+/// the LEAST specific scoped route, so it must not read as a performance metric via <see cref="AlertFamily.Of"/>.
 /// </summary>
 public static class NotificationRouteKinds
 {
@@ -55,6 +57,100 @@ public static class NotificationRouteKinds
         }
 
         return NotificationRoute.CanonicalMatch(match);
+    }
+
+    private const string CustomMetricPrefix = "Custom:";
+
+    /// <summary>The names an exact-metric route can match: the census names and the two delivered recoveries. The router compares a
+    /// route's trimmed match to the alert's metric name without regard to case (<see cref="NotificationRoute.MatchesName"/>), so the
+    /// set does too.</summary>
+    private static readonly HashSet<string> s_knownMetricNames = new(
+        AlertFamily.MetricFamilies.Keys.Concat(AlertFamily.RecoveryPairs.Keys), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="metricMatch"/> is an exact-name match that no alert can carry (#12001): not a
+    /// family, the every-metric or analysis match, a census metric or recovery name, a dynamic prefix whose names cannot
+    /// be listed (<c>External:</c>, <c>Analysis: </c>), or the <c>Custom:&lt;rule id&gt;</c> name of one of
+    /// <paramref name="customMetricNames"/>. A custom rule's alerts carry <c>Custom:&lt;id&gt;</c>, never the rule's own
+    /// name (<c>CustomAlertEvaluator.MetricNameFor</c>). <see cref="InvestigationTriggerKinds.ChangeWatchMetric"/> is
+    /// known too: no alert carries it, but a route matches it (<c>InvestigationDispatchCore.OpenChangeWatchAsync</c>).
+    /// A route is saved either way, so this only words a hint.</summary>
+    public static bool IsUnknownExactMetric(string? metricMatch, IEnumerable<string>? customMetricNames = null, bool lite = false)
+    {
+        var match = (metricMatch ?? string.Empty).Trim();
+        if (match.Length == 0 || MatchKind(match) != ExactMetric || s_knownMetricNames.Contains(match)
+            || (!lite && string.Equals(match, InvestigationTriggerKinds.ChangeWatchMetric, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        foreach (var (prefix, _) in AlertFamily.PrefixFamilies)
+        {
+            if (!match.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return prefix == CustomMetricPrefix
+                && !(customMetricNames ?? Array.Empty<string>()).Contains(match, StringComparer.OrdinalIgnoreCase);
+        }
+
+        return true;
+    }
+
+    /// <summary>The sentence a route write adds to its answer for <see cref="IsUnknownExactMetric"/> (#12001), or null for a match that
+    /// can match an alert. <paramref name="lite"/> leaves the custom alert rule words out, as Lite has none.</summary>
+    public static string? UnknownMetricNote(string? metricMatch, IEnumerable<string>? customMetricNames = null, bool lite = false) =>
+        IsUnknownExactMetric(metricMatch, customMetricNames, lite)
+            ? $"No known alert metric{(lite ? "" : " or custom alert rule")} is named '{(metricMatch ?? string.Empty).Trim()}', so the route is saved but matches nothing until an alert is raised under exactly that name (get_notification_routes lists the metric names{(lite ? "" : ", and a custom alert rule's alerts are named Custom:<rule id>")})."
+            : null;
+
+    /// <summary>The route's <c>match_status</c> when its exact metric is named in a family, a dynamic prefix or a stored custom rule (#12401).</summary>
+    public const string StatusInTaxonomy = "in_taxonomy";
+
+    /// <summary>The route's <c>match_status</c> when no family names its exact metric but an alert in the retained history carried it (#12401).</summary>
+    public const string StatusSeenInHistory = "seen_in_history";
+
+    /// <summary>The route's <c>match_status</c> when neither a family nor the retained alert history carries its exact metric (#12401).</summary>
+    public const string StatusNoAlertCarries = "no_alert_carries";
+
+    /// <summary>The distinct exact-metric names (trimmed, case-insensitive) among <paramref name="metricMatches"/> that
+    /// <see cref="IsUnknownExactMetric"/> calls unknown (#12401): the names the one history read looks up. Empty when every route is a
+    /// family, prefix, wildcard, analysis or taxonomy match, so that read is skipped.</summary>
+    public static IReadOnlyList<string> UnknownExactMetrics(IEnumerable<string?> metricMatches, IEnumerable<string>? customMetricNames = null, bool lite = false)
+    {
+        var customs = customMetricNames?.ToList();
+        return metricMatches
+            .Where(m => IsUnknownExactMetric(m, customs, lite))
+            .Select(m => m!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>A route's <c>match_status</c> and the newest alert time that carried its metric (#12401). Null status for a route that is
+    /// not an exact-metric match (a family, prefix, wildcard or analysis route is never flagged). <paramref name="lastSeenUtc"/> maps
+    /// each unknown exact name to its newest alert time in the retained history, or is null when that read failed: a metric not named in
+    /// a family then has no status, rather than a wrong <c>no_alert_carries</c>.</summary>
+    public static (string? Status, DateTime? LastSeenUtc) MatchStatus(
+        string? metricMatch, IEnumerable<string>? customMetricNames, bool lite, IReadOnlyDictionary<string, DateTime>? lastSeenUtc)
+    {
+        if (MatchKind(metricMatch) != ExactMetric)
+        {
+            return (null, null);
+        }
+
+        if (!IsUnknownExactMetric(metricMatch, customMetricNames, lite))
+        {
+            return (StatusInTaxonomy, null);
+        }
+
+        if (lastSeenUtc is null)
+        {
+            return (null, null);
+        }
+
+        return lastSeenUtc.TryGetValue(metricMatch!.Trim(), out var seen)
+            ? (StatusSeenInHistory, DateTime.SpecifyKind(seen, DateTimeKind.Utc))
+            : (StatusNoAlertCarries, null);
     }
 
     /// <summary>Whether <paramref name="metricMatch"/> is the <c>*</c> match (the same rule as <see cref="NotificationRoute.IsWildcard"/>).</summary>

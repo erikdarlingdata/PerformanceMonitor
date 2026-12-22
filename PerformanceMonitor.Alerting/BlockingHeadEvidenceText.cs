@@ -11,10 +11,9 @@ using System.Globalization;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The text the Blocking grids show for the head blocker's open transaction count and transaction-log bytes (#5632 part 4), shared so
-/// the Darling viewer and Lite spell them one way. A NULL (a row captured before the columns existed, or a session with no
-/// transaction row) is an empty cell, never 0: 0 bytes is a real answer (a transaction that has written no log), and 0 transactions
-/// is a real count. The grids sort on the number, not on this text.
+/// The text the Blocking grids show for the head blocker's open transaction count and transaction-log bytes (#5632), shared so
+/// the Darling viewer and Lite spell them one way. A NULL is an empty cell, never 0, because 0 bytes and 0 transactions are
+/// real answers. The grids sort on the number, not on this text.
 /// </summary>
 public static class BlockingHeadEvidenceText
 {

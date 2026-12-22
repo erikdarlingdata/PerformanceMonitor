@@ -18,37 +18,14 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Turns <c>auto_explain</c>'s log output into stored plan rows: extract, redact, hash (#2538).
-///
-/// <para><b>Why this is its own type rather than living in the collector.</b> There are two ways a plan
-/// reaches this product and there will not be a third: <c>pg_read_file</c> against a self-hosted server's
-/// log, and the RDS <c>DownloadDBLogFilePortion</c> API for managed PostgreSQL, which has no filesystem to
-/// read. Those are different transports for identical text.</para>
-///
-/// <para><b>The redaction MUST NOT be duplicated across them.</b> Every other divergence in this codebase
-/// has cost a wrong number; this one would cost a customer's data. One implementation, two callers, and a
-/// test suite that does not care which transport is asking.</para>
-///
-/// <para><b>What redaction does, and the asymmetry that matters.</b> <c>Query Text</c> is removed outright —
-/// <c>auto_explain</c> emits the statement verbatim and <c>log_parameter_max_length = 0</c> does not
-/// suppress it, because that setting covers bind parameters only. The root-level <c>Query Parameters</c>
-/// (PostgreSQL 16 and later write every bind value there unless that setting is 0) is removed the same way,
-/// before the hash is taken, so a value neither reaches the store nor splits one plan shape into one hash
-/// per parameter value (#5103). Quoted literals are then stripped from
-/// EVERY remaining string, which is safe because relation and alias names are not quoted, and a name
-/// PostgreSQL does quote is read as one token, so an apostrophe inside it opens no literal. Bare numbers are
-/// stripped only inside condition fields: a blanket numeric strip would rewrite a relation genuinely named
-/// <c>transactionitems1</c> into <c>transactionitems?</c>, destroying identity to hide a value that was
-/// never there.</para>
-///
-/// <para><b>The hash covers the plan's SHAPE, not its estimates (#5114).</b> The stored JSON keeps everything
-/// <c>auto_explain</c> wrote, but the hash is taken over a projection of it: costs, row and width estimates,
-/// every <c>log_analyze</c> counter (WAL, index searches), any <c>Estimated *</c> key, buffer and I/O figures, <c>Settings</c>, <c>JIT</c>, timings and the number of
-/// workers planned are dropped, because they drift between captures of one plan (statistics refresh, cache state,
-/// a setting) and would read as a plan change. What stays is the tree: node types, join order and method, relations,
-/// indexes, scan direction, parallel awareness and every condition and key field. The projection is a DENYLIST, so a
-/// key this parser has never seen stays in the hash and over-splits, which is the safe direction: an allowlist would
-/// silently merge a real difference it did not know about.</para>
+/// Turns <c>auto_explain</c> log output into stored plan rows: extract, redact, hash (#2538). One type for both
+/// transports (<c>pg_read_file</c> and the RDS log API), so redaction is never duplicated.
+/// <para>Redaction: <c>Query Text</c> is removed outright (<c>log_parameter_max_length = 0</c> covers only bind
+/// parameters). Root <c>Query Parameters</c> (PG 16+) is removed before hashing (#5103). Quoted literals are
+/// stripped from all strings (names are unquoted). Bare numbers are stripped only in condition fields, so a relation
+/// named <c>transactionitems1</c> survives.</para>
+/// <para>The hash covers shape, not estimates (#5114): a denylist drops costs, estimates, counters, timings and the
+/// like, which drift between captures. An unseen key over-splits, the safe direction.</para>
 /// </summary>
 public static class PgPlanLogParser
 {
@@ -100,7 +77,12 @@ public static class PgPlanLogParser
 
        PgPlanCaptureCollector.PlanBlockPatternSql is this same pattern spelled for SQL (#7182), for the
        pg_read_file route: both families, the same character classes, so the two routes read the same
-       prefixes and the readiness rule can be one rule for both. */
+       prefixes and the readiness rule can be one rule for both.
+
+       Under log_error_verbosity = verbose the severity is followed by the SQLSTATE and ': ' ('LOG:  00000: ').
+       auto_explain writes at LOG, whose SQLSTATE is always 00000, so the optional token is that fixed literal
+       and nothing wider (#12065): it adds no gap, and the line-start, timestamp and pid-bracket rules above
+       apply to a line that carries it exactly as to one that does not. */
     /* Every pattern in this type runs under this match bound (the same one PgSettingRedactor.TimeBoundPattern
        carries on the fingerprint pair below). A match that runs out of time withholds what it was reading:
        FromBlock skips that one plan, Extract stops with the plans it has already taken. */
@@ -109,7 +91,7 @@ public static class PgPlanLogParser
     private static readonly Regex s_planBlock = new(
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? "
         + @"(?:[^ \[\n]+ (?:[^\[\n]|\[local\])*\[\d+\]|[^ :\n]+:(?:[^\[\n]|\[local\])*\[\d+\])"
-        + @"[ :](-?\d+) LOG:  duration: ([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)",
+        + @"[ :](-?\d+) LOG:  (?:00000: )?duration: ([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)",
         RegexOptions.Compiled | RegexOptions.Multiline,
         s_matchTimeout);
 
@@ -118,23 +100,11 @@ public static class PgPlanLogParser
     private static readonly Regex s_anyEscapeToken = new("%.", RegexOptions.Compiled, s_matchTimeout);
 
     /// <summary>
-    /// Whether the all-digit token <see cref="s_planBlock"/> captures right after the bracketed pid is a
-    /// real <c>%Q</c> query id, decided from the target's own <paramref name="logLinePrefix"/> (#4501).
-    ///
-    /// <para><b>The bug this closes.</b> The captured digits are the text <c>log_line_prefix</c> renders in
-    /// that position, whatever escape put it there. Under the v17 managed default
-    /// <c>'%m [%p] %a '</c> that escape is <c>%a</c> — <c>application_name</c> — and an ALL-DIGIT
-    /// application name (a connection pooler that names sessions by worker number, for one) reads as a
-    /// plausible query id and joins the plan to whatever statement happens to own that id in
-    /// <c>pg_statement_stats</c>, which is wrong attribution rather than an obviously-bad one.</para>
-    ///
-    /// <para>True only when the escape immediately after <c>%p</c> — skipping any literal separator text,
-    /// the same way it renders on the wire — is <c>%Q</c> itself. False for every other escape in that
-    /// position, including the three client-controlled fields <see cref="PgLogEntryAssembler.ForgeryCheckFor"/>
-    /// already treats as forgeable (<c>%a</c>/<c>%u</c>/<c>%d</c>), and for a prefix with no <c>%p</c> at
-    /// all (nothing here can reason about a position that does not exist). A null prefix (not collected)
-    /// returns true, keeping this parser's pre-#4501 behaviour: read the token as the query id
-    /// unconditionally.</para>
+    /// Whether the digits <see cref="s_planBlock"/> captures after the pid are a real <c>%Q</c> query id, per the
+    /// target's <paramref name="logLinePrefix"/> (#4501). They are whatever escape follows the pid: under the v17 default
+    /// <c>'%m [%p] %a '</c> an all-digit application_name would join the plan to an unrelated statement. True only when
+    /// the escape after <c>%p</c> is <c>%Q</c>, false for any other (client-controlled <c>%a</c>/<c>%u</c>/<c>%d</c>,
+    /// <see cref="PgLogEntryAssembler.ForgeryCheckFor"/>) or with no <c>%p</c>. A null prefix returns true.
     /// </summary>
     internal static bool PrefixCarriesQueryIdAfterPid(string? logLinePrefix)
     {
@@ -173,6 +143,10 @@ public static class PgPlanLogParser
         "Filter", "Index Cond", "Recheck Cond", "Join Filter", "Hash Cond", "Merge Cond",
         "TID Cond", "One-Time Filter", "Cache Key", "Function Call", "Output", "Group Key",
         "Sort Key", "Presorted Key", "Hash Key", "Conflict Filter", "Repeatable Seed", "Run Condition", "Order By", "Table Function Call",
+        "Group Keys", "Hash Keys",
+
+        /* #12641: a postgres_fdw query sent to the remote server, and a TimescaleDB filter: both deparse the statement's values. */
+        "Remote SQL", "Vectorized Filter",
     };
 
     /* INTERNAL rather than private, and that is the sharing mechanism (#3601): PgLogTextRedactor applies
@@ -190,34 +164,22 @@ public static class PgPlanLogParser
         @"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?![A-Za-z0-9_])", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// Every plan in a raw slab of server log. Used by the transport that receives log TEXT — the RDS API —
-    /// where no SQL ran to pick the blocks out first.
-    ///
-    /// <para>Blocks that will not parse are skipped rather than reported. Both transports read a bounded
-    /// window, so a block cut in half at the edge is an ordinary consequence of not reading the whole file
-    /// and not a fault worth surfacing every cycle.</para>
-    ///
-    /// <para><b>Skipping it is only free where the next read overlaps, and on the self-hosted route at the
-    /// default cadence it often does not.</b> <see cref="PgPlanCaptureCollector"/> reads a fixed 4 MB tail
-    /// hourly, so the windows touch only while the log grows by under 4 MB an hour — roughly 1.2 KB/s.
-    /// Past that the gap between two reads is never read at all, and the plans in it are lost rather than
-    /// deferred. <see cref="PgDeadlockLogParser"/> carries the arithmetic and the transport split; the
-    /// short version is that the RDS log API keeps a resume marker and so never re-reads a window, which
-    /// means a block it cuts is lost unless the caller carries it: <see cref="UnfinishedTailStart"/> finds the block to
-    /// hold for the next portion (#7186). The <c>pg_read_file</c> tail has no marker and has the gap described
-    /// above.</para>
-    ///
-    /// <para><paramref name="logLinePrefix"/> (#4501) is the target's own collected <c>log_line_prefix</c>:
-    /// the all-digit token this parser's block regex captures right after the pid is trusted as the real
-    /// <c>%Q</c> query id only when <see cref="PrefixCarriesQueryIdAfterPid"/> says that escape is what
-    /// actually renders there. A prefix that puts a client-controlled field there instead (<c>%a</c> under
-    /// the v17 managed default, or <c>%u</c>/<c>%d</c>) attaches NO query id — an all-digit application
-    /// name is not this statement's identity — and a null prefix (not collected) keeps this parser's
-    /// pre-#4501 behaviour of reading the token unconditionally.</para>
+    /// Every plan in a slab of server log (the RDS API path). Unparseable blocks are skipped: a bounded window cuts
+    /// blocks at its edge.
+    /// <para><see cref="PgPlanCaptureCollector"/> reads a fixed tail, so plans are lost when the log grows faster
+    /// (<see cref="PgDeadlockLogParser"/>). The RDS API never re-reads, so the caller carries a cut block
+    /// (<see cref="UnfinishedTailStart"/>, #7186).</para>
+    /// <para><paramref name="logLinePrefix"/> (#4501): the all-digit token is trusted as the query id only when
+    /// <see cref="PrefixCarriesQueryIdAfterPid"/> says so.</para>
     /// </summary>
-    public static List<ParsedPlan> Extract(string? logBody, string? logLinePrefix = null)
+    public static List<ParsedPlan> Extract(string? logBody, string? logLinePrefix = null) =>
+        Extract(logBody, out _, logLinePrefix);
+
+    /// <summary><see cref="Extract(string?, string?)"/>, also counting the whole plans that could not be read.</summary>
+    public static List<ParsedPlan> Extract(string? logBody, out int unreadable, string? logLinePrefix = null)
     {
         var plans = new List<ParsedPlan>();
+        unreadable = 0;
 
         if (string.IsNullOrEmpty(logBody))
         {
@@ -228,7 +190,7 @@ public static class PgPlanLogParser
 
         try
         {
-            ExtractInto(plans, logBody, trustQueryId);
+            ExtractInto(plans, logBody, trustQueryId, ref unreadable);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -243,19 +205,14 @@ public static class PgPlanLogParser
     private static readonly Regex s_planHeader = new(
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? "
         + @"(?:[^ \[\n]+ (?:[^\[\n]|\[local\])*\[\d+\]|[^ :\n]+:(?:[^\[\n]|\[local\])*\[\d+\])"
-        + @"[ :](-?\d+) LOG:  duration: ([0-9.]+) ms  plan:[ \t\r]*$",
+        + @"[ :](-?\d+) LOG:  (?:00000: )?duration: ([0-9.]+) ms  plan:[ \t\r]*$",
         RegexOptions.Compiled | RegexOptions.Multiline,
         s_matchTimeout);
 
     /// <summary>
-    /// Where the plan that a slab of log text ends inside begins, or -1 when it does not end inside one (#7186). The
-    /// RDS log API is consume-once, so a plan the end of a portion cuts is never offered again: <c>RdsPlanIngestor</c>
-    /// holds the text from this index and prepends it to the next portion, so the plan is parsed once, whole.
-    ///
-    /// <para>Unfinished is: the last plan header followed by tab-indented lines that run to the end of the text without
-    /// forming a JSON document yet (the last line cut short, or the closing brace not arrived), or a last line with no
-    /// newline, whatever it starts with, which may be a header cut anywhere, even inside its date. A plan that other lines follow, or one
-    /// whose JSON is complete, is not.</para>
+    /// Where the plan a slab of log text ends inside begins, or -1 (#7186). The RDS log API is consume-once, so
+    /// <c>RdsPlanIngestor</c> holds text from here and prepends it to the next portion. Unfinished: the last plan
+    /// header's tab-indented lines run to the end without a whole JSON document, or a last line with no newline.
     /// </summary>
     public static int UnfinishedTailStart(string? logBody)
     {
@@ -338,7 +295,7 @@ public static class PgPlanLogParser
 
         try
         {
-            JsonNode.Parse(block);
+            JsonNode.Parse(block, documentOptions: s_planDocument);
             return false;
         }
         catch (JsonException)
@@ -347,7 +304,7 @@ public static class PgPlanLogParser
         }
     }
 
-    private static void ExtractInto(List<ParsedPlan> plans, string logBody, bool trustQueryId)
+    private static void ExtractInto(List<ParsedPlan> plans, string logBody, bool trustQueryId, ref int unreadable)
     {
         foreach (Match match in s_planBlock.Matches(logBody))
         {
@@ -362,7 +319,8 @@ public static class PgPlanLogParser
 
             var queryId = trustQueryId ? capturedQueryId : 0;
 
-            var parsed = FromBlock(queryId, durationMs, match.Groups[3].Value.Replace("\t", string.Empty));
+            var parsed = FromBlock(queryId, durationMs, match.Groups[3].Value.Replace("\t", string.Empty), out var broken);
+            unreadable += broken ? 1 : 0;
 
             if (parsed is not null)
             {
@@ -372,12 +330,29 @@ public static class PgPlanLogParser
     }
 
     /// <summary>
-    /// One already-isolated plan block. Used by the transport whose SQL already split the log — the
-    /// <c>pg_read_file</c> path, where <c>regexp_matches</c> did the extraction server-side so the whole log
-    /// never crosses the wire.
+    /// One already-isolated plan block, for the <c>pg_read_file</c> path where <c>regexp_matches</c> did the extraction
+    /// server-side.
     /// </summary>
     public static ParsedPlan? FromBlock(long queryId, double durationMs, string? planJson)
     {
+        return FromBlock(queryId, durationMs, planJson, out _);
+    }
+
+    /// <summary>
+    /// The JSON depth a plan is read to. Each plan level takes two (the node and its <c>Plans</c> array), so this is about 500
+    /// nodes deep, past any join PostgreSQL plans in practice. It is also the JSON writer's own default limit.
+    /// </summary>
+    public const int MaxJsonDepth = 1000;
+
+    private static readonly JsonDocumentOptions s_planDocument = new() { MaxDepth = MaxJsonDepth };
+
+    /// <summary><see cref="FromBlock(long, double, string?)"/>, also saying when a WHOLE plan could not be read.</summary>
+    /// <param name="unreadable">True when the block is complete (its outer brace is closed) and still is not readable JSON
+    /// within <see cref="MaxJsonDepth"/>. A block the tail read cut in half is not one: the next read holds it whole.</param>
+    public static ParsedPlan? FromBlock(long queryId, double durationMs, string? planJson, out bool unreadable)
+    {
+        unreadable = false;
+
         if (string.IsNullOrWhiteSpace(planJson))
         {
             return null;
@@ -387,10 +362,12 @@ public static class PgPlanLogParser
 
         try
         {
-            parsed = JsonNode.Parse(planJson);
+            parsed = JsonNode.Parse(planJson, documentOptions: s_planDocument);
         }
         catch (JsonException)
         {
+            /* explain's JSON is indented, so only the outer closing brace stands alone at a line's start. */
+            unreadable = planJson.AsSpan().TrimEnd().EndsWith("\n}", StringComparison.Ordinal);
             return null;
         }
 
@@ -440,27 +417,34 @@ public static class PgPlanLogParser
                     break;
 
                 case JsonArray array:
-                    foreach (var element in array)
-                    {
-                        if (element is JsonObject arrayChild)
-                        {
-                            Redact(arrayChild);
-                        }
-                    }
-
-                    /* Arrays of STRINGS carry values too — Output and the key lists are arrays. */
-                    for (var i = 0; i < array.Count; i++)
-                    {
-                        if (array[i] is JsonValue value && value.TryGetValue<string>(out var text))
-                        {
-                            array[i] = JsonValue.Create(Scrub(text, property.Key));
-                        }
-                    }
-
+                    RedactArray(array, property.Key);
                     break;
 
                 case JsonValue value when value.TryGetValue<string>(out var text):
                     node[property.Key] = JsonValue.Create(Scrub(text, property.Key));
+                    break;
+            }
+        }
+    }
+
+    private static void RedactArray(JsonArray array, string fieldName)
+    {
+        /* Arrays of STRINGS carry values too (Output and the key lists), and GROUPING SETS nests them: "Group Keys" is an
+           array of arrays (#12641). */
+        for (var i = 0; i < array.Count; i++)
+        {
+            switch (array[i])
+            {
+                case JsonObject child:
+                    Redact(child);
+                    break;
+
+                case JsonArray nested:
+                    RedactArray(nested, fieldName);
+                    break;
+
+                case JsonValue value when value.TryGetValue<string>(out var text):
+                    array[i] = JsonValue.Create(Scrub(text, fieldName));
                     break;
             }
         }

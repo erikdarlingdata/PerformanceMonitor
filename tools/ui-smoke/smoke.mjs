@@ -51,7 +51,7 @@ function readPanels() {
     const body = card.querySelector(".panel-body") || card;
     let state = "data";
     if (hidden) state = "hidden";
-    else if (body.querySelector(".strip.loading")) state = "loading";
+    else if (body.querySelector(".strip.loading, .stats.loading")) state = "loading";
     else if (body.querySelector(".strip.error, [role=alert]")) state = "error";
     else if (body.querySelector(".strip.empty") && !body.querySelector("[data-grid], svg, canvas, .stat, .stat-grid, table")) state = "empty";
     const grid = card.querySelector("[data-grid]");
@@ -74,7 +74,7 @@ async function settle(page) {
       const main = document.querySelector("#main");
       /* A panel that answered "not collected" and asked to be hidden (Instance CPU on a PostgreSQL server that is not Aurora,
          panels.js hideWhenNotCollected) keeps its loading strip inside a hidden card: not a panel still loading. */
-      const loading = [...(main ? main.querySelectorAll(".strip.loading") : [])].filter((e) => {
+      const loading = [...(main ? main.querySelectorAll(".strip.loading, .stats.loading") : [])].filter((e) => {
         const card = e.closest(".panel.card");
         return !(e.closest("[hidden]") || (card && card.style.display === "none"));
       });
@@ -88,7 +88,7 @@ async function settle(page) {
   let last = "";
   for (let i = 0; i < 40; i++) {
     const now = JSON.stringify(await page.evaluate(readPanels));
-    const loading = await page.evaluate(() => [...document.querySelectorAll("#main .strip.loading")].some((e) => {
+    const loading = await page.evaluate(() => [...document.querySelectorAll("#main .strip.loading, #main .stats.loading")].some((e) => {
       const card = e.closest(".panel.card");
       return !(e.closest("[hidden]") || (card && card.style.display === "none"));
     }));

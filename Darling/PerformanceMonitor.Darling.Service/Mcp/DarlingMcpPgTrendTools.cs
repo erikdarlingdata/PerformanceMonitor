@@ -18,13 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Time-series reads for PostgreSQL (#2663). The service had fourteen trend reads and none worked on a
-/// PostgreSQL target, so every PostgreSQL answer described one window and none of them answered "is this
-/// getting worse".
-///
-/// <para>Every subject here is OPTIONAL and every read says which subject it chose. That is what makes them
-/// usable as web panels with no drill-down plumbing, and it is what stops an automatic pick from being
-/// mistaken for an answer about the event, query, I/O path or database the caller had in mind.</para>
+/// Time-series reads for PostgreSQL (#2663). Every subject is OPTIONAL and every read says which subject it chose, so an automatic pick is not mistaken
+/// for an answer about the event, query, I/O path or database the caller had in mind.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgTrendTools
@@ -43,10 +38,9 @@ public sealed class DarlingMcpPgTrendTools
         GetPgWaitTrend(postgres, server_name, wait_event, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgWaitTrendMcpAutoPoints, TrendBuckets.PgWaitTrendMaxPoints), logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_wait_trend under an explicit <paramref name="budget"/> (#8319): the MCP tool passes its own, the web viewer's
-    /// <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. One series, so the width is settled before any read runs; the
-    /// window figures are counted from the buckets' own interval and reset counts, so they are the numbers the per-collection
-    /// read produced.
+    /// get_pg_wait_trend under an explicit <paramref name="budget"/> (#8319): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. One series, so the width is settled before any read runs. Window figures are counted from the buckets' own
+    /// interval and reset counts.
     /// </summary>
     internal static async Task<string> GetPgWaitTrend(
         NpgsqlDataSource postgres, string? server_name, string? wait_event, int hours_back, string? as_of, int? bucket_minutes,
@@ -65,8 +59,8 @@ public sealed class DarlingMcpPgTrendTools
         {
             var start = windowEnd.AddHours(-hours_back);
 
-            /* #8074: the arm this target's wait history is on. Aurora's sampler collector is gated off and its wait history is the
-               engine's cumulative counters in pg_wait_stats, so the sampler rows alone answer nothing there. The empty paths ask
+            /* #8074: the arm this target's wait history is on. Aurora's wait history is the engine's cumulative counters in pg_wait_stats
+               (the server-level source), so the sampler rows (by statement, #12055) are not read for the trend there. The empty paths ask
                about the arm's own collector, so an Aurora target with no rows is an honest empty rather than a permanent gap
                pointing at a window read. */
             var arm = await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken);
@@ -133,8 +127,8 @@ public sealed class DarlingMcpPgTrendTools
             /* #7876: the instrument the NEWEST cycle recorded, on the data path as well as the empty one. The same recorded token
                get_pg_wait_sampling echoes. It is not derived from the rows: a NULL sampled_ms means either the extension arm or a
                row from before V133, so the rows cannot name the arm, and a window from before a switch can hold the other one's.
-               #8074: on the engine_cumulative arm no sampler cycle records a token (the collector is gated off), and the arm itself
-               is the instrument. */
+               #8074: on the engine_cumulative arm the arm itself is the instrument (the sampler's token on Aurora, #12055, describes the
+               by-statement read and not this trend). */
             var instrument = engineCounters
                 ? PgWaitInstrument.EngineCumulative
                 : DarlingMcpPgWaitSamplingTools.InstrumentToken(
@@ -227,6 +221,120 @@ public sealed class DarlingMcpPgTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_pg_wait_load_trend"), Description("Gets server-wide PostgreSQL wait load by wait class (IO, LWLock, Lock and the rest) in time buckets, for any PostgreSQL target. For top events use get_pg_wait_stats (Aurora only) or get_pg_wait_sampling (by query). Wait ms per second per class, and each class's busiest single collection. bucket_minutes sets the width; omitted, it is sized to the window. instrument: measured on Amazon Aurora (the engine's wait counters) or sampled on other targets (samples x period, so read the shape). counter_reset flags a bucket spanning a profile reset. Empty: nothing waited in the window. <<GUIDE>> Gets the server's wait load split by wait class, bucketed to as_of, where get_pg_wait_trend follows ONE event. Each point is a bucket: its start in collection_time, the collections it holds (intervals), and classes, one entry per class that waited in it, with event_count (waits completed on Aurora, samples gained on the sampled arm), wait_ms_per_second (the class's wait time over the seconds the bucket's collections covered, so the classes of one point share a denominator and add up) and peak_wait_ms_per_second (its busiest single collection, so a spike survives a wide bucket). total_wait_ms_per_second is the classes added up. A bucket where nothing waited has an empty classes list and is still a point. The sampled arm leaves out CPU (the backend was not waiting) and the generic Extension wait that background workers sleep in, and so does Aurora's. A profile reset or restart on the sampled arm takes the new value whole (never a negative) and sets counter_reset on the bucket, counter_resets counting the collections that spanned one. On Aurora the collector re-baselines at a reset and writes no interval for it, so counter_reset is always false there. A series first seen after the window's first collection is credited from zero by the same rule get_pg_wait_sampling uses. Buckets are aligned to a fixed origin, so two trend reads with the same bucket_minutes and as_of share edges. Served on every PostgreSQL target from the wait instrument it collects. A server with no wait collector answers not_collected, naming the engine." + McpHelpers.UtcCollectionTimeDescription)]
+    public static Task<string> GetPgWaitLoadTrend(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        GetPgWaitLoadTrend(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgWaitLoadMcpAutoPoints, TrendBuckets.PgWaitLoadMaxPoints), logger, cancellationToken);
+
+    /// <summary>
+    /// get_pg_wait_load_trend under an explicit <paramref name="budget"/> (#12276): the MCP tool passes its own, the web viewer's
+    /// <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. Server-wide, so it takes no subject and the series count is one.
+    /// </summary>
+    internal static async Task<string> GetPgWaitLoadTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes,
+        TrendBudget budget, ILogger? logger = null, CancellationToken cancellationToken = default)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
+        if (error != null) return error;
+
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
+        if (validation != null) return validation;
+
+        var bucketError = TrendBuckets.Resolve(hours_back, bucket_minutes, 1, budget, out var bucketMinutes);
+        if (bucketError != null) return bucketError;
+
+        try
+        {
+            var start = windowEnd.AddHours(-hours_back);
+
+            /* The arm is the registry's engine kind, as get_pg_wait_trend reads it: Aurora's counters are the server-level source and the
+               sampler's by-statement rows (#12055) are never added to them. Each arm's empty paths ask its own collector. */
+            var arm = await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken);
+            var engineCounters = arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative;
+
+            var buckets = await DarlingPgTrendReader.GetWaitLoadBucketsAsync(
+                postgres, resolved.ServerId, start, windowEnd, bucketMinutes, arm, cancellationToken);
+
+            Task<McpWindowNotice> WindowNoticeAsync(bool emptyAnswer) => engineCounters
+                ? DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, "pg_wait_stats", resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken)
+                : DarlingMcpWindowNotice.ReadForToolAsync(postgres, "get_pg_wait_load_trend", resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken);
+
+            if (buckets.Count == 0)
+            {
+                var notCollected = engineCounters
+                    ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_stats", cancellationToken)
+                    : await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_sampling", cancellationToken);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, notCollected
+                    ?? EmptyStatus((await WindowNoticeAsync(emptyAnswer: true)).AsHints(),
+                        "empty",
+                        $"No collection with a measured interval on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} "
+                        + (engineCounters
+                            ? "on the engine's cumulative wait counters (the pg_wait_stats collector). A bucket needs a collection after the "
+                              + "first, so a window holding one is legitimately empty. get_pg_wait_stats lists the events this server does record."
+                            : "of the wait sampler (the pg_wait_sampling collector). A bucket needs a capture after the window's first, so a "
+                              + "window holding one is legitimately empty. get_pg_wait_sampling lists the events this server does record.")), cancellationToken, start);
+            }
+
+            /* The sampler token the newest cycle recorded (extension_sampled or service_sampled), echoed beside the estimated word so the
+               two arms of the sampled instrument stay tellable. Not asked on the engine arm, whose figures are measured. */
+            var sampler = engineCounters
+                ? null
+                : DarlingMcpPgWaitSamplingTools.InstrumentToken(await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken));
+
+            var notice = await WindowNoticeAsync(emptyAnswer: false);
+
+            return DarlingMcpWindowNotice.Attach(JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                hours_back,
+                bucket = TrendBuckets.Word(bucketMinutes),
+                bucket_minutes = bucketMinutes,
+                aggregate_note = TrendBuckets.AggregateNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
+                status = "ok",
+                instrument = engineCounters ? "measured" : "estimated",
+                sampler,
+                point_count = buckets.Count,
+                interval_count = buckets.Sum(b => b.Intervals),
+                counter_reset_count = buckets.Sum(b => b.CounterResets),
+                note = engineCounters
+                    ? "measured: the wait time Aurora's cumulative wait counters (the pg_wait_stats collector) accrued, per class, over the seconds "
+                      + "the bucket's collections measured. event_count is waits that completed. counter_reset is false on every bucket: the "
+                      + "collector re-baselines at a counter reset and writes no interval for that collection. The generic Extension wait is left out."
+                    : "estimated: samples x the profiler's period per class, over the seconds the profiler watched in the bucket's captures, "
+                      + "from a sampling profiler and not a measured duration, so the shape over time is the finding. event_count is samples "
+                      + "gained. CPU (the backend was not waiting) and the generic Extension wait are left out. A capture that spans a profile "
+                      + "reset reports everything since the reset and sets counter_reset on its bucket.",
+                points = buckets.Select(b => new
+                {
+                    collection_time = McpHelpers.FormatUtcInstant(b.BucketStartUtc),
+                    intervals = b.Intervals,
+                    counter_reset = b.CounterResets > 0,
+                    counter_resets = b.CounterResets,
+                    /* The classes' load added up over the bucket's one denominator: the one series the web chart draws. */
+                    total_wait_ms_per_second = b.TotalWaitMsPerSecond is { } total ? Math.Round(total, 3) : (double?)null,
+                    classes = b.Classes.Select(c => new
+                    {
+                        wait_class = c.WaitClass,
+                        event_count = c.Events,
+                        wait_ms_per_second = c.WaitMsPerSecond is { } rate ? Math.Round(rate, 3) : (double?)null,
+                        peak_wait_ms_per_second = c.PeakWaitMsPerSecond is { } peak ? Math.Round(peak, 3) : (double?)null,
+                    }),
+                }),
+            }, McpHelpers.JsonOptions), notice);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_pg_wait_load_trend", ex);
+        }
+    }
+
+    [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_query_duration_trend"), Description("Gets a time series for ONE PostgreSQL statement by queryid, in time buckets: what a single execution cost, how many times it ran, and its call rate. This is the regression read - a query whose mean execution time steps up and stays up has changed plan or lost an index, and the step is visible here where a single-window average hides it. Use get_pg_top_queries first to get a queryid. mean_exec_ms is null rather than zero where the statement did not run, because a mean over no calls is absent rather than fast." + McpHelpers.UtcCollectionTimeDescription)]
     public static Task<string> GetPgQueryDurationTrend(
         NpgsqlDataSource postgres,
@@ -240,9 +348,8 @@ public sealed class DarlingMcpPgTrendTools
         GetPgQueryDurationTrend(postgres, server_name, queryid, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgQueryDurationMaxPoints), logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_query_duration_trend under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own,
-    /// the web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The window figures are counted from
-    /// the buckets' own interval counts and end intervals, so they are the numbers the per-interval read produced.
+    /// get_pg_query_duration_trend under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. Window figures are counted from the buckets' own interval counts and end intervals.
     /// </summary>
     internal static async Task<string> GetPgQueryDurationTrend(
         NpgsqlDataSource postgres, string? server_name, string? queryid, int hours_back, string? as_of, int? bucket_minutes,
@@ -381,10 +488,9 @@ public sealed class DarlingMcpPgTrendTools
         GetPgIoTrend(postgres, server_name, backend_type, context, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgIoMcpAutoPoints, TrendBuckets.PgIoMaxPoints), logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_io_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the web
-    /// viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. One series, so the width is settled before
-    /// any read runs; the window figures below are counted from the buckets' own sums, peaks and interval counts,
-    /// so they are the same numbers the per-interval read produced.
+    /// get_pg_io_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. One series, so the width is settled before any read runs. Window figures are counted from the buckets' own sums,
+    /// peaks and interval counts.
     /// </summary>
     internal static async Task<string> GetPgIoTrend(
         NpgsqlDataSource postgres, string? server_name, string? backend_type, string? context, int hours_back,
@@ -422,9 +528,9 @@ public sealed class DarlingMcpPgTrendTools
                    Whichever half was named CONSTRAINS the choice, and subject_source says which half was
                    chosen for them - the alternative was accepting a backend type and quietly answering
                    about a different one. */
-                /* #3961: the LAG form sorts every pg_io_stats row in the window before it can rank them -
-                   3.8 s over a week on DARLING01. A TimescaleDB store answers from each series' endpoints
-                   instead, in a quarter of a second; a plain-PostgreSQL store has no first()/last() and
+                /* #3961: the LAG form sorts every pg_io_stats row in the window before it can rank them,
+                   which is slow over a week. A TimescaleDB store answers from each series' endpoints
+                   instead; a plain-PostgreSQL store has no first()/last() and
                    keeps the row-by-row form. */
                 var fromEndpoints = await DarlingPgTrendReader.IsTimescaleDbStoreAsync(postgres, cancellationToken);
                 var dominant = await DarlingPgTrendReader.GetDominantIoSubjectAsync(
@@ -640,7 +746,7 @@ public sealed class DarlingMcpPgTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_database_trend"), Description("Gets a time series for ONE PostgreSQL database from pg_stat_database: temp-file spills, cache-hit ratio, deadlocks and rollback share, bucketed to as_of. Differenced per interval - the raw counters are cumulative, and a real cliff averages out otherwise. cache_hit_pct/rollback_pct are null, not 0, on an interval with no accesses or no completed transactions. deadlocks is a COUNT per point, not a rate. A point spanning a stats reset reports everything since, never a quiet interval. Empty: wrong name, only one snapshot so far, or none in the window - the message says which. <<GUIDE>> Gets a time series for ONE PostgreSQL database from pg_stat_database, in time buckets: temp-file spills, the buffer-cache hit ratio (with each bucket's worst interval), deadlocks and the rollback share. hours_back reaches 720 (30 days). This is where the cache hit ratio becomes usable at all - pg_stat_database's counters are cumulative since the last reset, so the ratio computed from them raw is a lifetime average that barely moves, and a database that fell off a cliff an hour ago still reports 99% because of the weeks behind it. Differenced per interval, the cliff is visible. Temp files are the same story: 'this database spilled 40 GB this week' does not say whether it was one bad afternoon or a steady leak, and the two have different fixes. Deadlocks are reported as a COUNT per point rather than a rate, because they are discrete server-recorded events. Omit database to follow the biggest temp-file spiller. PostgreSQL's shared-relations row - the cluster-wide catalog, which has a NULL database name - is followable by passing '(shared relations)' but is never chosen automatically. A point holding an interval that spans a pg_stat_reset or a crash restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer." + McpHelpers.UtcCollectionTimeDescription)]
+    [McpServerTool(Name = "get_pg_database_trend"), Description("Gets a time series for ONE PostgreSQL database from pg_stat_database: temp-file spills, cache-hit ratio, deadlocks and rollback share, bucketed to as_of. Differenced per interval - the raw counters are cumulative. cache_hit_pct/rollback_pct are null, not 0, on an empty interval. deadlocks is a COUNT per point, not a rate. include_sessions=true adds session fields to each point (null if unsampled). A point spanning a stats reset reports everything since, never a quiet interval. Empty: wrong name, only one snapshot so far, or none in the window - the message says which. <<GUIDE>> Gets a time series for ONE PostgreSQL database from pg_stat_database, in time buckets: temp-file spills, the buffer-cache hit ratio (with each bucket's worst interval), deadlocks and the rollback share. hours_back reaches 720 (30 days). This is where the cache hit ratio becomes usable at all - pg_stat_database's counters are cumulative since the last reset, so the ratio computed from them raw is a lifetime average that barely moves, and a database that fell off a cliff an hour ago still reports 99% because of the weeks behind it. Differenced per interval, the cliff is visible. Temp files are the same story: 'this database spilled 40 GB this week' does not say whether it was one bad afternoon or a steady leak, and the two have different fixes. Deadlocks are reported as a COUNT per point rather than a rate, because they are discrete server-recorded events. With include_sessions=true each point also carries session_time_ms, active_time_ms and idle_in_transaction_time_ms (milliseconds the point's intervals added), idle_in_transaction_pct (idle-in-transaction time over session time, the share that holds back vacuum) and the sessions started and ended abandoned, by a fatal error or killed, and the answer holds fewer, wider points. The collector keeps these counters on one capture in 15 minutes, so a point gets a figure only from an interval between two such captures (the first in the window has none), and they are null, never 0, where none was measured: rows stored before the V367 upgrade and any server below PostgreSQL 14, which has no such columns. The window totals (total_session_time_ms, total_sessions and the rest) print on every read. A counter that goes down across a reset counts the new value whole, the rule every figure here follows. Omit database to follow the biggest temp-file spiller. PostgreSQL's shared-relations row - the cluster-wide catalog, which has a NULL database name - is followable by passing '(shared relations)' but is never chosen automatically. A point holding an interval that spans a pg_stat_reset or a crash restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer." + McpHelpers.UtcCollectionTimeDescription)]
     public static Task<string> GetPgDatabaseTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -648,19 +754,24 @@ public sealed class DarlingMcpPgTrendTools
         [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
+        [Description("Add the session and connection-drop fields to each point. Default false: points as before.")] bool include_sessions = false,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetPgDatabaseTrend(postgres, server_name, database, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgDatabaseMcpAutoPoints, TrendBuckets.PgDatabaseMaxPoints), logger, cancellationToken);
+        /* #12053: the eight session fields take a point from about 270 to about 600 bytes, so a read that asks for them gets the
+           narrower budget, and the default read keeps the resolution it always had. */
+        GetPgDatabaseTrend(postgres, server_name, database, hours_back, as_of, bucket_minutes,
+            include_sessions
+                ? TrendBudget.Mcp(TrendBuckets.PgDatabaseSessionsMcpAutoPoints, TrendBuckets.PgDatabaseSessionsMaxPoints)
+                : TrendBudget.Mcp(TrendBuckets.PgDatabaseMcpAutoPoints, TrendBuckets.PgDatabaseMaxPoints),
+            include_sessions, logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_database_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the
-    /// web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The window figures are counted from
-    /// the buckets' own sums, worst intervals and interval counts, so they are the numbers the per-interval read
-    /// produced.
+    /// get_pg_database_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. Window figures are counted from the buckets' own sums, worst intervals and interval counts.
     /// </summary>
     internal static async Task<string> GetPgDatabaseTrend(
         NpgsqlDataSource postgres, string? server_name, string? database, int hours_back, string? as_of,
-        int? bucket_minutes, TrendBudget budget, ILogger? logger = null, CancellationToken cancellationToken = default)
+        int? bucket_minutes, TrendBudget budget, bool includeSessions = false, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -686,7 +797,7 @@ public sealed class DarlingMcpPgTrendTools
                    as input. Without this the shared-relations series would be visible in one read and
                    unaskable in the other, which is the kind of gap that makes a reader assume the data is
                    missing rather than the parameter is. */
-                chosen = string.Equals(trimmed, DarlingMcpPgDatabaseTools.SharedRelationsLabel, StringComparison.OrdinalIgnoreCase)
+                chosen = string.Equals(trimmed, DarlingPgDatabaseReader.SharedRelationsLabel, StringComparison.OrdinalIgnoreCase)
                     ? null
                     : trimmed;
             }
@@ -709,7 +820,7 @@ public sealed class DarlingMcpPgTrendTools
             var points = await DarlingPgTrendReader.GetDatabaseTrendAsync(
                 postgres, resolved.ServerId, chosen, start, windowEnd, bucketMinutes, cancellationToken);
 
-            var label = chosen ?? DarlingMcpPgDatabaseTools.SharedRelationsLabel;
+            var label = chosen ?? DarlingPgDatabaseReader.SharedRelationsLabel;
 
             if (points.Count == 0)
             {
@@ -760,6 +871,12 @@ public sealed class DarlingMcpPgTrendTools
             var rated = points.Where(p => p.WorstCacheHitPct.HasValue).ToList();
             var worst = rated.OrderBy(p => p.WorstCacheHitPct!.Value).FirstOrDefault();
             var resets = points.Sum(p => p.CounterResets);
+            /* #12053: null when no point measured the column (a pre-V367 row or a server below 14), never the zero a
+               plain Sum over nullable values would give. */
+            static long? SumLong(System.Collections.Generic.IEnumerable<long?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
+            static double? SumDouble(System.Collections.Generic.IEnumerable<double?> values) => values.Any(v => v.HasValue) ? values.Sum(v => v ?? 0) : null;
+            var sessionTimeMs = SumDouble(points.Select(p => p.SessionTimeMs));
+            var idleTimeMs = SumDouble(points.Select(p => p.IdleInTransactionTimeMs));
 
             double? windowHitPct = totalAccesses > 0
                 ? Math.Round((double)totalHits / totalAccesses * 100, 2)
@@ -794,6 +911,18 @@ public sealed class DarlingMcpPgTrendTools
                 total_temp_files = totalTempFiles,
                 total_temp_bytes = totalTempBytes,
                 total_deadlocks = points.Sum(p => p.Deadlocks),
+                /* #12053: the window's session time and connection drops, summed from the points. Null when nothing in the
+                   window measured them. idle_in_transaction_pct_window is idle over session time for the window. */
+                total_session_time_ms = sessionTimeMs is { } st ? Math.Round(st, 0) : (double?)null,
+                total_active_time_ms = SumDouble(points.Select(p => p.ActiveTimeMs)) is { } at ? Math.Round(at, 0) : (double?)null,
+                total_idle_in_transaction_time_ms = idleTimeMs is { } it ? Math.Round(it, 0) : (double?)null,
+                idle_in_transaction_pct_window = sessionTimeMs is > 0 && idleTimeMs is { } idle
+                    ? Math.Round(idle / sessionTimeMs.Value * 100, 2)
+                    : (double?)null,
+                total_sessions = SumLong(points.Select(p => p.Sessions)),
+                total_sessions_abandoned = SumLong(points.Select(p => p.SessionsAbandoned)),
+                total_sessions_fatal = SumLong(points.Select(p => p.SessionsFatal)),
+                total_sessions_killed = SumLong(points.Select(p => p.SessionsKilled)),
                 /* The RANGE, not just the average. The average over the window is what the single-window
                    read already gives; the reason to difference per interval is that a database can average
                    99% and still have spent twenty minutes at 40%, and only the floor says so. */
@@ -801,7 +930,7 @@ public sealed class DarlingMcpPgTrendTools
                 worst_interval_cache_hit_pct = worst is not null
                     ? Math.Round(worst.WorstCacheHitPct!.Value, 2)
                     : (double?)null,
-                worst_interval_at = worst?.WorstCacheHitAt,
+                worst_interval_at = McpHelpers.FormatUtcInstant(worst?.WorstCacheHitAt),
                 /* Max over the RATED intervals — each bucket's own peak (#3897); null only if no interval could be
                    rated (#3653, unreachable today). */
                 peak_temp_bytes_per_second = points.Max(p => p.PeakTempBytesPerSecond) is { } peakTemp ? Math.Round(peakTemp, 1) : (double?)null,
@@ -820,30 +949,64 @@ public sealed class DarlingMcpPgTrendTools
                      + "transactions, because a ratio over nothing is absent rather than bad; "
                      + "worst_cache_hit_pct is the point's worst single interval. deadlocks is a "
                      + "COUNT for the point, not a rate: they are discrete events, and per-second would "
-                     + "render every real one as four leading zeros."
+                     + "render every real one as four leading zeros. The window's session totals "
+                     + "(total_session_time_ms, total_sessions and the rest) are NULL when fewer than two "
+                     + "samples carrying them fall in the window - the collector keeps them on one capture in "
+                     + "15 minutes - or the server is below PostgreSQL 14. Pass include_sessions=true for "
+                     + "them per point."
                      + (resets > 0
                          ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a statistics RESET - pg_stat_reset(), or a crash "
                            + "restart discarding the statistics - and report everything since the reset "
                            + "rather than the quiet interval that clamping at zero would have shown."
                          : string.Empty),
-                points = points.Select(p => new
-                {
-                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
-                    /* Null when the reader had no positive interval to rate over (#3653), as the ratios
-                       beside it have always been null over nothing. */
-                    transactions_per_second = p.TransactionsPerSecond is { } tps ? Math.Round(tps, 3) : (double?)null,
-                    rollback_pct = p.RollbackPct is { } rb ? Math.Round(rb, 2) : (double?)null,
-                    cache_hit_pct = p.CacheHitPct is { } hit ? Math.Round(hit, 2) : (double?)null,
-                    temp_files = p.TempFiles,
-                    temp_bytes = p.TempBytes,
-                    temp_bytes_per_second = p.TempBytesPerSecond is { } tempBytes ? Math.Round(tempBytes, 1) : (double?)null,
-                    deadlocks = p.Deadlocks,
-                    counter_reset = p.CounterReset,
-                    /* #3897: the bucket's worst single interval and biggest single-interval spill, so the cliff
-                       survives the bucket's pooled ratio. */
-                    worst_cache_hit_pct = p.WorstCacheHitPct is { } worstHit ? Math.Round(worstHit, 2) : (double?)null,
-                    peak_temp_bytes_per_second = p.PeakTempBytesPerSecond is { } peakSpill ? Math.Round(peakSpill, 1) : (double?)null,
-                }),
+                /* #12053: the session fields ride on a point only when include_sessions is true, so a default read is
+                   byte-identical to what it was before they existed. The window totals above print either way. */
+                points = includeSessions
+                    ? points.Select(p => (object)new
+                    {
+                        collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
+                        /* Null when the reader had no positive interval to rate over (#3653), as the ratios
+                           beside it have always been null over nothing. */
+                        transactions_per_second = p.TransactionsPerSecond is { } tps ? Math.Round(tps, 3) : (double?)null,
+                        rollback_pct = p.RollbackPct is { } rb ? Math.Round(rb, 2) : (double?)null,
+                        cache_hit_pct = p.CacheHitPct is { } hit ? Math.Round(hit, 2) : (double?)null,
+                        temp_files = p.TempFiles,
+                        temp_bytes = p.TempBytes,
+                        temp_bytes_per_second = p.TempBytesPerSecond is { } tempBytes ? Math.Round(tempBytes, 1) : (double?)null,
+                        deadlocks = p.Deadlocks,
+                        counter_reset = p.CounterReset,
+                        /* #3897: the bucket's worst single interval and biggest single-interval spill, so the cliff
+                           survives the bucket's pooled ratio. */
+                        worst_cache_hit_pct = p.WorstCacheHitPct is { } worstHit ? Math.Round(worstHit, 2) : (double?)null,
+                        peak_temp_bytes_per_second = p.PeakTempBytesPerSecond is { } peakSpill ? Math.Round(peakSpill, 1) : (double?)null,
+                        /* #12053: null where no interval of the point measured the column, never zero. */
+                        session_time_ms = p.SessionTimeMs is { } sessionMs ? Math.Round(sessionMs, 0) : (double?)null,
+                        active_time_ms = p.ActiveTimeMs is { } activeMs ? Math.Round(activeMs, 0) : (double?)null,
+                        idle_in_transaction_time_ms = p.IdleInTransactionTimeMs is { } idleMs ? Math.Round(idleMs, 0) : (double?)null,
+                        idle_in_transaction_pct = p.IdleInTransactionPct is { } idlePct ? Math.Round(idlePct, 2) : (double?)null,
+                        sessions = p.Sessions,
+                        sessions_abandoned = p.SessionsAbandoned,
+                        sessions_fatal = p.SessionsFatal,
+                        sessions_killed = p.SessionsKilled,
+                    })
+                    : points.Select(p => (object)new
+                    {
+                        collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
+                        /* Null when the reader had no positive interval to rate over (#3653), as the ratios
+                           beside it have always been null over nothing. */
+                        transactions_per_second = p.TransactionsPerSecond is { } tps ? Math.Round(tps, 3) : (double?)null,
+                        rollback_pct = p.RollbackPct is { } rb ? Math.Round(rb, 2) : (double?)null,
+                        cache_hit_pct = p.CacheHitPct is { } hit ? Math.Round(hit, 2) : (double?)null,
+                        temp_files = p.TempFiles,
+                        temp_bytes = p.TempBytes,
+                        temp_bytes_per_second = p.TempBytesPerSecond is { } tempBytes ? Math.Round(tempBytes, 1) : (double?)null,
+                        deadlocks = p.Deadlocks,
+                        counter_reset = p.CounterReset,
+                        /* #3897: the bucket's worst single interval and biggest single-interval spill, so the cliff
+                           survives the bucket's pooled ratio. */
+                        worst_cache_hit_pct = p.WorstCacheHitPct is { } worstHit ? Math.Round(worstHit, 2) : (double?)null,
+                        peak_temp_bytes_per_second = p.PeakTempBytesPerSecond is { } peakSpill ? Math.Round(peakSpill, 1) : (double?)null,
+                    }),
             }, McpHelpers.JsonOptions), notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -851,6 +1014,186 @@ public sealed class DarlingMcpPgTrendTools
             return McpHelpers.FormatError("get_pg_database_trend", ex);
         }
     }
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_pg_server_trend"), Description("Gets a server-wide time series for a PostgreSQL server from pg_stat_database, in time buckets: transactions per second (commits plus rollbacks) and temp-file bytes per second, summed over every database. Differenced per interval - the raw counters are cumulative. A bucket whose interval spans a stats reset or a crash restart sets counter_reset and counts the new value whole, never a negative. status ok, empty (collector ran, nothing to difference), unavailable (collector did not run in the window) or not_collected (the engine has no source). <<GUIDE>> Gets the whole server's load as one series: transactions_per_second (commits plus rollbacks) and temp_bytes_per_second, each database differenced on its own series and then summed, so a database that appears or resets inside the window cannot move the total backwards. hours_back reaches 720 (30 days). bucket_minutes and as_of cut buckets on the same edges as get_pg_database_trend, get_pg_checkpoint_trend and the other bucketed trends, so two reads with the same bucket_minutes and as_of line up point for point. Each bucket carries xact_commit, xact_rollback and temp_bytes (the counts the rates come from) and intervals. counter_reset is true on a bucket holding an interval where a database's counters went down or its stats_reset moved; the new value is counted whole, the rule get_pg_database_trend follows. A database created inside the window enters the total at its second sample. For one database use get_pg_database_trend. Works on every PostgreSQL major and on a standby." + McpHelpers.UtcCollectionTimeDescription)]
+    public static Task<string> GetPgServerTrend(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        GetPgServerTrend(postgres, server_name, hours_back, as_of, bucket_minutes,
+            TrendBudget.Mcp(TrendBuckets.PgDatabaseMcpAutoPoints, TrendBuckets.PgDatabaseMaxPoints), logger, cancellationToken);
+
+    /// <summary>get_pg_server_trend under an explicit <paramref name="budget"/> (#12276): the MCP tool passes its own, the web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>.</summary>
+    internal static async Task<string> GetPgServerTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
+        ILogger? logger = null, CancellationToken cancellationToken = default)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
+        if (error != null) return error;
+
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, WebReadReach.MaxHoursFor("get_pg_server_trend"), out var windowEnd);
+        if (validation != null) return validation;
+
+        var bucketError = TrendBuckets.Resolve(hours_back, bucket_minutes, 1, budget, out var bucketMinutes);
+        if (bucketError != null) return bucketError;
+
+        try
+        {
+            var start = windowEnd.AddHours(-hours_back);
+            var points = await DarlingPgTrendReader.GetServerTrendAsync(postgres, resolved.ServerId, start, windowEnd, bucketMinutes, cancellationToken);
+
+            if (points.Count == 0)
+            {
+                var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_database_stats", cancellationToken);
+                if (gated != null)
+                {
+                    return gated;
+                }
+
+                var (samples, everCollected) = await DarlingPgDatabaseReader.GetCoverageAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, EmptyStatus(
+                    await EmptyHintsAsync(postgres, "get_pg_server_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
+                    TrendCoverageStatus(samples),
+                    TrendCoverageMessage("pg_database_stats", resolved.DisplayName, hours_back, samples, everCollected)), cancellationToken, start);
+            }
+
+            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
+                postgres, "get_pg_server_trend", resolved.ServerName, start, windowEnd, emptyAnswer: false, logger, cancellationToken);
+
+            return DarlingMcpWindowNotice.Attach(JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                hours_back,
+                bucket = TrendBuckets.Word(bucketMinutes),
+                bucket_minutes = bucketMinutes,
+                aggregate_note = TrendBuckets.AggregateNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
+                status = "ok",
+                point_count = points.Count,
+                interval_count = points.Sum(p => p.Intervals),
+                counter_reset_count = points.Count(p => p.CounterReset),
+                note = "Each database's counters are differenced on their own series and the differences summed per snapshot; a bucket's rates are its summed counts over the "
+                     + "seconds its intervals covered. counter_reset marks a bucket holding an interval where a database's counters went down or its stats_reset moved: "
+                     + "the new value is counted whole, never a negative. A database created inside the window enters the total at its second sample.",
+                points = points.Select(p => new
+                {
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
+                    transactions_per_second = p.TransactionsPerSecond is { } tps ? Math.Round(tps, 3) : (double?)null,
+                    temp_bytes_per_second = p.TempBytesPerSecond is { } tbs ? Math.Round(tbs, 1) : (double?)null,
+                    xact_commit = p.XactCommit,
+                    xact_rollback = p.XactRollback,
+                    temp_bytes = p.TempBytes,
+                    intervals = p.Intervals,
+                    counter_reset = p.CounterReset,
+                }),
+            }, McpHelpers.JsonOptions), notice);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_pg_server_trend", ex);
+        }
+    }
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_pg_checkpoint_trend"), Description("Gets a time series of PostgreSQL checkpoints from pg_write_stats, in time buckets: timed checkpoints, requested checkpoints (WAL volume forced one) and checkpoint write time in milliseconds. Differenced per interval - the raw counters are cumulative. restart is true on a bucket holding a postmaster restart, whose requested and write_ms are null. counter_reset marks a stats reset, counted whole, never a negative. status ok, empty, unavailable (collector did not run in the window) or not_collected (the engine has no source). <<GUIDE>> Gets checkpoint activity over time. checkpoints_timed fired on checkpoint_timeout, checkpoints_requested because WAL volume demanded one: a rising requested count against timed is the max_wal_size-too-small signal (a restart bucket states none), and write_ms is the time those checkpoints spent writing buffers. hours_back reaches 720 (30 days). bucket_minutes and as_of cut buckets on the same edges as get_pg_server_trend and the other bucketed trends, so two reads with the same bucket_minutes and as_of line up point for point. restart is true on a bucket holding a postmaster restart: a clean restart adds one shutdown checkpoint to the requested count and its own write time, with nothing to separate it from the workload's, so a restart bucket has no requested or write_ms figure (null, never 0, never evidence of WAL pressure) and checkpoints_timed stays. counter_reset is true where the checkpointer's counters went down or its stats_reset moved; the new value is counted whole. A figure is null, never 0, when the PostgreSQL major does not supply the column. get_pg_write_stats gives the window total and the restart list. Works on every PostgreSQL major." + McpHelpers.UtcCollectionTimeDescription)]
+    public static Task<string> GetPgCheckpointTrend(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        GetPgCheckpointTrend(postgres, server_name, hours_back, as_of, bucket_minutes,
+            TrendBudget.Mcp(TrendBuckets.PgDatabaseMcpAutoPoints, TrendBuckets.PgDatabaseMaxPoints), logger, cancellationToken);
+
+    /// <summary>get_pg_checkpoint_trend under an explicit <paramref name="budget"/> (#12276).</summary>
+    internal static async Task<string> GetPgCheckpointTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
+        ILogger? logger = null, CancellationToken cancellationToken = default)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
+        if (error != null) return error;
+
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, WebReadReach.MaxHoursFor("get_pg_checkpoint_trend"), out var windowEnd);
+        if (validation != null) return validation;
+
+        var bucketError = TrendBuckets.Resolve(hours_back, bucket_minutes, 1, budget, out var bucketMinutes);
+        if (bucketError != null) return bucketError;
+
+        try
+        {
+            var start = windowEnd.AddHours(-hours_back);
+            var points = await DarlingPgWriteStatsReader.GetPgCheckpointTrendAsync(postgres, resolved.ServerId, start, windowEnd, bucketMinutes, cancellationToken);
+
+            if (points.Count == 0)
+            {
+                var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_write_stats", cancellationToken);
+                if (gated != null)
+                {
+                    return gated;
+                }
+
+                var (samples, everCollected) = await DarlingPgWriteStatsReader.GetCoverageAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, EmptyStatus(
+                    await EmptyHintsAsync(postgres, "get_pg_checkpoint_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
+                    TrendCoverageStatus(samples),
+                    TrendCoverageMessage("pg_write_stats", resolved.DisplayName, hours_back, samples, everCollected)), cancellationToken, start);
+            }
+
+            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
+                postgres, "get_pg_checkpoint_trend", resolved.ServerName, start, windowEnd, emptyAnswer: false, logger, cancellationToken);
+
+            return DarlingMcpWindowNotice.Attach(JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                hours_back,
+                bucket = TrendBuckets.Word(bucketMinutes),
+                bucket_minutes = bucketMinutes,
+                aggregate_note = TrendBuckets.AggregateNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
+                status = "ok",
+                point_count = points.Count,
+                interval_count = points.Sum(p => p.Intervals),
+                counter_reset_count = points.Count(p => p.CounterReset),
+                restart_count = points.Count(p => p.Restart),
+                note = "Each figure is the difference between CONSECUTIVE samples, summed over the bucket. restart is true on a bucket holding a postmaster restart: the shutdown "
+                     + "checkpoint is counted as requested and adds its own write time, so that bucket's checkpoints_requested and write_ms are null (unknown, not zero). counter_reset marks a stats reset, "
+                     + "counted whole, never a negative. A figure is null where the PostgreSQL major does not supply the column.",
+                points = points.Select(p => new
+                {
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
+                    checkpoints_timed = p.CheckpointsTimed,
+                    checkpoints_requested = p.CheckpointsRequested,
+                    write_ms = p.WriteMs is { } w ? Math.Round(w, 1) : (double?)null,
+                    intervals = p.Intervals,
+                    counter_reset = p.CounterReset,
+                    restart = p.Restart,
+                }),
+            }, McpHelpers.JsonOptions), notice);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_pg_checkpoint_trend", ex);
+        }
+    }
+
+    /// <summary>The status word for a trend read that differenced nothing (#12276): <c>empty</c> when the collector ran (a sample sits in the window, so a quiet window is a true negative or too early for a second), <c>unavailable</c> when none did.</summary>
+    private static string TrendCoverageStatus(int samplesInWindow) => samplesInWindow >= 1 ? "empty" : "unavailable";
+
+    private static string TrendCoverageMessage(string collector, string displayName, int hoursBack, int samplesInWindow, bool everCollected) =>
+        samplesInWindow >= 2
+            ? $"{collector} has samples for {displayName} in the last {CountText.Plural(hoursBack, "hour")} but nothing could be differenced from them."
+            : samplesInWindow == 1
+                ? $"Only ONE {collector} snapshot exists for {displayName} in the last {CountText.Plural(hoursBack, "hour")}, and a cumulative counter needs two before it can be differenced: this is too early rather than quiet, the next collection cycle fills it."
+                : everCollected
+                    ? $"No {collector} snapshot landed for {displayName} in the last {CountText.Plural(hoursBack, "hour")}, though this server has been collected before. get_collection_health says whether the sweep is running."
+                    : $"{collector} has never been collected for {displayName}.";
 
     /// <summary>
     /// The hints an EMPTY trend answer carries (#7010): the window floor probed on the web's own source for the read, so an empty answer over a

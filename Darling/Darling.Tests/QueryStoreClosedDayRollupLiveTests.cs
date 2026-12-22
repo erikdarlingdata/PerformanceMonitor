@@ -837,6 +837,32 @@ INSERT INTO collect.query_store_interval_wide SELECT * FROM late_rows;", store.C
         Assert.Contains(QueryStoreClosedDayRollup.EdgeDaysNote, source.Describe(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #12644: a late batch gives a day that was never built an empty built row, marked for a build. When the builds have not happened by
+    /// the time the purge may have thinned the day, the mark stays, so no reader takes the empty rollup as the day's data.
+    /// </summary>
+    [Fact]
+    public async Task ADayMarkedByALateBatchAndNeverBuilt_KeepsItsMarkAtTheRetentionEdge_AndIsNotServedFromTheEmptyRollup()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #12644 placeholder live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAsync(ct);
+
+        var day = EdgeDay.AddDays(1);
+        var dayKey = DateOnly.FromDateTime(day);
+        Assert.True(QueryStoreClosedDayRollup.MayBeThinned(dayKey, TickNow, 10), "the day is outside the margin zone, so the test proves nothing");
+        Assert.True(await ScalarAsync<long>(store.Connection, IntervalSumSql, ct, ("server_id", ServerId), ("from", day), ("to", day.AddDays(1))) > 0, "the day holds no rows");
+        await QueryStoreClosedDayRollup.MarkLateDaysAsync(store.Connection, null, ServerId, [dayKey], TickNow, 30, ct);
+
+        await TickAsync(store, 10, ct);
+
+        Assert.True(await ScalarAsync<bool>(store.Connection,
+            "SELECT rebuild_needed FROM collect.query_store_closed_day_built WHERE server_id = @server_id AND day_utc = @day", ct, ("server_id", ServerId), ("day", dayKey)));
+        var served = await ServedAsync(store, EdgeDay, DataEnd, ct);
+        Assert.True(served is not null, "no other day is served, so the test proves nothing");
+        Assert.False(served!.Value.Start <= day && served.Value.End > day, "the day that was never built is served from an empty rollup");
+    }
+
     /// <summary>#9287: a day outside the margin zone is rebuilt as before, and a run of such days alone does not say "edge days".</summary>
     [Fact]
     public async Task ABuiltDayOutsideTheMarginZone_IsRebuiltFromTheIntervalTable_AndItsRunSaysNothingOfEdgeDays()

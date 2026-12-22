@@ -8,14 +8,13 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Common;
@@ -174,7 +173,7 @@ public sealed class DarlingWebEndpointsTests
     /// the parameter; without the dispatch argument the page's filter is silently ignored and shows every wait.
     /// </summary>
     [Fact]
-    public void ReadEndpoints_ActiveQueries_DeclaresWaitType()
+    public async Task ReadEndpoints_ActiveQueries_DeclaresAndReadsWaitType()
     {
         var read = DarlingWebEndpoints.CatalogDescriptors["get_active_queries"];
         Assert.Equal(
@@ -185,8 +184,41 @@ public sealed class DarlingWebEndpointsTests
         Assert.False(waitType.Required);
         Assert.Null(waitType.Default);
 
-        var source = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("Str(c, \"wait_type\"), Rows(c, \"limit\", 50), 2000, AsOf(c)", source, StringComparison.Ordinal);
+        /* The dispatch binds the filter: a declared wait_type that is never read returns every wait's rows. There is no
+           store, so only the keys asked of the query are checked. */
+        var query = new KeyRecordingQuery();
+        var context = new DefaultHttpContext();
+        context.Request.Query = query;
+        await Record.ExceptionAsync(() => DarlingWebEndpoints.BuildReadDispatch()["get_active_queries"](context, null!, null!));
+        Assert.Contains("wait_type", query.Asked);
+    }
+
+    private sealed class KeyRecordingQuery : IQueryCollection
+    {
+        public HashSet<string> Asked { get; } = new(StringComparer.Ordinal);
+
+        public Microsoft.Extensions.Primitives.StringValues this[string key]
+        {
+            get { Asked.Add(key); return default; }
+        }
+
+        public bool TryGetValue(string key, out Microsoft.Extensions.Primitives.StringValues value)
+        {
+            Asked.Add(key);
+            value = default;
+            return false;
+        }
+
+        public bool ContainsKey(string key) { Asked.Add(key); return false; }
+
+        public int Count => 0;
+
+        public ICollection<string> Keys => Array.Empty<string>();
+
+        public IEnumerator<KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>> GetEnumerator() =>
+            Enumerable.Empty<KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>>().GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /* ── response-kind mapping (the error envelope -> 500, the invalid envelope -> 400 as the body, the '{'-sniff -> 200, miss envelope -> 200) ── */
@@ -332,8 +364,7 @@ public sealed class DarlingWebEndpointsTests
     /// exactly why the tree may no longer build one: nine PostgreSQL <c>limit</c> / <c>family</c> /
     /// <c>min_severity</c> refusals wore this word and answered 500 for a typo between #3719 and #3739. They
     /// now return <c>McpHelpers.Refusal</c>'s <c>invalid</c> envelope (the next fact), and
-    /// <c>McpPayloadContractCensusTests.TheFailureWord_HasOneProducer_OnBothSkus</c> holds that <c>FormatError</c>
-    /// is the only thing that builds the failure word.</para>
+    /// <c>FormatError</c> is what builds the failure word.</para>
     /// </summary>
     [Fact]
     public void ClassifyToolResponse_TheErrorEnvelope_IsServerError()
@@ -535,9 +566,15 @@ public sealed class DarlingWebEndpointsTests
         Assert.Equal(refusal, DarlingWebEndpoints.NameWindowParameterTheCallerSent(refusal, _ => null));
         const string Data = "{\"status\":\"ok\",\"hints\":{\"parameter\":\"hours_back\"}}";
         Assert.Equal(Data, DarlingWebEndpoints.NameWindowParameterTheCallerSent(Data, k => k == "hours" ? "1" : null));
-        /* A refusal for a different parameter keeps its wording, even when it mentions hours_back. */
-        var other = McpHelpers.Refusal("baseline_hours_back", "baseline_hours_back must be greater than hours_back.");
+        /* A refusal for a parameter other than the two window ones keeps its wording. */
+        var other = McpHelpers.Refusal("limit", "limit must be greater than hours_back.");
         Assert.Equal(other, DarlingWebEndpoints.NameWindowParameterTheCallerSent(other, k => k == "hours" ? "4" : null));
+        /* #11950: a baseline_hours_back refusal keeps its parameter and its own word, but reads hours where it said hours_back. */
+        var baseline = McpHelpers.Refusal("baseline_hours_back", "baseline_hours_back must be greater than hours_back.");
+        var renamed = JsonNode.Parse(DarlingWebEndpoints.NameWindowParameterTheCallerSent(baseline, k => k == "hours" ? "4" : null))!;
+        Assert.Equal("baseline_hours_back", (string?)renamed["hints"]!["parameter"]);
+        Assert.Equal("baseline_hours_back must be greater than hours.", (string?)renamed["message"]);
+        Assert.Equal(baseline, DarlingWebEndpoints.NameWindowParameterTheCallerSent(baseline, k => k == "hours_back" ? "4" : null));
     }
 
     [Fact]
@@ -552,28 +589,24 @@ public sealed class DarlingWebEndpointsTests
     }
 
     /// <summary>
-    /// #5644 W22 source pin: the /api/read dispatch loop and /api/fleet both call the check, and every key the
-    /// dispatch reads through QueryInt/Rows/Hours is in the list. That the /api/read refusal runs before the
-    /// handler is run by ReadCacheWebEndToEndTests.ANonIntegerWindow_OnAHeavyRouteWithNoFreeSlot_Answers400AtOnce.
+    /// #5644 W22: every whole-number parameter with a catalog default is one the refusal looks at, so <c>?knob=abc</c> is
+    /// never read as that default and answered 200. The exceptions are read with OptionalInt, which refuses an unreadable
+    /// value itself. That the /api/read refusal runs before the handler is run by
+    /// ReadCacheWebEndToEndTests.ANonIntegerWindow_OnAHeavyRouteWithNoFreeSlot_Answers400AtOnce.
     /// </summary>
     [Fact]
-    public void NonIntegerParamRefusal_RunsBeforeEveryReadAndCoversEveryIntegerKnob()
+    public void EveryIntegerParameterTheCatalogDeclares_IsOneTheNonIntegerRefusalChecks()
     {
-        var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs");
+        string[] refusedByTheReadItself = ["blocked_ecid", "blocking_ecid", "request_id"];
+        var declared = DarlingWebEndpoints.CatalogDescriptors.Values
+            .SelectMany(read => read.Params)
+            .Where(p => p.Type == DarlingWebEndpoints.PHours(1).Type && p.Default is not null && !refusedByTheReadItself.Contains(p.Name))
+            .Select(p => p.Name)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
 
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, @"NonIntegerParamRefusal\(context\) is \{ \}").Count);
-
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
-            source, @"(?:QueryInt\((?:c|context), ""|Rows\(c, "")([a-z_]+)"""))
-        {
-            keys.Add(m.Groups[1].Value);
-        }
-
-        keys.Add("hours");
-        keys.Add("hours_back");
-        Assert.NotEmpty(keys);
-        Assert.All(keys, k => Assert.Contains(k, DarlingWebEndpoints.IntegerQueryKeys));
+        Assert.Contains("hours", declared);
+        Assert.Empty(declared.Except(DarlingWebEndpoints.IntegerQueryKeys));
     }
 
     [Theory]
@@ -816,7 +849,8 @@ public sealed class DarlingWebEndpointsTests
 
         var fired = Assert.IsType<JsonObject>(array[0]);
         Assert.True(fired.ContainsKey("last_fired"));
-        Assert.Equal(firedAt, fired["last_fired"]!.GetValue<DateTime>());
+        /* #11922: the instant is text that ends in Z, so a client reads it as UTC. */
+        Assert.Equal(firedAt.ToString("o"), fired["last_fired"]!.GetValue<string>());
 
         // The key is ALWAYS present (a stable wire shape) — a never-fired rule carries JSON null, not an absent key.
         var never = Assert.IsType<JsonObject>(array[1]);
@@ -871,49 +905,27 @@ public sealed class DarlingWebEndpointsTests
         Assert.Null(DarlingWebEndpoints.FleetParamRefusal(hours, worstCount, k => k == "hours" ? hours.ToString() : null));
     }
 
-    /// <summary>The /api/fleet route runs that refusal before it reads, and no longer clamps the window or the count.</summary>
-    [Fact]
-    public void FleetRoute_RefusesBeforeReading_AndDoesNotClamp()
+    /// <summary>
+    /// #5644: /api/fleet refuses a window or count it would otherwise answer for a different one. The store is
+    /// unreachable, so a 400 is an answer given before any read.
+    /// </summary>
+    [Theory(Timeout = 60_000)]
+    [InlineData("?hours=100000", "hours")]
+    [InlineData("?hours=abc", "hours")]
+    [InlineData("?worst_count=-1", "worst_count")]
+    public async Task ApiFleet_RefusesAWindowOrCountItWouldHaveToChange(string query, string parameter)
     {
-        var source = ReadSource(WebEndpointsSourcePath);
-        var start = source.IndexOf("app.MapGet(\"/api/fleet\"", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the /api/fleet route has moved; update this pin.");
-        var end = source.IndexOf("app.MapGet(", start + 10, StringComparison.Ordinal);
-        var route = source[start..end];
+        var (app, postgres) = await ReadCacheWebEndToEndTests.BuildServer(
+            new ReadAdmission(new TimerTimeProvider(), ReadAdmission.DefaultWaitCap, null, 2), new ReadLatencyAccumulator());
+        await using var _app = app;
+        await using var _postgres = postgres;
+        using var client = app.GetTestServer().CreateClient();
 
-        Assert.Contains("FleetParamRefusal(", route, StringComparison.Ordinal);
-        Assert.DoesNotContain("Math.Clamp", route, StringComparison.Ordinal);
-        Assert.DoesNotContain("Math.Max", route, StringComparison.Ordinal);
-        Assert.True(
-            route.IndexOf("FleetParamRefusal(", StringComparison.Ordinal) < route.IndexOf("GetFleetOverviewAsync", StringComparison.Ordinal),
-            "the refusal must come before the read");
-    }
+        using var response = await client.GetAsync("/api/fleet" + query, TestContext.Current.CancellationToken);
 
-    private static string ReadSource(string relative)
-    {
-        var path = Path.Combine(RepoRoot(), relative);
-
-        Assert.True(File.Exists(path), $"#4198 scan target not found: {path}");
-
-        return RepoFile.ReadRepoFile(relative);
-    }
-
-    private const string WebEndpointsSourcePath =
-        "Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs";
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
+        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!;
+        Assert.Equal(parameter, (string?)body["hints"]!["parameter"]);
     }
 
     /* ---- #5245: a single-value query key sent more than once is refused, never read as the joined "a,b" ---- */

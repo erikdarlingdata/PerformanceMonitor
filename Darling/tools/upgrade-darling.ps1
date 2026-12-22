@@ -3265,6 +3265,97 @@ function Set-DarlingServiceQuotedPath([string]$name, [string]$exePath) {
     return $true
 }
 
+# #12009: whether the service already has recovery actions of any kind, read from its FailureActions registry value, the bytes SCM
+# keeps: a 20-byte header (reset period, reboot message, command, action count, offset of the actions), then a type and a delay for
+# each action, type 0 being no action. Not read from the text of sc.exe qfailure, which is translated. The read is a parameter so a
+# test can stand in for the machine. Kept byte-identical in install-darling.ps1 and upgrade-darling.ps1.
+function Test-DarlingServiceHasRecoveryActions([string]$name, [scriptblock]$ReadBytes = $null) {
+    if (-not $ReadBytes) {
+        $ReadBytes = { param($n) (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name FailureActions -ErrorAction SilentlyContinue).FailureActions }
+    }
+    $bytes = [byte[]]@(& $ReadBytes $name)
+    if ($bytes.Length -lt 28) { return $false }
+    $count = [BitConverter]::ToInt32($bytes, 12)
+    $offset = [BitConverter]::ToInt32($bytes, 16)
+    for ($i = 0; $i -lt $count; $i++) {
+        $at = $offset + (8 * $i)
+        if ($at + 8 -gt $bytes.Length) { break }
+        if ([BitConverter]::ToInt32($bytes, $at) -ne 0) { return $true }
+    }
+    return $false
+}
+
+# #12009: the service restarts itself after its process dies without reporting a stop (killed, crashed): restart after 60 seconds on
+# the first, second and every later failure, the failure count reset after one day (86400 seconds). sc.exe failure sets the actions
+# only: the flag that would also run them when the service stops with an error it reported itself is left off, so a normal stop, or
+# a start the service refuses on purpose, never loops. A service that already has recovery actions (an administrator's own, or these
+# from an earlier run) is left as it is. A failure to set them is a warning, never a failed install. Returns $true when the service
+# ends with recovery actions. The check and the sc.exe call are parameters so a test can stand in for the machine. Kept
+# byte-identical in install-darling.ps1 and upgrade-darling.ps1.
+function Set-DarlingServiceRecovery([string]$name, [scriptblock]$HasActions = $null, [scriptblock]$RunSc = $null) {
+    try {
+        if (-not $HasActions) { $HasActions = { param($n) Test-DarlingServiceHasRecoveryActions $n } }
+        if (-not $RunSc) { $RunSc = { param($scArgs) $null = & "$env:SystemRoot\System32\sc.exe" $scArgs 2>&1; $LASTEXITCODE } }
+        if (& $HasActions $name) {
+            Write-Host "Left the recovery actions of '$name' as they are: it already has some."
+            return $true
+        }
+        $scArgs = @('failure', $name, 'reset=', '86400', 'actions=', 'restart/60000/restart/60000/restart/60000')
+        $exitCode = @(& $RunSc $scArgs)[-1]
+        if ($exitCode -ne 0) {
+            Write-Host "WARNING: could not set the recovery actions of '$name' (sc.exe exit $exitCode), so Windows will not restart the service if its process dies. To set them: sc.exe failure `"$name`" reset= 86400 actions= restart/60000/restart/60000/restart/60000" -ForegroundColor Yellow
+            return $false
+        }
+        Write-Host "Set the recovery actions of '$name': Windows restarts the service 60 seconds after its process dies without a stop (the count resets after one day). A normal stop does not restart it."
+        return $true
+    }
+    catch {
+        Write-Host "WARNING: could not set the recovery actions of '$name' ($($_.Exception.Message)), so Windows will not restart the service if its process dies." -ForegroundColor Yellow
+        return $false
+    }
+}
+
+# #12009: stops the PostgreSQL left running from THIS install's own runtime folder after the service stopped, which a service that
+# did not stop it (its own process died first, or an older build adopted it) leaves behind. Only processes whose program is under
+# $RuntimeFolder count, so a postgres.exe from anywhere else is never looked at, and the stop is that runtime's pg_ctl stop for the
+# one store at $DataDirectory, never a kill by name. It waits a bounded time for the processes to go. Says what it did, and returns
+# 'none' (nothing of this install was running), 'stopped' or 'remaining' (still running, or pg_ctl could not be run). The process
+# list and the pg_ctl call are parameters so a test can stand in for the machine. Kept byte-identical in upgrade-darling.ps1 and
+# uninstall-darling.ps1.
+function Stop-DarlingLeftoverStore([string]$RuntimeFolder, [string]$DataDirectory, [int]$WaitSeconds = 60, [scriptblock]$GetProcesses = $null, [scriptblock]$RunPgCtl = $null) {
+    if (-not $GetProcesses) {
+        $GetProcesses = { @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'postgres.exe'" -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; Path = $_.ExecutablePath } }) }
+    }
+    # 'Continue' for the call: under 'Stop' Windows PowerShell 5.1 turns a line pg_ctl writes to stderr into a terminating error, and
+    # the wait below would never run for a server that is on its way out.
+    if (-not $RunPgCtl) { $RunPgCtl = { param($exe, $pgArgs) $ErrorActionPreference = 'Continue'; & $exe $pgArgs 2>&1 | ForEach-Object { Write-Host "  $_" }; $LASTEXITCODE } }
+    $prefix = [System.IO.Path]::GetFullPath($RuntimeFolder).TrimEnd('\') + '\'
+    $own = { @(& $GetProcesses | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path)).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }) }
+    $running = @(& $own)
+    if ($running.Count -eq 0) { return 'none' }
+    Write-Host "PostgreSQL from this install's own runtime is still running ($($running.Count) process(es)), which the service did not stop. Stopping the store at $DataDirectory with pg_ctl stop -m fast..."
+    $pgCtl = Join-Path $prefix 'pgsql\bin\pg_ctl.exe'
+    $stopped = $false
+    try {
+        if (-not (Test-Path -LiteralPath $pgCtl)) { throw "$pgCtl does not exist" }
+        $exitCode = @(& $RunPgCtl $pgCtl @('stop', '-D', $DataDirectory, '-m', 'fast', '-w', '-t', "$WaitSeconds"))[-1]
+        if ($exitCode -ne 0) { Write-Host "pg_ctl stop exited with $exitCode." -ForegroundColor Yellow }
+        $deadline = (Get-Date).AddSeconds($WaitSeconds)
+        while ((Get-Date) -lt $deadline) {
+            if (@(& $own).Count -eq 0) { $stopped = $true; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $stopped) { $stopped = (@(& $own).Count -eq 0) }
+    }
+    catch { Write-Host "Could not run pg_ctl stop ($($_.Exception.Message))." -ForegroundColor Yellow }
+    if ($stopped) {
+        Write-Host 'The PostgreSQL left running from this install is stopped.'
+        return 'stopped'
+    }
+    Write-Host "WARNING: PostgreSQL from this install is still running. Stop it by hand, then run this script again: & `"$pgCtl`" stop -D `"$DataDirectory`" -m fast -w" -ForegroundColor Yellow
+    return 'remaining'
+}
+
 # #11703: SCM waits this long after SERVICE_CONTROL_PRESHUTDOWN for the service to report STOPPED, and the service stops the
 # managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 155000 ms: the
 # service's host shutdown timeout of 140 seconds (the worker's drains and flushes, up to 50, and the store's pg_ctl stop, up to 90;
@@ -4979,6 +5070,17 @@ Good "Service is stopped."
 # the service spawned has actually finished exiting - so this gives one a bounded window to finish before
 # treating its presence as the interesting case. -SkipStopGuard skips the wait along with the refusal it
 # exists to avoid, same as it always has.
+# #12009: the service is stopped, so a postmaster still running from this install's own pg-runtime was left by a service process
+# that died before it could stop it, or was adopted by a build from before the service owned its stop. Neither the service's stop
+# nor a wait ends it, and it holds the runtime folder the copy below replaces. It is stopped here with that runtime's own pg_ctl
+# stop for this store only: the same fast shutdown the service runs, bounded, and only after the service is down. Nothing is
+# killed by name, and a postgres.exe from another folder is not looked at. Nothing has been copied yet, so a store that will not
+# stop leaves the install intact and the refusal below says what to do.
+$leftoverStore = 'none'
+$upgradeDataDirectory = Get-DarlingDataDirectory $configPath
+if ($upgradeDataDirectory) {
+    $leftoverStore = Stop-DarlingLeftoverStore (Join-Path $InstallRoot 'pg-runtime') $upgradeDataDirectory
+}
 if (-not $SkipStopGuard) {
     Wait-DarlingInstallTreeClear $InstallRoot $script:InstallTreeClearWaitSeconds $script:InstallTreeClearPollSeconds | Out-Null
 }
@@ -4993,7 +5095,12 @@ if ($stillHolding.Count -gt 0 -and -not $SkipStopGuard) {
     $script:UpgradeStopCheck = 'blocked: ' + ($names -join ', ')
     Note "The service is stopped, but processes are STILL running out of the install tree:"
     foreach ($name in $names) { Note "  $name" }
-    Fail "Nothing has been copied, so the install is intact - but the service is now STOPPED. Either close these and re-run (safe, and it will reuse the backup it is about to take), or abandon the upgrade with: Start-Service '$serviceName'. Do NOT kill anything under $InstallRoot\pg-runtime - that is the bundled PostgreSQL and killing it takes the store down; give a postmaster that outlived the stop a few seconds and re-run."
+    if ($leftoverStore -eq 'remaining') {
+        # The PostgreSQL is this install's own and its pg_ctl stop above did not end it. Waiting does not clear it, and neither does
+        # starting the service when the installed build is the one that adopted it: that build never stops what it did not start.
+        Fail "Nothing has been copied, so the install is intact - but the service is now STOPPED. This install's own PostgreSQL (under $InstallRoot\pg-runtime) is still running and the stop this script ran for it did not end it, which waiting does not change. Stop it by hand, then run this script again: & `"$InstallRoot\pg-runtime\pgsql\bin\pg_ctl.exe`" stop -D `"$upgradeDataDirectory`" -m fast -w. Or abandon the upgrade with: Start-Service '$serviceName'. Do NOT kill anything under $InstallRoot\pg-runtime - that takes the store down uncleanly."
+    }
+    Fail "Nothing has been copied, so the install is intact - but the service is now STOPPED. Either close these and re-run (safe, and it will reuse the backup it is about to take), or abandon the upgrade with: Start-Service '$serviceName'. Do NOT kill anything under $InstallRoot\pg-runtime - that is the bundled PostgreSQL and killing it takes the store down."
 }
 
 # ============================ lock the install tree (#4034) ============================
@@ -5384,6 +5491,10 @@ if (Set-DarlingServiceQuotedPath $serviceName (Join-Path $InstallRoot $serviceEx
 if (Set-DarlingPreshutdownTimeout $serviceName 155000) {
     Good "Set the preshutdown time-out of '$serviceName' to 155000 ms."
 }
+
+# #12009: a service registered before this release has no recovery actions. Same call as install-darling.ps1. A service that has
+# some keeps them, and a failure is a warning.
+$null = Set-DarlingServiceRecovery $serviceName
 
 # ============================ the store folder ============================
 #

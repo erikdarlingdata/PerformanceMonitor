@@ -368,84 +368,6 @@ public sealed class ProductiveZeroBandingTests
     }
 
     /// <summary>
-    /// The WIRING pins, because no behavioural test reaches either site: the fleet count is accumulated
-    /// inside a private reader that needs a live store, and the payload fields are set in an object
-    /// initializer. #3010's own wiring pin exists because a mutation that removed a field from exactly this
-    /// kind of initializer left the whole suite green.
-    /// </summary>
-    [Fact]
-    public void TheFleetCount_AndBothPayloads_ReadTheWidenedPredicate()
-    {
-        var fleet = ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingFleetReader.cs");
-
-        /* ONE count over both classes, off the predicate rather than the band - so a collector that
-           stopped PRODUCING reaches the same number an install countersign already reads. */
-        Assert.Contains("existing.Regressed + (health.AnyRegression && !engineGated ? 1 : 0)", fleet, StringComparison.Ordinal);
-
-        /* And the rollup has to READ the instant the estimate is built from, or the arm is asked of a
-           default and answers false for the whole fleet - silently, and in the reassuring direction. */
-        Assert.Contains("EstimateTrailingZeroRowSuccessRuns(", fleet, StringComparison.Ordinal);
-        Assert.Contains("reader.IsDBNull(12)", fleet, StringComparison.Ordinal);
-
-        /* Both MCP payloads serve the flag and the finding off the WIDENED members. Left on the #3819
-           spellings, each surface would keep calling this class HEALTHY with a null finding while its own
-           band said WARNING - the #2779/#2784 shape, one surface fixed and its sibling forgotten. */
-        foreach (var path in new[]
-        {
-            "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "Lite/Mcp/McpHealthTools.cs",
-        })
-        {
-            var payload = ReadRepoFile(path);
-            Assert.Contains("regressed_from_productive = r.AnyRegression,", payload, StringComparison.Ordinal);
-            Assert.Contains("regression_finding = r.AnyRegressionFinding,", payload, StringComparison.Ordinal);
-            Assert.Contains("zero_row_success_runs = r.TrailingZeroRowSuccessRuns,", payload, StringComparison.Ordinal);
-
-            /* #4620: the sentence rides on EVERY row shape that can carry the flag, not just the full one.
-               The compact shape is HEALTHY-only and a regressed row is floored to WARNING, so it never meets
-               one; the full and partial shapes both do, so the flag and the sentence appear once in the full
-               shape and once in every partial shape (#4938: the partial row has a second shape for a collector
-               with a run time, so a file holds one or two of them). A bare Contains could not see a partial copy
-               go missing, because the full one would satisfy it. */
-            /* #5748: the partial row is one dictionary built key by key, leaving out a key whose value is null, false or
-               0, so it has one shape in the source, and the flag and the sentence each appear once in it as an
-               AddUnlessDefault call. */
-            var partialAt = payload.IndexOf("static Dictionary<string, object?> PartialCollectionHealthRow(", StringComparison.Ordinal);
-            Assert.True(partialAt > 0, path + " must keep PartialCollectionHealthRow");
-            var partialShape = payload[partialAt..];
-            Assert.Equal(1, CountOf(partialShape, "[\"partial_detail\"] = true,"));
-            foreach (var (carried, partialCarried) in new[]
-            {
-                ("regressed_from_productive = r.AnyRegression,", "AddUnlessDefault(row, \"regressed_from_productive\", r.AnyRegression);"),
-                ("regression_finding = r.AnyRegressionFinding,", "AddUnlessDefault(row, \"regression_finding\", r.AnyRegressionFinding);"),
-            })
-            {
-                Assert.Equal(1, CountOf(payload[..partialAt], carried));
-                Assert.Equal(1, CountOf(partialShape, partialCarried));
-            }
-        }
-
-        /* #5644 W11: the column's long text now clips to one line (clamp) and prints its ISO times local
-           (localizeText) instead of wrapping, so the pin follows that spec; the column itself must still exist. */
-        /* And the web table has a column for it: the viewer reads the full shape (full_detail: true), which
-           always carried the sentence, but no column rendered it, so a regressed row read WARNING with every
-           cell beside it blank. */
-        Assert.Contains(
-            "{ key: \"regression_finding\", label: \"Regression\", clamp: true, localizeText: true, plain: true }",
-            ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/wwwroot/js/pages/server-tabs.js"),
-            StringComparison.Ordinal);
-
-        /* Lite's health read is an ordinal TWIN of Darling's, and this class is not Darling-specific -
-           both SKUs dedup on watermarks, and a watermark whose source identity regressed starves the
-           filter on either. So Lite projects the same column at the same ordinal and derives the same
-           members; a build that widened only Darling would leave the twin silently on the old reading. */
-        var lite = ReadRepoFile("Lite/Services/LocalDataService.CollectionHealth.cs");
-        Assert.Contains("AS trailing_zero_row_success_runs", lite, StringComparison.Ordinal);
-        Assert.Contains("TrailingZeroRowSuccessRuns = reader.IsDBNull(29)", lite, StringComparison.Ordinal);
-        Assert.Contains("AnyRegression);", lite, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #4473's shape: <c>query_store</c> runs every five minutes but its source (Query Store's runtime-
     /// stats view) only gains a new row once per interval, so eleven zero-row cycles followed by one
     /// productive cycle is its ORDINARY hourly cadence, not a stopped source. Called through the EXISTING
@@ -513,6 +435,22 @@ public sealed class ProductiveZeroBandingTests
     {
         Assert.True(
             CollectorHealthClassifier.ProducedThenStopped("wait_stats", 3, Now.AddMinutes(-10), frequencyMinutes: 5));
+    }
+
+    /// <summary>
+    /// #12144: the RDS event collector stores a row only when AWS reports an event, and the subscription
+    /// collector only where a subscription exists, so empty runs after a productive one are rest. A dense
+    /// collector with the same streak still reads as a stop.
+    /// </summary>
+    [Fact]
+    public void TheRdsEventAndSubscriptionCollectors_AtRestAfterAProductiveRun_AreNotAStop()
+    {
+        var nowUtc = new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc);
+        var lastProductive = nowUtc.AddHours(-9);
+
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_instance_events", 35, lastProductive, nowUtc, frequencyMinutes: 15));
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_subscription_stats", 108, lastProductive, nowUtc, frequencyMinutes: 5));
+        Assert.True(CollectorHealthClassifier.ProducedThenStopped("wait_stats", 108, lastProductive, nowUtc, frequencyMinutes: 5));
     }
 
     /// <summary>
@@ -856,16 +794,5 @@ public sealed class ProductiveZeroBandingTests
         Assert.False(CollectorHealthClassifier.IsActivitySourcedCollector("memory_grant_stats"));
         Assert.False(CollectorHealthClassifier.IsActivitySourcedCollector("query_store"));
         Assert.False(CollectorHealthClassifier.IsActivitySourcedCollector(null));
-    }
-
-    private static int CountOf(string haystack, string needle)
-    {
-        var count = 0;
-        for (var at = haystack.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = haystack.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 }

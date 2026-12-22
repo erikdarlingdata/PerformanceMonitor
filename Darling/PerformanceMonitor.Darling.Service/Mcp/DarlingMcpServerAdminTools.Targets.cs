@@ -22,16 +22,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Over MCP, a registration that a person scoped a route to is kept where it connects (#6281): a notification route with an
-/// agent setting scoped to a server id, or to a tag, covers that registration, so a second registration of the same machine
-/// (another database or read-only intent, which hash to a new id) would sit outside the route. <c>add_servers</c> over MCP
-/// therefore refuses an entry whose machine (engine, host and port) is held, under a different storage name, by a
-/// registration (removed ones included) that has such a scoped route. Without one the entry is added as before. A route with
-/// no scope applies to every server, so it never counts. The same storage name is not refused here: it is the existing
-/// duplicate answer, or the re-use of a removed registration's own id.
-/// <para>The host text alone cannot tell that two names reach one machine (a short name and its full domain name, a name and its
-/// address), so once the add or edit has connected, the name the server reports for itself (#6285) is compared with the name
-/// collected for each registration, and a match refuses just as the text match does. The text match stays: the identity adds to it.</para>
+/// #6281: <c>add_servers</c> over MCP refuses an entry whose machine (engine, host and port) is held, under a different storage name, by a
+/// registration (removed ones included) that a notification route with an agent setting is scoped to by server id or tag, because a second
+/// registration of the same machine hashes to a new id and would sit outside the route. A route with no scope never counts. The same storage
+/// name is the existing duplicate answer.
+/// <para>Host text cannot tell that two names reach one machine, so once connected, the name the server reports for itself (#6285) is compared too.</para>
 /// </summary>
 public sealed partial class DarlingMcpServerAdminTools
 {
@@ -41,9 +36,8 @@ public sealed partial class DarlingMcpServerAdminTools
         string? Identity = null);
 
     /// <summary>
-    /// The machine and instance a SQL Server reports for itself (<c>SERVERPROPERTY('ServerName')</c>), as one comparable key, or
-    /// null when there is none to compare (#6285). Case is folded. An Azure SQL Database names no machine of its own, so it has
-    /// none (edition 5). Resolved IP addresses are never compared: Azure SQL Database logical servers share gateway addresses.
+    /// The machine and instance a SQL Server reports for itself (<c>SERVERPROPERTY('ServerName')</c>) as a case-folded key, or null when there is
+    /// none (#6285). An Azure SQL Database (edition 5) names no machine. Resolved IPs are never compared: logical servers share gateway addresses.
     /// </summary>
     internal static string? MachineIdentityOf(string? serverName, int engineEdition)
     {
@@ -74,56 +68,27 @@ public sealed partial class DarlingMcpServerAdminTools
     /// <summary>A check a write runs inside its own transaction, after the identity lock (#6281): non-null is the refusal text.</summary>
     internal delegate Task<string?> HeldCheck(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken);
 
-    private const int DefaultSqlServerPort = 1433;
     private const int DefaultPostgresPort = 5432;
 
     /// <summary>
-    /// What one engine instance is, with the spellings of it folded together (#6281): case, a trailing dot on the host, a
-    /// <c>tcp:</c> prefix, a <c>host,port</c> spelling (the port is taken from it when the port field is empty),
-    /// <c>host\MSSQLSERVER</c> (the default instance, so the same as <c>host</c>) and an explicit default port (1433, or
-    /// 5432 for PostgreSQL) all give one key. A named instance with no port stays apart from the default instance. Only the
-    /// text is folded: a short name and its full domain name, or a name and its address, are different keys (#6285).
+    /// What one engine instance is, with spellings folded together (#6281): case, a trailing dot, a <c>tcp:</c> prefix, <c>host,port</c> (the port is taken
+    /// from it when the port field is empty), <c>host\MSSQLSERVER</c> and an explicit default port (1433, or 5432 for PostgreSQL). A named instance with
+    /// no port stays apart from the default. Only text is folded: a short name and its full domain name are different keys (#6285).
     /// </summary>
     internal static string MachineKeyOf(string host, string? engine, int port)
     {
-        var postgres = ServerIdHelper.BuildStorageName("h", null, false, engine) != "h";
-        var name = host.Trim();
-        var instance = "";
-        if (!postgres)
+        if (ServerIdHelper.BuildStorageName("h", null, false, engine) == "h")
         {
-            if (name.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
-            {
-                name = name.Substring(4).TrimStart();
-            }
-
-            var comma = name.LastIndexOf(',');
-            if (comma >= 0
-                && int.TryParse(name.Substring(comma + 1).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var spelled)
-                && spelled is > 0 and <= 65535)
-            {
-                port = port > 0 ? port : spelled;
-                name = name.Substring(0, comma);
-            }
-
-            var slash = name.IndexOf('\\');
-            if (slash >= 0)
-            {
-                instance = name.Substring(slash + 1).Trim();
-                name = name.Substring(0, slash);
-                if (string.Equals(instance, "MSSQLSERVER", StringComparison.OrdinalIgnoreCase))
-                {
-                    instance = "";
-                }
-            }
+            return "sql|" + ServerHostSetting.SqlMachineKey(host, port);
         }
 
-        name = name.Trim().TrimEnd('.');
-        if (port <= 0 && instance.Length == 0)
+        var name = host.Trim().TrimEnd('.');
+        if (port <= 0)
         {
-            port = postgres ? DefaultPostgresPort : DefaultSqlServerPort;
+            port = DefaultPostgresPort;
         }
 
-        return string.Create(CultureInfo.InvariantCulture, $"{(postgres ? "pg" : "sql")}|{name.ToLowerInvariant()}\\{instance.ToLowerInvariant()}|{port}");
+        return string.Create(CultureInfo.InvariantCulture, $"pg|{name.ToLowerInvariant()}\\|{port}");
     }
 
     /// <summary>True when <paramref name="held"/> is a registration of the machine <paramref name="entry"/> names, under any
@@ -183,14 +148,10 @@ public sealed partial class DarlingMcpServerAdminTools
             : portTail && string.Equals(MachineKeyOf(hostToken, null, port), wanted, StringComparison.Ordinal);
     }
 
-    /// <summary>The refusal for an entry whose machine another registration holds while a route with an agent setting is
-    /// scoped to that registration, or null. <paramref name="scopedRoute"/> is the shared lookup edit_server uses.
-    /// <paramref name="exceptServerId"/> is the registration an edit changes: it is not held against its own new address.
-    /// <paramref name="probedIdentity"/> is what the server the add or edit connected to reports for itself (#6285), or null before
-    /// the connection or when none was read: the text match applies either way, the identity match only when it is given.
-    /// <paramref name="textMatch"/> is false for an edit that does not move the registration's address (a change to another connection
-    /// field): then only the identity can refuse, and not when the server still reports the identity this registration already had,
-    /// because the machine did not change.</summary>
+    /// <summary>The refusal for an entry whose machine another registration holds while a route with an agent setting is scoped to it, or null.
+    /// <paramref name="exceptServerId"/> is the registration an edit changes, not held against its own new address.
+    /// <paramref name="probedIdentity"/> is what the connected server reports for itself (#6285), or null. <paramref name="textMatch"/> is false for an
+    /// edit that does not move the address: then only the identity can refuse, and not when it equals the registration's existing identity.</summary>
     internal static async Task<string?> TargetHeldRefusalAsync(
         IReadOnlyList<RegisteredTarget> held, ParsedServerEntry entry,
         Func<int, CancellationToken, Task<int?>> scopedRoute, CancellationToken cancellationToken, int? exceptServerId = null, bool forEdit = false,

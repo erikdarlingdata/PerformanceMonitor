@@ -11,29 +11,16 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V323 (#9960): the hourly sample-count hierarchical continuous aggregates over <c>collect.query_stats_interval_hourly</c> and
-/// <c>collect.procedure_stats_interval_hourly</c>. Each child holds one row per (server_id, server_name, hour): the hour's
-/// <c>sum(sample_count)</c> over its parent's rows. <see cref="IntervalRollupCountGuard"/> reads it for the hours it has materialized, so the
-/// guard's rollup half reads about one row per (server, hour) there instead of every rollup row of the window.
-///
-/// <para><b>Shape.</b> Hierarchical from the interval hourly, the way <c>query_stats_interval_daily</c> and <c>procedure_stats_interval_daily</c>
-/// are: <c>WITH (timescaledb.continuous)</c> over the parent, <c>WITH NO DATA</c>, TimescaleDB's own group indexes. The daily tier names no
-/// <c>materialized_only</c> option and takes TimescaleDB's default, which is true. The child names it, so a store whose default differs still
-/// holds a materialized-only child, the same as its parent.</para>
-///
-/// <para><b>Created empty, filled by its refresh.</b> The rung creates each child <c>WITH NO DATA</c>, which is catalog-only and reads no row,
-/// and only where its parent is a continuous aggregate. A store without TimescaleDB has no interval rollup and no guard, so the rung creates
-/// nothing there. A fresh TimescaleDB store reaches the rung before the service creates the parents, so the rung creates nothing there either and
-/// the ensure sweep that runs after the ladder creates the children after their parents (<see cref="TimescaleSupport.OffGridAggregates"/>). The
-/// child's refresh policy (<see cref="AddQueryStatsRefreshPolicySql"/>) fills it over its parent's own refresh window.</para>
-///
-/// <para><b>Refresh slot.</b> Each child refreshes at a fixed minute of the hour after its parent's slot on the phase grid: the query_stats
-/// child at <see cref="QueryStatsRefreshMinute"/>, after <c>query_stats_interval_hourly</c> at :07, and the procedure_stats child at
-/// <see cref="ProcedureStatsRefreshMinute"/>, after <c>procedure_stats_interval_hourly</c> at :00. Both sit past the light band's last minute and
-/// before the heaviest refresh, on minutes no grid refresh and no compression policy takes.</para>
-///
-/// <para><b>Retention.</b> <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's. Each child is a leaf: nothing is built from it
-/// and its one reader is the guard, whose window starts inside raw's retention.</para>
+/// V323 (#9960): hourly sample-count hierarchical continuous aggregates over <c>collect.query_stats_interval_hourly</c> and
+/// <c>collect.procedure_stats_interval_hourly</c>, one row per (server, hour), so <see cref="IntervalRollupCountGuard"/> reads
+/// few rows.
+/// <para><c>materialized_only</c> is named so a store with a different default still matches its parent.</para>
+/// <para>The rung creates a child only where its parent is a continuous aggregate. A fresh TimescaleDB store runs the rung
+/// before the parents exist, so the ensure sweep after the ladder creates the children
+/// (<see cref="TimescaleSupport.OffGridAggregates"/>).</para>
+/// <para>Refresh runs at a fixed minute after the parent's slot (<see cref="QueryStatsRefreshMinute"/>,
+/// <see cref="ProcedureStatsRefreshMinute"/>) on minutes no other grid refresh or compression policy uses.
+/// Retention matches the parent (<see cref="TimescaleSupport.HourlyRetentionInterval"/>). Only the guard reads them.</para>
 /// </summary>
 public static class IntervalHourlySampleCounts
 {
@@ -110,9 +97,8 @@ WITH NO DATA";
     };
 
     /// <summary>
-    /// The rung's text. Each child is created only when its parent is a continuous aggregate in <c>collect</c>, read from
-    /// <c>timescaledb_information.continuous_aggregates</c> through <c>EXECUTE</c> so the reference is parsed only on a store that has the
-    /// extension. Anywhere else the rung does nothing. Idempotent.
+    /// The rung's text. Each child is created only when its parent is a continuous aggregate in <c>collect</c>, read
+    /// through <c>EXECUTE</c> so the TimescaleDB catalog is parsed only on a store that has the extension. Idempotent.
     /// </summary>
     public static readonly string MigrationSql = BuildMigrationSql();
 

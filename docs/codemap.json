@@ -54,7 +54,7 @@
       "start_here": [
         {
           "note": "The numbered migration list. The newest rung is at the end of Scripts.",
-          "path": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs"
+          "path": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs"
         },
         {
           "note": "Builds the collector tables for migration 1 and later table changes.",
@@ -365,8 +365,10 @@
       "name": "Tools",
       "projects": [
         "Darling/tools/generate-ladder-fixture/generate-ladder-fixture.csproj",
+        "tools/CheckpointTruncationRepro/CheckpointTruncationRepro.csproj",
         "tools/CompactionRepro/CompactionRepro.csproj",
         "tools/SliceRepairRepro/SliceRepairRepro.csproj",
+        "tools/comment-sweep/CommentSweepGuard.csproj",
         "tools/ui-smoke-wpf/UiSmokeWpf.csproj",
         "tools/ui-smoke-wpf/walk/UiWalk.csproj"
       ],
@@ -467,6 +469,23 @@
       ]
     },
     {
+      "file": ".github/workflows/codeql.yml",
+      "name": "CodeQL",
+      "triggers": [
+        "pull_request",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    {
+      "file": ".github/workflows/darling-explore.yml",
+      "name": "Darling dashboard exploration",
+      "triggers": [
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    {
       "file": ".github/workflows/darling-helm-release.yml",
       "name": "Darling Helm release",
       "triggers": [
@@ -477,6 +496,15 @@
     {
       "file": ".github/workflows/darling-helm.yml",
       "name": "Darling Helm chart",
+      "triggers": [
+        "pull_request",
+        "workflow_call",
+        "workflow_dispatch"
+      ]
+    },
+    {
+      "file": ".github/workflows/darling-installed-package.yml",
+      "name": "Darling installed package",
       "triggers": [
         "pull_request",
         "workflow_call",
@@ -539,6 +567,14 @@
       "name": "Description drift",
       "triggers": [
         "pull_request"
+      ]
+    },
+    {
+      "file": ".github/workflows/desktop-upgrade.yml",
+      "name": "Desktop upgrade",
+      "triggers": [
+        "pull_request",
+        "workflow_call"
       ]
     },
     {
@@ -624,7 +660,7 @@
       ]
     }
   ],
-  "generated_from": "09e3e5995",
+  "generated_from": "24add4b4f0",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -639,6 +675,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIncidentActionTools.cs",
       "name": "analyze_now",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPlanTools.cs",
+      "name": "analyze_pg_plan",
       "product": "Darling"
     },
     {
@@ -727,6 +768,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPlanTools.cs",
+      "name": "compare_pg_plans",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.Corrections.cs",
       "name": "correct_investigation_report",
       "product": "Darling"
@@ -747,7 +793,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.MuteRules.cs",
       "name": "create_mute_rule",
       "product": "Darling"
     },
@@ -802,12 +848,12 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.MuteRules.cs",
       "name": "delete_mute_rule",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.Routes.cs",
       "name": "delete_notification_route",
       "product": "Darling"
     },
@@ -947,7 +993,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.Settings.cs",
       "name": "get_alert_settings",
       "product": "Darling"
     },
@@ -977,7 +1023,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.Blocking.cs",
       "name": "get_blocking_stats",
       "product": "Darling"
     },
@@ -1002,12 +1048,12 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.CollectionHealth.cs",
       "name": "get_collection_health",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.CollectionLog.cs",
       "name": "get_collection_log",
       "product": "Darling"
     },
@@ -1057,12 +1103,12 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_cpu_utilization",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.Blocking.cs",
       "name": "get_current_waits_trend",
       "product": "Darling"
     },
@@ -1147,7 +1193,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_file_io_stats",
       "product": "Darling"
     },
@@ -1292,7 +1338,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_memory_clerks",
       "product": "Darling"
     },
@@ -1307,7 +1353,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_memory_stats",
       "product": "Darling"
     },
@@ -1322,7 +1368,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.Routes.cs",
       "name": "get_notification_routes",
       "product": "Darling"
     },
@@ -1352,7 +1398,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_perfmon_stats",
       "product": "Darling"
     },
@@ -1372,6 +1418,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgAutovacuumWorkersTools.cs",
+      "name": "get_pg_autovacuum_workers",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgBlockingTools.cs",
       "name": "get_pg_blocking",
       "product": "Darling"
@@ -1382,6 +1433,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs",
+      "name": "get_pg_checkpoint_trend",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs",
       "name": "get_pg_column_stats",
       "product": "Darling"
@@ -1389,6 +1445,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs",
       "name": "get_pg_cpu_utilization",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCronTools.cs",
+      "name": "get_pg_cron_jobs",
       "product": "Darling"
     },
     {
@@ -1412,8 +1473,18 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgDiskUsageTools.cs",
+      "name": "get_pg_disk_usage",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs",
       "name": "get_pg_extensions",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgHostStatsTools.cs",
+      "name": "get_pg_host_stats",
       "product": "Darling"
     },
     {
@@ -1422,8 +1493,23 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexCandidateTools.cs",
+      "name": "get_pg_index_candidates",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexGapsTools.cs",
+      "name": "get_pg_index_gaps",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexUsageTools.cs",
       "name": "get_pg_index_usage",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgInstanceEventsTools.cs",
+      "name": "get_pg_instance_events",
       "product": "Darling"
     },
     {
@@ -1472,6 +1558,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStatementTools.cs",
+      "name": "get_pg_query_detail",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs",
       "name": "get_pg_query_duration_trend",
       "product": "Darling"
@@ -1487,6 +1578,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgSequenceCapacityTools.cs",
+      "name": "get_pg_sequence_capacity",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs",
       "name": "get_pg_server_config",
       "product": "Darling"
@@ -1497,8 +1593,23 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs",
+      "name": "get_pg_server_trend",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgSessionStatesTools.cs",
       "name": "get_pg_session_states",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStandbyStatsTools.cs",
+      "name": "get_pg_standby_stats",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgSubscriptionTools.cs",
+      "name": "get_pg_subscriptions",
       "product": "Darling"
     },
     {
@@ -1509,6 +1620,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStatementTools.cs",
       "name": "get_pg_top_queries",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs",
+      "name": "get_pg_wait_load_trend",
       "product": "Darling"
     },
     {
@@ -1529,6 +1645,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgWraparoundTools.cs",
       "name": "get_pg_wraparound_risk",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgWraparoundTablesTools.cs",
+      "name": "get_pg_wraparound_tables",
       "product": "Darling"
     },
     {
@@ -1642,7 +1763,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.QueryStore.cs",
       "name": "get_query_store_top",
       "product": "Darling"
     },
@@ -1697,7 +1818,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.Servers.cs",
       "name": "get_server_properties",
       "product": "Darling"
     },
@@ -1817,7 +1938,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_tempdb_trend",
       "product": "Darling"
     },
@@ -1827,12 +1948,12 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.TopQueries.cs",
       "name": "get_top_procedures_by_cpu",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.TopQueries.cs",
       "name": "get_top_queries_by_cpu",
       "product": "Darling"
     },
@@ -1847,17 +1968,17 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_wait_stats",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_wait_trend",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.ResourceMetrics.cs",
       "name": "get_wait_types",
       "product": "Darling"
     },
@@ -1912,7 +2033,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.Servers.cs",
       "name": "list_servers",
       "product": "Darling"
     },
@@ -1957,7 +2078,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.MuteRules.cs",
       "name": "purge_expired_mute_rules",
       "product": "Darling"
     },
@@ -2142,17 +2263,17 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.MuteRules.cs",
       "name": "set_mute_rule_enabled",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.Routes.cs",
       "name": "set_notification_route_enabled",
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.Routes.cs",
       "name": "set_notification_route_fallback",
       "product": "Darling"
     },
@@ -2232,7 +2353,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.SettingsUpdate.cs",
       "name": "update_alert_settings",
       "product": "Darling"
     },
@@ -2252,7 +2373,7 @@
       "product": "Darling"
     },
     {
-      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs",
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.MuteRules.cs",
       "name": "update_mute_rule",
       "product": "Darling"
     },
@@ -2978,9 +3099,9 @@
     }
   ],
   "migrations": {
-    "count": 351,
-    "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs",
-    "newest_version": 352
+    "count": 393,
+    "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs",
+    "newest_version": 394
   },
   "overview": [
     "This repository holds two products you can build and run. Darling is a headless collector service that keeps its data in PostgreSQL with TimescaleDB, and it comes with a WPF viewer and a web dashboard. Lite is a portable WPF app that keeps its data in DuckDB.",
@@ -3170,6 +3291,15 @@
       ]
     },
     {
+      "folder": "tools/CheckpointTruncationRepro",
+      "kind": "tool",
+      "name": "CheckpointTruncationRepro",
+      "path": "tools/CheckpointTruncationRepro/CheckpointTruncationRepro.csproj",
+      "target_frameworks": [
+        "net10.0"
+      ]
+    },
+    {
       "folder": "tools/CompactionRepro",
       "kind": "tool",
       "name": "CompactionRepro",
@@ -3183,6 +3313,15 @@
       "kind": "tool",
       "name": "SliceRepairRepro",
       "path": "tools/SliceRepairRepro/SliceRepairRepro.csproj",
+      "target_frameworks": [
+        "net10.0"
+      ]
+    },
+    {
+      "folder": "tools/comment-sweep",
+      "kind": "tool",
+      "name": "CommentSweepGuard",
+      "path": "tools/comment-sweep/CommentSweepGuard.csproj",
       "target_frameworks": [
         "net10.0"
       ]
@@ -3216,7 +3355,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 3902
+      "test_classes": 4292
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",
@@ -3226,12 +3365,12 @@
     {
       "name": "PerformanceMonitor.Exporter.Tests",
       "project": "Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj",
-      "test_classes": 83
+      "test_classes": 89
     },
     {
       "name": "Lite.Tests",
       "project": "Lite.Tests/Lite.Tests.csproj",
-      "test_classes": 1289
+      "test_classes": 1377
     }
   ]
 }

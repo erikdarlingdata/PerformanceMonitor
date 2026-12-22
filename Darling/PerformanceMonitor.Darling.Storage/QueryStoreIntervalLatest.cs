@@ -18,26 +18,16 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The latest Query Store snapshot per interval, kept as raw <c>query_store_stats</c> is written (#3953, rung V140).
-/// PLAN_REGRESSION and its drill-down used to deduplicate the server's whole raw slice on every pass (a sort at the
-/// interval grain, 20-27 s on a busy store). This table holds that dedup's answer, one row per Regular interval
-/// identity, maintained by one set-based upsert per raw COPY batch.
-///
+/// The latest Query Store snapshot per Regular interval, maintained as raw <c>query_store_stats</c> is written (#3953,
+/// V140), so PLAN_REGRESSION need not deduplicate the raw slice.
 /// <para><b>Raw never depends on it.</b> The apply runs in the raw COPY's transaction behind a savepoint with a
-/// <c>lock_timeout</c>. Any apply fault rolls back to the savepoint, records the batch in the pending table in the
-/// same transaction, and lets raw commit. The next apply for the server replays the pending rows, and a server with
-/// any pending row reads raw. Only a failure to record the pending row itself aborts the batch: a store that cannot
-/// insert one row into an empty table is failing raw's COPY anyway.</para>
-///
-/// <para><b>Nothing inside the write transaction reads raw except with <c>collection_time = $n</c>.</b> Raw's
-/// <c>drop_chunks</c> needs an AccessExclusiveLock on the chunks it drops, and an unbounded read would expand, and
-/// lock, every chunk (#2143, #1815). The two reads that need a wider bound, the coverage row's creation and the gap
-/// check, run before the transaction as autocommit statements, with their bounds bound as bare parameters so chunk
-/// exclusion happens at plan time (#2387).</para>
-///
-/// <para><b>The coverage claim.</b> For a server, every Regular raw snapshot with <c>collection_time</c> at or after
-/// <c>filled_since</c> is represented here by its interval's latest snapshot, except the batches in the pending
-/// table. The reader uses the table only where that claim covers everything the raw read would read.</para>
+/// <c>lock_timeout</c>. A fault records the batch as pending and lets raw commit. A server with pending rows reads raw.
+/// </para>
+/// <para><b>Inside the write transaction raw is read only by <c>collection_time = $n</c></b>: an unbounded read locks
+/// every chunk against <c>drop_chunks</c> (#2143, #1815). Wider reads run before it, with bare parameters so chunks
+/// are excluded at plan time (#2387).</para>
+/// <para><b>Coverage claim:</b> every Regular raw snapshot at or after <c>filled_since</c> is represented here, except
+/// pending batches.</para>
 /// </summary>
 public sealed class QueryStoreIntervalLatest
 {
@@ -66,9 +56,9 @@ public sealed class QueryStoreIntervalLatest
     internal const string SavepointName = "qsil_apply";
 
     /// <summary>
-    /// The dedup's identity, in the unique index's column order: the raw read's <c>GROUP BY</c> plus
-    /// <c>server_id</c>. The <c>ON CONFLICT</c> target, and (minus <c>server_id</c>) the <c>DISTINCT ON</c> key, are
-    /// both rendered from this, so they cannot drift from each other or from the index.
+    /// The dedup's identity, in the unique index's column order: the raw read's <c>GROUP BY</c> plus <c>server_id</c>. The
+    /// <c>ON CONFLICT</c> target and (minus <c>server_id</c>) the <c>DISTINCT ON</c> key are both rendered from this, so they cannot
+    /// drift from each other or from the index.
     /// </summary>
     public const string IdentityColumns =
         "server_id, database_name, runtime_stats_interval_id, plan_id, query_id, replica_role, first_execution_time";
@@ -78,15 +68,9 @@ public sealed class QueryStoreIntervalLatest
         "database_name, runtime_stats_interval_id, plan_id, query_id, replica_role, first_execution_time";
 
     /// <summary>
-    /// (c) The coverage row, created once per server per process before its first COPY. <c>filled_since</c> is the
-    /// clock raised to the server's newest raw <c>collection_time</c>, so it sorts after every row an earlier build
-    /// wrote, even across a backward clock step; a backdated backfill slice's time is never used. <c>$3</c> is
-    /// <c>$2 - 1 day</c> as a bare parameter: any row newer than the clock is inside that bound, so the answer equals
-    /// the unbounded form and the plan excludes all but the newest one or two chunks.
-    ///
-    /// <para><c>applied_through</c> starts at the same value: every raw row that exists when the row is created sorts
-    /// at or below it, so the gap check reads none of them as unaccounted, and only a row written after this point
-    /// without an apply can.</para>
+    /// (c) The coverage row, created once per server per process before its first COPY. <c>filled_since</c> is the clock
+    /// raised to the newest raw <c>collection_time</c>, so it sorts after older rows even across a backward clock step.
+    /// <c>$3</c> is <c>$2 - 1 day</c> as a bare parameter for chunk exclusion. <c>applied_through</c> starts equal.
     /// </summary>
     public const string EnsureCoverageSql = @"
 INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through)
@@ -112,10 +96,10 @@ FROM
 ON CONFLICT (server_id) DO NOTHING;";
 
     /// <summary>
-    /// (g) The gap check's read: raw rows for the server newer than anything a writer build accounted for. <c>$2</c>
-    /// is the <c>applied_through</c> just read, bound bare for plan-time exclusion; the subquery re-reads it in this
-    /// statement's own snapshot. A raw batch and its stamp commit together, so a concurrent commit cannot look like a
-    /// gap. NULL means no gap.
+    /// (g) The gap check's read: raw rows for the server newer than anything a writer build accounted for. <c>$2</c> is the
+    /// <c>applied_through</c> just read, bound bare for plan-time exclusion, and the subquery re-reads it in this statement's own
+    /// snapshot. A raw batch and its stamp commit together, so a concurrent commit cannot look like a gap. A batch queued as pending
+    /// is accounted for. NULL means no gap.
     /// </summary>
     public const string GapCheckSql = @"
 SELECT
@@ -129,6 +113,14 @@ AND   s.collection_time >
               c.applied_through
           FROM collect.query_store_interval_latest_coverage AS c
           WHERE c.server_id = $1
+      )
+AND   NOT EXISTS
+      (
+          SELECT
+              1
+          FROM collect.query_store_interval_latest_pending AS p
+          WHERE p.server_id = $1
+          AND   p.collection_time = s.collection_time
       );";
 
     /// <summary>The coverage row's <c>applied_through</c>, by primary key, for <see cref="GapCheckSql"/>'s bound.</summary>
@@ -139,9 +131,8 @@ FROM collect.query_store_interval_latest_coverage AS c
 WHERE c.server_id = $1;";
 
     /// <summary>
-    /// Restarts the server's coverage claim above <c>$3</c>, a raw <c>collection_time</c> the table is known to lack
-    /// (a gap, a purged pending batch, or a Regular row the writer had to drop). <c>$2</c> is the clock. It never
-    /// moves <c>filled_since</c> down.
+    /// Restarts the server's coverage claim above <c>$3</c>, a raw <c>collection_time</c> the table is known to lack (a gap, a purged
+    /// pending batch, or a Regular row the writer had to drop). <c>$2</c> is the clock. It never moves <c>filled_since</c> down.
     /// </summary>
     public const string ResetCoverageSql = @"
 UPDATE collect.query_store_interval_latest_coverage
@@ -151,9 +142,9 @@ SET
 WHERE server_id = $1;";
 
     /// <summary>
-    /// (a) The per-batch stamp. A <c>VALUES</c> upsert that reads no raw; the insert arm only fires if (c)'s row has
-    /// vanished. It runs first inside the savepoint, so it takes the server's coverage row lock before anything else:
-    /// every apply for a server takes the same lock order and serializes here for milliseconds.
+    /// (a) The per-batch stamp. A <c>VALUES</c> upsert that reads no raw, and its insert arm fires only if (c)'s row has vanished. It
+    /// runs first inside the savepoint, so it takes the server's coverage row lock before anything else and every apply for a server
+    /// serializes here for milliseconds in the same lock order.
     /// </summary>
     public const string StampSql = @"
 INSERT INTO collect.query_store_interval_latest_coverage AS c (server_id, filled_since, applied_through)
@@ -197,9 +188,9 @@ FROM unnest($5::text[]) AS d (database_name)
 ON CONFLICT (server_id, collection_time, database_name) DO NOTHING;";
 
     /// <summary>
-    /// (f) Advances <c>applied_through</c> past a batch recorded as pending, so the gap check reads it as accounted
-    /// for. An UPDATE, not the stamp's upsert: with no coverage row the server reads raw anyway, and (c) will create
-    /// the row later with a <c>filled_since</c> above this batch.
+    /// (f) Advances <c>applied_through</c> past a batch whose apply ran and failed. A skipped apply leaves it, so the gap check
+    /// that did not complete runs again from the same point. An UPDATE, not the stamp's upsert: with no coverage row the server reads raw anyway, and (c) creates the row later with a <c>filled_since</c>
+    /// above this batch.
     /// </summary>
     public const string AdvanceAppliedThroughSql = @"
 UPDATE collect.query_store_interval_latest_coverage
@@ -208,20 +199,12 @@ WHERE server_id = $1
 AND   applied_through < $2;";
 
     /// <summary>
-    /// (b) The upsert, one set-based statement per batch: this batch's Regular rows read back from raw by
-    /// <c>collection_time = $2</c> (the pages the COPY just wrote), one survivor per identity by the raw read's own
-    /// tie-break, then kept only where it is newer under the raw read's total order
-    /// <c>(collection_time DESC, execution_count DESC)</c>. The stored row is therefore a running maximum under exactly
-    /// the order the raw dedup maximizes, whatever order batches commit or replay in.
-    ///
-    /// <para>The <c>DISTINCT ON</c> is load-bearing: <c>ON CONFLICT DO UPDATE</c> refuses to touch one row twice in one
-    /// statement, and a batch can carry two rows with one identity (two replica groups sharing a role name). It sorts
-    /// one batch, at most <c>MaxRowsPerDatabase</c> rows; #2827's "never DISTINCT ON" is about the multi-million-row
-    /// read and is not reopened here.</para>
-    ///
-    /// <para>It returns the upsert's row count, the batch's raw row count (zero means raw no longer holds it, which a
-    /// replay treats as purged), and the batch's Regular rows with a NULL <c>first_execution_time</c>, which the table
-    /// cannot hold and raw's <c>GROUP BY</c> keeps, so any of them resets coverage rather than under-read silently.</para>
+    /// (b) The set-based upsert per batch: its Regular rows read back by <c>collection_time = $2</c>, kept only where newer
+    /// by <c>(collection_time DESC, execution_count DESC)</c>, so any commit or replay order gives the same row.
+    /// <para>The <c>DISTINCT ON</c> is load-bearing: <c>ON CONFLICT DO UPDATE</c> cannot touch one row twice, and a batch
+    /// can carry duplicate identities.</para>
+    /// <para>Returns the upsert count, the raw row count (zero means purged, to a replay), and the rows with NULL
+    /// <c>first_execution_time</c>, which reset coverage rather than under-read silently.</para>
     /// </summary>
     public const string UpsertSql = @"
 WITH
@@ -330,13 +313,9 @@ LEFT JOIN collect.query_store_interval_latest_coverage AS c
   ON c.server_id = $1;";
 
     /// <summary>
-    /// Raw's floor, from TimescaleDB's catalog (metadata, never a scan): its oldest chunk (NULL when raw is not a
-    /// hypertable, which the rule reads as "raw holds everything"). A chunk's <c>range_start</c> is at or below its
-    /// oldest row, so a low <c>R</c> errs toward raw. <c>AT TIME ZONE 'UTC'</c> collapses the catalog's
-    /// <c>timestamptz</c> to the store's naive-UTC discipline, as DarlingRetention does. The TABLE's floor is never
-    /// read from the catalog (#5541): neither interval table is a hypertable in production (retention purges both with
-    /// a sliced DELETE), and a chunk's <c>range_start</c> would sit far below the real floor anyway, because a DELETE
-    /// leaves emptied chunks listed, so a catalog <c>H</c> would move the rule toward the table, not toward raw.
+    /// Raw's floor from TimescaleDB's chunk catalog, NULL when not a hypertable ("raw holds everything"). <c>range_start</c>
+    /// errs toward raw. <c>AT TIME ZONE 'UTC'</c> keeps naive UTC. The table's floor never comes from the catalog (#5541):
+    /// DELETE leaves emptied chunks listed.
     /// </summary>
     public const string RawChunkFloorSql = @"
 SELECT
@@ -346,15 +325,9 @@ WHERE ch.hypertable_schema = 'collect'
 AND   ch.hypertable_name = 'query_store_stats';";
 
     /// <summary>
-    /// The table's floor <c>H</c> for one server: its oldest interval. Always this read (#5541), whether or not the
-    /// table is ever converted to a hypertable, because it is exact: the purge deletes oldest first on
-    /// <c>first_execution_time</c>, so every deleted row is below the remaining minimum.
-    /// <b>Cost after a drain (#5581):</b> the table is partitioned by day since #5571, so this MIN runs over each
-    /// partition's index. The dead entries are in the legacy table and the DEFAULT partition, the only places rows
-    /// are deleted one by one (a whole expired day is dropped, indexes and all). Right after a large row delete
-    /// the read makes a heap fetch for every dead entry vacuum has not removed and no read has marked yet. The
-    /// retention pass runs this constant once per server after such a delete (<c>QueryStoreIntervalFloorWarmUp</c>),
-    /// so a user's first read does not pay it; it executes this constant, never a copy.
+    /// The table's floor <c>H</c> for one server, its oldest interval (#5541): exact, since the purge deletes oldest first.
+    /// After a large delete this MIN fetches dead index entries (#5581), so <c>QueryStoreIntervalFloorWarmUp</c> runs it
+    /// once after retention.
     /// </summary>
     public const string PlainTableFloorSql = @"
 SELECT
@@ -363,28 +336,16 @@ FROM collect.query_store_interval_latest AS t
 WHERE t.server_id = $1;";
 
     /// <summary>
-    /// The rule: read the table if and only if all four hold, otherwise run the shipped raw SQL unchanged.
+    /// Read the table only if all four hold, else run the raw SQL unchanged.
     /// <list type="number">
-    /// <item><c>F</c> exists: this build has claimed coverage for the server.</item>
-    /// <item><c>F &lt;= max(R, B)</c>: the table holds every snapshot the raw read would read (it reads
-    /// <c>collection_time &gt;= max(R, B)</c>), and may hold more, which is the ruled window extension.</item>
-    /// <item><c>R &gt;= H + <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/></c> or <c>B &gt;= H</c>: raw holds no
-    /// snapshot of an interval the table has dropped, or every interval the window needs starts inside the table
-    /// (<c>B</c> is the window minus a day, and an interval spans at most a day). The margin is there because the two
-    /// purge on different columns (#5541): raw drops a snapshot by <c>collection_time</c>, the table drops an interval
-    /// by <c>first_execution_time</c>, and a snapshot can be collected up to one interval length plus the collector's
-    /// lag after its interval began. So with <c>R</c> only at or above <c>H</c>, raw can still hold a snapshot of an
-    /// interval that began below <c>H</c> and that the table dropped; <c>R</c> a full margin above <c>H</c> rules that
-    /// out (same bound as the Wide gate's below-floor edge). The <c>B &gt;= H</c> arm needs no margin here, unlike the
-    /// Wide gate's twin: this rule's raw read also filters <c>last_execution_time &gt;= $2</c>, which keeps every
-    /// interval it counts at <c>first_execution_time &gt;= B</c> (an interval spans at most a day), so an interval
-    /// the table purged (first execution below <c>H</c>) is below <c>B</c> and raw never counts it either. The Wide raw
-    /// read filters <c>collection_time</c> only. A NULL <c>H</c> means the table holds nothing for the
-    /// server, and then clause 2 already says raw holds nothing in the window either.</item>
-    /// <item>No pending batch: a batch that stored raw but missed the table is not in the claim.</item>
+    /// <item><c>F</c> exists (coverage claimed).</item>
+    /// <item><c>F &lt;= max(R, B)</c>: the table holds every snapshot the raw read would.</item>
+    /// <item><c>R &gt;= H + <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/></c> or <c>B &gt;= H</c>. The margin covers
+    /// raw purging by <c>collection_time</c> and the table by <c>first_execution_time</c> (#5541). The <c>B</c> arm needs
+    /// none, since the raw read also filters <c>last_execution_time &gt;= $2</c>. NULL <c>H</c> reads raw.</item>
+    /// <item>No pending batch.</item>
     /// </list>
-    /// A NULL <c>R</c> is raw with no chunk floor (a plain store, whose raw keeps 30 days): minus infinity, which can
-    /// only pick raw. Every input errs toward raw, never toward an under-read.
+    /// NULL <c>R</c> (no chunk floor) is minus infinity. Every input errs toward raw, never an under-read.
     /// </summary>
     public static bool UseTable(DateTime? filledSince, bool hasPending, DateTime? rawFloor, DateTime rawBound, DateTime? tableFloor)
     {
@@ -399,9 +360,10 @@ WHERE t.server_id = $1;";
             return false;
         }
 
+        /* #12637: no row for the server says nothing about raw, which can still hold rows the purge dropped here. */
         if (tableFloor is not DateTime h)
         {
-            return true;
+            return false;
         }
 
         return (rawFloor is DateTime floor && floor >= h + QueryStoreIntervalWide.PurgeEdgeMargin) || rawBound >= h;
@@ -409,8 +371,7 @@ WHERE t.server_id = $1;";
 
     /// <summary>
     /// Decides the PLAN_REGRESSION source for one server and pass. <paramref name="rawBound"/> is the raw read's own
-    /// <c>collection_time</c> bound (<c>$3</c>). Any fault picks raw: the raw SQL is the shipped read, so the worst a
-    /// broken decision can cost is today's behaviour.
+    /// <c>collection_time</c> bound (<c>$3</c>). Any fault picks raw, the shipped read.
     /// </summary>
     public static async Task<bool> ReadsTableAsync(
         NpgsqlConnection connection,
@@ -468,17 +429,11 @@ WHERE t.server_id = $1;";
     }
 
     /// <summary>
-    /// The built days of the PLAN_REGRESSION window for one server (#5448), or none when the read fails. It runs
-    /// <see cref="PlanRegressionDaily.BuiltDaysSql"/> ($1 server_id, $2 the window floor); <paramref name="isExpectedAbandon"/> is
-    /// the pass's abandon filter, so a cancelled or shut-down pass is not swallowed here.
-    ///
-    /// <para><b>Why this is not a caveat.</b> A failure answers "none built", and the fact then runs the exact-bound read,
-    /// the shipped one, which finds everything the daily totals would have. The failure costs the speedup, not the
-    /// finding, so it is logged here, at Warning, and recorded nowhere else: a stored caveat would tell a user the
-    /// regression check is missing data when it is not. If the exact read also fails, that read's own catch records the
-    /// failure, once. It sits beside <see cref="ReadsTableAsync"/> for the same reason: the fact collectors' census
-    /// requires every swallowing catch there to record a failure, which is right for a read that leaves a fact empty and
-    /// wrong for one that falls back to a read that is whole.</para>
+    /// The built days of the PLAN_REGRESSION window for one server (#5448), or none when the read fails
+    /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>). <paramref name="isExpectedAbandon"/> keeps cancellation from
+    /// being swallowed.
+    /// <para>A failure is logged but not recorded as a caveat: the exact-bound read then finds everything. It lives beside
+    /// <see cref="ReadsTableAsync"/> because the fact collectors' census requires swallowing catches there to record.</para>
     /// </summary>
     public static async Task<List<PlanRegressionDaily.BuiltDay>> ReadBuiltDaysAsync(
         NpgsqlConnection connection,
@@ -589,11 +544,7 @@ WHERE t.server_id = $1;";
         }
     }
 
-    /// <summary>
-    /// (g) Raw rows for the server that no apply accounted for mean a build without the writer ran against this store
-    /// (a rollback and re-upgrade) or a second, older process is collecting the same server. The claim restarts above
-    /// the newest such row.
-    /// </summary>
+    /// <summary>(g) Raw rows no apply accounted for mean a writer-less build or a second process collected this server. The claim restarts above the newest.</summary>
     internal async Task CheckGapAsync(
         NpgsqlConnection connection,
         int serverId,
@@ -645,14 +596,10 @@ WHERE t.server_id = $1;";
     }
 
     /// <summary>
-    /// Applies one raw batch inside its COPY's transaction, behind <see cref="SavepointName"/>: (a) the stamp, (r) up to
-    /// <see cref="MaxReplaysPerApply"/> pending replays, (b) the upsert. Never throws for an apply fault: it rolls back
-    /// to the savepoint and records the batch as pending, so raw commits. Throws only if recording the pending row
-    /// itself fails (the batch then rolls back entirely, the last resort) or on cancellation.
+    /// Applies one raw batch inside its COPY's transaction behind <see cref="SavepointName"/>: (a) the stamp, (r) up to
+    /// <see cref="MaxReplaysPerApply"/> pending replays, (b) the upsert. An apply fault rolls back to the savepoint and records the
+    /// batch as pending, so raw commits. Throws only if recording the pending row fails, or on cancellation.
     /// </summary>
-    /// <param name="collectionTime">The SAME naive value the COPY wrote, so <c>collection_time = $2</c> finds the batch.</param>
-    /// <param name="databaseNames">The batch's distinct database names (normally exactly one).</param>
-    /// <param name="skipApply">True when <see cref="PrepareServerAsync"/> faulted: record the batch without applying it.</param>
     public async Task<ApplyResult> ApplyBatchAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -701,7 +648,8 @@ WHERE t.server_id = $1;";
             }
         }
 
-        await RecordPendingAsync(connection, transaction, serverId, collectionTime, names, fault, commandTimeoutSeconds, cancellationToken);
+        /* #12637: a skipped apply means the gap check did not run, so applied_through stays where the next check must start. */
+        await RecordPendingAsync(connection, transaction, serverId, collectionTime, names, fault, advance: !skipApply, commandTimeoutSeconds, cancellationToken);
 
         _logger?.LogError(fault,
             "Query Store interval table (#3953): the batch for server {ServerId} at {CollectionTime:o} ({Databases}) stored its raw rows but missed the interval table; it is queued for replay, and PLAN_REGRESSION reads raw for this server until it applies",
@@ -818,16 +766,18 @@ WHERE t.server_id = $1;";
         DateTime collectionTime,
         string[] databaseNames,
         Exception? fault,
+        bool advance,
         int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
         /* Coverage first, then the pending rows: the same lock order as the apply, so a concurrent apply for this
            server and this record cannot deadlock. */
-        await using (var advance = new NpgsqlCommand(AdvanceAppliedThroughSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        if (advance)
         {
-            advance.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            advance.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collectionTime });
-            await advance.ExecuteNonQueryAsync(cancellationToken);
+            await using var move = new NpgsqlCommand(AdvanceAppliedThroughSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+            move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collectionTime });
+            await move.ExecuteNonQueryAsync(cancellationToken);
         }
 
         var failure = fault is null

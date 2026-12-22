@@ -16,9 +16,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// A compare's cost read asks for its candidates' query text by id (#11672) and keeps what each hold looked up: the holds that ran the
-/// two-step form of the statement, the ids they looked up, and the archive files their <c>texts</c> step read. It is written from the
-/// holds of one read, which run one at a time but may end on different threads.
+/// What a compare's cost read looked up by candidate id (#11672): the holds that ran the two-step form of the statement, the
+/// ids they looked up, and the archive files their <c>texts</c> step read. Written from the holds of one read, which run one
+/// at a time but may end on different threads.
 /// </summary>
 internal sealed class PlanRegressionTextLookup
 {
@@ -52,11 +52,10 @@ internal sealed class PlanRegressionTextLookup
     }
 
     /// <summary>
-    /// Drops the two-step form's candidates table <paramref name="table"/> on <paramref name="connection"/>, whatever the read ended with
-    /// and with no token, so a cancelled read drops it too. It is cleanup after the read, not a fact read, so it lives here and not in the
-    /// fact collector: a drop that fails is logged and is never a collection failure, since the facts were read and the table is the
-    /// connection's own and goes with it. The catch still classifies against the pass's <paramref name="passToken"/>, so an abandonment
-    /// is never swallowed here (#11672).
+    /// Drops the two-step form's candidates table <paramref name="table"/> on <paramref name="connection"/> with no token, so a
+    /// cancelled read drops it too. It is cleanup, not a fact read: a failed drop is logged and is never a collection failure,
+    /// since the table belongs to the connection and goes with it. The catch still classifies against
+    /// <paramref name="passToken"/> so an abandonment is never swallowed (#11672).
     /// </summary>
     internal static async Task DropTempTableAsync(DuckDBConnection connection, string table, CancellationToken passToken)
     {

@@ -20,28 +20,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Read admission (#5506 part 3): at most <c>reads.maxHeavyReads</c> long reads run at once across the MCP and web hosts
-/// of this process. On 2026-10-02 one MCP client held the store's disk at its limit for about 5 minutes with a burst of
-/// 7-day reads; this is the cap on that.
-///
-/// <para><b>Which reads wait.</b> A read is long (heavy) when the 7-day p90 of its <c>total_ms</c> for its (surface,
-/// route, window band) is 2,000 ms or more, from the <c>ok</c> and fallback outcomes only. The table is built from the
-/// stored histogram plus this process's unflushed samples, at boot and at every hourly flush; a failed build keeps the
-/// last table. A pair with no history takes the band prior: <c>7d</c> and <c>7d+</c> are heavy, the rest light. Light
-/// reads never touch the limiter.</para>
-///
-/// <para><b>Queue and refusal.</b> Heavy reads take a slot of one <see cref="ConcurrencyLimiter"/>, oldest first. Up to
-/// <see cref="QueueLimit"/> more wait, each for at most <see cref="DefaultWaitCap"/>. A read is refused as busy when the
-/// queue is full, when the expected wait (the reads running and queued, times the largest p90 among them, over the limit)
-/// already passes the cap, or when the cap passes while it waits.</para>
-///
-/// <para><b>Nesting.</b> A flow that holds a slot takes no second one: a read inside a read (a composed panel run from a
-/// tool, an analysis reading through another reader) passes straight through, so a limit of 1 cannot deadlock. The
-/// marker is a mutable object in an <see cref="AsyncLocal{T}"/>, set synchronously in the caller's flow, so the granted
-/// flag set after the await is seen by every child of that flow (the <see cref="ReadScope"/> pattern).</para>
-///
-/// <para>The recorded elapsed time of an admitted read starts after admission, and admission never adds to
-/// <see cref="ReadScope.WaitMs"/>: queue time is recorded only as the read's one <c>queue_wait</c> sample.</para>
+/// Read admission (#5506): at most <c>reads.maxHeavyReads</c> long reads run at once across the MCP and web hosts of this process.
+/// <para>A read is heavy when its 7-day p90 <c>total_ms</c> for (surface, route, window band) reaches the threshold, from ok and
+/// fallback outcomes only. A pair with no history takes the band prior: <c>7d</c> and <c>7d+</c> are heavy. A failed table build keeps
+/// the last one.</para>
+/// <para>Heavy reads take a <see cref="ConcurrencyLimiter"/> slot oldest first. Up to <see cref="QueueLimit"/> wait, each at most
+/// <see cref="DefaultWaitCap"/>. A read is refused when the queue is full or the expected wait passes the cap.</para>
+/// <para>A flow holding a slot takes no second one, so a limit of 1 cannot deadlock. The marker is a mutable object in an
+/// <see cref="AsyncLocal{T}"/> set synchronously, so every child sees the grant (<see cref="ReadScope"/>).</para>
+/// <para>Elapsed time starts after admission, and queue time is only the <c>queue_wait</c> sample, never
+/// <see cref="ReadScope.WaitMs"/>.</para>
 /// </summary>
 public sealed class ReadAdmission
 {
@@ -76,10 +64,10 @@ public sealed class ReadAdmission
     internal const string BusyStatus = "busy";
 
     /// <summary>
-    /// D8: the reads that skip admission, each with its reason. They are the health reads, the ones an operator opens to
-    /// find out WHY reads are slow or refused, so they must answer while the slots are full; each is a small read of the
-    /// service's own tables. The web mirror of each (<c>/api/read/&lt;name&gt;</c>) uses the same name. Everything else
-    /// that opens a <see cref="ReadScope"/> is admitted, and the learned p90 decides whether it waits.
+    /// D8: the reads that skip admission, each with its reason. They are the health reads an operator opens to find out why reads
+    /// are slow or refused, so they must answer while the slots are full. The web mirror of each (<c>/api/read/&lt;name&gt;</c>)
+    /// uses the same name. Everything else that opens a <see cref="ReadScope"/> is admitted, and the learned p90 decides whether
+    /// it waits.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> SkippedRoutes = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -97,9 +85,8 @@ public sealed class ReadAdmission
     };
 
     /// <summary>
-    /// The routes that are heavy from their first call, whatever the learned p90 or the window band says (#6236): each is a
-    /// read whose cost does not follow a time window, so neither the stored histogram nor the band prior can classify it.
-    /// The investigation export reads up to 2,000 cases through the store, so it takes a heavy slot from the start.
+    /// The routes that are heavy from their first call (#6236): each costs nothing a time window predicts, so neither the
+    /// histogram nor the band prior can classify it. The investigation export reads up to 2,000 cases through the store.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> AlwaysHeavyRoutes = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -110,47 +97,13 @@ public sealed class ReadAdmission
     };
 
     /// <summary>
-    /// #6800: the routes whose whole-fleet form (no server named) is cached for the TTL in the table when the window asked for is at
-    /// least <see cref="FleetMinWindowHours"/> hours (<see cref="FleetTtlApplies"/>), not by the p90 table or the band prior. The fleet <c>get_resource_use_by_tag</c> reads its
-    /// Query Store section over the whole window and took about 61 s cold on a 42-server store (7.5 s warm). With no history its
-    /// 24-hour band is light, so it was never kept, and once the learned p90 made the pair heavy it was kept for the band's 30 s in a
-    /// 30 s wall-clock bucket that had passed before a 61 s read could store anything. Either way every visit, every user and every
-    /// page picker ran it again. The one-server form takes about
-    /// 1.3 s and is left to the band as before, and so is a window under 24 hours. The floor is the length of the window asked for, not
-    /// its band: the <c>24h</c> band starts just above 1 hour, so a band gate would also hold the page's Past 4 hours preset
-    /// (<c>?hours=4</c>) for 5 minutes. 24 hours is where the Query Store section starts (the tool reads it only from
-    /// <c>hours_back</c> 24) and where the 61 s cold cost was measured, so a shorter window neither pays that cost nor gets the long TTL.
-    /// A read anchored with <c>as_of</c> is measured by the same <c>hours</c> span.
-    /// <para>The 5 minutes, and what it costs: the answer has six sections. Query Store and deadlocks come from 5-minute collectors,
-    /// but the plan cache, procedures, blocked process report and blocking snapshot sections read 1-minute collectors at a 24-hour
-    /// window (the hourly rollup serves the plan cache and procedures only past the raw tier, from the 7-day band up). So a stored
-    /// answer can be up to five collection cycles old for those four sections: a blocked process report or a deadlock that landed a
-    /// minute ago can be missing from the fleet page for up to 5 minutes, where the band TTL made it 30 s. What the page shows is a
-    /// 24-hour total by tag, which moves by under 1/288th in 5 minutes, and a live blocking or deadlock event has its own reads and
-    /// alerts, which this does not touch. The entry is held for its TTL from the moment it is stored, not for what is left of a
-    /// wall-clock bucket (its key carries no bucket, <c>ReadCacheKey</c> <c>heldFromStore</c>, and the entry expires at store time
-    /// plus the TTL, as an <c>as_of</c> entry does): with a bucket key a cold read of 61 to 118 s started late in a 5-minute bucket
-    /// stores an entry nothing can reach (20 to 39% of cold reads) and the rest live about 55 to 95 s. A TTL of 1 minute would match
-    /// the fastest collector, but a reload or a second user more than a minute after the read finished would pay the cold read again,
-    /// and the page itself re-renders every 60 s, so the entry would expire about as each poll arrives. A write (the tag map, a rule)
-    /// moves the cache's generation and drops the entry at once.</para>
-    ///
-    /// <para><b><c>get_finops_inventory</c> (#8323)</b> is the FinOps Server Inventory grid: one row per server from fixed
-    /// windows inside the read (a 24-hour CPU percentile and 24 hours of memory grants per server, 7 days of idle
-    /// databases), scanned over the whole fleet on every call. It takes no window and no server, so it is a fleet read
-    /// every time (<see cref="WindowlessFleetRoutes"/>), and the same 5 minutes apply for the same reasons: the grid
-    /// changes once per collection, a 24-hour figure moves by under 1/288th in 5 minutes, and a write (a registry edit,
-    /// a rule) moves the generation and drops the entry at once.</para>
-    ///
-    /// <para><b><c>get_query_fleet_summary</c> (#8570)</b> is one statement's cost on every server: it has no server name, so a call
-    /// is the fleet form whenever its window is 24 hours or more, and its default window is 7 days. A statement that runs on most
-    /// servers took 14 to 21 s on a large store, most of it the Query Store part, which decompresses every server's hourly rows for
-    /// the compressed days of the week. The 7-day band kept a heavy answer for 60 s in a 60 s wall-clock bucket, so a read that
-    /// started late in the bucket stored an entry that lived a few seconds, and a second call for the same hash a minute later paid
-    /// the whole read again. The 5 minutes cost little here: the answer is a 7-day total per server and database,
-    /// which moves by under 1/2016th in 5 minutes, and the newest hours come from 1-minute and 5-minute collectors that a live
-    /// trend read still shows at once. The key carries the hash, the window and the limit, so another statement is its own entry,
-    /// and a write moves the generation and drops the entry at once.</para>
+    /// #6800: routes whose whole-fleet form (no server named) is cached for the TTL here when the window asked for is at least
+    /// <see cref="FleetMinWindowHours"/> hours (<see cref="FleetTtlApplies"/>). The window, not the band, gates it, or short presets would
+    /// be held too. The band's short wall-clock bucket could pass before a slow read stored anything, so the entry is held for its TTL
+    /// from when it is stored (<c>ReadCacheKey</c> <c>heldFromStore</c>). A write (tag map, rule) moves the cache generation and drops it.
+    /// <para><c>get_finops_inventory</c> (#8323) takes no window and no server, so it is always a fleet read
+    /// (<see cref="WindowlessFleetRoutes"/>). <c>get_query_fleet_summary</c> (#8570) is one statement across every server, keyed by
+    /// hash, window and limit.</para>
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, TimeSpan> FleetCachedRoutes = new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
     {
@@ -168,15 +121,9 @@ public sealed class ReadAdmission
     };
 
     /// <summary>
-    /// The routes whose ONE-SERVER form is kept for the TTL in the table when the call's view is the one named, held from the
-    /// moment the answer is stored (<c>ReadCacheKey</c> <c>heldFromStore</c>, as a fleet entry is), whatever the window asked for and
-    /// whether or not the pair is heavy. <c>get_finops</c> with <c>view=optimization</c> reads a fixed 7 days of idle-database coverage and
-    /// 24 hours each of tempdb, wait, query and memory-grant rows for the server on every call, and a server's first visit on a large
-    /// store took 12 to 17 s cold. Under the band's rule the answer was kept for 30 s in a wall-clock bucket the read itself outlived, so
-    /// the next visit paid the read again and only the one after that was a hit. The 5 minutes are the fleet routes' for the same reasons:
-    /// every section is a 24-hour or 7-day figure that moves by under 1/288th in 5 minutes, the tempdb current value is at most five
-    /// collection cycles old, and a write moves the generation and drops the entry at once. The key is the route and the view as the
-    /// tool itself matches it (trimmed, lower-cased); a different server, window or limit is its own entry, as the cache key carries them.
+    /// Routes whose one-server form is cached for the TTL, held from when the answer is stored (<c>ReadCacheKey</c> <c>heldFromStore</c>),
+    /// whatever the window or weight. <c>get_finops</c> <c>view=optimization</c> reads fixed sections that outlive the band's bucket.
+    /// The key is the route and the trimmed, lower-cased view, and a write drops the entry.
     /// </summary>
     internal static readonly IReadOnlyDictionary<(string Route, string View), TimeSpan> ServerHeldRoutes = new Dictionary<(string Route, string View), TimeSpan>
     {
@@ -261,14 +208,11 @@ public sealed class ReadAdmission
     /// on the same clock.</summary>
     internal ReadResultCache Cache { get; }
 
-    /// <summary>Whether an answer of (<paramref name="surface"/>, <paramref name="route"/>, <paramref name="band"/>) is
-    /// served from and stored in <see cref="Cache"/>: a cacheable route (<see cref="ReadResultCache.IsCacheableRoute"/>)
-    /// whose pair is heavy, or a whole-fleet read of a route in <see cref="FleetCachedRoutes"/>
-    /// over a window of <see cref="FleetMinWindowHours"/> or more (<paramref name="fleetRead"/>, from <see cref="IsFleetRead"/>,
-    /// <see cref="FleetTtlApplies"/>), or the one-server form of a view in <see cref="ServerHeldRoutes"/>
-    /// (<paramref name="serverHeld"/>, from <see cref="IsServerHeldRead"/>). It does not depend
-    /// on the limit: with admission off, heavy answers are still cached. Caching a fleet or a held read takes no slot: whether
-    /// the read waits for one stays with <see cref="IsHeavy"/> (<see cref="AdmitAsync"/>).</summary>
+    /// <summary>Whether an answer for (<paramref name="surface"/>, <paramref name="route"/>, <paramref name="band"/>) uses
+    /// <see cref="Cache"/>:
+    /// a cacheable heavy route, a fleet read over the <see cref="FleetCachedRoutes"/> window (<paramref name="fleetRead"/>), or a
+    /// <see cref="ServerHeldRoutes"/> view (<paramref name="serverHeld"/>). Independent of the limit, so it caches with admission off.
+    /// Caching takes no slot (<see cref="AdmitAsync"/>).</summary>
     internal bool IsCached(ReadSurface surface, string route, string? band, bool fleetRead = false, bool serverHeld = false) =>
         Cache.Enabled
         && !string.IsNullOrEmpty(route)
@@ -324,14 +268,10 @@ public sealed class ReadAdmission
         || string.Equals(band, ReadWindowBand.Longer, StringComparison.Ordinal);
 
     /// <summary>
-    /// Admits one read. Call it after <see cref="ReadScope.Open"/> and the band, and dispose the ticket when the read
-    /// ends. A light read, a nested read, or a limit of 0 passes at once. A heavy read takes a slot, waits for one, or is
-    /// refused (<see cref="ReadAdmissionTicket.Refusal"/>); a caller that leaves while it waits gets
-    /// <see cref="ReadAdmissionTicket.CallerLeft"/>. Never throws for a refusal or a cancellation.
-    /// <para><paramref name="background"/> (#11710) marks a read the service makes for itself, not one a visitor asked for
-    /// (the daily summary warmer, the metrics refresher). It takes a slot, queues and is refused exactly as a visitor's read
-    /// does. Only the route's count differs: a granted background read is counted in <c>BackgroundAdmitted</c>, never in
-    /// <c>Admitted</c>, so a route shows no admitted read that no visitor made.</para>
+    /// Admits one read. Call after <see cref="ReadScope.Open"/> and the band, and dispose the ticket when the read ends. Light, nested and
+    /// limit-0 reads pass at once. A heavy read takes a slot, waits, or is refused (<see cref="ReadAdmissionTicket.Refusal"/>). A caller
+    /// that leaves gets <see cref="ReadAdmissionTicket.CallerLeft"/>. Never throws for a refusal or cancellation.
+    /// <para><paramref name="background"/> (#11710) marks a read the service makes for itself, counted in <c>BackgroundAdmitted</c>.</para>
     /// </summary>
     internal Task<ReadAdmissionTicket> AdmitAsync(ReadSurface surface, string route, string? band, CancellationToken cancellationToken, bool background = false)
     {
@@ -545,8 +485,8 @@ public sealed class ReadAdmission
 
     /// <summary>
     /// Rebuilds the table from the last <see cref="ClassificationDays"/> of <c>collect.read_latency</c> plus
-    /// <paramref name="live"/>'s unflushed samples. Call it BEFORE the flush drains them, or they are counted in
-    /// neither. Never throws: a failed read keeps the last table and logs a warning.
+    /// <paramref name="live"/>'s unflushed samples. Call it before the flush drains them, or they are counted in neither.
+    /// Never throws: a failed read keeps the last table and logs a warning.
     /// </summary>
     internal async Task<bool> RefreshAsync(NpgsqlConnection connection, ReadLatencyAccumulator? live, CancellationToken cancellationToken)
     {

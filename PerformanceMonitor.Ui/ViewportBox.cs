@@ -15,13 +15,12 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// #7385: gives its child a share of the visible height, with a floor, on a tab that scrolls. A star row cannot: a
-/// <see cref="ScrollViewer"/> measures its content with infinite height, so a star row takes whatever its content asks for, and
-/// a grid would ask for every row it has. The box reads the enclosing viewer's viewport instead, and measures again when it changes.
+/// <see cref="ScrollViewer"/> measures its content with infinite height, so a star row takes whatever its content asks for.
+/// The box reads the enclosing viewer's viewport instead, and measures again when it changes.
 /// </summary>
 /// <remarks>
 /// The floor is the element's own <see cref="FrameworkElement.MinHeight"/>. Where the box is not inside a viewer, or the viewer
-/// has not laid out yet, the floor is the height. Used for the PostgreSQL Waits and I/O tabs, whose grids showed fewer than two
-/// rows once the trend charts below them took their share.
+/// has not laid out yet, the floor is the height.
 /// </remarks>
 public sealed class ViewportBox : Decorator
 {

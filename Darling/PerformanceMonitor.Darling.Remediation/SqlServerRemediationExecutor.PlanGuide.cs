@@ -40,10 +40,10 @@ public sealed record PlanGuideDefinition(string Name, string Type, string Statem
     }
 
     /// <summary>
-    /// Checks the arguments of a create and returns the definition in its one normal form, or the refusal that names what is wrong. An OBJECT guide's module is
-    /// normalized to <c>[schema].[name]</c> (<see cref="ModuleRecompileStatement.TryNormalize"/>) and takes no parameter list. A SQL guide's batch is optional (none means the
-    /// statement is the batch). A TEMPLATE guide takes no module_or_batch and needs params. The hints are an <c>OPTION (...)</c> clause, an XML showplan, or none
-    /// (empty or null: the guide removes the statement's own OPTION hints); <c>sp_create_plan_guide</c> checks the rest (which hints a type takes, whether the plan parses). Pure: nothing here reads a server.
+    /// Checks a create's arguments and returns the definition in one normal form, or the refusal that names what is wrong. An OBJECT guide's
+    /// module is normalized to <c>[schema].[name]</c> (<see cref="ModuleRecompileStatement.TryNormalize"/>) and takes no parameter list. A
+    /// SQL guide's batch is optional (none means the statement is the batch). A TEMPLATE guide takes no module_or_batch and needs params.
+    /// Hints are an <c>OPTION (...)</c> clause, an XML showplan, or none. <c>sp_create_plan_guide</c> checks the rest. Pure.
     /// </summary>
     public static (PlanGuideDefinition? Definition, string? Code, string? Message) TryCreate(string? name, string? statement, string? type, string? moduleOrBatch, string? parameters, string? hints)
     {
@@ -117,11 +117,12 @@ public sealed partial class SqlServerRemediationExecutor
     internal static readonly string[] PlanGuideModuleTypes = ["P", "FN", "TF", "TR"];
 
     /// <summary>
-    /// The one batch of a plan guide create (#6569), run in the request's database. It reads what decides the create (whether the name is taken, whether an OBJECT guide's
-    /// module resolves and holds the statement, the grants, how many cached batches compiled in this database equal a SQL guide's batch: a SQL guide applies only to batches compiled in its own database; a TEMPLATE guide has no batch, so no count) and, only when <c>@run</c> is 1 and nothing refuses, runs
-    /// <c>sys.sp_create_plan_guide</c>, then asks <c>sys.fn_validate_plan_guide</c> about the new guide and drops it in the same batch when that returns a row. Every value is a
-    /// typed parameter; none joins the batch text. The grant that decides is the one Microsoft documents for <c>sp_create_plan_guide</c>: <c>ALTER</c> on the module for an
-    /// OBJECT guide, <c>ALTER</c> on the database for a SQL or TEMPLATE guide; the other is not required. <c>@disable</c> is 1 only for an Undo that re-creates a guide that was disabled: it disables the guide after it validated. The cached-plan count needs <c>VIEW SERVER STATE</c>, so it sits in a TRY block: a login without it gets null, not an error.
+    /// The plan guide create batch (#6569), run in the request's database. It reads what decides the create (name taken, an OBJECT guide's
+    /// module resolves and holds the statement, the grants, and for a SQL guide how many cached batches in this database equal its batch)
+    /// and, only when <c>@run</c> is 1 and nothing refuses, runs <c>sys.sp_create_plan_guide</c>, then <c>sys.fn_validate_plan_guide</c>,
+    /// dropping the guide in the same batch if that returns a row. The deciding grant is <c>ALTER</c> on the module (OBJECT) or the database
+    /// (SQL or TEMPLATE). <c>@disable</c> is 1 only for an Undo re-creating a disabled guide, applied after validation. The cached-plan count
+    /// needs <c>VIEW SERVER STATE</c>, so it sits in TRY and a login without it gets null.
     /// </summary>
     internal static readonly string CreatePlanGuideBatchSql = @"
 DECLARE @exists bit = 0, @id integer = NULL, @otype varchar(2) = NULL, @module nvarchar(600) = NULL, @parent nvarchar(600) = NULL, @in_module bit = 0, @encrypted bit = 0, @target nvarchar(max) = NULL,
@@ -182,12 +183,11 @@ SELECT name_taken = CONVERT(bigint, @exists), module_found = CASE WHEN @id IS NU
        ran = CONVERT(bigint, @ran), dropped = CONVERT(bigint, @dropped), validation = @vmsg, parent_table = @parent, module_encrypted = CONVERT(bigint, @encrypted);";
 
     /// <summary>
-    /// The one batch of a plan guide drop (#6569), run in the request's database: it reads the guide by name (its scope, its statement and hints), the grants, and, when the
-    /// caller names the definition it expects, whether the guide still holds that statement and those hints, and, only when <c>@run</c> is 1 and nothing refuses, runs
-    /// <c>sys.sp_control_plan_guide N'DROP'</c>. A guide somebody replaced under the same name does not match and is not dropped.
-    /// The grant that decides is the one Microsoft documents for <c>sp_control_plan_guide</c>: <c>ALTER</c> on the referenced object for an OBJECT guide, <c>ALTER</c> on the
-    /// database for every other; the grant that does not apply is reported as 1. It also returns the whole definition it read (scope, the module's two-part name, query text,
-    /// hints (NULL stays NULL; a NULL on one side of the compare and not the other counts as changed), scope batch, parameters, <c>is_disabled</c>), which the drop action journals.
+    /// The plan guide drop batch (#6569), run in the request's database: it reads the guide by name, the grants, and (when the caller names
+    /// the expected definition) whether it still holds that statement and those hints, and only when <c>@run</c> is 1 and nothing refuses runs
+    /// <c>sys.sp_control_plan_guide N'DROP'</c>. A guide replaced under the same name does not match. The deciding grant is <c>ALTER</c> on the
+    /// referenced object (OBJECT) or the database (others), and the one that does not apply is reported as 1. It returns the whole definition
+    /// for the drop's journal (a NULL on one side of the compare only counts as changed).
     /// </summary>
     internal static readonly string DropPlanGuideBatchSql = @"
 DECLARE @found bit = 0, @scope integer = NULL, @scope_obj integer = NULL, @stmt_db nvarchar(max) = NULL, @hints_db nvarchar(max) = NULL, @module nvarchar(600) = NULL, @parent nvarchar(600) = NULL,
@@ -222,10 +222,10 @@ SELECT found = CONVERT(bigint, @found), same = CONVERT(bigint, @same), can_db = 
        scope_type = @scope, module = @module, query_text = @stmt_db, hints = @hints_db, scope_batch = @batch_db, params = @params_db, is_disabled = CONVERT(bigint, @disabled), parent_table = @parent;";
 
     /// <summary>
-    /// Creates ONE plan guide with <c>sys.sp_create_plan_guide</c> in the permit's database (#6569, slice 2a), after the checks the batch gathers, and validates it before it
-    /// stays: a guide <c>sys.fn_validate_plan_guide</c> reports on is dropped in the same batch and the result is <c>failed</c> with <c>guide_invalid</c> and the message the
-    /// server gave. A refused call changes nothing. A dry run reads the same facts and writes nothing. <see cref="RemediationResult.CachedMatches"/> is the count of cached
-    /// batches equal to a SQL guide's batch (null for an OBJECT or TEMPLATE guide, or when the login cannot read the cache). The permit's id is the guide's name.
+    /// Creates one plan guide with <c>sys.sp_create_plan_guide</c> in the permit's database (#6569), then validates it: a guide
+    /// <c>sys.fn_validate_plan_guide</c> reports on is dropped in the same batch and the result is <c>failed</c> with <c>guide_invalid</c>.
+    /// <see cref="RemediationResult.CachedMatches"/> is the cached-batch count for a SQL guide (null for OBJECT or TEMPLATE, or when the login
+    /// cannot read the cache). The permit's id is the guide's name.
     /// </summary>
     public async Task<RemediationResult> CreatePlanGuideAsync(ServerActionPermit permit, PlanGuideDefinition guide, bool dryRun, CancellationToken ct, bool disableAfter = false)
     {
@@ -312,11 +312,11 @@ SELECT found = CONVERT(bigint, @found), same = CONVERT(bigint, @same), can_db = 
     internal static string? TriggerTableWords(string? parentTable) => string.IsNullOrEmpty(parentTable) ? null : "the table " + parentTable;
 
     /// <summary>
-    /// The only refusals of a plan guide create, in the order the batch gathered their facts: the name is taken, an OBJECT guide's module does not resolve, is not a procedure,
-    /// function or trigger, the login lacks <c>ALTER</c>, or the statement is not in the module. The grant comes before the statement: <c>OBJECT_DEFINITION</c> is NULL for a
-    /// login without <c>VIEW DEFINITION</c>, which <c>ALTER</c> implies, so a login that lacks the grant also fails the statement check, and it is told the grant it is missing
-    /// rather than to copy a definition it cannot read. A module created WITH ENCRYPTION has no readable definition for any login, so with
-    /// <paramref name="moduleEncrypted"/> the statement refusal says the module is encrypted and its text cannot be read. Null when none applies. Pure, so a test needs no server.
+    /// The only refusals of a plan guide create, in the order the batch gathered them: name taken, an OBJECT guide's module does not resolve
+    /// or is not a procedure, function or trigger, no <c>ALTER</c>, or the statement is not in the module. The grant comes before the
+    /// statement because <c>OBJECT_DEFINITION</c> is NULL for a login without <c>VIEW DEFINITION</c> (which <c>ALTER</c> implies), so that
+    /// login is told the missing grant. With <paramref name="moduleEncrypted"/> the statement refusal says the text cannot be read. Null when
+    /// none applies. Pure.
     /// </summary>
     internal static RemediationResult? CreatePlanGuideRefusal(string name, bool dryRun, PlanGuideDefinition guide, string database, bool taken, bool moduleFound, string? moduleType,
         bool statementInModule, bool grantedDb, bool grantedModule, string statement, string? parentTable = null, bool moduleEncrypted = false)
@@ -353,11 +353,11 @@ SELECT found = CONVERT(bigint, @found), same = CONVERT(bigint, @same), can_db = 
     }
 
     /// <summary>
-    /// Drops ONE plan guide by name with <c>sys.sp_control_plan_guide N'DROP'</c> (#6569), in the permit's database. Used by the undo of a create (the permit is the create switch's)
-    /// and by the drop action (slice 2b, the drop switch's). With <paramref name="expected"/> it drops only a guide that still holds that statement and those hints (<c>guide_changed</c>
-    /// otherwise), so an undo never drops a guide somebody made under the same name since. A guide that is not there is <c>guide_not_found</c>: nothing to drop.
-    /// With a <c>drop_plan_guide</c> permit it is the drop action (slice 2b): any guide form is dropped (OBJECT, SQL or TEMPLATE, with OPTION, XML showplan or NULL hints), and the result carries the
-    /// definition the batch read (<see cref="RemediationResult.Guide"/>, <see cref="RemediationResult.GuideDisabled"/>) for the journal, on a dry run and on a write.
+    /// Drops one plan guide by name with <c>sys.sp_control_plan_guide N'DROP'</c> (#6569), in the permit's database, for the undo of a create
+    /// (the create switch's permit) and the drop action (the drop switch's). With <paramref name="expected"/> it drops only a guide that still
+    /// holds that statement and those hints (<c>guide_changed</c> otherwise), so an undo never drops a guide made under the same name since.
+    /// A missing guide is <c>guide_not_found</c>. With a <c>drop_plan_guide</c> permit any guide form is dropped, and the result carries the
+    /// definition read (<see cref="RemediationResult.Guide"/>, <see cref="RemediationResult.GuideDisabled"/>) for the journal.
     /// </summary>
     public async Task<RemediationResult> DropPlanGuideAsync(ServerActionPermit permit, string guideName, PlanGuideDefinition? expected, bool dryRun, CancellationToken ct)
     {

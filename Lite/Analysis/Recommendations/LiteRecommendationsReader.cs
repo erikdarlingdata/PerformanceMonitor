@@ -15,31 +15,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Analysis.Recommendations;
 
 /// <summary>
-/// The data layer for the Lite Recommendations surface (WS1c). Reads the engine findings a
-/// server persisted to DuckDB (via the existing <see cref="FindingStore.GetRecentFindingsAsync"/>
-/// read path) and maps each to a <see cref="LiteRecommendationItem"/>. This mirrors the Dashboard's
-/// <c>RecommendationsReader</c> logic — engine severity banding and latest-batch-only — but is
-/// Lite-contained: there is no legacy critical_issues store in Lite and no de-dupe across producers.
-/// Lite produces a COPYABLE remediation command (no in-app Apply/execute path) — the operator runs it
-/// against their own direct SQL Server connection.
-///
-/// <para>
-/// Advice prose comes from the SHARED <see cref="FactAdvice"/> table (keyed on the finding's root
-/// fact key, which IS read back). The copy-paste T-SQL comes from the finding's PERSISTED
-/// <see cref="PerformanceMonitor.Analysis.RemediationAction"/> (built at analysis time from the
-/// drill-down, serialized into <c>remediation_action_json</c>, deserialized on read) rendered by the
-/// SHARED <see cref="FactRemediation.RenderCopyPasteCommand"/> — the SAME source the Darling viewer's
-/// Copy-fix delegates to, so Lite and Darling produce byte-identical commands for all five remediation
-/// shapes (the destructive RCSI one carries a two-sided risk-disclosure header). The live
-/// <see cref="FactRemediation.GenerateForFinding"/> path is kept only as a fallback for a finding still
-/// carrying its ephemeral drill-down (no persisted action). Findings with no execution shape carry a
-/// null action and render advise-only.
-/// </para>
-///
-/// <para>
-/// The per-row mappers are <c>internal static</c> so the finding → card mapping (banding, advice
-/// composition, sort, latest-batch trim) can be unit-tested directly without a database or UI.
-/// </para>
+/// Reads a server's persisted findings from DuckDB (<see cref="FindingStore.GetRecentFindingsAsync"/>) and maps each to a
+/// <see cref="LiteRecommendationItem"/>, mirroring the Dashboard's <c>RecommendationsReader</c> (severity banding, latest batch only).
+/// Commands render through <see cref="FactRemediation.RenderCopyPasteCommand"/>, as the Darling viewer's Copy-fix does,
+/// so both are byte-identical.
 /// </summary>
 public sealed class LiteRecommendationsReader
 {
@@ -51,10 +30,9 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Reads the latest analysis batch for the server and returns the mapped advise-only cards,
-    /// sorted by severity descending. <paramref name="hoursBack"/> bounds the read; only the most
-    /// recent <c>analysis_time</c> within that window is surfaced (see <see cref="LatestBatchOnly"/>).
-    /// <paramref name="serverName"/> is carried onto each card for the Ask-AI prompt.
+    /// Reads the latest analysis batch for the server and returns the mapped advise-only cards sorted by severity descending.
+    /// <paramref name="hoursBack"/> bounds the read (see <see cref="LatestBatchOnly"/>). <paramref name="serverName"/> is
+    /// carried onto each card for the Ask-AI prompt.
     /// </summary>
     public async Task<List<LiteRecommendationItem>> GetRecommendationsAsync(
         int serverId, string serverName, int hoursBack = 24, int limit = 100)
@@ -68,12 +46,9 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Reads the forcing state behind the shown batch's force-plan targets, once and now, and maps the
-    /// findings to cards over it (#8542), so a card gives no force statement for a plan the store blocks.
-    /// A failed read withholds nothing, and its reason rides to the card, whose command then opens by
-    /// saying no target was checked. Both ways the tab builds cards go through here: the stored load
-    /// (<see cref="GetRecommendationsAsync"/>) and Generate now, which maps the findings its own analysis
-    /// returned.
+    /// Reads the force-plan targets' forcing state once and maps the findings over it (#8542), so no card gives a force statement for a
+    /// plan the store blocks. A failed read withholds nothing, and its reason reaches the card, whose command then says
+    /// no target was checked.
     /// </summary>
     /// <param name="readForcePlanStates">The state read for a set of findings: the dictionary and a null
     /// reason, or null and why the read failed.</param>
@@ -87,12 +62,9 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Maps a finding list (already ordered <c>analysis_time DESC, severity DESC</c> by the store)
-    /// to the sorted advise-only card list. Pure over the inputs — no DB, no UI — so the banding,
-    /// advice composition, latest-batch trim, and sort are unit-testable directly. Exposed
-    /// <c>internal</c> for tests; the public entry point is <see cref="GetRecommendationsAsync"/>.
-    /// The forcing state and the reason it could not be read are required, so a caller that builds cards
-    /// says what it read (#8542); <see cref="MapWithForcePlanStateAsync"/> reads and passes them.
+    /// Maps a finding list (ordered <c>analysis_time DESC, severity DESC</c> by the store) to the sorted advise-only card list.
+    /// Pure over the inputs. The forcing state and the reason it could not be read are required so a caller says what it read
+    /// (#8542). <see cref="MapWithForcePlanStateAsync"/> reads and passes them.
     /// </summary>
     internal static List<LiteRecommendationItem> MapFindings(
         IReadOnlyList<AnalysisFinding> findings, string serverName, FindingRoutingLens? lens,
@@ -115,19 +87,15 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Appends a "what else fired in this analysis window" cross-reference to each card's advice text
-    /// (correlate-and-focus slice 1, review §1d) so the operator can see related findings without
-    /// hunting. Render-time, not frozen — always reflects the current batch. No-op for a single card.
+    /// Appends a "what else fired in this analysis window" cross-reference to each card's advice text. Render-time, so it always
+    /// reflects the current batch. No-op for a single card.
     /// </summary>
     private static void AppendCoFired(List<LiteRecommendationItem> items) =>
         RecommendationCardCore.AppendCoFired(items, it => it.Title, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
 
     /// <summary>
-    /// Keeps only the most-recent analysis run's findings. <see cref="FindingStore.GetRecentFindingsAsync"/>
-    /// returns EVERY batch in the window (ordered <c>analysis_time DESC</c>), so on a server analyzed
-    /// repeatedly each run would otherwise add another copy of every finding — one card per batch.
-    /// Mirrors the Dashboard reader's latest-batch-only trim. Returns the input unchanged when it has
-    /// zero or one rows.
+    /// Keeps only the most-recent analysis run's findings, because <see cref="FindingStore.GetRecentFindingsAsync"/> returns
+    /// EVERY batch in the window and each run would otherwise add another card per finding. Mirrors the Dashboard reader.
     /// </summary>
     internal static IReadOnlyList<AnalysisFinding> LatestBatchOnly(IReadOnlyList<AnalysisFinding> findings)
     {
@@ -146,20 +114,13 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Maps one engine <see cref="AnalysisFinding"/> to a single <see cref="LiteRecommendationItem"/>.
-    /// Advice comes from <see cref="FactAdvice"/> for the root fact key; the copy-paste command comes
-    /// PRIMARILY from the finding's persisted <see cref="AnalysisFinding.Remediation"/> rendered by the
-    /// shared <see cref="BuildCopyPasteSql"/> (the read-back path — the finding has no drill-down but
-    /// carries the built action), falling back to the live <see cref="FactRemediation.GenerateForFinding"/>
-    /// for a finding still carrying its ephemeral drill-down. Null when neither applies — the card then
-    /// renders advise-only.
+    /// Maps one <see cref="AnalysisFinding"/> to a <see cref="LiteRecommendationItem"/>: advice from <see cref="FactAdvice"/>, command from
+    /// the persisted <see cref="AnalysisFinding.Remediation"/> (<see cref="BuildCopyPasteSql"/>), else
+    /// <see cref="FactRemediation.GenerateForFinding"/>. Null renders advise-only.
     /// </summary>
-    /// <param name="lens">#3712: the notify floor and routing knob to judge the not-paged marker by; null
-    /// (the pure-mapping tests' default) computes no marker.</param>
-    /// <param name="forcePlanStates">#8542: the read-time forcing state of the finding's force-plan targets;
-    /// null (the pure-mapping tests' default) withholds no statement.</param>
-    /// <param name="forcePlanStateUnavailableReason">Why that state could not be read, when it could not: the
-    /// command then opens by saying no target was checked.</param>
+    /// <param name="lens">#3712: the notify floor and routing knob for the not-paged marker, or null for no marker.</param>
+    /// <param name="forcePlanStates">#8542: the read-time forcing state of the force-plan targets, or null to withhold nothing.</param>
+    /// <param name="forcePlanStateUnavailableReason">Why that state could not be read. The command then says no target was checked.</param>
     internal static LiteRecommendationItem MapFinding(
         AnalysisFinding finding, string serverName, FindingRoutingLens? lens = null,
         IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? forcePlanStates = null,
@@ -192,15 +153,9 @@ public sealed class LiteRecommendationsReader
     }
 
     /// <summary>
-    /// Rebuilds the copy-paste T-SQL for a card from the finding's PERSISTED
-    /// <see cref="RemediationAction"/> by delegating to the shared
-    /// <see cref="FactRemediation.RenderCopyPasteCommand"/> — the SAME renderer the Darling viewer's
-    /// Copy-fix uses, so a Lite card and a Darling card produce byte-identical commands for all five
-    /// remediation shapes (force-plan, RCSI, safe DB-config, file-growth, missing-index; the
-    /// destructive RCSI shape carries a two-sided risk-disclosure comment header).
-    /// Lite has NO in-app executor — this is a copyable command only. A thin <c>internal</c> seam over
-    /// the shared renderer so the reader can be unit-tested directly and cannot drift from the viewer.
-    /// Null when the action is null or carries no renderable target.
+    /// Rebuilds a card's copy-paste T-SQL from the finding's PERSISTED <see cref="RemediationAction"/> through the shared
+    /// <see cref="FactRemediation.RenderCopyPasteCommand"/>, so a Lite and a Darling card produce byte-identical commands.
+    /// Lite has no in-app executor. Null when the action is null or carries no renderable target.
     /// </summary>
     internal static string? BuildCopyPasteSql(
         RemediationAction? action,
@@ -209,24 +164,21 @@ public sealed class LiteRecommendationsReader
         FactRemediation.RenderCopyPasteCommand(action, forcePlanStates, forcePlanStateUnavailableReason);
 
     /// <summary>
-    /// Maps an engine finding's <c>double</c> severity (0–~2.0) onto the canonical band. Cutoffs
-    /// are identical to the Dashboard reader's: <c>&gt;= 1.5</c> → Critical, <c>&gt;= 0.75</c> →
-    /// Warning, else Info, so a finding bands the same way in both apps.
+    /// Maps an engine finding's <c>double</c> severity onto the canonical band, with the Dashboard reader's cutoffs:
+    /// <c>&gt;= 1.5</c> Critical, <c>&gt;= 0.75</c> Warning, else Info.
     /// </summary>
     internal static LiteRecommendationSeverity SeverityBand(double severity) =>
         (LiteRecommendationSeverity)RecommendationCardCore.Band(severity);
 
     /// <summary>
-    /// Composes the advice prose from a <see cref="AdviceBlock"/>: the remediation line, with the
-    /// investigation line appended when present. Null when no advice matched the root fact key.
-    /// Mirrors the Dashboard reader's <c>ComposeEngineAdvice</c>.
+    /// Composes the advice prose from a <see cref="AdviceBlock"/>: the remediation line, then the investigation line when present.
+    /// Null when no advice matched the root fact key.
     /// </summary>
     internal static string? ComposeAdvice(AdviceBlock? advice) => RecommendationCardCore.ComposeAdvice(advice);
 
     /// <summary>
-    /// Total display order: canonical severity desc, then raw severity desc, then database
-    /// (ordinal, case-insensitive), then title — deterministic regardless of input order. Mirrors
-    /// the Dashboard reader's <c>CompareForDisplay</c>.
+    /// Total display order: canonical severity desc, raw severity desc, database (ordinal, case-insensitive), then title, so it is
+    /// deterministic regardless of input order.
     /// </summary>
     private static int CompareForDisplay(LiteRecommendationItem x, LiteRecommendationItem y)
     {
@@ -252,9 +204,8 @@ public sealed class LiteRecommendationsReader
         string.IsNullOrWhiteSpace(value) ? null : value;
 
     /// <summary>
-    /// Stamps a nullable engine timestamp as UTC (the analysis pipeline records
-    /// <c>TimeRangeStart/End</c> in UTC; the DuckDB read-back can return Kind=Unspecified, so fix
-    /// the Kind to avoid an ambiguous later conversion). Null passes through.
+    /// Stamps a nullable engine timestamp as UTC. The analysis pipeline records the window in UTC and the DuckDB read-back can
+    /// return Kind=Unspecified.
     /// </summary>
     private static DateTime? AsUtc(DateTime? value) =>
         value is null ? null : DateTime.SpecifyKind(value.Value, DateTimeKind.Utc);

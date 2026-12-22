@@ -9,29 +9,23 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The configuration change-history MCP tools — get_server_config_changes, get_database_config_changes,
-/// get_trace_flag_changes — served over Lite's DuckDB store. Each wraps the existing change reader, which
-/// diffs the store's append-only config snapshots via the shared PerformanceMonitor.Common.ConfigChangeDiff.
-/// STORED reads, no live monitored-server hit. Server configuration (<c>server_config</c>) is captured on connect and then
-/// on its collector schedule, hourly by default (#10999), so a change shows at the next run that sees it. Database configuration
-/// and trace flags are captured ON CONNECT, so their change granularity equals the connect/restart cadence. At least two
-/// snapshots are needed before a change can be detected — the empty result explains this rather than silently returning nothing.
+/// The configuration change-history MCP tools (get_server_config_changes, get_database_config_changes, get_trace_flag_changes)
+/// over Lite's DuckDB store. Each wraps the change reader, which diffs append-only config snapshots through
+/// PerformanceMonitor.Common.ConfigChangeDiff. Stored reads, no live monitored-server hit. Server configuration is captured on
+/// connect and on its collector schedule (#10999). Database configuration and trace flags are captured on connect only.
+/// A change needs at least two snapshots, and the empty result says so.
 ///
-/// <para>#4966: each tool says where its data starts (<c>effective_start</c>, <c>window_truncated</c>,
-/// <c>truncation_note</c>), from the coverage probe (<see cref="LocalDataService.GetConfigSnapshotCoverageFloorAsync"/>) over
-/// the snapshot view the diff reads (<c>v_server_config</c>, <c>v_database_config</c>, <c>v_trace_flags</c>, on <c>capture_time</c>),
-/// which also counts the snapshot before the window that the diff keeps as its baseline.
-/// A change is stamped with the capture time of the snapshot that showed it, so a first run cannot store a change from
-/// before itself: the oldest change can never be older than the probe's floor, and the plain notice
-/// (<see cref="McpQueryTools.WindowNoticeAsync"/>) is the right one, not the event-time form.</para>
+/// <para>#4966: each tool says where its data starts (<c>effective_start</c>, <c>window_truncated</c>, <c>truncation_note</c>)
+/// from the coverage probe (<see cref="LocalDataService.GetConfigSnapshotCoverageFloorAsync"/>). A change is stamped with the
+/// capture time of the snapshot that showed it, so no change is older than the probe's floor and the plain notice
+/// (<see cref="McpQueryTools.WindowNoticeAsync"/>) is the right one.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpConfigHistoryTools
 {
     /// <summary>
-    /// #4966: the window notice of one config-change tool. The window is the one the read took
-    /// (<c>windowEnd</c> minus <c>hours_back</c>, which is what <c>GetTimeRange</c> gives for an <c>as_of</c> anchor).
-    /// A data answer over a window of 90 minutes or less starts no probe; an empty one always does.
+    /// #4966: the window notice of one config-change tool, over the window the read took. A data answer over a window of
+    /// 90 minutes or less starts no probe, an empty one always does.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> WindowNoticeAsync(
         LocalDataService dataService, QueryWindowRelation relation, int serverId, int hoursBack, DateTime windowEnd, string table, bool emptyAnswer = false)
@@ -83,7 +77,7 @@ public sealed class McpConfigHistoryTools
                 /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
                 var answer = await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
-                        $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Server configuration is captured on connect and then on its schedule (hourly by default), so at least two snapshots are needed to detect a change.",
+                        $"No server configuration changes detected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Server configuration is captured on connect and then on its schedule (hourly by default), so at least two snapshots are needed to detect a change.",
                         (await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
                 /* #11044: with no capture stored, logged runs that all timed out or failed read nothing from the server, so that is unavailable
@@ -161,7 +155,7 @@ public sealed class McpConfigHistoryTools
                     /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_config",
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.StatusForDatabase("empty",
-                            $"No database configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}{McpDatabaseSelection.ForChosen(database is null ? null : new[] { database })}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
+                            $"No database configuration changes detected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}{McpDatabaseSelection.ForChosen(database is null ? null : new[] { database })}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
                             database,
                             (await WindowNoticeAsync(dataService, QueryWindowRelation.DatabaseConfig, resolved.ServerId, hours_back, windowEnd, "database_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
@@ -213,7 +207,7 @@ public sealed class McpConfigHistoryTools
     {
         var none = runFacts.NoTraceFlagsEnabled();
         return none is null
-            ? $"No trace flag changes detected {McpHelpers.InTheLast($"{hoursBack} hours")}. Config is captured on connect, so at least two snapshots are needed to detect a change."
+            ? $"No trace flag changes detected {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. Config is captured on connect, so at least two snapshots are needed to detect a change."
             : none + " A successful run that finds no flag stores no rows and counts as an empty capture, so a flag turned off shows as a change at that run's time; none falls in this window.";
     }
 

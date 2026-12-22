@@ -18,19 +18,19 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #11757: what a kept Query Store by Duration answer is compared with. Each field is one thing the grid read reads, taken at one moment, so two
-/// probes that agree say the rows the read ranks and the labels it puts on them are the ones the kept answer was read from.
+/// #11757: what a kept Query Store by Duration answer is compared with. Each field is read at one moment, so two agreeing probes
+/// mean the ranked rows and labels are those the answer came from.
 /// </summary>
-/// <param name="Generation">The archive view generation: it goes up when an archive pass moves rows out of the hot table, when retention removes a file and
-/// when any view is rebuilt, so a purge changes it even where no picked file and no hot row changed.</param>
+/// <param name="Generation">Archive view generation: rises when an archive pass moves rows, retention removes a file or a view is
+/// rebuilt.</param>
 /// <param name="HotNewestId">The server's newest hot row, by collection id.</param>
 /// <param name="HotNewestTime">The server's newest hot row, by collection time.</param>
-/// <param name="HotRows">How many hot rows the server has: a delete that leaves the newest row alone (a repair of split intervals, the removal of a backfill's copies) lowers it.</param>
-/// <param name="TagRulesVersion">The query tag state's rules version: every tag, assignment and rule write raises it.</param>
-/// <param name="TagBuiltVersion">The version the tag map was built at: the labels on the rows change when it catches up.</param>
-/// <param name="TagMapRows">How many tag map rows the server has.</param>
-/// <param name="TagMapNewest">When the newest tag map row of the server was built.</param>
-/// <param name="Files">The archive files the read picks at its collection floor, with their length and last write.</param>
+/// <param name="HotRows">The server's hot row count, lowered by a delete that leaves the newest row.</param>
+/// <param name="TagRulesVersion">Query tag rules version, raised by every tag, assignment and rule write.</param>
+/// <param name="TagBuiltVersion">Version the tag map was built at: labels change when it catches up.</param>
+/// <param name="TagMapRows">The server's tag map row count.</param>
+/// <param name="TagMapNewest">When the server's newest tag map row was built.</param>
+/// <param name="Files">The archive files picked at the collection floor, with length and last write.</param>
 internal sealed record QueryStoreGridProbe(
     long Generation,
     long? HotNewestId,
@@ -65,10 +65,9 @@ public sealed partial class LocalDataService
     internal long QueryStoreArchiveViewGeneration => _duckDb.ArchiveViewGeneration;
 
     /// <summary>
-    /// #11757: the probes a kept Query Store by Duration answer is compared with, in about the cost of one small statement over the hot table: the archive
-    /// view generation, the server's newest hot row and hot row count, the query tag state and the tag map's stamp, and the archive files the read picks at
-    /// <paramref name="collectionFloor"/> with their length and last write. The generation is sampled first, so an archive pass that lands
-    /// mid-probe leaves a probe that no later one equals. Null when the files cannot be cut, which sends the read to the archive view: nothing is kept then.
+    /// #11757: the probes a kept Query Store by Duration answer is compared with, in about the cost of one small statement over the hot table.
+    /// The generation is sampled first, so an archive pass that lands mid-probe leaves a probe no later one equals. Null when the files
+    /// at <paramref name="collectionFloor"/> cannot be cut, which sends the read to the archive view and keeps nothing.
     /// </summary>
     internal async Task<QueryStoreGridProbe?> ProbeQueryStoreGridAsync(int serverId, DateTime collectionFloor, CancellationToken ct = default)
     {
@@ -127,10 +126,9 @@ public sealed partial class LocalDataService
     }
 
     /// <summary>
-    /// #11757: the distinct interval starts (<c>COALESCE(interval_start_time_utc, collection_time)</c>, the expression the top read places a row by) of
-    /// the server's rows collected at or after <paramref name="collectionFloor"/>, over the hot table and <paramref name="files"/>, in ascending order.
-    /// A window that slides moves its two edges across some of these values and no others: a value between the old and the new start has left the window, and one
-    /// between the old and the new end has entered it. The upper collection bound is the read's own.
+    /// #11757: the distinct interval starts (<c>COALESCE(interval_start_time_utc, collection_time)</c>, what the top read places a row by) of
+    /// the server's rows collected at or after <paramref name="collectionFloor"/>, over the hot table and <paramref name="files"/>, ascending.
+    /// A sliding window moves its edges across some of these values and no others. The upper collection bound is the read's own.
     /// </summary>
     internal async Task<DateTime[]> ReadQueryStoreIntervalStartsAsync(
         int serverId, DateTime collectionFloor, DateTime windowEnd, List<ArchiveFileStamp> files, CancellationToken ct = default)

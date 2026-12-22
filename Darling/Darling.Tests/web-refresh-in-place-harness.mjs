@@ -28,6 +28,7 @@ class FakeNode {
     this.style = { _display: "", get display() { return this._display; }, set display(v) { this._display = String(v); notify("attributes", "style"); } };
     this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   }
+  get parentNode() { return this.parent; }
   get hidden() { return this._hidden; }
   set hidden(v) { this._hidden = v; notify("attributes", "hidden"); }
   get firstChild() { return this.children[0] || null; }
@@ -72,7 +73,7 @@ globalThis.scrollTo = (x, y) => { scrolledTo = y; };
 const [jsDir, scenario] = process.argv.slice(-2);
 
 /* ── the scripted fetch: each route has a version the scenario bumps, and a gate that holds the answer until released ── */
-const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false };
+const state = { fleetVersion: 1, readVersion: 1, fleetFail: false, readFail: false, readBody: null, toolBody: null, fleetGate: null, readGate: null, fleetCalls: 0, readCalls: 0, online: true, busyOnce: false, reads: [], held: [], heldGate: null, stubUrls: [], cards: null };
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
 /* The service refusing a read as busy: HTTP 429 with a Retry-After header of one second. */
 const busyReply = () => ({ ...reply(429, { error: "busy" }), headers: { get: (k) => (String(k).toLowerCase() === "retry-after" ? "1" : null) } });
@@ -84,18 +85,29 @@ globalThis.fetch = async (url) => {
     state.fleetCalls++;
     if (state.fleetGate) await state.fleetGate;
     if (state.fleetFail) return reply(500, { error: "fleet down" });
-    return reply(200, { total_servers: 1, critical_count: 0, warning_count: 0, offline_count: 0, tags: [], cards: [card()], generated_at: "2026-01-01T00:00:00", fleetVersion: state.fleetVersion });
+    return reply(200, { total_servers: 1, critical_count: 0, warning_count: 0, offline_count: 0, tags: [], cards: state.cards || [card()], generated_at: "2026-01-01T00:00:00", fleetVersion: state.fleetVersion });
   }
   if (u.startsWith("/api/read/get_stub")) {
     state.readCalls++;
+    state.stubUrls.push(u);
     if (state.readGate) await state.readGate;
     if (state.busyOnce) { state.busyOnce = false; return busyReply(); }
     if (state.readFail) return reply(500, { error: "read down" });
+    if (state.readBody) return reply(200, state.readBody);
     return reply(200, { value: "value-" + state.readVersion });
   }
-  return reply(200, {});
+  /* #11970: every other tool read is logged by name, and the names in `state.held` wait for `state.heldGate`. */
+  const m = /^\/api\/read\/([^?]+)/.exec(u);
+  if (m) {
+    state.reads.push(m[1]);
+    if (state.held.includes(m[1]) && state.heldGate) await state.heldGate;
+  }
+  /* #11981: `toolBody` is the answer every other tool read gets, when a scenario sets one. */
+  return reply(200, state.toolBody || {});
 };
-const settle = () => new Promise((r) => setTimeout(r, 30));
+/* #11986: ten short waits, not one long one. The page swaps its panels on a timer of its own, and one wait can end ahead of that timer when the
+   machine stalls. */
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 3)); };
 const gate = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "refresh-in-place-"));
@@ -103,6 +115,8 @@ const out = {};
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  /* #11930: the real tab registry, kept beside the stub the scenarios below swap in for it, for the one scenario that asks it which tabs carry a note. */
+  fs.copyFileSync(path.join(jsDir, "pages", "server-tabs.js"), path.join(scratch, "pages", "server-tabs-real.js"));
   fs.writeFileSync(
     path.join(scratch, "pages", "server-tabs.js"),
     'import { el } from "../util.js";\nimport { renderPanel } from "../panels.js";\n' +
@@ -111,7 +125,8 @@ try {
       "export function serverTabsFor(card) { return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS; }\n" +
       "export function isPostgresTarget(card) { return !!card && card.is_postgres === true; }\n" +
       "export function findServerTab(id, tabs) { const r = tabs || SERVER_TABS; return r.find((t) => t.id === id) || r[0]; }\n" +
-      "export function tabNote() { return null; }\n"
+      "export function tabNote(tab) { return tab.note ? el('div', { class: 'strip source', text: tab.note }) : null; }\n" +
+      "export function tabAlwaysHasNote(id) { return id === 'cpu'; }\n"
   );
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   const root = () => { const n = new FakeNode("main"); n.isRoot = true; return n; };
@@ -494,6 +509,285 @@ try {
       runFrames();
       out.textAfterCancelled = livePanels.map(text);
       out.layoutsForCancelled = layouts - layoutsBefore;
+    },
+    /* #11930: a trend chart reserves the height it draws (the plot, the legend and, when it says what a point covers, the note line), and the
+       Queries tab's trend panels keep that height when they end empty, so the panels below do not move. A table that opts in keeps its own. */
+    async holdHeight() {
+      const panels = await load("panels.js");
+      const bodyOf = (panel) => panel.byClass("panel-body")[0];
+      const line = (extra) => panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "trend", viz: "line", rowsKey: "trend", xKey: "time", series: [{ key: "value", label: "v" }], emptyText: "No points.", ...extra });
+      const table = (extra) => panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "grid", viz: "table", rowsKey: "rows", columns: [{ key: "a", label: "A" }], emptyText: "No rows.", ...extra });
+      out.loadingNote = bodyOf(line({ noteKind: "summed" })).className;
+      out.loadingPlain = bodyOf(line({})).className;
+      state.readBody = { status: "empty", message: "Query Store is off." };
+      const built = [line({ noteKind: "summed", holdHeight: true }), line({ noteKind: "summed" }), line({ holdHeight: true }), table({ holdHeight: true }), table({})];
+      await settle();
+      out.emptyEnvelope = built.map((p) => bodyOf(p).className);
+      state.readBody = { trend: [] };
+      const noPoints = line({ noteKind: "summed", holdHeight: true });
+      const noPointsPlain = line({ noteKind: "summed" });
+      await settle();
+      out.emptyLine = [bodyOf(noPoints).className, bodyOf(noPointsPlain).className];
+      state.readBody = null;
+      state.readFail = true;
+      const failed = line({ noteKind: "summed", holdHeight: true });
+      await settle();
+      out.failedHeld = bodyOf(failed).className;
+    },
+    /* #11930: while Active Queries reads its snapshot list the slot holds the placeholder card handed to it, not a loading line, and the grid replaces it. */
+    async activeQueriesPlaceholder() {
+      const snapshots = await load("pages/active-snapshots.js");
+      const util = await load("util.js");
+      const placeholder = util.el("div", { class: "panel card", text: "placeholder" });
+      const grid = util.el("div", { class: "panel card", text: "grid" });
+      const slot = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => grid, () => placeholder);
+      /* a second slot with its own grid node, since a node can sit under one parent only */
+      out.firstChildIsPlaceholder = slot.children[0] === placeholder;
+      out.loadingLinesBefore = loadingStrips(slot);
+      const plain = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => util.el("div", { class: "panel card", text: "grid" }));
+      out.plainHasLoadingLine = loadingStrips(plain);
+      await settle();
+      out.replacedByGrid = slot.children.length === 1 && slot.children[0] === grid;
+    },
+    /* #11930: the Queries tab wraps its panels in lazyPanels, so the box a reader sees first is the placeholder (lazy-panels.js), not the shell
+       the panel draws once it comes near. The real tab is built, its placeholders put on a grid that sits in view, and each is swapped for its
+       panel through the shipped watchLazyGrid. Each panel's placeholder body must carry the class its realized shell's body carries (the viz
+       height and the note line of a trend), and Active Queries' placeholder holds the picker row its card draws under the title. */
+    async queriesLazyShells() {
+      globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+      FakeNode.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 });
+      globalThis.innerHeight = 800;
+      const real = await load("pages/server-tabs-real.js");
+      const lazy = await load("lazy-panels.js");
+      const tab = real.findServerTab("queries", real.SERVER_TABS);
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const asked = ["Active Queries", "Query Duration Trend", "Executions per Second", "Procedure Duration Trend", "Top Queries"];
+      const grid = new FakeNode("div");
+      built.forEach((n) => grid.appendChild(n));
+      const first = (n, cls) => n.byClass(cls)[0] || null;
+      const shellOf = (n) => ({ body: first(n, "panel-body") ? first(n, "panel-body").className : null, picker: !!first(n, "picker-row") });
+      const holes = built.map((n, i) => ({ i, title: n.getAttribute("data-title") })).filter((x) => asked.includes(x.title));
+      const before = holes.map((h) => ({ title: h.title, ...shellOf(built[h.i]) }));
+      lazy.watchLazyGrid(grid);
+      out.stillPlaceholders = grid.children.filter((n) => built.includes(n)).length;
+      out.panels = holes.map((h, k) => ({ title: h.title, placeholder: before[k], realized: shellOf(grid.children[h.i]) }));
+    },
+    /* #11970: the Queries tab is built and its panels are all in view. The first two Query Store reads (clutter and regressions) are held and never
+       answer. The heatmap's and the plan corrections' reads must still be sent: a panel in view does not wait for another panel's slow read. */
+    async queriesFirstOpenReads() {
+      globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+      FakeNode.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 });
+      globalThis.innerHeight = 800;
+      const real = await load("pages/server-tabs-real.js");
+      const lazy = await load("lazy-panels.js");
+      const tab = real.findServerTab("queries", real.SERVER_TABS);
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const grid = new FakeNode("div");
+      built.forEach((n) => grid.appendChild(n));
+      state.held = ["get_query_store_clutter", "get_query_store_regressions"];
+      state.heldGate = gate().p;
+      lazy.watchLazyGrid(grid);
+      await settle();
+      out.reads = state.reads.slice();
+    },
+    /* #11969: a first open of a server whose fleet read is slow. The tab bar of the default set is on the page before the card arrives, and
+       the card's arrival leaves it as it was, so the slot is as tall at the first paint as at the last. */
+    async subtabStripBeforeCard() {
+      const server = await load("pages/server.js");
+      const g = gate();
+      state.fleetGate = g.p;
+      const main = root();
+      server.renderServer(main, "SRV1", "cpu", {});
+      await settle();
+      const shape = () => {
+        const slot = main.byClass("subtabs-slot")[0];
+        return { slotClass: slot.className, bars: slot.byClass("subtabs").length, tabs: slot.byClass("subtab").map((t) => t.textContent), loading: slot.byClass("loading").length };
+      };
+      out.before = shape();
+      out.fleetCallsBefore = state.fleetCalls;
+      g.release();
+      await settle();
+      out.after = shape();
+    },
+    /* Two servers opened one after the other while the fleet read is out. The first one's card changes its tab set, so its late answer would
+       draw its panels under the second server's header if the page did not drop it. */
+    async secondServerBeforeFirstCard() {
+      const server = await load("pages/server.js");
+      state.cards = [{ ...card(), is_postgres: true }, { ...card(), server_id: 8, server_name: "SRV2", display_name: "SRV2" }];
+      const g = gate();
+      state.fleetGate = g.p;
+      const main = root();
+      server.renderServer(main, "SRV1", "cpu", {});
+      await settle();
+      location.hash = "#/server/SRV2/cpu";
+      server.renderServer(main, "SRV2", "cpu", {});
+      await settle();
+      const sent = state.stubUrls.length;
+      g.release();
+      await settle();
+      out.sentBefore = state.stubUrls.slice(0, sent);
+      out.sentAfter = state.stubUrls.slice(sent);
+    },
+    /* #11981: the four Queries panels below the fold (Query Store Clutter, Query Heatmap, Long Query Completions, Plan Corrections) hold a loading height
+       near their loaded one, the same on the placeholder and on the panel it becomes, and the heatmap, a chart, keeps it when it ends empty while the
+       tables drop it. */
+    async queriesLowerPanelHeights() {
+      globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+      FakeNode.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 });
+      globalThis.innerHeight = 800;
+      const real = await load("pages/server-tabs-real.js");
+      const lazy = await load("lazy-panels.js");
+      const tab = real.findServerTab("queries", real.SERVER_TABS);
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const asked = ["Query Store Clutter", "Query Heatmap", "Long Query Completions", "Plan Corrections"];
+      const grid = new FakeNode("div");
+      built.forEach((n) => grid.appendChild(n));
+      const first = (n, cls) => n.byClass(cls)[0] || null;
+      const shellOf = (n) => ({ body: first(n, "panel-body").className, reserve: !!first(n, "picker-row-reserve"), picker: !!first(n, "picker-row") });
+      const holes = built.map((n, i) => ({ i, title: n.getAttribute("data-title") })).filter((x) => asked.includes(x.title));
+      const before = holes.map((h) => ({ title: h.title, ...shellOf(built[h.i]) }));
+      state.toolBody = { status: "empty", message: "Nothing here." };
+      lazy.watchLazyGrid(grid);
+      const loading = holes.map((h, k) => ({ title: h.title, placeholder: before[k], realized: shellOf(grid.children[h.i]) }));
+      await settle();
+      out.panels = loading;
+      out.afterEmpty = holes.map((h) => ({ title: h.title, body: first(grid.children[h.i], "panel-body").className }));
+    },
+    /* #11981: the card's arrival draws the tab bar again over the one drawn before it. A note with the same text stays the node it was. */
+    async tabNoteKeptForCard() {
+      const tabs = await load("pages/server-tabs.js");
+      tabs.SERVER_TABS[0].note = "This tab reads only part of the range.";
+      const server = await load("pages/server.js");
+      const g = gate();
+      state.fleetGate = g.p;
+      const main = root();
+      server.renderServer(main, "SRV1", "cpu", {});
+      await settle();
+      const noteOf = () => main.byClass("tab-note-slot")[0].children[0] || null;
+      const noteBefore = noteOf();
+      out.noteBeforeText = noteBefore ? noteBefore.textContent : null;
+      g.release();
+      await settle();
+      const noteAfter = noteOf();
+      out.sameNode = !!noteBefore && noteBefore === noteAfter;
+      out.stillOnPage = !!noteAfter && noteAfter.isConnected;
+    },
+    /* #11930: the slot above the panels holds the tab bar's place before the fleet card arrives, with the note's line for a tab that always has one. */
+    async subtabSlot() {
+      const real = await load("pages/server-tabs-real.js");
+      out.queriesHasNote = real.tabAlwaysHasNote("queries");
+      out.overviewHasNote = real.tabAlwaysHasNote("overview");
+      out.unknownHasNote = real.tabAlwaysHasNote("no-such-tab");
+      out.mixedHasNote = real.tabAlwaysHasNote("activity");
+      const server = await load("pages/server.js");
+      const noted = root();
+      server.renderServer(noted, "SRV1", "cpu", {});
+      out.notedSlot = noted.byClass("subtabs-slot")[0].className;
+      const plain = root();
+      server.renderServer(plain, "SRV1", "other", {});
+      out.plainSlot = plain.byClass("subtabs-slot")[0].className;
+    },
+    /* #12569: a loading stat panel draws a blank tile for each tile the loaded panel draws, in the same grid columns, so the tiles keep their places when
+       the answer arrives. The list has a tile whose value is absent (it keeps its slot), one that needs a value the page knows (the engine, so it has no
+       tile here) and a page-cut flag (no tile). The grid's width is the stand-in observer's, the same for both states. */
+    async statLoadingTiles() {
+      globalThis.getComputedStyle = () => ({ columnGap: "12px" });
+      globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(grid) { grid.clientWidth = 1000; this.cb(); } };
+      const panels = await load("panels.js");
+      const tile = (key, label, extra) => ({ key, label, format: "int", ...extra });
+      const stats = [
+        tile("a", "Alpha"), tile("b", "Beta"), tile("c", "Gamma", { format: "text", small: true }), tile("d", "Delta"), tile("e", "Epsilon"), tile("f", "Zeta"),
+        tile("absent", "Absent value"),
+        tile("g", "Needs the engine", { showWhen: { key: "engine", equals: 5 } }),
+        tile("cut", "Page cut", { pageCut: "The window held more than this page." }),
+      ];
+      const shape = (panel) => {
+        const grid = panel.byClass("stats")[0];
+        return {
+          labels: panel.byClass("stat").map((t) => t.byClass("label")[0].textContent),
+          columns: grid && grid.style.gridTemplateColumns ? grid.style.gridTemplateColumns : null,
+          loading: loadingStrips(panel),
+          body: panel.byClass("panel-body")[0].className,
+        };
+      };
+      const g = gate();
+      state.readGate = g.p;
+      state.readBody = { a: 1, b: 2, c: "text", d: 4, e: 5, f: 6, absent: null, g: 7, cut: false, engine: 3 };
+      const panel = panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "tiles", viz: "stat", stats, placeholderData: { engine: 3 } });
+      out.loading = shape(panel);
+      g.release();
+      await settle();
+      out.loaded = shape(panel);
+    },
+    /* #12569: a stat panel whose tile count the answer decides (a sentence, a drop-when-empty stat, a stat that needs a value the page does not know)
+       keeps the plain loading strip. */
+    async statLoadingStrips() {
+      const panels = await load("panels.js");
+      const tile = (key, label, extra) => ({ key, label, format: "int", ...extra });
+      const plain = [tile("a", "Alpha"), tile("b", "Beta"), tile("c", "Gamma")];
+      state.readGate = gate().p;
+      const shape = (extra) => {
+        const panel = panels.renderPanel({ read: "get_stub", params: { server: "SRV1" }, title: "tiles", viz: "stat", ...extra });
+        return { tiles: panel.byClass("stat").length, loading: loadingStrips(panel), body: panel.byClass("panel-body")[0].className };
+      };
+      out.sentence = shape({ stats: [...plain, tile("s", "Summary", { format: "text", sentence: true })] });
+      out.hideWhenEmpty = shape({ stats: [...plain, tile("e", "Dropped when empty", { hideWhenEmpty: true })] });
+      out.unknownEngine = shape({ stats: [...plain, tile("x", "Hidden on an engine", { hideWhen: { key: "engine", equals: 5 } })] });
+    },
+    /* #12569: the Overview's Server Properties panel on the real tab. Its blank tiles are the tiles the answer draws, in the same columns, and an answer
+       with one figure absent keeps that tile. An Azure SQL Database draws its own tiles and a page that knows no edition draws the SQL Server set. The tab's other reads are held. */
+    async serverPropertiesTiles() {
+      globalThis.getComputedStyle = () => ({ columnGap: "12px" });
+      globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(grid) { grid.clientWidth = 1000; this.cb(); } };
+      const real = await load("pages/server-tabs-real.js");
+      const tab = real.findServerTab("overview", real.SERVER_TABS);
+      state.held = ["get_server_summary", "get_analysis_findings", "get_daily_summary_range", "get_cpu_utilization", "get_server_trend", "get_blocking_trend", "get_deadlock_trend", "get_memory_trend", "get_file_io_trend", "get_overview_baselines"];
+      state.heldGate = gate().p;
+      const propertiesOf = (known) => tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false, placeholderData: known }).flat().find((n) => n.getAttribute("data-title") === "Server Properties");
+      const shape = (panel) => {
+        const grid = panel.byClass("stats")[0];
+        return {
+          labels: panel.byClass("stat").map((t) => t.byClass("label")[0].textContent),
+          values: panel.byClass("stat").map((t) => t.byClass("value")[0].textContent),
+          columns: grid && grid.style.gridTemplateColumns ? grid.style.gridTemplateColumns : null,
+          loading: loadingStrips(panel),
+          body: panel.byClass("panel-body")[0].className,
+        };
+      };
+      const answer = { product_version: "17.0.1", edition: "Developer", product_level: "RTM", product_update_level: "CU1", cpu_count: 8, socket_count: 1, cores_per_socket: 4, hyperthread_ratio: 8, physical_memory_mb: 16384, is_clustered: false, is_hadr_enabled: false, engine_edition: 3, service_objective: null, vcore_count: null };
+      state.toolBody = answer;
+      const panel = propertiesOf({ engine_edition: 3 });
+      out.loading = shape(panel);
+      await settle();
+      out.loaded = shape(panel);
+      state.toolBody = { ...answer, socket_count: null };
+      const absent = propertiesOf({ engine_edition: 3 });
+      await settle();
+      out.loadedWithAbsent = shape(absent);
+      state.toolBody = { ...answer, engine_edition: 5, socket_count: null, cores_per_socket: null, hyperthread_ratio: null, physical_memory_mb: null, service_objective: "S3", vcore_count: 4 };
+      const azure = propertiesOf({ engine_edition: 5 });
+      out.azureLoading = shape(azure);
+      await settle();
+      out.azureLoaded = shape(azure);
+      state.toolBody = answer;
+      out.noCardLoading = shape(propertiesOf(null));
+    },
+    /* #12569: the Overview timeline and the SQL Server Analysis Findings grid hold a height near the one they draw while they load, the PostgreSQL
+       Overview's findings keep the table height, and the stat panels keep the stat height class. The tab's reads are held and never answer. */
+    async overviewNeighbourHeights() {
+      const real = await load("pages/server-tabs-real.js");
+      const tab = real.findServerTab("overview", real.SERVER_TABS);
+      state.held = ["get_server_summary", "get_server_properties", "get_analysis_findings", "get_daily_summary_range", "get_cpu_utilization", "get_server_trend", "get_blocking_trend", "get_deadlock_trend", "get_memory_trend", "get_file_io_trend", "get_overview_baselines"];
+      state.heldGate = gate().p;
+      const built = tab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      const bodyOf = (title) => built.find((n) => n.getAttribute("data-title") === title).byClass("panel-body")[0].className;
+      out.timeline = bodyOf("Overview timeline");
+      out.findings = bodyOf("Analysis Findings");
+      out.overview = bodyOf("Overview");
+      out.properties = bodyOf("Server Properties");
+      const pgTab = real.findServerTab("overview", real.POSTGRES_TABS);
+      const pgBuilt = pgTab.build("SRV1", { hours: 24, label: "last 24 hours", offline: false, aurora: false }).flat();
+      out.pgFindings = pgBuilt.find((n) => n.getAttribute("data-title") === "Analysis Findings").byClass("panel-body")[0].className;
     },
   };
   if (!scenarios[scenario]) throw new Error("unknown scenario " + scenario);

@@ -17,21 +17,17 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The least-privilege read/write surface over <c>config.config_notification_routes</c> (#3598, V131) the
-/// MCP tools use — the <c>mcp</c> role's view of the table, which is NOT the service's.
+/// The least-privilege read/write surface over <c>config.config_notification_routes</c> (#3598, V131) the MCP tools
+/// use, the <c>mcp</c> role's view of the table, not the service's.
 ///
-/// <para><b>Two readers, deliberately.</b> The service's <c>StoreConfigProvider</c> reads the routes with
-/// their destinations on the owner connection, because the fan-out needs the URLs. This store never
-/// selects a destination column: four of the five are bearer secrets carved from the <c>mcp</c> and
-/// <c>viewer</c> roles' SELECT (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>), and one denied
-/// column fails the whole statement with 42501. What it reads instead is the GENERATED
-/// <c>configured_channels</c> presence column, which is the one fact a settings read needs — "route 3 sets
-/// Slack and PagerDuty" — and discloses no value.</para>
+/// <para>Two readers: the service's <c>StoreConfigProvider</c> reads routes with their destinations on the owner
+/// connection. This store never selects a destination column: four of the five are bearer secrets carved from the
+/// <c>mcp</c> and <c>viewer</c> roles' SELECT (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>), and one denied
+/// column fails the whole statement with 42501. It reads the GENERATED <c>configured_channels</c> presence column
+/// instead, which discloses no value.</para>
 ///
-/// <para><b>Two writes, and no third.</b> <see cref="SetEnabledAsync"/> and <see cref="DeleteAsync"/> are
-/// the writes that move no destination, which is the parent row's posture for a network token-holder (the
-/// one <c>config_notification</c> write mcp holds is the cooldown column). Authoring a route — a URL of the
-/// caller's choosing — is the Viewer's Settings grid, as the parent's channels are.</para>
+/// <para>Two writes: <see cref="SetEnabledAsync"/> and <see cref="DeleteAsync"/> move no destination. Authoring a route
+/// (a URL of the caller's choosing) is the Viewer's Settings grid.</para>
 /// </summary>
 public sealed class PgNotificationRouteStore
 {
@@ -162,6 +158,31 @@ UPDATE config_notification_routes
  WHERE fallback_route_id = $1";
 
     public const string DeleteSql = "DELETE FROM config_notification_routes WHERE route_id = $1 AND agent_level IS NULL";
+
+    /// <summary>#12401: the newest alert time per metric name, one read for every name at once. The router compares a route's match to
+    /// an alert's metric without regard to case, so the names and the stored metric are lower-cased on both sides and the result is
+    /// keyed without regard to case. A name no retained alert carries is absent.</summary>
+    public const string LastSeenByMetricSql = @"
+SELECT lower(metric_name), max(alert_time)
+FROM config_alert_log
+WHERE lower(metric_name) = ANY($1)
+GROUP BY lower(metric_name)";
+
+    public async Task<IReadOnlyDictionary<string, DateTime>> LoadLastSeenByMetricAsync(
+        IReadOnlyCollection<string> metricNames, CancellationToken cancellationToken = default)
+    {
+        var seen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        await using var command = _dataSource.CreateCommand(LastSeenByMetricSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter { Value = metricNames.Select(m => m.ToLowerInvariant()).ToArray() });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            seen[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+        }
+
+        return seen;
+    }
 
     public async Task<IReadOnlyList<RouteSummary>> LoadSummariesAsync(CancellationToken cancellationToken = default)
     {

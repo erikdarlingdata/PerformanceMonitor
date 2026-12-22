@@ -19,20 +19,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's reads and writes of the Level 1 investigation tables (V184, #5632 Phase A): the requests an alert opened
-/// for the operator's own agent, the reports agents returned, the journal, the notes a brief may carry and the environment
-/// profiles. Same discipline as the other write partials: public-const SQL, bound <c>$N</c> parameters, a 42501 on a
-/// read-only seat becomes <see cref="ViewerReadOnlyException"/> and a store below V184 becomes
-/// <see cref="ViewerSchemaSkewException"/>.
+/// The viewer's reads and writes of the Level 1 investigation tables (V184, #5632): requests an alert opened for the operator's agent,
+/// reports, the journal, notes and environment profiles. Public-const SQL with bound <c>$N</c> parameters. A 42501 on a read-only seat
+/// becomes <see cref="ViewerReadOnlyException"/> and a store below V184 becomes <see cref="ViewerSchemaSkewException"/>.
 ///
-/// <para><b>What the viewer may write</b> is what provisioning grants the <c>admin</c> role (DarlingManagedRoles section
-/// 10d): it closes a request (the four close columns), journals what it did, writes, decides or deletes a note, and writes
-/// the environment profiles. The <c>viewer</c> role holds SELECT only, so a read-only seat reads everything here and every
-/// write refuses. Each write and its journal row run in one transaction, so a refused journal row rolls the write back.</para>
+/// <para>The viewer writes what provisioning grants the <c>admin</c> role (DarlingManagedRoles section 10d): closing a request, journaling,
+/// notes and environment profiles. The <c>viewer</c> role holds SELECT only. Each write and its journal row run in one transaction.</para>
 ///
-/// <para><b>The state shown</b> is computed the way the store's list computes it (<c>InvestigationRequestStore.ListSql</c>),
-/// without writing: a claim whose lease lapsed reads as open, and a request past its expiry or out of claims reads as
-/// expired before the sweep marks it.</para>
+/// <para>The state shown is computed as the store's list does (<c>InvestigationRequestStore.ListSql</c>) without writing: a lapsed claim
+/// reads as open, and a request past its expiry or out of claims reads as expired before the sweep marks it.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -414,12 +409,10 @@ VALUES ($1, $2, $3, $4, $5)";
     }
 
     /// <summary>
-    /// Saves the environment profile of one scope: the fleet (both null), one server or one tag. One row per scope; a
-    /// blank text removes the scope's profile. <c>modified_by</c> is <c>person:&lt;login&gt;</c>. The write and its journal
-    /// row (<c>profile_saved</c>, or <c>profile_removed</c> when a blank save removed a profile; request NULL, server = the
-    /// scope's server or NULL for the fleet and tag scopes, reason naming the scope) run in one transaction, as close,
-    /// decide and note write do: the profile goes into every brief of its scope, so a change to what agents are told
-    /// leaves a trace (#5632 review L2). A blank save on a scope with no profile changes nothing and journals nothing.
+    /// Saves the environment profile of one scope: the fleet (both null), one server or one tag. One row per scope, and a blank text
+    /// removes it. <c>modified_by</c> is <c>person:&lt;login&gt;</c>. The write and its journal row (<c>profile_saved</c> or
+    /// <c>profile_removed</c>, request NULL, server = the scope's server or NULL) run in one transaction, because the profile goes into every
+    /// brief of its scope (#5632). A blank save on a scope with no profile changes nothing and journals nothing.
     /// </summary>
     public async Task SaveInvestigationProfileAsync(
         int? scopeServerId, int? scopeTagId, string? profileText, string login, DateTime? expectedModifiedAt,
@@ -455,11 +448,10 @@ VALUES ($1, $2, $3, $4, $5)";
     public const int InvestigationFeedbackMaxDays = 365;
 
     /// <summary>
-    /// The reported requests opened in the last <paramref name="daysBack"/> days, newest report first, each with the feedback
-    /// people gave it (#5913). <paramref name="daysBack"/> is 1 to <see cref="InvestigationFeedbackMaxDays"/>; a value outside
-    /// that is an <see cref="ArgumentOutOfRangeException"/>, never a shorter or longer window than the one asked for. Reads
-    /// through <see cref="InvestigationFeedbackStore"/>; a store below V191 is a <see cref="ViewerSchemaSkewException"/>. The
-    /// second value says the window held more than the limit.
+    /// The reported requests opened in the last <paramref name="daysBack"/> days, newest report first, each with its feedback (#5913).
+    /// <paramref name="daysBack"/> is 1 to <see cref="InvestigationFeedbackMaxDays"/>, and a value outside it is an
+    /// <see cref="ArgumentOutOfRangeException"/>. Reads through <see cref="InvestigationFeedbackStore"/>, and a store below V191 is a
+    /// <see cref="ViewerSchemaSkewException"/>. The second value says the window held more than the limit.
     /// </summary>
     public async Task<(IReadOnlyList<InvestigationFeedbackListRow> Rows, bool Truncated)> GetInvestigationFeedbackListAsync(
         int daysBack, CancellationToken cancellationToken = default)
@@ -488,12 +480,11 @@ VALUES ($1, $2, $3, $4, $5)";
     }
 
     /// <summary>
-    /// Records the signed-in person's feedback on a report (#5913): their verdict, the corrected verdict if they disagree, the
-    /// step the agent missed and a comment. The author is the login shaped by
-    /// <see cref="InvestigationFeedbackRules.AuthorFromIdentity"/>; a second record by the same login replaces the first. A
-    /// value the rules refuse is an <see cref="ArgumentException"/> carrying the rules' sentence, and nothing is written. An
-    /// unknown request or one with no report comes back as the result's outcome and message. A read-only seat's 42501 is
-    /// <see cref="ViewerReadOnlyException"/>. No journal row (the journal's event domain is not widened for feedback).
+    /// Records the signed-in person's feedback on a report (#5913): their verdict, the corrected verdict if they disagree, the step the
+    /// agent missed and a comment. The author is <see cref="InvestigationFeedbackRules.AuthorFromIdentity"/> of the login, and a second
+    /// record by the same login replaces the first. A value the rules refuse is an <see cref="ArgumentException"/> and nothing is written.
+    /// An unknown request or one with no report comes back as the result's outcome. A read-only seat's 42501 is
+    /// <see cref="ViewerReadOnlyException"/>. No journal row, because the journal's event domain does not cover feedback.
     /// </summary>
     public async Task<InvestigationFeedbackResult> RecordInvestigationFeedbackAsync(
         Guid requestId, string verdict, string? correctedVerdict, string? missedStep, string? comment, string login,
@@ -539,9 +530,8 @@ VALUES ($1, $2, $3, $4, $5)";
     }
 
     /// <summary>
-    /// The text a window shows for an exception from an investigation write (#7077). An <see cref="ArgumentException"/>
-    /// carrying a refusal sentence ends its <see cref="Exception.Message"/> with " (Parameter 'login')", a code name the
-    /// person cannot act on, so that suffix is removed. Any other exception's message comes back unchanged.
+    /// The text a window shows for an exception from an investigation write (#7077). An <see cref="ArgumentException"/> refusal sentence ends
+    /// with " (Parameter 'login')", a code name the person cannot act on, so that suffix is removed. Other messages come back unchanged.
     /// </summary>
     internal static string InputErrorText(Exception ex)
     {

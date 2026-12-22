@@ -28,12 +28,17 @@ class FakeNode {
     this.children = [];
     this.attrs = {};
     this.dataset = {};
-    this.style = {};
+    this.style = { setProperty: (name, value) => { this.style[name] = value; }, removeProperty: (name) => { delete this.style[name]; } };
     this.className = "";
     this.text = text == null ? null : String(text);
     this.listeners = {};
-    this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+    this.classList = { add() {}, remove() {}, toggle() {}, contains: (name) => String(this.className || "").split(/\s+/).includes(name) };
   }
+  /* A height set on the node is its measure. The note slot the page creates for a tab reads the height the harness gives it in tabNoteSlotHeight. */
+  get offsetHeight() { return this.measured !== undefined ? this.measured : this.className === "tab-note-slot" ? tabNoteSlotHeight : undefined; }
+  set offsetHeight(px) { this.measured = px; }
+  /* The page head's width is the page width the harness gives it in headWidth. */
+  get clientWidth() { return this.className === "page-head" ? headWidth : undefined; }
   get firstChild() { return this.children[0] || null; }
   get parentNode() { return null; }
   appendChild(child) { this.children.push(child); return child; }
@@ -45,6 +50,8 @@ class FakeNode {
   get textContent() { return (this.text || "") + this.children.map((c) => c.textContent).join(""); }
 }
 
+let tabNoteSlotHeight;
+let headWidth;
 const scrolled = [];
 globalThis.Node = FakeNode;
 globalThis.location = { hash: "", pathname: "/", search: "", href: "http://localhost/", origin: "http://localhost" };
@@ -68,9 +75,14 @@ const COUNTERS = [
 ];
 let counters = COUNTERS;
 let fleetReply = {};
+let fleetGate = null;
+let fleetStatus = 200;
+let databaseListGate = null;
 let healthReply = {};
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
+  if (u.pathname === "/api/fleet" && fleetGate) await fleetGate;
+  if (u.pathname === "/api/server-databases" && databaseListGate) await databaseListGate;
   const body = u.pathname === "/api/fleet"
     ? fleetReply
     : u.pathname.endsWith("/get_memory_pressure_events")
@@ -82,7 +94,8 @@ globalThis.fetch = async (url) => {
     : u.pathname === "/api/session"
     ? { can_edit: false }
     : {};
-  return { status: 200, ok: true, text: async () => JSON.stringify(body) };
+  const status = u.pathname === "/api/fleet" ? fleetStatus : 200;
+  return { status, ok: status < 400, text: async () => JSON.stringify(body) };
 };
 process.on("unhandledRejection", () => {});
 
@@ -337,6 +350,534 @@ try {
     someSamples: overheadHeaders([waitRow("QDS_A", 0), waitRow("QDS_B", 2)]),
   };
 
+  /* #12394: the server page's header before the card arrives holds the height of the band the card draws. Both sides come from the shipped code: the
+     real head is what fillServerHead draws into the slot for a card (a Healthy card has no reason sentence, a ranked one has one), the held head is
+     metricBandsPending. The reason line is held only when the server's last card drew one. fillServerHead is loaded from a copy of the scripts that
+     keeps the real charts.js, which the stub above replaces. */
+  const realScripts = fs.mkdtempSync(path.join(os.tmpdir(), "tile-truths-real-"));
+  let serverPage;
+  try {
+    fs.cpSync(jsDir, realScripts, { recursive: true });
+    fs.writeFileSync(path.join(realScripts, "package.json"), '{ "type": "module" }');
+    serverPage = await import(pathToFileURL(path.join(realScripts, "pages", "server.js")).href);
+  } finally {
+    process.on("exit", () => fs.rmSync(realScripts, { recursive: true, force: true }));
+  }
+  const shape = (root) => ({
+    tiles: findAll(root, (n) => hasClass(n, "metric-chip")).length,
+    reasonLines: findAll(root, (n) => hasClass(n, "server-reason")).length,
+  });
+  const realHead = (isPostgres, reason, more = {}) => {
+    const why = new FakeNode("div");
+    const card = { server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: reason ? "yellow" : "green", status: reason ? "Warning" : "Healthy", ...(isPostgres ? { is_postgres: true } : {}), ...more };
+    serverPage.fillServerHead(new FakeNode("h1"), new FakeNode("span"), new FakeNode("span"), new FakeNode("span"), why, card, reason);
+    return shape(why);
+  };
+  const reasonText = "Memory is above its warning level.";
+  const pending = {
+    held: hasClass(fleet.metricBandsPending("sqlserver", false), "pending"),
+    sqlserverHealthy: { real: realHead(false, null), held: shape(fleet.metricBandsPending("sqlserver", false)) },
+    sqlserverRanked: { real: realHead(false, reasonText), held: shape(fleet.metricBandsPending("sqlserver", true)) },
+    postgresHealthy: { real: realHead(true, null), held: shape(fleet.metricBandsPending("postgres", false)) },
+    postgresRanked: { real: realHead(true, reasonText), held: shape(fleet.metricBandsPending("postgres", true)) },
+    unknownHealthy: { real: realHead(true, null), held: shape(fleet.metricBandsPending(null, false)) },
+    sqlserverDefault: shape(fleet.metricBandsPending("sqlserver")),
+  };
+
+  /* A fresh instance of viewer-local.js over a fake browser store holding `files`, to read back what one instance stored. */
+  const viewerLocalUrl = pathToFileURL(path.join(scratch, "viewer-local.js")).href;
+  const loadViewerLocal = async (label, files) => {
+    const data = new Map(Object.entries(files));
+    const fake = { getItem: (k) => (data.has(k) ? data.get(k) : null), setItem: (k, v) => { data.set(k, String(v)); }, removeItem: (k) => { data.delete(k); } };
+    Object.defineProperty(globalThis, "localStorage", { value: fake, configurable: true, writable: true });
+    try {
+      return { mod: await import(viewerLocalUrl + "?" + label), data };
+    } finally {
+      delete globalThis.localStorage;
+    }
+  };
+
+  /* #12486: the header's slot holds the band's last height until the card draws the band. The hold is the shipped server.js's and the heights go through the
+     shipped viewer-local.js (the real copy for the hold, its own instance over a fake browser store for the round trip). A failure in this section is
+     reported as `error` so the tests that read it fail by their own assertion. */
+  const headerHeight = await (async () => {
+    try {
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      const card = { server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      const slotWith = (minHeight) => {
+        const n = new FakeNode("div");
+        n.style.minHeight = minHeight;
+        return n;
+      };
+
+      realLocal.rememberHeaderHeight("srv-held", 141.4);
+      const held = slotWith("");
+      serverPage.holdHeaderHeight(held, realLocal.rememberedHeaderHeight("srv-held"));
+      const unseen = slotWith("");
+      serverPage.holdHeaderHeight(unseen, realLocal.rememberedHeaderHeight("srv-unseen"));
+      const drawn = slotWith("");
+      serverPage.holdHeaderHeight(drawn, 141);
+      serverPage.fillServerHead(new FakeNode("h1"), new FakeNode("span"), new FakeNode("span"), new FakeNode("span"), drawn, card, null);
+      const hold = { held: held.style.minHeight, unseen: unseen.style.minHeight, drawn: drawn.style.minHeight };
+
+      /* renderServer drives the rest. The page's header slot is its second child. The page's fleet read is held with fleetGate and answered with cards for
+         other servers only, so the read names no card for the route and the page ends there (showUnknownServer) without drawing panels. */
+      const noCardReply = { cards: [{ server_name: "srv-other", display_name: "srv-other", is_online: true, collector_count: 4, band: "green", status: "Healthy" }], worst_servers: [] };
+      const settled = async (done) => {
+        for (let i = 0; i < 1000 && !done(); i++) await wait(5);
+        return done();
+      };
+      const startPage = (name) => {
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, null, { poll: true });
+        const tabsSlot = main.children[2];
+        return {
+          slot: main.children[1],
+          answerNoCard: async () => {
+            fleetReply = noCardReply;
+            release();
+            await settled(() => tabsSlot.children.length === 1 && hasClass(tabsSlot.children[0], "error"));
+            fleetGate = null;
+          },
+          /* The read answers with an error status or with a roll-up that holds no cards, and the page goes on to draw its tabs, so the wait ends when the hold is released. */
+          answerFailed: async (reply, status) => {
+            fleetReply = reply;
+            fleetStatus = status;
+            release();
+            await settled(() => main.children[1].style.minHeight === "");
+            fleetGate = null;
+            fleetStatus = 200;
+          },
+        };
+      };
+
+      /* A server whose fleet read names no card gives up the height it held while the read was out, and forgets it. */
+      realLocal.rememberHeaderHeight("srv-gone", 141);
+      const gone = startPage("srv-gone");
+      const noCard = { whileOut: gone.slot.style.minHeight };
+      await gone.answerNoCard();
+      noCard.afterAnswer = gone.slot.style.minHeight;
+      noCard.remembered = realLocal.rememberedHeaderHeight("srv-gone");
+
+      /* A reader's open tile keeps the band's measure out of the remembered height, and a band that has drawn keeps its height when a later read names no card. */
+      realLocal.rememberHeaderHeight("srv-open", 120);
+      const open = startPage("srv-open");
+      const longCard = {
+        server_name: "srv-open", display_name: "srv-open", is_online: true, collector_count: 4, band: "green", status: "Healthy",
+        database_protection_overdue: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ kind: "checkdb", database: "Sales" + i, state: "overdue", age_seconds: 1, text: "Sales" + i + " checkdb" })),
+      };
+      serverPage.fillServerHead(new FakeNode("h1"), new FakeNode("span"), new FakeNode("span"), new FakeNode("span"), open.slot, longCard, null);
+      open.slot.offsetHeight = 300;
+      const clamped = () => findAll(open.slot, (n) => hasClass(n, "clamp-lines"));
+      const flip = () => clamped().forEach((n) => (n.listeners.click || []).forEach((fn) => fn({ type: "click" })));
+      const tileOpen = { clamped: clamped().length };
+      flip();
+      serverPage.rememberBandHeight(open.slot, "srv-open");
+      tileOpen.whileOpen = realLocal.rememberedHeaderHeight("srv-open");
+      flip();
+      serverPage.rememberBandHeight(open.slot, "srv-open");
+      tileOpen.afterClose = realLocal.rememberedHeaderHeight("srv-open");
+      await open.answerNoCard();
+      noCard.drawnKept = realLocal.rememberedHeaderHeight("srv-open");
+
+      /* A fleet read that failed, or a roll-up with no cards yet, says nothing about the server: the hold goes and the stored height stays. */
+      const failedReads = {};
+      for (const [name, reply, status] of [["srv-failed", { error: "The fleet read failed." }, 500], ["srv-empty-rollup", { cards: [], worst_servers: [] }, 200]]) {
+        realLocal.rememberHeaderHeight(name, 141);
+        const page = startPage(name);
+        const whileOut = page.slot.style.minHeight;
+        await page.answerFailed(reply, status);
+        failedReads[name] = { whileOut, afterAnswer: page.slot.style.minHeight, remembered: realLocal.rememberedHeaderHeight(name) };
+      }
+
+      const first = await loadViewerLocal("first", {});
+      first.mod.rememberHeaderHeight("srv-a", 141.4);
+      first.mod.rememberHeaderHeight("srv-b", 120);
+      first.mod.rememberHeaderHeight("srv-a", 141.4);
+      for (const notAHeight of [0, -5, 5000, NaN, "140", null]) first.mod.rememberHeaderHeight("srv-d", notAHeight);
+      const key = first.mod.KEY_HEADER_HEIGHTS;
+      const stored = first.data.get(key);
+      const second = await loadViewerLocal("second", { [key]: stored });
+      const roundTrip = {
+        a: second.mod.rememberedHeaderHeight("srv-a"),
+        b: second.mod.rememberedHeaderHeight("srv-b"),
+        unseen: second.mod.rememberedHeaderHeight("srv-c"),
+        notAHeight: second.mod.rememberedHeaderHeight("srv-d"),
+      };
+      second.mod.forgetHeaderHeight("srv-a");
+      roundTrip.forgotten = second.mod.rememberedHeaderHeight("srv-a");
+      roundTrip.forgottenStored = JSON.parse(second.data.get(key)).heights.length;
+
+      const parsed = JSON.parse(stored);
+      const hashes = parsed.heights.map((pair) => pair[0]);
+      const withHeights = (heights) => JSON.stringify({ ...parsed, heights });
+      const variants = {
+        notJson: "{ not json",
+        olderShape: JSON.stringify({ v: parsed.v, hashes }),
+        notAnArray: withHeights("tall"),
+        words: withHeights(hashes.map((h) => [h, "tall"])),
+        zero: withHeights(hashes.map((h) => [h, 0])),
+        negative: withHeights(hashes.map((h) => [h, -1])),
+        fraction: withHeights(hashes.map((h) => [h, 140.5])),
+        huge: withHeights(hashes.map((h) => [h, 5000])),
+        noHeight: withHeights(hashes.map((h) => [h])),
+      };
+      const fallbacks = {};
+      for (const [name, text] of Object.entries(variants)) {
+        const loaded = await loadViewerLocal("variant-" + name, { [key]: text });
+        fallbacks[name] = loaded.mod.rememberedHeaderHeight("srv-a");
+      }
+
+      return { hold, noCard, failedReads, tileOpen, roundTrip, order: parsed.heights.map((pair) => pair[1]), fallbacks };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    }
+  })();
+
+  /* #12588: the tab bar's slot reserves the height its tab's note last drew, and one line when none is remembered. The page is the shipped server.js and the heights go
+     through the shipped viewer-local.js. A fleet read answered with a card for another server ends each page at showUnknownServer without drawing panels, so the slot's
+     first frame is read after renderServer returns and before the answer. The note's measure is set on a note slot handed to settleNoteHeight, the call paintTabs makes. */
+  const noteHeight = await (async () => {
+    try {
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      const otherCard = { server_name: "srv-other", display_name: "srv-other", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      const firstFrame = async (name, tabId) => {
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        fleetReply = { cards: [otherCard], worst_servers: [] };
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        const slot = main.children[2];
+        const frame = { className: slot.className, held: slot.style["--tab-note-height"] ?? null };
+        release();
+        for (let i = 0; i < 1000 && !(slot.children.length === 1 && hasClass(slot.children[0], "error")); i++) await wait(5);
+        fleetGate = null;
+        return frame;
+      };
+      const drewNote = (px) => {
+        const note = new FakeNode("div");
+        note.appendChild(new FakeNode("div"));
+        note.offsetHeight = px;
+        return note;
+      };
+      const settle = (note, postgres, id = "activity") => {
+        const slot = new FakeNode("div");
+        serverPage.settleNoteHeight(slot, note, { id }, postgres);
+        return slot.style["--tab-note-height"] ?? null;
+      };
+
+      realLocal.rememberEngine("srv-note-height-pg", true);
+      const firstVisit = await firstFrame("srv-note-height-pg", "activity");
+      const drawn = { held: settle(drewNote(96), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const revisit = await firstFrame("srv-note-height-pg", "activity");
+      const changed = { held: settle(drewNote(48), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const revisitChanged = await firstFrame("srv-note-height-pg", "activity");
+      const notAHeight = { held: settle(drewNote(0), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const noNote = { held: settle(new FakeNode("div"), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
+      const revisitNoNote = await firstFrame("srv-note-height-pg", "activity");
+
+      /* A height drawn under the other engine's key is not the PostgreSQL tab's. */
+      realLocal.rememberEngine("srv-note-height-pg-io", true);
+      settle(drewNote(130), false, "io");
+      const otherEngine = await firstFrame("srv-note-height-pg-io", "io");
+
+      /* The page's own write: a card answers a page that reserved the note for a server remembered as PostgreSQL, the page draws the note slot the harness gives a measured
+         height, and the height is stored under that engine and tab and held on the page's slot. */
+      const startPage = (name, tabId) => {
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        const slot = main.children[2];
+        const state = () => ({ className: slot.className, held: slot.style["--tab-note-height"] ?? null });
+        return {
+          before: state(),
+          answer: async (answerCard) => {
+            fleetReply = { cards: [answerCard], worst_servers: [] };
+            release();
+            for (let i = 0; i < 1000 && findAll(slot, (n) => hasClass(n, "tab-note-slot")).length === 0; i++) await wait(5);
+            fleetGate = null;
+            return state();
+          },
+        };
+      };
+      const pgCard = { server_name: "srv-note-write", display_name: "srv-note-write", is_online: true, collector_count: 4, band: "green", status: "Healthy", is_postgres: true };
+      realLocal.rememberEngine("srv-note-write", true);
+      tabNoteSlotHeight = 84;
+      const writePage = startPage("srv-note-write", "activity");
+      const written = { before: writePage.before, after: await writePage.answer(pgCard) };
+      written.stored = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true));
+      written.otherEngine = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", false));
+
+      /* A server remembered as PostgreSQL whose card names SQL Server draws a tab with no note, so the reserve the first frame held is given up. */
+      const sqlCard = { server_name: "srv-note-flip", display_name: "srv-note-flip", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      realLocal.rememberEngine("srv-note-flip", true);
+      const flipPage = startPage("srv-note-flip", "activity");
+      const flipped = { before: flipPage.before, after: await flipPage.answer(sqlCard) };
+
+      return { firstVisit, drawn, revisit, changed, revisitChanged, notAHeight, noNote, revisitNoNote, otherEngine, written, flipped };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    } finally {
+      fleetGate = null;
+      tabNoteSlotHeight = undefined;
+    }
+  })();
+
+  /* #12734: the page head holds the height it last drew at its page width until the card lands, so the badges and the database button wrapping the range control do not move the panels.
+     This section has no browser store: each visit loads the shipped server.js afresh over the one in-memory viewer-local.js, which stands in for the store a reloaded tab reads, and sets the head node's measure (two lines when narrow, one when wide), the viewport width, and the head's own width, which a classic vertical scrollbar narrows.
+     The section runs before noteSlot, whose fleet reads stay parked on a gate that never opens. A report here is `error` so the tests fail by their own assertion. */
+  const headHeight = await (async () => {
+    try {
+      globalThis.window = globalThis;
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      const serverUrl = pathToFileURL(path.join(realScripts, "pages", "server.js")).href;
+      const otherCard = { server_name: "srv-other", display_name: "srv-other", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      let visits = 0;
+      /* The answer is a card for the route, a card for another server, or a failed read, which releases the hold and is seen done once the minimum is gone.
+         The width is the viewport's. The head is that wide less a vertical scrollbar's width at the first frame (atRead) and again when the card lands (atStore). */
+      const visit = async (name, measure, answer, width = 1000, { atRead = 0, atStore = 0 } = {}) => {
+        const page = await import(serverUrl + "?visit" + ++visits);
+        globalThis.innerWidth = width;
+        headWidth = width - atRead;
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        const main = new FakeNode("main");
+        page.renderServer(main, name, null, { poll: true });
+        const head = main.children[0];
+        const tabsSlot = main.children[2];
+        const frame = { held: head.style.minHeight ?? null, band: main.children[1].style.minHeight ?? null };
+        head.offsetHeight = measure;
+        headWidth = width - atStore;
+        const own = { server_name: name, display_name: name, is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+        fleetReply = answer === "failed" ? { error: "The fleet read failed." } : { cards: [answer === "card" ? own : otherCard], worst_servers: [] };
+        fleetStatus = answer === "failed" ? 500 : 200;
+        const answered = answer === "card"
+          ? () => head.children[2].children.length > 0
+          : answer === "failed" ? () => head.style.minHeight === "" : () => tabsSlot.children.length === 1 && hasClass(tabsSlot.children[0], "error");
+        release();
+        for (let i = 0; i < 1000 && !answered(); i++) await wait(5);
+        fleetGate = null;
+        fleetStatus = 200;
+        return { ...frame, after: head.style.minHeight ?? null };
+      };
+
+      /* The band's own remembered height is kept apart from the head's. */
+      realLocal.rememberHeaderHeight("srv-head-narrow", 141);
+      const narrowFirst = await visit("srv-head-narrow", 58, "card");
+      const narrowRevisit = await visit("srv-head-narrow", 58, "card");
+      const bandAfter = realLocal.rememberedHeaderHeight("srv-head-narrow");
+
+      /* A wider page no longer wraps and draws one line: the revisit at that width holds nothing, as the height held is the one drawn at the other width, and its answer
+         replaces the stored pair, so the next visit at the wider width holds one line. */
+      const widerRevisit = await visit("srv-head-narrow", 27, "card", 1440);
+      const widerNext = await visit("srv-head-narrow", 27, "card", 1440);
+
+      const wideFirst = await visit("srv-head-wide", 27, "card", 1440);
+      const wideRevisit = await visit("srv-head-wide", 27, "card", 1440);
+
+      /* A height stored with no width (the band's shape) holds nothing for the head. */
+      realLocal.rememberHeaderHeight(serverPage.headHeightKey("srv-head-bare"), 58);
+      const bareRevisit = await visit("srv-head-bare", 58, "card");
+
+      /* A classic vertical scrollbar takes its width from the head when the page scrolls. A reload reads the head before the panels make the page scroll and stores it after, so the head's
+         own width differs between the read and the store while the viewport's does not: the revisit holds. A page that already scrolls at the first frame holds too. */
+      const SCROLLBAR = 17;
+      const scrollFirst = await visit("srv-head-scroll", 58, "card", 1000, { atStore: SCROLLBAR });
+      const scrollRevisit = await visit("srv-head-scroll", 58, "card", 1000, { atStore: SCROLLBAR });
+      const scrollAlreadyScrolling = await visit("srv-head-scroll", 58, "card", 1000, { atRead: SCROLLBAR, atStore: SCROLLBAR });
+
+      /* A measure that is not a height (no layout, zero) or a width that is not a width leaves what the store holds: nothing before a height is stored, the stored pair after. */
+      const noLayoutKey = serverPage.headHeightKey("srv-head-nolayout");
+      const noLayout = {};
+      await visit("srv-head-nolayout", 0, "card");
+      noLayout.afterZeroFirst = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", 58, "card");
+      noLayout.stored = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", 0, "card");
+      noLayout.afterZero = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", undefined, "card");
+      noLayout.afterNoMeasure = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+      await visit("srv-head-nolayout", 27, "card", 0);
+      noLayout.afterNoWidth = realLocal.rememberedHeaderHeightAt(noLayoutKey, 1000);
+
+      /* A fleet read that fails releases the hold and keeps the stored pair, though the head it left measures differently. */
+      await visit("srv-head-failed", 58, "card");
+      const failedVisit = await visit("srv-head-failed", 27, "failed");
+      const failedStored = realLocal.rememberedHeaderHeightAt(serverPage.headHeightKey("srv-head-failed"), 1000);
+      const failedRevisit = await visit("srv-head-failed", 58, "card");
+
+      /* The pair goes through the browser store: a store read again returns the height only at the page width it was drawn at. */
+      const storedKey = serverPage.headHeightKey("srv-head-stored");
+      const persisted = await loadViewerLocal("head-persisted", {});
+      persisted.mod.rememberHeaderHeightAt(storedKey, 58, 1000);
+      const storeKey = persisted.mod.KEY_HEADER_HEIGHTS;
+      const reloaded = await loadViewerLocal("head-reloaded", { [storeKey]: persisted.data.get(storeKey) });
+      const reloadedPair = { sameWidth: reloaded.mod.rememberedHeaderHeightAt(storedKey, 1000), otherWidth: reloaded.mod.rememberedHeaderHeightAt(storedKey, 1440) };
+
+      /* A fleet read that names no card for the route gives up the held height and forgets it. */
+      await visit("srv-head-gone", 58, "card");
+      const goneVisit = await visit("srv-head-gone", 58, "other");
+      const goneRevisit = await visit("srv-head-gone", 58, "other");
+
+      /* One page instance keeps its remembered card across renders, as a tab does within a session. A render answers with a card that has an id, so the head draws its database control,
+         and is done once that control has been replaced by the one the answered card draws. */
+      const render = async (page, name, serverId, measure) => {
+        globalThis.innerWidth = 1000;
+        headWidth = 1000;
+        let release;
+        fleetGate = new Promise((r) => (release = r));
+        const main = new FakeNode("main");
+        page.renderServer(main, name, null, { poll: true });
+        const head = main.children[0];
+        const dbSlot = head.children[6];
+        const drawn = dbSlot.children[0];
+        const frame = { held: head.style.minHeight ?? null };
+        head.offsetHeight = measure;
+        fleetReply = { cards: [{ server_name: name, display_name: name, server_id: serverId, is_online: true, collector_count: 4, band: "green", status: "Healthy" }], worst_servers: [] };
+        release();
+        for (let i = 0; i < 1000 && dbSlot.children[0] === drawn; i++) await wait(5);
+        fleetGate = null;
+        return { ...frame, head };
+      };
+      const click = (node) => (node.listeners.click || []).forEach((fn) => fn({ type: "click" }));
+      const databaseButton = (head) => head.children[6].children[0].children[0];
+
+      /* A revisit inside the session paints the head from the card it remembers and fetches nothing, so there is no answer to release a held height: it holds none. */
+      const session = await import(serverUrl + "?session");
+      const sessionFirst = await render(session, "srv-head-session", 43, 58);
+      const revisitMain = new FakeNode("main");
+      session.renderServer(revisitMain, "srv-head-session", null, { poll: false });
+      const sessionRevisit = { held: revisitMain.children[0].style.minHeight ?? null };
+      const sessionReload = await visit("srv-head-session", 58, "card");
+
+      /* The Databases popover is part of the head, so the head measured while it is open is taller than the head itself: that measure is not remembered, and the next visit holds the last one. */
+      databaseListGate = new Promise(() => {});
+      const popover = await import(serverUrl + "?popover");
+      const popoverFirst = await render(popover, "srv-head-popover", 42, 58);
+      click(databaseButton(popoverFirst.head));
+      const opened = databaseButton(popoverFirst.head).getAttribute("aria-expanded");
+      const popoverOpen = await render(popover, "srv-head-popover", 42, 400);
+      const keptOpen = databaseButton(popoverOpen.head).getAttribute("aria-expanded");
+      const whileOpen = await visit("srv-head-popover", 58, "card");
+      click(databaseButton(popoverOpen.head));
+      const closed = databaseButton(popoverOpen.head).getAttribute("aria-expanded");
+      await render(popover, "srv-head-popover", 42, 27);
+      const afterClose = await visit("srv-head-popover", 27, "card");
+
+      return {
+        narrowFirst, narrowRevisit, bandAfter, widerRevisit, widerNext, wideFirst, wideRevisit, bareRevisit, scrollFirst, scrollRevisit, scrollAlreadyScrolling, reloadedPair, noLayout, failedVisit, failedStored, failedRevisit, goneVisit, goneRevisit,
+        sessionFirst: { held: sessionFirst.held }, sessionRevisit, sessionReload,
+        popover: { opened, keptOpen, whileOpen, closed, afterClose },
+      };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    } finally {
+      fleetGate = null;
+      fleetStatus = 200;
+      databaseListGate = null;
+      headWidth = undefined;
+      delete globalThis.innerWidth;
+      delete globalThis.window;
+    }
+  })();
+
+  /* #12588: the heights go through the browser store by engine and tab id. A key or value this code would not store is never stored, one that is not readable as a
+     height reads as nothing remembered, and the store holds a bounded number. */
+  const noteStore = await (async () => {
+    try {
+      const first = await loadViewerLocal("note-first", {});
+      first.mod.rememberNoteHeight("postgres/waits", 96.4);
+      first.mod.rememberNoteHeight("sqlserver/queries", 48);
+      for (const notAHeight of [0, -5, 5000, NaN, "140", null]) first.mod.rememberNoteHeight("postgres/io", notAHeight);
+      first.mod.rememberNoteHeight("mysql/waits", 50);
+      first.mod.rememberNoteHeight("postgres/" + "w".repeat(50), 50);
+      first.mod.rememberNoteHeight("postgres/Waits", 50);
+      const key = first.mod.KEY_NOTE_HEIGHTS;
+      const stored = first.data.get(key);
+      const second = await loadViewerLocal("note-second", { [key]: stored });
+      const roundTrip = {
+        waits: second.mod.rememberedNoteHeight("postgres/waits"),
+        queries: second.mod.rememberedNoteHeight("sqlserver/queries"),
+        notAHeight: second.mod.rememberedNoteHeight("postgres/io"),
+        otherEngine: second.mod.rememberedNoteHeight("mysql/waits"),
+        longId: second.mod.rememberedNoteHeight("postgres/" + "w".repeat(50)),
+        upperCase: second.mod.rememberedNoteHeight("postgres/Waits"),
+      };
+      second.mod.forgetNoteHeight("postgres/waits");
+      roundTrip.forgotten = second.mod.rememberedNoteHeight("postgres/waits");
+      roundTrip.forgottenStored = JSON.parse(second.data.get(key)).heights.length;
+
+      const parsed = JSON.parse(stored);
+      const keys = parsed.heights.map((pair) => pair[0]);
+      const withHeights = (heights) => JSON.stringify({ ...parsed, heights });
+      const variants = {
+        notJson: "{ not json",
+        olderShape: JSON.stringify({ v: parsed.v, keys }),
+        notAnArray: withHeights("tall"),
+        words: withHeights(keys.map((k) => [k, "tall"])),
+        zero: withHeights(keys.map((k) => [k, 0])),
+        negative: withHeights(keys.map((k) => [k, -1])),
+        fraction: withHeights(keys.map((k) => [k, 140.5])),
+        huge: withHeights(keys.map((k) => [k, 5000])),
+        noHeight: withHeights(keys.map((k) => [k])),
+        numberKey: withHeights(keys.map(() => [7, 96])),
+      };
+      const fallbacks = {};
+      for (const [name, text] of Object.entries(variants)) {
+        const loaded = await loadViewerLocal("note-variant-" + name, { [key]: text });
+        fallbacks[name] = loaded.mod.rememberedNoteHeight("postgres/waits") ?? loaded.mod.rememberedNoteHeight("sqlserver/queries");
+      }
+
+      const crowded = await loadViewerLocal("note-crowded", {});
+      for (let i = 0; i < 101; i++) crowded.mod.rememberNoteHeight("postgres/tab" + i, 50 + (i % 5));
+      const capped = {
+        stored: JSON.parse(crowded.data.get(key)).heights.length,
+        oldest: crowded.mod.rememberedNoteHeight("postgres/tab0"),
+        newest: crowded.mod.rememberedNoteHeight("postgres/tab100"),
+      };
+
+      return { roundTrip, fallbacks, capped };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    }
+  })();
+
+  /* #12568: the tab bar's slot reserves the tab note's line before the fleet card arrives. The page is the shipped server.js, and the engine this browser remembers for a
+     server goes through the shipped viewer-local.js. The fleet read is held for the whole section, so no card arrives and each class is the slot's first paint. */
+  const noteSlot = await (async () => {
+    try {
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      realLocal.rememberEngine("srv-note-pg", true);
+      realLocal.rememberServerId("srv-note-sql", 7);
+      fleetGate = new Promise(() => {});
+      const slotClass = (name, tabId) => {
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        return main.children[2].className;
+      };
+      const result = {
+        pgActivity: slotClass("srv-note-pg", "activity"),
+        pgIo: slotClass("srv-note-pg", "io"),
+        pgOverview: slotClass("srv-note-pg", "overview"),
+        pgQueries: slotClass("srv-note-pg", "queries"),
+        sqlActivity: slotClass("srv-note-sql", "activity"),
+        sqlQueries: slotClass("srv-note-sql", "queries"),
+        unknownActivity: slotClass("srv-note-unseen", "activity"),
+        unknownQueries: slotClass("srv-note-unseen", "queries"),
+      };
+      // Lets the reads these renders start park on the held fleet read before the finally clears the gate.
+      await wait(20);
+      return result;
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    } finally {
+      fleetGate = null;
+    }
+  })();
+
   let protectionRead = null;
   if (process.argv[3]) {
     const input = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
@@ -351,6 +892,12 @@ try {
 
   console.log(JSON.stringify({
     protectionRead,
+    pending,
+    headerHeight,
+    noteSlot,
+    noteHeight,
+    noteStore,
+    headHeight,
     alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),

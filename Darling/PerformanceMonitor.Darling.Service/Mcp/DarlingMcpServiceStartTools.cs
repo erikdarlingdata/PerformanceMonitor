@@ -24,10 +24,10 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service's start history as an MCP read (#9415): the newest starts, each with the build it ran, the schema change it made, the migration
-/// rungs it tried and its error and warning counts. The rows are <c>collect.service_starts</c> and <c>collect.service_start_rungs</c>, read through
-/// <see cref="ServiceStartHistory.ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/>. With <c>rung</c> it lists the objects that rung created, changed or dropped
-/// (#9438), from <c>collect.service_start_rung_objects</c> through <see cref="ServiceStartRungObjects.ReadRungAsync"/>. The same table gives the store trend reads their build markers (<see cref="ReadBuildChangesAsync"/>).
+/// The service's start history as an MCP read (#9415), from <c>collect.service_starts</c> and <c>collect.service_start_rungs</c>
+/// through <see cref="ServiceStartHistory.ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/>. With <c>rung</c> it lists the
+/// objects that rung touched (#9438) through <see cref="ServiceStartRungObjects.ReadRungAsync"/>. The same table gives the store
+/// trend reads their build markers (<see cref="ReadBuildChangesAsync"/>).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServiceStartTools
@@ -62,7 +62,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         "The monitoring SERVICE's own starts, newest first: for each, the build it ran, the schema version before and after, how long each " +
         "migration rung took, and the ERROR and WARN counts since the start. Use it to tell which build ran when and what a start did. " +
         "No server_name. <<GUIDE>> Reads collect.service_starts and collect.service_start_rungs, one row per start of a service host (a restart " +
-        "with no build change is a row too). Each start: build (the full version string), commit, current (true for the newest start of its host), " +
+        "with no build change is a row too). Each start: build (the full version string), commit, current (true for the newest start of its host, false once its last flush is more than 5 minutes behind the newest flush of any start), " +
         "process_started_at, store_ready_at (null when the start never reached the store), previous_stop_at (the host's previous start's last " +
         "flush: the stop after a clean stop, within a minute of it after a crash), last_flush_at (the running start flushes about every minute), " +
         "schema_version_before and schema_version_after (equal when no rung ran), error_count and warn_count, first_errors and first_warns (the " +
@@ -167,7 +167,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
     internal const int MaxObjectsPerRung = 40;
 
     private static string FilterText(string? host, int? hoursBack) =>
-        (host is null ? string.Empty : $" (service_host '{host}')") + (hoursBack is null ? string.Empty : $" (started in the last {hoursBack} hours)");
+        (host is null ? string.Empty : $" (service_host '{host}')") + (hoursBack is null ? string.Empty : $" (started in the last {CountText.Plural(hoursBack.Value, "hour")})");
 
     /// <summary>The objects one rung created, changed or dropped, for each start that applied it (#9438).</summary>
     private static async Task<string> ReadRungObjectsAsync(
@@ -223,9 +223,8 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
     }
 
     /// <summary>
-    /// The points since <paramref name="sinceUtc"/> where a service host's build changed, for the store trend reads (#9415): <c>List</c> holds one
-    /// entry per change, oldest first, and is null with <c>Note</c> set when the store has no start history or the read failed. A failed marker
-    /// read never fails the trend it rides on.
+    /// The points since <paramref name="sinceUtc"/> where a service host's build changed, for the store trend reads (#9415).
+    /// <c>List</c> is null with <c>Note</c> set when the store has no start history or the read failed. A failed read never fails the trend.
     /// </summary>
     internal static async Task<(IReadOnlyList<object>? List, string? Note)> ReadBuildChangesAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, ILogger? logger, CancellationToken cancellationToken)

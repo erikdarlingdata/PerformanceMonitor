@@ -7,11 +7,13 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,15 +22,14 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #9195: DuckDB's own operator profile of the slow reads, for an install where nobody can run EXPLAIN ANALYZE against the store's
-/// file. Off by default (settings.json <see cref="SettingsKey"/>). When it is on, a read that goes through
-/// <see cref="ExecuteProfiledReaderAsync"/>, <see cref="ExecuteProfiledScalarAsync"/> or <see cref="ExecuteProfiledNonQueryAsync"/> runs
-/// with profiling on, on its own connection, written as JSON to <c>duckdb-profiles</c> under the logs folder, one file per statement.
-/// Profiling is turned off again on that connection straight after the statement, so a connection that goes back to the pool never
-/// carries it. Off, the three methods run the statement and nothing else: no extra statement, no folder.
+/// #9195: DuckDB's operator profile of the slow reads, for an install where nobody can run EXPLAIN ANALYZE against the store.
+/// Off by default (settings.json <see cref="SettingsKey"/>). On, a read through <see cref="ExecuteProfiledReaderAsync"/>,
+/// <see cref="ExecuteProfiledScalarAsync"/> or <see cref="ExecuteProfiledNonQueryAsync"/> runs with profiling on, on its own
+/// connection, and writes JSON to <c>duckdb-profiles</c> under the logs folder, one file per statement. Profiling is turned off
+/// straight after the statement so a pooled connection never carries it.
 ///
-/// <para>A profile is a diagnostic, so it never fails a read: a folder that cannot be written or a setting DuckDB refuses is logged
-/// once at Warning and the statement runs plain.</para>
+/// <para>A profile never fails a read: a folder that cannot be written or a setting DuckDB refuses is logged once at Warning
+/// and the statement runs plain.</para>
 /// </summary>
 internal static class DuckDbReadProfile
 {
@@ -61,10 +62,28 @@ internal static class DuckDbReadProfile
         public void Dispose() => s_testScope.Value = outer;
     }
 
-    private static bool IsOn => s_testScope.Value is { } scope ? scope.On : Enabled;
+    /// <summary>
+    /// #11909: the environment variable that turns the switch on without touching settings.json, for a machine where nobody scripts
+    /// edits to that file. Read once at startup. <c>1</c> or <c>true</c> turns it on.
+    /// </summary>
+    internal const string EnvironmentVariable = "PM_LITE_DUCKDB_PROFILE_SLOW_READS";
+
+    private static readonly string? s_environment = Environment.GetEnvironmentVariable(EnvironmentVariable);
+
+    /// <summary>The settings.json key or the environment variable turns the switch on. Neither turns it off, so a <c>false</c> key does not
+    /// override the variable.</summary>
+    internal static bool Resolve(bool settingsOn, string? environmentValue) =>
+        settingsOn || environmentValue is { } v && (v.Trim() == "1" || v.Trim().Equals("true", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsOn => s_testScope.Value is { } scope ? scope.On : Resolve(Enabled, s_environment);
 
     private static int s_warned;
     private static int s_shapeLogged;
+    private static readonly JsonSerializerOptions s_settingsJson = new() { WriteIndented = true };
+    private static readonly ConcurrentDictionary<string, byte> s_settingsWritten = new(StringComparer.Ordinal);
+
+    /// <summary>Written once beside the profiles, with every DuckDB setting as the profiled connection sees it (#11909).</summary>
+    internal const string SettingsFileName = "settings.json";
 
     internal static string? Folder()
     {
@@ -133,6 +152,8 @@ internal static class DuckDbReadProfile
             LogShapeOnce(connection);
             var folder = Folder() ?? throw new IOException("Lite has no logs folder to write profiles to.");
             Directory.CreateDirectory(folder);
+            /* Before profiling is on: the settings read is a statement too, and would be written to the profile path. */
+            WriteSettingsOnce(connection, folder);
             path = Path.Combine(folder, string.Create(CultureInfo.InvariantCulture, $"{readName}-{DateTime.UtcNow:yyyyMMddTHHmmssfff}.json"));
             /* The mode comes first: DuckDB checks the output file's extension against the mode when the output is set, and the
                default mode wants .txt. */
@@ -181,12 +202,42 @@ internal static class DuckDbReadProfile
             {
                 AppLogger.Info("DuckDbReadProfile",
                     string.Create(CultureInfo.InvariantCulture,
-                        $"DuckDB read profiles are on ({SettingsKey}). Machine: {Environment.ProcessorCount} logical processors, DuckDB threads {reader.GetValue(0)}, memory_limit {reader.GetValue(1)}."));
+                        $"DuckDB read profiles are on ({SettingsKey} or {EnvironmentVariable}). Machine: {Environment.ProcessorCount} logical processors, DuckDB threads {reader.GetValue(0)}, memory_limit {reader.GetValue(1)}."));
             }
         }
         catch (Exception ex)
         {
             WarnOnce($"DuckDB threads and memory_limit could not be read: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// #11909: once per folder, with the first profile written: every DuckDB setting as this connection sees it, to
+    /// <see cref="SettingsFileName"/> beside the profiles, so a fresh process and a long-running one can be compared.
+    /// <c>duckdb_settings()</c> has no default column, so every name and value is written. A failure is logged once.
+    /// </summary>
+    private static void WriteSettingsOnce(DbConnection connection, string folder)
+    {
+        if (!s_settingsWritten.TryAdd(folder, 0)) return;
+        try
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT name, value FROM duckdb_settings() ORDER BY name";
+            using var reader = cmd.ExecuteReader();
+            var settings = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+            while (reader.Read())
+            {
+                settings[reader.GetString(0)] = reader.IsDBNull(1) ? null : reader.GetString(1);
+            }
+
+            var json = JsonSerializer.Serialize(
+                new { written_utc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture), settings },
+                s_settingsJson);
+            File.WriteAllText(Path.Combine(folder, SettingsFileName), json);
+        }
+        catch (Exception ex)
+        {
+            WarnOnce($"DuckDB settings could not be written: {ex.Message}");
         }
     }
 
@@ -200,6 +251,7 @@ internal static class DuckDbReadProfile
     {
         s_warned = 0;
         s_shapeLogged = 0;
+        s_settingsWritten.Clear();
     }
 
     private sealed class Scope
@@ -248,9 +300,9 @@ internal static class DuckDbReadProfile
 }
 
 /// <summary>
-/// #9195: the profile files one call wrote, so its slow-read line can name them. Same shape as <see cref="ReadLockWaitTally"/>: a call
-/// opens a trail with <see cref="Begin"/>, a profiled read adds its file to the current trail and every trail around it, and the trail
-/// flows with the async call. A call that wrote none has an empty <see cref="Describe"/>, so the line is unchanged with the switch off.
+/// #9195: the profile files one call wrote, so its slow-read line can name them. Same shape as <see cref="ReadLockWaitTally"/>:
+/// <see cref="Begin"/> opens a trail, a profiled read adds its file to the current trail and every trail around it, and the
+/// trail flows with the async call. A call that wrote none has an empty <see cref="Describe"/>.
 /// </summary>
 internal sealed class DuckDbProfileTrail : IDisposable
 {

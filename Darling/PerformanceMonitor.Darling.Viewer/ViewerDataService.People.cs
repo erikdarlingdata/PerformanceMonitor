@@ -18,9 +18,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed record PeopleReadResult(bool StoreNeedsUpgrade, IReadOnlyList<PersonRow> People);
 
 /// <summary>
-/// The People screen's data and writes for the Viewer (#7107). The list is a SELECT on <c>config.person</c>, <c>config.person_identity</c> and
-/// <c>config.person_grant</c>, which every store login can read. A change goes through the service as a command, because no login but the store
-/// owner writes the three tables and the Viewer never connects as the owner.
+/// The People screen's data and writes for the Viewer (#7107). The list is a SELECT on <c>config.person</c>, <c>config.person_identity</c>
+/// and <c>config.person_grant</c>. A change goes through the service as a command, because only the store owner writes those tables.
 /// </summary>
 public sealed partial class ViewerDataService
 {

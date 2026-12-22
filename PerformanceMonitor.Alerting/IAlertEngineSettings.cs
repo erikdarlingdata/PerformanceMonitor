@@ -12,17 +12,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Which CPU metric the CPU alert evaluates against. The ENGINE — not the caller — selects which
-/// collected CPU value to compare based on this mode: <see cref="SqlProcess"/> compares the SQL
-/// Server scheduler ProcessUtilization %, <see cref="TotalServer"/> compares total non-idle CPU
-/// (SQL process + other processes, matching OS user+system — "is the box in trouble"). Callers
-/// only provide the mode; they never pre-select the value, so the selection rule cannot drift
-/// between hosts.
-/// <para>
-/// Deliberately a NEW enum with engine-descriptive value names rather than reusing either app's
-/// <c>CpuAlertMode</c> (<c>Total</c>/<c>SqlOnly</c>): the app enums are persisted in each app's
-/// settings store and are mapped to this one at the adapter seam.
-/// </para>
+/// Which CPU metric the CPU alert evaluates. The engine selects the value, so hosts cannot drift. Not either app's
+/// <c>CpuAlertMode</c>, which is persisted and mapped at the adapter seam.
 /// </summary>
 public enum CpuAlertMode
 {
@@ -34,29 +25,11 @@ public enum CpuAlertMode
 }
 
 /// <summary>
-/// The ENGINE threshold surface for the Phase-5 shared alert engine: every enabled flag and
-/// threshold the sweep evaluates alert conditions against. This is one of the three engine seams
-/// (with <see cref="IAlertStateStore"/> and <see cref="IAlertDeliverer"/>) consumed by the headless
-/// Darling alert engine first; Lite forwards its <c>App.*</c> alert statics through an adapter in a
-/// later slice, and Dashboard convergence is a separately-decided migration (its live engine reads
-/// <c>UserPreferences</c> directly today).
-/// <para>
-/// Deliberately SEPARATE from <c>PerformanceMonitor.Notifications.IAlertSettings</c>, which is the
-/// delivery-only surface (SMTP/webhook/analysis-notify). Delivery settings answer "how do I send an
-/// alert"; this interface answers "when does an alert exist". Keeping them apart lets a host wire
-/// delivery without the engine (Dashboard today) or the engine with a different deliverer (Darling).
-/// </para>
-/// <para>
-/// Blocking and deadlock thresholds here are COUNT-based — Lite's collected-store semantics (the
-/// number of blocked-process reports / deadlocks in the rolling window). The Dashboard's live
-/// engine instead thresholds blocking on longest-blocked SECONDS and deadlocks on a since-last-check
-/// DELTA; those semantics intentionally stay app-side and are NOT modeled here — a Dashboard
-/// migration would be a semantic change decided separately, not smuggled through this seam.
-/// </para>
-/// <para>
-/// All members are pass-through reads of live values — the engine reads them every sweep, so a
-/// settings reload is reflected immediately (no caching), matching the apps' direct settings reads.
-/// </para>
+/// The thresholds and flags the shared alert engine sweeps against ("when does an alert exist"), apart from the
+/// delivery settings in <c>IAlertSettings</c>.
+/// <para>Blocking and deadlock thresholds here are count-based. Dashboard's live engine uses blocked seconds and a
+/// deadlock delta, which stay app-side.</para>
+/// <para>Members are live pass-through reads with no caching, so a reload shows at once.</para>
 /// </summary>
 public interface IAlertEngineSettings
 {
@@ -93,46 +66,43 @@ public interface IAlertEngineSettings
     bool PvsEnabled { get; }
 
     /// <summary>
-    /// The database file-growth alert (#2349) — OFF by default. It sits between <c>tempdb Space</c>, whose
-    /// denominator grows with autogrowth so its percentage FALLS as tempdb balloons, and <c>Volume Free
-    /// Space</c>, which fires on the consequence and cannot attribute it to a file.
+    /// The database file-growth alert (#2349), off by default. It sits between <c>tempdb Space</c>, whose denominator
+    /// grows with autogrowth so its percentage falls as tempdb balloons, and <c>Volume Free Space</c>, which fires on
+    /// the consequence and cannot attribute it to a file.
     /// </summary>
     bool FileGrowthEnabled { get; }
     bool DatabaseStateEnabled { get; }
 
     /// <summary>
-    /// The forced-plan-failure alert (#2157). Default ON in both apps: it fires only on a counter that ROSE
-    /// since the previous collection, so a quiet fleet is silent by construction rather than by threshold —
-    /// which is what makes it safe to enable without asking. Deliberately NOT a store column yet; if
-    /// operators need per-deployment control it becomes one, with the full migration ladder that implies.
+    /// The forced-plan-failure alert (#2157), on by default in both apps: it fires only on a counter that rose since
+    /// the previous collection, so a quiet fleet is silent without a threshold. Not a store column.
     /// </summary>
     bool ForcePlanFailureEnabled { get; }
 
     /// <summary>
-    /// The Instance Restarted alert (#8884). Default ON: it is an EVENT, raised once when the instance start time moves later between two
-    /// collections, so a server that does not restart is silent by construction. A default interface member, so a host that predates the
-    /// alert keeps compiling and gets it on.
+    /// The Instance Restarted alert (#8884), on by default. An event, raised once when the instance start time moves
+    /// later between two collections. A default interface member, so a host without it keeps compiling.
     /// </summary>
     bool InstanceRestartedEnabled => true;
 
     /// <summary>
-    /// The Memory Dumps alert (#8884). Default ON: it is an EVENT, raised when the dump count or the newest dump time rises between two
-    /// collections, so a server that writes no dump is silent by construction. A default interface member, like
-    /// <see cref="InstanceRestartedEnabled"/>.
+    /// The Memory Dumps alert (#8884), on by default. An event, raised when the dump count or the newest dump time rises
+    /// between two collections. A default interface member, like <see cref="InstanceRestartedEnabled"/>.
     /// </summary>
     bool MemoryDumpsEnabled => true;
 
     /// <summary>
-    /// The Severe Error alert (#8890). Default OFF, like the other alerts that can fire on upgrade: it pages on each new <c>error_reported</c> event of
-    /// severity 20 or higher, or error 823 / 824, that the system_health collector stored. A default interface member, so a host that predates the alert
-    /// keeps compiling and gets it off.
+    /// The Severe Error alert (#8890), off by default like the other alerts that can fire on upgrade. It pages on each
+    /// new <c>error_reported</c> event of severity 20 or higher, or error 823 / 824, that the system_health collector
+    /// stored. A default interface member, so a host without it keeps compiling.
     /// </summary>
     bool SevereErrorEnabled => false;
 
     /// <summary>
-    /// The Wait Pile-up alert (#10153). Default OFF, like the other alerts that can fire on upgrade: it pages when many active requests wait on the same
-    /// wait type in every <c>query_snapshots</c> collection over <see cref="WaitPileupWindowMinutes"/>. Required, not a default member (CONTRIBUTING, two-store
-    /// parity): a host that does not implement it fails to build instead of quietly running without the alert.
+    /// The Wait Pile-up alert (#10153), off by default like the other alerts that can fire on upgrade. It pages when many
+    /// active requests wait on the same wait type in every <c>query_snapshots</c> collection over
+    /// <see cref="WaitPileupWindowMinutes"/>. Required, not a default member (CONTRIBUTING, two-store parity), so a host
+    /// without it fails to build.
     /// </summary>
     bool WaitPileupEnabled { get; }
 
@@ -145,13 +115,9 @@ public interface IAlertEngineSettings
     int BlockingCountThreshold { get; }
 
     /// <summary>
-    /// Fire when the TOTAL blocked wait time in the latest blocking snapshot reaches this many seconds
-    /// (#1839). 0 = OFF; the shipped default is 60 since #7083, which is also the bar for one blocked event (<see cref="BlockingPageRule"/>) — this is a second, independent gate alongside
-    /// <see cref="BlockingCountThreshold"/>: a count gate cannot tell one session blocked for an hour
-    /// from one blocked for a second. Level-triggered (fires while above, re-fires on cooldown, resolves
-    /// when it drops below), unlike the count gate's rolling-window edge trigger, and it reports under
-    /// its own "Blocking Wait Time" metric so mutes, history and cooldowns never tangle with the count
-    /// gate's. Both gates still respect <see cref="BlockingEnabled"/>.
+    /// Fire when the latest snapshot's total blocked wait reaches this many seconds, 0 off (#1839). Gates beside
+    /// <see cref="BlockingCountThreshold"/> and respects <see cref="BlockingEnabled"/>. Level-triggered, reporting as
+    /// "Blocking Wait Time" (<see cref="BlockingPageRule"/>).
     /// </summary>
     int BlockingWaitSecondsThreshold { get; }
 
@@ -159,41 +125,23 @@ public interface IAlertEngineSettings
     int DeadlockCountThreshold { get; }
 
     /// <summary>
-    /// The deadlock RATE band's two tiers (#3368) — deadlocks per hour, the pair the fleet card, the daily
-    /// calendar and <c>get_fleet_overview</c> already band a server on. <b>Not a fire threshold</b>: whether
-    /// "Deadlocks Detected" fires is <see cref="DeadlockCountThreshold"/>'s business, unchanged. Since
-    /// #3653 (A8e) the engine GRADES the fire it has already decided on with these tiers — Warning by
-    /// default, Critical when the window's rate reaches <see cref="DeadlockRateThresholds.CriticalPerHour"/>
-    /// — so the alert row wears the colour the card would show for the same hour, instead of the by-name
-    /// red every deadlock row wore before (one deadlock and a hundred rendered identically).
-    ///
-    /// <para>Plumbed rather than read from <see cref="DeadlockRateThresholds.Default"/> inside the engine
-    /// because Darling's pair is a V120 store knob (<c>deadlockWarnPerHour</c> /
-    /// <c>deadlockCriticalPerHour</c>, <c>update_alert_settings</c>): an operator who raised the card's
-    /// Critical tier must not see the alert grade Critical on the shipped one. Lite has no such knob and
-    /// returns the shipped pair — the value its own card bands on. The clamp lives on the record, on read,
-    /// for the reason its Darling accessor states.</para>
+    /// Deadlocks-per-hour band for the fleet card, calendar and <c>get_fleet_overview</c> (#3368). Not a fire threshold
+    /// (<see cref="DeadlockCountThreshold"/> is): the engine grades a decided fire with it (#3653).
+    /// <para>Plumbed, not <see cref="DeadlockRateThresholds.Default"/>, because Darling stores its pair. The record clamps
+    /// on read.</para>
     /// </summary>
     DeadlockRateThresholds DeadlockRateThresholds { get; }
 
     /// <summary>
-    /// <b>Retired as a threshold by #3539 A4; kept as a shipped setting.</b> Until then: fire when a poison
-    /// wait type's average ms-per-wait on ONE collector delta was at/above this value. The Poison Wait alert
-    /// now grades accumulated wait over a ten-minute window against the fleet-calibrated bars on
-    /// <see cref="PoisonWaitEvaluator"/> (shared with the PostgreSQL twin, which never consulted this knob),
-    /// and <c>AlertEngine.CheckPoisonWaitsAsync</c> no longer reads this member. It stays on the contract
-    /// because it is persisted on both SKUs (Lite's settings JSON, Darling's darling.json / store
-    /// control-plane row) and surfaced by their Settings windows and <c>get_alert_settings</c>; removing it
-    /// would need a schema rung and a UI change for a value nothing evaluates, and a per-wait average has no
-    /// honest meaning to repurpose it to. An operator who tuned it gets the new shape regardless — the
-    /// knob's readers report it, the engine ignores it, and this comment is the record of why.
+    /// Not read by the engine (#3539): Poison Wait grades against <see cref="PoisonWaitEvaluator"/>. Kept because both SKUs
+    /// persist and show it, so removing it needs a schema rung and a UI change.
     /// </summary>
     int PoisonWaitThresholdMs { get; }
 
     /// <summary>
-    /// Runnable Queue Warning bar (#5641): fire Warning when the window's average runnable tasks per scheduler is
-    /// at/above this. Shipped default <see cref="RunnableQueueEvaluator.DefaultWarningPerScheduler"/> (8). Both stores
-    /// apply <see cref="RunnableQueueEvaluator.ClampBars"/> on read: at least 1, and never above the Critical bar.
+    /// Runnable Queue Warning bar (#5641): Warning when the window's average runnable tasks per scheduler is at/above
+    /// this. Default <see cref="RunnableQueueEvaluator.DefaultWarningPerScheduler"/>. Both stores apply
+    /// <see cref="RunnableQueueEvaluator.ClampBars"/> on read: at least 1, never above the Critical bar.
     /// </summary>
     int RunnableQueueWarningPerScheduler { get; }
 
@@ -204,9 +152,9 @@ public interface IAlertEngineSettings
     int RunnableQueueCriticalPerScheduler { get; }
 
     /// <summary>
-    /// Wait Pile-up Warning bar (#10153): Warning when one wait type held at least this many active requests in every collection of the window.
-    /// Shipped default <see cref="WaitPileupEvaluator.DefaultWarningRequests"/> (10). Both stores apply <see cref="WaitPileupEvaluator.ClampBars"/>
-    /// on read. Required, like <see cref="WaitPileupEnabled"/>.
+    /// Wait Pile-up Warning bar (#10153): Warning when one wait type held at least this many active requests in every
+    /// collection of the window. Default <see cref="WaitPileupEvaluator.DefaultWarningRequests"/>. Both stores apply
+    /// <see cref="WaitPileupEvaluator.ClampBars"/> on read. Required, like <see cref="WaitPileupEnabled"/>.
     /// </summary>
     int WaitPileupWarningRequests { get; }
 
@@ -222,17 +170,17 @@ public interface IAlertEngineSettings
     int WaitPileupWindowMinutes { get; }
 
     /// <summary>
-    /// Client Timeouts Warning FLOOR (#5640, #5736): fire Warning when attentions (client cancels and timeouts) per minute, averaged over
-    /// the covered span, are at/above max(this floor, <see cref="ClientTimeoutsWarningMultiple"/> x the server's baseline). Shipped default
-    /// <see cref="AttentionEvaluator.DefaultWarningPerMinute"/> (10). Both stores apply <see cref="AttentionEvaluator.ClampBars"/> on read: at least 1,
-    /// and never above the Critical floor.
+    /// Client Timeouts Warning floor (#5640, #5736): Warning when attentions (client cancels and timeouts) per minute,
+    /// averaged over the covered span, are at/above max(this floor, <see cref="ClientTimeoutsWarningMultiple"/> x the
+    /// server's baseline). Default <see cref="AttentionEvaluator.DefaultWarningPerMinute"/>. Both stores apply
+    /// <see cref="AttentionEvaluator.ClampBars"/> on read: at least 1, never above the Critical floor.
     /// </summary>
     int ClientTimeoutsWarningPerMinute { get; }
 
     /// <summary>
-    /// Client Timeouts Critical FLOOR (#5640, #5736): Critical when the rate is at/above max(this floor,
-    /// <see cref="ClientTimeoutsCriticalMultiple"/> x the server's baseline). Shipped default
-    /// <see cref="AttentionEvaluator.DefaultCriticalPerMinute"/> (60). Never below the Warning floor.
+    /// Client Timeouts Critical floor (#5640, #5736): Critical when the rate is at/above max(this floor,
+    /// <see cref="ClientTimeoutsCriticalMultiple"/> x the server's baseline). Default
+    /// <see cref="AttentionEvaluator.DefaultCriticalPerMinute"/>. Never below the Warning floor.
     /// </summary>
     int ClientTimeoutsCriticalPerMinute { get; }
 
@@ -272,41 +220,16 @@ public interface IAlertEngineSettings
     bool LongRunningQueryExcludeCdc { get; }
 
     /// <summary>
-    /// <c>program_name</c> PREFIXES whose sessions the Long-Running Query alert does NOT EVALUATE (#3653 A5,
-    /// ruling Q5) — the opt-out knob for permanent background requests, which no duration threshold and no
-    /// persistence gate can separate from a runaway query because they are over any bar forever (measured on
-    /// one production store class: 191 distinct sessions over the 30-minute bar in 7 days, the p90 of them seen
-    /// in 6,192 snapshots). Case-insensitive prefix match, no wildcard grammar; see
-    /// <see cref="LongRunningQueryExclusions"/> for the rule and for why it is applied in the read ahead of
-    /// the row cap rather than after it. Distinct from a mute rule, which silences a fire already decided: an
-    /// excluded session never reaches the decision, is not fingerprinted and does not hold an incident open.
-    ///
-    /// <para><b>Seeded default</b> (<see cref="LongRunningQueryExclusions.DefaultProgramNamePrefixes"/>):
-    /// <c>SQLAgent - TSQL JobStep</c>. Measured over 7 days on one large production store, the long-running
-    /// population fell into four classes: (1) SQL Agent job-step programs — ~460 sessions a week across 11
-    /// single-server jobs, medians 35–62 minutes — excluded here by prefix, because the rest of the value is the
-    /// job id; (2) the <c>NT AUTHORITY\SYSTEM</c> / <c>NT AUTHORITY\NETWORK SERVICE</c> logins — the permanent
-    /// multi-day background, excluded by <see cref="LongRunningQueryExcludedLogins"/>; (3) the application's
-    /// admin login — NOT excluded, because it carries the job wave AND real ad-hoc long-runners, and blinding it
-    /// would hide the second to silence the first (the job-step prefix already removes its share); (4) named
-    /// humans — 3 sessions a week, never excluded: they are what the page is for. The seed is a DEFAULT an
-    /// operator may clear: an empty list excludes nothing on this arm; a host whose settings store lacks the key
-    /// altogether reads the seed.</para>
+    /// <c>program_name</c> prefixes the Long-Running Query alert does not evaluate, case-insensitive, no wildcards
+    /// (#3653, <see cref="LongRunningQueryExclusions"/>). Excluded in the read before the row cap, so they never hold an
+    /// incident open. Default <c>SQLAgent - TSQL JobStep</c> (the rest is the job id), which an operator may clear.
     /// </summary>
     IReadOnlyList<string> LongRunningQueryExcludedProgramNamePrefixes { get; }
 
     /// <summary>
-    /// Exact <c>login_name</c> values whose sessions the Long-Running Query alert does not evaluate (#3653 A5,
-    /// Q5) — the second handle a background request reliably carries, for the service principals whose
-    /// <c>program_name</c> is a generic driver string. Case-insensitive, whole value (a prefix here would let
-    /// <c>svc</c> swallow <c>svc_owner</c>); a session is excluded when EITHER arm matches, and counted once.
-    ///
-    /// <para><b>Seeded default</b> (<see cref="LongRunningQueryExclusions.DefaultLogins"/>):
-    /// <c>NT AUTHORITY\SYSTEM</c> and <c>NT AUTHORITY\NETWORK SERVICE</c> — class (2) of the production read,
-    /// ~70 sessions across 42 servers with medians of 4.8–8.6 DAYS over 300K+ snapshots, CDC-capture shaped.
-    /// The application's admin login is deliberately absent (class 3 — see
-    /// <see cref="LongRunningQueryExcludedProgramNamePrefixes"/>). A DEFAULT, not a constant: an operator
-    /// clearing the list excludes nothing by login.</para>
+    /// Exact <c>login_name</c> values the Long-Running Query alert does not evaluate, for service principals with a generic
+    /// <c>program_name</c> (#3653). Case-insensitive whole value (a prefix would let <c>svc</c> swallow <c>svc_owner</c>).
+    /// Either arm excludes. Default <c>NT AUTHORITY\SYSTEM</c> and <c>NETWORK SERVICE</c>, which an operator may clear.
     /// </summary>
     IReadOnlyList<string> LongRunningQueryExcludedLogins { get; }
 
@@ -323,9 +246,8 @@ public interface IAlertEngineSettings
     int LowDiskThresholdGb { get; }
 
     /// <summary>
-    /// The low-disk CRITICAL severity tier's percent floor (#1136/#2107): free space at/below this
-    /// % grades the Volume Free Space alert CRITICAL instead of WARNING. Was a compile-time 3.0 in
-    /// <c>LowDiskAlertGate</c>; both apps now pass their configured value.
+    /// The low-disk Critical severity tier's percent floor (#1136, #2107): free space at/below this % grades the Volume
+    /// Free Space alert Critical instead of Warning.
     /// </summary>
     int DiskCriticalFreePercent { get; }
 
@@ -334,20 +256,16 @@ public interface IAlertEngineSettings
     int DiskCriticalFreeGb { get; }
 
     /// <summary>
-    /// The store/self-monitoring warning percent (#2107, Darling's self-alerts): the monitor's own
-    /// store volume warns below this % free. Lite has no headless store volume to self-monitor and
-    /// returns the shipped default — on the engine surface anyway so the two apps' settings
-    /// objects stay one shape (the PVS-knob precedent).
+    /// The store self-monitoring warning percent (#2107): the monitor's own store volume warns below this % free. Lite
+    /// has no headless store volume and returns the shipped default, so the two apps' settings objects stay one shape.
     /// </summary>
     int SelfDiskFreeWarnPercent { get; }
 
     /// <summary>
-    /// The store warning's GB floor (#3528): the percent above additionally requires free space
-    /// below this many GB before Store Disk Pressure fires — an AND qualifier so a large volume at
-    /// a low percent (400 GB free on a 4 TB store) never pages CRITICAL; 0 removes the floor and
-    /// restores the percent-only condition. The PVS floor's composition, deliberately NOT the
-    /// target-volume pair's OR: there the GB dimension ADDS fires, here it keeps them honest. On
-    /// the engine surface for the reason its percent sibling is.
+    /// The store warning's GB floor (#3528): the percent above also requires free space below this many GB before Store
+    /// Disk Pressure fires, so a large volume at a low percent never pages Critical. 0 removes the floor. An AND, unlike
+    /// the target-volume pair's OR, where the GB dimension adds fires. On the engine surface for the reason its percent
+    /// sibling is.
     /// </summary>
     int SelfDiskFreeWarnGb { get; }
 
@@ -360,50 +278,35 @@ public interface IAlertEngineSettings
     int CollectionFailureThreshold { get; }
 
     /// <summary>
-    /// Fire when an ADR database's persistent version store reaches this % of the database's data
-    /// files (#1984). Percent rather than absolute size because a shipped absolute guess is
-    /// workload-specific and would page half a fleet (the ag_redo_queue precedent) — this ratio is
-    /// the one MS's troubleshooting guide reads first ("close to 50% of the database size" =
-    /// large). 0 disables the check outright: percent is the alert's ONLY trigger, so unlike the
-    /// low-disk pair there is no second dimension to fall back on.
+    /// Fire when an ADR database's persistent version store reaches this % of the database's data files (#1984). A
+    /// percent, because a shipped absolute size is workload-specific and would page half a fleet. Microsoft's
+    /// troubleshooting guide reads "close to 50% of the database size" as large. 0 disables the check, since percent is
+    /// the alert's only trigger.
     /// </summary>
     int PvsThresholdPercent { get; }
 
     /// <summary>
-    /// A breach additionally requires the PVS to be at least this many GB (#1984) — an AND
-    /// qualifier, NOT the low-disk pair's either-breach-fires OR: a 10 MB database at 60% is six
-    /// megabytes, and no one should be paged for six megabytes. 0 removes the floor (percent
-    /// alone decides).
+    /// A breach also requires the PVS to be at least this many GB (#1984). An AND, unlike the low-disk pair's OR, so a
+    /// 10 MB database at 60% does not page. 0 removes the floor.
     /// </summary>
     int PvsFloorGb { get; }
 
     /// <summary>
-    /// The RISE gate: a file growing at least this many MB PER HOUR, averaged over
-    /// <see cref="FileGrowthLookbackMinutes"/> (#2349, unit fixed by #3539 A8c). Primary rather than the level,
-    /// for #2157's reason — a level alone re-pages every cooldown about a size that has been true for a week,
-    /// which trains people to mute it, while a rise is an event.
-    ///
-    /// <para>A rate, not an in-window delta. The name keeps its <c>Mb</c> suffix because the stored column
-    /// (<c>config_alert_settings.file_growth_rise_mb</c>) and the MCP key (<c>file_growth.rise_mb</c>) keep
-    /// theirs; the unit is stated where the number is shown — both Settings windows, the alert's threshold
-    /// line, the tool descriptions — with <see cref="AlertContextBuilders.FileGrowthRiseUnit"/>. Compared
-    /// through <see cref="AlertContextBuilders.FileGrowthRiseBarMb"/>, which scales it to the window; on the
-    /// shipped 60-minute lookback that is the number itself.</para>
+    /// Rise gate: a file growing at least this many MB PER HOUR, averaged over <see cref="FileGrowthLookbackMinutes"/> (#2349,
+    /// #3539). Primary over the level, which would re-page every cooldown (#2157). A rate despite the <c>Mb</c> name, which
+    /// the stored column and MCP key keep. Scaled by <see cref="AlertContextBuilders.FileGrowthRiseBarMb"/>.
     /// </summary>
     int FileGrowthRiseMb { get; }
 
     /// <summary>
-    /// The LEVEL gate: a file occupying at least this share of its volume (#2349). Self-scaling, which is what
-    /// makes ONE global setting usable across a fleet whose servers have very different normal sizes — an
-    /// absolute MB threshold cannot be set low enough for the small instances without deafening the large ones.
+    /// The level gate: a file occupying at least this share of its volume (#2349). Self-scaling, so one global setting
+    /// works across servers of very different sizes, where an absolute MB threshold cannot.
     /// </summary>
     int FileGrowthVolumePercent { get; }
 
-    /// <summary>The window the rise RATE is averaged over (#2349; #3539 A8c). A short window catches a burst, a
-    /// long one asks the rate to be sustained — it does not rescale the threshold, which is per hour whatever
-    /// this is set to. The span the samples actually cover inside it is MEASURED rather than assumed, so a gap
-    /// in collection cannot make a slow rise look fast; growth observed over less than the window is held to
-    /// the whole window's bar, which reads unobserved time as no growth.</summary>
+    /// <summary>The window the rise rate is averaged over (#2349, #3539 A8c). It does not rescale the per-hour threshold.
+    /// The span the samples cover inside it is measured, so a gap in collection cannot make a slow rise look fast.
+    /// Growth observed over less than the window is held to the whole window's bar.</summary>
     int FileGrowthLookbackMinutes { get; }
 
     /// <summary>Fire when a running job exceeds this multiple of its historical average duration.</summary>
@@ -427,9 +330,8 @@ public interface IAlertEngineSettings
     IReadOnlyList<string> ExcludedDatabases { get; }
 
     /// <summary>
-    /// Mount points the Volume Free Space alert ignores (#6098), fleet-wide. Matched by
-    /// <see cref="VolumeExclusions"/>: the whole mount point, case-insensitive, a trailing <c>\</c> or <c>/</c>
-    /// on either side ignored. Excluded volumes are dropped before the breach test. Empty by default.
+    /// Mount points the Volume Free Space alert ignores (#6098), fleet-wide. Matched by <see cref="VolumeExclusions"/>:
+    /// the whole mount point, case-insensitive, a trailing <c>\</c> or <c>/</c> on either side ignored. Empty by default.
     /// </summary>
     IReadOnlyList<string> ExcludedVolumes { get; }
 

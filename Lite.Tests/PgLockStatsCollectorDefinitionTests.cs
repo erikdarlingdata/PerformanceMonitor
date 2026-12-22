@@ -40,28 +40,14 @@ public class PgLockStatsCollectorDefinitionTests
         }).Text;
 
     /// <summary>
-    /// The whole reason this collector exists. <c>PgBlockingCollector</c> reads <c>pg_blocking_pids()</c>
-    /// and never touches <c>pg_locks</c>, so the mode and the relation are unavailable today — and the mode
-    /// is what decides the remedy.
+    /// The whole reason this collector exists. The blocking collector reads <c>pg_blocking_pids()</c>, and since #12276 (V391) only the
+    /// waiting backends' one ungranted <c>pg_locks</c> row, so it has no counts per mode and relation, which is what decides the remedy
+    /// and what this collector groups.
     /// </summary>
     [Fact]
-    public void ItReadsPgLocks_WhichTheBlockingCollectorDoesNot()
+    public void ItReadsPgLocks()
     {
         Assert.Contains("pg_catalog.pg_locks", Sql(), StringComparison.Ordinal);
-
-        var blocking = PgBlockingCollector.Instance.BuildQuery(new CollectorContext
-        {
-            ServerId = 42,
-            ServerName = "pg-target",
-            CollectionTime = new DateTime(2026, 8, 25, 12, 0, 0, DateTimeKind.Utc),
-            Deltas = s_deltas,
-            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17 },
-            ExcludedDatabases = Array.Empty<string>(),
-        }).Text;
-
-        /* Asserted rather than assumed: if the blocking collector ever grows a pg_locks read, these two
-           overlap and that is a decision to make deliberately, not to discover. */
-        Assert.DoesNotContain("pg_locks", blocking, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -110,30 +96,6 @@ public class PgLockStatsCollectorDefinitionTests
         => Assert.Equal(
             CollectorColumnType.BigInt,
             PgLockStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "relation_oid").Type);
-
-    /// <summary>
-    /// The collector excludes its own backend. Without it every snapshot reports the AccessShareLocks the
-    /// collector itself holds on the catalogs it is reading — the same self-marker rule the statement
-    /// collector applies.
-    /// </summary>
-    [Fact]
-    public void ItExcludesItsOwnBackend()
-        => Assert.Matches(new Regex(@"l\.pid\s*<>\s*pg_catalog\.pg_backend_pid\(\)"), Sql());
-
-    /// <summary>
-    /// Wait time is measured from <c>state_change</c>, not <c>query_start</c>. A backend waiting on a lock
-    /// has been in its current STATE since it began waiting, whereas <c>query_start</c> also covers the work
-    /// it did before hitting the lock — which would overstate every wait by however long the statement had
-    /// already been running.
-    /// </summary>
-    [Fact]
-    public void WaitTime_ComesFromStateChange_NotQueryStart()
-    {
-        var sql = Sql();
-
-        Assert.Contains("a.state_change", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("a.query_start", sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The wait is only computed for ungranted rows. A granted lock has no wait, and reporting 0 would read

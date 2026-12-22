@@ -669,6 +669,9 @@ public sealed class AddServerCommandTests : IDisposable
     [InlineData("""[{"host":"sql01","read_only_intent":1}]""", "read_only_intent")]
     [InlineData("""[{"host":"sql01","multi_subnet_failover":"yes"}]""", "multi_subnet_failover")]
     [InlineData("""[{"host":"sql02"},{"host":"sql01","encrypt_mode":"Sometimes"}]""", "Entry 2")]
+    [InlineData("""[{"host":"sql01","managed_identity_client_id":"client"}]""", "managed_identity_client_id")]
+    [InlineData("""[{"host":"sql01","azure_tenant_id":"tenant"}]""", "azure_tenant_id")]
+    [InlineData("""[{"host":"sql01","monthly_cost_usd":"10"}]""", "monthly_cost_usd")]
     public async Task ARefusedValue_ExitsWithOne_AndWritesNothing(string json, string named)
     {
         var run = await RunVerbAsync(["--add-server"], json);
@@ -1122,6 +1125,33 @@ public sealed class AddServerCommandTests : IDisposable
         Assert.Equal(["sql01"], run.Tested);
     }
 
+    /* #12595: an entry that sends one of these settings replaces the unconfirmed one, so there is nothing left to confirm. */
+    [Fact]
+    public async Task AReAdd_ThatSendsAReplica_ReplacesAnUnconfirmedOne()
+    {
+        await AddSql01Async();
+        EditListedEntry(entry => entry["QueryStoreReplica"] = "replica01");
+
+        var run = await RunVerbAsync(
+            ["--add-server"], """[{"host":"sql01","auth":"sql","username":"monitor","password":"second-value","query_store_replica":"replica02"}]""");
+
+        Assert.Equal(0, run.Exit);
+        var listed = Reload().GetAllServers().Single();
+        Assert.Equal("replica02", listed.QueryStoreReplica);
+        Assert.Empty(UnconfirmedFor(listed));
+    }
+
+    [Fact]
+    public async Task AReAdd_ThatSendsAClientId_ReplacesAnUnconfirmedOne()
+    {
+        await AddManagedIdentityAsync();
+        EditListedEntry(entry => entry["ManagedIdentityClientId"] = ManagedIdentityClientId);
+        var run = await RunVerbAsync(["--add-server"], """[{"host":"sql01","auth":"managedidentity","managed_identity_client_id":"00000000-0000-0000-0000-000000000002"}]""");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Equal("00000000-0000-0000-0000-000000000002", Reload().GetAllServers().Single().ManagedIdentityClientId);
+    }
+
     [Fact]
     public async Task AHostRecordThatCannotBeWritten_FailsTheRun_AndPutsEverythingBack()
     {
@@ -1198,8 +1228,7 @@ public sealed class AddServerCommandTests : IDisposable
                     return code;
                 }
 
-                Assert.SkipWhen(!store.SaveCredential("probe", "u", "p"), "This session cannot write to Windows Credential Manager.");
-                store.DeleteCredential("probe");
+                CredentialManagerSession.SkipWhenNoLogonSession(store);
 
                 Assert.Equal(0, await Add("first-value"));
                 Assert.Equal(("monitor", "first-value"), credentials.GetCredential(id!));
@@ -1210,7 +1239,6 @@ public sealed class AddServerCommandTests : IDisposable
             {
                 if (id is not null)
                     store.DeleteCredential(id);
-                store.DeleteCredential("probe");
             }
         }
     }

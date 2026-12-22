@@ -18,52 +18,23 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The install id's row in the store (#4961): the eight characters that tell this install's Extended Events sessions
-/// from another install's on a server both monitor. <see cref="InstallId"/> owns the format and makes new ids; this
-/// class owns where the id lives and the one rule about when it changes.
-///
-/// <para><b>One maker, any number of readers.</b> <see cref="EnsureAsync"/> is the service's, called once at start,
-/// after the store's migrations and before any worker. <see cref="TryReadAsync(NpgsqlConnection, CancellationToken)"/>
-/// is for everything else (the CLI, the Viewer) and writes nothing: a reader that made an id would make one for a
-/// store nobody started.</para>
-///
-/// <para><b>The binding.</b> Beside the id the row keeps the store database's OID, the OID of this table, the
-/// cluster's <c>system_identifier</c> and the server's major version. The two OIDs say which store this is: a physical
-/// copy keeps both, and so does <c>pg_upgrade</c>, which the managed store goes through at each major upgrade (see
-/// <see cref="IsSameStore"/>); a store made again by dump and restore, or by another install's migrations, does not. The
-/// cluster id decides only when it changed with both OIDs unchanged: <c>pg_upgrade</c> makes a new one and raises the
-/// major, so a changed cluster id keeps the id only when the major rose, and the row is rebound to the new cluster id
-/// and major. A changed cluster id at the same or a lower major (a copy of the row into a fresh install, whose OIDs can
-/// match because a new cluster numbers its objects from the same start) gets a new id. None of these is a host name (a
-/// recreated container gets a new host name and is still the same store). When the stored binding is not this store's,
-/// or the stored id is not a valid id, the id is replaced and one Warning names both ids and which binding differed. The
-/// old id's sessions are left alone, because the install it came from may still run.</para>
-///
-/// <para><b>A server that refuses the cluster id.</b> A login without superuser rights may call
-/// <c>pg_control_system()</c> by default, but a managed or hardened server can revoke it, and the service has to start
-/// there. A refusal (and only a refusal) of that read leaves the cluster id out of the binding: the row is stored with
-/// a NULL cluster id and one Information line says so. Every login can read the two OIDs and the major version, and an
-/// unknown cluster id on either side is never a changed one, so the two OIDs decide. A row made before the table's
-/// OID was kept (it has none yet) is compared as it was then, by the database's OID and by the cluster id when the row
-/// and the current read both have one, and its table OID is filled in on the next start. So a grant that changes
-/// later, in either direction, never makes a new id on its own, and neither does a major upgrade that a refused start
-/// is the first to see: a start that can't read the cluster id leaves the major of a row that has a cluster id as it
-/// is, because the new major beside the old cluster id would make the upgrade look like a copy to the next start that
-/// can read the cluster id (see <see cref="RebindSql"/>).</para>
-///
-/// <para><b>Safe to run twice at once.</b> Two starts on one store (a restart overlapping its predecessor, two
-/// containers on one database) insert with <c>ON CONFLICT DO NOTHING</c> and read the row back, so they end on the
-/// same id. A replacement is an UPDATE guarded by the id it read, so exactly one of the starts that saw the same bad
-/// row makes the new id and logs the Warning; the others read the row it made. A rebind of a changed or missing
-/// binding value is guarded the same way, and by the value still being stale, so one of the starts logs it.</para>
+/// The install id's row in the store (#4961), which tells this install's Extended Events sessions from another's.
+/// <see cref="InstallId"/> owns the format. Only <see cref="EnsureAsync"/> (service start, after migrations) makes one.
+/// <see cref="TryReadAsync(NpgsqlConnection, CancellationToken)"/> writes nothing.
+/// <para><b>Binding:</b> database OID, table OID, cluster <c>system_identifier</c>, major version. OIDs survive
+/// <c>pg_upgrade</c> but not dump/restore. A changed cluster id with both OIDs unchanged keeps the id only if the major
+/// rose (<see cref="IsSameStore"/>). A foreign or invalid binding gets a new id and one Warning, and the old id's sessions
+/// are left alone because that install may still run. Host names are not bound.</para>
+/// <para>A server that revokes <c>pg_control_system()</c> must still start: a NULL cluster id is stored, never counts as
+/// changed, and the OIDs decide (<see cref="RebindSql"/>).</para>
+/// <para>Safe for concurrent starts: <c>ON CONFLICT DO NOTHING</c> then read back, and UPDATEs guarded by the value read.</para>
 /// </summary>
 public static class StoreInstallId
 {
     /// <summary>The store this connection is on: the cluster's <c>system_identifier</c>, the database's OID, the OID of the
-    /// install id table and the server's major version (<c>server_version_num / 10000</c>). A login without superuser
-    /// rights may call <c>pg_control_system()</c> by default, and a server that revokes it refuses with SQLSTATE 42501,
-    /// which <see cref="EnsureAsync"/> answers with <see cref="DatabaseOidSql"/>. The call is schema-qualified, and it is
-    /// only sent once <see cref="ClusterIdPrivilegeSql"/> has said this login may make it (#6888).</summary>
+    /// install id table and the server's major version (<c>server_version_num / 10000</c>). A server that revokes
+    /// <c>pg_control_system()</c> refuses with SQLSTATE 42501, which <see cref="EnsureAsync"/> answers with <see cref="DatabaseOidSql"/>.
+    /// Only sent once <see cref="ClusterIdPrivilegeSql"/> says this login may make the call (#6888).</summary>
     public const string BindingSql = @"
 SELECT s.system_identifier, d.oid::bigint, 'config.config_install_id'::regclass::oid::bigint,
        current_setting('server_version_num')::int / 10000
@@ -71,13 +42,12 @@ FROM pg_catalog.pg_control_system() AS s
 CROSS JOIN pg_database AS d
 WHERE d.datname = current_database()";
 
-    /// <summary>#6888: asked first, in its own statement, whether this login may call <c>pg_control_system()</c>. PostgreSQL
-    /// checks a function's privilege when the statement starts, so a refused login's <see cref="BindingSql"/> raises 42501 and
-    /// the server writes <c>permission denied for function pg_control_system</c> into its own log. When the store's server is
-    /// also a server Darling monitors, that line lands in a log Darling reads. <c>has_function_privilege</c> is callable by
-    /// any login and <c>to_regprocedure</c> makes a missing function read as NULL, so the answer is false either way.
-    /// (<c>DarlingServerConnector.PostgresIdentityPrivilegeQueryText</c> asks the same of a monitored target. The two are
-    /// kept apart because they live in different projects and a shared string would need a third home.)</summary>
+    /// <summary>#6888: asked first, in its own statement, whether this login may call <c>pg_control_system()</c>. PostgreSQL checks the
+    /// privilege when the statement starts, so a refused <see cref="BindingSql"/> raises 42501 and the server logs
+    /// <c>permission denied for function pg_control_system</c>, which Darling reads when the store's server is also monitored.
+    /// <c>has_function_privilege</c> is callable by any login and <c>to_regprocedure</c> makes a missing function read as NULL, so the answer
+    /// is false either way. (<c>DarlingServerConnector.PostgresIdentityPrivilegeQueryText</c> asks the same of a monitored target, kept apart
+    /// because they live in different projects.)</summary>
     public const string ClusterIdPrivilegeSql =
         "SELECT COALESCE(pg_catalog.has_function_privilege(current_user, "
         + "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE'), false)";
@@ -117,15 +87,10 @@ UPDATE config.config_install_id
 SET install_id = $1, system_identifier = $2, database_oid = $3, table_oid = $4, server_major = $5, created_at = (now() AT TIME ZONE 'UTC')
 WHERE id = 1 AND install_id = $6";
 
-    /// <summary>Writes each binding value of a row that is this store's and is missing or changed, and keeps the id:
-    /// the table OID when the row has none (a row made before it was kept), the cluster id when the current one is known
-    /// and differs (a stored NULL included, a refusal that has lifted), and the current major version, except when this
-    /// start can't read the cluster id and the row has one. The major then stays as it is, beside the cluster id it was
-    /// kept with: after a major upgrade, the new major beside the old cluster id would make a later start that reads the
-    /// new cluster id see a changed cluster id at an equal major, which is what a copy of the row looks like, and give it
-    /// a new id. Guarded by the id this start read and by a value still being stale (the major counts only where this
-    /// statement would write it, as <c>NeedsRebind</c> counts it, so the statement never matches a row it changes nothing
-    /// in), so of several starts that saw the same row exactly one writes it and logs.</summary>
+    /// <summary>Fills missing or changed binding values and keeps the id. If this start can't read the cluster id and the row
+    /// has one, the major stays with it: a new major beside an old cluster id would make a later start read it as a copy and
+    /// issue a new id. Guarded by the id read and a still-stale value (major counts only where written, as in
+    /// <c>NeedsRebind</c>), so exactly one start writes and logs.</summary>
     public const string RebindSql = @"
 UPDATE config.config_install_id
 SET table_oid = COALESCE(table_oid, $1),
@@ -223,12 +188,10 @@ WHERE id = 1 AND install_id = $4
     }
 
     /// <summary>
-    /// For the CLI and the Viewer: the stored id when the row exists and holds a valid id, otherwise null (no row yet,
-    /// no table yet on a store older than the migration that makes it, or a stored value that is not an id). It never
-    /// inserts, updates or repairs: the service is the only thing that makes the row. It does not read the store's
-    /// binding at all, so a server that refuses the cluster id changes nothing for it; a row stored without a cluster
-    /// id reads like any other, and a store still below the migration that adds <c>table_oid</c> reads like any other
-    /// too, because <see cref="ReadSql"/> names no column that store lacks.
+    /// For the CLI and the Viewer: the stored id when the row holds a valid id, otherwise null (no row, no table on a store older than the
+    /// migration that makes it, or a value that is not an id). It never inserts, updates or repairs, and it does not read the store's
+    /// binding, so a refused cluster id, a row stored without one, or a store below the <c>table_oid</c> migration changes nothing
+    /// for it: <see cref="ReadSql"/> names no column that store lacks.
     /// </summary>
     public static async Task<string?> TryReadAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -255,25 +218,11 @@ WHERE id = 1 AND install_id = $4
     }
 
     /// <summary>
-    /// Whether a stored row belongs to this store. The database's OID always counts, and so does the table's OID once the
-    /// row has it (every row made since the migration that keeps it). With both OIDs matching, a cluster id that did not
-    /// change (or that is unknown on either side) is the same store; a changed one is the same store only when the
-    /// server's major version rose, which a major upgrade always does, and only when the row has a major to compare (a
-    /// row with a table OID and no major must match the cluster id). A row that has no table OID yet is compared as it was
-    /// before: by the cluster id too, when the row and the current read both have one, so a grant that changes later (a
-    /// refusal lifted, or put in place) never makes a new id on its own.
-    ///
-    /// <para><b>Why the two OIDs survive what the cluster id does not, and why the major follows.</b>
-    /// <c>pg_upgrade</c> gives the new cluster a new <c>system_identifier</c> but keeps the database's OID (PostgreSQL 15
-    /// release notes, section pg_upgrade: "Make pg_upgrade preserve tablespace and database OIDs, as well as relation
-    /// relfilenode numbers"; pg_dump's <c>--binary-upgrade</c> output creates the database with
-    /// <c>CREATE DATABASE ... WITH TEMPLATE = template0 OID = ...</c>) and the table's (the same output calls
-    /// <c>binary_upgrade_set_next_heap_pg_class_oid</c> before each table, under the comment "For binary upgrade, must
-    /// preserve pg_class oids and relfilenodes": src/bin/pg_dump/pg_dump.c, <c>binary_upgrade_set_pg_class_oids</c>). A
-    /// dump and restore without that mode, which is how a clone or a move by logical copy is made, takes new OIDs from
-    /// the new cluster's counters. Those counters start at the same number after every <c>initdb</c>, so a copy of the row
-    /// into a fresh install of the same version can match both OIDs; it also has a new cluster id and the same major, and
-    /// a major upgrade never has the same or a lower one.</para>
+    /// Whether a stored row belongs to this store. The database OID must match, and the table OID once stored. A changed
+    /// cluster id is the same store only when the major rose (a row with table OID but no major must match the cluster id).
+    /// A row without a table OID is compared by cluster id when both have one.
+    /// <para><c>pg_upgrade</c> preserves database and relation OIDs but not <c>system_identifier</c>. A row copied into a
+    /// fresh install of the same version can match both OIDs, but not the cluster id.</para>
     /// </summary>
     public static bool IsSameStore(
         long? storedClusterId, long storedDatabaseOid, long? storedTableOid, int? storedMajor,
@@ -301,11 +250,10 @@ WHERE id = 1 AND install_id = $4
         return !clusterChanged || (storedMajor is { } major && currentMajor > major);
     }
 
-    /// <summary>Whether a row that is this store's still has a binding value to write, term for term what <see cref="RebindSql"/>
-    /// would write: its table OID when it has none, its major version when it has none or another (unless this start can't
-    /// read the cluster id and the row has one, which keeps its major), or the cluster id when the current one is known
-    /// and the row's differs (or is missing). A true here that the statement does not match would leave the start reading
-    /// the same row until it gave up.</summary>
+    /// <summary>Whether a row that is this store's still has a binding value to write, term for term what <see cref="RebindSql"/> would
+    /// write: its table OID when it has none, its major version when it has none or another (unless this start can't read the cluster id
+    /// and the row has one), or the cluster id when the current one is known and the row's differs or is missing. A true here that the
+    /// statement does not match would leave the start reading the same row until it gave up.</summary>
     private static bool NeedsRebind(Row stored, Binding binding)
     {
         var majorIsWritten = binding.SystemIdentifier is not null || stored.SystemIdentifier is null;

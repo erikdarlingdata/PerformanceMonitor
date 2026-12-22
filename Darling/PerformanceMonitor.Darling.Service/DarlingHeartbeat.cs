@@ -22,15 +22,12 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The <c>heartbeat</c> block of darling.json (#5450, proposal 2): an outbound GET to a dead-man's-switch URL so a
-/// check OUTSIDE the box notices when the service stops, or runs but no longer collects. Off by default.
-///
-/// <para><b>FILE-ONLY, like <see cref="PeersConfig"/>.</b> The web Admin and MCP cannot edit it and no read surface
-/// returns it: <see cref="Url"/> usually carries the check's token, so the WHOLE URL is a secret. It takes the same
-/// <c>env:</c>/<c>file:</c> reference the other secrets take (<see cref="DarlingSecretSource"/>, #1804). Validation
-/// checks only the SHAPE of a reference and never resolves it; the loop resolves it on every tick, so a rotated token
-/// file is picked up on the next ping. The URL is never logged and never put in a validation message: logs name the
-/// scheme and host only, and every problem text is fixed.</para>
+/// The <c>heartbeat</c> block of darling.json (#5450): an outbound GET to a dead-man's-switch URL so a check outside the box
+/// notices when the service stops or no longer collects. Off by default.
+/// <para>File-only, like <see cref="PeersConfig"/>. No read surface returns it, because <see cref="Url"/> usually carries the check's token.
+/// It takes the same <c>env:</c>/<c>file:</c> reference as other secrets (<see cref="DarlingSecretSource"/>, #1804).
+/// Validation checks only the shape of a reference. The loop resolves it every tick, so a rotated token file is picked up.
+/// The URL is never logged: logs name scheme and host only.</para>
 /// </summary>
 public sealed class HeartbeatConfig
 {
@@ -89,11 +86,9 @@ public sealed class HeartbeatConfig
         "the file named by the heartbeat.url file: reference did not answer within 10 seconds";
 
     /// <summary>
-    /// The SHAPE of a value, nothing more (#5460 ruling): a plain URL is fully validated; an <c>env:</c> or <c>file:</c>
-    /// reference is only checked for being well formed (a name, an absolute path) and is NOT resolved, because the
-    /// secure setups (a variable in the service's own environment, a file the service account alone can read) are
-    /// the ones an operator's shell cannot resolve, and every CLI verb that validates would refuse them. Null when it
-    /// is fine; otherwise one of the fixed problem texts.
+    /// The shape of a value only (#5460): a plain URL is fully validated, an <c>env:</c> or <c>file:</c> reference is checked for
+    /// being well formed and never resolved, because the secure setups (the service's own environment, a file only its account reads)
+    /// cannot be resolved from an operator's shell. Null when fine, else a fixed problem text.
     /// </summary>
     internal static string? ShapeProblem(string? value)
     {
@@ -150,11 +145,10 @@ public sealed class HeartbeatConfig
     };
 
     /// <summary>
-    /// Resolves <see cref="Url"/> to an absolute http/https <see cref="Uri"/>, for the loop's tick (and the diagnostics
-    /// bundle's alias seed). A failure's problem is one of the fixed texts, never the URL, a name, a path or an exception
-    /// message. A <c>file:</c> reference is read asynchronously, capped at <see cref="MaxReferenceFileBytes"/>, and given
-    /// <see cref="ResolveTimeout"/>, so a hung share or a device cannot stall a thread or the shutdown. Only
-    /// <paramref name="cancellationToken"/> being cancelled throws.
+    /// Resolves <see cref="Url"/> to an absolute http/https <see cref="Uri"/>. A failure's problem is a fixed text, never the URL,
+    /// a name, a path or an exception message. A <c>file:</c> reference is read asynchronously, capped at
+    /// <see cref="MaxReferenceFileBytes"/> and <see cref="ResolveTimeout"/>, so a hung share cannot stall shutdown.
+    /// Only <paramref name="cancellationToken"/> being cancelled throws.
     /// </summary>
     internal async Task<(Uri? Uri, string? Problem)> ResolveAsync(CancellationToken cancellationToken)
     {
@@ -244,9 +238,8 @@ public sealed class HeartbeatConfig
     }
 
     /// <summary>
-    /// Validates the block; returns human-readable problems (empty = valid). Fatal, like the rest of
-    /// <see cref="DarlingConfig.Validate"/>: a heartbeat that would silently never ping is worse than a refused start.
-    /// A null block (<c>"heartbeat": null</c>) is the same as an absent one: off.
+    /// Validates the block, returning problems (empty = valid). Fatal like the rest of <see cref="DarlingConfig.Validate"/>:
+    /// a heartbeat that never pings is worse than a refused start. A null block is the same as absent.
     /// </summary>
     public static IReadOnlyList<string> Validate(HeartbeatConfig? heartbeat)
     {
@@ -349,16 +342,11 @@ internal sealed class HeartbeatFailureGate
 }
 
 /// <summary>
-/// The outbound heartbeat loop (#5450, proposal 2). Each interval it reads the newest <c>collection_log</c> time
-/// across enabled servers (#5454's read, one index probe per server) and GETs the URL only when the service is
-/// provably collecting: no enabled servers, or the newest time inside
-/// <see cref="DarlingSelfAlertEvaluator.CollectionGapAtStartThreshold"/>. A stale read or a failed read skips the
-/// ping, so the external check alerts when the process stops AND when it runs but no longer collects.
-///
-/// <para>A ping never raises an alert, never blocks collection (its own task, its own connection, a 10 second
-/// timeout) and ends cleanly on shutdown. It follows no redirect and counts only a 2xx as success. The URL is a
-/// secret and reaches no log line: a warning names the scheme and host and a reason that is a status code, a
-/// timeout, or an exception TYPE, never an exception message.</para>
+/// The outbound heartbeat loop (#5450). Each interval it reads the newest <c>collection_log</c> time across enabled servers
+/// (#5454) and GETs the URL only when the service is provably collecting: no enabled servers, or the newest time inside
+/// <see cref="DarlingSelfAlertEvaluator.CollectionGapAtStartThreshold"/>. A stale or failed read skips the ping.
+/// <para>A ping never raises an alert and never blocks collection. It follows no redirect and counts only a 2xx as success.
+/// The URL is a secret: warnings name the scheme, host and a reason (status code, timeout or exception type), never a message.</para>
 /// </summary>
 internal sealed class DarlingHeartbeat
 {
@@ -373,8 +361,7 @@ internal sealed class DarlingHeartbeat
 
     /// <summary>
     /// The store read: the enabled-server count beside #5454's newest-time probe
-    /// (<see cref="DarlingSelfAlertEvaluator.NewestCollectionTimeSql"/>, shared, not copied). The count is what tells
-    /// "no server to collect from" (a heartbeat is right) from "servers but nothing collected" (it is not).
+    /// (<see cref="DarlingSelfAlertEvaluator.NewestCollectionTimeSql"/>). The count separates "no server to collect from" from "nothing collected".
     /// </summary>
     internal static readonly string ReadSql =
         "SELECT (SELECT count(*) FROM config.config_monitored_servers WHERE is_enabled), ("
@@ -411,11 +398,8 @@ internal sealed class DarlingHeartbeat
     }
 
     /// <summary>
-    /// The ping decision. Fresh = ping; no enabled server = ping (a service with nothing to collect is up);
-    /// stale, or enabled servers with no row at all = skip; a failed read = skip. Fresh means
-    /// <c>now - threshold &lt;= newest &lt;= now + <see cref="FutureTolerance"/></c> (#5460): a newest time further in the
-    /// future than that is skipped, because for a liveness signal the safe direction on a skewed clock or a stray
-    /// future-dated row is silence, not a green ping.
+    /// The ping decision. Fresh or no enabled server pings. Stale, enabled servers with no row, or a failed read skips.
+    /// Fresh is <c>now - threshold &lt;= newest &lt;= now + <see cref="FutureTolerance"/></c> (#5460): on a skewed clock the safe answer is silence.
     /// </summary>
     internal static HeartbeatDecision Decide(HeartbeatRead read, DateTime nowUtc)
     {
@@ -473,9 +457,8 @@ internal sealed class DarlingHeartbeat
     }
 
     /// <summary>
-    /// One GET. Success is a 2xx and nothing else; redirects are not followed, so a 3xx is a failure. A timeout is a
-    /// failure with its own reason, and a cancelled <paramref name="cancellationToken"/> propagates as the stop it is.
-    /// The reason never carries the URL or an exception message.
+    /// One GET. Only a 2xx succeeds, redirects are not followed. A timeout is a failure with its own reason, and a cancelled
+    /// <paramref name="cancellationToken"/> propagates. The reason never carries the URL or an exception message.
     /// </summary>
     internal static async Task<(bool Success, string? Reason)> PingAsync(
         HttpClient client, Uri url, TimeSpan timeout, CancellationToken cancellationToken)
@@ -602,17 +585,15 @@ internal sealed class DarlingHeartbeat
     }
 
     /// <summary>
-    /// The loop: a tick now, then one per <see cref="HeartbeatConfig.IntervalSeconds"/> until the token is cancelled.
-    /// Returns at once when no URL is set, and a null block counts as unset (#5460). It yields first, so the first tick
-    /// (a reference resolve, a store command) never runs on the caller's startup path.
+    /// The loop: a tick now, then one per <see cref="HeartbeatConfig.IntervalSeconds"/> until cancelled. Returns at once when no URL is set
+    /// (a null block counts as unset, #5460). It yields first so the first tick stays off the startup path.
     /// </summary>
     internal Task RunAsync(HeartbeatConfig? config, NpgsqlDataSource store, CancellationToken stoppingToken)
         => RunLoopAsync(config, ct => ReadAsync(store, ct), stoppingToken);
 
     /// <summary>
-    /// The loop over an injected read. Only shutdown ends it: a cancellation that is NOT the stopping token (a driver or
-    /// handler giving up internally), and any other exception a tick throws, is logged by type, throttled like a failed
-    /// ping, and the loop goes on (#5460).
+    /// The loop over an injected read. Only shutdown ends it: a cancellation that is not the stopping token and any other
+    /// tick exception is logged by type, throttled like a failed ping, and the loop goes on (#5460).
     /// </summary>
     internal async Task RunLoopAsync(
         HeartbeatConfig? config, Func<CancellationToken, Task<HeartbeatRead>> read, CancellationToken stoppingToken)

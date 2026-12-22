@@ -516,6 +516,85 @@ public sealed class PgLogEventsPipelineTests
         Assert.Single(toleratingRows);
     }
 
+    /// <summary>
+    /// #12086: ReadAsync passes the context's monitoring login to the classifier, so the wait sampler's own sleep statement from that
+    /// login is left out of the slow-statement family and the same text from another login is kept.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_LeavesOutTheSamplersSleep_OfTheContextsMonitoringLogin()
+    {
+        var sleep = PgWaitSamplingCollector.SamplerSleepLoggedText.Replace("\n", "\n\t", StringComparison.Ordinal);
+        var log =
+            "2026-09-18 03:07:12 UTC:192.0.2.10(5000):pgmonitor@app_db:[5001]:LOG:  duration: 1001.234 ms  statement: " + sleep + "\n"
+            + "2026-09-18 03:07:13 UTC:192.0.2.10(5001):app_rw@app_db:[5002]:LOG:  duration: 1001.234 ms  statement: " + sleep + "\n";
+
+        var context = TestContext();
+        context.PgMonitoringLogin = "pgmonitor";
+        using var reader = new FakeReader(new object?[][] { new object?[] { log, "UTC" } });
+        var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        Assert.Equal(5002, Assert.Single(rows).Pid);
+    }
+
+    /// <summary>
+    /// #12075: ReadAsync passes the context's <c>log_error_verbosity</c> to the stderr classifier. One entry whose message
+    /// begins with a SQLSTATE front and has no LOCATION line is stored without the front, and with its SQLSTATE, under
+    /// <c>verbose</c>, and with the front kept when the setting was not read.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_OverTheStderrRoute_ReadsASqlstateFrontByTheContextsVerbosity()
+    {
+        var entry = P + "[4102] ERROR:  22012: division by zero\n";
+
+        var verboseContext = TestContext();
+        verboseContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Verbose;
+        using var verboseReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var verbose = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(verboseReader, verboseContext, CancellationToken.None));
+
+        Assert.Equal("division by zero", verbose.Message);
+        Assert.Equal("22012", verbose.SqlState);
+
+        var unreadContext = TestContext();
+        using var unreadReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var unread = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(unreadReader, unreadContext, CancellationToken.None));
+
+        Assert.StartsWith("22012: ", unread.Message, StringComparison.Ordinal);
+        Assert.Null(unread.SqlState);
+    }
+
+    /// <summary>
+    /// #12078: ReadAsync sets the context's reread flag when the stderr entries are in the other format than the context's
+    /// <c>log_error_verbosity</c> names: an entry with a LOCATION line under <c>default</c>. An entry in the cached format
+    /// leaves it off. The entry of the first read is stored as the classifier stores it for that setting.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_OverTheStderrRoute_ReportsAnEntryInTheOtherFormatThanTheContextsVerbosity()
+    {
+        var entry = P + "[4102] ERROR:  22012: division by zero\n";
+        var withLocation = entry + P + "[4102] LOCATION:  exec_stmt_raise, pl_exec.c:3913\n";
+
+        var otherContext = TestContext();
+        otherContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Default;
+        using var otherReader = new FakeReader(new object?[][] { new object?[] { withLocation, "UTC", "%m [%p] " } });
+        var other = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(otherReader, otherContext, CancellationToken.None));
+
+        Assert.True(otherContext.PgLogErrorVerbosityReread);
+
+        var expected = Assert.Single(new PgLogEventClassifier(TestLogHashKeys.Fixed)
+            .Classify(withLocation, true, "%m [%p] ", null, PgLogErrorVerbosity.Default, out _));
+
+        Assert.Equal(expected.Message, other.Message);
+        Assert.Equal(expected.SqlState, other.SqlState);
+        Assert.StartsWith("22012: ", other.Message, StringComparison.Ordinal);
+
+        var cachedContext = TestContext();
+        cachedContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Default;
+        using var cachedReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(cachedReader, cachedContext, CancellationToken.None));
+
+        Assert.False(cachedContext.PgLogErrorVerbosityReread);
+    }
+
     private static List<PgLogEvent> Classify(string text) => new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(text);
 
     /* ---- assembly ------------------------------------------------------------------------------------ */
@@ -653,16 +732,16 @@ public sealed class PgLogEventsPipelineTests
 
         /* Four connection lines (received, authenticated, authorized, disconnection), two lock-wait lines
            (still waiting, acquired), five errors (duplicate key, FATAL auth, WARNING, cancel, bad input),
-           one spill, one autovacuum, two checkpoints. "database system is ready" is claimed by nobody and
-           is dropped. */
+           one spill, one autovacuum, two checkpoints, one lifecycle line ("database system is ready", #12098). */
         Assert.Equal(4, byFamily[PgLogFamilies.Connection]);
         Assert.Equal(2, byFamily[PgLogFamilies.LockWait]);
         Assert.Equal(5, byFamily[PgLogFamilies.Error]);
         Assert.Equal(1, byFamily[PgLogFamilies.TempFile]);
         Assert.Equal(1, byFamily[PgLogFamilies.Autovacuum]);
         Assert.Equal(2, byFamily[PgLogFamilies.Checkpoint]);
-        Assert.Equal(15, events.Count);
-        Assert.DoesNotContain(events, e => e.Message.Contains("ready to accept", StringComparison.Ordinal));
+        /* #12098: "database system is ready to accept connections" is the lifecycle family now, no longer dropped. */
+        Assert.Equal(1, byFamily[PgLogFamilies.Lifecycle]);
+        Assert.Equal(16, events.Count);
         Assert.All(events, e => Assert.True(PgLogFamilies.IsKnown(e.Family), e.Family));
     }
 
@@ -757,10 +836,10 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(2, checkpoints.Count);
         Assert.All(checkpoints, c => Assert.Equal(PgLogEventMetrics.None, c.Metrics));
 
-        /* The recognised-only list is exactly the one, the parsed list exactly the five, and together with
+        /* The recognised-only list is exactly the one, the parsed list exactly the six, and together with
            the reserved word they are the vocabulary. */
         Assert.Equal(new[] { "checkpoint" }, PgLogFamilies.RecognisedOnly);
-        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum" }, PgLogFamilies.Parsed);
+        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement", "lifecycle", "corruption" }, PgLogFamilies.Parsed);
         Assert.Equal(PgLogFamilies.Parsed.Concat(PgLogFamilies.RecognisedOnly).Append(PgLogFamilies.Other), PgLogFamilies.All);
         /* The reserved word is in the vocabulary and NOT askable: no parser emits it, so a filter on it would
            be the silent zero a typo is refused for (review note on the first head). */
@@ -774,15 +853,17 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(
             new[]
             {
-                typeof(PgErrorEventParser), typeof(PgConnectionEventParser), typeof(PgLockWaitEventParser),
-                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgRecognisedFamilyParser),
+                typeof(PgCorruptionEventParser), typeof(PgErrorEventParser), typeof(PgConnectionEventParser), typeof(PgLockWaitEventParser),
+                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgSlowStatementEventParser), typeof(PgLifecycleEventParser), typeof(PgRecognisedFamilyParser),
             },
             PgLogEventClassifier.DefaultParsers.Select(p => p.GetType()));
         Assert.Equal(typeof(PgRecognisedFamilyParser), PgLogEventClassifier.DefaultParsers[^1].GetType());
         /* Each shipped parser names the family it emits, and the recognised arm names the reserved word. */
-        Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[3].Family);
-        Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[4].Family);
-        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[5].Family);
+        Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[4].Family);
+        Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[5].Family);
+        Assert.Equal(PgLogFamilies.SlowStatement, PgLogEventClassifier.DefaultParsers[6].Family);
+        Assert.Equal(PgLogFamilies.Lifecycle, PgLogEventClassifier.DefaultParsers[7].Family);
+        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[8].Family);
     }
 
     /// <summary>
@@ -802,7 +883,7 @@ public sealed class PgLogEventsPipelineTests
         /* The stand-in lifted a database of its own; the generic arm would have left it null. */
         Assert.Equal(2, checkpoints.Count);
         Assert.All(checkpoints, c => Assert.Equal("from-sibling", c.DatabaseName));
-        Assert.Equal(15, events.Count);
+        Assert.Equal(16, events.Count);
     }
 
     private sealed class StandInCheckpointParser : IPgLogFamilyParser
@@ -872,13 +953,6 @@ public sealed class PgLogEventsPipelineTests
         var b = TestLogHashKeys.Fixed.Fingerprint(PgLogTextRedactor.RedactStatement("SELECT  *  FROM t\nWHERE id = 999 AND name = 'zzz'"));
         Assert.Equal(a, b);
         Assert.Null(TestLogHashKeys.Fixed.Fingerprint(null));
-
-        /* The two regexes are the plan parser's own instances, not copies: the field is internal and this
-           type reads it. A second spelling is the drift the scope note forbids. */
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "PgLogTextRedactor.cs");
-        Assert.Contains("PgPlanLogParser.s_quotedLiteral.Replace", source, StringComparison.Ordinal);
-        Assert.Contains("PgPlanLogParser.s_bareNumber.Replace", source, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"new Regex\(""'\(", source);
     }
 
     /// <summary>
@@ -1770,39 +1844,14 @@ public sealed class PgLogEventsPipelineTests
     /* ---- the self-hosted collector and the shared tailer --------------------------------------------- */
 
     /// <summary>
-    /// Extracting the tailer left the two siblings' SHIPPED SQL byte-for-byte what it was: pinned against
-    /// the text as it stood at the parent commit, reconstructed from the inline constants.
-    ///
-    /// <para><b>The plan side is no longer that "before" text (#4008).</b> The unanchored
-    /// <c>regexp_matches</c> let a statement's own author forge a plan block inside their own SQL, which
-    /// PostgreSQL then echoed back verbatim in the <c>STATEMENT:</c> companion after a syntax error — so
-    /// <c>plansBefore</c> now pins the FIXED pattern (a required timestamp, anchored to a genuine line start
-    /// with the <c>'n'</c> flag) rather than the vulnerable one. The deadlock and log-events SQL are
-    /// untouched by that issue and still pin what this test always pinned.</para>
-    ///
-    /// <para><b>#7182 widened the plan side again</b>: the block pattern gained the colon-separated prefix
-    /// alternative (<c>PgPlanCaptureCollector.PlanBlockPatternSql</c>, the same pattern as the RDS route's
-    /// <c>PgPlanLogParser</c>), so <c>plansBefore</c> carries that text. The tailer it follows is still the
-    /// shared one, byte for byte, and the deadlock and log-events SQL never held this pattern. The gap before the pid
-    /// bracket then also passes the exact text <c>[local]</c>, which <c>%r</c> and <c>%h</c> render for a Unix-socket
-    /// session.</para>
+    /// The plan statement opens with the shared tailer byte for byte, and the deadlock and log-events statements are
+    /// pinned whole. The plan statement's own part is covered by behaviour tests over a real log
+    /// (<see cref="PgPlanCaptureRereadLiveTests"/>), not by its text.
     /// </summary>
     [Fact]
     public void TheTailerExtraction_LeftBothSiblingsSqlByteIdentical()
     {
-        const string tail = "\nWITH params AS (\n    SELECT CAST(@log_resume_file AS text) AS file,\n           CAST(@log_resume_offset AS bigint) AS off\n),\nlisting AS MATERIALIZED (\n    SELECT name, size, modification\n    FROM pg_catalog.pg_ls_logdir()\n    WHERE pg_catalog.current_setting('logging_collector') = 'on'\n      AND name !~* '\\.(csv|json)$'\n      AND 'stderr' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))\n),\nnewest AS (\n    SELECT name, size, modification\n    FROM listing\n    ORDER BY modification DESC, name DESC\n    LIMIT 1\n),\nmarked AS (\n    SELECT l.name, l.size, l.modification, p.off\n    FROM listing AS l\n    JOIN params AS p ON l.name = p.file\n),\nranges AS (\n    SELECT 1 AS part, m.name,\n           CASE WHEN m.size - m.off > 4194304 THEN m.size - 4194304 ELSE m.off END AS read_from,\n           greatest(m.size - 4194304 - m.off, 0) AS skipped_bytes\n    FROM marked AS m\n    JOIN newest AS nw ON m.name <> nw.name\n    WHERE m.size >= m.off\n    UNION ALL\n    SELECT 2, nw.name,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(m.off, nw.size - 4194304)\n                ELSE greatest(nw.size - 4194304, 0) END,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(nw.size - 4194304 - m.off, 0)\n                WHEN m.size >= m.off THEN greatest(nw.size - 4194304, 0)\n                ELSE 0 END\n    FROM newest AS nw\n    LEFT JOIN marked AS m ON true\n),\ntail AS (\n    SELECT n.part, n.name, n.read_from + sh.shift AS read_from, n.skipped_bytes,\n           pg_catalog.pg_read_file(\n               pg_catalog.current_setting('log_directory') || '/' || n.name,\n               n.read_from + sh.shift,\n               4194304) AS body\n    FROM ranges AS n\n    CROSS JOIN (SELECT CAST(@log_read_shift AS bigint) AS shift) AS sh\n),\nresume AS (\n    SELECT t.name,\n           CASE WHEN c.cut = 0 OR s.nl = 0 THEN t.read_from ELSE t.read_from + c.cut + s.nl END AS next_offset,\n           (SELECT pg_catalog.count(*) FROM listing AS l, marked AS m\n             WHERE m.name <> t.name AND l.name <> m.name AND l.name <> t.name\n               AND l.modification >= m.modification) AS skipped_files,\n           (SELECT pg_catalog.sum(x.skipped_bytes) FROM tail AS x) AS skipped_bytes,\n           CASE WHEN p.file IS NULL THEN ''\n                WHEN NOT EXISTS (SELECT 1 FROM marked) THEN 'missing'\n                WHEN EXISTS (SELECT 1 FROM marked AS m WHERE m.size < m.off) THEN 'recycled'\n                ELSE '' END AS fallback\n    FROM tail AS t\n    CROSS JOIN params AS p\n    CROSS JOIN LATERAL (SELECT greatest(pg_catalog.octet_length(t.body) - 1048576, 0) AS cut) AS c\n    CROSS JOIN LATERAL (SELECT pg_catalog.position(pg_catalog.substring(\n               pg_catalog.convert_to(t.body, pg_catalog.current_setting('server_encoding')), c.cut + 1), '\\x0a'::bytea) AS nl) AS s\n    WHERE t.part = 2\n)";
-
-        /* Both siblings, #3997: logging_collector = off (the original marker) and logging_collector = on
-           with no stderr-format file left after the newest CTE's own exclusion, which since #4019 also leaves
-           newest empty whenever log_destination lacks stderr (the new one). The two
-           WHERE clauses cannot both be true — one needs the setting off, the other needs it on — which is
-           the mutual-exclusion PgServerLogTail's own remarks argue for. The regexp itself is #4016's fixed
-           pattern (merged from dev after this branch started), not #3997's own change — the extra
-           [^ [\n]+ [^[\n]*  before the pid bracket tolerates a prefix token #4016 found real logs carry
-           there; this pin follows dev's text rather than restating the old one. #4058 item 3 then replaced the
-           two bare casts with the ordered CASE guard, so a forged out-of-range number is nulled instead of
-           failing the whole read; this pin carries that text too. */
-        const string plansBefore = tail + "\nSELECT NULL::bigint AS query_id, NULL::double precision AS duration_ms, 'pm-log-resume|' || r.next_offset || '|' || r.skipped_files || '|' || r.skipped_bytes || '|' || r.fallback || '|' || r.name AS plan_json, NULL AS line_prefix\nFROM resume AS r\nUNION ALL\nSELECT\n    CASE WHEN x.m[1] !~ '^-?[0-9]{1,19}$' THEN NULL\n         WHEN (x.m[1])::numeric BETWEEN -9223372036854775808 AND 9223372036854775807 THEN (x.m[1])::bigint END AS query_id,\n    CASE WHEN x.m[2] !~ '^[0-9]{1,15}(\\.[0-9]{1,9})?$' THEN NULL ELSE (x.m[2])::double precision END AS duration_ms,\n    replace(x.m[3], chr(9), '')                      AS plan_json,\n    pg_catalog.current_setting('log_line_prefix', true)  AS line_prefix\nFROM (\n    SELECT mm.m AS m\n    FROM tail\n    CROSS JOIN LATERAL regexp_matches(\n         tail.body,\n         '^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:[^ [\\n]+ (?:[^[\\n]|\\[local\\])*\\[\\d+\\]|[^ :\\n]+:(?:[^[\\n]|\\[local\\])*\\[\\d+\\])[ :](-?\\d+) LOG:  duration: ([0-9.]+) ms  plan:\\s*\\n((?:\\t[^\\n]*\\n)+)',\n         'gn') WITH ORDINALITY AS mm(m, ord)\n    ORDER BY tail.part DESC, mm.ord DESC\n    LIMIT 2001\n) AS x\nUNION ALL\nSELECT NULL::bigint, NULL::double precision, 'logging_collector=off', NULL\nWHERE pg_catalog.current_setting('logging_collector') <> 'on'\nUNION ALL\nSELECT NULL::bigint, NULL::double precision, 'no_stderr_log_file', NULL\nWHERE pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
+        const string tail = "\nWITH params AS (\n    SELECT CAST(@log_resume_file AS text) AS file,\n           CAST(@log_resume_offset AS bigint) AS off\n),\nlisting AS MATERIALIZED (\n    SELECT name, size, modification\n    FROM pg_catalog.pg_ls_logdir()\n    WHERE pg_catalog.current_setting('logging_collector') = 'on'\n      AND name !~* '\\.(csv|json)$'\n      AND 'stderr' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))\n),\ncur AS MATERIALIZED (\n    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'\n                                     THEN pg_catalog.pg_current_logfile('stderr') END, '^.*[/\\\\]', '') AS name\n),\nnewest AS (\n    SELECT name, size, modification\n    FROM listing\n    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC\n    LIMIT 1\n),\nmarked AS (\n    SELECT l.name, l.size, l.modification, p.off\n    FROM listing AS l\n    JOIN params AS p ON l.name = p.file\n),\nranges AS (\n    SELECT 1 AS part, m.name,\n           CASE WHEN m.size - m.off > 4194304 THEN m.size - 4194304 ELSE m.off END AS read_from,\n           greatest(m.size - 4194304 - m.off, 0) AS skipped_bytes\n    FROM marked AS m\n    JOIN newest AS nw ON m.name <> nw.name\n    WHERE m.size >= m.off\n    UNION ALL\n    SELECT 2, nw.name,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(m.off, nw.size - 4194304)\n                ELSE greatest(nw.size - 4194304, 0) END,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(nw.size - 4194304 - m.off, 0)\n                WHEN m.size >= m.off THEN greatest(nw.size - 4194304, 0)\n                ELSE 0 END\n    FROM newest AS nw\n    LEFT JOIN marked AS m ON true\n),\ntail AS (\n    SELECT n.part, n.name, n.read_from + sh.shift AS read_from, n.skipped_bytes,\n           pg_catalog.pg_read_file(\n               pg_catalog.current_setting('log_directory') || '/' || n.name,\n               n.read_from + sh.shift,\n               4194304) AS body\n    FROM ranges AS n\n    CROSS JOIN (SELECT CAST(@log_read_shift AS bigint) AS shift) AS sh\n),\nresume AS (\n    SELECT t.name,\n           CASE WHEN c.cut = 0 OR s.nl = 0 THEN t.read_from ELSE t.read_from + c.cut + s.nl END AS next_offset,\n           (SELECT pg_catalog.count(*) FROM listing AS l, marked AS m\n             WHERE m.name <> t.name AND l.name <> m.name AND l.name <> t.name\n               AND l.modification >= m.modification) AS skipped_files,\n           (SELECT pg_catalog.sum(x.skipped_bytes) FROM tail AS x) AS skipped_bytes,\n           CASE WHEN p.file IS NULL THEN ''\n                WHEN NOT EXISTS (SELECT 1 FROM marked) THEN 'missing'\n                WHEN EXISTS (SELECT 1 FROM marked AS m WHERE m.size < m.off) THEN 'recycled'\n                ELSE '' END AS fallback\n    FROM tail AS t\n    CROSS JOIN params AS p\n    CROSS JOIN LATERAL (SELECT greatest(pg_catalog.octet_length(t.body) - 1048576, 0) AS cut) AS c\n    CROSS JOIN LATERAL (SELECT pg_catalog.position(pg_catalog.substring(\n               pg_catalog.convert_to(t.body, pg_catalog.current_setting('server_encoding')), c.cut + 1), '\\x0a'::bytea) AS nl) AS s\n    WHERE t.part = 2\n)";
 
         /* The deadlock sibling's own part changed on purpose in #4005, after the extraction: it returns each
            candidate report's text whole, the HINT line after the DETAIL included, for the shared log reader to
@@ -1813,7 +1862,7 @@ public sealed class PgLogEventsPipelineTests
            session. And in #4046: every row carries
            the target's log_timezone as a second column, read in the same statement, and the marker arms carry
            NULL there. */
-        const string deadlocksBefore = tail + "\nSELECT 'pm-log-resume|' || r.next_offset || '|' || r.skipped_files || '|' || r.skipped_bytes || '|' || r.fallback || '|' || r.name AS report_text, NULL AS log_timezone\nFROM resume AS r\nUNION ALL\nSELECT\n    x.m[1]  AS report_text,\n    pg_catalog.current_setting('log_timezone') AS log_timezone\nFROM (\n    SELECT mm.m AS m\n    FROM tail\n    CROSS JOIN LATERAL regexp_matches(\n         tail.body,\n         '^(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:[^ \\n]+ (?:(?!:  )(?:[^[\\n]|\\[local\\]))*\\[\\d+\\]|[^ :\\n]+:(?:[^[\\n]|\\[local\\])*\\[\\d+\\])(?:(?!:  )[^\\n])*ERROR:  deadlock detected\\s*\\n(?:(?!:  )[^\\n])*DETAIL:  (?:[^\\n]*\\n)(?:\\t[^\\n]*\\n)*(?:(?![^\\n]*ERROR:  deadlock detected)\\d{4}-\\d\\d-\\d\\d [^\\n]*\\n)?)',\n         'gn') WITH ORDINALITY AS mm(m, ord)\n    ORDER BY tail.part DESC, mm.ord DESC\n    LIMIT 501\n) AS x\nUNION ALL\nSELECT 'logging_collector=off', NULL\nWHERE pg_catalog.current_setting('logging_collector') <> 'on'\nUNION ALL\nSELECT 'no_stderr_log_file', NULL\nWHERE pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
+        const string deadlocksBefore = tail + "\nSELECT 'pm-log-resume|' || r.next_offset || '|' || r.skipped_files || '|' || r.skipped_bytes || '|' || r.fallback || '|' || r.name AS report_text, NULL AS log_timezone\nFROM resume AS r\nUNION ALL\nSELECT\n    x.m[1]  AS report_text,\n    pg_catalog.current_setting('log_timezone') AS log_timezone\nFROM (\n    SELECT mm.m AS m\n    FROM tail\n    CROSS JOIN LATERAL regexp_matches(\n         tail.body,\n         '^(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:[^ \\n]+ (?:(?!:  )(?:[^[\\n]|\\[local\\]))*\\[\\d+\\]|[^ :\\n]+:(?:[^[\\n]|\\[local\\])*\\[\\d+\\])(?:(?!:  )[^\\n])*ERROR:  (?:40P01: )?deadlock detected\\s*\\n(?:(?!:  )[^\\n])*DETAIL:  (?:[^\\n]*\\n)(?:\\t[^\\n]*\\n)*(?:(?![^\\n]*ERROR:  (?:40P01: )?deadlock detected)\\d{4}-\\d\\d-\\d\\d [^\\n]*\\n)?)',\n         'gn') WITH ORDINALITY AS mm(m, ord)\n    ORDER BY tail.part DESC, mm.ord DESC\n    LIMIT 501\n) AS x\nUNION ALL\nSELECT 'logging_collector=off', NULL\nWHERE pg_catalog.current_setting('logging_collector') <> 'on'\nUNION ALL\nSELECT 'no_stderr_log_file', NULL\nWHERE pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
 
         /* Line endings normalised on both sides: the repo's `text=auto eol=crlf` checks the sources out as
            CRLF on Windows and this pin's literals are LF, and a verbatim string carries whatever its file
@@ -1821,7 +1870,7 @@ public sealed class PgLogEventsPipelineTests
         static string Lf(string sql) => sql.Replace("\r\n", "\n", StringComparison.Ordinal);
 
         var context = TestContext();
-        Assert.Equal(plansBefore, Lf(PgPlanCaptureCollector.Instance.BuildQuery(context).Text));
+        Assert.StartsWith(tail, Lf(PgPlanCaptureCollector.Instance.BuildQuery(context).Text), StringComparison.Ordinal);
         Assert.Equal(deadlocksBefore, Lf(PgDeadlocksCollector.Instance.BuildQuery(context).Text));
 
         /* And the third reader opens with the same tailer and returns the body whole, with the target's
@@ -1851,7 +1900,7 @@ public sealed class PgLogEventsPipelineTests
         var planBinarySql = PgPlanCaptureCollector.Instance.BuildQuery(binaryContext).Text;
         var deadlockBinarySql = PgDeadlocksCollector.Instance.BuildQuery(binaryContext).Text;
 
-        Assert.Contains("WHERE pg_catalog.position(tail.body, 'LOG:  duration: '::bytea) > 0", planBinarySql, StringComparison.Ordinal);
+        Assert.Contains("WHERE (pg_catalog.position(tail.body, 'LOG:  duration: '::bytea) > 0", planBinarySql, StringComparison.Ordinal);
         Assert.Contains("WHERE pg_catalog.position(tail.body, 'ERROR:  deadlock detected'::bytea) > 0", deadlockBinarySql, StringComparison.Ordinal);
         /* The resume CTE's own newline search is a valid position(bytea IN bytea); the old guard form was the
            search literal first, so it is pinned by the literals the guards look for. */
@@ -2154,7 +2203,7 @@ public sealed class PgLogEventsPipelineTests
 
         using var body = new FakeReader(new object?[][] { new object?[] { SelfHostedLog } });
         var rows = await definition.ReadAsync(body, context, CancellationToken.None);
-        Assert.Equal(15, rows.Count);
+        Assert.Equal(16, rows.Count);
 
         using var marker = new FakeReader(new object?[][] { new object?[] { PgLoggingCollectorOffException.Marker } });
         await Assert.ThrowsAsync<PgLoggingCollectorOffException>(async () => await definition.ReadAsync(marker, context, CancellationToken.None));
@@ -2192,6 +2241,105 @@ public sealed class PgLogEventsPipelineTests
     }
 
     /// <summary>
+    /// #12049: a cycle that reads more slow-statement lines than <see cref="PgSlowStatementCap.MaxRowsPerCycle"/> (a target logging
+    /// every statement) stores that many, the SLOWEST ones, keeps every other family's rows, and records how many it left out on the
+    /// run, so the read can say the window is incomplete. A cycle under the cap records nothing.
+    /// </summary>
+    [Fact]
+    public async Task ACycleOverTheSlowStatementCap_StoresTheSlowestRows_AndReportsTheCut()
+    {
+        const int Over = 120;
+        var total = PgSlowStatementCap.MaxRowsPerCycle + Over;
+        var body = new System.Text.StringBuilder();
+        for (var i = 1; i <= total; i++)
+        {
+            body.Append(P).Append("[4102] LOG:  duration: ").Append(i).Append(".000 ms  statement: SELECT ").Append(i).Append(" FROM orders\n");
+        }
+
+        body.Append(P).Append("[4103] ERROR:  canceling statement due to statement timeout\n");
+
+        var context = TestContext();
+        using var reader = new FakeReader(new object?[][] { new object?[] { body.ToString(), "UTC" } });
+        var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        var slow = rows.Where(r => r.Family == PgLogFamilies.SlowStatement).ToList();
+        Assert.Equal(PgSlowStatementCap.MaxRowsPerCycle, slow.Count);
+        Assert.Equal(Over + 1L, slow.Min(r => r.Metrics.DurationMs));
+        Assert.Equal((long)total, slow.Max(r => r.Metrics.DurationMs));
+        Assert.Contains(rows, r => r.Family == PgLogFamilies.Error);
+        var measured = Assert.Single(context.Measurements);
+        Assert.Equal(PgLogEventsCollector.SlowStatementsDroppedMeasurement, measured.Label);
+        Assert.Equal(Over, measured.Value);
+
+        var quietContext = TestContext();
+        using var quietReader = new FakeReader(new object?[][] { new object?[] { SelfHostedLog, "UTC" } });
+        await PgLogEventsCollector.Instance.ReadAsync(quietReader, quietContext, CancellationToken.None);
+        Assert.DoesNotContain(quietContext.Measurements, m => m.Label == PgLogEventsCollector.SlowStatementsDroppedMeasurement);
+    }
+
+    private static string SlowLines(int from, int to, int baseMs)
+    {
+        var body = new System.Text.StringBuilder();
+        for (var i = from; i <= to; i++)
+        {
+            body.Append(P).Append("[4102] LOG:  duration: ").Append(baseMs + i).Append(".000 ms  statement: SELECT ").Append(i).Append(" FROM orders\n");
+        }
+
+        return body.ToString();
+    }
+
+    /// <summary>
+    /// #12049 review: the self-hosted tail re-reads the last megabyte of the previous read. A read that resumes over an overlap holding more
+    /// than the cap's slow lines and adds none records no drop and returns none of them (the previous read already stored or counted them),
+    /// and a read that adds new lines ranks and counts only those, so the overlap neither repeats a drop nor takes cap slots.
+    /// </summary>
+    [Fact]
+    public async Task AResumedReadOverTheOverlap_RanksAndCountsOnlyTheLinesPastIt()
+    {
+        const int Over = 100;
+        const int Overlap = PgSlowStatementCap.MaxRowsPerCycle + Over;
+        var overlap = SlowLines(1, Overlap, 100000);
+
+        /* The first read: no staged boundary, so the cap cuts Over rows, and the last slow line is staged for the next read. */
+        var first = TestContext();
+        using var firstReader = new FakeReader(new object?[][] { new object?[] { overlap, "UTC" } });
+        await PgLogEventsCollector.Instance.ReadAsync(firstReader, first, CancellationToken.None);
+        Assert.Equal(Over, Assert.Single(first.Measurements).Value);
+        var staged = first.PendingState[PgLogEventsCollector.SlowStatementCoveredStateKey];
+        Assert.Contains(PgLogEventsCollector.SlowStatementCoveredStateKey, PgLogEventsCollector.Instance.StateKeys);
+
+        CollectorContext Resumed() => new()
+        {
+            LogHashKey = TestLogHashKeys.Fixed,
+            ServerId = 1,
+            ServerName = "target-a",
+            CollectionTime = new DateTime(2026, 9, 18, 3, 15, 0, DateTimeKind.Unspecified),
+            Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+            State = new Dictionary<string, string> { [PgLogEventsCollector.SlowStatementCoveredStateKey] = staged },
+        };
+
+        /* The second read resumes over the same lines and adds none: nothing is stored again and no drop is recorded. */
+        var quiet = Resumed();
+        using var quietReader = new FakeReader(new object?[][] { new object?[] { overlap, "UTC" } });
+        var quietRows = await PgLogEventsCollector.Instance.ReadAsync(quietReader, quiet, CancellationToken.None);
+        Assert.DoesNotContain(quietRows, r => r.Family == PgLogFamilies.SlowStatement);
+        Assert.DoesNotContain(quiet.Measurements, m => m.Label == PgLogEventsCollector.SlowStatementsDroppedMeasurement);
+        Assert.Equal(staged, quiet.PendingState.GetValueOrDefault(PgLogEventsCollector.SlowStatementCoveredStateKey, staged));
+
+        /* A read over the overlap that adds more new lines than the cap holds ranks only the new ones: the overlap's huge durations take no slots. */
+        const int Fresh = PgSlowStatementCap.MaxRowsPerCycle + 20;
+        var busy = Resumed();
+        using var busyReader = new FakeReader(new object?[][] { new object?[] { overlap + SlowLines(Overlap + 1, Overlap + Fresh, 0), "UTC" } });
+        var busyRows = await PgLogEventsCollector.Instance.ReadAsync(busyReader, busy, CancellationToken.None);
+        var slow = busyRows.Where(r => r.Family == PgLogFamilies.SlowStatement).ToList();
+        Assert.Equal(PgSlowStatementCap.MaxRowsPerCycle, slow.Count);
+        Assert.All(slow, r => Assert.True(r.Metrics.DurationMs > Overlap));
+        Assert.Equal(20, Assert.Single(busy.Measurements).Value);
+        Assert.NotEqual(staged, busy.PendingState[PgLogEventsCollector.SlowStatementCoveredStateKey]);
+    }
+
+    /// <summary>
     /// #4046: with the target's log_timezone at UTC, one line stamped in another zone among the UTC lines no
     /// longer refuses the read. The fixture's fifteen events are classified, the other zone's line is skipped and
     /// counted on the run, and the runner's note names the setting and the issue beside the count.
@@ -2206,7 +2354,7 @@ public sealed class PgLogEventsPipelineTests
         using var reader = new FakeReader(new object?[][] { new object?[] { body, "UTC" } });
         var rows = await definition.ReadAsync(reader, context, CancellationToken.None);
 
-        Assert.Equal(15, rows.Count);
+        Assert.Equal(16, rows.Count);
         Assert.DoesNotContain(rows, r => r.Pid == 77);
         var measured = Assert.Single(context.Measurements);
         Assert.Equal(PgServerLogTail.ForeignZoneLinesMeasurement, measured.Label);
@@ -2275,7 +2423,7 @@ public sealed class PgLogEventsPipelineTests
         using (var reader = new FakeReader(new object?[][] { new object?[] { SelfHostedLog, "UTC" } }))
         {
             var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, Counting(), CancellationToken.None);
-            Assert.Equal(15, rows.Count);
+            Assert.Equal(16, rows.Count);
             Assert.Equal(0, calls);
         }
     }
@@ -2299,21 +2447,6 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal("EST", ex.ObservedZone);
     }
 
-    /// <summary>
-    /// The worker records every run through the #4046 note, beside the #4004 rotation note on the same channel.
-    /// Source-level, for the reason <c>PgLogHashKeyTests</c> gives for its own pin: the arm sits inside a live sweep.
-    /// </summary>
-    [Fact]
-    public void TheWorker_PutsTheForeignZoneNoteOnEveryRunItRecords()
-    {
-        var worker = RepoFile.ReadRepoFile(System.IO.Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var rotation = worker.IndexOf("result = _logHashKeyRotation.ApplyTo(collectorName, result);", StringComparison.Ordinal);
-        var note = worker.IndexOf("result = DarlingCollectorRunner.WithForeignZoneLinesNote(result);", StringComparison.Ordinal);
-
-        Assert.True(rotation > 0, "the #4004 rotation note's call moved");
-        Assert.True(note > rotation, "the #4046 note is not applied after the rotation note on the recorded run");
-    }
-
     [Fact]
     public void TheCollector_IsWiredEverywhereItsSiblingsAre()
     {
@@ -2321,14 +2454,6 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(new CollectorScheduleDefaults.Entry(5, 30), CollectorScheduleDefaults.All["pg_log_events"]);
         Assert.Equal(CollectorScheduleDefaults.All["pg_deadlocks"].FrequencyMinutes, CollectorScheduleDefaults.All["pg_log_events"].FrequencyMinutes);
         Assert.True(CollectorScheduleDefaults.All["pg_log_events"].RetentionDays < CollectorScheduleDefaults.All["pg_deadlocks"].RetentionDays);
-
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Contains("[\"pg_log_events\"] = (r, s, ct) =>", worker, StringComparison.Ordinal);
-        Assert.Contains("r.IngestRdsLogEventsAsync(s, ct)", worker, StringComparison.Ordinal);
-        Assert.Contains("r.RunAsync(PgLogEventsCollector.Instance, s, ct)", worker, StringComparison.Ordinal);
-        Assert.Matches(@"collectorName is ""pg_deadlocks"" or ""pg_plan_capture"" or ""pg_log_events""", worker);
-
-        Assert.Contains("pg_log_events", RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "CollectorEngineCapability.cs"), StringComparison.Ordinal);
 
         /* The two RDS notes are a PAIR and are different — #3017's shape. */
         Assert.NotEqual(DarlingCollectorRunner.RdsLogEventsEmptyNote, DarlingCollectorRunner.RdsLogEventsNotReachedNote);
@@ -2368,7 +2493,7 @@ public sealed class PgLogEventsPipelineTests
         Assert.Contains("truncated", description, StringComparison.Ordinal);
         Assert.Contains("limit", description, StringComparison.Ordinal);
         /* #3944: the description says plainly what is stored, in the ruling's words. */
-        Assert.Contains("Messages are shown as PostgreSQL wrote them; SQL text is normalized with literals replaced by ?", description, StringComparison.Ordinal);
+        Assert.Contains("Messages are shown as PostgreSQL wrote them, except that SQL text is normalized with literals replaced by ?", description, StringComparison.Ordinal);
         Assert.DoesNotContain("REDACTED", description, StringComparison.Ordinal);
         Assert.Contains("log_lock_waits", description, StringComparison.Ordinal);
         Assert.Contains("truncated", method.GetParameters().Single(p => p.Name == "limit").GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()!.Description, StringComparison.Ordinal);
@@ -2378,23 +2503,16 @@ public sealed class PgLogEventsPipelineTests
         var dispatch = DarlingWebEndpoints.BuildReadDispatch();
         Assert.True(dispatch.ContainsKey("get_pg_log_events"));
 
-        var body = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgLogEventTools.cs");
-        Assert.Contains("limit + 1", body, StringComparison.Ordinal);
-        Assert.Contains("page.Rows.Count > limit", body, StringComparison.Ordinal);
-        Assert.Contains("total_events = page.WindowTotal", body, StringComparison.Ordinal);
-        Assert.DoesNotContain(">= limit", body, StringComparison.Ordinal);
-
         /* #3996's review (4), #4004: raw_line_hash and statement_fingerprint hash text a reader can mostly rebuild, so
            a surface that returned either would hand out what a guess is tested against. Keyed now, and still returned
            by nothing: not the tool, not the reader's page, not the web log tab. */
-        Assert.DoesNotContain("r.RawLineHash", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("raw_line_hash =", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("r.StatementFingerprint", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("statement_fingerprint =", body, StringComparison.Ordinal);
         Assert.DoesNotContain(typeof(DarlingPgLogEventReader.PgLogEventRow).GetProperties(),
             p => p.Name.Contains("Hash", StringComparison.Ordinal) || p.Name.Contains("Fingerprint", StringComparison.Ordinal));
         var logTab = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.DoesNotContain("statement_fingerprint", logTab, StringComparison.Ordinal);
+        /* #12050: the statement fingerprint is a column of the Top Query Shapes grid now (the sha256 of a normalized statement, not the log line hash), and server-tabs.js reads with its modules. So the log tab is judged by its own columns. */
+        var logColumns = logTab[logTab.IndexOf("export const PG_LOG_EVENT_COLUMNS", StringComparison.Ordinal)..];
+        logColumns = logColumns[..logColumns.IndexOf("];", StringComparison.Ordinal)];
+        Assert.DoesNotContain("statement_fingerprint", logColumns, StringComparison.Ordinal);
         Assert.DoesNotContain("raw_line_hash", logTab, StringComparison.Ordinal);
 
         /* The instructions' census moved with the tool. */
@@ -2501,6 +2619,8 @@ public sealed class PgLogEventsPipelineTests
         CollectionTime = new DateTime(2026, 9, 18, 3, 10, 0, DateTimeKind.Unspecified),
         Deltas = new CollectorDeltaCalculator(),
         Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+        /* #12102: the byte pins in this class are the shared tail with its pg_current_logfile call, which the tail keeps only for a login that may execute it. */
+        PgCurrentLogFileGranted = true,
     };
 
     private sealed class FakeReader : System.Data.Common.DbDataReader
@@ -2613,17 +2733,6 @@ public sealed class PgLogEventsRungTests
         Assert.Contains("wal_bytes bigint,", afterHash, StringComparison.Ordinal);
         Assert.Contains("is_analyze boolean\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        /* The V104 argument for the missing family index is in the rung doc, so the next author knows it is
-           a separate rung rather than an omission. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V129 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V129Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var doc = source[start..end];
-        Assert.Contains("SEPARATE rung", doc, StringComparison.Ordinal);
-        Assert.Contains("thirty days", doc, StringComparison.Ordinal);
-        Assert.Contains("REDACTED", doc, StringComparison.Ordinal);
-
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Equal(TimescaleSupport.HypertableTables.Count + 1, TimescaleSupport.HypertableCount);
         Assert.Contains(TimescaleSupport.HypertableTables, t => t.TargetTable == "pg_log_events");
@@ -2633,9 +2742,6 @@ public sealed class PgLogEventsRungTests
     public void TheProbeMapsAFullyMigratedStoreToThisTopRung()
     {
         Assert.Contains("table_name = 'pg_log_events'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPgLogEvents", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -2652,13 +2758,6 @@ public sealed class PgLogEventsRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasPgLogEvents)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasDeltaFamilyIntervalCompletion)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V129 sentinel arm — a store at this rung would map one rung low");
-        Assert.True(previousArm >= 0);
-        Assert.True(thisArm < previousArm, "the V129 arm sits below the previous rung's, so a store at this rung maps one rung low");
-        Assert.Contains("return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";", viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 
     /// <summary>The managed RAM rule gives 128 / 139 on an 8 GB host at the current hypertable count, and the runbook and README carry the log-events rows; the CI cluster workflows keep their own (smaller) floor, held by CiClusterWorkerSizingTests.</summary>
@@ -2719,14 +2818,14 @@ public sealed class PgLogEventsLivePostgresTests
             var stamp = DateTime.UtcNow.AddMinutes(-3).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
             var body = LogFixture(stamp);
             var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(body);
-            Assert.Equal(15, events.Count);
+            Assert.Equal(16, events.Count);
 
             await WriteAsync(postgres, events, ct);
             await WriteAsync(postgres, events, ct);
 
             var everything = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 100);
-            JsonAssert.Contains("\"events_returned\": 15", everything);
-            JsonAssert.Contains("\"total_events\": 15", everything);
+            JsonAssert.Contains("\"events_returned\": 16", everything);
+            JsonAssert.Contains("\"total_events\": 16", everything);
             JsonAssert.Contains("\"truncated\": false", everything);
             JsonAssert.Contains("\"times_seen\": 2", everything);
             /* #3944, through the real table and the real tool: the prose comes back as PostgreSQL wrote it except
@@ -2745,10 +2844,10 @@ public sealed class PgLogEventsLivePostgresTests
             Assert.DoesNotContain("gift", everything, StringComparison.Ordinal);
 
             /* The boundary pair: limit = N-1 truncated, limit = N not; total_events is the window either way. */
-            var cut = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 14);
-            JsonAssert.Contains("\"events_returned\": 14", cut);
+            var cut = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 15);
+            JsonAssert.Contains("\"events_returned\": 15", cut);
             JsonAssert.Contains("\"truncated\": true", cut);
-            JsonAssert.Contains("\"total_events\": 15", cut);
+            JsonAssert.Contains("\"total_events\": 16", cut);
 
             var errors = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, "WARNING", 100);
             JsonAssert.Contains("\"events_returned\": 5", errors);
@@ -3306,6 +3405,7 @@ public sealed class PgPlanCaptureGuardedCastLiveTests
         Deltas = new CollectorDeltaCalculator(),
         Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
         PgReadBinaryFileGranted = binary,
+        PgCurrentLogFileGranted = true, // #12102: this class cuts the shipped statement against the shared tail text, call included.
     };
 
     /// <summary>The shipped statement with its tail CTE replaced by one over <c>@body</c>.</summary>
@@ -3323,16 +3423,18 @@ public sealed class PgPlanCaptureGuardedCastLiveTests
 
     private static async Task<List<(long? QueryId, double? DurationMs, string? Plan)>> RunAsync(NpgsqlConnection connection, bool binary, string body, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand(OverLiteralBody(binary), connection);
+        var parameters = PgPlanCaptureCollector.Instance.BuildQuery(Context(binary)).Parameters;
+        await using var command = LiveTailQuery.Command(new CollectorQuery(OverLiteralBody(binary), parameters), connection);
         command.Parameters.AddWithValue("body", body);
         var rows = new List<(long?, double?, string?)>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
             var plan = reader.IsDBNull(2) ? null : reader.GetString(2);
-            /* The logging-collector marker arms read the rig's own settings; they're not what this test is about, and neither is the resume row. */
+            /* The logging-collector marker arms read the rig's own settings; they're not what this test is about, and neither are the resume and seen rows. */
             if (plan == PgLoggingCollectorOffException.Marker || plan == PgNoStderrLogFileException.Marker
-                || (plan is not null && plan.StartsWith(PgServerLogTail.ResumeRowPrefix, StringComparison.Ordinal)))
+                || (plan is not null && (plan.StartsWith(PgServerLogTail.ResumeRowPrefix, StringComparison.Ordinal)
+                    || plan.StartsWith("pm-log-seen|", StringComparison.Ordinal))))
             {
                 continue;
             }

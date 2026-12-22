@@ -9,9 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The advanced web access setter that names its caller and decides the confirm under its own lock (#9662). The MCP tool writes on the
-/// service's store owner connection, so the journal row of a flip named the store owner and not the MCP caller. And the tool read the
-/// switch before it wrote, so a switch turned off in between was turned back on with no confirm.
+/// The advanced web access setter that names its caller and decides the confirm under its own lock (#9662). The journal row
+/// of a flip names the MCP caller, not the service's store owner connection, and a switch turned off between the tool's read
+/// and write needs its confirm again.
 /// </summary>
 public static class WebAccessAdvancedActor
 {

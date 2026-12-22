@@ -21,31 +21,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for instance-level PostgreSQL/Aurora CPU (#2719/#2629), paired with the
-/// <c>pg_cpu_utilization</c> collector. Mirrors <c>DarlingMcpDataTools.GetCpuUtilization</c>'s shape (a
-/// bucketed time series, #4193) rather than <c>get_pg_kernel_stats</c>'s per-query ranking — the two
-/// collectors answer different questions, and this one is a gauge over time like SQL Server's own CPU read,
-/// not a ranked list.
-///
-/// <para><b>It publishes the capacity a CPU percentage is a fraction OF</b> (#3281). Performance Insights'
-/// figure is capacity-relative — to the capacity CURRENTLY ALLOCATED — and on Aurora Serverless v2 that
-/// allocation is re-sized continuously, so it is not the "OS-level utilization against a fixed ceiling"
-/// its shape suggests. A caller reading this series without the ACU columns beside it concludes a routine
-/// scale-up was a saturation incident, which is what both in-product consumers of the metric did.</para>
-///
-/// <para><b>#4193: on the TrendBuckets contract</b> (#3897) the rest of the trend family already carries.
-/// Until now this read returned one row per raw 1-minute Performance Insights sample for the whole window —
-/// 618 KB for a day, 4.1 MB for a week, once the V136 host-memory columns doubled its row width. Now the
-/// caller's window is bucketed to a point budget the same way <c>get_cpu_utilization</c> is: CPU and ACU are
-/// averaged with each bucket's peak kept beside it (so a saturation minute survives a wide bucket), and the
-/// memory pair that says whether the host was under PRESSURE (min free bytes, max active bytes) is the
-/// bucket's worst sample rather than an average, so a brief spike is not smoothed away.</para>
+/// The MCP surface for instance-level PostgreSQL/Aurora CPU (#2719, #2629), from the <c>pg_cpu_utilization</c> collector, as a bucketed time series.
+/// <para>It publishes the capacity the percentage is a fraction OF (#3281). Performance Insights' figure is relative to the capacity currently
+/// allocated, which Aurora Serverless v2 re-sizes continuously, so a routine scale-up reads as saturation without the ACU columns.</para>
+/// <para>Buckets follow the TrendBuckets contract (#4193, #3897). CPU and ACU are averaged with the peak kept beside them. The memory pair is the
+/// bucket's worst sample (min free, max active), so a brief spike is not smoothed away.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgCpuUtilizationTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_cpu_utilization"), Description("Gets instance-level CPU for a PostgreSQL/Aurora target from AWS Performance Insights, in time buckets (bucket_minutes) to as_of. Aurora only; RDS and self-hosted are not_collected. cpu_percent is percent of capacity CURRENTLY ALLOCATED, not a fixed ceiling - on Serverless v2 that moves, so 100% is often a scale-up, not saturation. acu_utilization_percent is percent of the CONFIGURED ceiling, the saturation figure; null ACU means no sample, never headroom. Host-memory bytes are null when unmeasured; memory_samples_in_bucket is the count. <<GUIDE>> Gets instance-level CPU utilization over time for a PostgreSQL/Aurora target, from AWS Performance Insights, bucketed to a point budget the same way get_cpu_utilization is (the TrendBuckets contract) rather than one row per raw 1-minute sample. hours_back reaches 720 (30 days). Aurora only - a plain RDS or self-hosted target has no route here and this is not_collected for it; Performance Insights could reach plain RDS too, but no monitored target is that shape yet. cpu_percent is os.cpuUtilization.total.avg, which is percent of the capacity CURRENTLY ALLOCATED: on Aurora Serverless v2 that allocation moves, so 100% is routinely a scale-up rather than saturation. acu_utilization_percent (os.general.acuUtilization.avg) is percent of the CONFIGURED ACU ceiling and is the saturation figure - band and alert on that one. Both are reported per bucket as the AVERAGE of the bucket's samples, with peak_cpu_percent/peak_acu_utilization_percent holding the single busiest sample, so a saturation minute is never averaged away by a wide bucket; a null ACU figure means no capacity sample in that bucket, never headroom. The same row also carries the HOST'S MEMORY from Performance Insights' os.memory.* counters, in bytes: memory_total_bytes, memory_cached_bytes, memory_buffers_bytes and configured_memory_bytes are the bucket's average; memory_free_bytes and memory_active_bytes are its WORST sample (minimum free, maximum active) rather than an average, so a brief pressure spike survives a wide bucket - the figures the PG_HOST_MEMORY_PRESSURE and CONFIG_PG_MEMORY_OVERCOMMIT facts are measured against (get_analysis_facts source=pg_memory). Every memory figure is null on a row written before memory was collected or an endpoint without os.memory.*, and null means not measured, never zero memory; memory_samples_in_bucket says how many samples carried it." + McpHelpers.UtcSampleTimeDescription)]
+    [McpServerTool(Name = "get_pg_cpu_utilization"), Description("Gets instance-level CPU for a PostgreSQL target, bucketed (bucket_minutes) to as_of, from AWS Performance Insights (Aurora and Amazon RDS; self-hosted is not_collected) or Azure Monitor (Azure flexible server, by resource id). cpu_percent is percent of capacity CURRENTLY ALLOCATED, not a fixed ceiling - on Serverless v2 that moves, so 100% is often a scale-up, not saturation. acu_utilization_percent is percent of the CONFIGURED ceiling, the saturation figure; null ACU means no sample, never headroom. Host-memory bytes are null when unmeasured; memory_samples_in_bucket is the count. <<GUIDE>> Gets instance-level CPU utilization over time for a PostgreSQL/Aurora target, from AWS Performance Insights, bucketed to a point budget the same way get_cpu_utilization is (the TrendBuckets contract) rather than one row per raw 1-minute sample. hours_back reaches 720 (30 days). Aurora and plain Amazon RDS for PostgreSQL, when Performance Insights is on. A self-hosted target has no route here and this is not_collected for it. An Azure flexible server is read from Azure Monitor by its stored Azure resource id (cpu_percent there is a share of fixed compute and is the saturation figure, acu_utilization_percent is null); with no resource id stored this answers precondition and names the setting. cpu_percent is os.cpuUtilization.total.avg, which is percent of the capacity CURRENTLY ALLOCATED: on Aurora Serverless v2 that allocation moves, so 100% is routinely a scale-up rather than saturation. acu_utilization_percent (os.general.acuUtilization.avg) is percent of the CONFIGURED ACU ceiling and is the saturation figure - band and alert on that one. Both are reported per bucket as the AVERAGE of the bucket's samples, with peak_cpu_percent/peak_acu_utilization_percent holding the single busiest sample, so a saturation minute is never averaged away by a wide bucket; a null ACU figure means no capacity sample in that bucket, never headroom. The same row also carries the HOST'S MEMORY from Performance Insights' os.memory.* counters, in bytes: memory_total_bytes, memory_cached_bytes, memory_buffers_bytes and configured_memory_bytes are the bucket's average; memory_free_bytes and memory_active_bytes are its WORST sample (minimum free, maximum active) rather than an average, so a brief pressure spike survives a wide bucket - the figures the PG_HOST_MEMORY_PRESSURE and CONFIG_PG_MEMORY_OVERCOMMIT facts are measured against (get_analysis_facts source=pg_memory). Every memory figure is null on a row written before memory was collected or an endpoint without os.memory.*, and null means not measured, never zero memory; memory_samples_in_bucket says how many samples carried it." + McpHelpers.UtcSampleTimeDescription)]
     public static Task<string> GetPgCpuUtilization(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -91,6 +77,24 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                     return notCollected;
                 }
 
+                /* #12289: the collector's gate is Aurora or an RDS endpoint, and the store keeps no RDS fact for a PostgreSQL target, so a stock
+                   server passes the engine check above. Its collector has no run on record, which is what says the gate shut it out. */
+                /* #12299: an Azure flexible server with no resource id has no Azure Monitor read to wait on: the setting is what is missing. */
+                var azureSetting = await DarlingPgRdsOnlyStatus.AzureResourceIdMissingAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                if (azureSetting is not null)
+                {
+                    return McpHelpers.Status("precondition", azureSetting);
+                }
+
+                var stock = await DarlingPgRdsOnlyStatus.StatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, windowEnd, "pg_cpu_utilization",
+                    "That collector reads AWS Performance Insights, which only an Aurora or Amazon RDS instance has",
+                    "the instance CPU AWS Performance Insights reports for an Aurora or RDS instance", cancellationToken);
+                if (stock is not null)
+                {
+                    return stock;
+                }
+
                 /* #4966: the empty answer carries the window floor under hints. Samples are windowed on collection_time, the
                    probe's own column; the web does not list this read, so the collector table is the source. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
@@ -122,12 +126,14 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                      + "up. acu_utilization_percent (os.general.acuUtilization.avg) is percent of the "
                      + "CONFIGURED ACU ceiling and is the saturation figure - 100% of it means the ceiling "
                      + "really is reached. A null acu_utilization_percent means no capacity sample in that "
-                     + "bucket, never headroom. memory_free_bytes/memory_active_bytes are each bucket's "
+                     + "bucket, never headroom, except on plain Amazon RDS (not Aurora), which has no "
+                     + "ACU figure and no serverless allocation: there cpu_percent is a share of fixed "
+                     + "capacity and is the saturation figure (#12274). memory_free_bytes/memory_active_bytes are each bucket's "
                      + "WORST sample (minimum free, maximum active), not an average, so a pressure spike "
                      + "is never smoothed away by a wide bucket; the other memory columns are averaged.",
                 samples = points.Select(p => new
                 {
-                    sample_time = p.BucketStartUtc.ToString("o"),
+                    sample_time = McpHelpers.FormatUtcInstant(p.BucketStartUtc),
                     cpu_percent = Math.Round(p.CpuPercent, 1),
                     peak_cpu_percent = p.PeakCpuPercent is { } peakCpu ? Math.Round(peakCpu, 1) : (double?)null,
                     acu_utilization_percent = p.AcuUtilizationPercent is { } acu ? Math.Round(acu, 1) : (double?)null,

@@ -110,6 +110,34 @@ public sealed class NotificationRouteWriteToolsTests : IDisposable
         Assert.Equal("saved", answer.RootElement.GetProperty("destinations").GetProperty("now").GetProperty("teams").GetString());
     }
 
+    /* #12001: an exact name no alert can carry is saved all the same, and the answer says it matches nothing. A known name, in any case,
+       gets no sentence, and an update that leaves the match alone gets none either. */
+    [Fact]
+    public async Task AnUnknownMetricName_IsSaved_WithASentenceSayingItMatchesNothing_ButAKnownNameGetsNone()
+    {
+        using var typo = await CreateAsync("zzz-nothing");
+        Assert.Equal("created", Status(typo));
+        Assert.Contains("'zzz-nothing'", typo.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
+        /* Lite has no custom alert rules, so its sentence does not mention them. */
+        Assert.DoesNotContain("custom", typo.RootElement.GetProperty("note").GetString()!, StringComparison.OrdinalIgnoreCase);
+        /* The agent dispatch name is Darling's: Lite never opens a change watch, so there it matches nothing. */
+        using var changeWatch = await CreateAsync("Change Watch");
+        Assert.Contains("'Change Watch'", changeWatch.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.NotNull(await _store.GetAsync(typo.RootElement.GetProperty("route").GetProperty("route_id").GetInt32()));
+
+        using var known = await CreateAsync("high cpu");
+        Assert.Equal(JsonValueKind.Null, known.RootElement.GetProperty("note").ValueKind);
+        var id = known.RootElement.GetProperty("route").GetProperty("route_id").GetInt32();
+
+        using var renamed = await UpdateAsync(id, match: "Blocking Detectd");
+        Assert.Equal("updated", Status(renamed));
+        Assert.Contains("'Blocking Detectd'", renamed.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
+
+        using var disabled = await UpdateAsync(id, enabled: false);
+        Assert.Equal("updated", Status(disabled));
+        Assert.Equal(JsonValueKind.Null, disabled.RootElement.GetProperty("note").ValueKind);
+    }
+
     [Fact]
     public async Task Create_WithNoDestination_IsFleetWideAndEnabled_AndCarriesNoDestinationBlock()
     {

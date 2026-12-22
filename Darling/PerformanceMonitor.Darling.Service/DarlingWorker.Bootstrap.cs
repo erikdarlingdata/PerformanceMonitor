@@ -385,7 +385,7 @@ public sealed partial class DarlingWorker
                         if (OperatingSystem.IsWindows())
                         {
                             storeConnectionString = await managedPostgres.EnsureRunningAsync(stoppingToken);
-                            Mcp.StoreProcessOwnership.Shared.Publish(managedPostgres.StartedByThisProcess);
+                            Mcp.StoreProcessOwnership.Shared.Publish(managedPostgres.StartedByThisProcess, managedPostgres.OwnsAdoptedServer);
                             storeUpgradeReport = BuildStoreUpgradeReport(managedPostgres.LastUpgradeOutcome);
                             storeTimescaleReport = BuildStoreTimescaleReport(managedPostgres.LastTimescaleOutcome);
                         }
@@ -500,25 +500,13 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #1647: locks <c>darling.json</c> down to the posture the DPAPI credential files already get, then
-    /// VERIFIES it. The config file is not ordinary config — it holds every monitored server's
-    /// <c>encryptedPassword</c>, the MCP bearer token, the web dashboard access token, and in BYO mode the
-    /// store connection string. Those blobs are DPAPI <b>LocalMachine</b> scope with an entropy constant that
-    /// ships in an open-source repo, so anything that can READ the file can unprotect all of it — the ACL is
-    /// the access boundary, exactly as <see cref="DarlingFileSecurity"/> says of the credential files. It never
-    /// got one: every harden call site targeted the credential directory, while the config sat beside the
-    /// binary, and the documented install (extract the zip to <c>C:\Program Files\PerformanceMonitorDarling</c>) inherits
-    /// <c>BUILTIN\Users: Read &amp; Execute</c> from the root DACL. Any local unprivileged user could read it,
-    /// decrypt every SQL password, and lift the tokens that unlock the MCP write surface.
-    ///
-    /// <para><c>allowInteractiveRead: true</c> — the same argument the admin/viewer credentials pass, and
-    /// required here: the Viewer (<c>ViewerSettings.ResolveConfigPath</c>) and the CLI verbs run as the
-    /// interactive operator and must still read this file.</para>
-    ///
-    /// <para>Best-effort like every other ACL call (a failure is logged, never fatal — a monitoring service must
-    /// not refuse to monitor over a permissions problem), but a file that is STILL readable by
-    /// Users/Authenticated Users after the attempt is a <see cref="LogLevel.Critical"/>: at that point the
-    /// secrets in it are recoverable by anyone with a local logon.</para>
+    /// #1647: locks <c>darling.json</c> down like the DPAPI credential files, then verifies. It holds server passwords, tokens
+    /// and, in BYO mode, the store connection string, as DPAPI <b>LocalMachine</b> blobs with an entropy constant in an
+    /// open-source repo, so the ACL is the boundary (<see cref="DarlingFileSecurity"/>). Under <c>C:\Program Files</c> it would
+    /// inherit <c>BUILTIN\Users</c> read.
+    /// <para><c>allowInteractiveRead: true</c> because the Viewer and the CLI verbs run as the operator and must read it.</para>
+    /// <para>Best-effort and never fatal. A file still readable by Users or Authenticated Users afterwards is
+    /// <see cref="LogLevel.Critical"/>.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     private void TryHardenConfigFile(string path)
@@ -573,15 +561,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #1816: the same lockdown for every EXISTING <c>darling.json.bak-*</c> beside the config. The
-    /// backup-CREATION path hardens new backups as it writes them (#1786), but backups made before that
-    /// fix kept whatever the folder handed them — on the field box that surfaced this, inherited
-    /// <c>BUILTIN\Users</c> read, which against machine-scoped DPAPI blobs means any local account could
-    /// recover every stored credential and token. The installer's security check flags them but only
-    /// prints the fix; this sweep applies it, so no install carries the exposure past its next service
-    /// start. <c>allowInteractiveRead: false</c>, matching the creation path — backups are rollback
-    /// artifacts, nothing interactive reads them. Static with the logger passed in so the test can drive
-    /// it against a scratch directory.
+    /// #1816: the same lockdown for every existing <c>darling.json.bak-*</c> beside the config. Backups made before #1786 hardened new ones
+    /// kept inherited <c>BUILTIN\Users</c> read, which against machine-scoped DPAPI blobs lets any local account recover every credential.
+    /// The installer's security check only prints the fix, so this applies it at service start. <c>allowInteractiveRead: false</c> as on the
+    /// creation path, since nothing interactive reads backups. Static with the logger passed in so a test can use a scratch directory.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static void TryHardenConfigBackups(string configPath, ILogger logger)
@@ -708,9 +691,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Maps the Windows-only bootstrap's upgrade outcome to the platform-neutral alert payload (#1706).
-    /// Null for the ordinary case where the runtime did not move, and null for an extension-only update,
-    /// which is a routine maintenance step the log already records rather than something to page about.
+    /// Maps the Windows-only bootstrap's upgrade outcome to the platform-neutral alert payload (#1706). Null when the runtime did not move
+    /// and for an extension-only update, a routine step the log already records.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static DarlingSelfAlertEvaluator.StoreUpgradeReport? BuildStoreUpgradeReport(
@@ -736,9 +718,8 @@ public sealed partial class DarlingWorker
         };
 
     /// <summary>
-    /// Maps the bootstrap's TimescaleDB outcome to the alert payload (#3908). Null unless the extension could not
-    /// be moved or is behind the runtime after start: an update that landed is routine maintenance the log
-    /// already records, the same call <see cref="BuildStoreUpgradeReport"/> makes.
+    /// Maps the bootstrap's TimescaleDB outcome to the alert payload (#3908). Null unless the extension could not be moved or is behind the
+    /// runtime after start, as <see cref="BuildStoreUpgradeReport"/> does for a landed update.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static DarlingSelfAlertEvaluator.StoreTimescaleReport? BuildStoreTimescaleReport(
@@ -753,14 +734,10 @@ public sealed partial class DarlingWorker
         };
 
     /// <summary>
-    /// Maps a listener host's published TLS-certificate snapshot (the web host's, #3514, or the MCP host's,
-    /// #5288, which share one snapshot type) to the report the evaluator consumes (#3514):
-    /// a null snapshot — nothing served, or <c>Clear()</c>ed when the dashboard stopped — becomes
-    /// <c>Configured=false</c> (the evaluator's resolve arm), and a live snapshot carries its validity window,
-    /// identity and the host's not-yet-valid verdict (#3517) and load-refusal verdict (#5288) through unchanged —
-    /// the verdict is the host's to make and this mapping must not re-derive or drop it. Pure + static so the null-to-unconfigured seam
-    /// pins in a unit test rather than only through the sweep loop — the <see cref="BuildStoreUpgradeReport"/>
-    /// precedent, and the seam the #3514 review flagged as previously tested only from the sides.
+    /// Maps a listener host's published TLS-certificate snapshot (the web host's, #3514, or the MCP host's, #5288) to the evaluator's report.
+    /// A null snapshot (nothing served, or <c>Clear()</c>ed when the dashboard stopped) is <c>Configured=false</c>. A live one carries its
+    /// validity window, identity and the host's not-yet-valid (#3517) and load-refusal (#5288) verdicts unchanged, which this mapping must
+    /// not re-derive. Pure so the null seam pins in a unit test.
     /// </summary>
     internal static DarlingSelfAlertEvaluator.WebTlsCertReport BuildWebTlsCertReport(
         ListenerTlsCertificateState.Snapshot? snapshot)
@@ -796,11 +773,10 @@ public sealed partial class DarlingWorker
         alertStanding || report.IsBehind;
 
     /// <summary>
-    /// #5597: reads the fleet gate twice: the full last hour (what the hourly log line reports, truthfully), and the counts the
-    /// "Collection Falling Behind" alert judges, which leave out the slots recorded in the first
-    /// <see cref="DarlingSelfAlertEvaluator.FleetGateStartupMinutes"/> minutes after the service started (<paramref name="uptime"/>,
-    /// <see cref="SkipCreditFloor.Uptime"/>; a start, never a stall, a pause or a launch-guard release). The one place that decides,
-    /// so the alert and the Warning level of the line cannot disagree.
+    /// #5597: reads the fleet gate twice: the full last hour (the hourly log line) and the counts the "Collection Falling Behind" alert
+    /// judges, which leave out slots recorded in the first <see cref="DarlingSelfAlertEvaluator.FleetGateStartupMinutes"/> minutes after
+    /// start (<paramref name="uptime"/>, <see cref="SkipCreditFloor.Uptime"/>). One place decides, so the alert and the line's Warning level
+    /// cannot disagree.
     /// </summary>
     internal static (FleetGateSnapshot Full, DarlingSelfAlertEvaluator.FleetGateReport Report) ReadFleetGate(
         FleetGateStats stats, TimeSpan? uptime, int gateWidth, DateTime nowUtc)
@@ -811,11 +787,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4732: reads the fleet gate's last-hour counts, hands them to the "Collection Falling Behind" self-alert, and
-    /// writes the one-line summary to the service log: once an hour, and at once when the behind/not-behind state
-    /// changes (Warning while behind, Information otherwise). Behind means the alert is standing or the last hour
-    /// already meets its fire threshold, so the line still says so with the alert engine absent or the master
-    /// alerts switch off. Failure-isolated inside the evaluator; nothing here reads the store.
+    /// #4732: reads the fleet gate's last-hour counts, hands them to the "Collection Falling Behind" self-alert and writes the one-line
+    /// summary to the service log once an hour and at once when the behind state changes (Warning while behind). Behind means the alert is
+    /// standing or the last hour meets its fire threshold, so the line says so with the alert engine absent or the master alerts switch
+    /// off. Failure-isolated inside the evaluator, and nothing here reads the store.
     /// </summary>
     private async Task CheckFleetGateAsync(CancellationToken cancellationToken)
     {
@@ -848,15 +823,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The once-per-start store host/settings profile log (#4214 ruling 9): logs the host facts and a
-    /// verdict for every sizing-relevant setting, then one <c>LogWarning</c> per
-    /// <see cref="HostSettingVerdict.StaleAfterHardwareChange"/> setting. Read-only and best-effort — never
-    /// throws except on the caller's own <paramref name="stoppingToken"/> (real shutdown) — because ruling 9
-    /// requires this to "never fail or delay startup": a bad conf file, a permission problem, or a store
-    /// that is merely slow to answer must degrade to "no log line this start," not to a delayed or failed
-    /// one. <see cref="ServiceCommandDeadlines.StartupHostProfileSeconds"/> is what bounds "slow" the same
-    /// way <see cref="DarlingStoreHostProfile.GatherStoreFactsAsync"/>'s store-size read is deliberately
-    /// NEVER reached from here — see <see cref="DarlingStoreHostProfile.GatherStartupProfileAsync"/>.
+    /// The once-per-start store host and settings profile log (#4214): host facts, a verdict per sizing setting and a warning
+    /// per <see cref="HostSettingVerdict.StaleAfterHardwareChange"/> one. It must never fail or delay startup, so it is bounded
+    /// by <see cref="ServiceCommandDeadlines.StartupHostProfileSeconds"/> and throws only on <paramref name="stoppingToken"/>.
+    /// It never reaches <see cref="DarlingStoreHostProfile.GatherStoreFactsAsync"/>'s store-size read.
     /// </summary>
     private async Task LogStoreHostProfileAsync(
         DarlingConfig config, NpgsqlDataSource postgres, string? managedDataDirectory,

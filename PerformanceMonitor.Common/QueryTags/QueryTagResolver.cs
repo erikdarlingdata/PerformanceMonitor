@@ -25,9 +25,7 @@ public enum QueryTagSource
 public sealed record QueryTagPrecedenceStep(int Rank, QueryTagSource Source, bool? LimitedToOneServer, string Description);
 
 /// <summary>
-/// The one tag a key gets, and why. <see cref="Source"/> says which step of the precedence chose it;
-/// <see cref="RuleId"/>, <see cref="MatchedField"/> and <see cref="MatchedValue"/> say which rule matched and
-/// what it matched on, so a user can see why a query got its tag. A key with no tag has
+/// The one tag a key gets, and which rule or assignment chose it. A key with no tag has
 /// <see cref="Source"/> <see cref="QueryTagSource.None"/> and no tag id.
 /// </summary>
 public sealed record QueryTagResolution(
@@ -43,26 +41,20 @@ public sealed record QueryTagResolution(
 }
 
 /// <summary>
-/// Picks the one tag for one key on one server (#5979). Pure: no store, no I/O, no regular expressions. Both
-/// the Darling map builder (#5985) and the Lite map builder (#5990) call it, so the two stores tag the same
-/// query the same way.
-/// <para>Precedence, first hit wins: a hand hash assignment for this server; a hand hash assignment for every
-/// server; a hand object assignment whose object appears on any sighting of the key (this server's first);
-/// then the first enabled, valid rule in (priority, id) order that matches any sighting. A rule or assignment
-/// scoped to another server is skipped.</para>
-/// <para>Which rules may match a key: a caller key only by application, login, host, database, text and
-/// text_tag rules; an object key only by object and database rules; a hash key by every field.</para>
+/// Picks the one tag for one key on one server (#5979). Pure: no store, no I/O, no regular expressions. The Darling
+/// (#5985) and Lite (#5990) map builders both call it so the two stores tag a query the same way.
+/// <para>Precedence, first hit wins: hand hash assignment for this server, for every server, hand object assignment
+/// (this server's first), then the first enabled rule in (priority, id) order. Other servers' entries are skipped.</para>
+/// <para>A caller key matches only application, login, host, database, text and text_tag rules. An object key
+/// matches only object and database rules. A hash key matches every field.</para>
 /// </summary>
 public static class QueryTagResolver
 {
     private const int MatchedValueCap = 200;
 
     /// <summary>
-    /// #6020: the order <see cref="Resolve"/> tries, as data a tool can show. A hand assignment is tried for the
-    /// sighting's own server before the every-server one (<c>ScopedFirst</c>), hash before object, and rules last.
-    /// The tools read their <c>precedence</c> list and every <c>precedence_rank</c> from here instead of re-stating
-    /// the order (#3684); a behaviour test resolves each adjacent pair through <see cref="Resolve"/> so a step
-    /// moved in one place and not the other fails.
+    /// #6020: the order <see cref="Resolve"/> tries, as data a tool can show (#3684). A test resolves each adjacent
+    /// pair through <see cref="Resolve"/> so a step moved in one place only fails.
     /// </summary>
     public static IReadOnlyList<QueryTagPrecedenceStep> Precedence { get; } = new[]
     {
@@ -81,11 +73,9 @@ public static class QueryTagResolver
     /// <param name="sightings">Every sighting of the one key on that server.</param>
     /// <param name="assignments">The hand assignments (every server's; the resolver filters).</param>
     /// <param name="rules">The rules (every server's; the resolver filters).</param>
-    /// <param name="tagIdsByName">Tag id by tag name, for <see cref="QueryTagRuleField.TextTag"/> rules. A
-    /// comment names a tag by name only, and names are looked up ignoring case whatever comparer the dictionary
-    /// has. A name not in it matches no tag. When two or more entries fold to the same name (<c>Billing</c> under
-    /// one parent, <c>billing</c> under another: the store allows it), the comment is ambiguous and matches no tag;
-    /// the resolver never throws for it.</param>
+    /// <param name="tagIdsByName">Tag id by tag name, for <see cref="QueryTagRuleField.TextTag"/> rules, looked up
+    /// ignoring case. A name two entries share once case is ignored is ambiguous and matches no tag. The resolver
+    /// never throws for it.</param>
     public static QueryTagResolution Resolve(
         int serverId,
         IReadOnlyList<QueryTagSighting> sightings,
@@ -96,11 +86,10 @@ public static class QueryTagResolver
 
     /// <summary>
     /// <see cref="Resolve(int, IReadOnlyList{QueryTagSighting}, IReadOnlyList{QueryTagHandAssignment}, IReadOnlyList{QueryTagRule}, IReadOnlyDictionary{string, long})"/>,
-    /// and which step of the walk hit (#9705). <paramref name="rank"/> counts the steps the walk visits: every hand
-    /// assignment of the hash pass, then every hand assignment of the object pass, then every rule the rule pass tries,
-    /// each counted whether or not it can match. So a step's number depends only on the server, the assignments and the
-    /// rules, never on the sightings, and two calls with the same three can compare their ranks: the lower one is the
-    /// step that wins when their sightings are resolved together. <see cref="int.MaxValue"/> when nothing hit.
+    /// and which step of the walk hit (#9705). <paramref name="rank"/> counts every assignment and rule the walk
+    /// visits, matched or not, so it depends only on the server, assignments and rules. Ranks of two calls with the
+    /// same three compare: the lower wins when the sightings are resolved together. <see cref="int.MaxValue"/> when
+    /// nothing hit.
     /// </summary>
     public static QueryTagResolution Resolve(
         int serverId,
@@ -161,11 +150,9 @@ public static class QueryTagResolver
             }
         }
 
-        // 4: the first matching rule by (priority, id). Tag names are compared ignoring case here, not by
-        // the caller's dictionary, so an ordinary dictionary cannot silently stop "tag:Billing" matching "billing".
-        // Built once per call. A name two tags share once case is ignored is ambiguous: it goes in "ambiguous"
-        // and resolves to nothing. A dictionary that is already case-insensitive cannot hold such a pair, so it
-        // is used as is.
+        // 4: the first matching rule by (priority, id). Tag names compare ignoring case here, not by the caller's
+        // dictionary. A name two tags share once case is ignored is ambiguous and resolves to nothing. A dictionary
+        // that is already case-insensitive cannot hold such a pair, so it is used as is.
         HashSet<string>? ambiguous = null;
         IReadOnlyDictionary<string, long> names = tagIdsByName;
         if (!(tagIdsByName is Dictionary<string, long> d && d.Comparer == StringComparer.OrdinalIgnoreCase))

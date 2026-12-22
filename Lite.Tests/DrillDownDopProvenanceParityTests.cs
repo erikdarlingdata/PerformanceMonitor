@@ -23,7 +23,7 @@ namespace Lite.Tests;
 
 /// <summary>
 /// Lite's half of the cross-SKU text guard for #3648. The <c>top_cpu_queries</c> and <c>bad_actor_query</c> reads are
-/// one text, <c>PerformanceMonitor.Common.DrillDownSql</c> (#8470), that both apps run: Darling's
+/// one text, <c>PerformanceMonitor.Common.DrillDownSql</c> (#8470), that Darling runs, and Lite runs the bad actor one (its top-CPU read is its own two statements since #11246, held by <c>TopCpuTwoPassTests</c>): Darling's
 /// <c>DrillDownSqlTests</c> holds its constants to it, and this class watches what Lite's two drill-down methods hand
 /// DuckDB when they run and holds that to it, so a method that runs a copy of its own, however close, fails here. It also
 /// owns Lite's own census: the text carries the per-plan provenance shape rather than the old hash-folded
@@ -53,13 +53,11 @@ public sealed class DrillDownDopProvenanceParityTests : IClassFixture<SharedDuck
 
     private static string CommonText(string name) => name switch
     {
-        nameof(DrillDownSql.TopCpuQueries) => DrillDownSql.TopCpuQueries,
         nameof(DrillDownSql.BadActorDetail) => DrillDownSql.BadActorDetail,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "not a DrillDownSql constant"),
     };
 
     [Theory]
-    [InlineData("CPU_SQL_PERCENT", "top_cpu_queries", nameof(DrillDownSql.TopCpuQueries))]
     [InlineData("BAD_ACTOR_" + Hash, "bad_actor_query", nameof(DrillDownSql.BadActorDetail))]
     public async Task TheDrillDown_RunsTheCommonText_AsTheArchivePlanRewritesIt(string factKey, string drillDown, string constant)
     {
@@ -99,7 +97,6 @@ public sealed class DrillDownDopProvenanceParityTests : IClassFixture<SharedDuck
     }
 
     [Theory]
-    [InlineData(nameof(DrillDownSql.TopCpuQueries))]
     [InlineData(nameof(DrillDownSql.BadActorDetail))]
     public void TheDrillDownSql_CarriesThePerPlanProvenanceShape_NotTheHashFoldedMaximum(string constant)
     {

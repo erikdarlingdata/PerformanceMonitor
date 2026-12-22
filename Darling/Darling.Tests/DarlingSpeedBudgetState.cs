@@ -713,6 +713,10 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         return ordered;
     }
 
+    /// <summary>How often and how long a refresh waits for the view's own refresh job to end: ten minutes in all (#11715).</summary>
+    private const int ConcurrentRefreshAttempts = 300;
+    private static readonly TimeSpan ConcurrentRefreshWait = TimeSpan.FromSeconds(2);
+
     /// <summary>
     /// Refreshes every continuous aggregate up to its refresh policy's <c>end_offset</c> before <paramref name="nowUtc"/>, the window the
     /// service's job refreshes at that time. The start is open: only the regions the day's inserts invalidated are rebuilt.
@@ -737,9 +741,21 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         foreach (var view in RefreshOrder(ends.Keys))
         {
-            await using var refresh = new NpgsqlCommand(
-                $"CALL refresh_continuous_aggregate('{PgSchemaGenerator.CollectSchema}.{view}', NULL, '{ends[view]}'::timestamp)", connection) { CommandTimeout = 0 };
-            await refresh.ExecuteNonQueryAsync(ct);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await using var refresh = new NpgsqlCommand(
+                        $"CALL refresh_continuous_aggregate('{PgSchemaGenerator.CollectSchema}.{view}', NULL, '{ends[view]}'::timestamp)", connection) { CommandTimeout = 0 };
+                    await refresh.ExecuteNonQueryAsync(ct);
+                    break;
+                }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && attempt < ConcurrentRefreshAttempts)
+                {
+                    /* #11715: the view's own refresh job is running (55P03). The job covers its policy window only, so this refresh still has to run after it. */
+                    await Task.Delay(ConcurrentRefreshWait, ct);
+                }
+            }
         }
     }
 
@@ -821,6 +837,19 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         {
             var tick = await PgIoStatsHourlyBuilder.RunTickAsync(source, endUtc, _logger, ct);
             return tick.Deferred > 0 && tick.Built > 0;
+        });
+        /* #12181: the stored text stamp first, as the service runs it: a seeded server has no done key, so the rollup holds its older hours (Held, not Deferred,
+           so the loop below would end after one tick without them) until the stamp writes the key. The seed's text rows are already stamped, so this writes keys only. */
+        await LoopAsync("pg_statement_text_stamp", async () =>
+        {
+            var tick = await PgStatementTextStamp.RunTickAsync(source, _logger, ct);
+            return tick.Left > 0;
+        });
+        await LoopAsync("pg_statement_fingerprint_hourly", async () =>
+        {
+            /* #12181: the repair pass rebuilds hours already built and reports what it has left, so the loop also runs until no repair is left. */
+            var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(source, endUtc, _logger, ct);
+            return (tick.Deferred > 0 && tick.Built > 0) || tick.RepairLeft > 0;
         });
         await LoopAsync("plan_regression_daily", async () =>
         {

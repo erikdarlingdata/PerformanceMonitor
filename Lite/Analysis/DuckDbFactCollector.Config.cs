@@ -14,9 +14,8 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// Collects server configuration settings relevant to analysis.
-    /// These become facts that amplifiers and the config audit tool can reference
-    /// to make recommendations specific (e.g., "your CTFP is 50" vs "check CTFP").
+    /// Collects server configuration settings as facts that amplifiers and the config audit tool can cite
+    /// (e.g. "your CTFP is 50" vs "check CTFP").
     /// </summary>
     private async Task CollectServerConfigFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -253,11 +252,10 @@ AND database_name NOT IN ('master', 'msdb', 'model', 'tempdb', 'rdsadmin')";
     }
 
     /// <summary>
-    /// #7675: ONE <c>QUERY_STORE_ERROR</c> fact when the newest <c>query_store_health</c> capture holds a database whose actual state is
-    /// <c>ERROR</c>: the store stopped on an internal error, so its newest rows are old and nothing else in the analysis says so. The
-    /// capture is read whatever the window, as the <c>DB_CONFIG</c> fact's is. <c>read_write_count</c> counts the databases that WANT to
-    /// record (desired state READ_WRITE), which the scorer ranks above a store that was turned OFF and then errored; the database names ride
-    /// <see cref="Fact.ObjectName"/>. The same shape, key and metadata in Lite and Darling.
+    /// #7675: one <c>QUERY_STORE_ERROR</c> fact when the newest <c>query_store_health</c> capture holds a database whose actual state is
+    /// <c>ERROR</c>, since nothing else in the analysis says its newest rows are old. The capture is read whatever the window, as the
+    /// <c>DB_CONFIG</c> fact's is. <c>read_write_count</c> counts databases that want to record (desired state READ_WRITE), which the scorer ranks
+    /// above a store turned OFF that then errored. Database names ride <see cref="Fact.ObjectName"/>. Same shape in Lite and Darling.
     /// </summary>
     private async Task AddQueryStoreErrorFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -319,7 +317,7 @@ ORDER BY database_name";
         try
         {
             /* #7256: Reads the hot table alone when the trace_flags archive holds nothing at or after the lookback start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("trace_flags", "capture_time", context.LatestValueStartFor("trace_flags"), context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.TraceFlags, context.LatestValueStartFor("trace_flags"), context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);

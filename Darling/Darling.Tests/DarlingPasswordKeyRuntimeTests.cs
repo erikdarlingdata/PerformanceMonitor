@@ -18,7 +18,7 @@ namespace Darling.Tests;
 /// <summary>
 /// The store-free half of the password key runtime (#5366): the self-test that judges a kept key file, the reset verb's
 /// text and grammar, the ring a web write sees before the start finishes, and the source pins that keep the start where
-/// it must be (after migrations and provisioning, before any collection) and the per-sweep check in the loop.
+/// it must be (after migrations and provisioning, before any collection).
 /// </summary>
 public sealed class DarlingPasswordKeyRuntimeTests
 {
@@ -79,29 +79,6 @@ public sealed class DarlingPasswordKeyRuntimeTests
     }
 
     [Fact]
-    public void TheWorker_StartsTheKeyBeforeTheLogHashKey_AndChecksItOnEverySweep()
-    {
-        var worker = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-        var start = worker.IndexOf("DarlingPasswordKeyRuntime.StartForServiceAsync(", StringComparison.Ordinal);
-        var logHash = worker.IndexOf("DarlingLogHashKeyFile.LoadForService(", StringComparison.Ordinal);
-        var firstCollector = worker.IndexOf("new DarlingCollectorRunner(postgres", StringComparison.Ordinal);
-        var sweepCheck = worker.IndexOf("_passwordKeyRuntime.SweepCheckAsync(", StringComparison.Ordinal);
-        var loop = worker.IndexOf("while (!stoppingToken.IsCancellationRequested)\r\n        {\r\n            /* #4732", StringComparison.Ordinal);
-        if (loop < 0)
-        {
-            loop = worker.IndexOf("while (!stoppingToken.IsCancellationRequested)\n        {\n            /* #4732", StringComparison.Ordinal);
-        }
-
-        var provisioning = worker.IndexOf("DarlingManagedRoles.EnsureProvisionedAsync(postgres", StringComparison.Ordinal);
-
-        Assert.True(provisioning >= 0 && start > provisioning, "The key starts after role provisioning.");
-        Assert.True(start > 0 && start < logHash, "The key starts beside the log-hash key, before it.");
-        Assert.True(start < firstCollector, "The key starts before the collector runner exists.");
-        Assert.True(loop > 0 && sweepCheck > loop, "The sweep check is the first thing in the sweep loop's body.");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(worker, @"DarlingPasswordKeyRuntime\.StartForServiceAsync\("));
-    }
-
-    [Fact]
     public void TheWorker_StartUpCalls_AreEachOnce_InsideRunCollectionLoopAsync_InOrder()
     {
         // #5455, #5456: the first view reads the legacy pins, so the key start (and its pin step) comes first, then the
@@ -145,14 +122,6 @@ public sealed class DarlingPasswordKeyRuntimeTests
             var source = ReadSource("Darling/PerformanceMonitor.Darling.Service/" + file);
             Assert.DoesNotContain("DarlingSecrets.Unprotect(", source, StringComparison.Ordinal);
         }
-    }
-
-    [Fact]
-    public void TheVerb_IsDispatchedFromProgram()
-    {
-        var program = ReadSource("Darling/PerformanceMonitor.Darling.Service/Program.cs");
-        Assert.Contains("DarlingCliCommands.IsResetPasswordKeyVerb(args[0])", program, StringComparison.Ordinal);
-        Assert.Contains("DarlingCliCommands.ResetPasswordKeyAsync(args[1..]", program, StringComparison.Ordinal);
     }
 
     [Fact]

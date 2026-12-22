@@ -712,6 +712,7 @@ Object.assign(scenarios, {
       get_cpu_utilization: ["samples", rows("sample_time")],
       get_wait_trend: ["trend", rows("time")],
       get_lock_wait_trend: ["trend", rows("collection_time")],
+      get_pg_connection_trend: ["points", rows("collection_time")],
       get_health_parser_system_health: ["entries", rows("event_time")],
       get_query_heatmap: ["cells", rows("time_bucket")],
       get_memory_pressure_events: ["events", rows("sample_time")],

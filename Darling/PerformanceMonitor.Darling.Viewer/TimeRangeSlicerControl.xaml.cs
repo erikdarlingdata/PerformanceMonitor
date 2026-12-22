@@ -21,15 +21,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Blocking tab's UTC-based time-range slicer — copied verbatim from Lite's
-/// <c>TimeRangeSlicerControl</c> (W1e copy-parity; the viewer owns its own copy, Lite/Dashboard are
-/// untouched). Its bucket timestamps are UTC (matching the Darling store's naive-UTC collection_time),
-/// so <see cref="SelectionStartUtc"/>/<see cref="SelectionEndUtc"/> and the <see cref="RangeChanged"/>
-/// payload are UTC and flow straight into the viewer's naive-UTC reads with no clock conversion. The
-/// only deviation from Lite is the axis labels: Lite's per-server tick words become
-/// <see cref="ViewerTimeHelper.ForDisplay"/> (the viewer's mode-aware Server/Local/UTC text conversion). The range
-/// caption is worded exactly as Lite's is (#4766): <see cref="DisplayZone.Format"/> in the current display zone, so
-/// the two instants of a repeated autumn hour differ by their UTC offset.
+/// The Blocking tab's UTC time-range slicer, copied from Lite's <c>TimeRangeSlicerControl</c>. Bucket timestamps and the
+/// <see cref="RangeChanged"/> payload are UTC, matching the store's naive-UTC collection_time. Axis labels use
+/// <see cref="ViewerTimeHelper.ForDisplay"/>, and the range caption uses <see cref="DisplayZone.Format"/> so the two
+/// instants of a repeated autumn hour differ by UTC offset (#4766).
 /// </summary>
 public partial class TimeRangeSlicerControl : UserControl
 {
@@ -118,12 +113,9 @@ public partial class TimeRangeSlicerControl : UserControl
     }
 
     /// <summary>
-    /// Loads slicer data. All timestamps must be UTC.
-    /// requestedStartUtc/requestedEndUtc define the full time window so the slicer
-    /// shows the correct span even when data is sparse. Empty hours get zero-value buckets.
-    /// Selection defaults to the full range (no filtering until user interacts). A narrowed selection survives a reload
-    /// (<see cref="SlicerReloadSelection.Carry"/>) and is sent to the host again through <see cref="RangeChanged"/>, so the grid,
-    /// which the host loaded for the whole window, reads the range the highlight shows.
+    /// Loads slicer data. All timestamps must be UTC. The requested start and end set the span even when data is sparse.
+    /// A narrowed selection survives a reload (<see cref="SlicerReloadSelection.Carry"/>) and is raised again through
+    /// <see cref="RangeChanged"/>, because the host loaded the grid for the whole window.
     /// </summary>
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
         DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60)
@@ -167,9 +159,8 @@ public partial class TimeRangeSlicerControl : UserControl
     }
 
     /// <summary>
-    /// The window came back empty (Lite click-through F15): drops the previous window's bars and selection and says so over the
-    /// chart area only. The text is drawn on the canvas, so it never sits over the Time Range toggle or the quick-range chips,
-    /// and it is hidden with the canvas when the user collapses the slicer.
+    /// The window came back empty: clears the bars and selection and draws <paramref name="text"/> on the canvas only,
+    /// so it never covers the Time Range toggle or the quick-range chips.
     /// </summary>
     public void ShowEmpty(string text)
     {
@@ -323,11 +314,9 @@ public partial class TimeRangeSlicerControl : UserControl
     }
 
     /// <summary>
-    /// The labels along the time axis (#4766, #8224): one at every whole wall-clock multiple of a step in <paramref name="zone"/>
-    /// between the two instants (both ends inclusive), each as the instant it sits at and its wall time as "MM/dd HH:mm". The step
-    /// is the finest one the chart axes use that leaves at most <paramref name="widthPx"/> / <paramref name="minSpacingPx"/> labels
-    /// across the span (two at the least), so the labels sit on whole hours of the zone rather than at even fractions of a span that
-    /// starts wherever the data does. The same rule as Lite's slicer. Pure: it reads no control state.
+    /// Time-axis labels (#4766, #8224): one at each whole wall-clock multiple of a step in <paramref name="zone"/> between the
+    /// two instants, inclusive, as (instant, "MM/dd HH:mm"). The step is the finest the axes use that leaves at most
+    /// <paramref name="widthPx"/> / <paramref name="minSpacingPx"/> labels (two at least). Same rule as Lite. Pure.
     /// </summary>
     internal static IReadOnlyList<(DateTime Utc, string Text)> SlicerLabels(
         DateTime startUtc, DateTime endUtc, double widthPx, double minSpacingPx, TimeZoneInfo zone)
@@ -708,10 +697,9 @@ public class SlicerRangeEventArgs : EventArgs
     public DateTime EndUtc { get; }
 
     /// <summary>
-    /// The start a read that places a row by an instant takes. Those reads take (start, end], and the first selected bar counts a
-    /// row stamped exactly on its left edge, so this is one microsecond (the store's resolution) before <see cref="StartUtc"/>:
-    /// the grid then holds every row the selected bars count. A range that begins at the loaded window's start keeps that start,
-    /// because the bars and the grid's own load read that same (start, end] window and neither holds a row on it.
+    /// The start for reads that place a row by an instant. Those read (start, end] and the first selected bar counts a row
+    /// stamped on its left edge, so this is one microsecond before <see cref="StartUtc"/>. A range beginning at the loaded
+    /// window's start keeps that start, since neither the bars nor the grid hold a row on it.
     /// </summary>
     public DateTime ReadStartUtc { get; }
 

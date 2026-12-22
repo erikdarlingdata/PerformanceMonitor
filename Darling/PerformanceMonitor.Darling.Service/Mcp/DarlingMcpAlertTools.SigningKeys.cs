@@ -27,15 +27,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// <c>generate_webhook_signing_key</c> and <c>remove_webhook_signing_key</c> (#6394): the generic webhook signing key of the default
-/// destination (Settings > Notifications) or of one route, which the Viewer makes and removes in its key block. A key is made here, in the
-/// service, with <see cref="WebhookSigning.NewKey"/>, sealed for the destination's saved URL and proxy the way the Viewer seals it, and
-/// stored through the store's <c>config.set_webhook_signing_key</c> function: the <c>mcp</c> login holds no read or write on a key column.
-/// The saved URL and proxy are read through the service's own store connection (<see cref="StoreOwnerSource"/>), as the plan force tools
-/// read a server's login, so the <c>mcp</c> role has no function that returns the destination.
-/// The answer to a generate carries the new key once and never a stored key, and only over TLS or to a local caller; a second generate
-/// inside the 7 day changeover of the first needs <c>replace_pending_rotation</c>. A remove clears the key, the previous key and the window.
-/// Both tools are in <see cref="DarlingMcpWritePolicy.WriteTools"/> (served only with <c>mcp.allowWrites</c> and a token) and in
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
+/// destination (Settings > Notifications) or of one route. A key is made in the service with <see cref="WebhookSigning.NewKey"/>, sealed for
+/// the saved URL and proxy as the Viewer does, and stored through <c>config.set_webhook_signing_key</c>, because the <c>mcp</c> login
+/// holds no access to a key column. The saved URL and proxy are read through <see cref="StoreOwnerSource"/> so the <c>mcp</c> role
+/// has no function that returns the destination.
+/// A generate answers with the new key once, only over TLS or to a local caller. A second generate inside the 7 day changeover of the
+/// first needs <c>replace_pending_rotation</c>. A remove clears the key, the previous key and the window.
+/// Both tools are in <see cref="DarlingMcpWritePolicy.WriteTools"/> and <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
 /// </summary>
 public sealed partial class DarlingMcpAlertTools
 {

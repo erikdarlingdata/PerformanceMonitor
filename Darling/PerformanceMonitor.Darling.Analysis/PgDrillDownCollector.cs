@@ -20,43 +20,12 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Enriches findings with drill-down data from Darling's Postgres store — Lite's
-/// <c>DrillDownCollector</c> ported method-for-method (Phase-5 analysis slice AN3): the same
-/// enrichment dispatch (story-path keys → collectors, the D7/WS3/WS4 cheap-config drill-downs
-/// running below the 0.5 display gate, the expensive collectors behind it), the same drill-down
-/// dictionary keys and row shapes, the same per-finding catch-and-keep error posture, and the
-/// same partial-file split (Blocking / Config / Plans / Queries / Storage). Lite's analysis SQL
-/// was deliberately written in the PG-shared dialect and the V4 passthrough <c>v_&lt;table&gt;</c>
-/// views exist so these queries can run VERBATIM, and most do. Where a query differs from Lite's, its own
-/// comment says why (for example, the parameter-sensitivity drill-down resolves statement text in a second
-/// read by digest).
-///
-/// <para>
-/// The documented PG-port deviations that do not touch a query's text (the PgFactCollector
-/// AN2a conventions):
-/// <list type="bullet">
-/// <item><description>/* PG port: Lite wraps every read in <c>_duckDb.AcquireReadLock()</c> —
-/// DuckDB is a single-writer embedded file and Lite serializes readers against the writer.
-/// Postgres is MVCC; no read lock exists or is needed, so the lock line is dropped from every
-/// method. */</description></item>
-/// <item><description>/* PG port: parameters bind positionally as <c>$N</c> exactly like Lite's
-/// DuckDB SQL already did, via Npgsql's positional <c>AddWithValue</c>; every
-/// <see cref="DateTime"/> is bound naive-UTC Kind-Unspecified — the PgCollectorRowWriter
-/// discipline, because Npgsql 6+ maps Kind-Utc to <c>timestamptz</c> and rejects it against the
-/// store's naive <c>timestamp</c> columns. AnalysisContext times are used as-is (host-UTC window
-/// semantics — no offset math). */</description></item>
-/// <item><description>/* PG port: Lite logs enrichment failures through its static
-/// <c>AppLogger</c>; Darling injects an optional <see cref="ILogger"/> (the PgFindingStore
-/// convention) — same message, same don't-null-out posture. */</description></item>
-/// <item><description>/* PG port: the SQL moves from inline literals to <c>public const</c>
-/// fields (text unchanged) so Darling.Tests can pin the dialect ungated — the
-/// PgFindingStore/PgFactCollector convention. */</description></item>
-/// </list>
-/// No query uses <c>NOW()</c>/<c>CURRENT_TIMESTAMP</c> (every window bound is a parameter), no
-/// <c>QUALIFY</c> appears, and the one <c>any_value()</c> use (the plan-regression drill-down,
-/// same as the fact collector's plan-regression detector) is standard SQL:2023, in Postgres
-/// since 16 (the product's minimum PG is 16) — all pinned by the AN3 tests.
-/// </para>
+/// Adds drill-down data to findings from Darling's Postgres store: Lite's <c>DrillDownCollector</c> with the same dispatch, keys,
+/// row shapes and per-finding catch-and-keep. Most queries run Lite's SQL verbatim over the <c>v_&lt;table&gt;</c> views, and one that
+/// differs says why in its own comment.
+/// <para>Parameters are positional <c>$N</c>, and every <see cref="DateTime"/> binds naive UTC (Kind Unspecified), as Npgsql rejects
+/// Kind Utc against <c>timestamp</c> columns. No read lock (MVCC). SQL is in <c>public const</c> fields so tests can pin the dialect.
+/// The one <c>any_value()</c> needs PostgreSQL 16, the product's minimum.</para>
 /// </summary>
 public sealed partial class PgDrillDownCollector : IDrillDownCollector
 {
@@ -65,10 +34,8 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     private readonly ILogger? _logger;
 
     /// <summary>
-    /// #4535: the plan analyzer's per-rule config (darling.json's optional "analyzer" section).
-    /// Same optional-and-defaulted pattern as <see cref="_planFetcher"/>/<see cref="_logger"/>: a
-    /// caller that constructs this collector without one gets <c>AnalyzerConfig.Default</c> —
-    /// today's behavior, byte-for-byte.
+    /// #4535: the plan analyzer's per-rule config (darling.json's optional "analyzer" section). A caller that constructs this
+    /// collector without one gets <c>AnalyzerConfig.Default</c>.
     /// </summary>
     private readonly PerformanceMonitor.PlanAnalysis.AnalyzerConfig _analyzerConfig;
 
@@ -85,18 +52,11 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     }
 
     /// <summary>
-    /// #3648: the same per-plan <c>max_dop</c> provenance as <see cref="TopCpuQueriesSql"/> (see the essay there). This
-    /// read is one hash, unfiltered by CPU spent, so the newest-plan tie-break (compile time, then CPU spent) is what
-    /// separates a stale parallel plan still sitting in the cache from the serial one doing the work at the same
-    /// <c>collection_time</c>. The text is <see cref="DrillDownSql.BadActorDetail"/>, the one read both apps run, with one
-    /// change (#11735): the text pick, the greatest <c>query_text</c> among the pair's rows at its newest time, compares
-    /// <c>COLLATE "C"</c> so a tie at that time goes to the greatest text in code point order (UTF-8 byte order), as DuckDB's
-    /// <c>MAX</c> does for Lite, and not in the order of the database's collation. DuckDB has no <c>"C"</c> collation, which is
-    /// why the shared text cannot carry it. A static field, declared here before <see cref="AllSql"/> because static
-    /// initializers of a partial class run in textual order within one file and in no defined order across files.
-    /// <para>#8317: <c>$5</c> is the finding's database, so when one hash runs in several databases the row
-    /// described is the one the fact was scored on. A finding that carries no database sends an empty
-    /// <c>$5</c> and gets the database that spent the most CPU on the hash.</para>
+    /// <see cref="DrillDownSql.BadActorDetail"/>, the read both apps run, with one change (#11735): the text pick compares
+    /// <c>COLLATE "C"</c> so ties go to code point order like Lite's DuckDB <c>MAX</c> (DuckDB has no <c>"C"</c> collation).
+    /// The newest-plan tie-break (#3648) separates a stale parallel plan in cache from the serial one doing the work.
+    /// Declared before <see cref="AllSql"/>: static initializers of a partial class run in textual order within one file only.
+    /// <para>#8317: <c>$5</c> is the finding's database. Empty picks the database that spent the most CPU.</para>
     /// </summary>
     public static readonly string BadActorDetailSql = WithCodePointTextPick(DrillDownSql.BadActorDetail);
 
@@ -109,12 +69,9 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     }
 
     /// <summary>
-    /// Every query this collector executes, for the ungated dialect/hygiene pins in
-    /// Darling.Tests (no QUALIFY, no bare NOW()/CURRENT_TIMESTAMP, no read_parquet, $N
-    /// positional parameters only, and every FROM/JOIN target resolves to a V4 passthrough
-    /// view or a V1/V2 table). The reconstructed-chain query shares the
-    /// <see cref="PgBlockingPairRowQuery"/> fragments with the fact collector, so the pair-row
-    /// column order and the SPID-0 phantom filter cannot drift between the two consumers.
+    /// Every query this collector executes, for the ungated dialect and hygiene pins in Darling.Tests. The reconstructed-chain query
+    /// shares the <see cref="PgBlockingPairRowQuery"/> fragments with the fact collector, so the column order and the SPID-0 phantom
+    /// filter cannot drift.
     /// </summary>
     public static IReadOnlyList<string> AllSql { get; } = new[]
     {
@@ -152,19 +109,12 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
         EnrichEachAsync(findings, context, EnrichFindingAsync);
 
     /// <summary>
-    /// Runs the drill-down of each finding and stops at the pass's <see cref="AnalysisContext.DrillDownDeadline"/> when it
-    /// carries one (#9879). Over a long window one finding's drill-down reads can take longer than every stage before them.
-    ///
-    /// <para>With a deadline (an on-demand pass), each drill-down reads through a token that also ends at the deadline.
-    /// One that has not finished when it fires is stopped and its finding keeps no drill-down: a drill-down stopped half
-    /// way would build a remediation from half the rows. A finding not reached by then is not drilled. Either one is named
-    /// in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/> by its root fact key, in finding order, and the finding itself
-    /// stays in the pass's answer. With no deadline (the scheduled pass) every drill-down runs to its end on the pass's token.</para>
-    ///
-    /// <para>#11353: a pass whose <see cref="AnalysisContext.FamilyParallelism"/> is above 1 (an on-demand pass) runs up to that
-    /// many findings at once, at most <see cref="PgFactCollector.MaxFamilyParallelism"/>, taking the findings in order. A finding's
-    /// enrichers still run one after another and each writes only its own <see cref="AnalysisFinding.DrillDown"/>, so the answer is
-    /// the serial pass's. Width 1, the scheduled pass's, is the serial loop.</para>
+    /// Drills each finding, stopping at <see cref="AnalysisContext.DrillDownDeadline"/> when set (#9879). With a deadline, an unfinished
+    /// drill-down is stopped and the finding keeps none, since half the rows would build a wrong remediation. Findings left out are named
+    /// in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/> by root fact key, in order, and stay in the answer.
+    /// <para>#11353: <see cref="AnalysisContext.FamilyParallelism"/> runs findings at once, capped at
+    /// <see cref="PgFactCollector.MaxFamilyParallelism"/>. Each writes only its own <see cref="AnalysisFinding.DrillDown"/>, so the
+    /// answer matches the serial pass.</para>
     /// </summary>
     internal static async Task EnrichEachAsync(
         List<AnalysisFinding> findings, AnalysisContext context, Func<AnalysisFinding, AnalysisContext, Task> enrichOne)

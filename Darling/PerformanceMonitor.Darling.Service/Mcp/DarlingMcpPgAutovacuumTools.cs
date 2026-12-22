@@ -16,23 +16,17 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for autovacuum health, paired with the <c>pg_autovacuum_stats</c> collector — and, since
-/// #3603, with the <c>autovacuum</c> family of <c>pg_log_events</c>, which is where each run's COST lives.
-///
-/// <para><b>Two sources, one page, by design.</b> <c>pg_stat_user_tables</c> says whether autovacuum is
-/// keeping up: dead tuples against the table's own threshold, last-run stamps, run counts. It cannot say
-/// what a run cost — that a hot table's every run takes forty minutes of I/O landing in the business peak
-/// is invisible in a catalog that records only that it ran. The completion report <c>log_autovacuum_min_duration</c>
-/// writes (and, on PostgreSQL 19 and later, <c>log_autoanalyze_min_duration</c> for automatic analyze runs) carries exactly that (duration, pages and tuples removed, buffers read and dirtied, WAL), and the
-/// log-event pipeline lifts it into columns (V130). This tool sets the two beside each other per table, so
-/// "is it keeping up" and "what does it cost when it does" answer from one read, and the recommendation to
-/// change a table's cost limit or naptime has the run history as its evidence rather than folklore.</para>
+/// The MCP surface for autovacuum health, from the <c>pg_autovacuum_stats</c> collector and the <c>autovacuum</c> family of <c>pg_log_events</c> (#3603).
+/// <para><c>pg_stat_user_tables</c> says whether autovacuum keeps up but not what a run cost. The completion report that
+/// <c>log_autovacuum_min_duration</c> writes carries the cost, so this tool sets the two beside each other per table.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgAutovacuumTools
@@ -44,15 +38,9 @@ public sealed class DarlingMcpPgAutovacuumTools
     internal const int RunsShownPerTable = 5;
 
     /// <summary>
-    /// Classifies a table by how far past its OWN threshold it is, not by its dead-tuple count. The same
-    /// count is routine on a large table and urgent on a small one, so the ratio is the only comparable
-    /// figure — and whether the pile is growing separates autovacuum losing a race from autovacuum not
-    /// running at all.
-    /// <para>The ratio handed in is the WORSE of the dead-tuple and insert-only ratios — the same GREATEST
-    /// the read ranks by. Classifying from the dead ratio alone let the #1-ranked table, an append-only
-    /// one far past its INSERT threshold, carry severity "ok" (#3534).</para>
-    /// <para>Growth is nullable because a one-sample window cannot measure it: null never escalates, and
-    /// never reads as "flat" either.</para>
+    /// Classifies a table by how far past its OWN threshold it is, not by dead-tuple count, and whether the pile is growing.
+    /// <para>The ratio is the WORSE of the dead-tuple and insert-only ratios, the same GREATEST the read ranks by (#3534).</para>
+    /// <para>Growth is nullable because a one-sample window cannot measure it: null never escalates and never reads as flat.</para>
     /// </summary>
     internal static string Classify(bool autovacuumDisabled, double? thresholdRatio, bool? deadTuplesGrowing)
     {
@@ -82,7 +70,7 @@ public sealed class DarlingMcpPgAutovacuumTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_autovacuum_health"), Description("Gets PostgreSQL per-table autovacuum health, ranked by how far past EACH TABLE'S OWN threshold it is, honoring per-table reloptions overrides. Flags autovacuum-disabled tables and the analyze backlog. recent_runs carries what each run COST, from log_autovacuum_min_duration; null means no run event in the window, and a null field inside a run means that version never printed the clause, never zero. autovacuum_disabled_count/past_threshold_count/growing_count count only the page, not the whole server. Empty is a genuine all-clear: only tables with pending work are recorded at all. <<GUIDE>> Gets PostgreSQL per-table autovacuum health: which tables are behind on vacuum or analyze, ranked by how far past each table's OWN trigger threshold it is. This ratio is the point of the tool - a dead-tuple count alone is not actionable, because autovacuum fires at autovacuum_vacuum_threshold + scale_factor * reltuples, so 500,000 dead tuples is routine on a 50-million-row table and urgent on a 10,000-row one. Thresholds honour per-table reloptions overrides, not just the server settings, since ALTER TABLE SET (autovacuum_*) is common on exactly the big hot tables where the global default is wrong. Also reports tables with autovacuum switched off entirely, whether dead tuples are still growing (autovacuum losing a race) or flat (autovacuum blocked or not running), and the analyze backlog that drives bad row estimates. Each table also carries recent_runs - what its automatic vacuums and analyzes COST, from the completion reports the log-event pipeline stores (log_autovacuum_min_duration writes the vacuum reports, and on PostgreSQL 19 and later log_autoanalyze_min_duration writes the analyze reports; below 19 log_autovacuum_min_duration writes both) (pg_log_events, family autovacuum): per run the duration_ms, pages_removed / pages_remaining, tuples_removed / tuples_remaining, buffer_hits / buffer_misses / buffer_dirtied (read_mb / written_mb at the default 8 kB block), wal_records / wal_bytes, plus window aggregates (runs_counted, vacuum_runs, analyze_runs, total_duration_ms, max_duration_ms, total_read_mb, total_wal_bytes) over the newest 25 runs in the window with the newest 5 shown - so 'is it keeping up' (the catalog half) and 'what does each run cost' (the log half) answer from one place, and a table that is green here but takes forty minutes of I/O per run in the business peak is visible. recent_runs is null for a table with no run event in the window: the target's log_autovacuum_min_duration (or, for analyze runs on PostgreSQL 19 and later, log_autoanalyze_min_duration) is -1 (off) or above the runs' durations, the log is not being read (get_pg_plan_capture_readiness judges readability), or the table simply did not run - run_history_note says which of those this read can tell. A null figure INSIDE a run means that PostgreSQL version did not print the clause on that line (an analyze has no pages or tuples; 16/17 print no WAL clause on an analyze), never zero. Works on any PostgreSQL target; collected per database. This is what bounds the page - read truncated to know whether the server held more tables with pending work than were returned; it is observed by fetching one row past this cap, never inferred from a full page.")]
+    [McpServerTool(Name = "get_pg_autovacuum_health"), Description("Gets PostgreSQL per-table autovacuum health, ranked by how far past EACH TABLE'S OWN threshold it is, honoring per-table reloptions overrides. Flags autovacuum-disabled tables and the analyze backlog. recent_runs carries what each run COST, from log_autovacuum_min_duration; null means no run event in the window, and a null field inside a run means that version never printed the clause, never zero. autovacuum_disabled_count/past_threshold_count/growing_count count only the page, not the whole server. Empty is a genuine all-clear: only tables with pending work are recorded at all. <<GUIDE>> A null insert_vacuum_threshold beside an inserts_since_vacuum figure means insert-triggered vacuums are off (-1). recommendations is advice with the statement to run, never run by the product: per-table ALTER TABLE ... SET (autovacuum_*) for a table of 10,000 live rows or more that was over its own trigger in 3 samples, VACUUM (FREEZE, VERBOSE) for a table past 80% of autovacuum_freeze_max_age, autovacuum_max_workers and cost limit when every worker slot was busy, and an index phase flag from the worker progress samples. Each item names its basis and numbers, and the section says the thresholds are not yet checked on very large tables. Gets PostgreSQL per-table autovacuum health: which tables are behind on vacuum or analyze, ranked by how far past each table's OWN trigger threshold it is. This ratio is the point of the tool - a dead-tuple count alone is not actionable, because autovacuum fires at autovacuum_vacuum_threshold + scale_factor * reltuples, so 500,000 dead tuples is routine on a 50-million-row table and urgent on a 10,000-row one. Thresholds honour per-table reloptions overrides, not just the server settings, since ALTER TABLE SET (autovacuum_*) is common on exactly the big hot tables where the global default is wrong. Also reports tables with autovacuum switched off entirely, whether dead tuples are still growing (autovacuum losing a race) or flat (autovacuum blocked or not running), and the analyze backlog that drives bad row estimates. Each table also carries recent_runs - what its automatic vacuums and analyzes COST, from the completion reports the log-event pipeline stores (log_autovacuum_min_duration writes the vacuum reports, and on PostgreSQL 19 and later log_autoanalyze_min_duration writes the analyze reports; below 19 log_autovacuum_min_duration writes both) (pg_log_events, family autovacuum): per run the duration_ms, pages_removed / pages_remaining, tuples_removed / tuples_remaining, buffer_hits / buffer_misses / buffer_dirtied (read_mb / written_mb at the default 8 kB block), wal_records / wal_bytes, plus window aggregates (runs_counted, vacuum_runs, analyze_runs, total_duration_ms, max_duration_ms, total_read_mb, total_wal_bytes) over the newest 25 runs in the window with the newest 5 shown - so 'is it keeping up' (the catalog half) and 'what does each run cost' (the log half) answer from one place, and a table that is green here but takes forty minutes of I/O per run in the business peak is visible. recent_runs is null for a table with no run event in the window: the target's log_autovacuum_min_duration (or, for analyze runs on PostgreSQL 19 and later, log_autoanalyze_min_duration) is -1 (off) or above the runs' durations, the log is not being read (get_pg_plan_capture_readiness judges readability), or the table simply did not run - run_history_note says which of those this read can tell. A null figure INSIDE a run means that PostgreSQL version did not print the clause on that line (an analyze has no pages or tuples; 16/17 print no WAL clause on an analyze), never zero. Works on any PostgreSQL target; collected per database. This is what bounds the page - read truncated to know whether the server held more tables with pending work than were returned; it is observed by fetching one row past this cap, never inferred from a full page.")]
     public static async Task<string> GetPgAutovacuumHealth(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -120,7 +108,7 @@ public sealed class DarlingMcpPgAutovacuumTools
             {
                 database = r.DatabaseName,
                 table = $"{r.SchemaName}.{r.TableName}",
-                last_measured_at = r.MeasuredAt,
+                last_measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 last_dead_tuples = r.DeadTuples,
             }).ToList();
             var clearedNote = cleared.Count == 0
@@ -201,9 +189,9 @@ public sealed class DarlingMcpPgAutovacuumTools
                 double? analyzeRatio = r.AnalyzeThreshold > 0
                     ? Math.Round((double)r.ModsSinceAnalyze / r.AnalyzeThreshold, 2)
                     : null;
-                /* The insert-side twin, mirroring the read's ORDER BY CASE: the -1 sentinel (a major
-                   without autovacuum_vacuum_insert_threshold, or an unreadable inserts figure) produces
-                   no ratio rather than a negative one. */
+                /* The insert-side twin, mirroring the read's ORDER BY CASE: the -1 sentinel (insert vacuums
+                   turned off, a major without the rule, or an unreadable inserts figure) produces no ratio
+                   rather than a negative one. */
                 double? insertRatio = r.InsertVacuumThreshold > 0 && r.InsertsSinceVacuum >= 0
                     ? Math.Round((double)r.InsertsSinceVacuum / r.InsertVacuumThreshold, 2)
                     : null;
@@ -231,7 +219,7 @@ public sealed class DarlingMcpPgAutovacuumTools
                     dead_tuple_change = growing is null ? null : (long?)(r.DeadTuples - r.FirstDeadTuples),
                     /* The window the growth claim is measured over, so a caller can see how much history
                        stands behind it — and that null growth means one sample, not missing data. */
-                    first_seen_at = r.FirstSeenAt,
+                    first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
                     live_tuples = r.LiveTuples,
                     /* The analyze half. Stale statistics produce bad row estimates and bad plans, which is
                        a different symptom from bloat and gets missed because both come from one process. */
@@ -248,15 +236,15 @@ public sealed class DarlingMcpPgAutovacuumTools
                     autovacuum_disabled = r.AutovacuumDisabled,
                     total_bytes = r.TotalBytes >= 0 ? r.TotalBytes : (long?)null,
                     total_gb = r.TotalBytes >= 0 ? Math.Round(r.TotalBytes / 1024.0 / 1024.0 / 1024.0, 2) : (double?)null,
-                    last_autovacuum = r.LastAutovacuum,
-                    last_vacuum = r.LastVacuum,
-                    last_autoanalyze = r.LastAutoanalyze,
-                    last_analyze = r.LastAnalyze,
+                    last_autovacuum = McpHelpers.FormatUtcInstant(r.LastAutovacuum),
+                    last_vacuum = McpHelpers.FormatUtcInstant(r.LastVacuum),
+                    last_autoanalyze = McpHelpers.FormatUtcInstant(r.LastAutoanalyze),
+                    last_analyze = McpHelpers.FormatUtcInstant(r.LastAnalyze),
                     autovacuum_count = r.AutovacuumCount,
                     /* Never autovacuumed AND past threshold is the strongest single signal that something
                        is preventing it, rather than that it has not got round to this table yet. */
                     never_autovacuumed = r.LastAutovacuum is null && r.AutovacuumCount == 0,
-                    measured_at = r.MeasuredAt,
+                    measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                     /* #3603: what this table's runs COST, from the log. Null when the window holds no run
                        event for it — run_history_note at the top says what that can mean. */
                     recent_runs = RecentRuns(tableRuns),
@@ -265,6 +253,10 @@ public sealed class DarlingMcpPgAutovacuumTools
             .ToList();
 
             var tablesWithRuns = tables.Count(t => t.recent_runs is not null);
+
+            /* #12362: the advice half, from the statistics views and the stored worker samples. Built after the page so a failure in it never costs the page. */
+            var recommendations = await GuardedRecommendationsAsync(
+                () => BuildRecommendationsAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), now, logger, cancellationToken), logger);
 
             /* #7010: the dead-tuple growth comparison and the run history are read over the window, so the answer names where the
                store's coverage of it starts. */
@@ -311,6 +303,7 @@ public sealed class DarlingMcpPgAutovacuumTools
                       + "collector recorded); or nothing on this page was vacuumed in the window, which for a "
                       + "table far past its threshold is itself the finding.",
                 tables,
+                recommendations,
             }, McpHelpers.JsonOptions), notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -319,14 +312,100 @@ public sealed class DarlingMcpPgAutovacuumTools
         }
     }
 
+    /// <summary>Tables the advice names at most, worst first. One more is read, so a 51st behind table is reported as <c>tables_truncated</c>.</summary>
+    internal const int RecommendationTableCap = DarlingPgVacuumAdvice.TableCap;
+
     /// <summary>
-    /// The <c>recent_runs</c> block for one table (#3603): aggregates over the runs read (newest
-    /// <see cref="RunsReadPerTable"/> in the window) and the newest <see cref="RunsShownPerTable"/> in
-    /// detail, in the same per-run shape <c>get_pg_log_events</c> publishes. Null for no runs — the
-    /// caller's note explains the null once, at the top.
-    /// <para>Sums skip null members rather than treating them as zero, and say how many runs carried the
-    /// figure: an analyze run has no tuples clause, so <c>total_tuples_removed</c> over a mixed history is
-    /// a sum over the vacuum runs and <c>runs_with_tuples</c> says so.</para>
+    /// #12362: a failure while the advice is built (a store read that throws) costs the <c>recommendations</c> section and not the page: the
+    /// section comes back marked unavailable with its reason, and the tables above it are returned as read. A cancellation still stops the call.
+    /// </summary>
+    internal static async Task<object> GuardedRecommendationsAsync(Func<Task<object>> build, ILogger? logger)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+
+        try
+        {
+            return await build();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "get_pg_autovacuum_health: the vacuum recommendations could not be built");
+            return new
+            {
+                status = "unavailable",
+                reason = "The vacuum advice could not be read from the store on this call, so no recommendations are given. The tables on this page are unaffected. Ask again, and check the service log if it repeats.",
+            };
+        }
+    }
+
+    /// <summary>
+    /// #12362 part A: the <c>recommendations</c> section. <see cref="DarlingPgVacuumAdvice"/> (shared with the Viewer, part C) reads the
+    /// samples and <see cref="PgVacuumRecommendations"/> turns them into advice. Advice only: nothing here runs.
+    /// </summary>
+    internal static async Task<object> BuildRecommendationsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken,
+        VacuumReadFailureLogGate? gate = null)
+    {
+        var section = await DarlingPgVacuumAdvice.ReadAsync(
+            postgres, serverId, start, end,
+            /* The same engine read the Viewer makes, so both decide "managed engine" alike (#12362). */
+            ct => DarlingPgVacuumAdvice.ReadEngineAsync(postgres, serverId, ct),
+            (what, ex, readFailed) => LogSkippedSource(logger, gate ?? ReadFailureGate, serverId, TimeProvider.System.GetUtcNow().UtcDateTime, what, ex, readFailed),
+            cancellationToken);
+        return RecommendationsShape(section);
+    }
+
+    private static readonly VacuumReadFailureLogGate ReadFailureGate = new();
+
+    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per <see cref="VacuumReadFailureLogGate.MinGap"/> and a debug line otherwise (#12514).</summary>
+    internal static void LogSkippedSource(
+        ILogger? logger, VacuumReadFailureLogGate gate, int serverId, DateTime nowUtc, string what, Exception ex, bool readFailed)
+    {
+        if (!readFailed)
+        {
+            logger?.LogDebug(ex, "get_pg_autovacuum_health: {What}", what);
+        }
+        else if (gate.IsDue(serverId, nowUtc))
+        {
+            logger?.LogWarning(ex, "get_pg_autovacuum_health: {What} (server {ServerId}), further failed reads for this server are not logged for a while", what, serverId);
+        }
+        else
+        {
+            logger?.LogDebug(ex, "get_pg_autovacuum_health: {What} (server {ServerId}), failed read held back by the log gate", what, serverId);
+        }
+    }
+
+    /// <summary>The <c>recommendations</c> section as the tool and the web page read it.</summary>
+    internal static object RecommendationsShape(DarlingPgVacuumAdvice.Section section)
+    {
+        var result = section.Result;
+        return new
+        {
+            basis = result.Basis,
+            progress_collected = result.ProgressCollected,
+            large_table_note = result.LargeTableNote,
+            freeze_list_note = result.FreezeListNote,
+            advice_only = "Nothing here is run by the product. Each sql is for a DBA to review and apply.",
+            count = result.Items.Count,
+            tables_truncated = section.TablesTruncated,
+            items = result.Items.Select(i => new
+            {
+                kind = i.Kind,
+                scope = i.Scope,
+                database_name = i.Database,
+                target = i.Target,
+                summary = i.Summary,
+                sql = i.Sql,
+                basis = i.Basis,
+                numbers = i.Numbers,
+            }),
+        };
+    }
+
+    /// <summary>
+    /// The <c>recent_runs</c> block for one table (#3603): aggregates over the runs read and the newest <see cref="RunsShownPerTable"/> in detail.
+    /// Null for no runs.
+    /// <para>Sums skip null members and <c>runs_with_tuples</c> says how many runs carried the figure: an analyze run has no tuples clause.</para>
     /// </summary>
     internal static object? RecentRuns(IReadOnlyList<DarlingPgLogEventReader.PgAutovacuumRunRow>? runs)
     {

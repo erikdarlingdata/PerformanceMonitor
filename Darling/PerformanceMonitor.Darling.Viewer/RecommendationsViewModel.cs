@@ -17,12 +17,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Canonical three-band severity for the viewer's Recommendations surface — the viewer-local
-/// mirror of Lite's <c>LiteRecommendationSeverity</c> (the viewer reads only the engine producer;
-/// there is no legacy critical_issues store here). The engine scores findings on a
-/// <c>double</c> (0-~2.0); that scale maps onto this enum so one list sorts and renders
-/// consistently. The ordinals are deliberately Critical &gt; Warning &gt; Info so a descending
-/// enum sort matches a descending severity sort.
+/// Three-band severity for the viewer's Recommendations surface, the mirror of Lite's <c>LiteRecommendationSeverity</c>. The
+/// engine's <c>double</c> score (0-~2.0) maps onto it. Ordinals run Critical &gt; Warning &gt; Info so a descending enum sort
+/// matches a descending severity sort.
 /// </summary>
 public enum RecommendationSeverity
 {
@@ -32,14 +29,9 @@ public enum RecommendationSeverity
 }
 
 /// <summary>
-/// Which top-level state the Recommendations surface is in. The tab swaps a single visible region
-/// per state. Mirrors Lite's <c>LiteRecommendationsState</c>, including <see cref="InsufficientData"/>:
-/// Lite reaches that state through its in-app engine call (which reads back the insufficient-data
-/// determination), whereas the Darling service runs analysis on its own cadence and PERSISTS the
-/// determination to the V19 <c>analysis_state</c> marker (<c>DarlingObservability.WriteAnalysisStateAsync</c>).
-/// The viewer reads that marker alongside the findings, so a zero-finding read on a young deployment
-/// (the engine skipped for want of its 24h history) renders <see cref="InsufficientData"/> — "still
-/// collecting" — instead of a false <see cref="Empty"/> all-clear.
+/// The top-level state of the Recommendations surface, as Lite's <c>LiteRecommendationsState</c>. The service persists
+/// insufficient data to the V19 <c>analysis_state</c> marker (<c>DarlingObservability.WriteAnalysisStateAsync</c>), so
+/// a young deployment reads <see cref="InsufficientData"/>, not a false <see cref="Empty"/>.
 /// </summary>
 public enum RecommendationsState
 {
@@ -47,17 +39,15 @@ public enum RecommendationsState
     Loading,
 
     /// <summary>
-    /// The read produced zero recommendations AND the persisted analysis-state marker says the engine
-    /// has not yet cleared its minimum-history window (the 24h data-span gate) — recommendations are not
-    /// meaningful yet, so "still collecting" is shown rather than a false all-clear.
+    /// Zero recommendations AND the persisted marker says the engine has not cleared its 24h minimum-history window, so "still
+    /// collecting" shows rather than a false all-clear.
     /// </summary>
     InsufficientData,
 
     /// <summary>
-    /// The read produced zero recommendations AND the persisted marker records a window-empty pass
-    /// (#3524/#3551): the span gate passed on lifetime history but the analysis window itself collected
-    /// zero facts — a dead collector or an unreachable target, not a healthy server, so a distinct
-    /// "collection appears broken" notice is shown, never the all-clear.
+    /// Zero recommendations AND the persisted marker records a window-empty pass (#3524/#3551): the span gate passed but the window
+    /// collected zero facts, a dead collector or unreachable target, so a "collection appears broken" notice shows, never the
+    /// all-clear.
     /// </summary>
     WindowEmpty,
 
@@ -69,18 +59,9 @@ public enum RecommendationsState
 }
 
 /// <summary>
-/// A single advise-only recommendation row — the viewer-local mirror of Lite's
-/// <see cref="PerformanceMonitorLite.Analysis.Recommendations.LiteRecommendationItem"/> shape
-/// (referenced here only in prose; the viewer does not depend on the Lite assembly). A plain DTO
-/// (no WPF dependency) built from a persisted <see cref="AnalysisFinding"/> via a
-/// <see cref="ViewerFindingRow"/>.
-///
-/// <para>
-/// The viewer is ADVISE-ONLY (Postgres reads only; SQL-side remediation is Dashboard-only per
-/// project scope). A card offers the diagnosis, copy-paste T-SQL when the persisted remediation
-/// action carries one, and an "Ask AI" MCP prompt — never an in-app Apply, and (mirroring the
-/// re-skin brief) no mute affordance (mute lives on the Alert History surface).
-/// </para>
+/// An advise-only recommendation row (the viewer does not depend on Lite), built from a persisted
+/// <see cref="AnalysisFinding"/>.
+/// <para>No in-app Apply or mute: the viewer reads Postgres only, and mute lives on Alert History.</para>
 /// </summary>
 public sealed class RecommendationItem
 {
@@ -97,37 +78,28 @@ public sealed class RecommendationItem
     public string Title { get; init; } = string.Empty;
 
     /// <summary>
-    /// Operator-facing advice prose, composed from <see cref="FactAdvice.GetComposedForFinding"/>
-    /// (remediation line + investigation line). Settable so the co-fired cross-reference can be
-    /// appended after mapping (mirrors Lite's reader).
+    /// Operator-facing advice prose from <see cref="FactAdvice.GetComposedForFinding"/> (remediation plus investigation line).
+    /// Settable so the co-fired cross-reference can be appended after mapping.
     /// </summary>
     public string? AdviceText { get; set; }
 
     /// <summary>
-    /// Copy-paste-ready T-SQL derived from the finding's PERSISTED
-    /// <see cref="AnalysisFinding.Remediation"/> action — the same read-back source the Dashboard's
-    /// RecommendationsReader uses (BuildCopyPasteFromAction). Null when the action carries no
-    /// copy-paste target. NOTE: the viewer reads persisted findings, whose ephemeral drill-down is
-    /// NOT stored, so <see cref="FactRemediation.GenerateForFinding"/> (Lite's live-path source)
-    /// returns null here; the persisted action is the authoritative copy-paste source on read.
+    /// Copy-paste-ready T-SQL from the finding's PERSISTED <see cref="AnalysisFinding.Remediation"/> action, as the Dashboard's
+    /// RecommendationsReader does (BuildCopyPasteFromAction). Null when the action carries no copy-paste target. Persisted
+    /// findings do not store the ephemeral drill-down, so <see cref="FactRemediation.GenerateForFinding"/> returns null here.
     /// </summary>
     public string? CopyPasteSql { get; init; }
 
     /// <summary>
-    /// The finding's PERSISTED remediation action (or null) — the same object <see cref="CopyPasteSql"/>
-    /// is derived from. Carried so the card can reconstruct the incident-vs-config-fix distinction the
-    /// Dashboard draws from its RecommendationSetting taxonomy (<c>RecommendationsViewModel.IsIncident</c>).
-    /// The viewer reads only engine findings (there is no legacy critical_issues RecommendationSetting
-    /// store here), so a structured standing-config action — DB_CONFIG / RCSI / FILE_AUTOGROWTH_PERCENT
-    /// — is the only signal that a finding is a config fix rather than a time-bound incident,
-    /// and it gates whether the "Open in Active Queries" deep-link is offered.
+    /// The finding's PERSISTED remediation action (or null), the source of <see cref="CopyPasteSql"/>. The viewer has no legacy
+    /// RecommendationSetting store, so a structured standing-config action (DB_CONFIG / RCSI / FILE_AUTOGROWTH_PERCENT) is the only
+    /// signal that a finding is a config fix and not a time-bound incident. It gates the "Open in Active Queries" deep-link.
     /// </summary>
     public RemediationAction? Remediation { get; init; }
 
     /// <summary>
-    /// The finding's incident id — the group key the surface collapses cards under so related
-    /// findings render as one report. Empty for findings analyzed before incident_id existed; the
-    /// view-model treats an empty id as a standalone single-card incident.
+    /// The finding's incident id, the key the surface collapses cards under. Empty for findings analyzed before incident_id
+    /// existed, which render as standalone single-card incidents.
     /// </summary>
     public string IncidentId { get; init; } = string.Empty;
 
@@ -135,9 +107,8 @@ public sealed class RecommendationItem
     public string ServerName { get; init; } = string.Empty;
 
     /// <summary>
-    /// The finding's monitored-server id (<see cref="AnalysisFinding.ServerId"/>) — drives which
-    /// per-server tab the "Open in Active Queries" deep-link opens. A real server id is never 0, so the
-    /// deep-link predicate treats 0 as "no server anchor".
+    /// The finding's monitored-server id (<see cref="AnalysisFinding.ServerId"/>), which picks the tab the "Open in Active
+    /// Queries" deep-link opens. A real id is never 0, so 0 means "no server anchor".
     /// </summary>
     public int ServerId { get; init; }
 
@@ -155,8 +126,8 @@ public sealed class RecommendationItem
 
     /// <summary>
     /// #10486: why this finding was NOT delivered to email or the webhooks, the routing gate's reason (a lone fact, no matched
-    /// co-fire check), judged by the same <see cref="PerformanceMonitor.Notifications.FindingRoutingLens"/> Lite's card uses over the finding's persisted fields.
-    /// Null when it paged, was below the notify floor, or no lens was supplied. The card shows it as the muted "Not paged" line.
+    /// co-fire check), judged by <see cref="PerformanceMonitor.Notifications.FindingRoutingLens"/> as Lite's card does. Null when it
+    /// paged, was below the notify floor, or no lens was supplied. The card shows it as the muted "Not paged" line.
     /// </summary>
     public string? NotPagedReason { get; init; }
 
@@ -168,11 +139,10 @@ public sealed class RecommendationItem
 }
 
 /// <summary>
-/// A single recommendation rendered as a card. A plain DTO wrapping a <see cref="RecommendationItem"/>
-/// plus the pre-computed display/visibility flags the XAML binds to, so the affordance model and the
-/// Ask-AI prompt are unit-testable. Mirrors Lite's <c>LiteRecommendationCardViewModel</c>: ADVISE-ONLY
-/// (no Apply, no mute); every card offers "Ask AI", and cards whose persisted action carries a
-/// copy-paste statement also offer "Copy fix".
+/// One recommendation rendered as a card: a plain DTO wrapping a <see cref="RecommendationItem"/> plus the display and
+/// visibility flags the XAML binds to, so the affordance model and Ask-AI prompt are unit-testable. Mirrors Lite's
+/// <c>LiteRecommendationCardViewModel</c>: advise-only (no Apply, no mute). Every card offers "Ask AI", and cards whose
+/// persisted action carries a copy-paste statement also offer "Copy fix".
 /// </summary>
 public sealed class RecommendationCardViewModel
 {
@@ -258,44 +228,30 @@ public sealed class RecommendationCardViewModel
     public DateTime? WindowEndUtc => Item.WindowEndUtc;
 
     /// <summary>
-    /// Whether this row carries a STRUCTURED standing config-fix action — a persisted
-    /// <see cref="RemediationAction"/> whose typed per-target lists map to a database-level
-    /// configuration change: DB_CONFIG safe settings (<see cref="RemediationAction.DbConfigTargets"/>),
-    /// per-database RCSI (<see cref="RemediationAction.RcsiTargets"/> — a DB_CONFIG action can carry ONLY
-    /// these, so they must be checked), or percent-autogrowth files
-    /// (<see cref="RemediationAction.FileGrowthTargets"/>). Mirrors the Dashboard card's
-    /// <c>HasStructuredFixAction</c>. Plan-regression (force-plan) and MISSING_INDEX actions
-    /// are deliberately NOT structured config fixes — their target lists are empty here — so they remain
-    /// incidents, matching the Dashboard (where MISSING_INDEX keeps the incident affordances).
+    /// Whether the row carries a standing config-fix action: <see cref="RemediationAction.DbConfigTargets"/>,
+    /// <see cref="RemediationAction.RcsiTargets"/> (a DB_CONFIG action can carry only these) or
+    /// <see cref="RemediationAction.FileGrowthTargets"/>. Force-plan and MISSING_INDEX stay incidents, as in Dashboard.
     /// </summary>
     private bool HasStructuredFixAction => FactRemediation.IsConfigFix(Item.Remediation);
 
     /// <summary>
-    /// Whether this is a standing CONFIG-FIX finding (a structured config action) rather than a time-bound
-    /// incident. The viewer reads only engine findings (no legacy critical_issues RecommendationSetting
-    /// store), so — unlike the Dashboard, which also flags a config fix via a non-None Setting — the
-    /// structured action is the only config-fix signal available here.
+    /// Whether this is a standing CONFIG-FIX finding rather than a time-bound incident. With no legacy RecommendationSetting
+    /// store, the structured action is the only config-fix signal here.
     /// </summary>
     public bool IsConfigFix => HasStructuredFixAction;
 
     /// <summary>
-    /// Whether this is a time-bound INCIDENT finding (CPU/memory/blocking/waits/plan-regression/
-    /// missing-index) — anything that is NOT a structured standing config fix. Mirrors the Dashboard's
-    /// <c>IsIncident</c> (<c>Setting == None &amp;&amp; !HasStructuredFixAction</c>), reduced to the
-    /// <c>!HasStructuredFixAction</c> half the viewer can observe. Incidents get the deep-link to Active
-    /// Queries; config fixes do not.
+    /// Whether this is a time-bound INCIDENT finding (CPU/memory/blocking/waits/plan-regression/missing-index), anything that is
+    /// NOT a structured standing config fix. The Dashboard's <c>IsIncident</c> also checks <c>Setting == None</c>, which the viewer
+    /// cannot observe. Incidents get the Active Queries deep-link and config fixes do not.
     /// </summary>
     public bool IsIncident => !HasStructuredFixAction;
 
     /// <summary>
-    /// Whether the "Open in Active Queries" deep-link is shown — an INCIDENT-type finding (not a standing
-    /// config fix) that ALSO carries BOTH a time window (to scope the Active Queries read to when it fired)
-    /// AND a server id (to open the right per-server tab). This is the Dashboard's incident affordance
-    /// (<c>ShowOpenInActiveQueries => IsIncident</c>) ported to the viewer's advise-only model: a config-fix
-    /// finding (e.g. AUTO_SHRINK, RCSI, autogrowth, MAXDOP) hides the deep-link even when it carries a
-    /// window+server, because sending the operator to Active Queries makes no sense for a standing
-    /// misconfiguration; a finding with no time window (or no server id) also hides it, because deep-linking
-    /// needs both.
+    /// Whether the "Open in Active Queries" deep-link is shown: an INCIDENT finding that carries BOTH a time window (to scope the
+    /// read) AND a server id (to open the right tab), ported from the Dashboard's <c>ShowOpenInActiveQueries => IsIncident</c>.
+    /// A config-fix finding (AUTO_SHRINK, RCSI, autogrowth, MAXDOP) hides it even with a window and server, because Active Queries
+    /// cannot explain a standing misconfiguration.
     /// </summary>
     public bool ShowOpenInActiveQueries =>
         IsIncident && Item.ServerId != 0 && Item.WindowStartUtc.HasValue && Item.WindowEndUtc.HasValue
@@ -315,11 +271,10 @@ public sealed class RecommendationCardViewModel
     public string OpenLinkToolTip => RecommendationDeepLink.ToolTip(LinkTarget);
 
     /// <summary>
-    /// The UTC window the deep-link scopes Active Queries to: the finding's own window when it carries a
-    /// real range, widened to +/-<see cref="ViewerServerTab.DrillDownHalfWindowMinutes"/> around the point
-    /// for a degenerate (start &gt;= end) window so the read is never empty. Reuses #1409's drill
-    /// half-window for consistency with the chart/heatmap drills. Only meaningful when
-    /// <see cref="ShowOpenInActiveQueries"/> is true; falls back to a "now"-anchored band otherwise.
+    /// The UTC window the deep-link scopes Active Queries to: the finding's own window when it is a real range, widened to
+    /// +/-<see cref="ViewerServerTab.DrillDownHalfWindowMinutes"/> (#1409) around the point for a degenerate (start &gt;= end)
+    /// window so the read is never empty. Meaningful only when <see cref="ShowOpenInActiveQueries"/> is true, else a
+    /// "now"-anchored band.
     /// </summary>
     public (DateTime FromUtc, DateTime ToUtc) DeepLinkWindowUtc()
     {
@@ -335,10 +290,8 @@ public sealed class RecommendationCardViewModel
     }
 
     /// <summary>
-    /// The MCP investigation prompt copied to the clipboard by "Ask AI". The window is rendered in
-    /// the monitored server's local time for operator legibility: each end of the window is converted with the
-    /// offset the server's clock had at that instant (#4766), so a finding from before a daylight saving change
-    /// reads right, whichever zone the viewer machine is in.
+    /// The MCP investigation prompt copied by "Ask AI". The window is in the monitored server's local time, each end converted
+    /// with the offset the server's clock had at that instant (#4766) so a finding on either side of a daylight saving change reads right.
     /// </summary>
     public string AskAiPrompt => Core.AskAiPrompt;
 
@@ -383,18 +336,9 @@ public sealed class RecommendationSectionViewModel
 }
 
 /// <summary>
-/// The pure, WPF-free core of the viewer's Recommendations surface. Maps the persisted
-/// <see cref="ViewerFindingRow"/> list (already severity-sorted by
-/// <see cref="ViewerDataService.MapFindings"/>) to advise-only items, appends the co-fired
-/// cross-reference, and groups by INCIDENT into the collapsible sections the tab renders. Keeping
-/// the mapping + grouping here (rather than in code-behind) makes it directly unit-testable.
-/// Mirrors Lite's <c>LiteRecommendationsReader</c> (per-finding mapping) + <c>LiteRecommendationsViewModel</c>
-/// (grouping), reconciled to the viewer's persisted-finding read.
-///
-/// <para>
-/// This is a snapshot view-model: each load builds a fresh instance and the tab reassigns its bound
-/// collections, so there is no <c>INotifyPropertyChanged</c> surface to reason about.
-/// </para>
+/// The WPF-free core of Recommendations: maps persisted rows to advise-only items, adds the co-fired cross-reference
+/// and groups by incident. Mirrors Lite's reader and view-model. Each load builds a fresh instance, so there is no
+/// <c>INotifyPropertyChanged</c>.
 /// </summary>
 public sealed class RecommendationsViewModel
 {
@@ -405,16 +349,14 @@ public sealed class RecommendationsViewModel
     public RecommendationsState State { get; }
 
     /// <summary>
-    /// The message shown in the <see cref="RecommendationsState.InsufficientData"/> state — the engine's
-    /// own persisted message, or <see cref="DefaultInsufficientDataMessage"/> when it supplied none. Empty
-    /// in every other state.
+    /// The message in the <see cref="RecommendationsState.InsufficientData"/> state: the engine's persisted message, or
+    /// <see cref="DefaultInsufficientDataMessage"/> when it gave none. Empty in every other state.
     /// </summary>
     public string InsufficientDataMessage { get; }
 
     /// <summary>
-    /// The message shown in the <see cref="RecommendationsState.WindowEmpty"/> state — the engine's own
-    /// persisted message (or <see cref="DefaultWindowEmptyMessage"/> when it supplied none), always
-    /// suffixed with the Collection Health pointer. Empty in every other state.
+    /// The message in the <see cref="RecommendationsState.WindowEmpty"/> state: the engine's persisted message (or
+    /// <see cref="DefaultWindowEmptyMessage"/>) suffixed with the Collection Health pointer. Empty in every other state.
     /// </summary>
     public string WindowEmptyMessage { get; }
 
@@ -453,10 +395,8 @@ public sealed class RecommendationsViewModel
         new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Loading, string.Empty);
 
     /// <summary>
-    /// Builds the insufficient-data-state view-model from the persisted analysis-state marker's message
-    /// (or the default when it is null/blank) — the viewer's mirror of Lite's
-    /// <c>LiteRecommendationsViewModel.InsufficientData</c>, sourced from the V19 marker the Darling
-    /// service writes rather than a live engine call.
+    /// Builds the insufficient-data view-model from the persisted analysis-state marker's message (the default when null or blank),
+    /// mirroring Lite's <c>LiteRecommendationsViewModel.InsufficientData</c> with the V19 marker as source.
     /// </summary>
     public static RecommendationsViewModel InsufficientData(string? message) =>
         new(
@@ -468,17 +408,15 @@ public sealed class RecommendationsViewModel
     public const string DefaultWindowEmptyMessage = RecommendationCardCore.DefaultWindowEmptyMessage;
 
     /// <summary>
-    /// Appended to every window-empty message so the operator lands on the surface that diagnoses a
-    /// dead collector — the viewer's rendering of the same pointer the MCP <c>analyze_server</c> tool
-    /// appends (<c>get_collection_health</c> there, the in-app tab here). Mirrors Lite's.
+    /// Appended to every window-empty message so the operator lands on the surface that diagnoses a dead collector, the same
+    /// pointer the MCP <c>analyze_server</c> tool appends. Mirrors Lite's.
     /// </summary>
     public const string WindowEmptyCollectionHealthPointer = RecommendationCardCore.WindowEmptyCollectionHealthPointer;
 
     /// <summary>
-    /// Builds the window-empty-state view-model (#3524/#3551) from the persisted marker's message (or
-    /// the default when it is null/blank), suffixed with the Collection Health pointer — the viewer's
-    /// mirror of Lite's <c>LiteRecommendationsViewModel.WindowEmpty</c>, sourced from the V19 marker's
-    /// window-empty shape (<see cref="AnalysisStateMarker.WindowEmpty"/>) rather than a live engine call.
+    /// Builds the window-empty view-model (#3524/#3551) from the persisted marker's message (the default when null or blank),
+    /// suffixed with the Collection Health pointer. Mirrors Lite's <c>LiteRecommendationsViewModel.WindowEmpty</c>, with the V19
+    /// marker's <see cref="AnalysisStateMarker.WindowEmpty"/> shape as source.
     /// </summary>
     public static RecommendationsViewModel WindowEmpty(string? message) =>
         new(
@@ -488,29 +426,12 @@ public sealed class RecommendationsViewModel
             RecommendationCardCore.WindowEmptyText(message));
 
     /// <summary>
-    /// Builds a loaded/empty/insufficient-data/window-empty view-model from the persisted finding rows
-    /// and the per-server analysis-state marker. Maps each row to an advise-only item, appends the co-fired
-    /// cross-reference, and groups by incident. State selection:
-    /// <list type="bullet">
-    /// <item>one or more findings -> <see cref="RecommendationsState.Loaded"/> (findings always win);</item>
-    /// <item>zero findings AND <paramref name="insufficientData"/> (the persisted marker says the engine
-    /// has not cleared its 24h data-span gate) -> <see cref="RecommendationsState.InsufficientData"/>
-    /// ("still collecting");</item>
-    /// <item>zero findings AND <paramref name="windowEmpty"/> (the marker records a window-empty pass,
-    /// #3524/#3551) -> <see cref="RecommendationsState.WindowEmpty"/> ("collection appears broken");</item>
-    /// <item>zero findings and neither marker -> <see cref="RecommendationsState.Empty"/>
-    /// (the genuine all-clear — enough data, facts measured, nothing to report).</item>
-    /// </list>
-    /// <paramref name="serverClock"/> is the clock of the server the rows belong to (#4766); it is carried onto each
-    /// card for the Ask-AI prompt's window, and <c>null</c> reads that window in UTC. The
-    /// rows arrive pre-sorted (severity band desc, raw desc, database, title) from the read, and grouping
-    /// preserves that order. <paramref name="insufficientData"/> and <paramref name="windowEmpty"/> default
-    /// false so the callers that carry no marker keep the prior loaded/empty behavior.
-    /// <paramref name="forcePlanStates"/> is the store's forcing and automatic-plan-correction state for the rows'
-    /// force-plan targets and <paramref name="forcePlanStateUnavailableReason"/> is why that read failed; each card's
-    /// copy-paste command is rendered against them (<see cref="BuildCopyPasteSql"/>).
-    /// <paramref name="routingLens"/> is the notify floor and routing knob the service's gate applies (#10486); each card's
-    /// "Not paged" line is judged by it, and null judges none.
+    /// Builds the view-model from the persisted rows and analysis-state markers. Rows arrive pre-sorted and grouping
+    /// keeps that order. Any finding wins as Loaded, else <paramref name="insufficientData"/> (24h gate), else
+    /// <paramref name="windowEmpty"/> (#3524, #3551), else Empty.
+    /// <paramref name="serverClock"/> (#4766) sets the Ask-AI window on each card, null meaning UTC.
+    /// <paramref name="forcePlanStates"/> and <paramref name="forcePlanStateUnavailableReason"/> render each card's
+    /// command (<see cref="BuildCopyPasteSql"/>). <paramref name="routingLens"/> (#10486) judges "Not paged", null none.
     /// </summary>
     public static RecommendationsViewModel FromFindings(
         IReadOnlyList<ViewerFindingRow> rows, string serverName, ServerClock? serverClock = null,
@@ -538,12 +459,10 @@ public sealed class RecommendationsViewModel
     }
 
     /// <summary>
-    /// Picks the state for a zero-finding read: <see cref="RecommendationsState.InsufficientData"/> when
-    /// the persisted marker says the analysis pass has not cleared the 24h data-span gate (so the tab
-    /// shows "still collecting" rather than a false all-clear), <see cref="RecommendationsState.WindowEmpty"/>
-    /// when it records a window-empty pass instead (#3524/#3551 — "collection appears broken", also never
-    /// the all-clear; the two marker shapes are mutually exclusive at the writer, and insufficient-data is
-    /// checked first defensively), else <see cref="RecommendationsState.Empty"/> (a genuine all-clear).
+    /// Picks the state for a zero-finding read: <see cref="RecommendationsState.InsufficientData"/> when the marker says the
+    /// 24h data-span gate is not cleared, <see cref="RecommendationsState.WindowEmpty"/> when it records a window-empty pass
+    /// (#3524/#3551), else <see cref="RecommendationsState.Empty"/>. The writer makes the two marker shapes mutually exclusive,
+    /// and insufficient-data is checked first defensively.
     /// </summary>
     private static RecommendationsViewModel ZeroFindingState(
         bool insufficientData, string? insufficientMessage, bool windowEmpty, string? windowEmptyMessage)
@@ -556,13 +475,8 @@ public sealed class RecommendationsViewModel
     }
 
     /// <summary>
-    /// Maps one persisted finding row to an advise-only <see cref="RecommendationItem"/>. Reuses the
-    /// row's already-computed Title / RawSeverity / DatabaseName (so the card banding and title match
-    /// the grid mapping exactly), and derives the advice prose + copy-paste SQL + incident/window from
-    /// the carried <see cref="AnalysisFinding"/>. Advice comes from <see cref="FactAdvice"/> for the
-    /// root fact key; copy-paste SQL comes from the PERSISTED remediation action
-    /// (<see cref="BuildCopyPasteSql"/>), rendered against <paramref name="forcePlanStates"/> and
-    /// <paramref name="forcePlanStateUnavailableReason"/>. Exposed <c>internal</c> for tests.
+    /// Maps one persisted row to a <see cref="RecommendationItem"/>: Title, severity and database match the grid, advice
+    /// comes from <see cref="FactAdvice"/>, SQL from the persisted action (<see cref="BuildCopyPasteSql"/>).
     /// </summary>
     internal static RecommendationItem MapItem(
         ViewerFindingRow row, string serverName, bool isPostgres = false,
@@ -601,9 +515,9 @@ public sealed class RecommendationsViewModel
 
     /// <summary>
     /// #10486: the lens the cards' "Not paged" line is judged by, from the store's alert settings row: its notify floor (clamped as
-    /// the service clamps it) and its uncorroborated-finding route. A NULL route column means darling.json's knob governs, which the
-    /// Viewer cannot read, so it takes that knob's shipped default, the digest, and marks the lens so the line says it assumed the
-    /// route. Null for no row, so no card shows the line.
+    /// the service clamps it) and its uncorroborated-finding route. A NULL route column means darling.json's knob governs and the
+    /// Viewer cannot read it, so the lens takes the knob's shipped default (the digest) and marks the route as assumed. Null for no
+    /// row, so no card shows the line.
     /// </summary>
     internal static PerformanceMonitor.Notifications.FindingRoutingLens? RoutingLensFor(AlertSettingsRow? row)
     {
@@ -622,26 +536,22 @@ public sealed class RecommendationsViewModel
     }
 
     /// <summary>
-    /// Maps an engine finding's <c>double</c> severity onto the canonical band with the SAME cutoffs
-    /// both apps' recommendation readers use (and <see cref="ViewerDataService.SeverityBand"/>):
-    /// &gt;= 1.5 Critical, &gt;= 0.75 Warning, else Info.
+    /// Maps an engine finding's <c>double</c> severity onto the band with the SAME cutoffs as both apps' recommendation readers
+    /// and <see cref="ViewerDataService.SeverityBand"/>: &gt;= 1.5 Critical, &gt;= 0.75 Warning, else Info.
     /// </summary>
     internal static RecommendationSeverity ToSeverity(double severity) =>
         (RecommendationSeverity)RecommendationCardCore.Band(severity);
 
     /// <summary>
-    /// Composes the advice prose from an <see cref="AdviceBlock"/>: the remediation line, with the
-    /// investigation line appended when present. Null when no advice matched the root fact key.
-    /// Mirrors Lite's / the Dashboard's ComposeEngineAdvice.
+    /// Composes the advice prose from an <see cref="AdviceBlock"/>: the remediation line plus the investigation line when present.
+    /// Null when no advice matched the root fact key.
     /// </summary>
     internal static string? ComposeAdvice(AdviceBlock? advice) => RecommendationCardCore.ComposeAdvice(advice);
 
     /// <summary>
-    /// #6135: the card text for a PostgreSQL finding: one line of what was seen (the investigation's first
-    /// sentence) and up to two sentences of what to do (the remediation's first). A sentence that names an MCP
-    /// tool or an internal term is dropped whole, not trimmed, so no half sentence is left. The finding's
-    /// title already says what happened in a line; the full block stays in the MCP and agent reads.
-    /// Null when nothing is left to show.
+    /// #6135: the card text for a PostgreSQL finding: one line of what was seen (the investigation's first sentence) and up to two
+    /// of what to do (the remediation's first). A sentence that names an MCP tool or an internal term is dropped whole so no half
+    /// sentence is left. The full block stays in the MCP and agent reads. Null when nothing is left to show.
     /// </summary>
     internal static string? ComposeShortPostgresAdvice(AdviceBlock? advice)
     {
@@ -678,25 +588,12 @@ public sealed class RecommendationsViewModel
     }
 
     /// <summary>
-    /// Rebuilds the copy-paste T-SQL for a card from the finding's PERSISTED
-    /// <see cref="RemediationAction"/> by delegating to the shared
-    /// <see cref="FactRemediation.RenderCopyPasteCommand"/> — the viewer reads persisted findings, whose
-    /// ephemeral drill-down is NOT stored (so <see cref="FactRemediation.GenerateForFinding"/> returns
-    /// null on read), and the built action IS persisted. Because the viewer has NO in-app remediation
-    /// executor (advise-only, Postgres read-through), a runnable copy-paste command is the ONLY
-    /// remediation surface, so the shared renderer covers ALL five remediation shapes — the three
-    /// always-safe ones (percent-autogrowth MODIFY FILE, missing-index CREATE, safe DB-config
-    /// ALTER DATABASE … SET) render bare, and force-plan and RCSI render too, the destructive one
-    /// (RCSI) carrying its two-sided risk disclosure as a comment header. Kept as a thin
-    /// <c>internal</c> seam (exercised directly by the viewer tests) over the shared renderer so the
-    /// viewer and the Dashboard reader cannot drift. Null when the action carries no renderable target.
-    /// <para>
-    /// <paramref name="states"/> is the store's forcing and automatic-plan-correction state for the action's
-    /// force-plan targets: a target that state blocks gets no force statement, only its blockers in comments. Null
-    /// <paramref name="states"/> with a <paramref name="stateUnavailableReason"/> means the state read failed: every
-    /// statement stays and the text opens with <see cref="FactRemediation.StateNotReadPrefix"/> and the reason. The
-    /// other remediation shapes ignore both.
-    /// </para>
+    /// The card's copy-paste T-SQL from the PERSISTED <see cref="RemediationAction"/> via
+    /// <see cref="FactRemediation.RenderCopyPasteCommand"/>, since drill-down is not stored. RCSI carries its risk
+    /// disclosure as a header. Null when nothing is renderable.
+    /// <para>A blocked force-plan target gets only its blockers as comments. Null <paramref name="states"/> with a
+    /// <paramref name="stateUnavailableReason"/> keeps every statement and opens with
+    /// <see cref="FactRemediation.StateNotReadPrefix"/>.</para>
     /// </summary>
     internal static string? BuildCopyPasteSql(
         RemediationAction? action,
@@ -705,20 +602,16 @@ public sealed class RecommendationsViewModel
         FactRemediation.RenderCopyPasteCommand(action, states, stateUnavailableReason);
 
     /// <summary>
-    /// Appends a "what else fired in this analysis window" cross-reference to each card's advice text
-    /// (correlate-and-focus slice 1) so related findings link to each other. Render-time, not frozen;
-    /// no-op for a single card. Mirrors Lite's / the Dashboard's reader so all surfaces cross-reference
-    /// the same way.
+    /// Appends a "what else fired in this analysis window" cross-reference to each card's advice text (correlate-and-focus slice 1).
+    /// Render-time, and a no-op for a single card. Mirrors Lite's and the Dashboard's reader.
     /// </summary>
     internal static void AppendCoFired(List<RecommendationItem> items) =>
         RecommendationCardCore.AppendCoFired(items, it => it.Title, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
 
     /// <summary>
     /// Groups the severity-sorted items into one collapsible section per INCIDENT: cards sharing an
-    /// <see cref="RecommendationItem.IncidentId"/> form one group headed by their primary
-    /// (highest-severity) finding, so related findings read as one report. A finding with no incident
-    /// id is its own single-card group. Groups appear in severity order (the input is severity-desc
-    /// sorted). A group expands unless it is Info-only. Mirrors Lite's GroupByIncident.
+    /// <see cref="RecommendationItem.IncidentId"/> form one group headed by the highest-severity finding. A finding with no
+    /// incident id is its own group. Groups keep severity order and expand unless Info-only. Mirrors Lite's GroupByIncident.
     /// </summary>
     private static List<RecommendationSectionViewModel> GroupByIncident(
         IReadOnlyList<RecommendationItem> list, ServerClock serverClock)
@@ -745,9 +638,8 @@ public sealed class RecommendationsViewModel
     }
 
     /// <summary>
-    /// Builds one incident section from its cards (kept in the reader's severity-desc order). The
-    /// header names the primary (first) finding, the finding count, and the incident severity; the
-    /// section expands unless the incident is Info-only. Mirrors Lite's BuildIncidentSection.
+    /// Builds one incident section from its cards (in severity-desc order). The header names the first finding, the finding count
+    /// and the incident severity, and the section expands unless Info-only. Mirrors Lite's BuildIncidentSection.
     /// </summary>
     private static RecommendationSectionViewModel BuildIncidentSection(
         IReadOnlyList<RecommendationItem> incidentItems, ServerClock serverClock)
@@ -765,10 +657,8 @@ public sealed class RecommendationsViewModel
     }
 
     /// <summary>
-    /// Builds the MCP investigation prompt "Ask AI" copies to the clipboard for a finding. Pure (no
-    /// WPF / clock) so the interpolation is unit-testable. The window times are formatted in whatever
-    /// timezone the caller passed (the card passes server-local). Ported verbatim from Lite's prompt
-    /// (RecommendationsTab AskAi_Click -> LiteRecommendationsViewModel.BuildAskAiPrompt).
+    /// Builds the MCP investigation prompt "Ask AI" copies for a finding, ported from Lite's prompt. Pure so the interpolation is
+    /// unit-testable. The window times use whatever timezone the caller passed (the card passes server-local).
     /// </summary>
     public static string BuildAskAiPrompt(string serverName, string title, DateTime from, DateTime to)
         => PerformanceMonitor.Analysis.RecommendationAskAiPrompt.Build(serverName, title, from, to);
@@ -785,13 +675,8 @@ public sealed class RecommendationsViewModel
     }
 
     /// <summary>
-    /// The Recommendations tab's status line: when the newest analysis batch ran, in the display mode the user
-    /// picked and followed by that mode's zone, so "10:00:00 (UTC-04:00)", "14:00:00 (UTC)" and a local time
-    /// with the machine's zone name cannot be read as one another (#4766). It used to end in a fixed "(local)",
-    /// which was wrong in Server and UTC modes. The time is converted on <paramref name="serverClock"/>, the
-    /// selected server's own clock, not the process-wide clock the last server tab set (another server's, when
-    /// the tab was for another server), and the label is taken from the same clock at the same instant, so it
-    /// always names the zone the time beside it is in. Pure (no WPF, no statics) so the text is unit-testable.
+    /// The tab's status line: when the newest analysis ran, in the display mode with its zone, converted on
+    /// <paramref name="serverClock"/> (#4766). Pure.
     /// </summary>
     internal static string FormatLastAnalyzed(DateTime analysisTimeUtc, TimeDisplayMode mode)
     {

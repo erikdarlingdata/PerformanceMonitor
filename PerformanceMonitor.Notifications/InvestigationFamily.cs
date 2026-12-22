@@ -101,9 +101,24 @@ public static class InvestigationFamily
         ["AG Replica Disconnected"] = Availability,
         ["AG Sync Fell Behind"] = Availability,
         ["AG Database Suspended"] = Availability,
+        ["Distributed AG Link Disconnected"] = Availability,
+        ["Distributed AG Link Not Healthy"] = Availability,
+        ["Distributed AG Lag"] = Availability,
         ["PostgreSQL Wraparound Risk"] = Availability,
         /* Not in the draft: a slot that holds WAL is a replication health problem before it is a disk one. */
         ["PostgreSQL Replication Slot Retention"] = Availability,
+        /* #12052: a key that runs out stops every insert into its table, an outage on a date. */
+        ["PostgreSQL Sequence Exhaustion"] = Availability,
+        /* #12096: an archiver that cannot ship WAL fills pg_wal until the server stops. */
+        ["PostgreSQL WAL Archiving Failing"] = Availability,
+        /* #12274: at the ceiling the server refuses new connections, an outage for the next client. */
+        ["PostgreSQL Connection Saturation"] = Availability,
+        /* #12274: a transaction left open holds the vacuum horizon back, the same family as the horizon alert it feeds. */
+        ["PostgreSQL Idle In Transaction"] = Blocking,
+        /* #12274: a standby that falls behind holds WAL on its primary and stops being a failover target, the family of the slot alert. */
+        ["PostgreSQL Replication Lag"] = Availability,
+        /* #12274: the PostgreSQL twin of "Volume Free Space". */
+        ["PostgreSQL Low Storage"] = Resources,
         /* Not in the draft: the target cannot be reached. */
         ["Server Unreachable"] = Availability,
 

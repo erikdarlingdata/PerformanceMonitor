@@ -38,12 +38,17 @@ internal static class RdsCopyWriter
         IReadOnlyList<TRow> rows,
         string storedWhat,
         string storedFrom,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? trailingDoubleColumn = null,
+        Func<TRow, double?>? trailingDouble = null,
+        string? trailingTextColumn = null,
+        Func<TRow, string>? trailingText = null,
+        DateTime? collectionTime = null)
     {
         /* Naive UTC, the store's convention for every collector timestamp: the columns are `timestamp`
            without a zone, and letting Kind=Utc through makes Npgsql infer timestamptz and shift the value
            by the store session's offset. */
-        var collectionTime = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var stamp = DateTime.SpecifyKind(collectionTime ?? DateTime.UtcNow, DateTimeKind.Unspecified);
 
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
 
@@ -69,7 +74,7 @@ internal static class RdsCopyWriter
         try
         {
             using (var importer = await connection.BeginBinaryImportAsync(
-                PgCollectorRowWriter.CopyCommandFor(definition), startDeadline.Token))
+                CopyCommand(definition, trailingDoubleColumn ?? trailingTextColumn), startDeadline.Token))
             {
                 copyPhase = StoreCopyPhase.Data;
 
@@ -91,13 +96,33 @@ internal static class RdsCopyWriter
                         writer.Value(CollectionIdGenerator.Next());
                     }
 
-                    writer.Value(collectionTime)
+                    writer.Value(stamp)
                           .Value(serverId)
                           .Value(storageName);
 
                     writer.BeginPayload();
-                    definition.WritePayload(row, writer, NullContext(serverId, storageName, collectionTime));
+                    definition.WritePayload(row, writer, NullContext(serverId, storageName, stamp));
                     writer.EndPayload(definition.PayloadColumns.Count);
+
+                    /* #12299 part B: one column the payload does not declare, written after it. The Azure Monitor read stores memory_percent here. */
+                    if (trailingDoubleColumn is not null)
+                    {
+                        if (trailingDouble!(row) is { } extra)
+                        {
+                            await importer.WriteAsync(extra, NpgsqlTypes.NpgsqlDbType.Double, cancellationToken);
+                        }
+                        else
+                        {
+                            await importer.WriteNullAsync(cancellationToken);
+                        }
+                    }
+
+                    /* #12361: the estimated plans name plan_source here, so the payload (and every auto_explain row) keeps the column's default. */
+                    if (trailingTextColumn is not null)
+                    {
+                        await importer.WriteAsync(trailingText!(row), NpgsqlTypes.NpgsqlDbType.Text, cancellationToken);
+                    }
+
                     written++;
                 }
 
@@ -130,6 +155,19 @@ internal static class RdsCopyWriter
             "Stored {Count} {What} for {Server} from {Source}.", written, storedWhat, storageName, storedFrom);
 
         return written;
+    }
+
+    /// <summary>The collector's COPY command, with <paramref name="trailingColumn"/> named last when it is given.</summary>
+    private static string CopyCommand(ICollectorSchemaInfo definition, string? trailingColumn)
+    {
+        var command = PgCollectorRowWriter.CopyCommandFor(definition);
+        if (trailingColumn is null)
+        {
+            return command;
+        }
+
+        var close = command.IndexOf(") FROM STDIN", StringComparison.Ordinal);
+        return close < 0 ? throw new InvalidOperationException("The COPY command has no column list to extend.") : command.Insert(close, ", " + trailingColumn);
     }
 
     /* WritePayload takes a context for the collectors that consult deltas or watermarks. The RDS ingestors

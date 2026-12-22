@@ -22,15 +22,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One retained job-history row for the Job History tab (issue #1433) — a single collected
-/// <c>sysjobhistory</c> row (a step or the step_id 0 job-outcome). The Darling twin of Lite's
-/// <c>JobHistoryRow</c>: the same duration / step / retry display helpers and the same failure /
-/// long-runtime / retry flags for the grid's color-coding. run_datetime is the monitored server's LOCAL
-/// wall clock, so <see cref="ViewerDataService.GetJobHistoryAsync"/> converts it to naive-UTC in C# with the
-/// server's <see cref="ServerClock"/> before it reaches this row — exactly like the Default Trace reader
-/// (#4766) — so <see cref="RunTimeLocal"/> sorts consistently with every other viewer grid and renders through
-/// <see cref="ViewerTimeHelper.ForDisplay"/>, as the plain wall time: a stored server-local time cannot say which pass
-/// of the repeated autumn hour it was, so it never takes the offset suffix a real instant does.
+/// One retained job-history row (#1433): a collected <c>sysjobhistory</c> row (step_id 0 is the job outcome), twin of Lite's
+/// <c>JobHistoryRow</c>.
+/// run_datetime is the server's LOCAL wall clock, which <see cref="ViewerDataService.GetJobHistoryAsync"/> converts to naive-UTC (#4766).
+/// <see cref="RunTimeLocal"/> shows plain wall time, as a stored local time cannot say which pass of the repeated autumn hour it was.
 /// </summary>
 public sealed class ViewerJobHistoryRow
 {
@@ -102,22 +97,18 @@ public sealed class ViewerJobHistoryRow
     }
 
     /// <summary>
-    /// <see cref="RunDateTimeUtc"/> in the current display mode, as the plain wall time and never with the repeated-hour
-    /// UTC offset that <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/> adds (#4766). That offset is only
-    /// true for a real instant, and this one was converted from a STORED server-local time: a wall time that happens
-    /// twice on the autumn change day reads as its first occurrence (<see cref="ServerClock.ToUtc"/>), so a step that
-    /// ran at 01:30 the second time (-05:00) would print "-04:00", the other pass's offset. The bare text is what
-    /// the row's own wall clock said.
+    /// <see cref="RunDateTimeUtc"/> in the current display mode as plain wall time, without the repeated-hour UTC offset that
+    /// <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/> adds (#4766). The offset is only true for a real instant, and this
+    /// was converted from a stored server-local time: a wall time that happens twice on the autumn change day reads as its first occurrence
+    /// (<see cref="ServerClock.ToUtc"/>), so a step run the second time (-05:00) would print the other pass's "-04:00".
     /// </summary>
     public string RunTimeLocal => RunDateTimeUtc is { } t
         ? ForRowDisplay(t).ToString("yyyy-MM-dd HH:mm:ss")
         : "";
 
-    /// <summary>This row's own server's clock (its time zone where one is known, else its UTC offset; the viewer
-    /// machine's offset while none is collected), stamped by <see cref="ViewerDataService.GetJobHistoryAsync"/> from the
-    /// fleet's clocks, as Alert History's rows are (D5 of the final walk). Server mode converts on it, so a SQL Server's
-    /// jobs read in that server's hour whichever server tab is open, and with none open they no longer read in the
-    /// machine's. Null (a row built without one) falls back to the active server's clock.</summary>
+    /// <summary>This row's own server's clock (its time zone where known, else its UTC offset, else the viewer machine's), stamped by
+    /// <see cref="ViewerDataService.GetJobHistoryAsync"/> from the fleet's clocks as Alert History's rows are. Server mode converts on it, so
+    /// jobs read in their server's hour whichever server tab is open. Null falls back to the active server's clock.</summary>
     public ServerClock? Clock { get; init; }
 
     private DateTime ForRowDisplay(DateTime naiveUtc) =>
@@ -153,31 +144,13 @@ public sealed class ViewerJobHistoryRow
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Retained SQL Agent job-run history for the fleet Job History tab. Reads the BASE
-    /// <c>job_history</c> table (no <c>v_*</c> view — a collector added after V14 has none; the bare name
-    /// resolves through the store's <c>search_path</c>, like default_trace_events / server_properties),
-    /// windowing on the run time so "last N hours/days" means jobs that RAN in that window (a first-run
-    /// backfill of a year of history does not flood a short window the way a collection_time filter would).
-    /// <para>
-    /// run_datetime is the monitored server's LOCAL wall clock, so it is converted to naive-UTC in C# with
-    /// the server's <see cref="ServerClock"/> (its time zone id where SQL Server reports one, else the
-    /// collected <c>server_properties.utc_offset_minutes</c>, else UTC) and windowed against the naive-UTC
-    /// bound ($1), so the returned timestamps share the viewer's UTC frame and render/sort consistently on
-    /// the tab. The SQL cannot do that conversion (PostgreSQL <c>AT TIME ZONE</c> does not resolve Windows
-    /// zone ids, and one subtracted offset is an hour off on the far side of a daylight-saving change), so it
-    /// pre-filters with the latest offset, widened by an hour, and <see cref="ApplyJobHistoryWindow"/> filters
-    /// exactly after the conversion (#4766).
-    /// Long-runtime is computed reader-side via a per-job window function (a step_id 0 outcome exceeding 2x
-    /// its job's average successful-outcome duration, floored at 60s), and each row carries its job's last
-    /// successful outcome run. With no <paramref name="serverId"/> it aggregates ALL servers (the tab
-    /// default); with one it scopes to that server (the Server filter combo). server_name resolves through
-    /// the <c>servers</c> registry to the operator's display alias when one exists (#2126), so the tab
-    /// speaks the same names as the rest of the viewer.
-    /// </para>
+    /// Job-run history for the fleet Job History tab, from the BASE <c>job_history</c> table, windowed on run time so a first-run backfill
+    /// does not flood a short window. run_datetime is server-local and SQL cannot convert Windows zone ids, so the SQL pre-filters with the
+    /// latest offset widened by an hour and <see cref="ApplyJobHistoryWindow"/> filters exactly with <see cref="ServerClock"/> (#4766).
+    /// server_name is the display alias when one exists (#2126).
     /// </summary>
     /// <summary>#8133: when set, an All Servers job-history read guarantees each server with rows in the window its share of the row cap
-    /// (<see cref="JobHistoryFilter.ShareCapPerServer"/>) before the newest runs of the rest. The Job History tab sets it; every other
-    /// caller reads the newest runs of the whole fleet.</summary>
+    /// (<see cref="JobHistoryFilter.ShareCapPerServer"/>) before the newest runs of the rest. Only the Job History tab sets it.</summary>
     internal bool ShareJobHistoryCapPerServer { get; set; }
 
     public async Task<List<ViewerJobHistoryRow>> GetJobHistoryAsync(
@@ -240,10 +213,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The Job History tab's Server choices that do not depend on the runs it read (#5703): every managed server a job history can be asked
-    /// of (the sidebar's set, <see cref="GetManagedServersAsync"/>, narrowed by <see cref="OffersJobHistory"/>), by the name the grid's Server
-    /// column speaks. A server with runs in the window is still offered, from the rows. The runs alone would leave a quiet server out of the
-    /// drop-down whenever a busier server's newest runs fill the row cap, and a server with no SQL Agent (an Azure SQL Database) out for good.
+    /// The Job History tab's Server choices that do not depend on the runs it read (#5703): every managed server a job history can be asked of
+    /// (<see cref="GetManagedServersAsync"/> narrowed by <see cref="OffersJobHistory"/>), by the grid's Server column name. The runs alone would
+    /// leave a quiet server out whenever a busier server's runs fill the row cap, and an Azure SQL Database (no SQL Agent) out for good.
     /// </summary>
     public async Task<List<JobHistoryFilterChoices.ServerChoice>> GetJobHistoryServerChoicesAsync(CancellationToken cancellationToken = default) =>
         (await GetJobHistoryServersAsync(cancellationToken)).Choices;
@@ -266,9 +238,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Whether the Job History Server drop-down offers this registered server (#6391): a server the job history collector runs on
-    /// (<see cref="JobHistoryCollector.CollectsOn"/>: not a disabled server or a PostgreSQL target; Amazon RDS and Azure SQL Managed Instance
-    /// run SQL Agent and stay), and also an enabled Azure SQL Database. It has no SQL Agent and never any rows, but it is a registered server,
-    /// so it must be pickable for the tab to say so in plain words; filtering it out left it unpickable with the sentence never shown.
+    /// (<see cref="JobHistoryCollector.CollectsOn"/>: not a disabled server or a PostgreSQL target, and Amazon RDS and Azure SQL Managed Instance
+    /// stay), or an enabled Azure SQL Database. That has no rows, but it must be pickable for the tab to say so in plain words.
     /// </summary>
     internal static bool OffersJobHistory(DarlingServer server) =>
         JobHistoryCollector.CollectsOn(server.IsEnabled, server.EngineKind, server.EngineEdition)
@@ -276,10 +247,9 @@ public sealed partial class ViewerDataService
         || EngineGapNoteOf(server) is not null;
 
     /// <summary>
-    /// #8564: the engine's own sentence for an enabled server whose engine never runs the job history collector (a PostgreSQL target), the same
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> the Agent Alerts, Database Protection and Identity Capacity tabs show. It is
-    /// offered in the Server drop-down so the tab can say why it has no runs, instead of the usual note that reads as a true negative. Null for a
-    /// server that runs SQL Agent, an Azure SQL Database (it has its own sentence) or a disabled server.
+    /// #8564: the engine's own sentence for an enabled server whose engine never runs the job history collector (a PostgreSQL target), the
+    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> the Agent Alerts, Database Protection and Identity Capacity tabs show, so the
+    /// tab says why it has no runs. Null for a server that runs SQL Agent, an Azure SQL Database (it has its own sentence) or a disabled server.
     /// </summary>
     internal static string? EngineGapNoteOf(DarlingServer server) =>
         server.IsEnabled && !JobHistoryCollector.CollectsOn(true, server.EngineKind, CollectorEngineCapability.UnknownEngineEdition)
@@ -312,16 +282,10 @@ public sealed partial class ViewerDataService
         ServersOf(servers).Choices;
 
     /// <summary>
-    /// The Job History tab's Category choices (#5703): every category with a run in the window, from a read of its own that the row cap
-    /// and the tab's Status and Category filters do not touch (<see cref="DarlingJobHistoryReader.GetCategoriesAsync"/>). At All
-    /// Servers the grid's read holds only the newest runs of the whole fleet, so a quieter server's categories would be missing from
-    /// the drop-down until a Status filter surfaced them.
+    /// The Job History tab's Category choices (#5703): every category with a run in the window, from a read that the row cap and the tab's
+    /// Status and Category filters do not touch (<see cref="DarlingJobHistoryReader.GetCategoriesAsync"/>). At All Servers the grid's read holds
+    /// only the newest runs of the fleet, so a quieter server's categories would be missing.
     /// </summary>
-    /// <param name="sinceUtc">The window's start: the one the grid's read takes.</param>
-    /// <param name="untilUtc">The window's end for a range that ended in the past, else null.</param>
-    /// <param name="serverId">The server picked in the tab's Server drop-down, or null at All Servers: the read is that server's, so a
-    /// category only another server has is not offered (picking it would give an empty grid).</param>
-    /// <param name="cancellationToken">Cancels the read.</param>
     public Task<List<string>> GetJobHistoryCategoriesAsync(
         DateTime sinceUtc, DateTime? untilUtc = null, int? serverId = null, CancellationToken cancellationToken = default) =>
         DarlingJobHistoryReader.GetCategoriesAsync(
@@ -329,30 +293,22 @@ public sealed partial class ViewerDataService
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, serverId, cancellationToken);
 
     /// <summary>
-    /// The exact window, after the server-local to UTC conversion: keeps the runs at or after
-    /// <paramref name="sinceUtc"/> (the SQL pre-filter is widened by an hour, so a run just before the
-    /// window can still be in the set), orders them newest first by their real UTC time (the SQL orders by
-    /// the latest offset, which is an hour off across a daylight-saving change), and keeps the newest
-    /// <paramref name="limit"/> (#4766).
+    /// The SQL pre-filter is an hour wide and orders by the latest offset, so after the UTC conversion this re-filters at
+    /// <paramref name="sinceUtc"/>, orders newest first by real UTC and keeps <paramref name="limit"/> rows (#4766).
     /// </summary>
     internal static List<ViewerJobHistoryRow> ApplyJobHistoryWindow(List<ViewerJobHistoryRow> rows, DateTime sinceUtc, int limit)
     {
-        var kept = DarlingJobHistoryReader.ApplyWindow(rows.ConvertAll(ViewerJobHistoryRow.ToDto), sinceUtc, limit);
+        var kept = DarlingJobHistoryReader.ApplyWindow(rows.ConvertAll(ViewerJobHistoryRow.ToDto), sinceUtc, limit, untilUtc: null);
         return kept.ConvertAll(ViewerJobHistoryRow.From);
     }
 
     /// <summary>
-    /// Where the job history's coverage starts for the window, through the shared probe (<see cref="DataWindowFloor"/>) over the
-    /// <c>job_history</c> collector table (#4966): the later of the server's first collection and the table's retention edge, or
-    /// its first row in the window if that is earlier. Job history is an event surface: the first collection copies the server's
-    /// msdb history, so a run's own time (the time the read windows on) can sit long before the collection that stored it, and
-    /// the caller names the earlier of this and the earliest run it shows (<see cref="ViewerEventDataStart.Of"/>). With a
-    /// <paramref name="serverId"/> the answer is that server's; with none it is the earliest coverage among the servers that
-    /// hold a row, or logged a run, in the window (the fleet scope of <see cref="DataWindowFloor.GetAsync"/>), the form the tab's
-    /// All Servers view reads. A window no longer than <see cref="DurationTrendRouting.TruncationSlack"/> can never get a coverage
-    /// note, so it starts no query for either form (<see cref="DataWindowFloor.GetForServerAsync"/> says the same for one server;
-    /// the fleet form has no such guard of its own). Null when no server in scope counts and when the window lies wholly before the
-    /// coverage.
+    /// Where job history coverage starts for the window (<see cref="DataWindowFloor"/>, #4966). The first collection copies msdb history,
+    /// so a run can predate its collection, and the caller names the earlier of this and the earliest run shown
+    /// (<see cref="ViewerEventDataStart.Of"/>).
+    /// With no <paramref name="serverId"/> it is the earliest among servers that hold a row or logged a run in the window.
+    /// Null, with no query, for a window within <see cref="DurationTrendRouting.TruncationSlack"/>. Also null when no server in scope
+    /// counts or the window lies wholly before the coverage.
     /// </summary>
     /// <param name="serverId">The server the tab shows, or null for every server.</param>
     /// <param name="startUtc">The window's start, the one the read takes (<see cref="GetJobHistoryAsync"/>).</param>
@@ -375,11 +331,9 @@ public sealed partial class ViewerDataService
                 _dataSource, [source], null, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
     }
 
-    /// <summary>One server's oldest run, on the server's wall clock as stored: an ordered one-row read on <c>idx_job_history_server_run</c>
-    /// <c>(server_id, run_datetime)</c>. The caller takes it to UTC on the server's clock, as the grid takes each row. $1 server_id.
-    /// Exact and fast on an uncompressed table, so it is the read where the store has no oldest-run rollup. On a TimescaleDB store a
-    /// compressed chunk keeps no rows in that index, and the read sorts every chunk's rows for the server to keep one (#8549), so
-    /// <see cref="GetJobHistoryOldestRunsAsync"/> takes the rollup there.</summary>
+    /// <summary>One server's oldest run on the server's wall clock as stored: an ordered one-row read on <c>idx_job_history_server_run</c>.
+    /// The caller takes it to UTC on the server's clock. $1 server_id. On a compressed TimescaleDB chunk that index keeps no rows and the
+    /// read sorts every chunk (#8549), so <see cref="GetJobHistoryOldestRunsAsync"/> takes the rollup there.</summary>
     public const string JobHistoryOldestRunServerSql =
         "SELECT server_id, run_datetime FROM job_history WHERE server_id = $1 ORDER BY run_datetime ASC LIMIT 1";
 
@@ -435,14 +389,11 @@ SELECT
     (SELECT collection_time FROM f),
     (" + JobHistoryOldestDailyIsAggregateSql + ")";
 
-    /// <summary>The rollup's form of <see cref="JobHistoryOldestRunsFleetSql"/> (#8549): every server's oldest run, from the rollup's buckets in
-    /// [$1, $2) and raw <c>job_history</c> for every collection before $1 or from $2 on. The caller picks $1 and $2 so that every bucket in the
-    /// range is whole in raw's retention and in the rollup: $1 is the first bucket after the day of raw's oldest row (and no earlier than the
-    /// rollup's first), $2 the end of the rollup's last bucket. The two raw reads are plain ranges on <c>collection_time</c>, which exclude
-    /// every chunk inside [$1, $2), and each reads the one edge day, or the one open day, not the whole store. The open side (#10112) takes
-    /// each server's oldest run by an ordered one-row read on <c>(server_id, run_datetime)</c>, not a grouped minimum over every row from
-    /// $2 on: the grouped read costs the width of the window the rollup lags behind. A server whose rows from $2 on all have no run gives
-    /// no run, as the minimum did. Joined to <c>servers</c> as the read it replaces is.</summary>
+    /// <summary>The rollup's form of <see cref="JobHistoryOldestRunsFleetSql"/> (#8549): every server's oldest run, from the rollup's
+    /// buckets in [$1, $2) and raw <c>job_history</c> for every collection before $1 or from $2 on. The caller picks $1 and $2 so every
+    /// bucket in the range is whole in raw's retention and in the rollup. The open side (#10112) takes each server's oldest run by an
+    /// ordered one-row read on <c>(server_id, run_datetime)</c>, because a grouped minimum costs the width of the window the rollup
+    /// lags behind. A server whose rows from $2 on all have no run gives no run.</summary>
     public const string JobHistoryOldestRunsFleetRollupSql = @"
 SELECT s.server_id, m.oldest_run
 FROM servers AS s
@@ -478,18 +429,11 @@ FROM
 ) AS u";
 
     /// <summary>
-    /// The oldest instant the store holds job history from, for the Job History tab's time range picker's "Data starts" note: the
-    /// earlier of the oldest <c>job_history</c> row's collection and the oldest run it holds, for <paramref name="serverId"/>, or for
-    /// every server with a null <paramref name="serverId"/> (the tab's All Servers view), as naive UTC, or null when the scope has no
-    /// row yet. A first collection copies the history msdb already holds, so a run can sit long before the collection that stored
-    /// it, and the grid shows it: the note names that run. The note previews whatever range a reader types, so it cannot take the
-    /// grid's window-bounded coverage probe (<see cref="GetJobHistoryDataStartAsync"/>): a probe answers the oldest row inside the
-    /// window it was asked about, which for a covered window is the window's own start. Each server's oldest run is read on its wall
-    /// clock as stored and taken to UTC here, on the clock the grid takes that server's rows to UTC with
-    /// (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/> over <see cref="GetServerClocksAsync"/>): the clock follows the
-    /// server's time zone across a daylight-saving change, which one fixed offset cannot. One head read (the oldest collections and the
-    /// rollup's kind), the rollup's bounds when it is a real aggregate, the oldest runs, and the clocks, read only when a run is found
-    /// (#10112); the tab caches the answer per scope. A read that fails throws; the caller keeps what it had.
+    /// The oldest instant job history is held from, as naive UTC, for the picker's "Data starts" note: the earlier of the oldest row's
+    /// collection and the oldest run. The note previews any typed range, so it cannot use the window-bounded
+    /// <see cref="GetJobHistoryDataStartAsync"/>.
+    /// Runs go to UTC on each server's clock (#10112). Null when the scope has no row. A failed read throws and the caller keeps what it
+    /// had.
     /// </summary>
     public async Task<DateTime?> GetJobHistoryOldestRetainedAsync(int? serverId, CancellationToken cancellationToken = default)
     {
@@ -539,14 +483,11 @@ FROM
     }
 
     /// <summary>
-    /// Every server's oldest run as stored, or <paramref name="serverId"/>'s alone (#8549). Where the store holds the oldest-run rollup
-    /// as a real continuous aggregate (<see cref="JobHistoryOldestDailyIsAggregateSql"/>) the days the rollup holds are read from it and the
-    /// rest from raw: the day raw's oldest row is on (retention drops whole chunks, so that day can have lost rows its bucket still counts),
-    /// every day before the rollup's first bucket, and every day after its last (the open day, and any day its refresh has not reached).
-    /// The answer is the same one <see cref="JobHistoryOldestRunsFleetSql"/> and <see cref="JobHistoryOldestRunServerSql"/> give: a bucket
-    /// is the smallest run among rows collected that day, a late collection holding an older run sits in the day it was collected, and a
-    /// day the rollup holds whole is never part of the raw reads. A store with no rollup, a plain view, or no usable bucket takes the
-    /// ordered one-row reads, which are exact on an uncompressed table.
+    /// Every server's oldest run as stored, or <paramref name="serverId"/>'s alone (#8549). A rollup that is a real continuous aggregate
+    /// (<see cref="JobHistoryOldestDailyIsAggregateSql"/>) answers for its days, and raw covers the rest: days outside the rollup and raw's
+    /// oldest-row day, whose bucket can still count rows that chunk retention dropped. With no usable rollup it takes the ordered one-row
+    /// reads.
+    /// The answer must match <see cref="JobHistoryOldestRunsFleetSql"/> and <see cref="JobHistoryOldestRunServerSql"/>.
     /// </summary>
     internal async Task<List<(int ServerId, DateTime RunWall)>> GetJobHistoryOldestRunsAsync(int? serverId, CancellationToken cancellationToken) =>
         await GetJobHistoryOldestRunsAsync(serverId, await ReadJobHistoryOldestHeadAsync(null, cancellationToken), cancellationToken);
@@ -593,8 +534,8 @@ FROM
 
     /// <summary>
     /// The bucket range [lo, hi) <see cref="JobHistoryOldestRunsFleetRollupSql"/> may take from the rollup, or null when the store has no
-    /// real rollup or it holds no bucket past raw's edge day. <c>lo</c> is the later of the rollup's first bucket and the first midnight after
-    /// the day of raw's oldest row; <c>hi</c> is the end of the rollup's last bucket.
+    /// real rollup or it holds no bucket past raw's edge day. <c>lo</c> is the later of the rollup's first bucket and the first midnight
+    /// after raw's oldest row, <c>hi</c> the end of its last bucket.
     /// </summary>
     internal async Task<(DateTime Lo, DateTime Hi)?> ReadJobHistoryOldestDailyRangeAsync(CancellationToken cancellationToken) =>
         await ReadJobHistoryOldestDailyRangeAsync(await ReadJobHistoryOldestHeadAsync(null, cancellationToken), cancellationToken);
@@ -630,10 +571,9 @@ FROM
     }
 
     /// <summary>
-    /// Each server's clock from its newest <c>server_properties</c> row that has an offset (the time zone id
-    /// alongside it where the store has the V134 column, else the offset alone), keyed by server id. A server
-    /// with no row is absent, and its stored times are read as UTC — what the old SQL's <c>COALESCE(..., 0)</c>
-    /// did. With <paramref name="serverId"/> it reads that one server (#4766).
+    /// Each server's clock from its newest <c>server_properties</c> row that has an offset (plus the time zone id where the store
+    /// has the V134 column), keyed by server id. A server with no row is absent and its stored times read as UTC. With
+    /// <paramref name="serverId"/> it reads that one server (#4766).
     /// </summary>
     internal Task<Dictionary<int, ServerClock>> GetServerClocksAsync(int? serverId, CancellationToken cancellationToken) =>
         DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
@@ -670,13 +610,9 @@ FROM
         ViewerJobHistoryRow.From(DarlingJobHistoryReader.ReadRow(reader, clocks));
 
     /// <summary>
-    /// The latest SQL Agent status snapshot per server (issue #1433 Phase 2) — Running/Stopped, startup
-    /// type, and next scheduled run — read from the base <c>agent_status</c> table (newest row per server).
-    /// <c>next_scheduled_run</c> is the server's local wall clock (from msdb), so the SQL returns it raw and
-    /// it is converted to naive-UTC in C# with that server's <see cref="ServerClock"/> (like the job run
-    /// times, so a next run on the far side of a daylight-saving change lands at its real UTC time), then
-    /// rendered in the viewer's local time. With no <paramref name="serverId"/> it returns one row per server
-    /// (the fleet header roll-up); with one it scopes to that server. The tab header consumes this; the
+    /// The latest SQL Agent status snapshot per server (#1433), read from the base <c>agent_status</c> table. <c>next_scheduled_run</c>
+    /// is the server's local wall clock from msdb, so the SQL returns it raw and C# converts it with that server's
+    /// <see cref="ServerClock"/> (#4766). With no <paramref name="serverId"/> it returns one row per server. The
     /// "Agent Not Running" self-alert reads the same <c>agent_status</c> data service-side.
     /// </summary>
     public async Task<List<ViewerAgentStatusRow>> GetAgentStatusAsync(int? serverId = null, CancellationToken cancellationToken = default)
@@ -696,10 +632,8 @@ FROM
     }
 
     /// <summary>
-    /// Builds <see cref="GetAgentStatusAsync"/>'s SQL text, split out so Darling.Tests can pin both shapes
-    /// (fleet-wide and single-server) without a live Postgres. When <paramref name="scopedToServer"/>, $1 is
-    /// the server_id. The next run leaves as the server's own wall clock (<c>next_scheduled_run_local</c>);
-    /// <see cref="ReadAgentStatusRowsAsync"/> converts it (#4766).
+    /// Builds <see cref="GetAgentStatusAsync"/>'s SQL, split out so Darling.Tests can pin both shapes without a live Postgres.
+    /// With <paramref name="scopedToServer"/>, $1 is the server_id. The next run leaves as the server's wall clock (#4766).
     /// </summary>
     internal static string BuildAgentStatusSql(bool scopedToServer)
     {
@@ -732,9 +666,8 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// Maps <see cref="BuildAgentStatusSql"/>'s result set. The next scheduled run arrives as the server's
-    /// own wall clock and leaves as naive UTC, converted with that row's server clock from
-    /// <paramref name="clocks"/> (UTC when it has none).
+    /// Maps <see cref="BuildAgentStatusSql"/>'s result set. The next run arrives as server wall clock and leaves as naive UTC,
+    /// converted with that row's clock from <paramref name="clocks"/> (UTC when it has none).
     /// </summary>
     internal static async Task<List<ViewerAgentStatusRow>> ReadAgentStatusRowsAsync(
         DbDataReader reader, IReadOnlyDictionary<int, ServerClock> clocks, CancellationToken cancellationToken)
@@ -761,10 +694,8 @@ ORDER BY server_name";
 }
 
 /// <summary>
-/// The latest SQL Agent status snapshot for one server (issue #1433 Phase 2) — the Darling twin of Lite's
-/// <c>AgentStatusRow</c>. Drives the Job History tab header and the "Agent Not Running" self-alert.
-/// next_scheduled_run is converted to naive-UTC in C# with the server's clock and rendered in the viewer's
-/// local time.
+/// The latest SQL Agent status snapshot for one server (#1433), the Darling twin of Lite's <c>AgentStatusRow</c>. Drives the Job History
+/// tab header and the "Agent Not Running" self-alert.
 /// </summary>
 public sealed class ViewerAgentStatusRow
 {
@@ -778,9 +709,8 @@ public sealed class ViewerAgentStatusRow
     public string StatusDisplay => AgentRunning ? "Running" : (AgentStatusDesc ?? "Stopped");
 
     /// <summary>
-    /// <see cref="NextScheduledRunUtc"/> as the plain wall time (#4766). It was converted from the server's stored wall
-    /// clock, which cannot say which pass of a repeated autumn hour it was, so it never takes the UTC offset that
-    /// <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/> adds for a real instant.
+    /// <see cref="NextScheduledRunUtc"/> as plain wall time (#4766). The stored server wall clock cannot say which pass of a repeated
+    /// autumn hour it was, so this never takes the UTC offset that <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/> adds.
     /// </summary>
     public string NextScheduledRunLocal => NextScheduledRunUtc is { } t
         ? ViewerTimeHelper.ForDisplay(t).ToString("yyyy-MM-dd HH:mm:ss")

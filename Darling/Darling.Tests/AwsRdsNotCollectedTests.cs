@@ -219,6 +219,7 @@ public sealed class AwsRdsNotCollectedLivePostgresTests
         command.Parameters.AddWithValue(DBNull.Value);
         command.Parameters.AddWithValue(isAwsRds);
         command.Parameters.AddWithValue(webOrExpress);
+        command.Parameters.AddWithValue(DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
     }
 

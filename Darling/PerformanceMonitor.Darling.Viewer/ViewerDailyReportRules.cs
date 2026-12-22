@@ -12,11 +12,10 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Daily Health Report's setting rules (#7041) as the Viewer's Settings window applies them. The Viewer does not reference the
-/// service project, so this mirrors the service's <c>DailyHealthReportSettings</c> (the same rules <c>update_alert_settings</c>
-/// enforces): a send time written <c>HH:mm</c>, a time zone id the machine knows (blank means the service host's zone), and a title
-/// of at most 100 characters with no control characters (blank means "Daily Health Report"). The zone is checked against THIS
-/// machine's zone database, the service checks the host's; both resolve an IANA id such as America/New_York.
+/// The Daily Health Report's setting rules (#7041) as the Viewer's Settings window applies them. The Viewer does not reference
+/// the service project, so this mirrors the service's <c>DailyHealthReportSettings</c>: send time <c>HH:mm</c>, a time zone id the
+/// machine knows (blank means the service host's zone) and a title of at most 100 characters with no control characters. The zone
+/// is checked against THIS machine's zone database and the service checks the host's.
 /// </summary>
 public static class ViewerDailyReportRules
 {

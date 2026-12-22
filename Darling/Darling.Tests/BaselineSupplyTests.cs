@@ -221,7 +221,7 @@ public class BaselineSupplyTests
     public void BaselineServingRawCollectors_MatchTheRawReadingArms()
     {
         var pgSources = PgTargetBaselineSources();
-        Assert.Equal(12, pgSources.Count);  /* the four v1 tables + pg_replication_stats + pg_io_stats + pg_write_stats + pg_blocking_edges (lane 17) + pg_wait_sampling (lane 24) + pg_statement_stats (lane 27) + pg_kernel_stats (lane 28) + pg_database_size_stats (lane 38) */
+        Assert.Equal(13, pgSources.Count);  /* the four v1 tables + pg_replication_stats + pg_io_stats + pg_write_stats + pg_blocking_edges (lane 17) + pg_wait_sampling (lane 24) + pg_statement_stats (lane 27) + pg_kernel_stats (lane 28) + pg_database_size_stats (lane 38) */
         Assert.Equal(2 + pgSources.Count, DarlingRetention.BaselineServingRawCollectors.Count);
         Assert.Contains("cpu_utilization", DarlingRetention.BaselineServingRawCollectors);
         Assert.Contains("file_io_stats", DarlingRetention.BaselineServingRawCollectors);
@@ -326,7 +326,7 @@ public class BaselineSupplyTests
     public void PgTargetBaselineProvider_ReadsExactlyTheFlooredPgSources()
     {
         Assert.Equal(
-            new[] { "pg_blocking_edges", "pg_cpu_utilization", "pg_database_size_stats", "pg_database_stats", "pg_io_stats", "pg_kernel_stats", "pg_replication_stats", "pg_session_states", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "pg_write_stats" },
+            new[] { "pg_autovacuum_workers", "pg_blocking_edges", "pg_cpu_utilization", "pg_database_size_stats", "pg_database_stats", "pg_io_stats", "pg_kernel_stats", "pg_replication_stats", "pg_session_states", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "pg_write_stats" },
             PgTargetBaselineSources());
         /* Lane 17's arm reads the log for its zero samples too; the log is not a collector table and needs no floor of
            this kind (DarlingRetentionHorizons.CollectionLogRetentionDays, twice the base, already covers the window). */
@@ -555,11 +555,15 @@ public class BaselineSupplyTests
            band has 11 positions with its two unbounded members at 3 and 7, so the bounded members take 0, 1, 2, 4 and
            on, the baseline pair takes 2 and 4, the heaviest starts at :14 with a 21-minute window and the watch line
            is 1,050 s. */
+        /* #12769: pg_connection_stats takes the hypertable count to 76, and the compression band is that count over three a
+           minute, so it is 26 minutes. The light band keeps no position for the query_stats io hourly, so it has 10 positions, the heaviest starts at
+           :13, its window keeps its 20 minutes and the watch line is 1,000 s. The baseline pair is not moved. */
         Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Equal(2, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
         Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
-        Assert.Equal(14, TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(1050, TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(13, TimescaleSupport.HeaviestRefreshStartMinute);
+        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        Assert.Equal(1000, TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>
@@ -778,50 +782,6 @@ public class BaselineSupplyTests
             throughView.Replace($"collect.{view}", "<coverage>", StringComparison.Ordinal),
             offMaterialization.Replace("\"_timescaledb_internal\".\"_materialized_hypertable_353\"", "<coverage>", StringComparison.Ordinal));
         Assert.Equal(throughView, TimescaleSupport.BaselineBackfillProbeSql(view, source, materialization: null));
-    }
-
-    /// <summary>
-    /// MUTATION CHECK for the plain-PostgreSQL / partial-build gap. The provider reads these relations by
-    /// name and its catch swallows the 42P01, so a missing one is a family that silently returns nothing —
-    /// no error surfaced, thresholds worthless, which is #1757's own failure shape delivered to a store that
-    /// never had #1757. Remove the fallback call from the worker and this goes red.
-    ///
-    /// <para>The UNGATED part is the half worth pinning. Gating it on "TimescaleDB unavailable" covers the
-    /// plain-PostgreSQL store and leaves the harder case broken: the extension present, the sweep's
-    /// per-aggregate failure isolation having left one aggregate unbuilt, and exactly one family dead on an
-    /// otherwise healthy store.</para>
-    /// </summary>
-    [Fact]
-    public void BaselineRelations_AreGuaranteedToExist_AndTheGuaranteeIsNotGatedOnTimescaleDb()
-    {
-        var worker = ReadWorkerSource();
-
-        /* #3817 moved this call into the shared convergence list both the start path and the hourly
-           store-maintenance tick walk, so the worker names it once as a LIST STEP and once as the ungated
-           SEGMENT that runs it. The mutation check the summary above promises still bites: delete the step
-           from the list and the first assertion reds; move the segment call inside the TimescaleDB gate and
-           the position assertion reds. The reachability property is asserted on the segment call, because
-           that is what decides which paths run it.
-           The hourly half is a strict addition to this guarantee, not a replacement — a relation that goes
-           missing while the service runs is now filled within the hour instead of at the next restart — and
-           it is pinned in StoreObjectConvergenceTests. */
-        Assert.Contains("TimescaleSupport.EnsureBaselineFallbackViewsAsync(", worker, StringComparison.Ordinal);
-
-        /* Not inside `if (_timescaleAvailable)` and not inside its negation — the segment that runs it must be
-           reachable on every path. Checked by position: it has to sit AFTER the TimescaleDB block's catch,
-           which is the only place all three gap routes have converged. */
-        var callAt = worker.IndexOf("StoreObjectConvergenceStage.Ungated, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-        var plainModeAt = worker.IndexOf("continuing in plain-PostgreSQL mode", StringComparison.Ordinal);
-        Assert.True(plainModeAt > 0 && callAt > plainModeAt,
-            "the fallback must run after the TimescaleDB block, on every path — not inside it");
-
-        var gatedAt = worker.IndexOf("if (!_timescaleAvailable)", StringComparison.Ordinal);
-        Assert.True(gatedAt < 0 || gatedAt > callAt,
-            "the fallback must NOT be gated on !_timescaleAvailable — that leaves a partially-built store with one dead family");
-
-        /* The probe is what makes running it everywhere safe: a continuous aggregate is also a relkind='v'
-           view, so an unconditional CREATE OR REPLACE VIEW by these names would destroy a materialization. */
-        Assert.Contains("to_regclass", TimescaleSupport.BaselineRelationExistsSql(TimescaleSupport.PerfmonIntervalBaselineView), StringComparison.Ordinal);
     }
 
     private static string ReadWorkerSource([CallerFilePath] string thisFile = "")

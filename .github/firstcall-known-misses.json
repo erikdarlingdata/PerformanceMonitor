@@ -1,197 +1,35 @@
 {
- "about": "Known first-call misses (#11715). Each entry names the nightly job, the tool whose every row it covers, and the open issue that tracks it. An entry leaves this list when its issue closes. firstcall-known-misses.py fails a job on any miss no entry with an open issue covers.",
+ "about": "Known first-call misses (#11715). Each entry names the nightly job and the tool (or exact row label) it covers, with either an `issue` or an `accepted` reason. An entry with an issue covers its misses only while that issue is open, so it leaves this list when the issue closes. An entry with `accepted` (one line, no issue) covers the read for good because the owner accepted it as slow (#11985), and it leaves only when the read stops missing.",
  "entries": [
   {
    "job": "darling-first-call-budget",
    "tool": "get_query_store_aborts",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_store_top",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_store_clutter",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store, once the seed filled 9 days of Query Store history"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_store_query_history",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store, once the seed filled 9 days of Query Store history"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_heatmap",
-   "issue": 11775,
-   "note": "The Web Queries page row asks for 10-minute bins, which read the whole day from raw rows. #11833 moves the page to the built 5-minute cells"
+   "issue": 11220,
+   "note": "Over the 6 s fail line at 7 days on the seeded store (6.7 s, 5.7 s of it in the nonreg statement over the interval table), under 4 s on a real store. The same Query Store read as the regressions read this issue tracks"
   },
   {
    "job": "darling-first-call-budget",
    "tool": "get_query_store_regressions",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_store_hints",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_forced_plans",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_store_duration_trend",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_resource_use_by_tag",
-   "issue": 11774,
-   "note": "Query Store read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_top_procedures_by_cpu",
-   "issue": 11775,
-   "note": "query_stats or procedure_stats read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_cpu_by_database",
-   "issue": 11775,
-   "note": "query_stats or procedure_stats read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_top_queries_by_cpu",
-   "issue": 11775,
-   "note": "query_stats or procedure_stats read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_duration_trend",
-   "issue": 11775,
-   "note": "query_stats or procedure_stats read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_procedure_duration_trend",
-   "issue": 11775,
-   "note": "query_stats or procedure_stats read over the 2 s bar on the seeded 7-day store"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "run_custom_view_panel",
-   "issue": 11777,
-   "note": "group: composed panel"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "backtest_custom_alert_rule",
-   "issue": 11777,
-   "note": "group: composed rule"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_file_io_trend",
-   "issue": 11777,
-   "note": "group: file I/O samples"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_finops_recommendations",
-   "issue": 11777,
-   "note": "group: file I/O samples"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_headroom_projection",
-   "issue": 11777,
-   "note": "group: headroom"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "analyze_server",
-   "issue": 11777,
-   "note": "group: analysis"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_analysis_facts",
-   "issue": 11777,
-   "note": "group: analysis"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_query_fleet_summary",
-   "issue": 11777,
-   "note": "group: fleet"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_pg_top_queries",
-   "issue": 11777,
-   "note": "group: near the bar"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_store_table_health",
-   "issue": 11777,
-   "note": "Near the 2 s bar: 1.4 to 2.8 s across five runs at scale 0.01 and 1.8 s at 1.0, a miss on both the first call and the re-time in one run"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "compare_analysis",
-   "issue": 11777,
-   "note": "over the bar, and answers unavailable at full scale, the misleading reply is #11813"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_object_usage",
-   "issue": 11777,
-   "note": "near the bar"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_daily_summary_range",
-   "issue": 11784,
-   "note": "the cold first call at its 30 day default"
-  },
-  {
-   "job": "darling-first-call-budget",
-   "tool": "get_daily_summary",
-   "issue": 11482,
-   "note": "tracked with the Viewer Daily Summary tab, the same stitched daily statement"
-  },
-  {
-   "job": "lite-first-call-budget",
-   "tool": "analyze_server",
-   "issue": 11734,
-   "note": "the findings phase of the analysis engine"
-  },
-  {
-   "job": "lite-first-call-budget",
-   "tool": "get_analysis_facts",
-   "issue": 11734,
-   "note": "the data phase of the analysis engine"
+   "issue": 11220,
+   "note": "Query Store read over the 6 s fail line on the seeded 7-day store, the same read as the web Queries tab"
   },
   {
    "job": "lite-first-call-budget",
    "tool": "compare_analysis",
    "issue": 9994,
    "note": "each of its two windows runs the whole plan regression cost read"
+  },
+  {
+   "job": "lite-first-call-budget",
+   "tool": "analyze_server",
+   "accepted": "Erik 2026-12-17: not a hot path, can live with it; real stores 3.3 to 4.3 s (#11985 dropped)",
+   "note": "Over the 6 s fail line on the seeded store (6.6 s on nightly 920), 3.3 to 4.3 s on a real store. The seed changes config options in every capture, so the config change attribution runs two more fact passes, and on a 4 core runner the call is bound by about 12 to 14 s of CPU work"
+  },
+  {
+   "job": "darling-first-call-budget-viewer",
+   "label": "Viewer Queries: GetQueryStoreComparisonAsync (compared to Yesterday)",
+   "issue": 11220,
+   "note": "Over the 6 s fail line at 24 hours on the seeded store, under it on a real store. A Query Store read from disk on a cold store, as the regressions read this issue tracks. The daily table of #11493 serves whole UTC days, and a 24 hour window holds none"
   }
  ]
 }

@@ -37,10 +37,8 @@ internal sealed record BundleSection(string Name, JsonNode? Node, bool Failed, F
 
 /// <summary>
 /// The diagnostics bundle (#5097): one aliased JSON file a user can attach to a bug report. Each section is read through
-/// the MCP reader that serves the same data, so the bundle shows what the tools show. Every name the verb can learn
-/// (the registry, the config, the store connection, the local machine, and any identifier-keyed field in a section) is
-/// replaced by an ordinal alias, secrets are redacted, and <see cref="BundleAliaser.Finish"/> proves it before one byte
-/// is written: a leak means exit 5 and no file.
+/// the MCP reader that serves the same data. Every name the verb can learn is replaced by an ordinal alias, secrets are
+/// redacted, and <see cref="BundleAliaser.Finish"/> proves it before one byte is written: a leak means exit 5 and no file.
 /// </summary>
 internal static class DiagnosticsBundle
 {
@@ -70,15 +68,15 @@ internal static class DiagnosticsBundle
     };
 
     /// <summary>
-    /// The DarlingConfig properties the <c>config_shape</c> section reads, as <c>Type.Property</c>. A property in
-    /// neither this list nor <see cref="ConfigShapeExcluded"/> fails a reflection test, so a new setting is classified
-    /// before it can reach a bundle.
+    /// The DarlingConfig properties the <c>config_shape</c> section reads, as <c>Type.Property</c>. A property in neither this
+    /// list nor <see cref="ConfigShapeExcluded"/> fails a reflection test, so a new setting is classified before it can reach a
+    /// bundle.
     /// </summary>
     internal static readonly string[] ConfigShapeProjected =
     {
-        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
+        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.AzureMonitor", "AzureMonitorConfig.Credential", "AzureMonitorConfig.AllowedAzureSubscriptions", "MonitoredServer.AzureResourceId", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
         "DarlingConfig.Mcp", "DarlingConfig.Web", "DarlingConfig.Reads", "ReadsConfig.MaxHeavyReads", "DarlingConfig.QueryStatsDeferredPlanFetch", "DarlingConfig.QueryTextTrigramIndexEnabled", "DarlingConfig.QueryStoreTextTrigramIndexEnabled", "DarlingConfig.ProcedureStatsDeferredPlanFetch", "PostgresConfig.Managed", "PostgresConfig.ConnectionString",
-        "PostgresConfig.Network", "McpConfig.Enabled", "McpConfig.Network", "McpConfig.AllowWrites", "McpConfig.AllowServerAdmin", "McpConfig.AllowInvestigations", "McpConfig.AllowAgentMuteRules", "McpConfig.AllowWindowsAuthOverUnverifiedTls", "McpConfig.DataDetail", "McpConfig.AllowTokenlessLoopback", "McpConfig.RequestTimingLog", "McpConfig.PersonalTokens", "WebConfig.Enabled", "WebConfig.Network", "WebConfig.AllowTokenlessLoopback", "WebConfig.AllowAdminWrites", "WebConfig.AllowWindowsAuthOverUnverifiedTls",
+        "PostgresConfig.Network", "McpConfig.Enabled", "McpConfig.Network", "McpConfig.AllowWrites", "McpConfig.AllowServerAdmin", "McpConfig.AllowInvestigations", "McpConfig.AllowAgentMuteRules", "McpConfig.AllowEvents", "McpConfig.AllowWindowsAuthOverUnverifiedTls", "McpConfig.DataDetail", "McpConfig.AllowTokenlessLoopback", "McpConfig.RequestTimingLog", "McpConfig.PersonalTokens", "WebConfig.Enabled", "WebConfig.Network", "WebConfig.AllowTokenlessLoopback", "WebConfig.AllowAdminWrites", "WebConfig.AllowWindowsAuthOverUnverifiedTls",
         /* #8184: the health port is projected as its on/off flag, like mcp_enabled; its port and address stay out, like McpConfig.Port. */
         "DarlingConfig.Health", "HealthConfig.Enabled",
         /* #9013: the metrics port is projected as its on/off flag only; its port, address, token and allowFrom stay out. */
@@ -163,6 +161,10 @@ internal static class DiagnosticsBundle
         "DarlingConfig.AllowedAwsRoles",
         "MonitoredServer.AwsRoleArn",
         "MonitoredServer.AwsExternalId",
+        /* #12299: the service principal's tenant and client ids, and its secret reference, are never projected: the shape says only whether a secret is set. */
+        "AzureMonitorConfig.TenantId",
+        "AzureMonitorConfig.ClientId",
+        "AzureMonitorConfig.Secret",
     };
 
     /* A loopback-only install keeps its token in the network block too, so the block being present does not mean the
@@ -200,12 +202,19 @@ internal static class DiagnosticsBundle
             ["postgres_network_exposed"] = config.Postgres?.Network is not null,
             ["server_count"] = config.Servers.Count,
             ["servers_by_engine"] = byEngine,
+            /* #12299: how Azure Monitor is set up, never an id or a secret: the credential word, whether a service principal secret reference is set
+               (its value is not shown), how many subscriptions are listed and how many file servers carry a resource id. */
+            ["azure_monitor_credential"] = AzureMonitorCredentialWord(config.AzureMonitor),
+            ["azure_monitor_secret_set"] = !string.IsNullOrWhiteSpace(config.AzureMonitor?.Secret),
+            ["azure_allowed_subscription_count"] = config.AzureMonitor?.AllowedAzureSubscriptions?.Count ?? 0,
+            ["azure_resource_id_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.AzureResourceId)),
             ["mcp_enabled"] = config.Mcp?.Enabled ?? false,
             ["mcp_network_exposed"] = McpNetworkExposed(config),
             ["mcp_allow_writes"] = config.Mcp?.AllowWrites ?? false,
             ["mcp_allow_server_admin"] = config.Mcp?.AllowServerAdmin ?? false,
             ["mcp_allow_investigations"] = config.Mcp?.AllowInvestigations ?? false,
             ["mcp_allow_agent_mute_rules"] = config.Mcp?.AllowAgentMuteRules ?? true,
+            ["mcp_allow_events"] = config.Mcp?.AllowEvents ?? false,
             ["mcp_allow_windows_auth_over_unverified_tls"] = config.Mcp?.AllowWindowsAuthOverUnverifiedTls ?? false,
             ["mcp_allow_tokenless_loopback"] = config.Mcp?.AllowTokenlessLoopback ?? false,
             ["mcp_request_timing_log"] = config.Mcp?.RequestTimingLog ?? false,
@@ -245,9 +254,8 @@ internal static class DiagnosticsBundle
 
     /// <summary>
     /// The password key's part of the store section (#5366): the published key's id as the service log prints it, and the
-    /// newest service state word with the id the service holds and when it wrote it. Never the key, the key's public
-    /// bytes, the service's host name or its note (free text). <paramref name="state"/> is null when no service has written
-    /// a row.
+    /// newest service state word with the id the service holds and when it wrote it. Never the key, its public bytes, the
+    /// host name or the free-text note. <paramref name="state"/> is null when no service has written a row.
     /// </summary>
     internal static JsonObject BuildPasswordKeyInfo(PublishedPasswordKey? published, PasswordKeyServiceState? state)
     {
@@ -349,9 +357,9 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// Checks the alias-map location before any work: the map must never share a path with the bundle (the map would
-    /// replace the attachable file with the real-name map), and an existing map file needs <c>--force</c>. Returns the
-    /// refusal sentence, or null.
+    /// Checks the alias-map location before any work. The map must never share a path with the bundle, which would replace the
+    /// attachable file with the real-name map, and an existing map file needs <c>--force</c>. Returns the refusal sentence, or
+    /// null.
     /// </summary>
     internal static string? CheckAliasMap(DiagnosticsBundleOptions options)
     {
@@ -395,10 +403,9 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// The full path of <paramref name="path"/> with every symbolic link on it followed: each existing component is
-    /// resolved in turn, so a link to a file that does not exist yet still compares equal to that file's own path, and
-    /// a path inside a linked directory compares by the directory's real location plus the file name. A component that
-    /// does not exist is kept as written; one that cannot be inspected throws, since what it links to is unknown.
+    /// The full path of <paramref name="path"/> with every symbolic link followed, so a link to a file that does not exist yet
+    /// still compares equal to that file's own path. A component that does not exist is kept as written. One that cannot be
+    /// inspected throws, since what it links to is unknown.
     /// </summary>
     internal static string ResolveLinks(string path, int depth = 0)
     {
@@ -476,11 +483,10 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// Seeds the name set from darling.json and the local machine: every configured server's name, host and database,
-    /// the store connection string's hosts, database and login, the machine and domain names, and the secrets (every
-    /// string in the config under a secret-named key, and the store password). <paramref name="keyRing"/> opens the sealed
-    /// webhook values (see <see cref="SeedNotificationIdentifiers"/>); the notes it returns include the one saying webhook
-    /// hosts could not be aliased.
+    /// Seeds the name set from darling.json and the local machine: every configured server's name, host and database, the
+    /// store connection string's hosts, database and login, the machine and domain names, and the secrets.
+    /// <paramref name="keyRing"/> opens the sealed webhook values (see <see cref="SeedNotificationIdentifiers"/>). The returned
+    /// notes include the one saying webhook hosts could not be aliased.
     /// </summary>
     internal static IReadOnlyList<string> SeedFromConfig(
         BundleAliaser aliaser, DarlingConfig config, string? storeConnectionString, IPasswordKeyRing? keyRing = null)
@@ -505,7 +511,16 @@ internal static class DiagnosticsBundle
             }
 
             SeedAwsRole(aliaser, server.AwsRoleArn, server.AwsExternalId);
+            SeedAzureResourceId(aliaser, server.AzureResourceId);
         }
+
+        foreach (var subscription in config.AzureMonitor?.AllowedAzureSubscriptions ?? new List<string>())
+        {
+            aliaser.AddName(AliasKind.Role, subscription?.Trim());
+        }
+
+        aliaser.AddName(AliasKind.Role, config.AzureMonitor?.TenantId?.Trim());
+        aliaser.AddName(AliasKind.Role, config.AzureMonitor?.ClientId?.Trim());
 
         foreach (var allowed in config.AllowedAwsRoles ?? new List<string>())
         {
@@ -541,11 +556,10 @@ internal static class DiagnosticsBundle
         "Webhook hosts could not be aliased: a saved webhook value is sealed and the password key could not open it.";
 
     /// <summary>
-    /// The other places a config names a host: the SMTP host, the domains of the From and To addresses, the dashboard's
-    /// public base URL, the MCP listener's host name, and every webhook URL and proxy. A webhook URL carries its secret
-    /// in the path, so each is also a secret. A sealed value is opened with <paramref name="keyRing"/> (the service's own
-    /// ring when the service makes the bundle, or the key file read only when the CLI does) and its host and value are
-    /// registered too; when a sealed value cannot be opened, the returned notes say webhook hosts could not be aliased.
+    /// The other places a config names a host: SMTP, the From and To domains, the dashboard's public base URL, the MCP
+    /// listener's host name, and every webhook URL and proxy. A webhook URL carries its secret in the path, so each is also a
+    /// secret. A sealed value is opened with <paramref name="keyRing"/>. When one cannot be opened, the returned notes say
+    /// webhook hosts could not be aliased.
     /// </summary>
     internal static IReadOnlyList<string> SeedNotificationIdentifiers(BundleAliaser aliaser, DarlingConfig config, IPasswordKeyRing? keyRing = null)
     {
@@ -605,10 +619,9 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// The heartbeat's check URL (#5460): its host is aliased, because the failure warning names scheme and host and a
-    /// self-hosted check host is as identifying as a webhook's, and the URL itself is a secret, as a webhook URL is. A
-    /// <c>env:</c>/<c>file:</c> reference is resolved here (every failure swallowed: a bundle never fails on it, and the
-    /// read is capped and timed out) and what it holds is registered the same way.
+    /// The heartbeat's check URL (#5460): its host is aliased, because the failure warning names scheme and host, and the URL
+    /// itself is a secret. An <c>env:</c> or <c>file:</c> reference is resolved here with every failure swallowed, since a
+    /// bundle never fails on it, and the read is capped and timed out.
     /// </summary>
     private static void SeedHeartbeat(BundleAliaser aliaser, HeartbeatConfig? heartbeat)
     {
@@ -743,10 +756,8 @@ internal static class DiagnosticsBundle
 
     /// <summary>
     /// <c>mcp.network.hostName</c> is a DNS name the operator typed, and the service log writes it in two spellings: the
-    /// certificate-name warning names the normalized form (the trailing dot dropped, an internationalized name in its
-    /// ASCII form) at every start, and the warning for a value that is not a bare DNS name echoes it as written. Both
-    /// are registered, and so is the host of a URL-shaped value, because the Host-header refusals that follow a refused
-    /// value name that host on its own (#5288).
+    /// normalized form in the certificate-name warning, and as written in the warning for a value that is not a bare DNS name.
+    /// Both are registered, and so is the host of a URL-shaped value, because the Host-header refusals name that host (#5288).
     /// </summary>
     private static void AddMcpHostName(BundleAliaser aliaser, string? hostName)
     {
@@ -778,15 +789,45 @@ internal static class DiagnosticsBundle
         }
     }
 
+    /// <summary>The credential word of the <c>azureMonitor</c> block as a bundle prints it: one of the three known words, or <c>unknown</c> for a value the config check refuses.</summary>
+    internal static string AzureMonitorCredentialWord(AzureMonitorConfig? azure)
+    {
+        var kind = azure?.CredentialKind ?? AzureMonitorConfig.CredentialChain;
+        foreach (var known in new[] { AzureMonitorConfig.CredentialChain, AzureMonitorConfig.CredentialManagedIdentity, AzureMonitorConfig.CredentialServicePrincipal })
+        {
+            if (string.Equals(kind, known, StringComparison.OrdinalIgnoreCase))
+            {
+                return known;
+            }
+        }
+
+        return "unknown";
+    }
+
+    /// <summary>
+    /// Registers an Azure resource id for the name set (#12299): the id, its subscription and its server name, so each is replaced wherever it
+    /// turns up. The id is an identifier, not a secret, but it names an account's subscription.
+    /// </summary>
+    internal static void SeedAzureResourceId(BundleAliaser aliaser, string? resourceId)
+    {
+        var id = AzureResourceSettings.Normalize(resourceId);
+        if (id is null)
+        {
+            return;
+        }
+
+        aliaser.AddName(AliasKind.Role, id);
+        aliaser.AddName(AliasKind.Role, AzureResourceSettings.SubscriptionOf(id));
+    }
+
     private static readonly System.Text.RegularExpressions.Regex s_awsRoleAccount = new(
         @"^arn:aws(?:-[a-z]+)*:iam::(?<account>[0-9]{12}):",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.ExplicitCapture,
         TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// Registers an AWS role for the name set (#5452): the role ARN and the 12-digit account id in it, or the account id
-    /// alone (an <c>allowedAwsRoles</c> entry may be either), and the external ID as a secret. The ID is never printed;
-    /// it only has to be found and removed wherever it turns up.
+    /// Registers an AWS role for the name set (#5452): the role ARN and its 12-digit account id, or the account id alone, and
+    /// the external ID as a secret. The ID is never printed, only found and removed wherever it turns up.
     /// </summary>
     internal static void SeedAwsRole(BundleAliaser aliaser, string? roleOrAccount, string? externalId)
     {
@@ -848,9 +889,8 @@ internal static class DiagnosticsBundle
     private static readonly string[] s_sharedAccounts = { "system", "administrator", "root", "localsystem", "service", "networkservice", "admin" };
 
     /// <summary>
-    /// Splits a service logon account (<c>CORP\svc_darling</c>, <c>.\svc</c>, <c>svc@corp.example.test</c>) into its
-    /// domain and login. The built-in accounts (<c>LocalSystem</c>, <c>NT AUTHORITY\...</c>, <c>NT SERVICE\...</c>) name
-    /// nothing and return null parts.
+    /// Splits a service logon account (<c>CORP\svc_darling</c>, <c>.\svc</c>, <c>svc@corp.example.test</c>) into its domain and
+    /// login. The built-in accounts (<c>LocalSystem</c>, <c>NT AUTHORITY\...</c>, <c>NT SERVICE\...</c>) return null parts.
     /// </summary>
     internal static (string? Domain, string? Login) ParseServiceAccount(string? objectName)
     {
@@ -1182,9 +1222,9 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// Shapes the sections into the bundle: harvests names from every section first (so the name set is complete
-    /// before any alias is written), aliases every tree, fits each to its budget, holds the whole to the total cap,
-    /// writes the manifest, and runs the verifier. Returns the final text, or the leaks that blocked it.
+    /// Shapes the sections into the bundle: harvests names from every section first so the name set is complete before any
+    /// alias is written, aliases every tree, fits each to its budget, holds the whole to the total cap, writes the manifest,
+    /// and runs the verifier. Returns the final text, or the leaks that blocked it.
     /// </summary>
     internal static (string? Text, IReadOnlyList<BundleLeak> Leaks, bool OverCap) Assemble(
         IReadOnlyList<BundleSection> sections, BundleAliaser aliaser, JsonObject manifest)
@@ -1290,14 +1330,13 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// Writes the text to a temp file beside the target, then moves it over. The temp name is random and the file is
-    /// created with <see cref="FileMode.CreateNew"/>, so a path someone planted in a shared directory is never written
-    /// through. The temp file is deleted on every path that does not end in the move.
+    /// Writes the text to a temp file beside the target, then moves it over. The temp name is random and the file is created
+    /// with <see cref="FileMode.CreateNew"/>, so a path someone planted in a shared directory is never written through. The temp
+    /// file is deleted on every path that does not end in the move.
     ///
-    /// <para>With <paramref name="restricted"/> set, on Windows, the temp file is created with its access already
-    /// limited to SYSTEM, Administrators and the account running the command (<see cref="DarlingFileSecurity.CreateHardenedFile"/>),
-    /// instead of taking the output folder's inherited access, and the move keeps that access. The alias map is
-    /// written this way: it names the real server or host behind every alias. Elsewhere the temp file is created with
+    /// <para>With <paramref name="restricted"/> set, on Windows, the temp file is created with access limited to SYSTEM,
+    /// Administrators and the running account (<see cref="DarlingFileSecurity.CreateHardenedFile"/>), and the move keeps it.
+    /// The alias map is written this way because it names the real server behind every alias. Elsewhere the temp file is
     /// owner read and write only (<see cref="InvestigationExportFile.CreateOwnerOnly"/>), whatever the umask.</para>
     /// </summary>
     internal static string? WriteAtomically(string path, string text, bool force, bool restricted = false)

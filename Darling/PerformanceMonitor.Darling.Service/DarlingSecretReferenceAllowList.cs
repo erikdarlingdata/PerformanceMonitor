@@ -21,12 +21,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One approval on the list (#11725): this reference, in this password slot, of the registry row with this server id, while the row
-/// names this host and port and the settings that decide how securely the secret travels, the encrypt mode and whether the server
-/// certificate is trusted. The connection is part of the approval the way darling.json's declaration is bound to a connection
-/// (<see cref="StoreConfigProvider.MarkSlotsTheFileDeclares"/>), so a row moved to another address, a row whose TLS was weakened, or a
-/// second row carrying the same reference, is not approved by it. Host compares ordinally, the port as a number and the encrypt mode
-/// ignoring case (kept lower-case here), the rule <see cref="ServerConnectionIdentity.Differ"/> uses. The login name is not bound.
+/// One approval (#11725): a reference, in a password slot, of the registry row with this server id, while the row still names
+/// this host and port and the same encrypt mode and certificate trust. A moved or weakened row, or a second row with the same
+/// reference, is not approved by it. Host compares ordinally, port as a number, encrypt mode ignoring case. The login is not bound.
 /// </summary>
 internal readonly record struct SecretReferenceApproval(
     string Slot, int ServerId, string Host, int Port, string EncryptMode, bool TrustServerCertificate, string Reference)
@@ -47,19 +44,14 @@ internal sealed record RegistryReferenceRow(
 /// <summary>
 /// The env:/file: references the service host has approved for a monitored server's stored password slots (#11725).
 ///
-/// <para><b>Why.</b> A password slot in <c>config.config_monitored_servers</c> may hold a reference instead of a sealed password, and the
-/// service resolves it and sends the value to the host the row names. The store's own login (the table owner, a superuser) can write
-/// any text there, so on a store the host's administrators do not control, a reference in a row is not evidence that a host
-/// administrator wanted it. A reference is resolved from a stored row only when darling.json declares it
-/// (<see cref="MonitoredServer.EncryptedPasswordDeclaredByFile"/>) or it is on this list for that slot, that row and the host and port the row names.</para>
+/// <para>A store login can write any text into <c>config.config_monitored_servers</c>, so a reference in a row is not evidence a
+/// host administrator wanted it. A stored reference is resolved only when darling.json declares it
+/// (<see cref="MonitoredServer.EncryptedPasswordDeclaredByFile"/>) or it is on this list for that slot, row, host and port.</para>
 ///
-/// <para><b>Where.</b> A file beside the service's key files (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>), loaded and written through
-/// the loader those files use (<see cref="DarlingServiceKeyFile"/>): owner-only, a directory only the service can change, DPAPI on Windows.
-/// It holds reference strings and the connection each was approved for, and never a resolved value. A list with no approvals is a header
-/// line, never an empty file.</para>
-///
-/// <para>The service holds the list in memory and reads the file again when an approval is not in it, so a reference approved with
-/// <c>--allow-secret-ref</c> while the service runs is used without a restart.</para>
+/// <para>The file sits beside the service's key files (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>) and loads through
+/// <see cref="DarlingServiceKeyFile"/>. It holds reference strings and their connection, never a resolved value. An empty list
+/// is a header line, never an empty file. The file is re-read when an approval is missing, so <c>--allow-secret-ref</c> needs no
+/// restart.</para>
 /// </summary>
 internal sealed class DarlingSecretReferenceAllowList
 {
@@ -169,10 +161,10 @@ internal sealed class DarlingSecretReferenceAllowList
     }
 
     /// <summary>
-    /// The sentence a refused store-row reference fails with: it names the command that approves it for this server, and no path, variable or
-    /// value. The server is named by its id (<see cref="Mcp.DarlingMcpServerAdminTools.ServerIdNamePrefix"/>), which is one word in any shell.
+    /// The sentence a refused store-row reference fails with. It names the command that approves it for this server, and no path,
+    /// variable or value. The server is named by its id (<see cref="Mcp.DarlingMcpServerAdminTools.ServerIdNamePrefix"/>).
     /// </summary>
-    /// <summary>The refusal when a process never loaded the list (#11725): it names the problem, not a command, since the fix is a build or a verb that loads it.</summary>
+    /// <summary>The refusal when a process never loaded the list (#11725): it names the problem, not a command.</summary>
     internal const string NotLoadedRefusalText =
         "a stored env: or file: reference is used only when darling.json declares it or the host has approved it, and this process has not loaded the host's approved list";
 
@@ -350,11 +342,9 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
     }
 
     /// <summary>
-    /// The first start of a build with the list, once per host: with neither the list nor the seed-done marker, makes the list from the
-    /// references the registry holds, each approved for the row that holds it now, one log line each, so a server that connected yesterday
-    /// connects today (#11725). It then writes the marker, so a list deleted later is never made again from a registry a store owner may
-    /// have written to since: the operator approves with <see cref="ApproveVerb"/>. A list or a marker that is there is left as it is.
-    /// A registry with no reference makes a list with a header and no approvals. Never throws.
+    /// First start of a build with the list, once per host: with neither the list nor the seed-done marker, approves the references
+    /// the registry holds now, one log line each (#11725). It then writes the marker so a deleted list is never remade from a registry
+    /// a store owner may have written to since. Never throws.
     /// </summary>
     internal static async Task SeedIfAbsentAsync(string directory, NpgsqlDataSource postgres, ILogger logger, CancellationToken ct)
     {
@@ -409,9 +399,8 @@ SELECT server_id, name, host, database, read_only_intent, engine, port,
     }
 
     /// <summary>
-    /// Sets <see cref="Current"/> to the list the file holds now (an absent file is an empty list), without seeding, so a process that
-    /// resolves a stored reference has the list before it does (#11725). The service calls it as soon as the configuration is read, ahead of
-    /// every host that can resolve a reference, and a CLI verb calls it after it hardened for the registered service account. Never throws.
+    /// Sets <see cref="Current"/> to the list the file holds now (absent is empty), without seeding, so a process has the list before
+    /// it resolves a stored reference (#11725). Never throws.
     /// </summary>
     internal static DarlingSecretReferenceAllowList LoadFor(DarlingConfig config, string configPath, ILogger logger)
     {

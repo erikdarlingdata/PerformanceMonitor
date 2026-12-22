@@ -13,18 +13,15 @@ using System.Globalization;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The recurring schedule of a Darling mute rule (#7040): days of the week, a daily start and end time, and the IANA
-/// time zone those times are read in. The one home of the day-mask encoding, the day-name parsing, the zone
-/// normalisation, the in-window test and the next-window search, so the MCP tools, the web routes, the Viewer and the
-/// SQL readers cannot disagree about what a schedule means. Pure: no clock, no I/O beyond the OS time-zone database.
+/// The recurring schedule of a Darling mute rule (#7040): days of the week, a daily start and end time, and the IANA time zone
+/// those times are read in. The one home of the day-mask encoding, day-name parsing, zone normalisation, in-window test and
+/// next-window search. Pure: no clock, no I/O beyond the OS time-zone database.
 ///
-/// <para>Days are a bit mask, bit n set for <see cref="DayOfWeek"/> value n (Sunday = bit 0, Saturday = bit 6); a null mask
-/// is every day. A window that crosses midnight (start later than end) belongs to the day it STARTS on, so
-/// "Friday 22:00 to 02:00" covers Friday night into Saturday morning.</para>
+/// <para>Days are a bit mask, bit n set for <see cref="DayOfWeek"/> value n (Sunday = bit 0), and a null mask is every day. A
+/// window that crosses midnight belongs to the day it starts on, so "Friday 22:00 to 02:00" covers Friday night into Saturday.</para>
 ///
-/// <para>Times are wall-clock times in the rule's zone. Across a daylight-saving change the window is the same wall-clock
-/// span, so on the night clocks go back, a 01:30-02:30 window covers the repeated hour twice, and on the night they go
-/// forward the skipped hour is simply absent.</para>
+/// <para>Times are wall-clock times in the rule's zone. Across a daylight-saving change the window is the same wall-clock span:
+/// when clocks go back a 01:30-02:30 window covers the repeated hour twice, and when they go forward the skipped hour is absent.</para>
 /// </summary>
 public static class MuteRecurrence
 {
@@ -128,9 +125,9 @@ public static class MuteRecurrence
     }
 
     /// <summary>
-    /// Checks a schedule and normalises the zone. Times are both set or both null and must differ; days or a zone without
-    /// times are refused; a zone is stored as an IANA id (a Windows id is converted, an unknown one refused); times without a zone
-    /// take the host's zone. With no times and no days and no zone the schedule is absent and passes unchanged.
+    /// Checks a schedule and normalises the zone. Times are both set or both null and must differ. Days or a zone without times are
+    /// refused. A zone is stored as an IANA id (a Windows id is converted, an unknown one refused), and times without a zone take
+    /// the host's zone. With no times, days or zone the schedule is absent and passes unchanged.
     /// </summary>
     public static bool TryNormalize(int? days, TimeOnly? start, TimeOnly? end, ref string? zone, out string? error)
     {

@@ -11,34 +11,17 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_memory</c> — the memory-composition family (filled by lane 32 of #3691, design §4b): does the configuration
-/// FIT the host? Two facts. <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is the worst case (since lane 47, formed at the window's
-/// peak backend count when one was sampled — <see cref="MemoryOvercommitBasisKey"/> — the configured figure stated beside it) —
-/// <c>shared_buffers + max_connections × work_mem × (1 + max_parallel_workers_per_gather) + autovacuum_max_workers ×
-/// maintenance_work_mem + wal_buffers</c>, every term read from the latest <c>pg_server_config</c> snapshot through
-/// <c>PgSettingValue</c> — as a RATIO of the host's <c>memory_total_bytes</c>, which rides <c>pg_cpu_utilization</c>'s
-/// row since V136 (the window's MINIMUM total: on Aurora Serverless v2 the instance scales, and a scaled-down minute is
-/// where an overcommitted configuration bites; on a provisioned class the minimum is the constant). <c>PG_HOST_MEMORY_PRESSURE</c>
-/// is the OS's reclaimable share — <c>(memory_free_bytes + memory_cached_bytes) / memory_total_bytes</c> — at its worst
-/// SUSTAINED point of the window, from the same rows.
-///
-/// <para><b>The composition check is a CONVENTION reading (D5).</b> <c>work_mem</c> is a per-sort / per-hash-node budget,
-/// not a per-connection allocation, so the product is a CEILING the workload may never approach; the fact therefore roots an
-/// ADVISORY card at <see cref="ConfigAdvisoryBase"/> (0.4) whenever the sum exceeds the box and reaches the 0.5 incident
-/// line ONLY when a workload co-fire says the arithmetic is being felt: <c>PG_HOST_MEMORY_PRESSURE</c> fired (the host is
-/// measurably short) or <c>PG_TEMP_SPILL</c> fired (<c>work_mem</c> pressure is real — sorts are already spilling). Both
-/// are amplifiers here, predicated on the co-firing fact's <see cref="Fact.BaseSeverity"/>, never on a bar of their own.
-/// The 2× band is a third amplifier predicated on the SAME co-fire, so the arithmetic alone never lifts the card
-/// however large the ratio (pinned).</para>
-///
-/// <para><b>Lineage.</b> The 1.0 line is engine-defined — the arithmetic is PostgreSQL's own documented per-backend
-/// allocation model, and "the sum exceeds the box" needs no fleet to be true; the <c>effective_cache_size</c>
-/// plausibility line (a planner assumption larger than the machine is a lie to the planner) is engine-defined the same
-/// way. Everything else here is UNMEASURED: the 2× critical band, the reclaimable-share bars, the sustain count and the
-/// two boosts. The 2026-09-19 calibration ran before V136 landed the memory columns, so it read none; the coordinator's
-/// next calibration batch reads <c>pg_cpu_utilization</c>'s six columns and flips these. <c>threshold_lineage</c> is
-/// stamped accordingly: the pressure fact always 0; the overcommit fact 1 while only the engine's line decided it and
-/// 0 once the chosen 2× band participated (the <c>work_mem</c> arm's "stamped only when consulted" shape).</para>
+/// <c>pg_memory</c>: does the configuration FIT the host? <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is the worst-case configured memory, at the
+/// window's peak backend count when sampled (<see cref="MemoryOvercommitBasisKey"/>), as a RATIO of the window's MINIMUM
+/// <c>memory_total_bytes</c> (a scaled-down Aurora Serverless v2 is where overcommit bites). <c>PG_HOST_MEMORY_PRESSURE</c> is the
+/// reclaimable (free plus cached) share at its worst SUSTAINED point.
+/// <para>A CONVENTION reading (D5): <c>work_mem</c> is per sort or hash node, so the sum is a CEILING. Over the box it is an ADVISORY card
+/// at <see cref="ConfigAdvisoryBase"/>, reaching the 0.5 incident line ONLY when <c>PG_HOST_MEMORY_PRESSURE</c> or
+/// <c>PG_TEMP_SPILL</c> fired (amplifiers on that fact's <see cref="Fact.BaseSeverity"/>). The 2× band amplifies the
+/// SAME co-fire, so arithmetic alone never lifts the card (pinned).</para>
+/// <para>Lineage: the 1.0 and <c>effective_cache_size</c> plausibility lines are engine-defined, everything else is UNMEASURED.
+/// <c>threshold_lineage</c> is always 0 on the pressure fact. On overcommit it is 1 while only the engine's line decided, 0 once the 2×
+/// band participated.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -118,13 +101,19 @@ public static partial class PgTargetScorer
     public const string HostMemoryPeakBuffersShareKey = "peak_buffers_share";
     /// <summary>The sustain count the collector applied (the scorer's constant, repeated onto the fact so the reader sees it).</summary>
     public const string HostMemorySustainSamplesKey = "sustain_samples";
-    /// <summary>Metadata KEYS on the pressure fact's <c>unavailable</c> shape (the numeric-metadata idiom, one key per
-    /// reason): the window had NO <c>pg_cpu_utilization</c> row at all — a stock PostgreSQL target, which has no OS memory
-    /// source from inside the engine (V136's rule: absence is <c>unavailable</c>, never "no memory"); or the window had rows
-    /// but fewer than half carried <c>memory_total_bytes</c> — rows written before V136, or a Performance Insights
-    /// endpoint that does not publish <c>os.memory.*</c> (the ingestor's middle fallback step).</summary>
+    /// <summary>Metadata KEYS on the pressure fact's <c>unavailable</c> shape, one key per reason. The window had NO
+    /// <c>pg_cpu_utilization</c> row at all (a stock PostgreSQL target has no OS memory source from inside the engine, and
+    /// absence is <c>unavailable</c>, never "no memory", per V136). Or the window had rows but fewer than half carried
+    /// <c>memory_total_bytes</c> (rows written before V136, or a Performance Insights endpoint that does not publish
+    /// <c>os.memory.*</c>).</summary>
     public const string HostMemoryReasonNoSourceKey = "reason_no_host_memory_source";
     public const string HostMemoryReasonSparseKey = "reason_memory_columns_sparse";
+    /// <summary>The window had no row for an Azure flexible server that has a resource id stored (#12299): Azure Monitor is the source and it gave
+    /// nothing. This is unavailable, not the "no source for this engine" of <see cref="HostMemoryReasonNoSourceKey"/>.</summary>
+    public const string HostMemoryReasonAzureNoRowsKey = "reason_azure_monitor_no_rows";
+    /// <summary>1 on a pressure fact whose shares come from Azure Monitor's <c>memory_percent</c> (percent in use), so it carries no memory byte
+    /// figure and no composition fact follows it (#12299). The reclaimable share is <c>1 - memory_percent / 100</c>; no byte total is derived.</summary>
+    public const string HostMemoryPercentSourceKey = "memory_percent_source";
 
     /* ── bars ── */
 
@@ -185,14 +174,11 @@ public static partial class PgTargetScorer
     public const double HostMemoryCauseBoost = 0.3;
 
     /// <summary>
-    /// Layer-1 base for the two memory facts. <c>CONFIG_PG_MEMORY_OVERCOMMIT</c>: <see cref="ConfigAdvisoryBase"/> when the
-    /// ratio is at or past <see cref="OvercommitRatioLine"/>, 0 otherwise — a convention check, never more than the
-    /// advisory base on its own (D5). <c>PG_HOST_MEMORY_PRESSURE</c>: 0 below the warning line, the shared formula from
-    /// the warning line to the critical line on the SHORTAGE (<c>1 − sustained reclaimable share</c>, so the formula's
-    /// ascending scale reads the right way); the <c>unavailable</c> shape (no host-memory source, or the columns sparse)
-    /// scores 0 and stamps its lineage like every other fact this arm touches. Any other <c>pg_memory</c> key is 0.
+    /// Base severity. Overcommit: <see cref="ConfigAdvisoryBase"/> at or past <see cref="OvercommitRatioLine"/>, else 0 (D5). Pressure: 0
+    /// below the warning line, then the shared formula on the SHORTAGE (1 minus the reclaimable share) so the scale
+    /// ascends. The <c>unavailable</c>
+    /// shape scores 0 and stamps its lineage. Any other <c>pg_memory</c> key is 0.
     /// </summary>
-    /* filled by lane 32 of #3691 — the marker stays, as v1's did. */
     private static partial double ScoreMemoryFact(Fact fact)
     {
         switch (fact.Key)
@@ -232,11 +218,9 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The host-memory chain's Layer-2 amplifiers. <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is lifted to the 0.5 line by either
-    /// workload co-fire — <c>PG_HOST_MEMORY_PRESSURE</c> fired (<see cref="Fact.BaseSeverity"/> &gt; 0: the host is
-    /// measurably short) or <c>PG_TEMP_SPILL</c> fired (sorts are spilling — <c>work_mem</c> pressure is real, lane 6's
-    /// fact) — and one notch further by the 2× band WHEN a co-fire is present (the band alone lifts nothing: D5).
-    /// <c>PG_HOST_MEMORY_PRESSURE</c> is corroborated by the arithmetic having predicted it. Every predicate reads a
-    /// fact's verdict or its stated metadata, never a bar of its own.
+    /// workload co-fire (<c>PG_HOST_MEMORY_PRESSURE</c> fired, or <c>PG_TEMP_SPILL</c> fired) and one notch further by the 2×
+    /// band WHEN a co-fire is present (the band alone lifts nothing, D5). <c>PG_HOST_MEMORY_PRESSURE</c> is corroborated by the
+    /// arithmetic having predicted it. Every predicate reads a fact's verdict or its stated metadata.
     /// </summary>
     private static partial List<AmplifierDefinition> MemoryAmplifiers(string key)
     {

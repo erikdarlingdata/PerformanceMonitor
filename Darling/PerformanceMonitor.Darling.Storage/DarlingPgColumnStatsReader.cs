@@ -17,37 +17,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored per-column planner statistics (<c>pg_column_stats</c>, #2543) — the LATEST row per
-/// column, ranked by how likely that column is to be producing a bad estimate.
-///
-/// <para><b>Latest per column, not the history.</b> These change only when <c>ANALYZE</c> runs, so a window
-/// holds the same answer repeated daily. The history exists so somebody can see that <c>n_distinct</c> moved
-/// on the day a plan changed shape, which is a different question and a different read.</para>
-///
-/// <para><b>Ranked by suspicion, not alphabetically.</b> A schema has thousands of columns and almost all of
-/// them are fine. Two shapes cause most misestimates, so they sort first:</para>
-///
-/// <list type="number">
-/// <item><b>Heavy skew</b> — <c>top_value_frequency</c> high means one value dominates, so a plan that suits
-/// most parameter values is catastrophic for that one. This is the PostgreSQL analogue of parameter
-/// sniffing, and it is the reason the frequency is collected at all.</item>
-/// <item><b>Low correlation on a wide column</b> — near-zero correlation is why an index scan was rejected
-/// on a column that "obviously" has an index.</item>
-/// </list>
-///
-/// <para><b><c>NDistinct</c> must be read with its sign.</b> Negative is a RATIO of the row count, not a
-/// quantity: <c>-1</c> means distinct ≈ every row. A caller that formats it as a count will print
-/// "-1 distinct values" on the commonest possible column, a unique key.</para>
-///
-/// <para><b>Zero rows has several causes and they are not the same.</b> <c>pg_stats</c> filters on
-/// <c>has_column_privilege</c>, so a monitoring role without SELECT on a table sees nothing for it — and
-/// row-level security empties the view too, while a target with no table above the collector's size floor
-/// has nothing to read in the first place. Neither is an absence of problems. Callers do not have to say
-/// which: <see cref="GetCoverageEvidenceAsync"/> reads the evidence and
-/// <see cref="PgColumnStatsCoverage.Classify"/> selects the arm, so the WPF panel and the MCP tool cannot
-/// disagree about what an empty means (#3154).</para>
-///
-/// <para>Shared by the WPF tab and the MCP surface so there is one copy of this SQL, per #2530.</para>
+/// Reads stored per-column planner statistics (<c>pg_column_stats</c>, #2543): the latest row per column, ranked by
+/// how likely it is to cause a bad estimate (heavy skew, near-zero correlation). Shared by WPF and MCP (#2530).
+/// <para>Negative <c>NDistinct</c> is a ratio of the row count, not a count.</para>
+/// <para>Zero rows has several causes (<c>pg_stats</c> filters on column privilege and row security, or no table
+/// clears the size floor), so <see cref="GetCoverageEvidenceAsync"/> and
+/// <see cref="PgColumnStatsCoverage.Classify"/> decide what an empty means (#3154).</para>
 /// </summary>
 public static class DarlingPgColumnStatsReader
 {
@@ -80,7 +55,8 @@ public static class DarlingPgColumnStatsReader
 
        NULLS LAST on both ranking keys: a column with no MCV list has no skew to report, and sorting NULL
        first would put the least informative rows at the top of a grid whose whole job is to rank. */
-    public const string PgColumnStatsSql = """
+    public const string PgColumnStatsSql = $"""
+        WITH {PgCurrentCapture.ColumnStatsCte}
         SELECT database_name, schema_name, table_name, column_name,
                n_distinct, null_frac, avg_width, correlation,
                top_value_frequency, common_value_count, collection_time
@@ -93,6 +69,7 @@ public static class DarlingPgColumnStatsReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, schema_name, table_name, column_name, collection_time DESC
         ) AS latest
         ORDER BY top_value_frequency DESC NULLS LAST,
@@ -102,23 +79,13 @@ public static class DarlingPgColumnStatsReader
         """;
 
     /// <summary>
-    /// What <c>pg_table_bloat_stats</c> recorded about this server in this window: whether it ran at all,
-    /// how many tables clear <see cref="PgColumnStatsCollector.MinimumRelPages"/>, and how many of those had
-    /// every column's <c>pg_stats</c> row readable by the monitoring login. The three inputs
-    /// <see cref="PgColumnStatsCoverage.Classify"/> needs, and nothing else.
+    /// What <c>pg_table_bloat_stats</c> recorded about this server in the window, the inputs to
+    /// <see cref="PgColumnStatsCoverage.Classify"/>: whether it ran, tables over
+    /// <see cref="PgColumnStatsCollector.MinimumRelPages"/> and tables with readable <c>pg_stats</c>.
     /// </summary>
     /// <param name="EvidenceCollectorRan">
-    /// Whether <c>pg_table_bloat_stats</c> RAN for this server in the evidence window — a run, not a row,
-    /// and that distinction is the whole reason this field exists. A run that stored no rows is the
-    /// measurement establishing that nothing on the target clears the floor; collapsing the two would make
-    /// "measured, and everything is small" indistinguishable from "never measured here".
-    ///
-    /// <para>A boolean rather than a count because a count is what the decision costs, not what it needs:
-    /// nothing reads how MANY times it ran, and measured against the production store an
-    /// <c>EXISTS</c> probe answers in 6 ms where <c>count(*)</c> over the same predicate takes 152 —
-    /// <c>collection_log</c> has no index on (server_id, collector_name), so counting means a bitmap heap
-    /// scan that discarded 14,060 rows to keep 22. Proving ABSENCE is the worst case for a short-circuit and
-    /// it still measured 4.5 ms.</para>
+    /// Whether <c>pg_table_bloat_stats</c> ran in the window: a run with no rows proves nothing clears the floor. An
+    /// <c>EXISTS</c> probe, since <c>collection_log</c> has no index on (server_id, collector_name).
     /// </param>
     public readonly record struct PgColumnStatsCoverageEvidence(
         bool EvidenceCollectorRan,
@@ -159,19 +126,16 @@ public static class DarlingPgColumnStatsReader
 
        $1 server_id, $2 window start, $3 window end. */
     /// <summary>
-    /// <see cref="EnumeratedCollectorDriver.FreshnessSuccessStatuses"/> as a SQL <c>IN</c> list. Built from
-    /// the shared list rather than retyped so the bar for "this collector produced valid evidence" is the
-    /// one the freshness reads and the self-alert evaluator already use, and so a status added there reaches
-    /// this probe without anybody remembering to come here.
-    ///
-    /// <para>Literal-safe by construction: every element is a compile-time constant in this repo's own
-    /// source, never operator input.</para>
+    /// <see cref="EnumeratedCollectorDriver.FreshnessSuccessStatuses"/> as a SQL <c>IN</c> list, built from the shared list so
+    /// the bar for valid evidence matches the freshness reads and the self-alert evaluator. Every element is a compile-time
+    /// constant, never operator input.
     /// </summary>
     private static readonly string EvidenceStatusList = string.Join(
         ", ",
         EnumeratedCollectorDriver.FreshnessSuccessStatuses.Select(status => "'" + status + "'"));
 
     public static readonly string CoverageEvidenceSql = @"
+WITH " + PgCurrentCapture.TableBloatCte + @"
 SELECT
     (
         SELECT EXISTS (
@@ -195,27 +159,16 @@ FROM (
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
+    AND   collection_time > " + PgCurrentCapture.CutSql + @"
     ORDER BY database_name, schema_name, table_name, collection_time DESC
 ) AS latest";
 
     /// <summary>
-    /// The coverage verdict for a <c>pg_column_stats</c> read — which arm produced
-    /// <paramref name="storedColumnRows"/>, and the sentence saying so.
-    ///
-    /// <para>A failed evidence read answers <see cref="PgColumnStatsCoverageArm.Undetermined"/> with its own
-    /// wording rather than throwing, the same rule <c>DarlingRuntimePrecondition</c> follows: this runs to
-    /// EXPLAIN a result the caller already has, and turning that into a read error would replace an
-    /// under-described answer with no answer.</para>
-    ///
-    /// <para><b>No window START, deliberately, and the signature says so by not having one.</b> The evidence
-    /// span is <see cref="EvidenceStart"/> to <paramref name="endUtc"/> whatever the caller read its rows
-    /// over — see that method for why. An accepted-but-ignored <c>startUtc</c> is worse than an absent one:
-    /// the caller passes a window, reasonably believes it is honoured, and neither the compiler nor the
-    /// answer tells them otherwise. Callers that want the raw counts over a span of their own choosing have
-    /// <see cref="GetCoverageEvidenceAsync"/>, which takes both ends and uses both.</para>
+    /// The coverage verdict for a <c>pg_column_stats</c> read and the sentence saying so. A failed evidence read answers
+    /// <see cref="PgColumnStatsCoverageArm.Undetermined"/> rather than throwing. The evidence window starts at
+    /// <see cref="EvidenceStart"/> whatever the caller read.
     /// </summary>
-    /// <param name="endUtc">The instant the caller's read ENDS at, which the evidence window is anchored
-    /// on so an <c>as_of</c> read is explained by contemporary evidence rather than by today's.</param>
+    /// <param name="endUtc">Where the caller's read ends, so an <c>as_of</c> read gets contemporary evidence.</param>
     public static async Task<PgColumnStatsCoverageVerdict> GetCoverageVerdictAsync(
         NpgsqlDataSource postgres, int serverId, DateTime endUtc, int storedColumnRows,
         CancellationToken cancellationToken = default)
@@ -240,35 +193,10 @@ FROM (
     }
 
     /// <summary>
-    /// The evidence lookback: a FIXED span ending where the caller's read ends, independent of how wide a
-    /// window the caller asked its data over.
-    ///
-    /// <para><b>The read's own window is the wrong window for this, in both directions.</b> A one-hour panel
-    /// window straddles zero or one run of the hourly evidence collector, so it would manufacture
-    /// <see cref="PgColumnStatsCoverageArm.Undetermined"/> for a target measured 167 times in the past week.
-    /// And a wide one is no better: the MCP tool defaults to 168 hours, where the census measured 242 ms
-    /// against 41 ms over a day — a diagnostic that runs on every call, empty or not, paying six times over
-    /// for history it does not use.</para>
-    ///
-    /// <para><b>Because it is not a question about history.</b> Whether the monitoring login can read
-    /// <c>pg_stats</c>, and whether anything on the target clears the size floor, are CURRENT states — and
-    /// <c>CollectorRuntimePrecondition</c> settled this shape already: it consults the LATEST run rather than
-    /// a window, on the reasoning that a precondition somebody has since satisfied must not keep being
-    /// reported. Averaging a month of candidate counts would answer a question nobody asked and cost more to
-    /// do it.</para>
-    ///
-    /// <para>A day rather than the latest row alone, because the store table is a hypertable and the count
-    /// is over DISTINCT tables — so it needs a span, and a day both bounds the chunks scanned and is the
-    /// SUBJECT collector's own cadence: <c>pg_column_stats</c> runs daily, so this is the evidence
-    /// contemporary with the run being explained, and it is guaranteed to exist wherever the hourly
-    /// collector is running at all.</para>
-    ///
-    /// <para>Anchored on <paramref name="endUtc"/>, so an <c>as_of</c> read gets the evidence contemporary
-    /// with the data it is explaining rather than today's.</para>
+    /// The evidence lookback, a fixed span ending where the caller's read ends. A panel window can straddle no run of the
+    /// hourly collector and a long default is slow. The question is current state, and a day bounds the chunks scanned.
+    /// The span is <see cref="PgColumnStatsCoverage.EvidenceHours"/>, shared with the census label.
     /// </summary>
-    /// <para>The span itself lives on <see cref="PgColumnStatsCoverage.EvidenceHours"/>, not here: it
-    /// appears in the census an operator reads, so the label and the query have to be the same figure and a
-    /// copy in this file is how they stop being.</para>
     internal static DateTime EvidenceStart(DateTime endUtc) =>
         endUtc.AddHours(-PgColumnStatsCoverage.EvidenceHours);
 

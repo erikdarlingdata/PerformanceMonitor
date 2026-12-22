@@ -26,37 +26,16 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #7609: <c>get_query_fleet_summary</c>, one read that answers "where does this statement run, and what does it cost on
-/// each server". An agent used to call <c>get_query_trend</c> or <c>get_top_queries_by_cpu</c> once per server (40 calls on a
-/// 42-target store). The store answers it with one statement: the sums per server and database for one <c>query_hash</c>.
-///
-/// <para><b>Source.</b> The plan-cache hourly rollup at every window age, through the SAME relation <c>get_query_trend</c> reads
-/// (<see cref="RollupCoverage.StitchedRelationSql"/>: the legacy rollup stitched to its interval-honest successor). The rollup lags
-/// the clock, so the hours at or after its measured materialization ceiling (<see cref="RollupCoverage.HourlyEndCeiling"/>) are summed
-/// from the raw <c>query_stats</c> rows instead, and an hour is never counted from both. A store with no rollup reads raw only.</para>
-///
-/// <para><b>By window age (#10084).</b> A window that starts before the raw tier (<see cref="DurationTrendRouting.ResolveTier"/> names the
-/// hourly tier) reads the rollup's buckets from its start, with whole closed days from the daily tier (<see cref="PlanDailyMid"/>), and the
-/// raw rows past the ceiling. A window that starts inside the raw tier (<see cref="DurationTrendRouting.ShouldUseRawTier"/>) reads the
-/// rollup for the whole hours it holds (<see cref="PlanRawTierHourly"/>, <see cref="BuildRawTierSql"/>) and raw rows for the rest: the
-/// part of a first hour after a start that is not on the hour, and the rows from the last whole hour the rollup serves to the window's
-/// end. On a compressed store the raw rows of one hash cost a decompression of every batch of every chunk in the window, and the rollup
-/// reads one index range, so raw is read only where the rollup cannot answer. With no measured floor or ceiling, a stitched relation, or
-/// no whole hour the rollup holds, that window reads raw only.</para>
-///
-/// <para><b>What the rollup's hours hold.</b> The interval-honest rollup leaves out the rows the collector writes with
-/// <c>sample_interval_seconds = 0</c> (a first sighting, a counter reset, a gap past the policy). Those rows carry zero deltas, so the
-/// sums are the raw rows' sums. A server and database pair seen only as such rows inside the rollup's hours is not listed, and
-/// first_hour and last_hour skip an hour that holds only such rows. The raw edges read every row. A row reaches the rollup at its
-/// hourly refresh, so a row written after its hour was built trails by up to the refresh interval.</para>
-///
-/// <para><b>Window edges inside the raw tier.</b> A raw-only read counts the rows in (start, end]. The hourly route counts the same
-/// rows, with one difference: when the start is on the hour and the rollup serves that hour, a row whose <c>collection_time</c> is
-/// exactly the start is counted, because it belongs to the bucket that begins there (buckets are [start, end)). A row exactly at the
-/// end is counted from the raw rows, on the hour or not.</para>
-///
-/// <para><b>Measured</b> on a restored copy of a 42-target store, cold cache, the statement alone: 7 days 4.3 s, 28 days 5.8 s,
-/// 90 days 9.0 s with planning (0.12 s, 0.29 s and 0.31 s warm). All three meet the 10-second bar, so the window reaches 90 days.</para>
+/// #7609: <c>get_query_fleet_summary</c>, what one <c>query_hash</c> costs per server and database. Reads the plan-cache hourly
+/// rollup (<see cref="RollupCoverage.StitchedRelationSql"/>), with hours at or after <see cref="RollupCoverage.HourlyEndCeiling"/>
+/// summed from raw <c>query_stats</c>, never both. A store with no rollup reads raw only.
+/// <para>#10084: a window starting before the raw tier reads the rollup from its start, whole closed days from the daily tier
+/// (<see cref="PlanDailyMid"/>). Inside the raw tier only whole hours read the rollup (<see cref="PlanRawTierHourly"/>), because
+/// on a compressed store raw rows of one hash decompress every batch.</para>
+/// <para>The rollup omits <c>sample_interval_seconds = 0</c> rows, whose deltas are zero, so sums match raw. A pair seen only
+/// as such rows inside the rollup's hours is not listed. A row trails by up to the hourly refresh interval.</para>
+/// <para>Raw counts rows in (start, end]. The hourly route also counts a row exactly at an on-the-hour start, because buckets
+/// are [start, end).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryFleetSummaryTools
@@ -75,12 +54,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
     /// <summary>
     /// The fleet statement. <paramref name="hourlyRelation"/> is the hourly FROM item (aliased <c>f</c>) or null when raw serves
-    /// the whole window; <paramref name="ceilingClause"/> bounds the hourly side below the rollup's materialization ceiling.
-    /// $1 query_hash, $2/$3 window (naive UTC), $4 the instant raw takes over from the rollup, $5 the row cap. The rollup is read for the
-    /// buckets in <c>[$2, $4)</c> below $3, raw for the rows in <c>[$4, $3]</c> after $2, so a raw row exactly at $4 is in the raw arm and
-    /// an hour is never counted from both. With no rollup, or with $4 equal to $2, raw reads <c>($2, $3]</c>. Rows: server_name,
-    /// display_name, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, pairs (the count of server and
-    /// database pairs in the window, before the cap).
+    /// the whole window. <paramref name="ceilingClause"/> bounds the hourly side below the rollup's ceiling.
+    /// $1 query_hash, $2/$3 window (naive UTC), $4 the instant raw takes over, $5 the row cap. The rollup is read below $4 and raw
+    /// from $4, so an hour is never counted from both.
     /// </summary>
     public static string BuildSql(string? hourlyRelation, string ceilingClause)
     {
@@ -134,25 +110,15 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// #10084: the whole hours the hourly rollup serves in a window that starts inside the raw tier. <see cref="HourlyRelation"/> is the
-    /// one hourly FROM item (aliased <c>f</c>), <see cref="HoursFrom"/> the first hour boundary the rollup is read from and
-    /// <see cref="HoursTo"/> the hour boundary the raw rows take over at. Both are on the hour and <c>HoursFrom &lt; HoursTo</c>.
-    /// <see cref="HourlyView"/> is the continuous aggregate <see cref="HourlyRelation"/> reads, which the hole probe scans.
+    /// #10084: the whole hours the hourly rollup serves in a window that starts inside the raw tier. Both bounds are on the hour and
+    /// <c>HoursFrom &lt; HoursTo</c>. <see cref="HourlyView"/> is the continuous aggregate the hole probe scans.
     /// </summary>
     internal sealed record RawTierHourlyPlan(string HourlyRelation, DateTime HoursFrom, DateTime HoursTo, string HourlyView);
 
     /// <summary>
-    /// #10084: where the hourly rollup can stand in for the raw rows of a window that starts inside the raw tier. Null (read raw only)
-    /// unless every one holds:
-    /// <list type="number">
-    /// <item>ONE hourly relation serves the window. A stitched relation has an hour its two sides split, and one floor and one ceiling
-    /// do not describe it.</item>
-    /// <item>That relation has a measured floor and a measured ceiling. The rollup is read only for the hours from its floor up to its
-    /// ceiling, so a rollup that holds less than the window (a store younger than the window, a rollup not yet backfilled) leaves the
-    /// older hours to the raw rows, which still hold them.</item>
-    /// <item>At least one whole hour lies between the first hour boundary at or after the later of the window start and the floor, and
-    /// the last hour boundary at or before the earlier of the window end and the ceiling.</item>
-    /// </list>
+    /// #10084: where the hourly rollup can stand in for raw rows of a window that starts inside the raw tier. Null (read raw only)
+    /// unless one hourly relation serves the window (a stitched one splits an hour), it has a measured floor and ceiling, and at
+    /// least one whole hour lies between them within the window.
     /// </summary>
     internal static RawTierHourlyPlan? PlanRawTierHourly(RollupCoverage coverage, DateTime start, DateTime windowEnd)
     {
@@ -180,9 +146,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// #10226: the hourly view a one-relation FROM item (<see cref="RollupCoverage.StitchedRelationSql"/> over the name
-    /// <see cref="RollupCoverage.IoServedHourlyFor"/> answers) reads: the io hourly, the interval hourly, or the legacy hourly. The io hourly and the
-    /// interval hourly hold the same buckets, so each carries its own floor, ceiling and hole scan and the same family in <see cref="NamesTheSuccessorFamily"/>.
+    /// #10226: the hourly view a one-relation FROM item reads: the io hourly, the interval hourly, or the legacy hourly. The io and interval
+    /// hourlies hold the same buckets, so each carries its own floor, ceiling and hole scan.
     /// </summary>
     private static string HourlyViewNamedBy(string relation) =>
         NamesRelation(relation, TimescaleSupport.QueryStatsIoHourlyView) ? TimescaleSupport.QueryStatsIoHourlyView
@@ -198,10 +163,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         fromItem.Contains("collect." + view + " ", StringComparison.Ordinal);
 
     /// <summary>
-    /// #10084: true when every hour in <c>[plan.HoursFrom, plan.HoursTo)</c> has a bucket in the hourly rollup, or the raw rows hold
-    /// nothing for it either: the repair pass's own hole scan (<see cref="TimescaleSupport.HoleFreeThroughAsync"/>), one range probe per
-    /// hour. A measured ceiling says the rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage
-    /// inside the raw tier leaves hours the rollup lacks and the raw rows still hold. The plan is read only when this is true.
+    /// #10084: true when every hour in <c>[plan.HoursFrom, plan.HoursTo)</c> has a rollup bucket or no raw rows
+    /// (<see cref="TimescaleSupport.HoleFreeThroughAsync"/>). A measured ceiling does not prove every hour below it was built, so a refresh
+    /// outage leaves hours only raw holds.
     /// </summary>
     internal static Task<bool> RawTierHourlyHasNoHoleAsync(NpgsqlDataSource postgres, RawTierHourlyPlan plan, CancellationToken cancellationToken) =>
         TimescaleSupport.RollupHoleFreeAsync(postgres, plan.HourlyView, plan.HoursFrom, plan.HoursTo, fromRawFloor: false, cancellationToken);
@@ -218,13 +182,11 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// #10084: the fleet statement for a window that starts inside the raw tier and has whole hours the rollup serves
-    /// (<see cref="PlanRawTierHourly"/>). Same rows as <see cref="BuildSql"/>. $1 query_hash, $2/$3 window (naive UTC), $4
-    /// <see cref="RawTierHourlyPlan.HoursTo"/>, $5 the row cap, $6 the server filter, $7 <see cref="RawTierHourlyPlan.HoursFrom"/>.
-    /// <c>head</c> is the raw rows in <c>($2, $7)</c>, <c>hourly</c> the rollup buckets in <c>[$7, $4)</c>, <c>tail</c> the raw rows in
-    /// <c>[$4, $3]</c>. The three ranges do not overlap and together are <c>($2, $3]</c>, the rows a raw-only read sums, plus the row
-    /// exactly at $2 when $2 is $7 (it is in the bucket that begins there). With $2 equal to $7 the head's range is empty, and its chunks
-    /// are excluded when the statement is planned.
+    /// #10084: <see cref="BuildSql"/> for a window starting inside the raw tier with whole hours the rollup serves
+    /// (<see cref="PlanRawTierHourly"/>). $1 query_hash, $2/$3 window (naive UTC), $4 <see cref="RawTierHourlyPlan.HoursTo"/>,
+    /// $5 row cap, $6 server filter, $7 <see cref="RawTierHourlyPlan.HoursFrom"/>.
+    /// <c>head</c> is raw in <c>($2, $7)</c>, <c>hourly</c> the buckets in <c>[$7, $4)</c>, <c>tail</c> raw in <c>[$4, $3]</c>.
+    /// With $2 equal to $7 the head's chunks are excluded at plan time.
     /// </summary>
     public static string BuildRawTierSql(string hourlyRelation)
         => $"""
@@ -283,29 +245,20 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     public const int MinMidDays = 2;
 
     /// <summary>
-    /// #8570: where the daily tier can stand in for the hourly rows of whole closed days. <see cref="DailyView"/> is the daily
-    /// relation (aliased <c>d</c> in <see cref="DailyRelation"/>), <see cref="DStart"/> the first midnight at or after the window
-    /// start and <see cref="DEnd"/> the last midnight at or before the window end, the hourly ceiling and the daily ceiling.
+    /// #8570: where the daily tier can stand in for the hourly rows of whole closed days. <see cref="DStart"/> is the first midnight at or after
+    /// the window start and <see cref="DEnd"/> the last midnight at or before the window end, the hourly ceiling and the daily ceiling.
     /// </summary>
     internal sealed record DailyMidPlan(string DailyRelation, string DailyView, DateTime DStart, DateTime DEnd);
 
     /// <summary>
-    /// #8570: the coverage guards of the mid route. Null (read the hourly rollup alone, as before) unless every one holds:
+    /// #8570: the guards of the mid route. Null (read the hourly rollup alone) unless:
     /// <list type="number">
-    /// <item>The hourly relation is ONE relation for this window and the daily relation is the SAME family (both successor or both
-    /// legacy), also one relation. A stitched hourly relation, or a daily one that reads a different family than the hourly one, has a
-    /// day the two tiers disagree about (the day holding the stitch floor takes its hours from both sides).</item>
-    /// <item>The daily tier has a measured ceiling, and so does the hourly one. A day is read from the daily only when it ends at or
-    /// before both ceilings, so a daily that trails the hourly (the daily refresh runs a day behind) leaves those days to the hourly edge.</item>
-    /// <item>A day is read from the daily only when it ended before <c>now - DailyRefreshStartSpan</c> (<paramref name="now"/> cut to its day): the daily
-    /// policy re-reads the newer days at its next runs, and a late hourly change to one of them (a repair refreshing the hourly over a late hour) is not in
-    /// the daily until then. The hourly edge reads those days, so the reply is the old statement's between the repair and the daily's next run.</item>
+    /// <item>Hourly and daily are each one relation of the same family: a stitched or mixed one has a day the tiers disagree on.</item>
+    /// <item>Both tiers have a measured ceiling, and a day ends at or before both.</item>
+    /// <item>The day ended before <c>now - DailyRefreshStartSpan</c>, because the daily policy re-reads newer days later.</item>
     /// <item>At least <see cref="MinMidDays"/> whole days remain.</item>
     /// </list>
-    /// The remaining guard, no whole-day hole in the daily across <c>[DStart, DEnd)</c>, needs the store and is
-    /// <see cref="DailyHasNoHoleAsync"/>. The daily policy re-reads only <see cref="TimescaleSupport.DailyRefreshStartSpan"/> of days, so
-    /// a day the daily never wrote is never written later: that hole check is what stops a day with no daily row being read as an empty day.
-    /// A late change older than that window is the repair pass's to chase into the daily (it does so right after the hourly repair).
+    /// <see cref="DailyHasNoHoleAsync"/> checks for holes: the daily policy never writes a skipped day, which would read as empty.
     /// </summary>
     internal static DailyMidPlan? PlanDailyMid(RollupCoverage coverage, string hourlyRelation, DateTime start, DateTime windowEnd, DateTime? hourlyCeiling, DateTime now)
     {
@@ -363,17 +316,11 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// #8570: the fleet statement with the closed whole days read from the daily rollup. Same parameters and rows as
-    /// <see cref="BuildSql"/> plus $7 (<see cref="DailyMidPlan.DStart"/>) and $8 (<see cref="DailyMidPlan.DEnd"/>):
-    /// <c>edge_start</c> is the hourly rows in <c>[$2, $7)</c>, <c>mid</c> the daily rows in <c>[$7, $8)</c>, <c>edge_end</c> the hourly
-    /// rows in <c>[$8, $3)</c> below the ceiling $4, and <c>tail</c> the raw rows in <c>[$4, $3]</c> after $2, so a raw row exactly at the
-    /// ceiling is counted once, from raw. A daily row carries no hour, so first_hour and last_hour of a pair that is only in
-    /// the mid are two ordered LIMIT 1 probes of the hourly rollup inside its first and last daily day (one index step each). The pair's
-    /// first_hour is then the least of its parts and last_hour the greatest, as the one-relation statement computes it.
-    /// <para>#10007: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
-    /// for each row the reply lists (the cap, the server filter and the edges cut the probe count), and never for a pair the cap drops. Each probe
-    /// is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid at plan time
-    /// instead of planning every hourly chunk for each probe and excluding them per row at run time.</para>
+    /// #8570: <see cref="BuildSql"/> with closed whole days read from the daily rollup, plus $7 (<see cref="DailyMidPlan.DStart"/>)
+    /// and $8 (<see cref="DailyMidPlan.DEnd"/>). <c>edge_start</c> is hourly in <c>[$2, $7)</c>, <c>mid</c> daily in <c>[$7, $8)</c>,
+    /// <c>edge_end</c> hourly in <c>[$8, $3)</c> below the ceiling $4, <c>tail</c> raw in <c>[$4, $3]</c>.
+    /// A daily row has no hour, so first_hour and last_hour of a mid-only pair are hourly probes, bounded to <c>[$7, $8)</c> so
+    /// chunks are pruned at plan time (#10007).
     /// </summary>
     public static string BuildMidSql(string hourlyRelation, string dailyRelation)
         => $"""
@@ -478,16 +425,11 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <summary>#7609: the most hours the Query Store source reads. A longer window answers the plan cache in full and says the Query Store part was cut.</summary>
     public const int QueryStoreMaxHours = 168;
 
-    /// <summary>#8570: the deduped raw arm and its per-pair sums, shared by the one-relation and the daily-mid Query Store statements so the two
-    /// cannot drift. Ends with the comma that precedes the <c>pairs</c> arm. $1 query_hash, $2/$3 window (start inclusive, end exclusive: an interval belongs to the window its
-    /// start falls in, so the interval that starts at $3 is the next window's, #9100), $4 the instant raw takes over.
-    /// <para>#9223: the raw tier has no index led by <c>query_hash</c> alone, so the interval-placed arm, one filter over every server's rows, read the
-    /// whole newest raw chunk (about 244k blocks on a busy store). With <paramref name="byServerIndex"/> the arm runs once per row of <c>servers</c>, with
-    /// <c>server_id = sv.server_id</c>, which is the leading key of <see cref="PgTableTuning.QueryStoreServerHashIndexName"/>, so on every supported
-    /// PostgreSQL the read is one index range per server and does not depend on PostgreSQL 18's index skip scan. The window function stays inside the
-    /// lateral and partitions by <c>server_id</c> as before, so each server's rows are numbered exactly as the one-filter shape numbers them and the
-    /// result is the same rows. Without the index (it is built at the next service start) the arm keeps its one-filter shape. The legacy arm below
-    /// has its own partial index and is the same in both.</para></summary>
+    /// <summary>#8570: the deduped raw arm and its per-pair sums, shared by the one-relation and daily-mid Query Store statements. Ends with the comma
+    /// that precedes the <c>pairs</c> arm. $1 query_hash, $2/$3 window (end exclusive, #9100), $4 the instant raw takes over.
+    /// <para>#9223: the raw tier has no index led by <c>query_hash</c> alone, so a one-filter arm read the whole newest raw chunk. With
+    /// <paramref name="byServerIndex"/> the arm runs once per server through <see cref="PgTableTuning.QueryStoreServerHashIndexName"/>, giving one index
+    /// range per server without relying on PostgreSQL 18's skip scan. The rows are the same. Without the index the arm keeps its one-filter shape.</para></summary>
     private static string QueryStoreTailCtes(bool byServerIndex)
     {
         var open = byServerIndex ? "servers AS sv CROSS JOIN LATERAL (" : "(";
@@ -548,12 +490,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     private const int QueryStoreMidRestTailArrayFirst = 9;
 
     /// <summary>#10415: the raw tail on its own: the <c>placed</c> and <c>tail</c> arms of <see cref="QueryStoreTailCtes"/> and their rows, one per
-    /// server and database. $1 query_hash, $2/$3 window, $4 the instant raw takes over, as in the whole statement, and $5 the web server allowlist
-    /// (NULL for none).
-    /// <para>#10415: the one statement's outer filter on the allowlist ($6) pushes down into its tail arm. Split off, the tail has no outer query, so it takes
-    /// the allowlist itself: a web user limited to a few servers reads only those servers' tail rows, not every server's rows for the rest statement to
-    /// discard. The grouping and the window partitions lead with <c>server_id</c>, so the filter reaches the scan. <see cref="QueryStoreTailCtes"/> is shared
-    /// with the one statement and stays as it is.</para></summary>
+    /// server and database. $1 query_hash, $2/$3 window, $4 the instant raw takes over, $5 the web server allowlist (NULL for none).
+    /// <para>Split off, the tail has no outer query to push the allowlist down, so it filters itself and a limited web user reads only their servers' rows.</para></summary>
     internal static string BuildQueryStoreTailSql(bool byServerIndex)
     {
         var ctes = QueryStoreTailCtes(byServerIndex).TrimEnd();
@@ -602,15 +540,12 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             : QueryStoreSqlWith(useRollup: true, QueryStoreTailFromArrays(QueryStoreRestTailArrayFirst));
 
     /// <summary>
-    /// The Query Store fleet statement (#7609), same row shape as <see cref="BuildSql"/>: server_name, display_name, database_name, executions,
-    /// cpu_us, elapsed_us, first_hour, last_hour, pairs. It reads <c>query_store_stats_corrected_hourly</c> (never <c>query_store_stats_hourly</c>,
-    /// which counts one interval's work once per collection) for the buckets below the rollup's materialization boundary $4, and the
-    /// interval-deduped raw rows at or above it, the split <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> makes, so an hour is never
-    /// counted twice. With <paramref name="useRollup"/> false the whole window is raw (a store with no rollup keeps its raw rows).
+    /// The Query Store fleet statement (#7609), same row shape as <see cref="BuildSql"/>. Reads
+    /// <c>query_store_stats_corrected_hourly</c> below $4 (not <c>query_store_stats_hourly</c>, which counts one interval once per
+    /// collection) and interval-deduped raw rows from it. With <paramref name="useRollup"/> false the whole window is raw.
     /// $1 query_hash, $2/$3 window (naive UTC), $4 the instant raw takes over, $5 the row cap.
-    /// <para>The deduped raw arm is a copy of the <c>placed</c> arm in <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/>, with <c>server_id</c> added
-    /// to the dedup partition because this read has no server filter. That arm is welded to its own <c>server_id = $1</c> filter, optional database
-    /// filter and column list, so sharing it would mean reshaping the statement <c>get_query_store_duration_trend</c> runs (#7667).</para>
+    /// <para>The raw arm copies <c>placed</c> from <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> with <c>server_id</c> in
+    /// the dedup partition, because sharing it would reshape <c>get_query_store_duration_trend</c> (#7667).</para>
     /// </summary>
     public static string BuildQueryStoreSql(bool useRollup, bool byServerIndex = false) => QueryStoreSqlWith(useRollup, QueryStoreTailCtes(byServerIndex));
 
@@ -658,13 +593,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// #8570: where <c>query_store_stats_corrected_daily</c> can stand in for the corrected hourly rows of whole closed days. The corrected
-    /// daily reads the same interval-deduped layer (<c>query_store_stats_interval_hourly</c>) as the corrected hourly and groups it by the same
-    /// dimensions at a one-day bucket, so a day's daily row is the sum of that day's hourly rows. Null (read the corrected hourly alone, as
-    /// before) unless the daily has a measured ceiling, at least <see cref="MinMidDays"/> whole days lie between the window's first midnight
-    /// and the least of the window end, the hourly boundary <paramref name="rawFrom"/>, the daily's ceiling and the daily policy's re-read
-    /// span before <paramref name="now"/> (a day inside it can still change and the hourly edge reads it, as <see cref="PlanDailyMid"/> does).
-    /// The no-hole probe is <see cref="DailyHasNoHoleAsync"/>.
+    /// #8570: where <c>query_store_stats_corrected_daily</c> can stand in for corrected hourly rows of whole closed days. Its daily row is the sum
+    /// of that day's hourly rows. Null (read the corrected hourly alone) unless the daily has a measured ceiling and at least
+    /// <see cref="MinMidDays"/> whole days lie between the window's first midnight and the least of the window end, <paramref name="rawFrom"/>,
+    /// the daily's ceiling and the re-read span before <paramref name="now"/>, as <see cref="PlanDailyMid"/>. The hole probe is <see cref="DailyHasNoHoleAsync"/>.
     /// </summary>
     internal static DailyMidPlan? PlanQueryStoreDailyMid(RollupCoverage coverage, DateTime start, DateTime windowEnd, DateTime rawFrom, DateTime now)
     {
@@ -684,15 +616,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// #8570: the Query Store fleet statement with the closed whole days read from <c>query_store_stats_corrected_daily</c>. Same
-    /// parameters and rows as <see cref="BuildQueryStoreSql"/> (with the rollup) plus $7 (<see cref="DailyMidPlan.DStart"/>) and $8
-    /// (<see cref="DailyMidPlan.DEnd"/>): <c>edge_start</c> is the corrected hourly rows in <c>[$2, $7)</c>, <c>mid</c> the daily rows in
-    /// <c>[$7, $8)</c>, <c>edge_end</c> the hourly rows in <c>[$8, $3)</c> below the boundary $4. The raw tail is unchanged. A daily row
-    /// carries no hour, so first_hour and last_hour of a pair that is only in the mid are the two ordered LIMIT 1 probes of the corrected
-    /// hourly <see cref="BuildMidSql"/> makes. On a compressed store each hourly arm is a ColumnarScan that decompresses a chunk to keep the
-    /// rows of one hash, the cost the daily rollup (24 times fewer rows) takes out of the days between the edges.
-    /// <para>#10415: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
-    /// for each row the reply lists and never for a pair the cap or the server filter drops. Each probe is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid.</para>
+    /// #8570: <see cref="BuildQueryStoreSql"/> with closed whole days read from <c>query_store_stats_corrected_daily</c>, plus $7
+    /// (<see cref="DailyMidPlan.DStart"/>) and $8 (<see cref="DailyMidPlan.DEnd"/>). <c>edge_start</c> is corrected hourly in
+    /// <c>[$2, $7)</c>, <c>mid</c> daily in <c>[$7, $8)</c>, <c>edge_end</c> hourly in <c>[$8, $3)</c> below $4.
+    /// first_hour and last_hour of a mid-only pair are per-row probes bounded to <c>[$7, $8)</c> to prune hourly chunks (#10415).
     /// </summary>
     public static string BuildQueryStoreMidSql(bool byServerIndex = false) => QueryStoreMidSqlWith(QueryStoreTailCtes(byServerIndex));
 
@@ -790,11 +717,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     internal sealed record FleetRow(string Server, string? Display, string Database, string Source, long Executions, long CpuUs, long ElapsedUs, DateTime First, DateTime Last);
 
     /// <summary>
-    /// The plan-cache source: the hourly tier <paramref name="tier"/> names, with whole closed days from the daily tier when every guard
-    /// holds (<see cref="PlanDailyMid"/>, <see cref="DailyHasNoHoleAsync"/>) and the newest hours the rollup has not built from the raw rows.
-    /// When <paramref name="tier"/> is raw because the window starts inside the raw tier, the whole hours the rollup holds are read from it
-    /// and the raw rows only around them (<see cref="PlanRawTierHourly"/>), unless the rollup lacks an hour in that range
-    /// (<see cref="RawTierHourlyHasNoHoleAsync"/>), when the raw rows are read alone. <c>ReadHourly</c> says whether the rollup was read.
+    /// The plan-cache source: the hourly tier <paramref name="tier"/> names, whole closed days from the daily tier when every guard holds
+    /// (<see cref="PlanDailyMid"/>, <see cref="DailyHasNoHoleAsync"/>), and the newest hours from raw. When the window starts inside the raw tier it reads
+    /// the rollup's whole hours (<see cref="PlanRawTierHourly"/>) unless it lacks one (<see cref="RawTierHourlyHasNoHoleAsync"/>), then raw alone.
+    /// <c>ReadHourly</c> says whether the rollup was read.
     /// </summary>
     private static async Task<(List<FleetRow> Rows, int Pairs, bool ReadHourly)> ReadPlanCacheSourceAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, RetentionTier tier, bool hourlyAvailable, string hash, DateTime start, DateTime windowEnd, int limit,
@@ -855,8 +781,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
     /// <summary>
     /// #7609: the Query Store source, over a window already capped at seven days. It reads the corrected hourly rollup below the rollup's
-    /// boundary and the deduped raw rows from it up, the split get_query_store_duration_trend makes, and returns the route so the answer can
-    /// say what history it could not serve.
+    /// boundary and deduped raw from it up, and returns the route so the answer can say what history it could not serve.
     /// </summary>
     private static async Task<(QueryStoreTrendRouting.QueryStoreTrendRoute Route, List<FleetRow> Rows, int Pairs)> ReadQueryStoreSourceAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, string hash, DateTime qsStart, DateTime windowEnd, int limit,
@@ -896,9 +821,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         BuildQueryStoreTailSql(await QueryStoreHashIndexIsReadyAsync(postgres, cancellationToken));
 
     /// <summary>
-    /// #9223: the Query Store statement as one statement: the daily-mid one when <paramref name="mid"/>, else the one-relation one, with the raw tail read per
-    /// server through <see cref="PgTableTuning.QueryStoreServerHashIndexName"/> when the service's tuning pass has built it, and in its one-filter shape when not.
-    /// The call runs it on a store with no rollup. With the rollup it runs the same read as two statements (<see cref="ReadQueryStoreSplitAsync"/>).
+    /// #9223: the Query Store statement as one statement: the daily-mid one when <paramref name="mid"/>, else the one-relation one, with the
+    /// raw tail per server through <see cref="PgTableTuning.QueryStoreServerHashIndexName"/> once built. Used on a store with no rollup.
+    /// With the rollup it runs two statements (<see cref="ReadQueryStoreSplitAsync"/>).
     /// </summary>
     internal static async Task<string> BuildQueryStoreStatementAsync(NpgsqlDataSource postgres, bool useRollup, bool mid, CancellationToken cancellationToken)
     {
@@ -907,10 +832,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// #9223: whether <see cref="PgTableTuning.QueryStoreServerHashIndexName"/> exists on <c>collect.query_store_stats</c> and is valid. The service builds it at a
-    /// start (the large indexes share one build time budget per start, so a store whose builds use it up gets this one at a later start), and an interrupted build can leave an invalid
-    /// one; until it is valid the tail keeps its one-filter shape, which is correct and only slower. One catalog row, read per call, so a build that finishes
-    /// while the service runs is used by the next call.
+    /// #9223: whether <see cref="PgTableTuning.QueryStoreServerHashIndexName"/> exists on <c>collect.query_store_stats</c> and is valid. An interrupted
+    /// build can leave an invalid one, and until it is valid the tail keeps its one-filter shape, which is correct and only slower.
     /// </summary>
     internal static async Task<bool> QueryStoreHashIndexIsReadyAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
@@ -947,14 +870,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     private const string QueryStoreTailSavepoint = "query_store_tail";
 
     /// <summary>
-    /// #10415: the Query Store read on a store with the rollup, as two statements in one read-only repeatable-read transaction, so both read one snapshot
-    /// as the single statement does. The raw tail (<paramref name="tailSql"/>, <see cref="BuildQueryStoreTailSql"/>) runs first, and the rest
-    /// (<paramref name="restSql"/>, <see cref="BuildQueryStoreRestSql"/>) takes its rows as array parameters. Same rows as the one statement.
-    /// <para>The tail is every raw row of one hash past the rollup's boundary, on every server, scattered over the newest raw chunks' heap. Read through
-    /// its index one row at a time, each heap page is one synchronous read (about one page a row on a busy store). With index scans off the planner reads
-    /// the same index into a bitmap and then the heap in block order, and PostgreSQL 18 reads those pages ahead. The rest keeps the planner's own choice:
-    /// its rollup arms read covering indexes that a bitmap scan would make slower. So the tail's settings are SET LOCAL inside a savepoint, and the rollback
-    /// to that savepoint restores the session's own values before the rest runs.</para>
+    /// #10415: the Query Store read on a store with the rollup, as two statements in one read-only repeatable-read transaction
+    /// (one snapshot). The raw tail (<paramref name="tailSql"/>) runs first and <paramref name="restSql"/> takes its rows as arrays.
+    /// The tail's settings (index scans off, for a bitmap read) are SET LOCAL in a savepoint that rolls back, because the rest's
+    /// covering-index arms are slower under them.
     /// </summary>
     internal static async Task<(List<FleetRow> Rows, int Pairs)> ReadQueryStoreSplitAsync(
         NpgsqlDataSource postgres, string tailSql, string restSql, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, int limit,
@@ -1064,9 +983,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// Waits on both source reads. When one read is cancelled (the caller cancelled, or the deadline cut the call) and the
-    /// other faulted, <see cref="Task.WhenAll(Task[])"/> surfaces the fault; this surfaces the cancellation instead, so a
-    /// cut call reaches the caller as a cancellation and not as a tool error.
+    /// Waits on both source reads. When one is cancelled and the other faulted, <see cref="Task.WhenAll(Task[])"/> surfaces the fault. This
+    /// surfaces the cancellation, so a cut call reaches the caller as a cancellation and not a tool error.
     /// </summary>
     internal static async Task AwaitBothReadsAsync(Task planRead, Task qsRead)
     {
@@ -1086,11 +1004,132 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
     /// <summary>#8942: said beside the engine status, and beside <c>empty</c> on a mixed store: PostgreSQL statements are not in this read, and get_pg_top_queries is where they are.</summary>
     internal const string FleetSqlServerOnlySentence =
-        "get_query_fleet_summary covers SQL Server statements only, so a PostgreSQL statement is not in it. For PostgreSQL statements use get_pg_top_queries.";
+        "A query_hash is a SQL Server statement, so a PostgreSQL statement is not in this answer. A PostgreSQL statement is read by its statement_fingerprint, a lowercase UUID, which get_pg_top_queries shows on each row.";
+
+    /// <summary>The source word of a PostgreSQL arm entry: the table the rollup sums.</summary>
+    internal const string PgStatementSource = "pg_statement_stats";
+
+    /// <summary>
+    /// The PostgreSQL arm (#12050): one fingerprint on every server and database. PostgreSQL keeps one total execution time, so cpu_ms and
+    /// elapsed_ms carry the same figure. Statements with no fingerprint never rank and are totalled in <c>withheld</c>.
+    /// </summary>
+    private static async Task<string> GetPgFingerprintSummaryAsync(
+        NpgsqlDataSource postgres, string fingerprint, int hoursBack, DateTime start, DateTime windowEnd, int limit, int? responseByteBudget,
+        CancellationToken cancellationToken)
+    {
+        var read = await DarlingPgFingerprintFleetReader.ReadAsync(postgres, fingerprint, start, windowEnd, cancellationToken);
+        var all = read.Rows;
+        var withheld = new
+        {
+            execution_count = read.WithheldCalls,
+            total_exec_time_ms = read.WithheldTotalExecTimeMs,
+            note = "Statements with no fingerprint. The sensitive filter withholds the text of some, and the hourly text fetch has not stored the text of others yet, so a later read can have them. "
+                 + "Some stay without a fingerprint for good: "
+                 + $"hours the rollup built more than {PgStatementFingerprintHourlyBuilder.RebuildHours} hours before their text arrived, and statements past the text fetch limit. They are in no entry.",
+        };
+
+        if (all.Count == 0)
+        {
+            var window = $"in the {CountText.Plural(hoursBack, "hour")} ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ}";
+            var unbuiltSentence = read.UnbuiltServers > 0
+                ? $" {read.UnbuiltServers} server(s) have not built the hourly rollup for the whole window yet: their hours older than the last {PgStatementFingerprintHourly.FleetTailHours} hours are left out until the first fill reaches them."
+                : string.Empty;
+            if (read.RollupFirstHour is null)
+            {
+                /* #12050: no hour is built on any server, so nothing was read from the rollup and the history it holds is missing: not a true negative. */
+                return McpHelpers.Status(
+                    "unavailable",
+                    $"statement_fingerprint '{fingerprint}' was not found {window}, but the hourly rollup has built no hour yet, so the answer rests on the raw rows alone, and a statement older than their retention is not covered. Ask again once the rollup has built its first hour." + unbuiltSentence
+                    + $" {read.WithheldCalls} execution(s) in the window have no fingerprint. Confirm the fingerprint with get_pg_top_queries.");
+            }
+
+            return McpHelpers.Status(
+                "empty",
+                $"statement_fingerprint '{fingerprint}' has no PostgreSQL history on any monitored server {window}. "
+                + $"The hourly rollup starts at {read.RollupFirstHour:yyyy-MM-ddTHH:mm:ssZ}." + unbuiltSentence
+                + $" {read.WithheldCalls} execution(s) in the window have no fingerprint. Confirm the fingerprint with get_pg_top_queries.");
+        }
+
+        var rows = all.Take(limit).ToList();
+        var pairs = all.Count;
+        /* The signal is taken over EVERY entry, not the ones the limit lists, so a cut cannot move the median. The entries are in the reader's
+           order, so rows[i] is all[i]. */
+        var signal = PgFingerprintSignal.Evaluate(all.Select(r => (r.Calls, r.TotalExecTimeMs)).ToList());
+        var payload = JsonSerializer.SerializeToNode(new
+        {
+            statement_fingerprint = fingerprint,
+            hours_back = hoursBack,
+            as_of = windowEnd.ToString("o", CultureInfo.InvariantCulture),
+            requested_start = start.ToString("o", CultureInfo.InvariantCulture),
+            /* The rollup keeps whole hours, so the first partial hour is read whole. */
+            window_start = McpHelpers.FormatUtcInstant(new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Utc)),
+            rollup_first_hour = McpHelpers.FormatUtcInstant(read.RollupFirstHour),
+            /* #12050: servers whose rollup does not cover the whole window (the first fill builds newest hours first and is still on its way back). The read takes their built hours and
+               the last few hours from the raw rows, and leaves the older hours out, so their entries can be low until the fill reaches the window start. */
+            servers_rollup_not_built = read.UnbuiltServers,
+            source = "hourly",
+            sources = new[] { PgStatementSource },
+            server_count = all.Select(r => r.ServerName).Distinct(StringComparer.Ordinal).Count(),
+            database_count = pairs,
+            server_database_pairs = pairs,
+            servers_returned = rows.Select(r => r.ServerName).Distinct(StringComparer.Ordinal).Count(),
+            rows_returned = rows.Count,
+            limit,
+            truncated = pairs > rows.Count,
+            ordering = "cpu_ms descending",
+            note = pairs > rows.Count ? LimitCutNote(limit, rows.Count, pairs) : null,
+            withheld,
+            /* #12050: the bars behind slower_than_median_x, so a caller reads a null as "not flagged" and not as "not compared". */
+            slower_database_signal = new
+            {
+                min_calls = PgFingerprintSignal.MinCalls,
+                min_ratio = PgFingerprintSignal.MinRatio,
+                compared_entries = signal.ComparedEntries,
+                median_mean_exec_time_ms = signal.MedianMeanMs is double median ? Math.Round(median, 3) : (double?)null,
+                flagged_entries = signal.SlowerThanMedianX.Count(x => x is not null),
+                note = $"slower_than_median_x is set on an entry whose mean_exec_time_ms is at least {PgFingerprintSignal.MinRatio:0.#} times the median mean over the entries that ran the statement at least "
+                     + $"{PgFingerprintSignal.MinCalls} times in the window, and only when it ran that often itself. It points at stale statistics, a missing index or bloat in that one database.",
+            },
+            servers = rows.Select((r, i) => new
+            {
+                server_name = r.ServerName,
+                display_name = r.DisplayName,
+                database_name = r.DatabaseName,
+                source = PgStatementSource,
+                execution_count = r.Calls,
+                cpu_ms = r.TotalExecTimeMs,
+                elapsed_ms = r.TotalExecTimeMs,
+                avg_cpu_ms = Math.Round(r.Calls > 0 ? (double)r.TotalExecTimeMs / r.Calls : 0, 2),
+                avg_elapsed_ms = Math.Round(r.Calls > 0 ? (double)r.TotalExecTimeMs / r.Calls : 0, 2),
+                /* #12050: the mean the signal compares, at 3 decimals (the 2 decimal averages above round a sub-10-microsecond statement to 0). */
+                mean_exec_time_ms = Math.Round(r.Calls > 0 ? (double)r.TotalExecTimeMs / r.Calls : 0, 3),
+                slower_than_median_x = signal.SlowerThanMedianX[i],
+                first_hour = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(r.FirstHour, DateTimeKind.Utc)),
+                last_hour = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(r.LastHour, DateTimeKind.Utc)),
+            }),
+        }, McpHelpers.JsonOptions)!.AsObject();
+
+        return responseByteBudget is int byteBudget
+            ? McpResponseBudget.CapArray(
+                payload, "servers", "heaviest by execution time first", "server and database entries",
+                _ => "Narrow hours_back to list only the servers that ran the statement in a shorter window.", byteBudget,
+                "budget_truncated", "budget_note",
+                (node, kept) =>
+                {
+                    node["rows_returned"] = kept;
+                    if (node["note"] is not null)
+                    {
+                        node["note"] = LimitCutNote(limit, kept, pairs);
+                    }
+
+                    node["servers_returned"] = rows.Take(kept).Select(r => r.ServerName).Distinct(StringComparer.Ordinal).Count();
+                })
+            : payload.ToJsonString(McpHelpers.JsonOptions);
+    }
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_fleet_summary"), Description("Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. <<GUIDE>> Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. Give a query_hash (from get_top_queries_by_cpu, get_query_store_top or a plan). Each entry has source, execution_count, cpu_ms, elapsed_ms, avg_cpu_ms, avg_elapsed_ms and the first and last hour the statement was seen. hours_back reaches 2160 (90 days), default 168; a 42-target store answered in 4.3 s (7 days), 5.8 s (28 days) and 9.0 s (90 days) with a cold cache. Reads the plan cache's hourly rollup at every window age, with raw rows only where the rollup cannot answer: the newest hours it has not built yet and, on a window that starts inside the raw tier, the part of a first hour after a start that is not on the hour, so no hour is counted twice and none is left out. Inside the rollup's hours a server and database pair seen only as restart rows (a first sighting or a counter reset, which carry no executions) is not listed, and rows reach the rollup on its hourly refresh, so a late row can trail by up to the refresh interval. A store with no hourly rollup reads the raw rows. It also reads Query Store (the corrected hourly rollup plus the raw tail) for up to 7 days: each row has a source of plan_cache or query_store, and a longer window answers the plan cache in full and says the Query Store part was cut to 7 days. limit defaults to 50 and reaches 200: server_database_pairs counts every server, database and source entry in the window (a server and database present in both sources counts once per source), and truncated is true when limit cut entries. The answer is held to the 32,768-byte response budget: when entries were left off the end (the lightest by CPU), budget_truncated is true, budget_note says how many fit, and rows_returned and servers_returned count what is listed. A statement that ran nowhere in the window answers status empty.")]
+    [McpServerTool(Name = "get_query_fleet_summary"), Description("Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. A UUID-shaped PostgreSQL statement_fingerprint reads PostgreSQL instead. <<GUIDE>> Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. A UUID-shaped PostgreSQL statement_fingerprint reads PostgreSQL instead. Give a query_hash (from get_top_queries_by_cpu, get_query_store_top or a plan). Each entry has source, execution_count, cpu_ms, elapsed_ms, avg_cpu_ms, avg_elapsed_ms and the first and last hour the statement was seen. hours_back reaches 2160 (90 days), default 168; a 42-target store answered in 4.3 s (7 days), 5.8 s (28 days) and 9.0 s (90 days) with a cold cache. Reads the plan cache's hourly rollup at every window age, with raw rows only where the rollup cannot answer: the newest hours it has not built yet and, on a window that starts inside the raw tier, the part of a first hour after a start that is not on the hour, so no hour is counted twice and none is left out. Inside the rollup's hours a server and database pair seen only as restart rows (a first sighting or a counter reset, which carry no executions) is not listed, and rows reach the rollup on its hourly refresh, so a late row can trail by up to the refresh interval. A store with no hourly rollup reads the raw rows. It also reads Query Store (the corrected hourly rollup plus the raw tail) for up to 7 days: each row has a source of plan_cache or query_store, and a longer window answers the plan cache in full and says the Query Store part was cut to 7 days. limit defaults to 50 and reaches 200: server_database_pairs counts every server, database and source entry in the window (a server and database present in both sources counts once per source), and truncated is true when limit cut entries. The answer is held to the 32,768-byte response budget: when entries were left off the end (the lightest by CPU), budget_truncated is true, budget_note says how many fit, and rows_returned and servers_returned count what is listed. A statement that ran nowhere in the window answers status empty. PostgreSQL arm: pass a statement_fingerprint (a lowercase UUID, the first 16 bytes of the sha256 of the statement text with comments removed and whitespace collapsed, not stable across PostgreSQL major versions) in query_hash and the entries are one per server and database, keyed by the fingerprint, so the same statement in every database and on every server groups into one answer even though its queryid differs. It reads the hourly rollup of pg_statement_stats by fingerprint and the raw rows of the hours it has not built, in whole hours from the hour that holds the start. Entries carry source pg_statement_stats, execution_count, cpu_ms and elapsed_ms (both the total execution time, PostgreSQL has no CPU time), the averages, mean_exec_time_ms, slower_than_median_x and the first and last hour, and the answer adds server_count and database_count. slower_than_median_x is set on an entry whose mean execution time is at least 2 times the median mean of the fingerprint's entries, when it and every entry in that median ran the statement at least 50 times in the window, so a database that runs the same statement many times slower than its siblings (stale statistics, a missing index, bloat) stands out: null means not flagged, and slower_database_signal holds the bars, the median and how many entries it covers. Statements with no fingerprint (the sensitive filter withholds their text, or the hourly text fetch has not stored it yet) are not entries: withheld totals their execution_count and execution time in the window.")]
     public static Task<string> GetQueryFleetSummary(
         NpgsqlDataSource postgres,
         [Description("The query_hash value from get_top_queries_by_cpu, get_query_store_top or a plan.")] string query_hash,
@@ -1101,9 +1140,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         GetQueryFleetSummary(postgres, query_hash, hours_back, as_of, limit, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_query_fleet_summary under an explicit <paramref name="responseByteBudget"/> (#8812): the MCP tool passes the shared 32 KB budget
-    /// and answers cut to it with <c>budget_truncated</c> and <c>budget_note</c>, entry count and server count following the cut. The web
-    /// viewer's <c>/api/read</c> mirror passes none and keeps every entry <c>limit</c> allows.
+    /// get_query_fleet_summary under <paramref name="responseByteBudget"/> (#8812): the MCP tool passes the shared 32 KB budget and cuts to it with
+    /// <c>budget_truncated</c> and <c>budget_note</c>. The web viewer's <c>/api/read</c> mirror passes none.
     /// </summary>
     internal static async Task<string> GetQueryFleetSummary(
         NpgsqlDataSource postgres, string query_hash, int hours_back, string? as_of, int limit, int? responseByteBudget,
@@ -1129,6 +1167,15 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         try
         {
             var start = windowEnd.AddHours(-hours_back);
+
+            /* #12050: a UUID-shaped fingerprint is a PostgreSQL statement (a SQL Server query_hash is 0x and 16 digits), so it takes the
+               PostgreSQL arm. a UUID is written in lowercase, so an upper-case paste is the same fingerprint. */
+            var fingerprint = hash.ToLowerInvariant();
+            if (DarlingPgFingerprintFleetReader.IsFingerprint(fingerprint))
+            {
+                return await GetPgFingerprintSummaryAsync(postgres, fingerprint, hours_back, start, windowEnd, limit, responseByteBudget, cancellationToken);
+            }
+
             var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
 
             /* The tier decision get_query_trend makes, over the same legacy pair. */
@@ -1178,8 +1225,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                 var postgresNote = await DarlingEngineCapability.AnyPostgresTargetAsync(postgres, cancellationToken) ? " " + FleetSqlServerOnlySentence : "";
                 return McpHelpers.Status(
                     "empty",
-                    $"query_hash '{hash}' has no plan-cache or Query Store history on any monitored server in the {hours_back} hours ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ} " +
-                    $"(the plan-cache {sourceWord} tier was read; Query Store was read for {qsHours} hours). " +
+                    $"query_hash '{hash}' has no plan-cache or Query Store history on any monitored server in the {CountText.Plural(hours_back, "hour")} ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ} " +
+                    $"(the plan-cache {sourceWord} tier was read; Query Store was read for {CountText.Plural(qsHours, "hour")}). " +
                     "Confirm the hash with get_top_queries_by_cpu before concluding the statement did not run." + postgresNote + (qsNote is null ? "" : " " + qsNote));
             }
 
@@ -1197,7 +1244,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                     hours_read = qsHours,
                     cut_to_7_days = qsCut,
                     note = qsNote,
-                    unserved_before = qsUnservedBefore?.ToString("o", CultureInfo.InvariantCulture),
+                    unserved_before = McpHelpers.FormatUtcInstant(qsUnservedBefore),
                     rows = qsRows.Count,
                 },
                 server_database_pairs = pairs,
@@ -1218,8 +1265,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                     elapsed_ms = Math.Round(r.ElapsedUs / 1000.0, 2),
                     avg_cpu_ms = Math.Round(r.Executions > 0 ? r.CpuUs / 1000.0 / r.Executions : 0, 2),
                     avg_elapsed_ms = Math.Round(r.Executions > 0 ? r.ElapsedUs / 1000.0 / r.Executions : 0, 2),
-                    first_hour = r.First.ToString("o", CultureInfo.InvariantCulture),
-                    last_hour = r.Last.ToString("o", CultureInfo.InvariantCulture),
+                    first_hour = McpHelpers.FormatUtcInstant(r.First),
+                    last_hour = McpHelpers.FormatUtcInstant(r.Last),
                 }),
             }, McpHelpers.JsonOptions)!.AsObject();
 

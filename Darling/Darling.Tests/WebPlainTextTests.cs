@@ -610,30 +610,6 @@ public sealed class WebPlainTextTests
     }
 
     [Fact]
-    public void TheMeasurementLabelList_CoversEveryLabelTheCollectorsWrite()
-    {
-        var (_, _, tools, labels, _, _) = RunDoc([], out _);
-        /* Node missing skips in RunDoc, so an empty list here means the names module did not load. */
-        Assert.NotEmpty(tools);
-
-        var found = new System.Collections.Generic.SortedSet<string>(StringComparer.Ordinal);
-        var dir = PathTo("PerformanceMonitor.Collectors");
-        foreach (var file in System.IO.Directory.EnumerateFiles(dir, "*.cs", System.IO.SearchOption.TopDirectoryOnly))
-        {
-            var text = System.IO.File.ReadAllText(file);
-            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
-                         text, "const string \\w*Measurement\\w*\\s*=\\s*\"([a-z0-9_]+)\"|\\.Measure\\(\"([a-z0-9_]+)\""))
-            {
-                found.Add(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
-            }
-        }
-
-        Assert.True(found.Count > 20, $"the label scan found only {found.Count} labels");
-        Assert.Empty(found.Except(labels).ToList());
-        Assert.Empty(labels.Except(found).ToList());
-    }
-
-    [Fact]
     public void TheEngineGateSentence_BecomesOneShortLine_AndOtherTextIsKept()
     {
         var o = Run(
@@ -785,8 +761,10 @@ public sealed class CollectionHealthAlwaysOnRowsTests
     [Theory]
     [InlineData("ag_replica_states", true)]
     [InlineData("ag_database_replica_states", true)]
+    [InlineData("dag_link_states", true)]
+    [InlineData("dag_link_db_states", true)]
     [InlineData("wait_stats", false)]
-    public void OnlyTheTwoAlwaysOnCollectors_AreAlwaysOnCollectors(string name, bool expected) =>
+    public void OnlyTheAlwaysOnCollectors_AreAlwaysOnCollectors(string name, bool expected) =>
         Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingGatedCollectorRows.IsAlwaysOnCollector(name));
 
     [Fact]

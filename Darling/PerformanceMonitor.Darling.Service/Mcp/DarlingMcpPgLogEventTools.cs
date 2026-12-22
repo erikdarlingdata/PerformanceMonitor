@@ -9,7 +9,9 @@
 using System;
 using System.ComponentModel;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -28,13 +30,16 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpPgLogEventTools
 {
+    /// <summary>The message widths the slow_statement reply steps down through when it runs past the response budget (#12049), widest first.</summary>
+    private static readonly int[] SlowStatementMessageWidths = { 1000, 500, 300, 200, 120, 80 };
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_log_events"), Description("Gets PostgreSQL log events in the window ending at as_of, newest first, by family (error, connection, lock_wait, temp_file, autovacuum, checkpoint). Each family is gated by its own logging setting; an off family is EMPTY here, unaudited. Needs log_timezone = UTC or a named zone (else refused whole) and English lc_messages (else empty) - an all-family empty can mean either, not 'no events'. min_severity ranks by SERIOUSNESS, not log_min_messages' order. total_events is the window's count; events_returned the limit-bounded page. times_seen is a sighting count, not an occurrence count. <<GUIDE>> Gets the events PostgreSQL wrote to its server log in the window, newest first, classified by FAMILY: error (anything at WARNING or worse - a cancelled statement, a FATAL connection refusal, a constraint violation, a deadlock's ERROR line), connection (log_connections / log_disconnections: received, authorized with user, database and application_name, disconnection with session time), lock_wait (log_lock_waits: 'process N still waiting for ShareLock on transaction M after 1000 ms', and the 'acquired' line that ends the same wait - the engine's own blocked-process report, written rather than sampled), temp_file (log_temp_files: one event per spilled file with its exact bytes and when it spilled - THIS execution at 03:07 wrote 4.2 GB, which pg_stat_database's temp_bytes delta and pg_stat_statements' temp_blks_written can only aggregate; a spill-storm alert - N events or X bytes in a window - is a custom-alert rule to write over this family, not something this tool judges), autovacuum (log_autovacuum_min_duration for vacuum runs, and on PostgreSQL 19 and later log_autoanalyze_min_duration for analyze runs, which log_autovacuum_min_duration covers below 19: one event per completed automatic vacuum or analyze with relation_name as schema.table, is_analyze, duration_ms, pages_removed / pages_remaining, tuples_removed / tuples_remaining, buffer_hits / buffer_misses / buffer_dirtied and wal_records / wal_bytes lifted from the report - what a run COST, where get_pg_autovacuum_health's catalog sample says only whether it ran; that tool carries the same runs per table as recent_runs), and checkpoint, which is recognised and stored with its message and nothing lifted. The lifted fields appear on an event only when the line carried them: an autoanalyze has no pages or tuples clause, a PostgreSQL 16/17 autoanalyze no WAL clause, and a row stored before the parsers landed has none. This is the SQL Server DBA's 'check the error log': errors, spills, autovacuum runs and connection churn land in this log and nowhere else, and between two counter samples they were invisible. Filter with family and min_severity; min_severity ranks by SERIOUSNESS - LOG/INFO < NOTICE < WARNING < ERROR < FATAL < PANIC - which is NOT log_min_messages' order (there LOG sits above ERROR, because that setting ranks by how hard a message is to suppress). WARNING is the 'errors only' setting; connection and lock_wait lines are LOG and are excluded by anything above it. Each row is one DISTINCT log entry; times_seen counts how often the collector saw the SAME entry, which on a target whose log is read by pg_read_file climbs while the entry stays in the re-read window and on RDS/Aurora is normally 1 - never a count of occurrences. Messages are shown as PostgreSQL wrote them; SQL text is normalized with literals replaced by ? (a deadlock's queries in detail, a function's statement in context). The statement text is never stored, and neither is any value this tool returns derived from it; get_pg_top_queries is where a statement shape's normalised text lives. sqlstate is null unless the target's log_line_prefix carries %e; database_name and user_name are null unless the prefix carries %u@%d or the pgBadger fields user=%u and db=%d, or the message names them. WHAT THE TARGET HAS TO HAVE ON for each family to carry anything: error needs only log_min_messages at WARNING or lower (the default); connection needs log_connections / log_disconnections; lock_wait needs log_lock_waits; temp_file needs log_temp_files; autovacuum needs log_autovacuum_min_duration (and log_autoanalyze_min_duration for its analyze runs on PostgreSQL 19 and later); checkpoint needs log_checkpoints. A family that is off on the target is EMPTY here and this tool does not audit the settings - get_pg_server_config carries them. Three preconditions are the same ones every target-side log read has: the log must be readable (GRANT EXECUTE ON pg_read_file(text, bigint, bigint) on top of pg_monitor self-hosted; the RDS log API on Aurora/RDS), stamped in a zero-offset zone (log_timezone = UTC) or in a named zone the target can prove (log_timezone = Europe/Berlin, say) - a log in any other zone is REFUSED whole rather than shifted, and written in English (lc_messages - a translated severity label matches nothing). The page is bounded by limit and says so: events_returned is the page, truncated is observed (one more row was fetched than shown), oldest_returned_at / newest_returned_at bound the page, and total_events is the WINDOW's distinct-event count under the same family and severity filters on the same statement - so a 25-row page of a 4,000-event hour reads as 25 of 4,000, not as the hour.")]
+    [McpServerTool(Name = "get_pg_log_events"), Description("Gets PostgreSQL log events in the window ending at as_of, newest first, by family (error, connection, lock_wait, temp_file, autovacuum, slow_statement, lifecycle, checkpoint). Each family is gated by its own logging setting; an off family is EMPTY here, unaudited. Needs log_timezone = UTC or a named zone (else refused whole) and English lc_messages (else empty) - an all-family empty is ambiguous. min_severity ranks by SERIOUSNESS, not log_min_messages' order. total_events: the window's count; events_returned the page. times_seen is a sighting count, not an occurrence count. <<GUIDE>> Gets the events PostgreSQL wrote to its server log in the window, newest first, classified by FAMILY: error (anything at WARNING or worse, plus the one LOG-level resource-exhaustion line it keeps, the postmaster's 'could not fork' - a cancelled statement, a FATAL connection refusal, a constraint violation, a deadlock's ERROR line), connection (log_connections / log_disconnections: received, authorized with user, database and application_name, disconnection with session time), lock_wait (log_lock_waits: 'process N still waiting for ShareLock on transaction M after 1000 ms', and the 'acquired' line that ends the same wait - the engine's own blocked-process report, written rather than sampled), temp_file (log_temp_files: one event per spilled file with its exact bytes and when it spilled - THIS execution at 03:07 wrote 4.2 GB, which pg_stat_database's temp_bytes delta and pg_stat_statements' temp_blks_written can only aggregate; a spill-storm alert - N events or X bytes in a window - is a custom-alert rule to write over this family, not something this tool judges), autovacuum (log_autovacuum_min_duration for vacuum runs, and on PostgreSQL 19 and later log_autoanalyze_min_duration for analyze runs, which log_autovacuum_min_duration covers below 19: one event per completed automatic vacuum or analyze with relation_name as schema.table, is_analyze, duration_ms, pages_removed / pages_remaining, tuples_removed / tuples_remaining, buffer_hits / buffer_misses / buffer_dirtied and wal_records / wal_bytes lifted from the report - what a run COST, where get_pg_autovacuum_health's catalog sample says only whether it ran; that tool carries the same runs per table as recent_runs), lifecycle (the server's own start, stop and crash lines: a process terminated by a signal, where signal 9 is the Linux out-of-memory killer, not properly shut down, ready to accept connections, a fast, immediate or smart shutdown request, and a standby promotion's received promote request, selected new timeline ID and archive recovery complete; English lc_messages only, the cause of a restart and the promotions get_pg_write_stats lists), corruption (an entry whose SQLSTATE is XX001 data_corrupted or XX002 index_corrupted: the server saying a page or an index on disk is damaged, stored under this family INSTEAD of error and judged by the code, never the message wording, so a log with no SQLSTATE - stderr without %e in log_line_prefix and not log_error_verbosity = verbose - is not classified and its corruption errors stay in the error family; csvlog and jsonlog always carry it), and checkpoint, which is recognised and stored with its message and nothing lifted. The lifted fields appear on an event only when the line carried them: an autoanalyze has no pages or tuples clause, a PostgreSQL 16/17 autoanalyze no WAL clause, and a row stored before the parsers landed has none. This is the SQL Server DBA's 'check the error log': errors, spills, autovacuum runs and connection churn land in this log and nowhere else, and between two counter samples they were invisible. Filter with family and min_severity; min_severity ranks by SERIOUSNESS - LOG/INFO < NOTICE < WARNING < ERROR < FATAL < PANIC - which is NOT log_min_messages' order (there LOG sits above ERROR, because that setting ranks by how hard a message is to suppress). WARNING is the 'errors only' setting, and it drops the LOG-level 'could not fork' row of family error; connection and lock_wait lines are LOG and are excluded by anything above it. Each row is one DISTINCT log entry; times_seen counts how often the collector saw the SAME entry, which on a target whose log is read by pg_read_file climbs while the entry stays in the re-read window and on RDS/Aurora is normally 1 - never a count of occurrences. Messages are shown as PostgreSQL wrote them, except that SQL text is normalized with literals replaced by ? (a deadlock's queries in detail, a function's statement in context) and a slow_statement event's message holds the statement with every literal masked. A STATEMENT companion line is never stored, only fingerprinted, and bound parameter values (the DETAIL of a slow statement) are never stored; the one stored statement text is a slow_statement event's, masked and cut to 4000 characters. get_pg_top_queries is where a statement shape's normalised text lives for every statement, not only the slow ones. sqlstate is null unless the target's log_line_prefix carries %e; database_name and user_name are null unless the prefix carries %u@%d or the pgBadger fields user=%u and db=%d, or the message names them. WHAT THE TARGET HAS TO HAVE ON for each family to carry anything: error needs only log_min_messages at WARNING or lower (the default; its LOG-level 'could not fork' line needs only LOG or lower, so it also survives an ERROR setting that drops the WARNINGs); connection needs log_connections / log_disconnections; lock_wait needs log_lock_waits; temp_file needs log_temp_files; autovacuum needs log_autovacuum_min_duration (and log_autoanalyze_min_duration for its analyze runs on PostgreSQL 19 and later); slow_statement needs log_min_duration_statement (a threshold in milliseconds, 0 logs every statement); checkpoint needs log_checkpoints. A family that is off on the target is EMPTY here and this tool does not audit the settings - get_pg_server_config carries them. Three preconditions are the same ones every target-side log read has: the log must be readable (GRANT EXECUTE ON pg_read_file(text, bigint, bigint) on top of pg_monitor self-hosted; the RDS log API on Aurora/RDS), stamped in a zero-offset zone (log_timezone = UTC) or in a named zone the target can prove (log_timezone = Europe/Berlin, say) - a log in any other zone is REFUSED whole rather than shifted, and written in English (lc_messages - a translated severity label matches nothing). The page is bounded by limit and says so: events_returned is the page, truncated is observed (one more row was fetched than shown), oldest_returned_at / newest_returned_at bound the page, and total_events is the WINDOW's distinct-event count under the same family and severity filters on the same statement - so a 25-row page of a 4,000-event hour reads as 25 of 4,000, not as the hour. slow_statement (log_min_duration_statement): one event per statement past the threshold, with duration_ms, database, user and the SQL with every literal masked (bound parameter values are never stored); with family slow_statement the reply adds slowest, by_statement (per statement shape, database and user, ranked by total time) and hourly_trend. With family error the reply adds cancels: the stored statement-timeout, lock-timeout, user-request and idle-in-transaction-timeout lines counted by reason and database.")]
     public static async Task<string> GetPgLogEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
-        [Description("One family to return: error, connection, lock_wait, temp_file, autovacuum, checkpoint. Omit for every family.")] string? family = null,
+        [Description("One family to return: error, connection, lock_wait, temp_file, autovacuum, slow_statement, lifecycle, corruption, checkpoint. Omit for every family.")] string? family = null,
         [Description("Lowest severity to return, by seriousness: LOG, INFO, NOTICE, WARNING, ERROR, FATAL, PANIC. Default LOG (everything). See the tool's reading guide.")] string? min_severity = null,
         [Description("Maximum events to return. Default 50. The page is truncated when the window holds more; total_events is the window's count.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
@@ -98,27 +103,24 @@ public sealed class DarlingMcpPgLogEventTools
                     /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */
                     ?? McpHelpers.Status(
                         "empty",
-                        $"No log event{(familyFilter is null ? string.Empty : $" in family '{familyFilter}'")}"
-                        + $"{(minRank > 1 ? $" at {severityLabel} or worse" : string.Empty)} was stored for "
-                        + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Four things produce that: "
-                        + "the server wrote none, which is the healthy answer for the error and lock_wait "
-                        + "families; the setting that family depends on is off on the target "
-                        + "(log_connections / log_disconnections for connection, log_lock_waits for "
-                        + "lock_wait, log_temp_files for temp_file, log_autovacuum_min_duration for "
-                        + "autovacuum (plus log_autoanalyze_min_duration for its analyze runs on PostgreSQL 19 and later), "
-                        + "log_checkpoints for checkpoint - get_pg_server_config carries them, "
-                        + "and a family whose setting is off is empty here by construction); the log could "
-                        + "not be read (get_pg_plan_capture_readiness judges readability, because plan "
-                        + "capture reads the same file the same way); or the log was read and PostgreSQL "
-                        + "did not write it in English (lc_messages translates the severity label, so a "
-                        + "FEHLER: line matches nothing - the readiness read's message_locale facet). "
-                        + "pg_stat_database's counters in get_pg_database_stats are the independent check "
-                        + "for the error and temp_file families: if they moved and nothing is here, the log "
-                        + "is the problem rather than the server.",
+                        EmptyMessage(familyFilter, minRank, severityLabel, resolved.DisplayName, McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))),
                         (await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                             null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart);
             }
+
+            /* #12049: the analysis beside the page. The slow-statement family's slowest executions, per-statement roll-up and hourly
+               trend, and the error family's stored cancels and timeouts counted by reason and database. Each only under its own family
+               filter, so an all-family page does not pay for two more reads. */
+            var slowSummary = familyFilter == PgLogFamilies.SlowStatement
+                ? await DarlingPgSlowStatementReader.GetSlowStatementsAsync(postgres, resolved.ServerId, windowStart, windowEnd, 10, cancellationToken)
+                : (DarlingPgSlowStatementReader.SlowStatementSummary?)null;
+            var capped = familyFilter == PgLogFamilies.SlowStatement
+                ? await DarlingPgSlowStatementReader.GetCappedAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken)
+                : (Rows: 0L, Cycles: 0);
+            var cancelReasons = familyFilter == PgLogFamilies.Error
+                ? await DarlingPgSlowStatementReader.GetCancelReasonsAsync(postgres, resolved.ServerId, windowStart, windowEnd, 20, cancellationToken)
+                : null;
 
             var truncated = page.Rows.Count > limit;
             var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows.ToList();
@@ -130,7 +132,25 @@ public sealed class DarlingMcpPgLogEventTools
                 () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 rows.Min(r => r.OccurredAtUtc), windowStart, windowEnd, "pg_log_events", logger: logger, cancellationToken: cancellationToken);
 
-            var json = JsonSerializer.Serialize(new
+            /* #12049: a slow_statement event carries the statement, up to 4000 characters, and the page, the slowest list and the
+               roll-up samples each repeat it, so the reply can run past the 32 KB budget at the default limit. On any page holding a slow_statement row, with or
+               without the family filter, Build is tried at full width and then at narrower message widths until the reply fits, and says so when it cut. */
+            string Build(int? width)
+            {
+                var cutCount = 0;
+                string Msg(string message)
+                {
+                    if (width is not { } w) return message;
+                    var preview = McpResponseBudget.Preview(message, w);
+                    if (preview.Truncated) cutCount++;
+                    return preview.Text!;
+                }
+
+                var pageMessages = rows.Select(r => Msg(r.Message)).ToList();
+                var slowestRows = slowSummary?.Slowest.Select(x => new { occurred_at = x.OccurredAtUtc, database_name = x.DatabaseName, user_name = x.UserName, pid = x.Pid, duration_ms = x.DurationMs, message = Msg(x.Message) }).ToList();
+                var statementRows = slowSummary?.ByStatement.Select(x => new { database_name = x.DatabaseName, user_name = x.UserName, executions = x.Executions, max_ms = x.MaxMs, total_ms = x.TotalMs, sample = Msg(x.SampleMessage) }).ToList();
+
+                var built = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -155,11 +175,16 @@ public sealed class DarlingMcpPgLogEventTools
                      + "pg_read_file re-reads an overlapping log tail every cycle, so the count climbs while "
                      + "the entry stays in the window; on RDS and Aurora the log API is consume-once and it "
                      + "is normally 1. message, detail and context are as PostgreSQL wrote them, with the SQL "
-                     + "in them normalized; the statement is never stored, only fingerprinted. min_severity "
+                     + "in them normalized; a STATEMENT companion is never stored, only fingerprinted, and a slow_statement "
+                     + "event's SQL is stored with every literal masked (bound parameter values are never stored). min_severity "
                      + "ranks by seriousness (LOG/INFO < NOTICE < WARNING < ERROR "
                      + "< FATAL < PANIC), not by log_min_messages' suppression order. total_events is the "
                      + "window's distinct-event count under these filters; events_returned is this page.",
-                events = rows.Select(r => new
+                slowest = slowestRows,
+                by_statement = statementRows,
+                hourly_trend = slowSummary?.HourlyTrend.Select(x => new { hour_start = x.BucketStartUtc, executions = x.Executions, max_ms = x.MaxMs }),
+                cancels = cancelReasons?.Select(x => new { reason = x.Reason, database_name = x.DatabaseName, events = x.Events, distinct_statement_shapes = x.DistinctStatementShapes, last_at = x.LastAtUtc }),
+                events = rows.Select((r, i) => new
                 {
                     occurred_at = r.OccurredAtUtc,
                     family = r.Family,
@@ -169,7 +194,7 @@ public sealed class DarlingMcpPgLogEventTools
                     user_name = r.UserName,
                     application_name = r.ApplicationName,
                     pid = r.Pid,
-                    message = r.Message,
+                    message = pageMessages[i],
                     detail = r.Detail,
                     context = r.Context,
                     /* Neither stored identity is returned (#3996's review, #4004): raw_line_hash and statement_fingerprint
@@ -185,11 +210,52 @@ public sealed class DarlingMcpPgLogEventTools
                     temp_file = r.Family == PgLogFamilies.TempFile && r.Metrics.Bytes is not null
                         ? new { bytes = r.Metrics.Bytes, mb = Math.Round(r.Metrics.Bytes.Value / 1024.0 / 1024.0, 2) }
                         : null,
+                    slow_statement = r.Family == PgLogFamilies.SlowStatement && r.Metrics.DurationMs is not null
+                        ? new { duration_ms = r.Metrics.DurationMs }
+                        : null,
                     autovacuum = r.Family == PgLogFamilies.Autovacuum && r.Metrics.RelationName is not null
                         ? AutovacuumRunShape(r.Metrics)
                         : null,
                 }),
-            }, McpHelpers.JsonOptions);
+                }, McpHelpers.JsonOptions);
+
+                var widthCut = width is not null && cutCount > 0;
+                if (!widthCut && capped.Rows == 0) return built;
+
+                var payload = (JsonObject)JsonNode.Parse(built)!;
+
+                /* #12049: the collector stores at most PgSlowStatementCap.MaxRowsPerCycle slow-statement rows a cycle, the slowest, so a
+                   window with cut cycles is not the whole of what the target logged and says so. */
+                if (capped.Rows > 0)
+                {
+                    payload["collector_cap_dropped_rows"] = capped.Rows;
+                    payload["collector_cap_note"] = FormattableString.Invariant(
+                        $"INCOMPLETE: in {CountText.Plural(capped.Cycles, "collection cycle")} of this window the target logged more than {PgSlowStatementCap.MaxRowsPerCycle:#,0} slow statements, ")
+                        + FormattableString.Invariant(
+                            $"so the collector stored the slowest {PgSlowStatementCap.MaxRowsPerCycle:#,0} of each and left out {capped.Rows:#,0} in all. ")
+                        + "A threshold above 0 in log_min_duration_statement logs fewer statements and keeps all of them.";
+                }
+
+                if (!widthCut) return payload.ToJsonString(McpHelpers.JsonOptions);
+
+                var cutTo = width!.Value;
+                payload["budget_truncated"] = true;
+                payload["message_cut_to_chars"] = cutTo;
+                payload["budget_note"] = FormattableString.Invariant(
+                    $"TRUNCATED: {cutCount:#,0} statement messages were longer than {cutTo:#,0} characters and were cut to that width so the reply fits the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. ")
+                    + "The statement is stored whole (up to 4,000 characters, every literal masked), only this reply shortens it. Lower limit to see the full text of fewer events.";
+                return payload.ToJsonString(McpHelpers.JsonOptions);
+            }
+
+            var json = Build(null);
+            if (rows.Any(r => r.Family == PgLogFamilies.SlowStatement) && Encoding.UTF8.GetByteCount(json) > McpResponseBudget.DefaultBytes)
+            {
+                foreach (var tryWidth in SlowStatementMessageWidths)
+                {
+                    json = Build(tryWidth);
+                    if (Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes) break;
+                }
+            }
 
             /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
             return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
@@ -201,13 +267,76 @@ public sealed class DarlingMcpPgLogEventTools
     }
 
     /// <summary>
-    /// One autovacuum run's lifted figures as the JSON shape both this tool and
-    /// <c>get_pg_autovacuum_health</c>'s <c>recent_runs</c> publish (#3603) — one spelling, so a reader
-    /// moving between the two surfaces meets the same keys. Nulls are kept INSIDE this object: here the
-    /// family is known to be autovacuum, so a null means "this line did not carry the clause" (an
-    /// autoanalyze has no pages or tuples; 16/17 print no WAL clause on an analyze) and saying so beats
-    /// omitting the key and letting a reader wonder whether it exists. <c>kind</c> is the word a DBA uses;
-    /// <c>is_analyze</c> is the column.
+    /// The empty answer's message (#12146). Families share one text naming the setting each depends on. The lifecycle family (#12098) depends on no
+    /// setting, so a quiet window means no postmaster restart was seen, or the log is unreadable or non-English.
+    /// </summary>
+    internal static string EmptyMessage(string? familyFilter, int minRank, string severityLabel, string displayName, string inTheLast)
+    {
+        if (familyFilter == PgLogFamilies.Lifecycle && minRank > 1)
+        {
+            /* PgLifecycleEventParser stores every lifecycle line at severity LOG (rank 1), so any higher min_severity excludes all of them.
+               An empty answer there says nothing about restarts, and must not read as the healthy answer. */
+            return $"No lifecycle log line passes min_severity {severityLabel} for {displayName} {inTheLast}. Lifecycle lines (server start, "
+                + "stop, crash recovery, promote) are all stored at severity LOG, so this severity filter excludes every one of them and the "
+                + "result says nothing about whether the server restarted. Call get_pg_log_events again without min_severity (or with LOG) to "
+                + "see them.";
+        }
+
+        if (familyFilter == PgLogFamilies.Corruption)
+        {
+            if (minRank > 3)
+            {
+                /* Corruption rows are stored at ERROR, or at WARNING under zero_damaged_pages (rank 3), so a min_severity above WARNING drops
+                   the WARNING rows (ERROR) or all of them (FATAL, PANIC). An empty answer there is not the healthy answer (#12130). */
+                return $"No corruption error passes min_severity {severityLabel} for {displayName} {inTheLast}. Corruption rows are stored at "
+                    + "ERROR, or at WARNING when zero_damaged_pages is on, so this severity filter can exclude them (FATAL and PANIC exclude all of "
+                    + "them) and the result says nothing about whether the log carries a corruption error. Call get_pg_log_events again without "
+                    + "min_severity to see them.";
+            }
+
+            return $"No corruption error (SQLSTATE XX001 data_corrupted or XX002 index_corrupted) was stored for {displayName} {inTheLast}"
+                + ". That is the healthy answer when the log carries the SQLSTATE. It does not when the log carries none: stderr without %e in "
+                + "log_line_prefix (and without log_error_verbosity = verbose) writes no SQLSTATE, so nothing is classified here and a corruption "
+                + "error stays in family 'error' (get_pg_log_events with family error shows it). csvlog and jsonlog always carry the code. The log "
+                + "could also not be read (get_pg_plan_capture_readiness judges readability). get_pg_database_stats' checksum_failures counter is "
+                + "the independent check for damaged pages.";
+        }
+
+        if (familyFilter == PgLogFamilies.Lifecycle)
+        {
+            return $"No postmaster restart was seen in the lifecycle log lines stored for {displayName} {inTheLast}"
+                + ". That is the healthy answer: the server wrote no start, "
+                + "stop, crash-recovery or promote line. No setting gates this family, because PostgreSQL writes those lines whatever it is set "
+                + "to log. Otherwise the log could not be read (get_pg_plan_capture_readiness judges readability, because plan capture reads the "
+                + "same file the same way), or it was read and PostgreSQL did not write it in English (lc_messages translates these lines, so "
+                + "they match nothing - the readiness read's message_locale facet). get_pg_write_stats lists restarts from postmaster_start_time, "
+                + "when the running postmaster started, which every sample carries and which does not depend on the log, so it is the independent check.";
+        }
+
+        return
+                $"No log event{(familyFilter is null ? string.Empty : $" in family '{familyFilter}'")}"
+                + $"{(minRank > 1 ? $" at {severityLabel} or worse" : string.Empty)} was stored for "
+                + $"{displayName} {inTheLast}. Four things produce that: "
+                + "the server wrote none, which is the healthy answer for the error and lock_wait "
+                + "families; the setting that family depends on is off on the target "
+                + "(log_connections / log_disconnections for connection, log_lock_waits for "
+                + "lock_wait, log_temp_files for temp_file, log_autovacuum_min_duration for "
+                + "autovacuum (plus log_autoanalyze_min_duration for its analyze runs on PostgreSQL 19 and later), "
+                + "log_min_duration_statement for slow_statement, "
+                + "log_checkpoints for checkpoint - get_pg_server_config carries them, "
+                + "and a family whose setting is off is empty here by construction); the log could "
+                + "not be read (get_pg_plan_capture_readiness judges readability, because plan "
+                + "capture reads the same file the same way); or the log was read and PostgreSQL "
+                + "did not write it in English (lc_messages translates the severity label, so a "
+                + "FEHLER: line matches nothing - the readiness read's message_locale facet). "
+                + "pg_stat_database's counters in get_pg_database_stats are the independent check "
+                + "for the error and temp_file families: if they moved and nothing is here, the log "
+                + "is the problem rather than the server.";
+    }
+
+    /// <summary>
+    /// One autovacuum run's lifted figures, the JSON shape this tool and <c>get_pg_autovacuum_health</c>'s <c>recent_runs</c> share (#3603). Nulls are kept
+    /// because a null means "this line did not carry the clause" (an autoanalyze has no pages or tuples).
     /// </summary>
     internal static object AutovacuumRunShape(DarlingPgLogEventReader.PgLogEventMetricsRow m) => new
     {

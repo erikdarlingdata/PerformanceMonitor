@@ -15,28 +15,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5245: which databases a database-scoped read covers. A set of names, and an empty set means every database,
-/// so <c>default</c> is "all".
-///
-/// <para><b>One rule for a blank name.</b> A null, empty or whitespace-only name means "no name", so
-/// <see cref="One"/> of such a value is <see cref="All"/>, and <see cref="Of"/> drops such values from a list
-/// (a list with nothing else left is <see cref="All"/>). Every other name is kept exactly as given: it is never
-/// trimmed and never case-folded, because the SQL arm compares it with <c>=</c> and a database called
-/// <c> SalesDb</c> (leading space) is not <c>SalesDb</c>. A repeated name is kept once, in the order first seen.
-/// The MCP tools wrap their one <c>database_name</c> in <see cref="One"/>, the web route wraps its repeated keys
-/// in <see cref="Of"/>, and both reach the same SQL shape. An MCP caller's name arrives here in its stored spelling:
-/// the host's call filter resolves it against the server's database list first (<c>McpDatabaseNameFilter</c>, #9065),
-/// so this type folds no case and the SQL keeps its <c>=</c>.</para>
-///
-/// <para><b>One SQL shape.</b> A reader's statement carries <see cref="Clause"/> with one <c>$n</c>, and always
-/// binds <see cref="Parameter"/> at that index, so the statement text never changes with the selection: an
-/// empty selection binds SQL NULL and the guard short-circuits to unfiltered. The names travel as ONE
-/// <c>text[]</c> parameter and are never spliced into SQL text, so a name with a comma, a quote or a bracket in
-/// it is still one value. <see cref="Clause"/> and <see cref="Parameter"/> are byte-for-byte the desktop viewer's
+/// #5245: which databases a database-scoped read covers. An empty set means every database, so <c>default</c> is "all".
+/// <para>A null or blank name is no name. Others are kept exactly, never trimmed or case-folded, because the SQL compares with
+/// <c>=</c>. MCP callers' names are resolved to the stored spelling by <c>McpDatabaseNameFilter</c> (#9065).</para>
+/// <para>A statement carries <see cref="Clause"/> with one <c>$n</c> and always binds <see cref="Parameter"/>, so its text never
+/// changes. The names travel as one <c>text[]</c> parameter, never in SQL text. Both match the Viewer's
 /// <c>DatabaseFilterClause</c> and <c>DatabaseFilterParameter</c> (a test keeps them equal).</para>
-///
-/// <para>The caps on how many names a web request may carry (50, 128 characters each, 4,096 encoded bytes) are
-/// the web route's, not this type's: the route refuses a request over them before it builds a filter.</para>
+/// <para>The web route caps the names (50, 128 characters each, 4,096 encoded bytes) before it builds a filter.</para>
 /// </summary>
 public readonly record struct DatabaseFilter
 {
@@ -90,11 +75,10 @@ public readonly record struct DatabaseFilter
     }
 
     /// <summary>
-    /// #5633 review: every database EXCEPT <paramref name="excluded"/> (blank names dropped, repeats kept once). It is still
-    /// <see cref="IsAll"/> (no database is chosen), so a caller that does not apply the exclusion reads every database as before.
-    /// A list with no name left is plain <see cref="All"/>. The top-procedures ranking and the Query Store regressions read
-    /// (the MCP tool and the Viewer grid, #6654) apply it (see <see cref="ExcludeClause(string, int)"/>); <c>CurrentDatabaseScope.NarrowAsync</c> is
-    /// its one producer.
+    /// Every database except <paramref name="excluded"/> (blank names dropped, repeats kept once). It is still <see cref="IsAll"/>,
+    /// so a caller that does not apply the exclusion reads every database. A list with no name left is <see cref="All"/>. The
+    /// top-procedures ranking and the Query Store regressions apply it (#6654, see <see cref="ExcludeClause(string, int)"/>).
+    /// <c>CurrentDatabaseScope.NarrowAsync</c> is its one producer (#5633).
     /// </summary>
     public static DatabaseFilter Excluding(IEnumerable<string?>? excluded)
     {
@@ -127,15 +111,14 @@ public readonly record struct DatabaseFilter
 
     /// <summary>
     /// The always-present exclusion predicate, bound at <paramref name="index"/> by <see cref="ExcludeParameter"/>. NULL-safe on the
-    /// column: a row with no database name is not a dropped database, so it stays. Independent of the selection, like
-    /// <see cref="Clause"/>.
+    /// column: a row with no database name is not a dropped database. Independent of the selection, like <see cref="Clause"/>.
     /// </summary>
     public static string ExcludeClause(string column, int index) => ExcludeClause(column, "$" + index.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     /// <summary>
     /// <see cref="ExcludeClause(string, int)"/> with the parameter written as <paramref name="parameter"/> (a <c>$n</c> token or a
-    /// placeholder a shared statement binds later, such as <c>QueryStoreRegressionBaseline.ExcludeToken</c>): the one definition of the
-    /// predicate, so a NULL-handling change reaches every statement that carries it (#6654 review).
+    /// placeholder a shared statement binds later, such as <c>QueryStoreRegressionBaseline.ExcludeToken</c>). The one definition of
+    /// the predicate (#6654).
     /// </summary>
     public static string ExcludeClause(string column, string parameter) =>
         $" AND ({parameter}::text[] IS NULL OR {column} IS NULL OR {column} <> ALL({parameter}))";
@@ -147,9 +130,8 @@ public readonly record struct DatabaseFilter
     public IReadOnlyList<string> Names => _names is null ? Array.Empty<string>() : Array.AsReadOnly(_names);
 
     /// <summary>
-    /// The one <c>text[]</c> parameter a statement carrying <see cref="Clause"/> binds: SQL NULL for
-    /// <see cref="All"/>, the names otherwise. A new parameter on every call, because a parameter belongs to
-    /// one command.
+    /// The <c>text[]</c> parameter a statement carrying <see cref="Clause"/> binds: NULL for <see cref="All"/>, the names otherwise.
+    /// New on every call, because a parameter belongs to one command.
     /// </summary>
     public NpgsqlParameter Parameter() =>
         new()
@@ -159,9 +141,8 @@ public readonly record struct DatabaseFilter
         };
 
     /// <summary>
-    /// The always-present predicate, spliced into a WHERE clause. <paramref name="column"/> is the (optionally
-    /// qualified) database-name column and <paramref name="index"/> the positional index
-    /// <see cref="Parameter"/> is bound at. It does not depend on the selection, which is the point.
+    /// The always-present predicate for a WHERE clause. <paramref name="column"/> is the database-name column and
+    /// <paramref name="index"/> the index <see cref="Parameter"/> is bound at. It does not depend on the selection.
     /// </summary>
     public string Clause(string column, int index) =>
         $" AND (${index}::text[] IS NULL OR {column} = ANY(${index}))";

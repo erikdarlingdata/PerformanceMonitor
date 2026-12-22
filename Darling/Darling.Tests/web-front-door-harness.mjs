@@ -24,8 +24,8 @@ class FakeNode {
     this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   }
   get firstChild() { return this.children[0] || null; }
-  appendChild(child) { this.children.push(child); return child; }
-  removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); return child; }
+  appendChild(child) { child.layoutParent = this; this.children.push(child); return child; }
+  removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); child.layoutParent = null; return child; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); }
@@ -71,6 +71,140 @@ const fleetBody = (names) => ({
   total_servers: names.length, critical_count: 0, warning_count: 0, offline_count: 0, offline_servers: 0, tags: [],
   cards: names.map((n, i) => card(i + 1, n)), generated_at: "2026-10-28T12:00:00Z", worst_servers: [], additional_problem_count: 0,
 });
+
+/* #12487: a store's /api/fleet read answers when the test opens its gate, so the test sets the order the stores answer in. */
+const gates = new Map();
+const gateOf = (store) => {
+  if (!gates.has(store)) {
+    const gate = {};
+    gate.opened = new Promise((r) => { gate.open = r; });
+    gates.set(store, gate);
+  }
+  return gates.get(store);
+};
+const gatedFleet = (names, servers = 1) => (url, init) => {
+  if (url === "/api/front-door") {
+    return reply(200, { front_door: true, stores: names.map((name) => ({ name, health: "ok", server_count: servers, last_ok_utc: null })) });
+  }
+  if (url === "/api/fleet") {
+    const store = storeOf(init);
+    return gateOf(store).opened.then(() => reply(200, fleetBody(Array.from({ length: servers }, (_, i) => store + "-" + i))));
+  }
+  return reply(200, {});
+};
+const sectionsOf = (main) => all(main, (n) => n.tag === "section").map((s) => {
+  const body = s.children[1];
+  const strip = all(body, (n) => n.className === "strip loading")[0]?.style.minHeight ?? "";
+  return { store: s.dataset.store, minHeight: body.style.minHeight ?? "", strip, stripPx: Number.parseInt(strip, 10) || 0, loading: all(body, (n) => n.className === "strip loading").length, text: body.textContent };
+});
+/* Waits for a condition by letting the queued work run, never for a length of time. */
+const until = async (done) => {
+  for (let i = 0; i < 1000 && !done(); i++) await new Promise((r) => setImmediate(r));
+  if (!done()) throw new Error("the page did not reach the state the scenario waits for");
+};
+const HEIGHTS_KEY = "darling.fleet.sectionHeights";
+/* #12487: no layout is computed here, so a scenario says how wide a store section's body is and how tall each one measures. */
+let bodyWidth = 0;
+Object.defineProperty(FakeNode.prototype, "clientWidth", { get() { return this.className === "fleet-store-body" ? bodyWidth : undefined; } });
+const WIDE = 1200;
+const NARROW = 700;
+const measureBodyHeights = () => Object.defineProperty(FakeNode.prototype, "offsetHeight", {
+  get() { return this.className === "fleet-store-body" ? 1000 + 100 * all(this, (n) => String(n.className).startsWith("server-card")).length : undefined; },
+});
+
+/* #12567: no layout engine runs here, so these stubs lay out the probe the page measures to size a loading section: a card is as tall as its chip
+   rows, three chips to a row as .metric-bands lays them out, and a row as tall as its chip with the most detail lines. Mode "none" measures nothing
+   (a page with no layout) and "zero" measures a card of no height. */
+const PROBE = { rollup: 100, healthy: 60, updated: 20, cardBase: 90, chipRow: 60, chipLine: 12, chipsPerRow: 3, wrapChars: 35 };
+let probeMode = "layout";
+const chipLines = (chip) => {
+  const detail = all(chip, (d) => String(d.className).startsWith("detail"))[0];
+  if (!detail) return 1;
+  const spans = detail.children.filter((c) => c.tag === "span").length;
+  if (spans) return spans;
+  return String(detail.className).includes("wrap") ? Math.max(1, Math.ceil(String(detail.text || "").length / PROBE.wrapChars)) : 1;
+};
+const cardPx = (n) => {
+  const chips = all(n, (c) => String(c.className).startsWith("metric-chip"));
+  let px = PROBE.cardBase;
+  for (let i = 0; i < chips.length; i += PROBE.chipsPerRow) px += PROBE.chipRow + PROBE.chipLine * (Math.max(...chips.slice(i, i + PROBE.chipsPerRow).map(chipLines)) - 1);
+  return px;
+};
+const bandCardPx = (page, engine) => cardPx(page.metricBandsPending(engine, false, true));
+const probeHeight = (n) => {
+  if (probeMode === "none") return undefined;
+  if (n.className === "rollup") return PROBE.rollup;
+  if (n.className === "all-healthy") return PROBE.healthy;
+  if (n.className === "meta fleet-store-updated") return PROBE.updated;
+  if (String(n.className).startsWith("server-card")) return probeMode === "zero" ? 0 : cardPx(n);
+  if (n.className === "grid server-grid") return n.children.reduce((sum, c) => sum + (probeHeight(c) ?? 0), 0);
+  return undefined;
+};
+const measureSectionProbe = () => {
+  Object.defineProperty(FakeNode.prototype, "offsetHeight", { get() { return probeHeight(this); } });
+  Object.defineProperty(FakeNode.prototype, "offsetTop", {
+    get() {
+      const parent = this.layoutParent;
+      if (!parent || probeHeight(this) === undefined) return undefined;
+      return parent.children.slice(0, parent.children.indexOf(this)).reduce((sum, c) => sum + (probeHeight(c) ?? 0), 0);
+    },
+  });
+};
+const probeNode = (n) => ["server-card", "grid server-grid", "all-healthy", "meta fleet-store-updated"].includes(n.className);
+/* #12733: a settled card as the service sends it: the six standard chips with a Collectors line that carries counts (it wraps), then the one more
+   chip a card usually draws, Protection on SQL Server, and on PostgreSQL the Uptime chip and a Restart pending chip whose advisory wraps. */
+const typicalCard = (engine, id, name) => ({
+  ...card(id, name),
+  metric_count: 6, measured_metric_count: 6, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0, not_collected_collector_count: 3,
+  no_permission_collector_count: 1,
+  ...(engine === "postgres"
+    ? { is_postgres: true, pg_uptime_seconds: 259200, pg_pending_restart_count: 2, pg_pending_restart_advisory: "Two settings changed in the configuration wait for a restart before they take effect." }
+    : { database_protection_overdue: [{ database: "Sales", text: "full backup overdue" }] }),
+});
+/* One store of `count` servers that answers with a typical card each when its gate opens. */
+const settledFleet = (engine, count) => (url, init) => {
+  if (url === "/api/front-door") {
+    return reply(200, { front_door: true, stores: [{ name: "use1", health: "ok", last_ok_utc: null, server_count: count, postgres_count: engine === "postgres" ? count : 0 }] });
+  }
+  if (url === "/api/fleet") {
+    const names = Array.from({ length: count }, (_, i) => "srv" + i);
+    return gateOf("use1").opened.then(() => reply(200, { ...fleetBody(names), cards: names.map((n, i) => typicalCard(engine, i + 1, n)) }));
+  }
+  return reply(200, {});
+};
+/* What a settled section lays out to in the same model: the roll-up, the all-healthy line, each row of cards as tall as its tallest card with the
+   grid's gap between rows, and the Updated line. */
+const settledPx = (body, columns, gap) => {
+  let px = 0;
+  for (const part of body.children) {
+    if (part.className === "rollup") px += PROBE.rollup;
+    else if (part.className === "all-healthy") px += PROBE.healthy;
+    else if (part.className === "meta fleet-store-updated") px += PROBE.updated;
+    else if (part.className === "grid server-grid") {
+      const rows = [];
+      for (let i = 0; i < part.children.length; i += columns) rows.push(Math.max(...part.children.slice(i, i + columns).map(cardPx)));
+      px += rows.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
+    } else throw new Error("no height is modelled for " + part.className);
+  }
+  return px;
+};
+/* A store list that names each store's server count (a store with an undefined count names none) and, for a store `postgres` has, how many of
+   those are PostgreSQL, each store answering when its gate opens. */
+const countedFleet = (counts, postgres = {}) => (url, init) => {
+  if (url === "/api/front-door") {
+    const stores = Object.keys(counts).map((name) => ({
+      name, health: "ok", last_ok_utc: null,
+      ...(counts[name] === undefined ? {} : { server_count: counts[name] }),
+      ...(postgres[name] === undefined ? {} : { postgres_count: postgres[name] }),
+    }));
+    return reply(200, { front_door: true, stores });
+  }
+  if (url === "/api/fleet") {
+    const store = storeOf(init);
+    return gateOf(store).opened.then(() => reply(200, fleetBody([store + "-0", store + "-1"])));
+  }
+  return reply(200, {});
+};
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "front-door-web-"));
 const out = {};
@@ -428,6 +562,296 @@ try {
         return { store: s.dataset.store, builds: all(head, (n) => String(n.className).includes("fleet-store-build")).map((n) => n.textContent) };
       });
       return { sections };
+    },
+    /* #12487: what a still-loading section is sized from. A store with a kept height holds it, a store with none or a garbage one keeps
+       the plain loading strip, a huge kept height is capped, and every section is plain once its own read answers. */
+    fleetSectionHeights: async () => {
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const names = ["use1", "use2", "use3", "use4", "use5"];
+      handler = gatedFleet(names);
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const visit = async (kept) => {
+        gates.clear();
+        mem.set(HEIGHTS_KEY, kept);
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main);
+        names.forEach((n) => gateOf(n).open());
+        await done;
+        return { loading, answered: sectionsOf(main) };
+      };
+      const c = page.gridColumns({ clientWidth: WIDE });
+      const perStore = await visit(JSON.stringify({ use1: { h: 640, c }, use3: "tall", use4: { h: 1e9, c }, use5: { h: -20, c } }));
+      const notJson = await visit("{not json");
+      return { cap: page.MAX_SECTION_HEIGHT_PX, perStore, notJson };
+    },
+    /* #12487: the stores answer one at a time. Whichever answers first, the sections end in the drawn order with the same content, and
+       a section still loading holds its kept height while the others answer. */
+    fleetAnswerOrder: async () => {
+      util.setFrontDoor(true);
+      util.setStore("use2");
+      const names = ["use1", "use2", "use3"];
+      handler = gatedFleet(names);
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const c = page.gridColumns({ clientWidth: WIDE });
+      const visit = async (order) => {
+        gates.clear();
+        mem.set(HEIGHTS_KEY, JSON.stringify({ use1: { h: 500, c }, use2: { h: 800, c }, use3: { h: 300, c } }));
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const steps = [];
+        for (const store of order) {
+          gateOf(store).open();
+          await until(() => sectionsOf(main).find((s) => s.store === store).loading === 0);
+          steps.push(sectionsOf(main).map((s) => ({ store: s.store, minHeight: s.minHeight, loading: s.loading })));
+        }
+        await done;
+        return { steps, final: sectionsOf(main) };
+      };
+      return { drawn: await visit(["use2", "use1", "use3"]), reversed: await visit(["use3", "use1", "use2"]) };
+    },
+    /* #12487: a section that answers keeps its height for the next visit, capped, and the next visit sizes its loading strip from it. */
+    fleetSectionHeightsKept: async () => {
+      measureBodyHeights();
+      bodyWidth = WIDE;
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const names = ["use1", "use2"];
+      const page = await load("pages/fleet.js");
+      mem.delete(HEIGHTS_KEY);
+      const visit = async (servers) => {
+        gates.clear();
+        handler = (url, init) => gatedFleet(names, servers[storeOf(init)] ?? 1)(url, init);
+        await picker.refreshStores();
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main);
+        names.forEach((n) => gateOf(n).open());
+        await done;
+        return loading;
+      };
+      const first = await visit({ use1: 2, use2: 400 });
+      const stored = mem.has(HEIGHTS_KEY) ? JSON.parse(mem.get(HEIGHTS_KEY)) : null;
+      const second = await visit({ use1: 2, use2: 400 });
+      return { cap: page.MAX_SECTION_HEIGHT_PX, columns: page.gridColumns({ clientWidth: WIDE }), first, stored, second };
+    },
+    /* #12487: a kept height replays only at the column count it was measured at. A height kept at another column count and a value
+       with no column count leave the strip plain, and a visit keeps the height at the width it measured. */
+    fleetSectionHeightsColumns: async () => {
+      measureBodyHeights();
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const names = ["use1", "use2", "use3", "use4"];
+      handler = gatedFleet(names);
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      const wide = page.gridColumns({ clientWidth: WIDE });
+      const narrow = page.gridColumns({ clientWidth: NARROW });
+      const visit = async (width) => {
+        gates.clear();
+        bodyWidth = width;
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main).map((s) => s.minHeight);
+        names.forEach((n) => gateOf(n).open());
+        await done;
+        return loading;
+      };
+      mem.set(HEIGHTS_KEY, JSON.stringify({ use1: { h: 640, c: wide }, use2: { h: 640, c: narrow }, use3: 640, use4: { h: 640 } }));
+      const atWide = await visit(WIDE);
+      const atNarrow = await visit(NARROW);
+      const atNarrowAgain = await visit(NARROW);
+      return { wide, narrow, atWide, atNarrow, atNarrowAgain };
+    },
+    /* #12487: a store whose read fails off a poll ends on its error strip with no held height and its kept height is dropped. The
+       store that answers keeps the height it measured. */
+    fleetSectionFailure: async () => {
+      measureBodyHeights();
+      bodyWidth = WIDE;
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const names = ["use1", "use2"];
+      handler = (url, init) => (url === "/api/fleet" && storeOf(init) === "use1"
+        ? gateOf("use1").opened.then(() => reply(502, { error: "use1 did not answer in time" }))
+        : gatedFleet(names)(url, init));
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      const columns = page.gridColumns({ clientWidth: WIDE });
+      mem.set(HEIGHTS_KEY, JSON.stringify({ use1: { h: 900, c: columns }, use2: { h: 700, c: columns } }));
+      const main = new FakeNode("main");
+      const done = page.renderFleet(main);
+      const loading = sectionsOf(main);
+      names.forEach((n) => gateOf(n).open());
+      await done;
+      const answered = all(main, (n) => n.tag === "section").map((s) => ({
+        store: s.dataset.store,
+        minHeight: s.children[1].style.minHeight ?? "",
+        errors: all(s.children[1], (n) => n.attrs.role === "alert").length,
+      }));
+      return { columns, loading, answered, stored: JSON.parse(mem.get(HEIGHTS_KEY)) };
+    },
+    /* #12567: a first visit has nothing kept, so a loading section holds what its server count lays out to: the roll-up, then the rows its
+       cards fill at the grid's column count. A count that is zero, missing, negative or not a number holds nothing, and a huge one is capped. */
+    fleetFirstVisitHolds: async () => {
+      measureSectionProbe();
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const page = await load("pages/fleet.js");
+      const columns = page.gridColumns({ clientWidth: WIDE });
+      const narrowColumns = page.gridColumns({ clientWidth: NARROW });
+      const visit = async (width, counts) => {
+        gates.clear();
+        bodyWidth = width;
+        handler = countedFleet(counts);
+        await picker.refreshStores();
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main);
+        const probes = all(main, probeNode).length;
+        Object.keys(counts).forEach((n) => gateOf(n).open());
+        await done;
+        return { loading, probes };
+      };
+      return {
+        cap: page.MAX_SECTION_HEIGHT_PX, columns, narrowColumns, gap: page.GRID_GAP_PX,
+        top: PROBE.rollup + PROBE.healthy, tail: PROBE.updated, card: bandCardPx(page, "sqlserver"),
+        rows: await visit(WIDE, { use1: 1, use2: columns, use3: columns + 1, use4: 2 * columns + 1 }),
+        unusable: await visit(WIDE, { use1: 4, use2: 0, use3: undefined, use4: -3, use5: "12", use6: 1e9 }),
+        wide: await visit(WIDE, { use1: columns + 1, use2: narrowColumns + 1 }),
+        narrow: await visit(NARROW, { use1: columns + 1, use2: narrowColumns + 1 }),
+      };
+    },
+    /* #12567: the probe card draws the band of the store's engine. A store whose list names every server as PostgreSQL holds the PostgreSQL band
+       (the taller card), and a mixed store, a store with no PostgreSQL servers and a store that did not say hold the standard SQL Server band. */
+    fleetFirstVisitEngine: async () => {
+      measureSectionProbe();
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const columns = page.gridColumns({ clientWidth: WIDE });
+      const count = columns + 1;
+      handler = countedFleet({ use1: count, use2: count, use3: count, use4: count }, { use1: count, use2: 0, use3: 1 });
+      await picker.refreshStores();
+      const main = new FakeNode("main");
+      const done = page.renderFleet(main);
+      const loading = sectionsOf(main);
+      ["use1", "use2", "use3", "use4"].forEach((n) => gateOf(n).open());
+      await done;
+      return {
+        rowsHeld: 2, gap: page.GRID_GAP_PX, top: PROBE.rollup + PROBE.healthy, tail: PROBE.updated,
+        sqlCard: bandCardPx(page, "sqlserver"), pgCard: bandCardPx(page, "postgres"), loading,
+      };
+    },
+    /* #12733: the section a first visit holds is about as tall as the same section settled with cards that carry data, for each engine and for a
+       count that fills one row, several rows and a part of a row. */
+    fleetFirstVisitMatchesSettled: async () => {
+      measureSectionProbe();
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const columns = page.gridColumns({ clientWidth: WIDE });
+      const visit = async (engine, count) => {
+        gates.clear();
+        mem.delete(HEIGHTS_KEY);
+        handler = settledFleet(engine, count);
+        await picker.refreshStores();
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const held = sectionsOf(main)[0].stripPx;
+        gateOf("use1").open();
+        await done;
+        const body = all(main, (n) => n.tag === "section")[0].children[1];
+        return { engine, count, held, settled: settledPx(body, columns, page.GRID_GAP_PX) };
+      };
+      const visits = [];
+      for (const engine of ["sqlserver", "postgres"]) {
+        for (const count of [columns, 4 * columns + 1, 12 * columns]) visits.push(await visit(engine, count));
+      }
+      return { columns, visits };
+    },
+    /* #12567: a page that cannot measure the probe (no layout) or measures a card of no height keeps the plain loading strip, and leaves no probe
+       behind. The same visit with a layout holds an estimate. */
+    fleetFirstVisitUnmeasured: async () => {
+      measureSectionProbe();
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const visit = async (mode) => {
+        probeMode = mode;
+        gates.clear();
+        mem.delete(HEIGHTS_KEY);
+        handler = countedFleet({ use1: 4, use2: 9 });
+        await picker.refreshStores();
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main);
+        const probes = all(main, probeNode).length;
+        ["use1", "use2"].forEach((n) => gateOf(n).open());
+        await done;
+        return { loading, probes };
+      };
+      return { laidOut: await visit("layout"), noLayout: await visit("none"), zeroCard: await visit("zero") };
+    },
+    /* #12567: a kept height still wins over the server count's estimate. A store with nothing kept, or a height kept at another column count,
+       holds the estimate. */
+    fleetFirstVisitKept: async () => {
+      measureSectionProbe();
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      handler = countedFleet({ use1: 4, use2: 4, use3: 4 });
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const columns = page.gridColumns({ clientWidth: WIDE });
+      const visit = async (kept) => {
+        gates.clear();
+        if (kept) mem.set(HEIGHTS_KEY, JSON.stringify(kept));
+        else mem.delete(HEIGHTS_KEY);
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main);
+        ["use1", "use2", "use3"].forEach((n) => gateOf(n).open());
+        await done;
+        return loading;
+      };
+      const none = await visit(null);
+      const some = await visit({ use1: { h: 640, c: columns }, use3: { h: 500, c: columns + 1 } });
+      return { none, some };
+    },
+    /* #12567: the stores answer one at a time on a first visit. Whichever answers first, the sections end in the drawn order with the same
+       content, and a section still loading holds the height its server count sized it to while the others answer. */
+    fleetFirstVisitOrder: async () => {
+      measureSectionProbe();
+      util.setFrontDoor(true);
+      util.setStore("use2");
+      handler = countedFleet({ use1: 5, use2: 2, use3: 9 });
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      bodyWidth = WIDE;
+      const visit = async (order) => {
+        gates.clear();
+        mem.delete(HEIGHTS_KEY);
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const start = sectionsOf(main);
+        const steps = [];
+        for (const store of order) {
+          gateOf(store).open();
+          await until(() => sectionsOf(main).find((s) => s.store === store).loading === 0);
+          steps.push(sectionsOf(main));
+        }
+        await done;
+        return { start, steps, final: sectionsOf(main) };
+      };
+      return { drawn: await visit(["use2", "use1", "use3"]), reversed: await visit(["use3", "use1", "use2"]) };
     },
     sidebarCurrentSecond: async () => {
       util.setFrontDoor(true);

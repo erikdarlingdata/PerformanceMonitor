@@ -426,10 +426,38 @@ a:hover { text-decoration: underline; }
    move down each time one above lands. panels.js puts the class on the body by viz kind and takes it off when the panel draws, so an empty
    panel shrinks once. The :has guard makes the height hold only while a loading line is the body's child, for a panel whose own code
    (the server-tab shells) fills the body without taking the class off. */
-.panel-body.loading-line:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 300px; }
+/* #11930: a drawn line chart is its 300 px plot, the legend under it (0.4rem margin, one 0.78rem line at the page's 1.45 line height) and, for a trend
+   that says what a point covers (noteKind), the 12 px note line. The loading box and an empty one held by `holdHeight` (panels.js holdBodyClass) take
+   that whole height, so the chart that lands is not taller than the box it replaces. */
+.panel-body.loading-line:has(> :is(.strip.loading, .strip.busy-retry)), .panel-body.hold-line { min-height: calc(300px + 1.531rem); }
+.panel-body.loading-line.loading-note:has(> :is(.strip.loading, .strip.busy-retry)), .panel-body.hold-line.hold-note { min-height: calc(300px + 1.531rem + 17.4px); }
+/* #11930: the ranked grids (Top Queries) scroll inside .table-wrap at max(18rem, 70vh), so a loading one holds that scroll area and the rows landing do not grow the page. */
+.panel-body.loading-grid:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: max(18rem, 70vh); }
+/* #11981: the Query Heatmap's grid view, from the top of its body: the Show-as-table bar (a 29 px button and a 0.4rem margin), the legend (one 0.75rem line at 1.45 and a
+   0.4rem margin), the 7 bucket rows (22 px cells and a 1 px spacing, one more spacing above) under a 0.65rem tick row at 1.45 and its spacing, and the detail line
+   (2.4rem and a 0.4rem margin). The loading box and an empty heatmap that opted in with `holdHeight` take that whole height. */
+.panel-body.loading-heatmap:has(> :is(.strip.loading, .strip.busy-retry)), .panel-body.hold-heatmap { min-height: calc(192px + 5.63rem); }
+/* #12019: a ranked grid that drew rows keeps the height it held while it loaded, as a ceiling. The notes, the picker row and the "Showing N of M" line are in the
+   box, and the grid's scroll area takes what is left, so a panel with enough rows is the same height filled as it was loading, whatever its notes add. A grid
+   with few rows is shorter than the box and shrinks once. A phone or a short window has no ceiling: its wrapped notes would leave the rows no room. Nor has print. */
+@media screen and (min-width: 601px) and (min-height: 600px) {
+  .panel-body.filled-grid { display: flex; flex-direction: column; max-height: max(18rem, 70vh); }
+  .panel-body.filled-grid > * { flex: none; }
+  .panel-body.filled-grid > .grid-box { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .panel-body.filled-grid > .grid-box > * { flex: none; }
+  .panel-body.filled-grid > .grid-box > .table-wrap { flex: 0 1 auto; min-height: 0; max-height: none; }
+}
+/* #11930: an empty table that opted in (Active Queries) keeps the loading table's height, with its note inside the box. */
+.panel-body.hold-table { min-height: 10rem; }
+/* #11930: the stand-in for the picker row under a panel title while the panel is not drawn yet: the row's height (a 29 px control). */
+.picker-row-reserve { min-height: 29px; }
 .panel-body.loading-stat:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 4.5rem; }
 .panel-body.loading-table:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 10rem; }
 .panel-body.loading-bandlist:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 6rem; }
+/* #12569: --strips-h is the strips' drawn height, set by overview-strips.js fillOverviewStrips. */
+.panel-body.loading-strips:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: var(--strips-h, 0px); }
+/* #12569: the blank tiles of a loading stat panel (panels.js loadingTiles) are dimmed. */
+.stats.loading { opacity: 0.55; }
 /* A panel whose body holds only its empty-state line (the Deadlock trend beside a drawn Blocked process report trend) is as tall as its row, so the
    line is centred in the card and reads as a deliberate empty state at any width, not as a chart that failed to draw under a heading. */
 .panel-grid > .panel:has(> .panel-body > .strip.empty:only-child) { display: flex; flex-direction: column; }
@@ -538,6 +566,9 @@ a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
 }
 .metric-chip .detail.wrap { white-space: normal; overflow-wrap: anywhere; }
+/* #12019: the server page's header before the card arrives (fleet.js metricBandsPending): it holds the tiles' place and draws nothing. */
+.server-why > .pending { visibility: hidden; }
+/* #12394: the placeholder holds the reason sentence's line and the tiles of the server's engine, so the page under it does not move when the card arrives. */
 .metric-chip .sev-badge {
   font-size: 0.58rem;
   font-weight: 700;
@@ -737,6 +768,18 @@ table.data tbody tr:has(> td > .plan-cell.plan-open) > td { vertical-align: top;
 .block-chain-sql summary { cursor: pointer; color: var(--dim); }
 .block-chain-sql pre { margin: 0.2rem 0 0; padding: 6px; max-height: 14rem; max-width: 100%; box-sizing: border-box; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); }
 .plan-panel pre.plan-xml, .plan-panel pre.plan-json { max-height: 28rem; overflow: auto; white-space: pre; overflow-wrap: normal; padding: 6px; border: 1px solid var(--border); }
+/* #12275 part 2: the PostgreSQL plan tree. The node column is indented by depth inline; the most expensive node's row is tinted and carries a "hottest" badge, so colour is never the only cue. */
+.plan-panel .plan-tree .table-wrap { max-height: 28rem; overflow: auto; }
+.plan-panel .plan-tree-hot-line { margin: 4px 0; font-weight: 600; }
+.plan-panel table.plan-tree-table tbody tr.plan-tree-hot { background: rgba(255, 213, 79, 0.16); }
+.plan-panel .plan-tree-badge { margin-left: 0.5rem; background: rgba(255, 213, 79, 0.16); color: var(--warn); }
+/* #12275 part 3: the compare pane. Two trees side by side; each node carries its mark as a word (same, changed, added, removed), and the tint is a second cue. */
+.pg-plan-compare-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); gap: 0.75rem; align-items: start; }
+.pg-plan-compare .plan-tree-mark { margin-left: 0.5rem; }
+.pg-plan-compare .plan-tree-note { font-size: 0.85rem; }
+.pg-plan-compare table.plan-tree-table tbody tr.plan-tree-row-changed { background: rgba(255, 213, 79, 0.16); }
+.pg-plan-compare table.plan-tree-table tbody tr.plan-tree-row-added { background: rgba(102, 187, 106, 0.16); }
+.pg-plan-compare table.plan-tree-table tbody tr.plan-tree-row-removed { background: rgba(239, 83, 80, 0.16); }
 /* Column filters (#4843): the header button, the text box and the active-filter strip above a data table. */
 .col-filter-btn { margin-left: 4px; padding: 0 3px; font-size: 11px; line-height: 1.3; background: none; border: 1px solid transparent; color: inherit; opacity: 0.55; cursor: pointer; }
 .col-filter-btn::before { content: "\25BE"; }
@@ -1503,6 +1546,11 @@ pre.code {
 .subtab:hover { color: var(--fg); background: rgba(127, 127, 127, 0.08); }
 .subtab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
 .subtab:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
+/* #11930: the slot holds a loading line until the fleet card names the engine and so the tabs. It reserves one tab row (2 x 0.45rem padding and a 0.85rem line at
+   1.45, a 1px rule, a 1rem margin) so the panels do not move down when the bar appears, and the tab's note line (a .strip.source: 2 x 0.6rem padding and a
+   0.7225rem line at 1.45) for a tab whose note is always there, by the PostgreSQL registry alone for a server remembered as PostgreSQL (server-tabs.js tabAlwaysHasNote). */
+.subtabs-slot { min-height: calc(2.1325rem + 1px + 1rem); }
+.subtabs-slot.with-note { min-height: calc(2.1325rem + 1px + 1rem + var(--tab-note-height, 2.2476rem)); } /* #12588: --tab-note-height is the height the note last drew for the tab and engine, one line when none is remembered. */
 
 /* The tab's honesty note sits between the tab strip and the panels — it describes what this tab does NOT do,
    so it belongs above the panels it qualifies rather than buried under them. */

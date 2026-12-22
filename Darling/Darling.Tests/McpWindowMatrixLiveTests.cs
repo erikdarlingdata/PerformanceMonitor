@@ -62,6 +62,8 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_cpu_utilization"] = "pg_cpu_utilization",
         ["get_pg_database_stats"] = "pg_database_stats",
         ["get_pg_database_trend"] = "pg_database_stats",
+        ["get_pg_server_trend"] = "pg_database_stats",
+        ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlocks"] = "pg_deadlocks",
         ["get_pg_extensions"] = "pg_extension_availability",
         ["get_pg_index_usage"] = "pg_index_usage_stats",
@@ -69,18 +71,32 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_io_trend"] = "pg_io_stats",
         ["get_pg_kernel_stats"] = "pg_kernel_stats",
         ["get_pg_lock_stats"] = "pg_lock_stats",
+        ["get_pg_connections"] = "pg_connection_stats",
+        ["get_pg_connection_trend"] = "pg_connection_stats",
         ["get_pg_log_events"] = "pg_log_events",
         ["get_pg_plans"] = "pg_plan_capture",
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
+        ["get_pg_query_detail"] = "pg_statement_stats",
         ["get_pg_query_duration_trend"] = "pg_statement_stats",
         ["get_pg_replication_slots"] = "pg_replication_slot_stats",
         ["get_pg_replication_stats"] = "pg_replication_stats",
+        ["get_pg_standby_stats"] = "pg_standby_stats",
+        ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
+        ["get_pg_index_gaps"] = "pg_index_gaps",
+        ["get_pg_top_functions"] = "pg_function_stats",
+        ["get_pg_index_candidates"] = "pg_index_gaps",
+        ["get_pg_disk_usage"] = "pg_disk_usage",
+        ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
+        ["get_pg_progress"] = "pg_progress",
+        ["get_pg_wraparound_tables"] = "pg_wraparound_tables",
+        ["get_pg_host_stats"] = "pg_host_stats",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_session_states"] = "pg_session_states",
         ["get_pg_table_bloat"] = "pg_table_bloat_stats",
         ["get_pg_top_queries"] = "pg_statement_stats",
         ["get_pg_wait_sampling"] = "pg_wait_sampling",
         ["get_pg_wait_trend"] = "pg_wait_sampling",
+        ["get_pg_wait_load_trend"] = "pg_wait_sampling",
         ["get_pg_wraparound_risk"] = "pg_wraparound_stats",
         ["get_pg_write_stats"] = "pg_write_stats",
         ["get_pg_xmin_horizon"] = "pg_xmin_horizon",
@@ -466,6 +482,8 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
                 yield return new("query_id", 1000L);
                 yield return new("plan_id", 9L);
                 break;
+            /* #12273: the seeded pg_statement_stats row's queryid is 0 (SeedPgRowAsync fills a required bigint with 0). */
+            case "get_pg_query_detail": yield return new("queryid", "0"); break;
             case "get_query_fleet_summary": yield return new("query_hash", "0x0102030405060708"); break;
             /* #7643: the schema history is kept per database; the seed holds dbo.Orders of TenantDb00. */
             case "get_object_definition":
@@ -624,6 +642,95 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
         /* #7010: get_query_store_clutter keeps the notice in its window block (the reach vocabulary, held beside a page cut by the payload census). */
         if (root.TryGetProperty("window", out var window) && window.ValueKind == JsonValueKind.Object && window.TryGetProperty(key, out var inWindow)) return inWindow;
         return null;
+    }
+
+    /* ═══════════════════════════ a bounded argument no tool can honor ═══════════════════════════ */
+
+    /// <summary>The reads with no ceiling on <c>hours_back</c> (their premise is looking further back than the rest), so only
+    /// the values with no meaning are refused.</summary>
+    private static readonly HashSet<string> UncappedHoursReads = new(StringComparer.Ordinal)
+    {
+        "get_blocking_stats", "get_collection_log", "get_current_waits_trend",
+    };
+
+    /// <summary>The values a tool's bounded parameter cannot honor: a negative one, one past any ceiling, and an anchor that is no time.</summary>
+    private static IEnumerable<object> UnhonorableValues(string tool, string parameter) => parameter switch
+    {
+        "as_of" => ["last tuesday"],
+        "hours_back" when UncappedHoursReads.Contains(tool) => [-24],
+        "hours_back" or "days_back" or "minutes_back" or "limit" or "top" => [-24, int.MaxValue],
+        _ => [],
+    };
+
+    /// <summary>The other arguments a tool checks before it reaches the bound under test.</summary>
+    private static IEnumerable<KeyValuePair<string, object?>> ArgumentsBeforeTheBound(string tool, string parameter)
+    {
+        switch (tool)
+        {
+            case "find_queries_by_text": yield return new("pattern", "SELECT"); break;
+            case "get_finops_inventory": yield return new("view", "server_inventory"); break;
+            case "get_object_usage": yield return new("database_name", "TenantDb00"); break;
+            /* #6074: hours_back is read only by the fleet form. */
+            case "get_collection_health":
+                yield return new("server_name", "*");
+                yield return new("collector_name", "wait_stats");
+                break;
+            /* #9413: only the table_activity answer has a window. */
+            case "get_store_metrics" when parameter is "hours_back" or "as_of": yield return new("table_activity", true); break;
+        }
+    }
+
+    /// <summary>
+    /// Every tool that takes a window or a cap refuses, naming the parameter, a value it cannot honor. A tool that clamps it,
+    /// reads it as its absolute value or skips the check reads the store and answers a different question than the caller
+    /// asked. The list is the compiled tools, so a tool added later is called too.
+    /// </summary>
+    [Fact]
+    public async Task EveryTool_RefusesABoundedArgumentItCannotHonor_AndNamesIt()
+    {
+        Assert.SkipWhen(_store.DataSource is null, "Set DARLING_TEST_PG to a Postgres connection string to run the live bounded-argument check.");
+        var postgres = _store.DataSource!;
+        var analysisService = new DarlingAnalysisService(postgres);
+        var catalog = new McpToolGuideCatalog();
+
+        var violations = new List<string>();
+        var calls = 0;
+
+        foreach (var (name, method) in McpReadToolBudgetLiveTests.AllToolMethods())
+        {
+            foreach (var parameter in method.GetParameters())
+            {
+                foreach (var value in UnhonorableValues(name, parameter.Name!))
+                {
+                    var overrides = new Dictionary<string, object?>();
+                    foreach (var (argName, argValue) in ToolArguments(name, postgres)) overrides[argName] = argValue;
+                    if (name.StartsWith("get_pg_", StringComparison.Ordinal)) overrides["server_name"] = McpWindowMatrixStore.PgServerFor(name);
+                    foreach (var (argName, argValue) in ArgumentsBeforeTheBound(name, parameter.Name!)) overrides[argName] = argValue;
+                    overrides[parameter.Name!] = value;
+                    var refused = parameter.Name;
+                    calls++;
+
+                    string answer;
+                    try
+                    {
+                        var args = McpReadToolBudgetLiveTests.BindArgs(method, postgres, analysisService, catalog, new List<string>(), name, overrides);
+                        answer = await McpReadToolBudgetLiveTests.InvokeAsync(method, args);
+                    }
+                    catch (Exception ex)
+                    {
+                        answer = "threw " + ((ex as TargetInvocationException)?.InnerException ?? ex).GetType().Name;
+                    }
+
+                    if (!McpHelpers.IsRefusalEnvelope(answer) || !answer.Contains($"\"parameter\":\"{refused}\"", StringComparison.Ordinal))
+                    {
+                        violations.Add($"{name} {parameter.Name}={value}: {answer[..Math.Min(answer.Length, 160)]}");
+                    }
+                }
+            }
+        }
+
+        Assert.True(calls > 300, $"only {calls} calls were made; reflection likely under-enumerated the tools");
+        Assert.True(violations.Count == 0, $"{violations.Count} of {calls} calls were not refused by parameter name:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
     }
 
     /* ═══════════════════════════ get_query_store_regressions: 2 x 3 ═══════════════════════════ */

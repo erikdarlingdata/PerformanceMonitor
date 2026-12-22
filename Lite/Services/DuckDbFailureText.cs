@@ -14,13 +14,12 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The text Lite searches to tell one kind of DuckDB open failure from another (#7824). Both the startup storage check
-/// and Import Data's classifier read it, so they cannot drift apart.
-/// <para>It is built from the exception messages only: the outer exception, each inner exception down the chain, and
-/// every inner exception of an <see cref="AggregateException"/>. <c>ToString()</c> is not used, because it adds the stack
-/// text. A double-quoted span is blanked out, because DuckDB quotes the database file path in its messages
-/// (<c>Cannot open file "D:\storage version backups\monitor.duckdb"</c>) and a folder named after a phrase would
-/// otherwise decide the class. The phrases Lite looks for are DuckDB's own wording outside the quotes. Lower-cased.</para>
+/// The text Lite searches to tell one kind of DuckDB open failure from another (#7824). The startup storage check and
+/// Import Data's classifier both read it.
+/// <para>Built from exception messages only: the outer exception, each inner exception, and every inner exception of an
+/// <see cref="AggregateException"/>. <c>ToString()</c> adds stack text. A double-quoted span is blanked, because DuckDB
+/// quotes the database file path (<c>Cannot open file "D:\storage version backups\monitor.duckdb"</c>) and a folder
+/// named after a phrase would decide the class. Lower-cased.</para>
 /// </summary>
 internal static class DuckDbFailureText
 {

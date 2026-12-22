@@ -51,12 +51,9 @@ public enum GrantScope
 }
 
 /// <summary>
-/// One grant. <see cref="Required"/> is false for the grants docs/permissions.md marks "Optional" (ALTER TRACE, ALTER SETTINGS, the
-/// msdb job reads): the script includes them, the connection test does not warn about them. <see cref="RdsRefused"/> marks a grant
-/// Amazon RDS for SQL Server refuses to its master user (#6889): the RDS form of the script leaves it out and the connection test on an
-/// RDS target does not ask for it. <see cref="ObjectCreatedOnFirstUse"/> marks an msdb table SQL Server creates the first time a feature
-/// is configured (dbo.cdc_jobs, on the first CDC configuration): a GRANT on a missing object raises error 15151, so <see cref="Statement"/>
-/// wraps the grant in an OBJECT_ID guard and the script runs clean on a server that has never used the feature.
+/// One grant. <see cref="Required"/> is false for grants docs/permissions.md marks "Optional": the script includes them, the connection test does not warn.
+/// <see cref="RdsRefused"/> marks a grant Amazon RDS refuses its master user (#6889), left out of the RDS script. <see cref="ObjectCreatedOnFirstUse"/>
+/// marks an msdb table SQL Server creates on first use of a feature (dbo.cdc_jobs): a GRANT on it raises error 15151, so <see cref="Statement"/> guards it with OBJECT_ID.
 /// </summary>
 public sealed record GrantEntry(
     GrantSet Set, GrantScope Scope, string Permission, string? OnObject, bool Required, string Why, bool RdsRefused = false,
@@ -109,10 +106,8 @@ public sealed record GrantPrincipalInputs(
     bool ServiceNotOnThisMachine = false);
 
 /// <summary>
-/// #6472: the monitoring login and grants as one list in code, and the script built from it. The list is the Darling reading of
-/// docs/permissions.md (the base block, the FinOps per-database block and the Azure SQL Database block); docs/permissions.md stays
-/// the human-readable copy. The CLI (<c>--grant-script</c>), the Viewer's Copy grant script button and the connection test's missing
-/// grant warning all read this one list.
+/// #6472: the monitoring login and grants as one list in code and the script built from it, the Darling reading of docs/permissions.md (the human-readable copy).
+/// The CLI (<c>--grant-script</c>), the Viewer's Copy grant script button and the connection test's missing grant warning all read it.
 /// </summary>
 public static class MonitoringGrantScript
 {
@@ -193,9 +188,8 @@ public static class MonitoringGrantScript
     private static string Literal(string value) => "N'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 
     /// <summary>
-    /// True when <paramref name="host"/> (a SQL Server host text: <c>tcp:</c> prefix, <c>,port</c> and <c>\instance</c> allowed) names
-    /// the machine <paramref name="machineName"/>: a dot, (local), localhost, a loopback address, the machine name, or the machine name
-    /// with a domain suffix.
+    /// True when <paramref name="host"/> (<c>tcp:</c> prefix, <c>,port</c> and <c>\instance</c> allowed) names the machine <paramref name="machineName"/>:
+    /// a dot, (local), localhost, a loopback address, the machine name, or the name with a domain suffix.
     /// </summary>
     public static bool IsSameMachine(string? host, string machineName)
     {
@@ -223,9 +217,8 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// True for an Azure SQL Database host (<c>name.database.windows.net</c>). An Azure SQL Managed Instance host also ends in
-    /// <c>.database.windows.net</c> but carries a DNS zone label (<c>name.zone.database.windows.net</c>, public endpoint
-    /// <c>name.public.zone.database.windows.net</c>), and it works like on-premises, so it is not matched here.
+    /// True for an Azure SQL Database host (<c>name.database.windows.net</c>). A Managed Instance host also ends that way but carries a DNS zone label
+    /// (<c>name.zone.database.windows.net</c>), works like on-premises, and is not matched.
     /// </summary>
     public static bool IsAzureSqlDatabaseHost(string? host)
     {
@@ -237,15 +230,15 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// #6889: true when <paramref name="host"/> is an Amazon RDS endpoint (<c>name.id.region.rds.amazonaws.com</c>, the China suffix
-    /// too), the hosts whose script takes the RDS form. A custom DNS name in front of an RDS instance is not recognized: the CLI's
-    /// <c>--rds</c> covers it.
+    /// #6889: true when <paramref name="host"/> is an Amazon RDS endpoint (<c>name.id.region.rds.amazonaws.com</c>, the China suffix too), which takes the RDS script form.
+    /// A custom DNS name in front of an RDS instance is not recognized: the CLI's <c>--rds</c> covers it.
     /// </summary>
     public static bool IsAwsRdsHost(string? host)
     {
         var text = BareHost(host);
         return text.EndsWith(".rds.amazonaws.com", StringComparison.OrdinalIgnoreCase)
-            || text.EndsWith(".rds.amazonaws.com.cn", StringComparison.OrdinalIgnoreCase);
+            || text.EndsWith(".rds.amazonaws.com.cn", StringComparison.OrdinalIgnoreCase)
+            || System.Text.RegularExpressions.Regex.IsMatch(text, @"\.rds\.cn-[a-z]+-\d\.amazonaws\.com\.cn$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     /// <summary>The host name alone: no <c>tcp:</c> prefix, no <c>,port</c>, no surrounding space.</summary>
@@ -288,10 +281,9 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// The principal for this install. SQL authentication names the login. Entra authentication names an identity placeholder. Windows
-    /// authentication is the account the service runs as: the virtual account for a SQL Server on the same machine, the machine account
-    /// (<c>DOMAIN\MACHINE$</c>) for a remote one, or the service's own account when the caller read it and it is a domain account or a
-    /// gMSA. When the caller cannot tell, the notes list the choices and the most likely one is used.
+    /// The principal for this install. SQL authentication names the login, Entra an identity placeholder. Windows authentication is the account the service runs as:
+    /// the virtual account for a same-machine SQL Server, the machine account (<c>DOMAIN\MACHINE$</c>) for a remote one, or the service's own account when the
+    /// caller read it and it is a domain account or gMSA. When the caller cannot tell, the notes list the choices and the likeliest is used.
     /// </summary>
     public static GrantPrincipal ChoosePrincipal(GrantPrincipalInputs input)
     {
@@ -375,15 +367,14 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// The script. An Azure SQL Database (<paramref name="azureSqlDatabase"/>) gets the contained user and the database grants; any other
-    /// server gets the login, the base grants and the msdb grants, plus the FinOps per-database grants when <paramref name="finOps"/>.
-    /// Running it twice is clean: the login and user are created only when missing, and a repeated GRANT is a no-op.
-    /// <paramref name="awsRds"/> (#6889) is the Amazon RDS for SQL Server form: RDS has no sysadmin and refuses CONNECT ANY DATABASE, ALTER
-    /// SETTINGS and eight msdb grants to its master user, so those are left out and the login gets a user in each current user database
-    /// instead. It has no effect on an Azure SQL Database script.
-    /// <paramref name="columnStatsDatabases"/> (#8798) adds the database-level SELECT the column_stats collector needs, in exactly those
-    /// databases; no list or an empty one adds nothing, so the grant never defaults to every database. On an Azure SQL Database script, which runs
-    /// in one database, a non-empty list adds the database-level SELECT for the database it runs in and names the listed databases to run it in.
+    /// The script. An Azure SQL Database (<paramref name="azureSqlDatabase"/>) gets the contained user and the database grants. Any other server gets
+    /// the login, the base grants and the msdb grants, plus the FinOps per-database grants when <paramref name="finOps"/>.
+    /// Running it twice is clean: the login and user are created only when missing and a repeated GRANT is a no-op.
+    /// <paramref name="awsRds"/> (#6889) is the RDS for SQL Server form: RDS has no sysadmin and refuses its master user CONNECT ANY DATABASE, ALTER SETTINGS
+    /// and some msdb grants, so those are left out and the login gets a user in each current user database. No effect on an Azure SQL Database script.
+    /// <paramref name="columnStatsDatabases"/> (#8798) adds the database-level SELECT the column_stats collector needs, in exactly those databases.
+    /// No list or an empty one adds nothing. On an Azure SQL Database script a non-empty list adds it for the database the script runs in
+    /// and names the listed databases to run it in.
     /// </summary>
     public static string Build(
         GrantPrincipal principal, bool finOps, bool azureSqlDatabase, string? serverLabel = null, bool awsRds = false,
@@ -528,9 +519,9 @@ public static class MonitoringGrantScript
     private static string InString(string t) => t.Replace("'", "''", StringComparison.Ordinal);
 
     /// <summary>
-    /// #11730: the blocked process threshold, set here as the administrator running the script so the monitoring login needs no ALTER SETTINGS.
-    /// Like the statement the service runs when it holds the grant (DarlingXeSessions): only when the threshold is 0, with 'show advanced options'
-    /// turned on first. The difference: the service leaves 'show advanced options' on, and this block puts it back to what it was.
+    /// #11730: sets the blocked process threshold as the administrator running the script, so the monitoring login needs no ALTER SETTINGS.
+    /// Like the service's statement (DarlingXeSessions): only when the threshold is 0, with 'show advanced options' on first.
+    /// This block restores 'show advanced options' afterwards, the service leaves it on.
     /// </summary>
     private static void AppendBlockedProcessThreshold(StringBuilder sb)
     {
@@ -602,9 +593,9 @@ public static class MonitoringGrantScript
         + "Darling copies into its store only statistic and column names, densities, row and sample counts and update times; it never copies column values, and it never reads histograms or filter expressions.";
 
     /// <summary>
-    /// The column_stats block: one guarded block per listed database, creating the login's user there when it is missing and granting
-    /// database-level SELECT. It never loops over every database, and no list (or only blank names) writes nothing. A listed database that does not
-    /// exist is skipped with a message and never reached through USE, which would leave the batch in the previous database.
+    /// The column_stats block: one guarded block per listed database, creating the login's user there if missing and granting database-level SELECT.
+    /// No list (or only blank names) writes nothing. A missing database is skipped with a message and never reached through USE,
+    /// which would leave the batch in the previous database.
     /// </summary>
     private static void AppendListedDatabases(StringBuilder sb, string name, IReadOnlyList<string> databases)
     {
@@ -753,9 +744,9 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// The query the connection test runs: one row, one column per entry of <paramref name="entries"/> in order, then the name of who connected; each entry's column is 1 (held), 0
-    /// (missing) or NULL (the name is not valid on this version, so no claim). Server entries use the server securable; database entries
-    /// use the current database.
+    /// The connection test's query: one row, one column per entry of <paramref name="entries"/> in order, then the name of who connected.
+    /// Each column is 1 (held), 0 (missing) or NULL (the name is not valid on this version, so no claim).
+    /// Server entries use the server securable, database entries the current database.
     /// </summary>
     public static string BuildPermissionCheckSql(IReadOnlyList<GrantEntry> entries)
     {
@@ -779,9 +770,8 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// The grants a permission check found missing, each with the statement that adds it (to a placeholder login: the test knows the
-    /// connecting login's name, but the grant belongs to whichever principal the service uses, so the caller passes the right one).
-    /// <paramref name="held"/> aligns with <paramref name="entries"/>; only a value of exactly 0 counts as missing.
+    /// The grants a permission check found missing, each with the statement that adds it. The caller passes the principal the service uses,
+    /// which is not necessarily the connecting login. <paramref name="held"/> aligns with <paramref name="entries"/>. Only exactly 0 counts as missing.
     /// </summary>
     public static IReadOnlyList<(GrantEntry Entry, string Statement)> MissingGrants(
         IReadOnlyList<GrantEntry> entries, IReadOnlyList<int?> held, string principal)

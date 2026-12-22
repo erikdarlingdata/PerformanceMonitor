@@ -15,59 +15,26 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored extension capability axis (<c>pg_extension_availability</c>, #2545) — the LATEST state
-/// of each extension, not the history.
-///
-/// <para><b>Latest per extension, deliberately.</b> Installing or upgrading an extension is a rare and
-/// deliberate act, so the window holds the same answer repeated daily. What a reader wants is "what can this
-/// server do right now, and what is one command away"; the history exists so somebody can answer "when did
-/// this appear", which is a different question and a different read.</para>
-///
-/// <para><b>Monitoring-relevant extensions sort FIRST, then by state.</b> A server offers dozens of
-/// extensions and we have advice about eight of them. Sorting alphabetically would bury
-/// <c>pg_stat_statements</c> under <c>amcheck</c> and <c>autoinc</c>, and the actionable row — an extension
-/// this product can use that is <c>available</c> but not installed — is the whole reason the read exists,
-/// so it sorts to the top of the relevant group.</para>
-///
-/// <para><b>Rows are the PRODUCT of two populations, so a host outgrows any row cap (#3425).</b> One row per
-/// (database, extension) means a ten-database host needs 1,020 rows against a cap of 1,000 - measured on
-/// five servers of one store needing 1,020 to 1,632 and getting 1,000. And the truncation is not a random
-/// slice: the state ordering below puts non-relevant <c>installed</c> rows behind every non-relevant
-/// <c>available</c> one, and <c>plpgsql</c> is the only non-relevant installed extension on the fleet -
-/// measured as one row per database at positions 506-510 of a complete 510-row five-database response. So on
-/// a ten-database host <c>plpgsql</c>, which is installed in every database of every one of them, has no row
-/// at all and an install census comes back looking complete. <see cref="InstallCensusSql"/> and the
-/// <c>database_name</c> filter are the two answers to that, and they answer different halves of it.</para>
-///
-/// <para>Shared by the WPF tab and the MCP surface so there is one copy of this SQL, per #2530.</para>
+/// Reads <c>pg_extension_availability</c> (#2545): the latest state of each extension, shared by the WPF tab and MCP (#2530).
+/// <para>Monitoring-relevant extensions sort first, then by state.</para>
+/// <para>Rows are databases times extensions, so a large host passes the row cap (#3425), and the state order then drops
+/// non-relevant <c>installed</c> rows such as <c>plpgsql</c>, making install counts look complete.
+/// <see cref="InstallCensusSql"/> and the <c>database_name</c> filter answer that.</para>
 /// </summary>
 public static class DarlingPgExtensionAvailabilityReader
 {
     /// <summary>
-    /// The database filter, normalised: blank becomes null, and a padded name loses its padding. The SINGLE
-    /// definition of what "no filter" means here (#3425).
-    ///
-    /// <para><b>Why it is exposed rather than applied privately at each bind.</b> Three places have to agree
-    /// about this rule — the row read, the install census, and whatever a surface ECHOES back to say which
-    /// scope the response describes. It was applied twice privately and echoed un-normalised once, so a
-    /// whitespace-only <c>database_name</c> from the web surface produced server-wide rows under a payload
-    /// field claiming one database: the response contradicting its own label, which is the "one response,
-    /// one scope" guarantee the census and reach blocks are built on. Two copies of a rule is how the third
-    /// place gets it wrong.</para>
-    ///
-    /// <para>Blank means EVERY database rather than a database named with spaces. The web surface hands over
-    /// a query-string value, so <c>?database_name=</c> is reachable, and selecting the databases whose name
-    /// is the empty string returns none of them — an empty list that reads as a server with no
-    /// inventory.</para>
+    /// The database filter, normalised (blank becomes null, padding trimmed). The row read, install census and echoed scope
+    /// must share this one definition (#3425).
+    /// <para>Blank means every database: selecting an empty name returns none, which reads as no inventory.</para>
     /// </summary>
     public static string? NormalizeDatabaseFilter(string? databaseName) =>
         string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim();
 
     /// <param name="State"><c>installed</c>, <c>outdated</c>, <c>available</c>, or <c>absent</c>.</param>
-    /// <param name="InstalledVersion">The version created in the CONNECTED DATABASE — not the cluster.
-    /// Null does not mean "nowhere on this cluster", only "not in the database we are connected to".</param>
-    /// <param name="IsMonitoringRelevant">Whether this product can actually use it, as opposed to it merely
-    /// being present on the server.</param>
+    /// <param name="InstalledVersion">The version created in the connected database, not the cluster. Null means "not in the
+    /// database we are connected to".</param>
+    /// <param name="IsMonitoringRelevant">Whether this product can use it.</param>
     public sealed record PgExtensionRow(
         string? DatabaseName,
         string ExtensionName,
@@ -99,7 +66,8 @@ public static class DarlingPgExtensionAvailabilityReader
        ordering is right for reading and it is the reason a truncated response drops precisely the rows an
        install census needs, so this read owes the reader InstallCensusSql beside the rows rather than a
        differently-wrong sort. */
-    public const string PgExtensionAvailabilitySql = """
+    public const string PgExtensionAvailabilitySql = $"""
+        WITH {PgCurrentCapture.ExtensionsCte}
         SELECT database_name, extension_name, state, installed_version, default_version,
                is_monitoring_relevant, comment, collection_time
         FROM (
@@ -118,6 +86,7 @@ public static class DarlingPgExtensionAvailabilityReader
 
                NULL means every database, which is what every existing caller passes. */
             AND   ($5::text IS NULL OR database_name = $5::text)
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, extension_name, collection_time DESC
         ) AS latest
         ORDER BY is_monitoring_relevant DESC,
@@ -133,30 +102,18 @@ public static class DarlingPgExtensionAvailabilityReader
         """;
 
     /// <summary>
-    /// One row of the limit-independent install census: an extension name, and how many of this server's
-    /// databases have it CREATED versus how many reported on it at all (#3425).
+    /// One row of the install census: an extension and how many of this server's databases have it versus reported it (#3425).
     /// </summary>
-    /// <param name="DatabasesTotal">How many databases the collector reported on in this window — the
-    /// denominator, repeated on every row because a count of installations without one is the figure this
-    /// census exists to stop being guessed at.</param>
-    /// <param name="ExtensionNameCount">How many distinct extension names those databases reported. Also the
-    /// per-database row count when collection is uniform, which is what makes
-    /// <c>DatabasesTotal * ExtensionNameCount</c> the row population a caller's limit is being measured
-    /// against. 102 on the measured fleet.</param>
-    /// <param name="RowsAvailable">The (database, extension) pairs actually stored, counted rather than
-    /// multiplied out. Equal to the product when every database reported every extension, and LOWER when one
-    /// database's collection was partial — so a caller comparing it against the product can see that without
-    /// this read having to assume uniformity.</param>
-    /// <param name="ExtensionName">Null on the single row a server with no stored rows produces: the scalars
-    /// are carried by a one-row relation the per-extension groups hang off, so the denominators survive an
-    /// empty census.</param>
-    /// <param name="DatabasesReporting">How many databases have a row for THIS extension. Below
-    /// <paramref name="DatabasesTotal"/> only when collection was uneven, and reported rather than assumed
-    /// away.</param>
-    /// <param name="DatabasesInstalled">Databases where the extension is created at the default version.</param>
-    /// <param name="DatabasesOutdated">Databases where it is created at an OLDER version than the server
-    /// offers. Counted apart from <paramref name="DatabasesInstalled"/> and never folded into it: both mean
-    /// created, and only one of them means up to date.</param>
+    /// <param name="DatabasesTotal">Databases reported in the window, the denominator, repeated on every row.</param>
+    /// <param name="ExtensionNameCount">Distinct extension names reported.</param>
+    /// <param name="RowsAvailable">Stored (database, extension) pairs, counted: below the product after a partial
+    /// collection.</param>
+    /// <param name="ExtensionName">Null on the single row of a server with no stored rows, so denominators survive.</param>
+    /// <param name="DatabasesReporting">Databases with a row for this extension, below <paramref name="DatabasesTotal"/> only
+    /// when collection was uneven.</param>
+    /// <param name="DatabasesInstalled">Databases where it is created at the default version.</param>
+    /// <param name="DatabasesOutdated">Databases where it is older than the server offers, not counted in
+    /// <paramref name="DatabasesInstalled"/>.</param>
     public readonly record struct PgExtensionInstallCensusRow(
         long DatabasesTotal,
         long ExtensionNameCount,
@@ -197,8 +154,9 @@ public static class DarlingPgExtensionAvailabilityReader
 
        Every output column is aliased with AS — an unaliased count(*) comes back named `count`, and there are
        four of them here. $1 server_id, $2 window start, $3 window end, $4 database or NULL. */
-    public const string InstallCensusSql = """
-        WITH latest AS (
+    public const string InstallCensusSql = $"""
+        WITH {PgCurrentCapture.ExtensionsCte},
+        latest AS (
             SELECT DISTINCT ON (database_name, extension_name)
                    database_name, extension_name, state
             FROM pg_extension_availability
@@ -210,6 +168,7 @@ public static class DarlingPgExtensionAvailabilityReader
                1,632 next to a complete 102-row answer and reports it unreachable - a filtered caller told
                they cannot see what they are holding. Found in review of this change, not in theory. */
             AND   ($4::text IS NULL OR database_name = $4::text)
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, extension_name, collection_time DESC
         ),
         totals AS (
@@ -242,23 +201,10 @@ public static class DarlingPgExtensionAvailabilityReader
         """;
 
     /// <summary>
-    /// The limit-independent install census for one server: the (database, extension) population and, for
-    /// every extension somebody created anywhere on it, how many databases have it (#3425).
-    ///
-    /// <para><b>Takes both window ends BECAUSE it uses both</b> — the caller's own window, unlike
-    /// <c>DarlingPgIndexBloatReader</c>'s coverage census, which anchors a fixed lookback. That difference is
-    /// deliberate: extension state is a config fact a reader asks about over the same span they asked the
-    /// rows over, and an accepted-but-ignored parameter is worse than an absent one.</para>
-    ///
-    /// <para><b>And the same <paramref name="databaseName"/> the row read took</b>, so a response describes
-    /// ONE scope. A server-wide census beside one database's rows reports a denominator the rows were never
-    /// measured against - on a sixteen-database host, 1,632 against a complete 102-row answer, which the
-    /// reach classifier then correctly calls unreachable. Omit it for the server-wide census, which is the
-    /// scope the install question is normally asked at.</para>
-    ///
-    /// <para>Raises rather than swallowing. This census is not an explanation bolted onto a result the caller
-    /// already has — it is the only complete answer in the response, so a caller that got an exception knows
-    /// it has nothing, where a caller handed an empty census would read zero installations.</para>
+    /// The install census for one server, independent of the row limit (#3425). Uses both window ends, unlike
+    /// <c>DarlingPgIndexBloatReader</c>'s fixed lookback.
+    /// <para>Pass the row read's <paramref name="databaseName"/> so the denominator matches the rows' scope.</para>
+    /// <para>Raises rather than swallowing: an empty census would read as zero installations.</para>
     /// </summary>
     public static async Task<List<PgExtensionInstallCensusRow>> GetInstallCensusAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,

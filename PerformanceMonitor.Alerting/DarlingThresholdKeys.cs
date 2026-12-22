@@ -13,24 +13,21 @@ using System.Globalization;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The tunable thresholds Darling can hold an override for (#5916): one row per wire name, which is the name
-/// <c>get_alert_settings</c> and <c>update_alert_settings</c> already use for the global value (for example
+/// The tunable thresholds Darling can hold an override for (#5916): one row per wire name, the name
+/// <c>get_alert_settings</c> and <c>update_alert_settings</c> use for the global value (for example
 /// <c>cpu.threshold_percent</c>). Every registry key of #5910 (<see cref="AlertThresholdKey"/>) is here, plus the two
-/// PostgreSQL count thresholds, which are Darling's own and are not on the engine's settings contract. PostgreSQL
-/// predictor constants are not settings and have no entry. The bounds are the ones <c>update_alert_settings</c> and
-/// the Viewer's Settings window enforce on the global value, so an override can never hold a value the global setting
-/// would refuse.
+/// PostgreSQL count thresholds, which are Darling's own. The bounds are the ones <c>update_alert_settings</c> and the
+/// Viewer's Settings window enforce on the global value, so an override can never hold a value the global setting would refuse.
 /// </summary>
 public static class DarlingThresholdKeys
 {
     /// <summary>One tunable threshold: its wire name, the engine key (null for a PostgreSQL count threshold), the scope it
-    /// can take, its bounds, its <c>config_alert_settings</c> column and its off end. The off end is the one value inside the
-    /// bounds at which the alert can no longer fire: the top of the range where a higher value means fewer alerts (the counts,
-    /// minutes and percent bars), zero for the four Low Disk bars where a lower value means fewer alerts, the shortest window
-    /// for the Failed Job look-back. It is null where no value turns the alert off (the File Growth rate window only averages, and a database never backed up or checked is still overdue at the top of a Database Protection age).
-    /// An agent is never allowed to set a threshold to its off end (<c>threshold_disables_alert</c>); that is the whole rule,
-    /// so a very high count that is still reachable is allowed.</summary>
-    public sealed record Entry(string Wire, AlertThresholdKey? Engine, AlertThresholdScope Scope, int Min, int Max, string Column, int? OffEnd);
+    /// can take, its bounds, its <c>config_alert_settings</c> column and its off values. An off value is a value inside the
+    /// bounds that turns the alert, or the gate the key sets, off: the top of the range where higher means fewer alerts,
+    /// zero where the engine reads zero as off (the Low Disk bars, Blocking Wait Time, the Version Store percent, the File
+    /// Growth gates, the Long Running Job minutes limit), the shortest window for a look-back. It is empty where no value turns the
+    /// alert off. An agent may not set a threshold to any of them (<c>threshold_disables_alert</c>).</summary>
+    public sealed record Entry(string Wire, AlertThresholdKey? Engine, AlertThresholdScope Scope, int Min, int Max, string Column, params int[] OffValues);
 
     public const string PgBlockingCount = "blocking.pg_count_threshold";
     public const string PgDeadlockCount = "deadlocks.pg_count_threshold";
@@ -57,14 +54,14 @@ public static class DarlingThresholdKeys
     [
         new("cpu.threshold_percent", AlertThresholdKey.CpuThresholdPercent, AlertThresholdScope.Server, 1, 100, "cpu_threshold_percent", 100),
         new("blocking.count_threshold", AlertThresholdKey.BlockingCountThreshold, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "blocking_count_threshold", int.MaxValue),
-        new("blocking.wait_threshold_seconds", AlertThresholdKey.BlockingWaitSecondsThreshold, AlertThresholdScope.Server, 0, int.MaxValue, "blocking_wait_seconds_threshold", int.MaxValue),
+        new("blocking.wait_threshold_seconds", AlertThresholdKey.BlockingWaitSecondsThreshold, AlertThresholdScope.Server, 0, int.MaxValue, "blocking_wait_seconds_threshold", 0, int.MaxValue),
         new("deadlocks.count_threshold", AlertThresholdKey.DeadlockCountThreshold, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "deadlock_count_threshold", int.MaxValue),
         new("runnable_queue.warning_per_scheduler", AlertThresholdKey.RunnableQueueWarningPerScheduler, AlertThresholdScope.Server, 1, int.MaxValue, "runnable_queue_warning_per_scheduler", int.MaxValue),
         new("runnable_queue.critical_per_scheduler", AlertThresholdKey.RunnableQueueCriticalPerScheduler, AlertThresholdScope.Server, 1, int.MaxValue, "runnable_queue_critical_per_scheduler", int.MaxValue),
         /* #10153: the window only says how long a pile-up must last, so no value of it turns the alert off. */
         new("wait_pileup.warning_requests", AlertThresholdKey.WaitPileupWarningRequests, AlertThresholdScope.Server, 1, int.MaxValue, "wait_pileup_warning_requests", int.MaxValue),
         new("wait_pileup.critical_requests", AlertThresholdKey.WaitPileupCriticalRequests, AlertThresholdScope.Server, 1, int.MaxValue, "wait_pileup_critical_requests", int.MaxValue),
-        new("wait_pileup.window_minutes", AlertThresholdKey.WaitPileupWindowMinutes, AlertThresholdScope.Server, WaitPileupEvaluator.MinWindowMinutes, WaitPileupEvaluator.MaxWindowMinutes, "wait_pileup_window_minutes", null),
+        new("wait_pileup.window_minutes", AlertThresholdKey.WaitPileupWindowMinutes, AlertThresholdScope.Server, WaitPileupEvaluator.MinWindowMinutes, WaitPileupEvaluator.MaxWindowMinutes, "wait_pileup_window_minutes"),
         new("client_timeouts.warning_per_minute", AlertThresholdKey.ClientTimeoutsWarningPerMinute, AlertThresholdScope.Server, 1, int.MaxValue, "client_timeouts_warning_per_minute", int.MaxValue),
         new("client_timeouts.critical_per_minute", AlertThresholdKey.ClientTimeoutsCriticalPerMinute, AlertThresholdScope.Server, 1, int.MaxValue, "client_timeouts_critical_per_minute", int.MaxValue),
         new("long_running_query.threshold_minutes", AlertThresholdKey.LongRunningQueryThresholdMinutes, AlertThresholdScope.Server, 1, int.MaxValue, "long_running_query_threshold_minutes", int.MaxValue),
@@ -74,21 +71,21 @@ public static class DarlingThresholdKeys
         new("low_disk.threshold_gb", AlertThresholdKey.LowDiskThresholdGb, AlertThresholdScope.Server, 0, int.MaxValue, "low_disk_threshold_gb", 0),
         new("low_disk.critical_free_percent", AlertThresholdKey.DiskCriticalFreePercent, AlertThresholdScope.Server, 0, 100, "disk_critical_free_percent", 0),
         new("low_disk.critical_free_gb", AlertThresholdKey.DiskCriticalFreeGb, AlertThresholdScope.Server, 0, int.MaxValue, "disk_critical_free_gb", 0),
-        new("pvs.threshold_percent", AlertThresholdKey.PvsThresholdPercent, AlertThresholdScope.ServerAndDatabase, 0, 100, "pvs_threshold_percent", 100),
+        new("pvs.threshold_percent", AlertThresholdKey.PvsThresholdPercent, AlertThresholdScope.ServerAndDatabase, 0, 100, "pvs_threshold_percent", 0, 100),
         new("pvs.floor_gb", AlertThresholdKey.PvsFloorGb, AlertThresholdScope.ServerAndDatabase, 0, int.MaxValue, "pvs_floor_gb", int.MaxValue),
-        new("file_growth.rise_mb", AlertThresholdKey.FileGrowthRiseMb, AlertThresholdScope.ServerAndDatabase, 0, int.MaxValue, "file_growth_rise_mb", int.MaxValue),
-        new("file_growth.volume_percent", AlertThresholdKey.FileGrowthVolumePercent, AlertThresholdScope.ServerAndDatabase, 0, 100, "file_growth_volume_percent", 100),
-        new("file_growth.lookback_minutes", AlertThresholdKey.FileGrowthLookbackMinutes, AlertThresholdScope.Server, 5, 1440, "file_growth_lookback_minutes", null),
+        new("file_growth.rise_mb", AlertThresholdKey.FileGrowthRiseMb, AlertThresholdScope.ServerAndDatabase, 0, int.MaxValue, "file_growth_rise_mb", 0, int.MaxValue),
+        new("file_growth.volume_percent", AlertThresholdKey.FileGrowthVolumePercent, AlertThresholdScope.ServerAndDatabase, 0, 100, "file_growth_volume_percent", 0, 100),
+        new("file_growth.lookback_minutes", AlertThresholdKey.FileGrowthLookbackMinutes, AlertThresholdScope.Server, 5, 1440, "file_growth_lookback_minutes"),
         new("long_running_job.multiplier", AlertThresholdKey.LongRunningJobMultiplier, AlertThresholdScope.Server, 2, 20, "long_running_job_multiplier", 20),
-        new("long_running_job.max_minutes", AlertThresholdKey.LongRunningJobMaxMinutes, AlertThresholdScope.Server, 0, 10080, "long_running_job_max_minutes", null),
+        new("long_running_job.max_minutes", AlertThresholdKey.LongRunningJobMaxMinutes, AlertThresholdScope.Server, 0, 10080, "long_running_job_max_minutes", 0),
         new("failed_job.lookback_minutes", AlertThresholdKey.FailedJobLookbackMinutes, AlertThresholdScope.Server, 1, 1440, "failed_job_lookback_minutes", 1),
         new(PgBlockingCount, null, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "pg_blocking_count_threshold", int.MaxValue),
         new(PgDeadlockCount, null, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "pg_deadlock_count_threshold", int.MaxValue),
         new(IdentityCapacityWarning, null, AlertThresholdScope.ServerAndDatabase, 1, 100, "identity_capacity_warning_percent", 100),
         new(IdentityCapacityCritical, null, AlertThresholdScope.ServerAndDatabase, 1, 100, "identity_capacity_critical_percent", 100),
-        new(BackupOverdueHours, null, AlertThresholdScope.ServerAndDatabase, 1, 1440, "backup_overdue_threshold_hours", null),
-        new(LogBackupOverdueMinutes, null, AlertThresholdScope.ServerAndDatabase, 1, 86400, "log_backup_overdue_threshold_minutes", null),
-        new(CheckDbOverdueHours, null, AlertThresholdScope.ServerAndDatabase, 1, 8760, "checkdb_overdue_threshold_hours", null),
+        new(BackupOverdueHours, null, AlertThresholdScope.ServerAndDatabase, 1, 1440, "backup_overdue_threshold_hours"),
+        new(LogBackupOverdueMinutes, null, AlertThresholdScope.ServerAndDatabase, 1, 86400, "log_backup_overdue_threshold_minutes"),
+        new(CheckDbOverdueHours, null, AlertThresholdScope.ServerAndDatabase, 1, 8760, "checkdb_overdue_threshold_hours"),
         new(ReportFailureLookbackMinutes, null, AlertThresholdScope.Server, ReportFailureLookback.MinMinutes, ReportFailureLookback.MaxMinutes, "report_failure_lookback_minutes", ReportFailureLookback.MinMinutes),
     ];
 

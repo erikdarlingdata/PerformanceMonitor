@@ -70,6 +70,20 @@ public sealed class QueryStatsRowCoherentResetTests
         return (row, writer, columnIndex);
     }
 
+    /// <summary>A restarted service reseeds its baselines from the stored offsets (V128), so the two offsets are stored exactly
+    /// as the delta key holds them.</summary>
+    [Fact]
+    public void TheStoredOffsets_AreTheOnesTheDeltaKeyIsBuiltFrom_Raw()
+    {
+        var deltas = new CollectorDeltaCalculator();
+
+        var (_, writer, columns) = RunPass(deltas, "0xAA", "0xBB", 122, 486, 5, 5, 5, 5, 5, 5, 5, 5, compileAge: null, T0);
+
+        Assert.Equal(122, writer.Values[columns["statement_start_offset"]]);
+        Assert.Equal(486, writer.Values[columns["statement_end_offset"]]);
+        Assert.Contains("0xAA:122:486:0xBB", deltas.PeekBaselines(ServerId, "query_stats_exec").Keys);
+    }
+
     /// <summary>
     /// Field fixture 1: prev exec 1 / CPU 57,695,259 ; now exec 16 / CPU 703,943 (dropped) with
     /// elapsed re-grown too, compile age inside the gap. The whole row is a restart credited in the gap:

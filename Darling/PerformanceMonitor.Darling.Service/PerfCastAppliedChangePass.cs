@@ -29,12 +29,10 @@ namespace PerformanceMonitor.Darling.Service;
 /// <param name="Deferred">Rows the pass did not reach before its deadline.</param>
 /// <param name="Failed">Rows whose read or write threw.</param>
 /// <param name="DeadlineReached">True when the deadline stopped the pass with rows left.</param>
-/// <param name="StartedElsewhere">Recorded rows another service started first: this pass's start wrote nothing and it measured nothing, so
-/// the next pass measures each from the stored set.</param>
-/// <param name="ResumeAfterId">The row the deadline stopped the pass on, or 0 when none was. The next pass reads the open rows after it
-/// first and this one last, so one slow row never holds back the rows behind it.</param>
-/// <param name="Reopened">Measured rows sent back to measuring at the pass's start, because a record made after their measurement falls
-/// inside their windows on their server or on one of their controls.</param>
+/// <param name="StartedElsewhere">Recorded rows another service started first, so this pass measured nothing for them.</param>
+/// <param name="ResumeAfterId">The row the deadline stopped the pass on, or 0. The next pass reads the open rows after it first and this one last,
+/// so one slow row never holds back the rest.</param>
+/// <param name="Reopened">Measured rows sent back to measuring at the pass's start because a later record falls inside their windows.</param>
 internal sealed record PerfCastAppliedChangePassResult(
     int Started, int Measured, int Unmeasured, int StillMeasuring, int Waiting, int Deferred, int Failed, bool DeadlineReached,
     int StartedElsewhere = 0, long ResumeAfterId = 0, int Reopened = 0);
@@ -43,9 +41,9 @@ internal sealed record PerfCastAppliedChangePassResult(
 internal sealed record PerfCastAppliedServer(int ServerId, string EngineKind, bool Enabled);
 
 /// <summary>
-/// The reads the applied-change pass fills the engine's plain inputs from (#10536). <see cref="Store"/> reads the store: the hourly CPU rollup
-/// (<see cref="CpuHourlyRollupReader.ReadSqlServerAsync"/>), the CPU count samples and engine edition the resize and the projection read
-/// (<see cref="DarlingHeadroomReader.ReadCpuCountsAsync"/>), and the ceilings read for the ceiling at start. A test passes its own.
+/// The reads the applied-change pass fills the engine's plain inputs from (#10536). <see cref="Store"/> reads the hourly CPU rollup
+/// (<see cref="CpuHourlyRollupReader.ReadSqlServerAsync"/>), the CPU count samples and engine edition
+/// (<see cref="DarlingHeadroomReader.ReadCpuCountsAsync"/>), and the ceilings at start. A test passes its own.
 /// </summary>
 internal sealed class PerfCastAppliedChangeReads
 {
@@ -89,13 +87,11 @@ internal sealed class PerfCastAppliedChangeReads
 }
 
 /// <summary>
-/// #10536: the hourly applied-change pass, on the store-maintenance tick after the PerfCast mark rules. For each recorded change whose before
-/// window has settled (<see cref="AppliedChangeRules.SettleHours"/> after it ends, so its last hours have reached the rollup) it chooses the
-/// control set once, from data before the applied time (<see cref="AppliedChangeEffectEngine.SelectControls"/>), and writes the set, when
-/// it was chosen and the ceiling at start. The set is never chosen again: the start's write applies only to a row still recorded with no
-/// set. For each measuring change it measures the effect (<see cref="AppliedChangeEffectEngine.Measure"/>) against that set, reading the
-/// members' hours only once the after window has settled, and writes the state and the answer. A run out of budget leaves the rest as they
-/// are for the next run. The MCP read never computes: it shows what this pass wrote.
+/// #10536: the hourly applied-change pass, on the store-maintenance tick after the PerfCast mark rules. For each recorded change whose before window
+/// has settled (<see cref="AppliedChangeRules.SettleHours"/> after it ends) it chooses the control set once, from data before the applied time
+/// (<see cref="AppliedChangeEffectEngine.SelectControls"/>), and writes it with the ceiling at start. The start's write applies only to a row still
+/// recorded with no set. For each measuring change it measures the effect (<see cref="AppliedChangeEffectEngine.Measure"/>) against that set, reading
+/// the members' hours once the after window has settled. A run out of budget leaves the rest for the next run. The MCP read never computes.
 /// </summary>
 internal static class PerfCastAppliedChangePass
 {
@@ -409,11 +405,9 @@ internal static class PerfCastAppliedChangePass
     }
 
     /// <summary>
-    /// One server's engine inputs. Hours are read in <c>[hoursFrom, hoursTo)</c> and count samples in <c>[hoursFrom, countsTo)</c>, only for a
-    /// server of the changed server's engine word: any other is left out by the engine rule, so nothing of it is read. At start a disabled
-    /// server's hours are not read, because the engine leaves a disabled candidate out. At measurement a member's stored hours are read
-    /// whatever its enabled flag now: a member disabled after its windows closed keeps its hours, and one disabled inside them is dropped
-    /// by the coverage rule.
+    /// One server's engine inputs. Hours are read in <c>[hoursFrom, hoursTo)</c> and count samples in <c>[hoursFrom, countsTo)</c>, only for a server of
+    /// the changed server's engine word. At start a disabled server's hours are not read. At measurement a member's stored hours are read whatever its
+    /// enabled flag: a member disabled after its windows closed keeps its hours, and one disabled inside them is dropped by the coverage rule.
     /// </summary>
     private static async Task<AppliedChangeServer> BuildAsync(
         PerfCastAppliedServer server, PerfCastAppliedServer changed, DateTime hoursFrom, DateTime hoursTo, DateTime countsTo,

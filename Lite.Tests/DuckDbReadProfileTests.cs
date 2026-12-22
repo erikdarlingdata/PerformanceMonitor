@@ -199,7 +199,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {p
         AssertProfiled("anomaly-baseline-gate");
         AssertProfiled("anomaly-cpu-window");
         AssertProfiled("anomaly-io-window");
-        Assert.All(Directory.GetFiles(_profiles, "*.json"), f => Assert.True(HasOperatorTiming(f), Path.GetFileName(f)));
+        Assert.All(Directory.GetFiles(_profiles, "anomaly-*.json"), f => Assert.True(HasOperatorTiming(f), Path.GetFileName(f)));
     }
 
     [Fact]
@@ -247,6 +247,82 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {p
         AssertProfiled("query-store-top-text-by-row");
     }
 
+    /// <summary>#11909: the query's own cpu_time and, in an operator under it, a cpu_time and an operator_timing (DuckDB sums an operator's
+    /// time over its threads, so it is CPU time, not wall time).</summary>
+    private static bool HasOperatorCpu(string file)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(file), new JsonDocumentOptions { MaxDepth = 1024 });
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("cpu_time", out var total) || total.ValueKind != JsonValueKind.Number) return false;
+        if (!root.TryGetProperty("children", out var children) || children.ValueKind != JsonValueKind.Array) return false;
+
+        return children.EnumerateArray().Any(HasCpuAndTiming);
+
+        static bool HasCpuAndTiming(JsonElement op) =>
+            (op.TryGetProperty("cpu_time", out var cpu) && cpu.ValueKind == JsonValueKind.Number
+                && op.TryGetProperty("operator_timing", out var timing) && timing.ValueKind == JsonValueKind.Number)
+            || (op.TryGetProperty("children", out var inner) && inner.ValueKind == JsonValueKind.Array && inner.EnumerateArray().Any(HasCpuAndTiming));
+    }
+
+    [Fact]
+    public async Task ObjectUsage_WritesAProfileForTheStatementTablesAndExecutionsReads_WithCpuPerOperator()
+    {
+        SeedQueryStore();
+        var windowStart = Whole(NowUtc.AddDays(-1));
+
+        using var scope = DuckDbReadProfile.ScopeForTests(on: true, _profiles);
+        var executions = await _service.GetObjectExecutionsAsync(ServerId, "Db", windowStart);
+        await _service.GetObjectReferencesAsync(ServerId, "Db", windowStart, executions);
+        await _service.GetObjectUsageTablesAsync(ServerId, "Db", windowStart);
+
+        foreach (var name in new[] { "object_usage_statements", "object_usage_tables", "object_usage_executions" })
+        {
+            var files = Files(name);
+            Assert.NotEmpty(files);
+            Assert.All(files, f => Assert.True(HasOperatorCpu(f), $"{Path.GetFileName(f)} has no cpu_time and operator_timing"));
+        }
+    }
+
+    [Fact]
+    public async Task TheSettingsFile_IsWrittenOnceBesideTheFirstProfile_AndHoldsNamesAndValues()
+    {
+        SeedQueryStore();
+        var windowStart = Whole(NowUtc.AddDays(-1));
+        var settingsFile = Path.Combine(_profiles, DuckDbReadProfile.SettingsFileName);
+
+        using var scope = DuckDbReadProfile.ScopeForTests(on: true, _profiles);
+        var executions = await _service.GetObjectExecutionsAsync(ServerId, "Db", windowStart);
+        Assert.True(File.Exists(settingsFile));
+        using (var doc = JsonDocument.Parse(File.ReadAllText(settingsFile)))
+        {
+            var settings = doc.RootElement.GetProperty("settings");
+            Assert.True(int.Parse(settings.GetProperty("threads").GetString()!, CultureInfo.InvariantCulture) > 0);
+            Assert.True(settings.TryGetProperty("memory_limit", out _));
+        }
+
+        /* A second profiled read leaves the file as the first wrote it. */
+        File.WriteAllText(settingsFile, "first");
+        await _service.GetObjectReferencesAsync(ServerId, "Db", windowStart, executions);
+
+        Assert.Equal("first", File.ReadAllText(settingsFile));
+        Assert.NotEmpty(Files("object_usage_statements"));
+    }
+
+    [Theory]
+    [InlineData(false, "1", true)]
+    [InlineData(false, "true", true)]
+    [InlineData(false, "TRUE", true)]
+    [InlineData(true, null, true)]
+    [InlineData(true, "0", true)]
+    [InlineData(false, null, false)]
+    [InlineData(false, "", false)]
+    [InlineData(false, "0", false)]
+    [InlineData(false, "no", false)]
+    public void TheSwitch_TurnsOnFromTheSettingsKeyOrTheEnvironmentVariable_AndNeitherTurnsItOff(bool settingsOn, string? environment, bool expected)
+    {
+        Assert.Equal(expected, DuckDbReadProfile.Resolve(settingsOn, environment));
+    }
+
     [Fact]
     public async Task SwitchOff_CreatesNoProfileFolderAndNoFile_AndTheReadsAnswerTheSame()
     {
@@ -290,7 +366,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {p
             Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken));
         }
 
-        Assert.Equal(new[] { file }, Directory.GetFiles(_profiles));
+        /* The settings file (#11909) is the one other file the first profiled read leaves. */
+        Assert.Equal(new[] { file }, Directory.GetFiles(_profiles, "probe-*.json"));
+        Assert.Equal(2, Directory.GetFiles(_profiles).Length);
         Assert.Equal(before, File.ReadAllText(file));
         Assert.True(HasOperatorTiming(file));
     }

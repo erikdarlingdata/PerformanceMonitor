@@ -110,25 +110,25 @@ export const POSTGRES_TAB_REACH = {
   overview: {
     reachReads: [
       "get_analysis_findings", "get_collection_log", "get_pg_autovacuum_health", "get_pg_cpu_utilization",
-      "get_pg_extensions", "get_pg_replication_slots", "get_pg_wraparound_risk", "get_pg_xmin_horizon"
+      "get_pg_extensions", "get_pg_host_stats", "get_pg_replication_slots", "get_pg_wraparound_risk", "get_pg_xmin_horizon"
     ]
   },
   activity: {
     reachReads: [
-      "get_pg_blocking", "get_pg_column_stats", "get_pg_database_stats", "get_pg_database_trend",
-      "get_pg_deadlocks", "get_pg_lock_stats", "get_pg_log_events", "get_pg_plan_capture_readiness",
-      "get_pg_plans", "get_pg_predicate_stats", "get_pg_query_duration_trend", "get_pg_top_queries"
+      "get_pg_blocking", "get_pg_capacity_forecast", "get_pg_column_stats", "get_pg_connection_trend", "get_pg_connections", "get_pg_database_stats", "get_pg_database_trend",
+      "get_pg_cron_jobs", "get_pg_deadlocks", "get_pg_disk_usage", "get_pg_instance_events", "get_pg_lock_stats", "get_pg_log_events", "get_pg_plan_capture_readiness",
+      "get_pg_plans", "get_pg_predicate_stats", "get_pg_query_duration_trend", "get_pg_sequence_capacity", "get_pg_top_functions", "get_pg_top_queries"
     ]
   },
   vacuum: {
     reachReads: [
-      "get_pg_autovacuum_health", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_xmin_horizon"
+      "get_pg_autovacuum_health", "get_pg_autovacuum_workers", "get_pg_progress", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_wraparound_tables", "get_pg_xmin_horizon"
     ]
   },
   waits: {
     collector: "pg_wait_sampling",
     reachReads: [
-      "get_pg_kernel_stats", "get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend"
+      "get_pg_kernel_stats", "get_pg_wait_load_trend", "get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend"
     ]
   },
   io: {
@@ -139,17 +139,23 @@ export const POSTGRES_TAB_REACH = {
   },
   replication: {
     reachReads: [
-      "get_pg_replication_slots", "get_pg_replication_stats"
+      "get_pg_replication_slots", "get_pg_replication_stats", "get_pg_standby_stats", "get_pg_subscriptions"
     ]
   },
   storage: {
     reachReads: [
-      "get_pg_index_bloat", "get_pg_index_usage", "get_pg_table_bloat"
+      "get_pg_index_bloat", "get_pg_index_candidates", "get_pg_index_gaps", "get_pg_index_usage", "get_pg_table_bloat"
     ]
   },
   config: {
     reachReads: [
       "get_pg_server_config_changes"
+    ]
+  },
+  timeline: {
+    reachReads: [
+      "get_alert_history", "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_checkpoint_trend", "get_pg_cpu_utilization", "get_pg_deadlocks",
+      "get_pg_instance_events", "get_pg_log_events", "get_pg_server_config_changes", "get_pg_server_trend", "get_pg_wait_load_trend"
     ]
   }
 };

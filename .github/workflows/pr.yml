@@ -317,29 +317,32 @@ jobs:
       # On every dev run, and on a pull request when a workflow file changed.
       # #11380: the image is pulled in its own step, with three tries, so a registry error is retried and, if it lasts, reported as
       # a registry error. The lint step then runs with --pull never, so its failure is always a lint finding.
+      # #11891: Docker Hub limits anonymous pulls per runner address (429), so each try falls back to Google's public mirror of it.
+      # The digest is the same, so both registries can only give the same image.
       - name: Pull the actionlint image
         if: steps.plan.outputs.run == 'true' && (steps.plan.outputs.actionlint == 'true' || github.event_name != 'pull_request')
         shell: bash
         env:
-          ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          ACTIONLINT_REF: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         run: |
           set -uo pipefail
           for attempt in 1 2 3; do
-            if docker pull --quiet "${ACTIONLINT_IMAGE}"; then
-              exit 0
-            fi
+            for registry in docker.io mirror.gcr.io; do
+              if docker pull --quiet "${registry}/${ACTIONLINT_REF}"; then
+                echo "ACTIONLINT_IMAGE=${registry}/${ACTIONLINT_REF}" >> "${GITHUB_ENV}"
+                exit 0
+              fi
+            done
             if [ "${attempt}" -lt 3 ]; then
               sleep $((attempt * 15))
             fi
           done
-          echo "::error title=actionlint image could not be pulled::The registry refused the pull three times. This is a registry error, not a lint finding. Re-run the job."
+          echo "::error title=actionlint image could not be pulled::Docker Hub and its mirror each refused the pull three times. This is a registry error, not a lint finding. Re-run the job."
           exit 1
 
       - name: Lint the workflow files with actionlint and shellcheck
         if: steps.plan.outputs.run == 'true' && (steps.plan.outputs.actionlint == 'true' || github.event_name != 'pull_request')
         shell: bash
-        env:
-          ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         run: |
           set -uo pipefail
           # No -ignore and no shellcheck-off flag: a finding is fixed in the workflow, not silenced here.
@@ -1251,6 +1254,52 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/script-tests.txt -Shard ${{ matrix.shard }} -ShardCount 3
 
+  # #12290: the record sweep runs on ubuntu, so the POSIX branches and the POSIX-only checks of ci-record-test.py run in no job
+  # of the Windows matrix above. This job runs the tests whose script runs on Linux in a workflow, through the same runner, on
+  # the plan's own list. The plan lists every script test whenever this job runs (ci-plan.py write_leg_extras), so a list that does
+  # not name one of them is broken plumbing and fails the job. The verdict reads its result like script-tests'. The job reads the
+  # checkout and runs pwsh and python only, so its token reads contents and nothing else, and the checkout keeps no credential.
+  script-tests-linux:
+    name: Script tests (Linux)
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.script_tests == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the script tests list
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-class-lists
+          path: ci-class-lists
+
+      - name: Pick the tests that run on Linux
+        shell: bash
+        run: |
+          set -uo pipefail
+          linux_tests=(.github/scripts/tests/ci-record-test.py)
+          : > ci-class-lists/linux-script-tests.txt
+          for t in "${linux_tests[@]}"; do
+            grep -Fx -- "${t}" ci-class-lists/script-tests.txt >> ci-class-lists/linux-script-tests.txt
+            rc=$?
+            if [ "${rc}" -eq 1 ]; then
+              echo "::error title=Script tests (Linux)::the plan's script tests list does not name ${t}"
+              exit 1
+            elif [ "${rc}" -ne 0 ]; then
+              echo "::error title=Script tests (Linux)::reading the plan's script tests list for ${t} failed (grep exit ${rc})"
+              exit 1
+            fi
+          done
+
+      - name: Run the script tests
+        shell: pwsh
+        run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/linux-script-tests.txt
+
   # The Darling export tool (Exporter/): restore in locked mode, build, and run its tests. It is a plain net10.0 console app,
   # so it runs on Linux, where Docker is available for the tests that start a real PostgreSQL (they skip themselves without
   # Docker). The verdict job folds the result into `CI result`, so this adds no required check of its own.
@@ -1615,7 +1664,7 @@ jobs:
   # Named "CI verdict", never "CI result": `CI result` is the commit status this job sets.
   verdict:
     name: CI verdict
-    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, script-tests, pg-old-targets, pinned-hours, exporter, compaction-repro]
+    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, script-tests, script-tests-linux, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
     if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
@@ -1653,6 +1702,7 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           PLAN_SCRIPT_TESTS: ${{ needs.plan.outputs.script_tests }}
           SCRIPT_TESTS_RESULT: ${{ needs.script-tests.result }}
+          SCRIPT_TESTS_LINUX_RESULT: ${{ needs.script-tests-linux.result }}
           PLAN_PG_OLD: ${{ needs.plan.outputs.pg_old_targets }}
           PG_OLD_RESULT: ${{ needs.pg-old-targets.result }}
           PLAN_PINNED: ${{ needs.plan.outputs.pinned }}
@@ -1717,6 +1767,8 @@ jobs:
             # a success, and any other run skips it.
             want_script_tests=skipped; [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_SCRIPT_TESTS}" = "true" ] && want_script_tests=success
             [ "${SCRIPT_TESTS_RESULT}" = "${want_script_tests}" ] || { state=failure; failed="${failed} script-tests (${SCRIPT_TESTS_RESULT})"; }
+            # #12290: the Linux run of the script tests has the same `if`, so it must end as the Windows shards do.
+            [ "${SCRIPT_TESTS_LINUX_RESULT}" = "${want_script_tests}" ] || { state=failure; failed="${failed} script-tests-linux (${SCRIPT_TESTS_LINUX_RESULT})"; }
             want_pg=skipped;    [ "${PLAN_PG_OLD}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pg=success
             [ "${PG_OLD_RESULT}" = "${want_pg}" ]   || { state=failure; failed="${failed} pg-old-targets (${PG_OLD_RESULT})"; }
             want_pinned=skipped; [ "${EVENT_NAME}" = "pull_request" ] && [ "${PLAN_PINNED}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pinned=success

@@ -12,23 +12,13 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The text of the error thrown when master cannot be read on Azure SQL Database and the connection has no
-/// target database to fall back to. One copy for both products (#5647): Lite and Darling each carried a
-/// near-identical string, and the #5500 change for #5498 left the set-a-database advice on the end of the
-/// 40615 message in both.
-///
-/// 40615 is a firewall rejection ("Client with IP address ... is not allowed to access the server"). A
-/// missing database setting never causes it, so the 40615 message leads with the firewall and the client IP the
-/// server reported. It then adds one more sentence (#5647 follow-up): Azure checks a database-level IP rule only
-/// for connections to that database. A user whose IP is allowed by a database-level rule in their user database,
-/// and who registered the server with no database, connects to master and gets 40615, and the simplest fix for
-/// them is to set the database. So the 40615 message also offers that, worded as an "if" for the users it does
-/// not apply to. Any other known error number (4060, 18456) gets the set-a-database advice alone, since the
-/// firewall is ruled out; only a caller with no number keeps the combined message.
-///
-/// The decision is made on the SQL error number the caller read off the SqlException, never on the message
-/// text, so a translated server message cannot change which advice a user is given. Only the client IP is
-/// read out of the server's text, and its absence just leaves the IP out of the message.
+/// The error text when master cannot be read on Azure SQL Database and the connection has no target database to fall back to.
+/// One copy for both products (#5647).
+/// 40615 is a firewall rejection, so the message leads with the firewall and the reported client IP. Azure checks a
+/// database-level IP rule only for connections to that database, so it adds that IF such a rule allows the user, setting
+/// the database fixes it. Other known numbers (4060, 18456) get only the set-a-database advice, and a caller with no
+/// number gets the combined message.
+/// The choice is made on the error number, never the message text, so a translated message cannot change the advice.
 /// </summary>
 public static class AzureMasterFallbackMessage
 {

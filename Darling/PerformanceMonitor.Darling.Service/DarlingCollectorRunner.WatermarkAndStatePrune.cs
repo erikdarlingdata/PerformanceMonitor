@@ -32,23 +32,15 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingCollectorRunner
 {
     /// <summary>
-    /// How far behind a stored <c>collector_state.updated_at</c> may lag an unchanged value before the value is written again, in seconds.
-    /// A row whose value is unchanged is not rewritten: a rewrite of identical bytes still adds a row version, WAL and a page image, and
-    /// clears the page's all-visible bit. The stamp therefore means "the value last changed, or was last refreshed at most this long ago".
-    /// Its readers tolerate that: <see cref="PruneOrphanedDatabaseStateKeysSql"/> only prunes a row whose stamp is older than the newest
-    /// <c>database_states</c> snapshot AND whose database the snapshot does not list, and a stamp never moves backwards, so a row first
-    /// written after a snapshot keeps a stamp newer than it. <c>get_pg_wait_sampling</c> reports the instrument row's stamp as
-    /// <c>instrument_recorded_at</c>, which now trails a repeated token by up to this width. One hour is above the store's checkpoint interval, so
-    /// an unchanged row costs at most one page image an hour and not one per checkpoint.
+    /// How stale <c>collector_state.updated_at</c> may get before an unchanged value is rewritten, in seconds: rewriting adds
+    /// WAL and a row version. Readers such as <see cref="PruneOrphanedDatabaseStateKeysSql"/> tolerate the lag.
     /// </summary>
     internal const int CollectorStateStampRefreshSeconds = 3600;
 
     /// <summary>
-    /// The statement behind <see cref="SaveCollectorStateRowsAsync"/>: <c>$1</c> server_id, <c>$2</c> to <c>$4</c> the parallel arrays of
-    /// collector name, key and value, <c>$5</c> the naive-UTC stamp. The filter sits in the SELECT that feeds the INSERT, because a
-    /// <c>WHERE</c> on <c>DO UPDATE</c> still locks and WAL-logs every conflicting row it skips: a key whose stored value is equal and whose
-    /// stored stamp is within <see cref="CollectorStateStampRefreshSeconds"/> never reaches the conflict arm. The probe is one primary-key
-    /// lookup per key (<c>OFFSET 0</c> keeps it a probe, not a join), and the conflict arm stays as the safety net for a concurrent writer.
+    /// The statement behind <see cref="SaveCollectorStateRowsAsync"/>: $1 server_id, $2 to $4 arrays of collector, key and
+    /// value, $5 naive-UTC stamp. The filter is in the feeding SELECT because a <c>WHERE</c> on <c>DO UPDATE</c> still locks and
+    /// WAL-logs skipped rows. <c>OFFSET 0</c> keeps the probe per key. The conflict arm covers a concurrent writer.
     /// </summary>
     internal static readonly string SaveCollectorStateRowsSql = @"
 INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
@@ -89,10 +81,8 @@ ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
 
     /// <summary>
-    /// Upserts what the definition observed this cycle (<see cref="CollectorContext.PendingState"/>),
-    /// after the cycle completed — so a cycle that collected zero rows still records what it saw, which is
-    /// the whole point of keeping this state off the payload. Best-effort: a failed write leaves the older
-    /// value, and the next cycle re-derives from it or falls back.
+    /// Upserts what the definition observed this cycle (<see cref="CollectorContext.PendingState"/>) after the cycle completed,
+    /// so a cycle that collected zero rows still records what it saw. Best-effort: a failed write leaves the older value.
     /// </summary>
     public Task SaveCollectorStateAsync(
         int serverId, string collectorName, IReadOnlyDictionary<string, string> state, CancellationToken cancellationToken)
@@ -109,14 +99,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// #8795: upserts every <c>(collector, key, value)</c> row of one cycle as ONE statement, so the cycle pays one commit and
-    /// one WAL flush however many keys it saved. A fan-out collector that tracks a position per database saved one key per
-    /// statement before, and each statement was its own commit. The rows may name more than one owner, because one
-    /// run can land state under two collector names (Query Store's open-interval stamps live under the host's own owner).
-    /// The conflict handling and the <c>updated_at</c> stamp are the per-key statement's, and one stamp covers the whole call.
-    /// Best-effort like the single-owner overload: a failed write leaves the older values, and the next cycle re-derives
-    /// from them or falls back. The rows of one call must not repeat a <c>(collector, key)</c> pair, which both callers
-    /// guarantee by building them from dictionaries with disjoint owners.
+    /// Upserts one cycle's <c>(collector, key, value)</c> rows as ONE statement, so one commit and WAL flush (#8795). Rows may
+    /// name several owners. Best-effort. The rows must not repeat a <c>(collector, key)</c> pair.
     /// </summary>
     public async Task SaveCollectorStateRowsAsync(
         int serverId, IReadOnlyList<(string CollectorName, string Key, string Value)> rows, CancellationToken cancellationToken)
@@ -160,12 +144,10 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// Records a clamp-opened Query Store hole for the #2022 backfill worker, under the WORKER's
-    /// collector_state name (not the definition's — query_store still declares no state keys).
-    /// Added to the database's pending holes and merged only with one it overlaps, so a repeat outage cannot
-    /// overwrite an unserviced one and cannot send the dig back over a range it already filled (#9352).
-    /// Best-effort: a lost record means a lost backfill opportunity, never wrong data — the live
-    /// path's own WARNING already disclosed the hole.
+    /// Records a clamp-opened Query Store hole for the #2022 backfill worker, under the WORKER's collector_state name. Added to
+    /// the database's pending holes and merged only with one it overlaps, so a repeat outage cannot overwrite an unserviced one
+    /// or send the dig back over a range it already filled (#9352). Best-effort: a lost record is a lost backfill opportunity,
+    /// never wrong data.
     /// </summary>
     internal async Task RecordQueryStoreBackfillHoleAsync(
         int serverId, string databaseName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
@@ -284,9 +266,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// Deletes ONE collector_state key — the backfill worker's retirement path for a serviced or
-    /// expired hole record (#2022). Best-effort like its siblings: a failed delete leaves the row,
-    /// and the worker's scan re-derives the same verdict next tick.
+    /// Deletes ONE collector_state key, the backfill worker's retirement path for a serviced or expired hole record (#2022).
+    /// Best-effort: a failed delete leaves the row and the worker's scan re-derives the same verdict next tick.
     /// </summary>
     public async Task DeleteCollectorStateKeyAsync(
         int serverId, string collectorName, string stateKey, CancellationToken cancellationToken)
@@ -309,65 +290,13 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// Retires one collector's per-database <c>collector_state</c> rows for databases the server no longer
-    /// has (#2188). One statement per (owner, prefix) pair — <c>$1</c> server_id, <c>$2</c> collector_name,
-    /// <c>$3</c> the key prefix, which is also what reconstructs each live database's key for the anti-join.
-    ///
-    /// <para><b>The existence list is <c>database_states</c>, not the collector's enumeration.</b> That is
-    /// the whole design. query_store's enumeration is a heavily FILTERED list — ONLINE only, AG primaries
-    /// only, the excluded-database filter, the vendor-name screen, <c>HAS_DBACCESS</c>, and a per-database
-    /// probe that can fail — so a database missing from one cycle's items is far more often offline,
-    /// excluded or unprobeable than dropped, and pruning on that absence would delete live watermarks on
-    /// exactly the servers that have such databases. <c>database_states</c> is an unfiltered
-    /// <c>SELECT ... FROM sys.databases</c>, so it answers the only question being asked here: does this
-    /// name still exist on the instance.</para>
-    ///
-    /// <para><b>Guarded on the snapshot existing</b> (<c>newest IS NOT NULL</c>): a server that has never
-    /// collected database_states, or whose rows have aged out, produces an empty snapshot, and an unguarded
-    /// anti-join against nothing deletes EVERY row. #8013: the newest <c>collection_time</c> is resolved before
-    /// this statement runs (<see cref="NewestDatabaseStateWindowedProbeSql"/>, then
-    /// <see cref="NewestDatabaseStateFallbackProbeSql"/> when the window is empty) and bound as <c>$4</c>; a null
-    /// result skips the statement for every prefix, so "no snapshot" is "prune nothing" before the store is
-    /// asked to delete. The in-statement guard stays as the same promise, read off the statement itself.
-    /// Resolving the snapshot first is what lets the planner exclude every <c>database_states</c> chunk but the
-    /// one holding it: the correlated form planned a subplan per retained chunk, about 59 ms a call over
-    /// 287,000 calls on a production store.</para>
-    ///
-    /// <para><b>And guarded on the snapshot being NEWER than the state row</b>
-    /// (<c>s.updated_at &lt; snapshot.newest</c>), which is the stronger of the two and the one that makes
-    /// this correct rather than merely usually-correct. Existing is not the same as CURRENT: if
-    /// database_states stops collecting for a server — a per-server schedule change, a failing collector,
-    /// anything — the newest snapshot freezes, and every database created after that instant is missing from
-    /// it while being perfectly alive. Presence alone would prune such a database's watermark on EVERY cycle
-    /// forever, silently paying a full plan-XML refetch each time: the exact cost #2164 exists to remove,
-    /// with a log line confidently calling a live database dropped. A snapshot cannot judge a row written
-    /// after it was taken. This holds regardless of the two collectors' relative cadences, so nothing here
-    /// depends on database_states being scheduled more often than query_store; both stamps are the SERVICE
-    /// clock's naive UTC (<c>collectionTime</c> and <see cref="SaveCollectorStateAsync"/> both read
-    /// <c>DateTime.UtcNow</c>), never the monitored server's. A genuinely dropped database is still pruned:
-    /// its last state write necessarily precedes any snapshot taken after the drop.</para>
-    ///
-    /// <para>The two guards overlap — <c>&lt;</c> against a NULL newest is already NULL, so the freshness
-    /// test alone would cover the empty snapshot. The explicit NULL check stays anyway: "no snapshot prunes
-    /// nothing" is a promise worth reading off the statement instead of deriving from three-valued
-    /// logic.</para>
-    ///
-    /// <para><b>Bounded consequence, either way.</b> Deleting a watermark that should have stayed costs one
-    /// full plan-XML refetch for that database and nothing else — the same conservative path an absent or
-    /// expired watermark already takes (<see cref="QueryStorePlanXmlState.Resolve"/>), which is why racing
-    /// an in-flight cycle is safe: the write-back is an upsert, so a cycle that had already loaded the state
-    /// simply restores the row it is still using, and a row deleted for a genuinely dropped database has no
-    /// cycle to race.</para>
-    ///
-    /// <para><b>Not reached on Azure SQL DB</b>, where <c>DatabaseStateCollector.AppliesTo</c> is false and
-    /// there is therefore no snapshot to check — the guard makes it a no-op rather than a mass delete. Those
-    /// orphans stay (#2191 tracks the Azure arm, including why that path's own database list cannot be used
-    /// as the existence check); the accumulation is bounded to one ~100-byte row per database name ever
-    /// seen.</para>
-    ///
-    /// <para>Best-effort like every sibling here: a failed prune leaves the rows and the next cycle retries.
-    /// Nothing downstream reads them — an orphan is a row nobody asks about, which is why this is hygiene
-    /// rather than a correctness fix.</para>
+    /// Retires a collector's per-database <c>collector_state</c> rows for databases absent from the server (#2188).
+    /// $1 server_id, $2 collector, $3 key prefix, $4 newest <c>database_states</c> collection_time.
+    /// <para>The existence list is <c>database_states</c> (unfiltered <c>sys.databases</c>), not the collector's filtered
+    /// enumeration, where absence usually means offline or excluded.</para>
+    /// <para>Guards: no snapshot prunes nothing (an empty anti-join would delete every row), and the snapshot must be NEWER than
+    /// the state row, else a stalled collector would prune live databases (#2164). <c>$4</c> is resolved first so the planner can
+    /// exclude chunks (#8013). Racing a cycle is safe: a wrong delete costs one plan-XML refetch. No-op on Azure SQL DB (#2191).</para>
     /// </summary>
     internal const string PruneOrphanedDatabaseStateKeysSql = @"
 DELETE FROM collector_state s
@@ -399,27 +328,8 @@ RETURNING s.state_key";
         "SELECT MAX(collection_time) FROM database_states WHERE server_id = $1";
 
     /// <summary>
-    /// The Azure SQL DB variant (#2191): prune every per-database state key that is not the ONE database this
-    /// registration names. <c>$1</c> server_id, <c>$2</c> collector_name, <c>$3</c> key prefix, <c>$4</c> the
-    /// registration's own database.
-    ///
-    /// <para><b>Why this needs no snapshot, and no freshness guard.</b> The on-prem statement anti-joins
-    /// <c>database_states</c> because the question there is "does this name still exist on the instance", and
-    /// it needs the two guards because a SNAPSHOT can be empty or stale. Here there is no snapshot: after
-    /// #2220 a registration that names a database sweeps only that database, so its one legitimate key is
-    /// derivable from the connection string's own catalog — which is current by construction and cannot go
-    /// stale, be empty, or be filtered. That is why #2191 looked unfixable when it was filed and is not now:
-    /// it asked for "an authoritative unfiltered sys.databases read from master, used only on the success
-    /// path", and #2220 removed the need for any master read on this path at all.</para>
-    ///
-    /// <para><b>What it actually deletes, today.</b> Mostly #2220's residue. Before that fix each Azure
-    /// registration swept every sibling database on the logical server and wrote a watermark for each, all
-    /// under its own server_id — so these keys are the state half of that contamination. <c>collector_state</c>
-    /// carries no retention (it is state, not facts), so unlike the collected rows those orphans would
-    /// otherwise persist forever rather than ageing out.</para>
-    ///
-    /// <para>Bounded consequence, exactly as on the on-prem path: deleting a watermark that should have
-    /// stayed costs one full plan-XML refetch for that database and nothing else.</para>
+    /// The Azure SQL DB variant (#2191): prunes every per-database state key but the one database the registration names, $4.
+    /// No snapshot or freshness guard is needed: a named registration sweeps only that database (#2220).
     /// </summary>
     internal const string PruneForeignDatabaseStateKeysSql = @"
 DELETE FROM collector_state s
@@ -430,13 +340,10 @@ AND   s.state_key <> $3 || $4
 RETURNING s.state_key";
 
     /// <summary>
-    /// Runs <see cref="PruneOrphanedDatabaseStateKeysSql"/> for every owner/prefix in the SHARED
-    /// <see cref="QueryStorePerDatabaseState.PrunableKeys"/> — the same set Lite's DuckDB twin
-    /// (<c>RemoteCollectorService.PruneOrphanedQueryStoreDatabaseStateAsync</c>) iterates, so a prefix
-    /// cannot end up pruned on one SKU and orphaning on the other. Once per query_store cycle for one
-    /// server. Separate statements rather than one combined predicate because Npgsql's positional
-    /// parameters cannot span a multi-statement batch, and three narrow deletes down the primary key are
-    /// easier to read than one that ORs three prefixes together.
+    /// Runs <see cref="PruneOrphanedDatabaseStateKeysSql"/> for every owner/prefix in the shared
+    /// <see cref="QueryStorePerDatabaseState.PrunableKeys"/>, the set Lite's twin
+    /// (<c>RemoteCollectorService.PruneOrphanedQueryStoreDatabaseStateAsync</c>) iterates. Once per query_store cycle per server.
+    /// Separate statements because Npgsql's positional parameters cannot span a multi-statement batch.
     /// </summary>
     internal async Task<bool> PruneOrphanedQueryStoreDatabaseStateAsync(int serverId, CancellationToken cancellationToken)
     {
@@ -525,34 +432,10 @@ RETURNING s.state_key";
     }
 
     /// <summary>
-    /// The PostgreSQL arm of the per-database state prune (#3153): retire every key whose database is not
-    /// in the list THIS SWEEP enumerated. <c>$1</c> server_id, <c>$2</c> collector_name, <c>$3</c> key
-    /// prefix, <c>$4</c> the enumerated database names as <c>text[]</c>.
-    ///
-    /// <para><b>Why not <see cref="PruneOrphanedDatabaseStateKeysSql"/>.</b> That one anti-joins
-    /// <c>database_states</c>, which is <c>sys.databases</c> from a SQL Server collector, so it holds no
-    /// rows for a PostgreSQL <c>server_id</c> — and it is guarded by <c>snapshot.newest IS NOT NULL</c>, so
-    /// on this engine it would delete nothing on every cycle forever while looking exactly like a working
-    /// prune. See <see cref="PgPerDatabaseCollectorState"/>.</para>
-    ///
-    /// <para><b>One array parameter, not one per database.</b> A name-per-parameter IN list would put this
-    /// statement on the same parameter budget the cursor splice it is cleaning up already competes for.
-    /// The array binds as one <c>text[]</c> whatever the database count.</para>
-    ///
-    /// <para><b>No pattern matching anywhere in it, which is load-bearing for names.</b>
-    /// <c>starts_with</c> is a plain prefix test and <c>= ANY</c> is equality, so a database name is
-    /// compared as the literal text it is. A <c>LIKE</c>-shaped prune would read <c>_</c> and <c>%</c> in a
-    /// database name as wildcards and keep or delete the wrong row. Verified on PostgreSQL 17 that
-    /// <c>substr(state_key, length(prefix) + 1)</c> recovers the name exactly for a multi-byte name
-    /// (<c>length</c> and <c>substr</c> are both character-based, so they agree), that the comparison is
-    /// case-SENSITIVE as PostgreSQL identifiers are, and that <c>a_b</c> and <c>a%b</c> are matched
-    /// literally rather than as patterns.</para>
-    ///
-    /// <para><b><c>array_length($4, 1) > 0</c> is deliberate redundancy.</b> The caller already refuses to
-    /// prune on an empty enumeration — an empty list is how a login that cannot read <c>pg_database</c>
-    /// presents, and pruning against it would delete every cursor on the server. Repeating the check here
-    /// means a future caller that forgets it gets a no-op instead of a wipe: the failure lands on the side
-    /// that costs re-measurement rather than the side that costs the mechanism.</para>
+    /// The PostgreSQL arm (#3153): retires keys whose database is not in the list THIS sweep enumerated, $4 <c>text[]</c>.
+    /// <para>Not <see cref="PruneOrphanedDatabaseStateKeysSql"/>: <c>database_states</c> has no PostgreSQL rows, so it would
+    /// delete nothing. <c>starts_with</c> and <c>= ANY</c> compare names literally, where <c>LIKE</c> treats <c>_</c> as a
+    /// wildcard. <c>array_length($4, 1) > 0</c> repeats the caller's guard so an empty enumeration cannot wipe state.</para>
     /// </summary>
     internal const string PrunePgPerDatabaseStateKeysSql = @"
 DELETE FROM collector_state s
@@ -564,16 +447,10 @@ AND   NOT (substr(s.state_key, length($3) + 1) = ANY($4))
 RETURNING s.state_key";
 
     /// <summary>
-    /// Prunes <see cref="PgPerDatabaseCollectorState.PrunableKeys"/> entries owned by this definition
-    /// against the database list the cycle actually enumerated (#3153).
-    ///
-    /// <para>Gated on the REGISTRY rather than on a collector name: an entry is what makes a definition
-    /// eligible, so a second per-database PostgreSQL collector needs a registry line and no host edit.
-    /// Every other collector's <c>PrunableKeys</c> lookup misses and this returns without opening a
-    /// connection, so the sweep pays nothing for it.</para>
-    ///
-    /// <para>Best-effort, like its query_store sibling: a failed prune leaves the rows for the next cycle,
-    /// and the splice cap keeps the statement executable in the meantime.</para>
+    /// Prunes <see cref="PgPerDatabaseCollectorState.PrunableKeys"/> entries owned by this definition against the database list
+    /// the cycle actually enumerated (#3153). Gated on the registry, so a second per-database PostgreSQL collector needs a
+    /// registry line and no host edit, and every other collector returns without opening a connection. Best-effort: a failed
+    /// prune leaves the rows for the next cycle.
     /// </summary>
     internal async Task<List<string>> PrunePgPerDatabaseStateAsync(
         int serverId, string collectorName, IReadOnlyList<string> enumeratedDatabases,
@@ -633,17 +510,12 @@ RETURNING s.state_key";
     }
 
     /// <summary>
-    /// The Azure SQL DB arm of the #2188 prune (#2191): retire every per-database state key that does not
-    /// belong to the one database this registration names.
-    ///
-    /// <para>Runs the same shared <see cref="QueryStorePerDatabaseState.PrunableKeys"/> set as the on-prem
-    /// path, so a prefix cannot be pruned on one target type and left orphaning on the other.</para>
+    /// The Azure SQL DB arm of the #2188 prune (#2191): retires state keys not belonging to the registration's database.
+    /// Uses <see cref="QueryStorePerDatabaseState.PrunableKeys"/>.
     /// </summary>
     /// <param name="ownDatabase">
-    /// The registration's own database — the connection string's initial catalog. Callers must only reach
-    /// here when that is non-empty: a registration naming no database (or naming <c>master</c>) is a
-    /// registration of the logical SERVER, whose legitimate database set is everything on it, and pruning
-    /// against a single name there would delete every live watermark it has.
+    /// The connection string's initial catalog, non-empty only: a registration naming none (or <c>master</c>) is the logical
+    /// SERVER, and pruning against one name there would delete every live watermark.
     /// </param>
     internal async Task PruneForeignQueryStoreDatabaseStateAsync(
         int serverId, string ownDatabase, CancellationToken cancellationToken)
@@ -692,10 +564,9 @@ RETURNING s.state_key";
     }
 
     /// <summary>
-    /// The #2022 backfill write entry: the SAME private COPY writer every live path routes through
-    /// (dimension diversion, positional contract, naive-UTC stamp), on its own store connection.
-    /// <paramref name="collectionTime"/> is the slice's BACKDATED ceiling — see QueryStoreBackfill's
-    /// horizon contract for why that is safe only inside the raw tier's window.
+    /// The #2022 backfill write entry: the same private COPY writer every live path routes through, on its own store
+    /// connection. <paramref name="collectionTime"/> is the slice's BACKDATED ceiling, safe only inside the raw tier's window
+    /// (see QueryStoreBackfill's horizon contract).
     /// </summary>
     public async Task<int> WriteBackfillBatchAsync<TRow>(
         ICollectorDefinition<TRow> definition, List<TRow> rows, ServerRuntime server,
@@ -732,18 +603,9 @@ RETURNING s.state_key";
     }
 
     /// <summary>
-    /// Postgres twin of Lite's GetLastCollectedTimeForDatabaseAsync: the newest already-collected
-    /// value for ONE database, for definitions with a PerDatabaseWatermarkColumn (Azure SQL DB
-    /// per-database XE capture, #1535). Null on first run for that database or on failure — the
-    /// caller falls back to the definition's documented window.
-    ///
-    /// <para><paramref name="collectedSince"/> bounds the read on <c>collection_time</c> — the
-    /// PARTITIONING column, so the bound actually prunes chunks (#2344). Null keeps the unbounded
-    /// behaviour, which is correct for any reader whose watermark is NOT clamped; pass
-    /// <see cref="WatermarkPolicy.ReadFloor"/> only from a caller whose value is, and read that method's
-    /// remarks for why the bound provably changes no answer. Unbounded, this is a <c>MAX</c> over a
-    /// non-partitioning column with no time predicate — every chunk in retention, per database, per
-    /// cycle, at a cost that grows with the store rather than the workload.</para>
+    /// The newest collected value for ONE database, for definitions with a PerDatabaseWatermarkColumn (#1535). Null on first run
+    /// or failure. <paramref name="collectedSince"/> bounds <c>collection_time</c> to prune chunks (#2344). Pass
+    /// <see cref="WatermarkPolicy.ReadFloor"/> only when the value is clamped.
     /// </summary>
     public async Task<DateTime?> GetLastCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
@@ -752,13 +614,9 @@ RETURNING s.state_key";
             serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, collectedSince)).Value;
 
     /// <summary>
-    /// The read behind <see cref="GetLastCollectedTimeForDatabaseAsync"/>, plus whether it succeeded: a null
-    /// from a failed read must never be cached as "no rows". The Query Store cache's seed uses its twin,
-    /// <see cref="ReadLastCollectedTimeAndWitnessForDatabaseAsync"/>, which also returns the witness.
-    ///
-    /// <para>The warning a failed read logs names what the caller does with the null: by default the collector's default window, which
-    /// re-collects data already stored. <paramref name="failureSkipsThePass"/> is true for a caller that does not read this pass
-    /// (the report server's catalogs, #1119), whose warning says it skips the catalog for this pass.</para>
+    /// The read behind <see cref="GetLastCollectedTimeForDatabaseAsync"/> plus whether it succeeded: a failed read's null must
+    /// never be cached as "no rows". <paramref name="failureSkipsThePass"/> words the warning for a caller that skips the pass
+    /// (the report server's catalogs, #1119).
     /// </summary>
     internal async Task<(DateTime? Value, bool Succeeded)> ReadLastCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
@@ -882,11 +740,9 @@ RETURNING s.state_key";
 
     /// <summary>
     /// The seed read for the per-database Query Store watermark cache (#4749): the bounded read behind
-    /// <see cref="ReadLastCollectedTimeForDatabaseAsync"/> (same bound, same failure handling), plus the
-    /// witness, the newest <c>collection_time</c> among the rows at the returned value inside the bound. It is
-    /// the row's own stamp and never this read's time, which is an upper bound and would keep serving the
-    /// value after its row left the floor. A null value has a null witness, and a failed read reports
-    /// <c>Succeeded</c> false so a null from it is never cached as "no rows".
+    /// <see cref="ReadLastCollectedTimeForDatabaseAsync"/>, plus the witness, the newest <c>collection_time</c> among the rows at
+    /// the returned value inside the bound. The witness is the row's own stamp, never this read's time, which would keep serving
+    /// the value after its row left the floor. A failed read reports <c>Succeeded</c> false so a null is never cached.
     /// </summary>
     internal async Task<(DateTime? Value, DateTime? Witness, bool Succeeded)> ReadLastCollectedTimeAndWitnessForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
@@ -931,17 +787,9 @@ RETURNING s.state_key";
     }
 
     /// <summary>
-    /// Gets the most recent value of a monotonic bigint identity column from Postgres for incremental
-    /// collection — the numeric twin of <see cref="GetLastCollectedTimeAsync"/> (job_history dedups on
-    /// <c>instance_id</c>, sysjobhistory's IDENTITY bigint). Returns null on first run or if the query
-    /// fails (caller uses its documented first-run/fallback path).
-    ///
-    /// <para>#4197: this was the one of the three server-scoped watermark reads with no bound at all —
-    /// job_history is its only caller, and every cycle scanned every chunk in retention to find one bigint.
-    /// Same probe-then-confirm as the timestamp twins now: bound on <c>collection_time</c> (the
-    /// partitioning column — <c>instance_id</c> does not partition the table, so it cannot prune a chunk)
-    /// to <see cref="WatermarkPolicy.RecentWatermarkWindow"/> first, and fall back to the true unbounded
-    /// <c>MAX</c> only when the probe finds no row.</para>
+    /// The newest monotonic bigint identity value, for incremental collection (job_history dedups on <c>instance_id</c>). Null
+    /// on first run or failure. Probes <see cref="WatermarkPolicy.RecentWatermarkWindow"/> on <c>collection_time</c> first
+    /// (<c>instance_id</c> cannot prune chunks), then the unbounded <c>MAX</c> (#4197).
     /// </summary>
     public async Task<long?> GetLastCollectedInstanceIdAsync(
         int serverId, string tableName, string columnName, CancellationToken cancellationToken)
@@ -1007,10 +855,9 @@ RETURNING s.state_key";
     }
 
     /// <summary>
-    /// Whether a prior SUCCESS row exists in collection_log for this collector+server — the "has collected
-    /// before" signal (<see cref="CollectorContext.HasCollectedBefore"/>), consulted only when the watermark
-    /// is null. Returns false on any failure, which errs toward the all-history first run (correct for a
-    /// genuinely fresh store).
+    /// Whether a prior SUCCESS row exists in collection_log for this collector and server, the "has collected before" signal
+    /// (<see cref="CollectorContext.HasCollectedBefore"/>), consulted only when the watermark is null. Returns false on any
+    /// failure, which errs toward the all-history first run.
     /// </summary>
     public async Task<bool> HasPriorCollectorSuccessAsync(int serverId, string collectorName, CancellationToken cancellationToken)
     {

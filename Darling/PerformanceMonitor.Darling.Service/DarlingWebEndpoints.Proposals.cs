@@ -64,13 +64,12 @@ public static partial class DarlingWebEndpoints
     internal const int ProposalsLimit = 200;
 
     /// <summary>
-    /// Who presses for this request (#7109), from the seat on the server side, never from the request body: the person whose enabled web
-    /// identity is the seat's owner key (<see cref="PersonDirectoryCommands.WebIdentityOf"/>), else an administrator path. A seat with no owner
-    /// key (the shared web token, an older cookie) and a signed-in admin whose key maps to no enabled person are administrator paths. The press
-    /// API checks the grant, open rule 1 and the same person on both presses in its own transaction, so a mapping read here that goes stale
-    /// before the press is caught there. A seat that cannot edit (a viewer-role sign-in) presses only as the enabled person its owner key maps
-    /// to, never as an administrator: a grant gives the approve power to that person whatever the role of the sign-in. Null for a seat that
-    /// cannot press: the reads-only seat, and a viewer-role sign-in that maps to no enabled person.
+    /// Who presses for this request (#7109), from the seat and never the request body: the person whose enabled web identity is
+    /// the seat's owner key (<see cref="PersonDirectoryCommands.WebIdentityOf"/>), else an administrator path. A seat with no owner
+    /// key (the shared token, an older cookie) and a signed-in admin mapping to no enabled person are administrator paths. A seat
+    /// that cannot edit (a viewer-role sign-in) presses only as the enabled person its key maps to, because a grant gives the
+    /// approve power whatever the role. Null for the reads-only seat and for a viewer-role sign-in with no enabled person. The
+    /// press API rechecks the grant and both presses in its own transaction, which catches a stale mapping.
     /// </summary>
     internal static async Task<(ProposalApprover Approver, PersonRow? Person)?> ProposalApproverForSeatAsync(HttpContext context, NpgsqlDataSource people,
         CancellationToken cancellationToken)
@@ -105,19 +104,18 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The proposal page routes (#7109). <c>GET /api/proposals</c> (newest first, <c>?state=</c> narrows) and <c>GET /api/proposals/{id}</c>
-    /// answer the proposals with the press fields of the requesting session: <c>can_press</c>, <c>presses_as</c> (<c>person</c>,
-    /// <c>administrator</c> or null) and <c>press_note</c>. A proposal's statement and every other text in its target, binding and facts pass
-    /// through <paramref name="dataDetail"/>'s masker: with <c>maskLiterals</c> the literals are replaced, with <c>metadataOnly</c> the statement
-    /// is withheld. The agent's reason is free text under the same masker.
-    /// <para><c>POST /api/proposals/{id}/first-press</c> and <c>POST /api/proposals/{id}/confirm</c> call <see cref="ActionProposalPress"/>. They
-    /// run the checks of the other web write routes in the same order before the store is touched: 415 without <c>application/json</c> (a
-    /// cross-site form or plain-text post), 400 for a body that is not a JSON object, 403 unless the request is a signed-in session that may
-    /// edit or a viewer-role sign-in mapped to an enabled person (the host's gate lets a sign-in with an owner key reach exactly these two
-    /// routes, <see cref="DarlingWebSeat.IsProposalPressPath"/>), 403 when the login an admin write would run on cannot decide
-    /// (<see cref="AgentChangeUndo.CanDecideAsync"/>), 503 before the owner connection is published. The body names nothing the press reads: the approver comes from the seat (<see cref="ProposalApproverForSeatAsync"/>). The
-    /// answer is the press result: 200 for <c>first_pressed</c> and <c>run</c>, 404 for an unknown proposal, 409 for <c>superseded</c> and every
-    /// refusal, 502 when the press could not read the server or the write failed or lost its reply.</para>
+    /// The proposal page routes (#7109). <c>GET /api/proposals</c> (newest first, <c>?state=</c> narrows) and
+    /// <c>GET /api/proposals/{id}</c> add <c>can_press</c>, <c>presses_as</c> (<c>person</c>, <c>administrator</c> or null) and
+    /// <c>press_note</c>. Every text in a proposal goes through <paramref name="dataDetail"/>'s masker: literals are replaced
+    /// under <c>maskLiterals</c>, the statement is withheld under <c>metadataOnly</c>.
+    /// <para><c>POST /api/proposals/{id}/first-press</c> and <c>.../confirm</c> call <see cref="ActionProposalPress"/> after these
+    /// checks, in order, before the store is touched: 415 without <c>application/json</c>, 400 for a non-object body, 403 unless
+    /// the session may edit or is a viewer-role sign-in mapped to an enabled person (the host's gate lets exactly these two routes
+    /// through, <see cref="DarlingWebSeat.IsProposalPressPath"/>), 403 when the admin write login cannot decide
+    /// (<see cref="AgentChangeUndo.CanDecideAsync"/>), 503 before the owner connection is published. The approver comes from the
+    /// seat (<see cref="ProposalApproverForSeatAsync"/>), never the body. Results: 200 for <c>first_pressed</c> and <c>run</c>,
+    /// 404 for an unknown proposal, 409 for <c>superseded</c> and every refusal, 502 when the press could not read the server or
+    /// the write failed or lost its reply.</para>
     /// </summary>
     internal static void MapProposals(WebApplication app, NpgsqlDataSource postgres, AgentChangeUndo changes, ILogger logger, StoreOwnerSource? ownerSource,
         McpDataDetail dataDetail, bool managedStore = false, WebAdminArm? adminArm = null)
@@ -375,10 +373,10 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The routes where nobody can approve (#7109): Level 3, approval not <c>off</c> (an unknown word reads as required, as the approval rule
-    /// reads it), no single-person approval, and no enabled person with a sign-in holds <c>approve</c> of any kind on a scope that reaches any
-    /// server of the route. A grant on the fleet reaches every route. A server route is reached by a grant on that server or on a tag it
-    /// carries, a tag route by a grant on that tag or on a server that carries it, and a fleet route by any approve grant.
+    /// The routes where nobody can approve (#7109): Level 3, approval not <c>off</c> (an unknown word reads as required), no single-person
+    /// approval, and no enabled person with a sign-in holds <c>approve</c> on a scope reaching any server of the route. A fleet grant
+    /// reaches every route, a server route is reached by a grant on that server or one of its tags, a tag route by a grant on that tag or
+    /// a server carrying it, and a fleet route by any approve grant.
     /// </summary>
     internal const string NobodyCanApproveRoutesSql = @"
 SELECT r.route_id

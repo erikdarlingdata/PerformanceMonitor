@@ -13,43 +13,28 @@ using System.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// One row of the sparse notification-routes table (#3598, Darling V130 <c>config.config_notification_routes</c>)
-/// as the send path sees it: what it matches, and a destination per channel type — each empty by default,
-/// and empty means "fall through to the parent <c>config_notification</c> row for this channel".
-///
-/// <para><b>Sparse, per channel.</b> The parent row holds one destination per channel TYPE; a route
-/// overrides any subset of them for the alerts it matches and inherits the rest. So a route can point a
-/// family at a second Slack channel and leave PagerDuty exactly as the parent has it, and — because a
-/// non-empty column enables a channel the parent may not have configured at all — the operator can put a
-/// paging channel on the <c>performance</c> route ALONE and leave the parent without one, which is how
-/// "only pages page" is spelled. The converse is not expressible: an empty column inherits, so a route
-/// cannot silence a channel the parent has. That is the issue's stated semantic and the one this shape
-/// carries; a sink sentinel is a later decision.</para>
-///
-/// <para><b>What a route does NOT carry.</b> Proxies, the generic channel's headers and body template,
-/// and PagerDuty's EU-region flag stay on the parent: they describe HOW a channel type is reached, not
-/// WHERE this family lands, and a second Slack webhook on the same network goes through the same proxy.</para>
+/// One row of the sparse notification-routes table (#3598, <c>config.config_notification_routes</c>) as the send path sees it.
+/// An empty destination inherits the parent <c>config_notification</c> row for that channel.
 /// </summary>
-/// <param name="RouteId">The identity key, for the ledger's provenance and the editors' updates.</param>
-/// <param name="MetricMatch">A family name (<see cref="AlertFamily.All"/>, matched case-insensitively) or an
-/// exact metric name, or <c>Analysis: {category}</c> for every analysis finding of one category (#5632), or <c>Analysis: *</c> for every analysis finding (#7999). Exact wins
-/// over category, category over <c>Analysis: *</c>, and that over family, at resolution.</param>
+/// <remarks>
+/// A non-empty column enables a channel the parent may not have, so a paging channel on the <c>performance</c> route alone means
+/// "only pages page". An empty one inherits, so a route cannot silence a parent channel. Proxies, the generic channel's headers and
+/// body template, and PagerDuty's EU-region flag stay on the parent.
+/// <para>A route is limited to one server (<see cref="ScopeServerId"/>) or a tag and its subtree (<see cref="ScopeTagId"/>), never
+/// both. The router reads only <see cref="ExpandedServerIds"/>, which the loader expands with
+/// <see cref="NotificationRouteScopeExpander"/> (#5750).</para>
+/// </remarks>
+/// <param name="RouteId">The identity key, for ledger provenance and editor updates.</param>
+/// <param name="MetricMatch">A family name (<see cref="AlertFamily.All"/>, case-insensitive), an exact metric name,
+/// <c>Analysis: {category}</c> (#5632) or <c>Analysis: *</c> (#7999). Exact beats category, category beats <c>Analysis: *</c>,
+/// which beats family.</param>
 /// <param name="TeamsUrl">Teams incoming-webhook URL, or empty to inherit.</param>
 /// <param name="SlackUrl">Slack incoming-webhook URL, or empty to inherit.</param>
-/// <param name="GenericUrl">The generic JSON-POST endpoint, or empty to inherit. Headers, body template and
-/// proxy come from the parent.</param>
+/// <param name="GenericUrl">The generic JSON-POST endpoint, or empty to inherit.</param>
 /// <param name="PagerDutyRoutingKey">Events API v2 routing key, or empty to inherit.</param>
-/// <param name="SmtpRecipients">Comma-separated recipient list for the email channel, or empty to inherit.
-/// Only a redirect: a recipient list is not an SMTP configuration, so email is delivered only where the
-/// parent's host/from/credentials are set.</param>
-/// <param name="Enabled">A disabled route is skipped at resolution exactly as if it did not exist.</param>
-/// <remarks>
-/// <para><b>Scope (#5750).</b> A route may be limited to one server (<see cref="ScopeServerId"/>) or to a tag and
-/// its whole subtree (<see cref="ScopeTagId"/>); never both. The scope is two init members rather than
-/// positional parameters so every existing construction keeps compiling. The product's loader expands the scope to
-/// <see cref="ExpandedServerIds"/> (with <see cref="NotificationRouteScopeExpander"/>) and the router only reads
-/// that set.</para>
-/// </remarks>
+/// <param name="SmtpRecipients">Comma-separated list, or empty to inherit. Email is delivered only where the parent's host, from and
+/// credentials are set.</param>
+/// <param name="Enabled">A disabled route is skipped at resolution.</param>
 public sealed record NotificationRoute(
     int RouteId,
     string MetricMatch,
@@ -60,12 +45,11 @@ public sealed record NotificationRoute(
     string SmtpRecipients,
     bool Enabled)
 {
-    /// <summary>The webhook channels (by <see cref="NotificationRouter"/> channel name) that are OFF on this route
-    /// because a destination the route set could not be read (#5366). Not a stored column: the reader that could not open
-    /// a saved value sets it. A channel that is off here sends nothing for this route's alerts, and does not fall back
-    /// to the settings row or a less specific route, because the alert would then go somewhere it was not configured to
-    /// go. Null or empty means no channel is off. Email is not among them from either store, because a recipient list is
-    /// not a secret that can fail to be read; the email path still honours the name if a writer sets it (#8246).</summary>
+    /// <summary>Webhook channels (by <see cref="NotificationRouter"/> channel name) that are off on this route because
+    /// a saved destination could not be read (#5366). Not a stored column. An off channel sends nothing for this
+    /// route's alerts and does not fall back to the settings row or a less specific route, since the alert would go
+    /// somewhere it was not configured to go. Email is never listed by either store, but the email path honours the
+    /// name if a writer sets it (#8246).</summary>
     public IReadOnlyCollection<string>? OffChannels { get; init; }
 
     /// <summary>The signing keys of this route's own generic URL (#5998, decision D2): sealed as the store holds them, opened
@@ -123,11 +107,10 @@ public sealed record NotificationRoute(
     /// takes the lowest level among them.</summary>
     public const int AgentLevelAct = 2;
 
-    /// <summary>The agent level that opens Level 3 requests (#5632, step 5): everything Level 2 allows, and, once a server action exists,
-    /// an action on the monitored server. A Level 3 route alone does not allow one: each action also needs that server's own switch
-    /// (off until a person turns it on), the server's remediation login given as an <c>env:</c> or <c>file:</c> reference, and the
-    /// service's <c>agent_actions_enabled</c>. No server action exists yet. A request opened by alerts from several routes takes the
-    /// lowest level among them.</summary>
+    /// <summary>The agent level that opens Level 3 requests (#5632): everything Level 2 allows, plus an action on the
+    /// monitored server. A Level 3 route alone does not allow one: each action also needs that server's own switch,
+    /// its remediation login as an <c>env:</c> or <c>file:</c> reference, and the service's <c>agent_actions_enabled</c>.
+    /// A request opened by alerts from several routes takes the lowest level among them.</summary>
     public const int AgentLevelServerAct = 3;
 
     /// <summary>Default and bounds of <see cref="AgentMaxPerHour"/> (#5632, ruling R6). The store CHECK holds the same bounds.</summary>
@@ -142,11 +125,10 @@ public sealed record NotificationRoute(
     /// <summary>Default and bounds of <see cref="AgentExpiryMinutes"/> (#5632).</summary>
     public const int DefaultAgentExpiryMinutes = 240, MinAgentExpiryMinutes = 15, MaxAgentExpiryMinutes = 1440;
 
-    /// <summary>The agent channel (#5632, store column <c>agent_level</c>): null inherits from a less specific route,
+    /// <summary>The agent channel (#5632, column <c>agent_level</c>): null inherits from a less specific route,
     /// <see cref="AgentLevelOff"/> turns investigations off for the alerts this route matches and stops the lookup, and
-    /// <see cref="AgentLevelInvestigate"/> opens Level 1 investigation requests. Read by
-    /// <see cref="NotificationRouter.ResolveAgent"/> only: it is not a destination, so it never changes where a page
-    /// goes. An init member like the scope, so every existing construction keeps compiling.</summary>
+    /// <see cref="AgentLevelInvestigate"/> opens Level 1 requests. Read by <see cref="NotificationRouter.ResolveAgent"/>
+    /// only: it is not a destination.</summary>
     public int? AgentLevel { get; init; }
 
     /// <summary>The most investigation requests this route opens in an hour (<c>agent_max_per_hour</c>, #5632).
@@ -203,11 +185,9 @@ public sealed record NotificationRoute(
     /// <summary>Whether this route carries a stored scope (#5750).</summary>
     public bool IsScoped => ScopeServerId.HasValue || ScopeTagId.HasValue;
 
-    /// <summary>Whether this route has a well-formed scope that no loader expanded (#5750): it is scoped, not orphaned,
-    /// and <see cref="ExpandedServerIds"/> is null. A loader leaves a scoped route this way when it could not read what the
-    /// expansion needs (Lite: the tag tables), so the route matches nothing even though its server or tag still exists.
-    /// Surfaces that report a route's state (Lite's routes window, its MCP read) show this as "not active", never as
-    /// "OK" or "orphaned".</summary>
+    /// <summary>Whether this route has a well-formed scope that no loader expanded (#5750): scoped, not orphaned, and
+    /// <see cref="ExpandedServerIds"/> is null. A loader leaves it so when it could not read the tag tables (Lite), so
+    /// the route matches nothing. Surfaces show it as "not active", never "OK" or "orphaned".</summary>
     public bool ScopeUnexpanded =>
         IsScoped && !Orphaned && !(ScopeServerId.HasValue && ScopeTagId.HasValue) && ExpandedServerIds is null;
 

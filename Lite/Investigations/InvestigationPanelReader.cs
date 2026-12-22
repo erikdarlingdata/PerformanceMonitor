@@ -64,12 +64,10 @@ internal sealed record InvestigationPanelDetail(
     bool JournalTruncated);
 
 /// <summary>
-/// The read side of Lite's investigations panel (#5904), read-only over <see cref="IInvestigationRequestStore"/>: the list
-/// in the MCP list order (<c>opened_at DESC, request_id</c>, which the store's list read already gives) and, per request,
-/// the same <c>ReportsAnswer</c> the <c>get_investigation_reports</c> tool builds, at <see cref="McpDataDetail.Full"/>.
-/// The panel is the operator's own window, like the Darling web page and the Darling Viewer, so the report, the stored
-/// brief and the journal are shown in full; <c>mcp_data_detail</c> masks agents over MCP only and is never consulted here.
-/// Each call is its own store connection under the store's read rule. Nothing here claims, releases or reports.
+/// The read side of Lite's investigations panel (#5904), read-only over <see cref="IInvestigationRequestStore"/>: the list in the MCP list order
+/// (<c>opened_at DESC, request_id</c>, which the store's list read gives) and, per request, the <c>ReportsAnswer</c> the <c>get_investigation_reports</c>
+/// tool builds, at <see cref="McpDataDetail.Full"/>. The panel is the operator's own window, so <c>mcp_data_detail</c> (which masks agents over MCP only)
+/// is never consulted. Each call is its own store connection. Nothing here claims, releases or reports.
 /// </summary>
 internal sealed class InvestigationPanelReader
 {

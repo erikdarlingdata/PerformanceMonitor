@@ -17,17 +17,14 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One derived value <see cref="ManagedConfFile.Render"/> disagreed with what the file in force already holds
-/// (#4215): the setting, the value the file on disk carries (null when the fresh render drops it), and the
-/// value a fresh render would write (null when the file on disk carries a setting no current formula emits).
+/// One derived value <see cref="ManagedConfFile.Render"/> disagreed with the file in force (#4215): the setting, the file's
+/// value (null when a fresh render drops it), and the fresh render's value (null when no formula emits it).
 /// </summary>
 internal readonly record struct ManagedConfKeyDiff(string Key, string? FileValue, string? RenderedValue);
 
 /// <summary>
-/// What <see cref="DarlingManagedPostgres.WriteManagedConfFile"/> did with <c>darling-managed.conf</c> on one
-/// start (#4215):
-/// whether it wrote a new file, whether the file it found was a hand edit (never overwritten), and — for a hand
-/// edit — the keys where the edit and a fresh render disagree, for the caller to report as an override.
+/// What <see cref="DarlingManagedPostgres.WriteManagedConfFile"/> did with <c>darling-managed.conf</c> (#4215): whether it wrote,
+/// whether it found a hand edit (never overwritten), and the keys where the edit and a fresh render disagree.
 /// </summary>
 internal readonly record struct ManagedConfWriteResult(
     bool Written,
@@ -39,20 +36,9 @@ internal readonly record struct ManagedConfWriteResult(
     ManagedConfFile.RenderInputs? Inputs = null);
 
 /// <summary>
-/// The one service-owned settings file for a managed store (#4215): <c>darling-managed.conf</c>, rendered fresh
-/// on every start from the SAME formulas the v1-v15 <c>postgresql.conf</c> blocks use today, and included from
-/// <c>postgresql.conf</c> rather than appended into it. Nothing here decides WHAT a setting should be — every
-/// value comes from calling <see cref="DarlingManagedPostgres"/>'s existing <c>Build*ConfAppend</c> builders and
-/// reading back what they wrote, so a formula lives in exactly one place. This class owns three things a
-/// per-block append never had to: a single render an operator can diff against a fresh one, a hash that tells
-/// the service whether that file is still what it wrote, and an atomic replace so a running server never opens
-/// a half-written file.
-///
-/// <para><b>Rendering, not deriving.</b> <see cref="RenderBody"/> calls the v1 through v15 builders in the same
-/// order <c>EnsureConfAppended</c> appends them, concatenates their text, and reduces it with
-/// <c>DarlingManagedPostgres.ParseConfText</c> the same way PostgreSQL itself would: last occurrence of a key
-/// wins. That is what "one file replaces fifteen appended blocks" means in code — the REDUCTION is new, no
-/// FORMULA is.</para>
+/// The service-owned settings file for a managed store (#4215), rendered fresh on every start, included from
+/// <c>postgresql.conf</c>, and replaced atomically so a running server never reads a half-written file. Values come
+/// from <see cref="DarlingManagedPostgres"/>'s builders, and as in PostgreSQL the last occurrence of a key wins.
 /// </summary>
 internal static class ManagedConfFile
 {
@@ -92,27 +78,14 @@ internal static class ManagedConfFile
     internal static readonly TimeSpan DefaultReplaceRetryDelay = TimeSpan.FromMilliseconds(50);
 
     /// <summary>
-    /// Every value <see cref="Render"/> needs, gathered by the caller (<c>DarlingManagedPostgres</c>, which
-    /// alone holds the Windows-only readers) so this type and <see cref="Render"/> stay pure and portable: no
-    /// P/Invoke, no file I/O, callable from a plain unit test with literal numbers.
-    ///
-    /// <para><paramref name="InForceMaxWalSizeMb"/> (#5459) is the <c>max_wal_size</c> the file already on disk
-    /// carries, in whole MB, or null when there is no such file, it is a hand edit, or it has no whole-MB figure.
-    /// <see cref="RenderBody"/> keeps that rung while it is still within the verdict tolerance of the free-space
-    /// reading (<see cref="DarlingManagedPostgres.IsWalSizeWithinDriftOf"/>), so a volume standing next to a
-    /// ladder edge does not render a different body from one start to the next. It is an input rather than
-    /// something <see cref="RenderBody"/> reads, to keep the render pure: the same inputs, the same bytes.</para>
-    ///
-    /// <para><paramref name="OperatorPinned"/> (#7370) holds, per <see cref="ManagedOnlyKeys"/> key, the operator's own
-    /// active line above the include in <c>postgresql.conf</c> (<see cref="FindOperatorLinesAboveInclude"/>); null or
-    /// empty when there is none or the caller did not look. <see cref="RenderBody"/> leaves such a key out of the file:
-    /// the include sits at the END of <c>postgresql.conf</c>, so a key written there would override the operator's
-    /// line above it.</para>
-    ///
-    /// <para><paramref name="IsWindowsHost"/> (#11520) is whether the store runs on Windows. <see cref="RenderBody"/> writes the
-    /// autovacuum throttle pair (<see cref="DarlingManagedPostgres.BuildWindowsVacuumTickConfAppend"/>) only then, because only a
-    /// Windows server sleeps a short cost delay a whole timer tick. The caller sets it from <c>OperatingSystem.IsWindows()</c>, so
-    /// this type stays pure and a test renders both platforms.</para>
+    /// Every value <see cref="Render"/> needs, gathered by the caller so rendering stays pure.
+    /// <para><paramref name="InForceMaxWalSizeMb"/> (#5459) is the file's current <c>max_wal_size</c>, null when
+    /// absent or hand edited. It is kept while within drift of the free-space reading so starts do not flip
+    /// bodies.</para>
+    /// <para><paramref name="OperatorPinned"/> (#7370) holds the operator's own line above the include per
+    /// <see cref="ManagedOnlyKeys"/> key. That key is left out, or the include at the END would override the line.</para>
+    /// <para><paramref name="IsWindowsHost"/> (#11520): the autovacuum throttle pair is written only on Windows, where a
+    /// short cost delay sleeps a whole timer tick.</para>
     /// </summary>
     internal readonly record struct RenderInputs(
         int FormulaVersion,
@@ -141,10 +114,8 @@ internal static class ManagedConfFile
     internal readonly record struct ParsedManagedConf(bool IsWellFormed, string? DeclaredHash, string Body);
 
     /// <summary>
-    /// The full file text: the header (formula version, platform, RAM, CPUs, hypertable count, PostgreSQL
-    /// major, data-volume free/total — no timestamp, so two renders of the same inputs are byte-identical),
-    /// the <see cref="BodyHashPrefix"/> line, then the body. Pure: same <paramref name="inputs"/>, same bytes,
-    /// every time.
+    /// The full file text: header, the <see cref="BodyHashPrefix"/> line, then the body. Pure and timestamp-free, so the same
+    /// <paramref name="inputs"/> give the same bytes.
     /// </summary>
     internal static string Render(RenderInputs inputs)
     {
@@ -154,17 +125,9 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// The header alone (#4215 design section 2): a fixed explanation, then one <c>#</c> comment per input,
-    /// then the <see cref="BodyHashPrefix"/> line. No timestamp — the ONLY thing that can change two renders of
-    /// the same inputs is missing here on purpose, because a timestamp would make "byte-identical when nothing
-    /// changed" false on every start.
-    ///
-    /// <para>The two data-volume figures are rounded to the nearest GiB (<see cref="RoundToGiB"/>) for display
-    /// only — <see cref="RenderBody"/> still derives from the EXACT bytes in <paramref name="inputs"/>. Free
-    /// space on the volume holding the data directory moves by a few kilobytes on its own (this very write
-    /// included), and an exact byte count in the header would make two renders that changed nothing PostgreSQL
-    /// cares about differ anyway, defeating "byte-identical when nothing changed" and the hand-edit hash alike.
-    /// </para>
+    /// The header (#4215): explanation, one comment per input, then the <see cref="BodyHashPrefix"/> line. No
+    /// timestamp, and volume figures are rounded to GiB for display (<see cref="RoundToGiB"/>), so unchanged inputs
+    /// render the same text.
     /// </summary>
     internal static string RenderHeader(RenderInputs inputs, string bodyHash)
     {
@@ -195,12 +158,9 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// The body alone: one <c>key = 'value'</c> line per setting the v1 through v18 blocks set today, in the
-    /// order each key is FIRST introduced (v1 before v2 before v3 ...), holding the value each key has LAST —
-    /// exactly what PostgreSQL itself would read from those eighteen blocks appended in order to one file. Every
-    /// value is single-quoted and escaped (<c>DarlingManagedPostgres.EscapeConfValue</c>): PostgreSQL accepts a
-    /// quoted string for a numeric or boolean GUC too, and quoting uniformly means no value's own content (a
-    /// path with a backslash, say) needs a second escaping rule here.
+    /// The body alone: one <c>key = 'value'</c> line per setting of the v1 through v18 blocks, in the order each key is first
+    /// introduced, with the value it has last, as PostgreSQL would read those blocks appended in order. Every value is
+    /// single-quoted and escaped (<c>DarlingManagedPostgres.EscapeConfValue</c>), which PostgreSQL accepts for numeric and boolean GUCs too.
     /// </summary>
     internal static string RenderBody(RenderInputs inputs)
     {
@@ -300,18 +260,9 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Every <see cref="ManagedOnlyKeys"/> key the operator assigns in an active line of <paramref name="postgresqlConf"/>
-    /// ABOVE its managed include (#7370), with the last such line. <c>darling-managed.conf</c> is included at the end
-    /// of <c>postgresql.conf</c> and so overrides every line above it. <see cref="ManagedConfMigration.Rewrite"/>
-    /// (rule 3) moved the lines of the keys that were managed when a store migrated, and its rule 6 makes later runs
-    /// no-ops, so a key that became managed afterwards (<c>random_page_cost</c>) keeps the
-    /// operator's line where it was, and the first render that carries the key would silently win over it. The
-    /// stock <c>#random_page_cost = 4.0</c> line edited in place is the common case.
-    ///
-    /// <para>A line only counts when <see cref="ManagedConfMigration.ClassifyLines(string)"/> finds it outside every
-    /// covered marker block: nothing the product wrote ever counts as an operator line. Empty when the file has no
-    /// working include (a legacy conf, which the migration's rule 3 still moves), and a line below the include is
-    /// not listed, since it already wins.</para>
+    /// Every <see cref="ManagedOnlyKeys"/> key the operator sets above the managed include (#7370), last such line. The
+    /// include at the end overrides them, and migration moved only the keys managed then, so a key managed later would
+    /// silently override the operator. Lines in covered marker blocks or below the include do not count.
     /// </summary>
     internal static IReadOnlyDictionary<string, OperatorPinnedLine> FindOperatorLinesAboveInclude(string postgresqlConf)
     {
@@ -370,10 +321,9 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// The owned keys no legacy <c>postgresql.conf</c> block ever wrote, with the value <see cref="RenderBody"/>
-    /// derives for each: only <c>darling-managed.conf</c> carries them. <see cref="RenderWithValues"/> writes
-    /// that value when the before-snapshot has none, and <see cref="ManagedConfFileSettings.Compare"/> is given
-    /// the same map so Step A's verification accepts exactly that addition and nothing else.
+    /// The owned keys no legacy <c>postgresql.conf</c> block wrote, with the value <see cref="RenderBody"/> derives. Only
+    /// <c>darling-managed.conf</c> carries them. <see cref="RenderWithValues"/> writes that value when the snapshot has none, and
+    /// <see cref="ManagedConfFileSettings.Compare"/> gets the same map so Step A's verification accepts exactly that addition.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> ManagedOnlyKeys =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -386,21 +336,10 @@ internal static class ManagedConfFile
         };
 
     /// <summary>
-    /// Renders <c>darling-managed.conf</c> the way Step A's post-start verification needs (#4336):
-    /// the SAME owned keys and order <see cref="RenderBody"/> would produce for
-    /// <paramref name="inputs"/>, but each owned key's VALUE comes from <paramref name="values"/> — the raw
-    /// text <c>pg_file_settings</c> reports as <c>applied</c> for that key — instead of the freshly derived
-    /// one. An owned key <see cref="RenderBody"/> would have written that is missing from
-    /// <paramref name="values"/> is dropped from the body entirely (it stays at whatever default is already
-    /// in force; Step A never invents a value the snapshot did not report), except a <see cref="ManagedOnlyKeys"/>
-    /// key, which is written at its derived value. <paramref name="extraKeys"/>
-    /// (#4336) carries the keys the rewritten <c>postgresql.conf</c> lost that this render does not own —
-    /// for example v12's <c>min_wal_size</c> when the disk reading is not authoritative this start — each
-    /// written from <paramref name="values"/>'s snapshot value, in the order given, after every owned key;
-    /// a key already written from <paramref name="values"/> above is never duplicated. The header — and
-    /// therefore the body hash — is recomputed from the snapshot-valued body, so a fresh <see cref="Render"/>
-    /// call over the RESULT reports <see cref="IsHandEdited"/> false: this is what Step A itself just wrote, verified, not
-    /// an edit.
+    /// Renders the file for the post-start verification (#4336) with <c>pg_file_settings</c> applied values. An owned key
+    /// missing from <paramref name="values"/> is dropped, except <see cref="ManagedOnlyKeys"/>, which keep the
+    /// derived value. <paramref name="extraKeys"/>
+    /// are keys the rewritten <c>postgresql.conf</c> lost. The hash is recomputed, so the result is not a hand edit.
     /// </summary>
     internal static string RenderWithValues(
         RenderInputs inputs,
@@ -453,10 +392,8 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Reduces builder-appended conf text to one value per key: <paramref name="text"/> parsed with
-    /// <c>DarlingManagedPostgres.ParseConfText</c>, keys kept in FIRST-seen order, values overwritten by every
-    /// later occurrence — exactly "last occurrence wins", read off in the order a person scanning v1 to v15
-    /// would first meet each setting.
+    /// Reduces conf text to one value per key with <c>DarlingManagedPostgres.ParseConfText</c>: keys in first-seen order,
+    /// values from the last occurrence.
     /// </summary>
     private static (List<string> Order, Dictionary<string, string> Values) ReduceToLastOccurrence(string text)
     {
@@ -478,18 +415,15 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// The body's hash, as the text after <see cref="BodyHashPrefix"/>: lower-case hex SHA-256 over the body's
-    /// UTF-8 bytes. Comparing this against what an existing file DECLARES is how <see cref="IsHandEdited"/>
-    /// tells a file this class wrote from one an operator has since edited.
+    /// The body's hash, the text after <see cref="BodyHashPrefix"/>: lower-case hex SHA-256 of the UTF-8 body.
+    /// <see cref="IsHandEdited"/> compares it with the hash the file declares.
     /// </summary>
     internal static string ComputeBodyHash(string body)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
 
     /// <summary>
-    /// Splits an existing <see cref="FileName"/>'s text at its <see cref="BodyHashPrefix"/> line: everything
-    /// after that line is the body the declared hash is supposed to cover. Not well-formed (and the declared
-    /// hash null) when no such line exists — a file from before this design, or one with nothing recognizable
-    /// as ours.
+    /// Splits an existing file's text at its <see cref="BodyHashPrefix"/> line: what follows is the body the declared hash covers.
+    /// Not well-formed, with a null hash, when no such line exists.
     /// </summary>
     internal static ParsedManagedConf ParseExisting(string fileText)
     {
@@ -509,11 +443,8 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// The <c>max_wal_size</c> an existing <see cref="FileName"/> carries, in whole MB (#5459), for
-    /// <see cref="RenderInputs.InForceMaxWalSizeMb"/>. Null for a hand edit (<see cref="IsHandEdited"/>), which
-    /// never has its values carried forward, and for a file with no <c>max_wal_size</c> line or one that is not
-    /// a whole number of megabytes (v4's fixed <c>4GB</c>, which the file carries when no disk reading was
-    /// authoritative).
+    /// The <c>max_wal_size</c> in whole MB of an existing file (#5459), for <see cref="RenderInputs.InForceMaxWalSizeMb"/>. Null for
+    /// a hand edit, and for a file with no such line or one not in whole MB (v4's fixed <c>4GB</c>).
     /// </summary>
     internal static long? ReadInForceMaxWalSizeMb(string existingFileText)
     {
@@ -536,10 +467,8 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Whether an existing <see cref="FileName"/> is no longer what this class rendered (a "hand
-    /// edit"): its body's hash no longer matches what its own header declares. A file with no
-    /// recognizable <see cref="BodyHashPrefix"/> line at all counts as a hand edit too — anything this class did
-    /// not provably just write is never silently overwritten.
+    /// Whether an existing file is no longer what this class rendered: its body hash does not match its header. A file with no
+    /// <see cref="BodyHashPrefix"/> line counts as a hand edit, so nothing not provably written here is overwritten.
     /// </summary>
     internal static bool IsHandEdited(string existingFileText)
     {
@@ -548,16 +477,9 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Whether <see cref="DarlingManagedPostgres.WriteManagedConfFile"/> should replace <paramref
-    /// name="existingText"/> on disk with <paramref name="renderedText"/> (#4215 flake fix). The header
-    /// describes the inputs as of the last time the BODY changed — <c>data-volume-free-gib</c> and the other
-    /// display-only fields in <see cref="RenderHeader"/> can legitimately lag reality between starts, since
-    /// free disk space moves on its own. A header-only difference must never trigger a rewrite: two renders
-    /// whose bodies are byte-identical are the SAME file for this decision, no matter what their headers say.
-    /// Returns <c>false</c> (no rewrite) when there is no existing file to compare — that case writes
-    /// unconditionally and never reaches this helper — or when the existing file is a hand edit (<see
-    /// cref="IsHandEdited"/>; never silently overwritten) or when its BODY already matches the fresh render's
-    /// body byte-for-byte. Pure and portable so a unit test can drive it with literal text.
+    /// Whether <see cref="DarlingManagedPostgres.WriteManagedConfFile"/> should replace <paramref name="existingText"/> with
+    /// <paramref name="renderedText"/> (#4215). Header fields such as <c>data-volume-free-gib</c> lag between starts, so renders
+    /// with identical bodies are the same file. False for a hand edit or a matching body. A missing file writes without this helper.
     /// </summary>
     internal static bool ShouldReplaceManagedConf(string? existingText, string renderedText)
     {
@@ -582,9 +504,8 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Every key where <paramref name="fileBody"/> (what is on disk) and <paramref name="renderedBody"/> (what a
-    /// fresh render would write) disagree — for the hand-edit log line (design step 1) to name each one, rather
-    /// than say only that a difference exists.
+    /// Every key where <paramref name="fileBody"/> (on disk) and <paramref name="renderedBody"/> (a fresh render) disagree,
+    /// so the hand-edit log line can name each one.
     /// </summary>
     internal static IReadOnlyList<ManagedConfKeyDiff> DiffBodyKeys(string fileBody, string renderedBody)
     {
@@ -616,10 +537,8 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Whether <paramref name="postgresqlConfText"/> already carries a working <c>include</c> of
-    /// <see cref="FileName"/> — matched the way PostgreSQL itself would parse the line
-    /// (<c>DarlingManagedPostgres.ParseConfText</c>), not by comparing raw text against
-    /// <see cref="IncludeLine"/>, so a quoting style PostgreSQL also accepts is not reported missing.
+    /// Whether <paramref name="postgresqlConfText"/> carries a working <c>include</c> of <see cref="FileName"/>, parsed as
+    /// PostgreSQL does (<c>DarlingManagedPostgres.ParseConfText</c>) so any quoting it accepts counts.
     /// </summary>
     internal static bool HasManagedInclude(string postgresqlConfText)
     {
@@ -636,12 +555,9 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Writes <paramref name="content"/> to <paramref name="destPath"/> without ever leaving a reader to observe
-    /// a partial file (design step 1): the SAME content goes to <paramref name="destPath"/> + <c>.tmp</c> first,
-    /// flushed to disk, then <see cref="File.Move(string, string, bool)"/> replaces the destination. A sharing
-    /// violation on the move (another handle has <paramref name="destPath"/> open) retries
-    /// <paramref name="maxAttempts"/> times, <paramref name="retryDelay"/> apart, before giving up — the caller
-    /// keeps whatever was already at <paramref name="destPath"/> either way.
+    /// Writes <paramref name="content"/> to <paramref name="destPath"/> so a reader never sees a partial file: to <c>.tmp</c> first,
+    /// flushed, then <see cref="File.Move(string, string, bool)"/>. A sharing violation on the move retries
+    /// <paramref name="maxAttempts"/> times, <paramref name="retryDelay"/> apart. The old file stays if every attempt fails.
     /// </summary>
     internal static bool TryReplaceAtomic(
         string destPath,

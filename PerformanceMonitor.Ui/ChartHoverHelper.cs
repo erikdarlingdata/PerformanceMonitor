@@ -12,16 +12,10 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Adds mouse-hover tooltips to a ScottPlot chart with multiple scatter series.
-/// Shows the series name, value, and timestamp in a popup that follows the mouse.
-/// Uses X-axis (time) proximity for reliable detection on time-series charts.
-///
-/// Also owns the shared <b>click-to-isolate</b> mechanic: clicking a series' built-in legend key
-/// (or its line) dims every other series and auto-fits the Y axis to the clicked one, so a series
-/// that is flat/hidden under the big lines becomes readable; clicking it again (or an empty area)
-/// restores the full view. A re-render (<see cref="Clear"/>) resets isolate. The mechanic lives
-/// here because every dynamic-legend chart in both apps already funnels its series through this
-/// helper, so all charts get it from one change.
+/// Hover tooltips for a ScottPlot chart with several scatter series: series name, value and timestamp in a popup that
+/// follows the mouse, found by X-axis (time) proximity.
+/// Also owns click-to-isolate: clicking a series' legend key (or its line) dims the others and fits the Y axis to it, and
+/// clicking again (or an empty area) restores the view. <see cref="Clear"/> resets isolate.
 /// </summary>
 internal sealed class ChartHoverHelper
 {
@@ -69,25 +63,22 @@ internal sealed class ChartHoverHelper
     private readonly Func<TimeZoneInfo>? _displayZone;
 
     /// <summary>
-    /// Says whether a plotted X is one whose stored wall time names two instants (#4766): the server's repeated
-    /// hour, where the instant the X sits at is only the first of the two and cannot say which pass the data was.
-    /// For such an X the hover words the time without the repeated-hour UTC offset, which would name a pass the data
-    /// never recorded. An X whose stored wall time happens once is an exact instant and keeps its offset. The
-    /// argument is the plotted X as <see cref="DateTime.FromOADate"/> reads it. Only used with a display zone;
-    /// <see cref="Clear"/> sets it back to <c>null</c>, so a predicate never outlives the data it was built for.
+    /// Says whether a plotted X is one whose stored wall time names two instants (#4766): the server's repeated hour.
+    /// For such an X the hover words the time without the UTC offset, which would name a pass the data never recorded.
+    /// The argument is the plotted X as <see cref="DateTime.FromOADate"/> reads it. Only used with a display zone.
+    /// <see cref="Clear"/> sets it to <c>null</c>.
     /// </summary>
     public Func<DateTime, bool>? PlainTimeAt { get; set; }
 
     /// <param name="chart">The chart to attach to.</param>
     /// <param name="unit">The unit printed after a value.</param>
-    /// <param name="enableClickIsolate">Whether a click isolates the series under the cursor.</param>
     /// <param name="displayZone">
     /// Set when the chart plots the UTC instant as X: the hover time is then that instant in the zone, with the
-    /// UTC offset added when the wall time is ambiguous (<see cref="DisplayZone.Format"/>). Read on every hover,
-    /// so a display-mode switch shows on the next move. Leave it out and the hover behaves exactly as it always has.
+    /// UTC offset added when the wall time is ambiguous (<see cref="DisplayZone.Format"/>). Read on every hover.
     /// </param>
-    public ChartHoverHelper(ScottPlot.WPF.WpfPlot chart, string unit, bool enableClickIsolate = true,
-        Func<TimeZoneInfo>? displayZone = null)
+    /// <param name="enableClickIsolate">Whether a click isolates the series under the cursor.</param>
+    public ChartHoverHelper(ScottPlot.WPF.WpfPlot chart, string unit, Func<TimeZoneInfo>? displayZone,
+        bool enableClickIsolate = true)
     {
         _chart = chart;
         _unit = unit;
@@ -183,12 +174,9 @@ internal sealed class ChartHoverHelper
     /// <param name="scatter">The series to hover.</param>
     /// <param name="label">The series' name, the popup's first line.</param>
     /// <param name="pointDetails">
-    /// Optional, keyed by the X a point of <paramref name="scatter"/> is drawn at (#4989): a fourth popup line for the nearest
-    /// point, for a series whose point stands for more than its value (a bucket's maximum drawn over the runs behind it).
-    /// The key is the point's X and not its position in the scatter, because the scatter can hold points the caller never
-    /// gave it (<c>Add.TimeSeries</c> inserts one into every gap), which would put every position after the first gap one
-    /// point out. A point with no entry, such as an inserted one, shows no fourth line. Build the keys from the same X
-    /// values the scatter was built from, so the lookup is exact. Left out, the popup is the three lines it always was.
+    /// Optional (#4989), keyed by the X a point is drawn at: a fourth popup line for the nearest point. The key is X and not
+    /// the position in the scatter, because <c>Add.TimeSeries</c> inserts a point into every gap and would shift every position
+    /// after the first gap. A point with no entry shows no fourth line. Build the keys from the same X values as the scatter.
     /// </param>
     public void Add(ScottPlot.Plottables.Scatter scatter, string label, IReadOnlyDictionary<double, string>? pointDetails = null) =>
         /* Capture the IDENTITY color from the marker fill, NOT scatter.Color: Add runs after
@@ -291,9 +279,8 @@ internal sealed class ChartHoverHelper
     }
 
     /// <summary>
-    /// The popup's text for the mouse at <paramref name="pixel"/> (the chart's own pixel space), or <c>null</c> when no point
-    /// is near enough to say anything. The one place the hover decides what it shows, <c>internal</c> so the tests ask it
-    /// what a hover says without a mouse.
+    /// The popup's text for the mouse at <paramref name="pixel"/> (chart pixel space), or <c>null</c> when no point is near
+    /// enough. <c>internal</c> so tests can ask what a hover says without a mouse.
     /// </summary>
     internal string? HoverTextAt(ScottPlot.Pixel pixel)
     {
@@ -351,10 +338,8 @@ internal sealed class ChartHoverHelper
     }
 
     /// <summary>
-    /// The value line's number, at the precision its magnitude needs: a whole number as "1,234"; ten and over to one
-    /// decimal; one and over to two; under one to its two leading significant digits with trailing zeros dropped, so an
-    /// IO latency of 0.04 ms or a per-minute rate of 0.5 reads as its value and not as "0.0". The current culture's digits and
-    /// separators, as every other number the hover prints.
+    /// The value line's number: a whole number as "1,234", ten and over to one decimal, one and over to two, and under one to
+    /// its two leading significant digits with trailing zeros dropped, so 0.04 ms does not read "0.0". Current culture.
     /// </summary>
     internal static string FormatHoverValue(double y)
     {
@@ -371,9 +356,8 @@ internal sealed class ChartHoverHelper
     }
 
     /// <summary>
-    /// Paints the popup from the theme dictionary: the raised panel behind the text, the border tone around it and the
-    /// foreground for the words, so a theme switch and a per-user color override (#3577) reach the hover as they reach the
-    /// panels around the chart. The stock dark popup is the fallback for an app with no theme dictionary.
+    /// Paints the popup from the theme dictionary so a theme switch and a per-user color override (#3577) reach it.
+    /// The stock dark popup is the fallback for an app with no theme dictionary.
     /// </summary>
     private void PaintPopup()
     {
@@ -439,20 +423,16 @@ internal sealed class ChartHoverHelper
     }
 
     /// <summary>
-    /// The popup's text: the series' <paramref name="label"/>, the value with its <paramref name="unit"/>, the time and,
-    /// when the nearest point has one (<see cref="Add(ScottPlot.Plottables.Scatter, string, IReadOnlyDictionary{double, string}?)"/>),
-    /// its <paramref name="detail"/> line (#4989). Without a detail it is the three lines it always was.
+    /// The popup's text: <paramref name="label"/>, value with <paramref name="unit"/>, time and, when the nearest point has one
+    /// (<see cref="Add(ScottPlot.Plottables.Scatter, string, IReadOnlyDictionary{double, string}?)"/>), its <paramref name="detail"/> (#4989).
     /// </summary>
     internal static string HoverText(string label, string valueFormatted, string unit, string time, string? detail = null) =>
         detail is null ? $"{label}\n{valueFormatted} {unit}\n{time}" : $"{label}\n{valueFormatted} {unit}\n{time}\n{detail}";
 
     /// <summary>
-    /// The time line of a hover for the plotted X <paramref name="plottedX"/>. With no zone, X is the app's
-    /// server-time value and the line is the display-mode conversion of it, as it has always been. With a zone, X
-    /// is the UTC instant: the line is that instant in the zone, and the zone's offset follows it when the wall
-    /// time happens twice. With a zone and <paramref name="plain"/> (the X's stored wall time names two instants,
-    /// <see cref="PlainTimeAt"/>) the line is the same wall time without that offset; without a zone
-    /// <paramref name="plain"/> changes nothing.
+    /// The time line of a hover for the plotted X <paramref name="plottedX"/>. With no zone, X is the app's server-time
+    /// value shown in the display mode. With a zone, X is the UTC instant shown in that zone, with its offset when the wall
+    /// time happens twice. With a zone and <paramref name="plain"/> (<see cref="PlainTimeAt"/>) the offset is left off.
     /// </summary>
     internal static string FormatHoverTime(DateTime plottedX, Func<TimeZoneInfo>? displayZone, bool plain = false)
         => displayZone is null
@@ -479,11 +459,9 @@ internal sealed class ChartHoverHelper
 
     private void OnLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        // The 2nd-down's PreviewMouseLeftButtonDown is marked Handled by Control.HandleDoubleClick, so our
-        // press handler is skipped and _leftPressed is already false on a double-click's terminal up.
-        // Consume the suppress flag (set by OnDoubleClick) BEFORE the _leftPressed gate, or it sticks and
-        // swallows the next genuine click. This flag is the deterministic re-isolate guard; double-click
-        // is the autoscale/restore gesture (SetupChartContextMenu calls Restore()) and must not re-isolate.
+        // Control.HandleDoubleClick marks the 2nd-down's PreviewMouseLeftButtonDown Handled, so _leftPressed is already false
+        // on a double-click's terminal up. Consume the suppress flag (set by OnDoubleClick) BEFORE the _leftPressed gate,
+        // or it sticks and swallows the next click. Double-click is the autoscale/restore gesture and must not re-isolate.
         if (_suppressNextLeftUp) { _suppressNextLeftUp = false; _leftPressed = false; return; }
         if (!_leftPressed) return;
         _leftPressed = false;
@@ -534,11 +512,9 @@ internal sealed class ChartHoverHelper
     }
 
     /// <summary>
-    /// Hit-tests the click against the bottom legend's per-item label/symbol rectangles.
-    /// Returns true when the click is anywhere inside the legend panel (the caller must then NOT
-    /// fall through to the line hit-test); <paramref name="plottable"/> is the matched item's
-    /// plottable (possibly null for a manual legend item, or when the click was in the padding band
-    /// between keys). Returns false when there is no bottom legend or the click is outside it.
+    /// Hit-tests the click against the bottom legend's per-item rectangles. Returns true when the click is anywhere inside
+    /// the legend panel (the caller must then NOT fall through to the line hit-test). <paramref name="plottable"/> is the
+    /// matched item's plottable, null for a manual item or a click in the padding between keys.
     /// Recipe mirrors ScottPlot's own LegendPanel.Render path at 5.1.58.
     /// </summary>
     private bool TryLegendHitTest(ScottPlot.Pixel clickPixel, out ScottPlot.IPlottable? plottable)
@@ -651,11 +627,9 @@ internal sealed class ChartHoverHelper
         _chart.Refresh();
     }
 
-    /// <summary>Returns one series to its captured original look. Fill charts (OrigFillY true) are
-    /// rebuilt by StyleScatter — it regenerates the gradient from the unchanged data. Line-only charts
-    /// (no fill: CollectorDuration / trend charts use MarkerSize 0 and never call StyleScatter) get their
-    /// captured line + marker values written back directly; running StyleScatter on those would wrongly
-    /// add density markers and a fill ribbon they never had.</summary>
+    /// <summary>Returns one series to its captured original look. Fill charts (OrigFillY) are rebuilt by StyleScatter,
+    /// which regenerates the gradient. Line-only charts (MarkerSize 0, never styled by StyleScatter) get their captured
+    /// line and marker values written back, because StyleScatter would add density markers and a fill they never had.</summary>
     internal static void RestoreSeriesVisual(in SeriesEntry e)
     {
         if (e.OrigFillY)

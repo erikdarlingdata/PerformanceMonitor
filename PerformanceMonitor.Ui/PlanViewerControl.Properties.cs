@@ -23,9 +23,8 @@ public partial class PlanViewerControl
     #region Properties Panel
 
     /// <summary>
-    /// One row of the properties panel in WPF terms: the pure <see cref="PropertyRow"/> the
-    /// filter and copy menu work from, plus every control the row occupies (so the filter can
-    /// hide them) and the shared copy menu.
+    /// One row of the properties panel in WPF terms: the <see cref="PropertyRow"/> the filter and copy menu work from, plus
+    /// every control the row occupies (so the filter can hide them) and the shared copy menu.
     /// </summary>
     private sealed class PropertyPanelRow
     {
@@ -44,9 +43,8 @@ public partial class PlanViewerControl
 
     /// <summary>
     /// #8185: how often the optimizer expects <paramref name="node"/> to run, as <see cref="RowEstimateHelper.GetEstimatedExecutions"/>
-    /// counts it: the plan's EstimateExecutions when it carries one, else once plus once per rebind and once per rewind. The
-    /// Properties panel's Est. Executions and Est. Rows All Execs and the arrow tooltip's Estimated Number of Rows for All Executions
-    /// all count it here, so an inner-side spool with 10 rebinds and 990 rewinds reads 1,001 runs on every surface.
+    /// counts it: the plan's EstimateExecutions when present, else once plus once per rebind and per rewind. The Properties
+    /// panel and the arrow tooltip both use it, so every surface agrees.
     /// </summary>
     internal static double EstimatedExecutions(PlanNode node) => RowEstimateHelper.GetEstimatedExecutions(node);
 
@@ -735,7 +733,7 @@ public partial class PlanViewerControl
                         : stat.StatisticsName;
                     var statDetail = $"Modified: {stat.ModificationCount:N0}, Sampled: {stat.SamplingPercent:F1}%";
                     if (!string.IsNullOrEmpty(stat.LastUpdate))
-                        statDetail += $", Updated: {stat.LastUpdate}";
+                        statDetail += $", Updated: {FormatStatisticsUpdate(stat.LastUpdate)}";
                     AddPropertyRow(statLabel, statDetail);
                 }
             }
@@ -948,13 +946,13 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Hides every row whose label and value miss the filter text, and hides a section outright
-    /// once nothing in it is left showing. A section whose own title matches the filter keeps
-    /// all of its rows, so typing a section name jumps to that section rather than emptying it.
+    /// Hides every row whose label and value miss the filter text, and a section once nothing in it shows. A section whose own
+    /// title matches the filter keeps all its rows.
     /// </summary>
     private void ApplyPropertiesFilter()
     {
         var filter = PropertiesFilterBox.Text?.Trim() ?? "";
+        var anySection = false;
 
         foreach (var section in _propertySections)
         {
@@ -969,17 +967,26 @@ public partial class PlanViewerControl
                 if (visible) visibleCount++;
             }
 
-            section.Expander.Visibility = PerformanceMonitor.PlanAnalysis.PropertyRows.SectionVisible(visibleCount)
-                ? Visibility.Visible : Visibility.Collapsed;
+            var sectionVisible = PerformanceMonitor.PlanAnalysis.PropertyRows.SectionVisible(visibleCount);
+            section.Expander.Visibility = sectionVisible ? Visibility.Visible : Visibility.Collapsed;
+            anySection |= sectionVisible;
         }
+
+        // #12746: a filter that hides every section says so instead of leaving the panel blank.
+        PropertiesNoMatchText.Visibility = filter.Length > 0 && !anySection ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
-    /// Moves a section's per-thread numbers out of the flat row list and into one collapsed
-    /// sub-expander, grouped under a small header per metric. Ported from PerformanceStudio's
-    /// Avalonia viewer (dev @ ff7f1d9). The shaping (which metrics to show, in what order, and
-    /// whether the header carries a skew suffix) lives in <see cref="ThreadBreakdown"/> so this
-    /// method only renders what that helper returns.
+    /// A statistics update time as "yyyy-MM-dd HH:mm" on the value's own clock, nothing converted. Text that is no date stays as it is (#12746).
+    /// </summary>
+    private static string FormatStatisticsUpdate(string value) =>
+        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var updated)
+            ? updated.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : value;
+
+    /// <summary>
+    /// Moves a section's per-thread numbers out of the flat row list into one collapsed sub-expander, grouped under a header
+    /// per metric. <see cref="ThreadBreakdown"/> holds the shaping (metrics, order, skew suffix), so this only renders it.
     /// </summary>
     private void AddPerThreadBreakdown(
         PlanNode node,
@@ -1159,8 +1166,7 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Wraps a warning panel built in the body of the section most recently opened by <see cref="AddPropertySection"/>
-    /// (the plan-level and per-operator warning lists, which are prose panels rather than label/value grids) as a
+    /// Wraps a warning panel built in the body of the section most recently opened by <see cref="AddPropertySection"/> as a
     /// filterable, copyable row on that section.
     /// </summary>
     private void RegisterBuiltWarningRow(string header, string body, FrameworkElement panel)
@@ -1179,9 +1185,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Gives a control the row's copy menu ('Copy value' / 'Copy name and value' / 'Copy all
-    /// properties'), replacing the stock read-only TextBox menu (greyed-out Cut/Copy, live Paste
-    /// on data nobody can edit).
+    /// Gives a control the row's copy menu ('Copy value' / 'Copy name and value' / 'Copy all properties'), replacing the
+    /// stock read-only TextBox menu (greyed-out Cut/Copy, live Paste).
     /// </summary>
     private void AttachPropertyRowMenu(FrameworkElement control, PropertyPanelRow entry)
     {
@@ -1210,18 +1215,16 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// The whole panel as plain text, for "Copy all properties": rendered from the row model
-    /// (<see cref="PerformanceMonitor.PlanAnalysis.PropertyRows.BuildPropertiesText"/>), not the
-    /// visual tree, so a code value pastes back out verbatim.
+    /// The whole panel as plain text for "Copy all properties", rendered from the row model
+    /// (<see cref="PerformanceMonitor.PlanAnalysis.PropertyRows.BuildPropertiesText"/>), not the visual tree, so a code value pastes back verbatim.
     /// </summary>
     private string BuildPropertiesText() =>
         PerformanceMonitor.PlanAnalysis.PropertyRows.BuildPropertiesText(
             PropertiesHeader.Text, PropertiesSubHeader.Text, _propertySections.ConvertAll(s => s.Model));
 
     /// <summary>
-    /// Guarded clipboard write for the copy menu, routed through <see cref="ClipboardText.TrySetText"/>
-    /// (the shared bounded-retry guard against transient CLIPBRD_E_CANT_OPEN - see #4582/#4600) instead
-    /// of a bare <see cref="Clipboard.SetText(string)"/>.
+    /// Guarded clipboard write for the copy menu, through <see cref="ClipboardText.TrySetText"/> (bounded retry against
+    /// transient CLIPBRD_E_CANT_OPEN, #4582/#4600) instead of a bare <see cref="Clipboard.SetText(string)"/>.
     /// </summary>
     private static void TrySetClipboardText(string text) => ClipboardText.TrySetText(text ?? "");
 
@@ -1330,12 +1333,9 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Fills the Parameters card: the row grid (Name | Data Type | Compiled | Runtime, columns
-    /// dropped per <see cref="ParameterCard.Columns"/> when nothing carries them), a runtime value
-    /// tinted the warning colour when it looks sniffed, and the annotation lines below the table.
-    /// Ported from PerformanceStudio dev's <c>ShowParameters</c>
-    /// (erikdarlingdata/PerformanceStudio@85492a1); the row/flag/annotation logic itself lives in
-    /// the pure <see cref="ParameterCard"/> so it can be pinned outside WPF.
+    /// Fills the Parameters card: the row grid (columns dropped per <see cref="ParameterCard.Columns"/> when nothing carries
+    /// them), a runtime value tinted the warning colour when it looks sniffed, and the annotation lines below the table.
+    /// The row logic lives in <see cref="ParameterCard"/> so it can be pinned outside WPF.
     /// </summary>
     private void ShowParameters(PlanStatement statement)
     {
@@ -1493,9 +1493,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Whether the cell's text is wider than the width its column gave it, so an ellipsis cuts it. The line is cut the
-    /// moment it is wider than its cell, so the slack is a floating-point epsilon: a tooltip on a cell shown whole only
-    /// repeats the visible text, while a missing one hides a value.
+    /// Whether the cell's text is wider than its column, so an ellipsis cuts it. The slack is a floating-point epsilon: a
+    /// tooltip on a fully shown cell only repeats the visible text, while a missing one hides a value.
     /// </summary>
     private static bool IsTrimmed(TextBlock cell)
     {
@@ -1723,11 +1722,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Fills the Server Context card: the server's name/edition/version, hardware, and instance
-    /// settings, in <see cref="ServerContextCard"/>'s order, or the quiet empty state when no
-    /// <see cref="ServerMetadata"/> has been set. Ported from PerformanceStudio dev's
-    /// <c>ShowServerContext</c> (erikdarlingdata/PerformanceStudio@85492a1); the row logic itself
-    /// lives in the pure <see cref="ServerContextCard"/> so it can be pinned outside WPF.
+    /// Fills the Server Context card in <see cref="ServerContextCard"/>'s order, or the quiet empty state when no
+    /// <see cref="ServerMetadata"/> is set. The row logic lives in <see cref="ServerContextCard"/> so it can be pinned outside WPF.
     /// </summary>
     private void ShowServerContext()
     {

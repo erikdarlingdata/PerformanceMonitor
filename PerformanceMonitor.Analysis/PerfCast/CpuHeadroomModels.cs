@@ -13,11 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// One hour of sampled CPU (#10524): how many of its minutes were sampled, and the mean and 95th percentile of the
-/// sampled minutes' CPU percent. The percentile is the continuous one (linear between ranks), the same as PostgreSQL's
-/// percentile_cont, so an hour aggregated in the store and one built here by <see cref="FromMinutes"/> agree. A feeder
-/// with no mean or 95th percentile for an hour (a rollup row with a null P95, #10546) passes NaN: the engine leaves an
-/// hour with a non-finite value out and counts it in the non_finite_hours assumption.
+/// One hour of sampled CPU (#10524): how many of its minutes were sampled, and the mean and 95th percentile of the sampled minutes'
+/// CPU percent. The percentile is continuous (linear between ranks), as in PostgreSQL's percentile_cont, so a store aggregate and
+/// <see cref="FromMinutes"/> agree. A feeder with no mean or 95th percentile for an hour (a null P95, #10546) passes NaN: the engine
+/// leaves the hour out and counts it in the non_finite_hours assumption.
 /// </summary>
 public sealed record CpuHourSample(DateTime HourUtc, int SampledMinutes, double MeanPercent, double P95Percent)
 {
@@ -67,13 +66,11 @@ public enum LevelShiftChoice
 }
 
 /// <summary>What the CPU projection is asked for (#10524). The clock is passed in as <paramref name="AsOfUtc"/>.
-/// <paramref name="LookbackDays"/> is the length of the window the history was read over, ending at the as-of time: the
-/// lookback weeks are its whole weeks, so a partial hour at either edge of the window falls in the adjacent week.
-/// <paramref name="ClockCaptures"/> are the server's clock captures over the window (the newest before it and every one
-/// inside it, #10588). With an offset among them the hours are keyed on the server's local clock, and with none (or null)
-/// they are keyed on UTC.
-/// <paramref name="AllowQuiet"/> false turns the quiet answer off (#10531): the projection is never quiet and keeps every hour, as a saved
-/// projection needs its hours to be checked and a tripped guardrail needs its hours to show the 95% band.</summary>
+/// <paramref name="LookbackDays"/> is the length of the window the history was read over, ending at the as-of time. The lookback weeks
+/// are its whole weeks, so a partial hour at either edge falls in the adjacent week. <paramref name="ClockCaptures"/> are the server's
+/// clock captures over the window (the newest before it and every one inside it, #10588). With an offset among them the hours are
+/// keyed on the server's local clock, else on UTC. <paramref name="AllowQuiet"/> false turns the quiet answer off (#10531): the
+/// projection keeps every hour, as a saved projection needs its hours checked and a tripped guardrail needs the 95% band.</summary>
 public sealed record CpuProjectionRequest(
     IReadOnlyList<CpuHourSample> CpuHours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -90,9 +87,9 @@ public sealed record CpuProjectionRequest(
     CpuLoadLabel? LoadLabel = null);
 
 /// <summary>
-/// How the queries multiplier's sentences name the load in <see cref="CpuProjectionRequest.LoadHours"/> (#10528). <paramref name="Load"/>
-/// names it in a sentence ("batch requests"), <paramref name="Unit"/> names a value of it ("batch requests/sec") and
-/// <paramref name="PerUnit"/> one unit of it ("batch request/sec"). A request with no label is read as <see cref="BatchRequests"/>.
+/// How the queries multiplier's sentences name the load in <see cref="CpuProjectionRequest.LoadHours"/> (#10528).
+/// <paramref name="Load"/> names it in a sentence, <paramref name="Unit"/> names a value of it and <paramref name="PerUnit"/> one unit.
+/// A request with no label is read as <see cref="BatchRequests"/>.
 /// </summary>
 public sealed record CpuLoadLabel(string Load, string Unit, string PerUnit)
 {
@@ -127,9 +124,9 @@ public sealed record CpuProjectionHour(
 public sealed record CpuCountChange(DateTime ChangedAtUtc, int From, int To);
 
 /// <summary>
-/// A step in the daily level inside the lookback with no CPU count change (#10524). <paramref name="EndUtc"/> is null
-/// while the step runs to the end of the lookback. <paramref name="LevelOutside"/> and <paramref name="LevelInside"/> are
-/// the mean daily CPU level of the counted days outside and inside the step, as measured.
+/// A step in the daily level inside the lookback with no CPU count change (#10524). <paramref name="EndUtc"/> is null while the step
+/// runs to the end of the lookback. <paramref name="LevelOutside"/> and <paramref name="LevelInside"/> are the measured mean daily CPU
+/// level of the counted days outside and inside the step.
 /// </summary>
 public sealed record CpuLevelStep(
     DateTime StartUtc,
@@ -140,14 +137,12 @@ public sealed record CpuLevelStep(
     string Sentence);
 
 /// <summary>
-/// The per-server queries multiplier check (#10524): the hourly mean CPU fitted against Batch Requests/sec on the quieter
-/// 80% of hours by load, judged on the busiest 20%. <paramref name="Slope"/> moves the projected mean, which is held at or
-/// under the projected 95th percentile. <paramref name="P95Slope"/> moves the projected 95th percentile and its band: the
-/// 95th percentile's own slope when its fit passes the same check (<paramref name="P95FitHolds"/>), else the larger of that
-/// slope and <paramref name="Slope"/>. With <paramref name="P95FitHolds"/> false there is no reach with growth, no date
-/// from growth and no quiet answer past today's queries, and below 1x the 95th percentile and its band do not move (#10796).
-/// <paramref name="P95FitFailure"/> names which part of that fit's check failed (#10852), and is None when it holds or the check did
-/// not run.
+/// The queries multiplier check (#10524): hourly mean CPU fitted against Batch Requests/sec on the quieter hours, judged on the busiest.
+/// <paramref name="Slope"/> moves the projected mean, held at or under the projected 95th percentile. <paramref name="P95Slope"/> moves the
+/// 95th percentile and its band: its own fit's slope when that passes (<paramref name="P95FitHolds"/>), else the larger of it and
+/// <paramref name="Slope"/>. When false there is no reach or date from growth, no quiet answer past today's queries, and below 1x the 95th
+/// percentile and band do not move (#10796). <paramref name="P95FitFailure"/> names the failed part (#10852), None when it holds or did not
+/// run.
 /// </summary>
 public sealed record QueriesMultiplierCheck(
     bool Passed,
@@ -165,8 +160,8 @@ public sealed record QueriesMultiplierCheck(
 
 /// <summary>
 /// Which part of the hourly 95th percentile's own fit check failed (#10852): <see cref="Slope"/> when its slope against the load is not
-/// above 0, <see cref="BusiestHours"/> when its error on the busiest 20% passes the limit times its floored in-sample error, <see cref="Both"/>
-/// when both fail. <see cref="P95FitFailureWords.Words"/> gives the reason phrase every weak fit sentence uses.
+/// above 0, <see cref="BusiestHours"/> when its error on the busiest 20% passes the limit times its floored in-sample error,
+/// <see cref="Both"/> when both fail. <see cref="P95FitFailureWords.Words"/> gives the reason phrase.
 /// </summary>
 public enum P95FitFailure
 {
@@ -200,20 +195,16 @@ public static class P95FitFailureWords
 }
 
 /// <summary>
-/// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> is set, and the rest is empty apart from
-/// <paramref name="Summary"/> (state NoData), when the history holds no hour to project from. The summary's today's use
-/// is the highest hourly 95th percentile in the 24 hours before the request's as-of time, in percent of today's CPUs,
-/// null with a today_use assumption when those hours hold no counted hour. <paramref name="Hours"/> is empty on a quiet
-/// answer, which carries only its sentence. <paramref name="QueriesMultiplierApplied"/> is the requested multiplier
+/// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> set means no hour to project from, and only
+/// <paramref name="Summary"/> (state NoData) is filled. The summary's today's use is the highest hourly 95th percentile in the 24 hours
+/// before as-of, in percent of today's CPUs, null (with a today_use assumption) with no counted hour.
+/// <paramref name="Hours"/> is empty on a quiet answer. <paramref name="QueriesMultiplierApplied"/> is the request
 /// clamped to the highest offered when the check passes, else 1. <paramref name="ProjectedWeeklyPeak"/> is the highest
-/// projected hourly 95th percentile over the lookahead's hours at it, to 2 places, the same multiplier as <paramref name="Hours"/> and the
-/// peak in the headroom sentence. <see cref="UnroundedPeakPercent"/> and <see cref="UnroundedTodayPeakPercent"/> are the same peak unrounded,
-/// at that multiplier and at today's queries.
-/// <paramref name="BandMeasured"/> is false when the history is too thin for a band (or there is no projection): the
-/// band fields of <paramref name="Hours"/> then equal the projection and carry no measured spread, so a consumer shows
-/// no band.
-/// <paramref name="CpuCountChanges"/> lists at most <see cref="CpuHeadroomEngine.MaxCpuCountChangesListed"/> changes, the first and
-/// the newest, and <see cref="CpuCountChangesLeftOut"/> counts the rest (#10640).
+/// projected hourly 95th percentile over the lookahead at that multiplier, rounded. <see cref="UnroundedPeakPercent"/>
+/// and <see cref="UnroundedTodayPeakPercent"/> are unrounded, at that multiplier and at today's queries. With
+/// <paramref name="BandMeasured"/> false (history too thin) the band fields of <paramref name="Hours"/> equal the
+/// projection and a consumer shows no band. <paramref name="CpuCountChanges"/> lists the first and newest changes, up
+/// to <see cref="CpuHeadroomEngine.MaxCpuCountChangesListed"/>, and <see cref="CpuCountChangesLeftOut"/> counts the rest (#10640).
 /// </summary>
 public sealed record CpuProjection(
     string? NoProjectionReason,
@@ -231,8 +222,8 @@ public sealed record CpuProjection(
 {
     /// <summary>
     /// The lookahead hours the headroom was judged on (#10533), unrounded, so the first at or over the limit is the headroom's
-    /// reached_at_utc: at today's queries on ReachedAtToday, at the multiplier applied when a reach with growth carries a date, and at
-    /// today's queries otherwise, where no hour reaches the limit. Every hour, also on a quiet answer. Empty with no projection.
+    /// reached_at_utc: at the multiplier applied when a reach with growth carries a date, else at today's queries. Every hour, also on a
+    /// quiet answer. Empty with no projection.
     /// </summary>
     public IReadOnlyList<CeilingHour> HeadroomHours { get; init; } = [];
 

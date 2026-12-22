@@ -15,10 +15,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// What the viewer stores for the webhook values (#5366): the Teams, Slack and generic URLs, the PagerDuty routing key and the
-/// generic headers, on the notification settings row and on each route. A saved value is sealed to the service's key for its
-/// slot, row, proxy and (for the headers) generic URL, and is shown back blank. A box left blank keeps the saved value;
-/// a box that holds <see cref="ClearMarker"/> removes it; any other text is the new value and is sealed. A value saved before
-/// sealing existed is shown as it was saved, and a save seals it.
+/// generic headers, on the notification settings row and on each route. A saved value is sealed and shown back blank. A blank box
+/// keeps it, a box holding <see cref="ClearMarker"/> removes it, and any other text is sealed as the new value.
 /// </summary>
 public static class ViewerWebhookSealing
 {
@@ -69,8 +67,7 @@ public static class ViewerWebhookSealing
 
     /// <summary>
     /// Whether saving <paramref name="row"/> over <paramref name="stored"/> changes the proxy of a channel for which some route
-    /// holds a sealed value (#5366). A route value is bound to its channel's proxy on the settings row, so it stops opening
-    /// when that proxy changes. A legacy plaintext route value is not bound to anything and is not counted.
+    /// holds a sealed value (#5366). A route value is bound to its channel's proxy, so it stops opening when that proxy changes.
     /// </summary>
     public static bool RouteValuesNeedEnteringAgain(NotificationRow? stored, NotificationRow row, IEnumerable<NotificationRouteRow> routes)
     {
@@ -118,9 +115,8 @@ public static class ViewerWebhookSealing
         || NeedsKey(row.GenericUrl, stored?.GenericUrl) || NeedsKey(row.PagerDutyRoutingKey, stored?.PagerDutyRoutingKey);
 
     /// <summary>
-    /// Replaces the webhook values on the settings row with what is stored: kept sealed text, a new sealed value, or empty.
-    /// Run after <see cref="CarryKept"/> has been applied to each box. Throws <see cref="ViewerPasswordRefusedException"/> with
-    /// a sentence that names the value, or the reason no value can be sealed (<paramref name="refusal"/>).
+    /// Replaces the webhook values on the settings row with what is stored: kept sealed text, a new sealed value, or empty. Run after
+    /// <see cref="CarryKept"/>. Throws <see cref="ViewerPasswordRefusedException"/> naming the value, or the reason none can be sealed (<paramref name="refusal"/>).
     /// </summary>
     public static void ResolveSettingsRow(NotificationRow row, NotificationRow? stored, ViewerPasswordSealer? sealer, string? refusal)
     {

@@ -16,37 +16,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V326 (#10025): drops the foreign key from each payload dimension's stamp table (<see cref="PayloadDimensionSeen"/>) to its
-/// dimension table. V298 creates the key and V326 drops it, so a fresh store makes it and removes it in the same ladder, and
-/// V298's text stays as it shipped. The stamp table keeps its primary key and its <c>last_seen</c> index.
-///
-/// <para><b>What the key costs.</b> A foreign key, cascading or not, runs one statement per deleted dimension row that looks
-/// the digest up in the stamp table's primary key. Digests are random, and on a large store that index does not stay in
-/// memory, so each lookup is a random leaf read, and those reads are most of a dimension GC batch's delete time. The GC
-/// already holds the heap position of every stamp it judged, so it deletes the stamps of the rows it deleted by position, in
-/// the same statement (<see cref="PayloadDimensions.CursoredDeleteSql"/>), and nothing needs the key.</para>
-///
-/// <para><b>What holds without it.</b> The dimension GC is the only statement that deletes a dimension row. A stamp can be
-/// left with no dimension row by a delete that is not the GC's (an operator's, an older build's after a rollback), and the
-/// GC deletes such a stamp once it is behind the cutoff. A dimension row with no stamp is given one by the adopt step, as
-/// before.</para>
-///
-/// <para><b>Short locks, and it gives way.</b> <c>DROP CONSTRAINT</c> takes <c>ACCESS EXCLUSIVE</c> on the stamp table and
-/// on the dimension table for an instant, and every reader and writer of either queues behind a drop that waits. So the rung
-/// waits at most <see cref="LockTimeoutSeconds"/> for each lock: at that bound it fails with <c>55P03</c>, its transaction
-/// rolls back, the sessions it queued go on, and the start's retry runs the rung again. No rows move, and a second run finds
-/// no constraint and does nothing.</para>
-///
-/// <para><b>The service re-asserts the drop on each start.</b> The rung runs once, so a store stamped V326 that holds a key
-/// again (an operator who put it back for an older build, then upgraded again) would keep it, the GC would pay for it on
-/// every deleted row, and the viewer, which reads the keys' absence as the V326 mark, would read that store as V325.
-/// <see cref="PgMigrations.MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/> calls <see cref="ReassertAsync"/>
-/// after the ladder on every start. It reads the catalog first and takes no lock while the keys are absent.</para>
-///
-/// <para><b>An older build against this store.</b> A build from V298 to V325 relies on the key to remove the stamp of each
-/// dimension row its GC deletes. Without the key those stamps stay, behind the cutoff, and its GC looks each of them up in
-/// the dimension again at the start of every pass. <c>docs/darling/admin.md</c> says what to do before rolling back past
-/// this rung. A build older than V298 never reads the stamp tables.</para>
+/// V326 (#10025): drops each payload dimension stamp table's (<see cref="PayloadDimensionSeen"/>) foreign key, which costs a
+/// primary-key lookup per deleted row, and the GC already deletes the stamps (<see cref="PayloadDimensions.CursoredDeleteSql"/>).
+/// <para><c>DROP CONSTRAINT</c> takes <c>ACCESS EXCLUSIVE</c>, so it waits at most <see cref="LockTimeoutSeconds"/> per lock,
+/// fails <c>55P03</c>, rolls back and is retried at start.</para>
+/// <para><see cref="PgMigrations.MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/> calls <see cref="ReassertAsync"/>
+/// every start: the viewer reads the keys' absence as the V326 mark, and an operator may have restored one.</para>
+/// <para>V298 to V325 builds need the key to remove stamps: see <c>docs/darling/admin.md</c> before rolling back.</para>
 /// </summary>
 public static class PayloadDimensionSeenForeignKeyDrop
 {
@@ -71,9 +47,8 @@ public static class PayloadDimensionSeenForeignKeyDrop
     private const string PlanKey = PayloadDimensions.QueryPlanDimTable + "_seen_dim_fkey";
 
     /// <summary>
-    /// The drops alone, one per dimension, the text's first. <c>IF EXISTS</c> twice, so a store with no stamp table or no key does
-    /// nothing. The names are <see cref="PayloadDimensionSeen.TableName"/> and <see cref="PayloadDimensionSeen.ForeignKeyName"/>
-    /// of each of <see cref="PayloadDimensions.DimTables"/>, written as constants so the viewer's probe can be one.
+    /// The drops alone, one per dimension. <c>IF EXISTS</c> twice, so a store with no stamp table or no key does nothing.
+    /// Written as constants so the viewer's probe can be one.
     /// </summary>
     public const string DropSql =
         "ALTER TABLE IF EXISTS " + TextSeen + " DROP CONSTRAINT IF EXISTS " + TextKey + ";\n"
@@ -105,10 +80,8 @@ public static class PayloadDimensionSeenForeignKeyDrop
         "to_regclass('" + TextSeen + "') IS NOT NULL AND to_regclass('" + PlanSeen + "') IS NOT NULL AND NOT " + ForeignKeyPresent;
 
     /// <summary>
-    /// Drops the keys when a stamp table holds one, with <see cref="MigrationSql"/>, in its own transaction. Returns true when it
-    /// dropped a key and false when none was there or the drop failed. A failure (a lock timeout, an owner-only privilege, a
-    /// read-only session) is logged as a warning that carries the statements to run by hand and never fails the start, and the
-    /// transaction rolls back, so the connection is clean for the caller.
+    /// Drops the keys when a stamp table holds one, in its own transaction. Returns true when it dropped a key. A failure (lock timeout,
+    /// owner-only privilege, read-only session) logs a warning with the statements to run by hand and never fails the start.
     /// </summary>
     public static async Task<bool> ReassertAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {

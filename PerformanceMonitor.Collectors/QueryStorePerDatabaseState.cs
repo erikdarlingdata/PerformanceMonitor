@@ -11,36 +11,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Every <c>collector_state</c> key query_store owns that is keyed by DATABASE NAME (#2188) — the set both
-/// hosts prune when a database is dropped or renamed.
-///
-/// <para>Nothing ever retired these. The #2022/#2058 backfill worker writes <c>done:</c> and <c>hole:</c>,
-/// and while the worker deletes a hole when it SERVICES or expires it, a dropped database will never
-/// service one — its hole can never be dug and its tail can never drain. <c>collector_state</c> is a keyed
-/// registry rather than a hypertable (pinned by <c>CollectorStateContractTests</c>), so no retention policy
-/// caught them either. (The #2164 <c>planwm:</c> and #2150 <c>textwm:</c> watermarks were members of this
-/// list until #2312 retired the watermarks themselves — the fetches are activity-driven now, the store is
-/// the watermark, and V77 deleted the orphaned rows once.)</para>
-///
-/// <para><b>Shared rather than one list per host</b>, which is the whole reason this file exists. The two
-/// stores prune with different dialects (Postgres anti-join, DuckDB <c>NOT IN</c>) and the SKUs write
-/// different subsets. A per-host list would make a new prefix a two-place edit whose omission fails
-/// nothing: the rows would simply orphan on one SKU, invisibly, which is the drift this product keeps
-/// paying for. Both hosts iterate THIS, so a prefix is pruned everywhere or nowhere — a no-op delete on
-/// the SKU that never writes a prefix is the cheap price of that guarantee.</para>
-///
-/// <para>Membership is a real decision, not a listing of every key: a key must be
-/// <c>&lt;prefix&gt;&lt;databaseName&gt;</c>, because both prunes reconstruct it that way to test it against
-/// the live database list. A server-scoped key added here would match no database and be deleted on every
-/// cycle — see <see cref="NotKeyedByDatabase"/>, which records the keys deliberately left out so the
-/// distinction is written down rather than rediscovered.</para>
+/// Every <c>collector_state</c> key query_store keys by database name (#2188), pruned by both hosts when a database is dropped or renamed.
+/// One shared list, because with a list per host a missed prefix fails nothing. A key must be <c>&lt;prefix&gt;&lt;databaseName&gt;</c>, as
+/// both prunes rebuild it that way: a server-scoped key here is deleted every cycle (see <see cref="NotKeyedByDatabase"/>).
 /// </summary>
 public static class QueryStorePerDatabaseState
 {
     /// <summary>
-    /// The (state owner, key prefix) pairs to prune, in the order the hosts run them. Owner and prefix
-    /// travel together because a prefix pruned under the wrong <c>collector_name</c> silently deletes
-    /// nothing, which is indistinguishable from having nothing to prune.
+    /// The (state owner, key prefix) pairs to prune, in the order the hosts run them. Owner and prefix travel together
+    /// because a prefix pruned under the wrong <c>collector_name</c> silently deletes nothing.
     /// </summary>
     public static readonly IReadOnlyList<(string Owner, string Prefix)> PrunableKeys = new[]
     {
@@ -58,17 +37,10 @@ public static class QueryStorePerDatabaseState
     };
 
     /// <summary>
-    /// Key prefixes the collectors declare that are deliberately NOT pruned, because a prune cannot rebuild their
-    /// keys as <c>&lt;prefix&gt;&lt;databaseName&gt;</c>. The drift guard demands that every declared
-    /// <c>*KeyPrefix</c> appear in one list or the other, so a new server-scoped key is a deliberate entry
-    /// here rather than a test failure whose obvious "fix" is to add it to <see cref="PrunableKeys"/> and
-    /// have it deleted every cycle.
-    ///
-    /// <para>One member today: <see cref="LegacyLongQuerySession.StateKeyPrefix"/> (#4961), the record that the
-    /// long-query session older versions shared between installs was dropped once. The record for server scope is
-    /// the bare prefix, so a prune that rebuilds keys as prefix + database name would delete it every cycle, and the
-    /// one-time drop would run again each time. An Azure SQL Database's record is one row per database name, and is
-    /// kept.</para>
+    /// Key prefixes deliberately NOT pruned, as their keys are not <c>&lt;prefix&gt;&lt;databaseName&gt;</c>. Every <c>*KeyPrefix</c> must
+    /// be in one list. <see cref="LegacyLongQuerySession.StateKeyPrefix"/> (#4961) records the one-time long-query
+    /// session drop: its server-scope record is
+    /// the bare prefix, so a prune would delete it and rerun the drop. Azure SQL Database records are per database and are kept.
     /// </summary>
     public static readonly IReadOnlyList<string> NotKeyedByDatabase = new[]
     {

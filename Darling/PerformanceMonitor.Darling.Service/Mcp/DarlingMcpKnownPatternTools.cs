@@ -24,10 +24,9 @@ using PerformanceMonitor.Common.KnownPatterns;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6334: <c>get_known_patterns</c>, the read of the operator's known-pattern entries (<c>config.config_known_patterns</c>), and the
-/// shared way <c>get_alert_history</c> adds the matching entries to each of its rows. Both read through <see cref="PgKnownPatternStore"/>
-/// and match with <see cref="KnownPatternMatcher"/>. The entries are written in the web admin, the Viewer, or by the admin write tools
-/// in <see cref="DarlingMcpKnownPatternWriteTools"/> (#6398).
+/// #6334: <c>get_known_patterns</c>, the read of the operator's known-pattern entries (<c>config.config_known_patterns</c>),
+/// and the shared way <c>get_alert_history</c> adds matching entries to each row. Both use <see cref="PgKnownPatternStore"/>
+/// and <see cref="KnownPatternMatcher"/>. Writes: <see cref="DarlingMcpKnownPatternWriteTools"/> (#6398).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpKnownPatternTools
@@ -90,11 +89,10 @@ public sealed class DarlingMcpKnownPatternTools
     }
 
     /// <summary>
-    /// The <c>get_known_patterns</c> reply for <paramref name="list"/>, cut to <see cref="McpResponseBudget.DefaultBytes"/> with the house
-    /// fields (<c>truncated</c>, <c>budget_note</c>; entries are left off the end, never trimmed). Each note is operator-written free text,
-    /// so it passes <paramref name="masker"/>'s free-text rule here (its literals replaced under <c>maskLiterals</c>, withheld under
-    /// <c>metadataOnly</c>); <c>created_by</c> and <c>updated_by</c> are masked as logins by the host's key-name filter. The key list cannot take <c>note</c>:
-    /// many tools use that key for fixed text.
+    /// The <c>get_known_patterns</c> reply for <paramref name="list"/>, cut to <see cref="McpResponseBudget.DefaultBytes"/>
+    /// (entries are left off the end, never trimmed). Each note is operator-written free text, so it passes
+    /// <paramref name="masker"/>'s free-text rule here. The host's key-name filter cannot take <c>note</c>: many tools use
+    /// that key for fixed text.
     /// </summary>
     internal static string Reply(IReadOnlyList<KnownPattern> list, DateTime now, McpDataDetailMasker masker)
     {
@@ -109,10 +107,10 @@ public sealed class DarlingMcpKnownPatternTools
             /* #11269: the note is prose, masked as prose so a possessive does not become a quoted string. */
             note = masker.FreeProse(e.Note),
             created_by = e.CreatedBy,
-            created_at_utc = e.CreatedAtUtc.ToString("o", CultureInfo.InvariantCulture),
+            created_at_utc = McpHelpers.FormatUtcInstant(e.CreatedAtUtc),
             updated_by = e.UpdatedBy,
-            updated_at_utc = e.UpdatedAtUtc?.ToString("o", CultureInfo.InvariantCulture),
-            expires_at_utc = e.ExpiresAtUtc?.ToString("o", CultureInfo.InvariantCulture),
+            updated_at_utc = McpHelpers.FormatUtcInstant(e.UpdatedAtUtc),
+            expires_at_utc = McpHelpers.FormatUtcInstant(e.ExpiresAtUtc),
             expired = e.ExpiresAtUtc is { } x && DateTime.SpecifyKind(x, DateTimeKind.Utc) <= now,
         }).ToList();
 

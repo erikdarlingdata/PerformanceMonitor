@@ -18,6 +18,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Darling.Storage;
@@ -28,16 +29,10 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The query tag RULE tools (#5982, wave 2 of #5971): create, update, delete, list and test the rules that tag new queries as they
-/// appear. The three writes are served only with <c>mcp.allowWrites</c> and a token, like the server-tag tools (see
-/// <see cref="DarlingMcpWritePolicy"/>); the two reads are ordinary reads.
-///
-/// <para><b>One matcher.</b> A rule is validated by <see cref="QueryTagRuleValidator"/> and applied by
-/// <see cref="QueryTagResolver"/>, the same code the map builder runs. <c>test_query_tag_rule</c> hands the stored sightings to that
-/// resolver and reports what it returns; there is no second matcher here.</para>
-///
-/// <para><b>A write does not rebuild the map.</b> The V192 trigger bumps <c>rules_version</c>; the next collector pass rebuilds the
-/// map. Every write result says so and carries the new <c>rules_version</c>.</para>
+/// The query tag rule tools (#5982): create, update, delete, list and test the rules that tag new queries. The three writes are served only
+/// with <c>mcp.allowWrites</c> and a token (<see cref="DarlingMcpWritePolicy"/>). A rule is validated by <see cref="QueryTagRuleValidator"/> and
+/// applied by <see cref="QueryTagResolver"/>, the map builder's code, so <c>test_query_tag_rule</c> has no second matcher.
+/// A write does not rebuild the map: the V192 trigger bumps <c>rules_version</c> and the next collector pass rebuilds it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryTagRuleTools
@@ -72,7 +67,7 @@ public sealed class DarlingMcpQueryTagRuleTools
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "create_query_tag_rule"), Description(
         "Creates a query tag rule: new queries whose application, login, host, database, object or query text matches the pattern get the rule's tag " +
-        "the next time the collector rebuilds the tag map (this call changes no map row). field is one of application, login, host, database, object, text, text_tag. " +
+        "the next time the collector rebuilds the tag map (this call changes no map row). field is one of application, login, host, database, object, text, text_tag, comment (a PostgreSQL server only: pattern key=value or key, read from the statement comment). " +
         "A pattern ignores case and uses * as its only wildcard (no regular expressions); application, login, host, database and object match the whole value " +
         "(an object is matched as database.schema.name, so start with *. to ignore the database), text matches anywhere in the first 4,000 characters of the query text. " +
         "text_tag reads a /* tag:NAME */ or -- tag:NAME comment in the query text and uses NAME as the tag: it takes no tag_id and no pattern (it is stored as /* tag:NAME */); every other field needs a tag_id " +
@@ -130,11 +125,12 @@ public sealed class DarlingMcpQueryTagRuleTools
         "what it would tag: how many keys the rule matches, how many of those a hand assignment or a rule that ranks ahead already holds (so the rule would not change them), " +
         "and up to 25 samples with the matched field and value. It uses the same matcher the tag map builder runs. A disabled saved rule is tested as if it were enabled. " +
         "A draft is tested as a new rule would rank: its priority, and last among equals. Sightings are what the collectors saw in the window; keys the collectors have not yet sighted are not tested. " +
-        "A sighting's last-seen stamp moves at most every 6 hours, so a window under 7 hours is widened to 7 and the answer says so.")]
+        "A sighting's last-seen stamp moves at most every 6 hours, so a window under 7 hours is widened to 7 and the answer says so. " +
+        "On a PostgreSQL server_id it tests against the stored session samples: application, login, host and database map to application_name, user, client address and database name, and comment matches the parsed statement-comment tags (key=value or key); object, text and text_tag do not apply and answer not_applicable.")]
     public static Task<string> TestQueryTagRule(
         NpgsqlDataSource postgres,
         [Description("A saved rule to test (from list_query_tag_rules). Omit to test a draft built from field, pattern and tag_id.")] int? rule_id = null,
-        [Description("Draft: what the rule matches on (application, login, host, database, object, text, text_tag).")] string? field = null,
+        [Description("Draft: what the rule matches on (application, login, host, database, object, text, text_tag, comment).")] string? field = null,
         [Description("Draft: the pattern. Omit for text_tag.")] string? pattern = null,
         [Description("Draft: the tag the rule applies; omit for text_tag.")] int? tag_id = null,
         [Description("Draft: the rule priority (lower first); default 100.")] int priority = DefaultPriority,
@@ -152,7 +148,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         {
             if (!QueryTagRuleStore.TryParseField(field, out var parsed))
             {
-                return Refusal("invalid", "invalid_field", "field must be one of application, login, host, database, object, text, text_tag.");
+                return Refusal("invalid", "invalid_field", "field must be one of application, login, host, database, object, text, text_tag, comment.");
             }
 
             var stored = parsed == QueryTagRuleField.TextTag ? TextTagPattern : pattern;
@@ -296,6 +292,99 @@ public sealed class DarlingMcpQueryTagRuleTools
         }
     }
 
+    /// <summary>
+    /// #12363: the dry run on a PostgreSQL target. The rule's field is mapped (<see cref="PgQueryTagRules"/>) and matched against the session
+    /// identities of the stored active-session samples. Counts are identities and their samples, never SQL Server keys.
+    /// </summary>
+    private static async Task<string> TestOnPostgresAsync(
+        QueryTagRuleStore store, QueryTagRule testRule, JsonObject ruleNode, IReadOnlyList<QueryTagRuleRow> allRules,
+        bool draft, int serverId, int windowHours, TimeProvider clock,
+        CancellationToken ct)
+    {
+        if (PgQueryTagRules.NotApplicableReason(testRule.Field) is { } reason)
+        {
+            return Serialize(new JsonObject
+            {
+                ["status"] = "not_applicable",
+                ["message"] = reason + " Nothing was tested.",
+                ["draft"] = draft,
+                ["rule"] = ruleNode,
+                ["server_id"] = serverId,
+                ["applies_to_postgres"] = false,
+            });
+        }
+
+        var until = clock.GetUtcNow().UtcDateTime;
+        var identities = await store.ReadPgSessionIdentitiesAsync(serverId, until.AddHours(-windowHours), until, ct);
+        var competing = allRules.Where(r => r.Id != testRule.Id).Select(r => r.ToRule()).ToList();
+        var withTest = competing.Append(testRule).ToList();
+        var alone = new[] { testRule };
+        long matchedIdentities = 0, matchedSamples = 0, wouldTagIdentities = 0, wouldTagSamples = 0, heldIdentities = 0;
+        var samples = new List<JsonNode?>();
+        var samplesTruncated = false;
+        foreach (var (identity, count) in identities)
+        {
+            if (PgQueryTagRules.Winner(serverId, identity, alone) is null)
+            {
+                continue;
+            }
+
+            matchedIdentities++;
+            matchedSamples += count;
+            // By rule, as the SQL Server arm: a higher-ranked rule that carries the same tag still holds the identity.
+            var wins = PgQueryTagRules.Winner(serverId, identity, withTest)?.Id == testRule.Id;
+            if (wins)
+            {
+                wouldTagIdentities++;
+                wouldTagSamples += count;
+            }
+            else
+            {
+                heldIdentities++;
+            }
+
+            if (samples.Count >= MaxSamples)
+            {
+                samplesTruncated = true;
+            }
+            else
+            {
+                samples.Add(new JsonObject
+                {
+                    ["application_name"] = identity.ApplicationName,
+                    ["username"] = identity.Username,
+                    ["client_addr"] = identity.ClientAddr,
+                    ["database_name"] = identity.DatabaseName,
+                    ["comment_tags"] = identity.CommentTags is { Count: > 0 } tags ? JsonSerializer.SerializeToNode(tags) : null,
+                    ["active_session_samples"] = count,
+                    ["outcome"] = wins ? "would_tag" : "held_by_higher_rule",
+                });
+            }
+        }
+
+        return Serialize(new JsonObject
+        {
+            ["status"] = identities.Count == 0 ? "empty" : "ok",
+            ["message"] = (identities.Count == 0
+                ? "No active session samples in the window, so there is nothing to test against."
+                : "Nothing was written. Saving the rule changes how the next get_resource_use_by_tag counts the PostgreSQL sessions."),
+            ["draft"] = draft,
+            ["rule"] = ruleNode,
+            ["server_id"] = serverId,
+            ["applies_to_postgres"] = true,
+            ["matches_against"] = "session identities (application_name, user, client address, database) of the stored active-session samples",
+            ["window_hours"] = windowHours,
+            ["identities_examined"] = identities.Count,
+            ["identities_matched"] = matchedIdentities,
+            ["samples_matched"] = matchedSamples,
+            ["would_tag_identities"] = wouldTagIdentities,
+            ["would_tag_samples"] = wouldTagSamples,
+            ["held_by_higher_rule"] = heldIdentities,
+            ["samples_truncated"] = samplesTruncated,
+            ["samples"] = new JsonArray(samples.ToArray()),
+        });
+    }
+
     internal static async Task<string> TestCore(
         QueryTagRuleStore store, int? ruleId, string? field, string? pattern, int? tagId, int priority, int? serverId, int windowHours,
         TimeProvider clock, CancellationToken ct = default)
@@ -308,7 +397,8 @@ public sealed class DarlingMcpQueryTagRuleTools
             }
 
             /* #9456: a re-sighted key's stamp moves at most every ReSightingRefreshWidth, so it can trail by that plus the backdate. A
-               shorter window would drop a key that is still being seen, so it is widened and the answer says so. */
+               shorter window would drop a key that is still being seen, so it is widened and the answer says so. The PostgreSQL arm
+               reads session samples, which carry no sighting stamp, so it keeps the requested hours (#12363). */
             var requestedHours = windowHours;
             windowHours = Math.Max(windowHours, QueryTagSightingWriter.MinTestWindowHours);
             var widenedNote = windowHours == requestedHours
@@ -337,7 +427,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             {
                 if (!QueryTagRuleStore.TryParseField(field, out var parsed))
                 {
-                    return Refusal("invalid", "invalid_field", "Give rule_id, or a draft with field one of application, login, host, database, object, text, text_tag.");
+                    return Refusal("invalid", "invalid_field", "Give rule_id, or a draft with field one of application, login, host, database, object, text, text_tag, comment.");
                 }
 
                 var stored = parsed == QueryTagRuleField.TextTag ? TextTagPattern : pattern;
@@ -363,6 +453,18 @@ public sealed class DarlingMcpQueryTagRuleTools
             if (serverId is int sid && (await store.FindRegisteredServerIdsAsync([sid], ct)).Count == 0)
             {
                 return UnknownServer(sid);
+            }
+
+            /* #12363: a PostgreSQL target is tested against its stored session samples, not SQL Server sightings. A rule field with no
+               PostgreSQL meaning says so instead of answering zero matches. */
+            if (serverId is int pgSid && MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(pgSid, ct)))
+            {
+                return await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, requestedHours, clock, ct);
+            }
+
+            if (testRule.Field == QueryTagRuleField.Comment)
+            {
+                return CommentIsPostgresOnly();
             }
 
             var since = clock.GetUtcNow().AddHours(-windowHours);
@@ -472,7 +574,7 @@ public sealed class DarlingMcpQueryTagRuleTools
 
     /// <summary>
     /// The first <see cref="TestSightingRows"/> rows of a read that was cut, less every row of the key the cut landed in (the key of the
-    /// extra row): that key's older sightings were not read, so resolving it would judge it on a partial set. The rows come newest first.
+    /// extra row): that key's older sightings were not read, so resolving it would judge it on a partial set. A key's rows come together.
     /// </summary>
     private static List<QueryTagSightingRow> CutAtKeyBoundary(IReadOnlyList<QueryTagSightingRow> fetched)
     {
@@ -508,8 +610,17 @@ public sealed class DarlingMcpQueryTagRuleTools
             return new Refused(UnknownServer(server));
         }
 
+        /* #12363: a comment rule reads a tag parsed from a PostgreSQL statement comment, so a SQL Server server never sees the field. */
+        if (field == QueryTagRuleField.Comment && serverId is int sqlServer && !MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(sqlServer, ct)))
+        {
+            return new Refused(CommentIsPostgresOnly());
+        }
+
         return null;
     }
+
+    private static string CommentIsPostgresOnly() => Refusal(
+        "invalid", "comment_postgres_only", "The comment field matches a tag parsed from a PostgreSQL statement comment, so it applies to PostgreSQL servers only. Nothing was written.");
 
     internal static string CodeOf(QueryTagRuleError error) => error switch
     {
@@ -517,6 +628,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         QueryTagRuleError.PatternTooLong => "pattern_too_long",
         QueryTagRuleError.TextTagNamesTag => "text_tag_names_tag",
         QueryTagRuleError.TagMissing => "tag_missing",
+        QueryTagRuleError.TraceKeyNotKept => "trace_key_not_kept",
         _ => "invalid",
     };
 
@@ -526,6 +638,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         QueryTagRuleError.PatternTooLong => string.Create(CultureInfo.InvariantCulture, $"The pattern is longer than {QueryTagLimits.MaxPatternLength} characters."),
         QueryTagRuleError.TextTagNamesTag => "A text_tag rule reads its tag from the query text, so it must not have a tag_id.",
         QueryTagRuleError.TagMissing => "This field needs a tag_id: the tag the rule applies. Only text_tag takes none.",
+        QueryTagRuleError.TraceKeyNotKept => "The collector does not keep per-request trace keys (traceparent, tracestate), so a comment rule naming one would never match. Nothing was written.",
         _ => "The rule is not valid.",
     };
 
@@ -725,9 +838,8 @@ public sealed class DarlingMcpQueryTagRuleTools
     private static string Serialize(JsonNode node) => node.ToJsonString(McpHelpers.JsonOptions);
 
     /// <summary>
-    /// The tag names the resolver reads for a <c>/* tag:NAME */</c> comment. A list, not a dictionary: the store lets the same
-    /// name stand under two parents, and the resolver treats a name that folds to two entries as ambiguous and matches no tag.
-    /// A dictionary would drop the second entry and hide that.
+    /// The tag names the resolver reads for a <c>/* tag:NAME */</c> comment. A list, not a dictionary, because the store lets one name stand under
+    /// two parents and the resolver treats such a name as ambiguous. A dictionary would drop the second entry and hide that.
     /// </summary>
     private sealed class TagNames : IReadOnlyDictionary<string, long>
     {

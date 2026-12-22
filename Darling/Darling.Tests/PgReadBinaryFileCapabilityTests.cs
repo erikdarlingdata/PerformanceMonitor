@@ -33,6 +33,8 @@ public sealed class PgReadBinaryFileCapabilityTests : IDisposable
     {
         PgReadBinaryFileCapability.Reset();
         PgReadBinaryFileCapability.CacheTtl = TimeSpan.FromHours(1);
+        /* #12102: the pg_current_logfile probe rides the same gate and caches per target the same way. */
+        PgCurrentLogFileCapability.Reset();
         /* #4053 part b1: PgLogFormatCapability's cache is process-wide static state too, keyed the same way
            (target-key), and TheRunnerGateProbesOnlyAPostgresLogTailCollector's theory rows all probe
            "gate-target" — without this reset, a later row's csvlog probe hits the cache an earlier row in
@@ -44,6 +46,7 @@ public sealed class PgReadBinaryFileCapabilityTests : IDisposable
     {
         PgReadBinaryFileCapability.Reset();
         PgReadBinaryFileCapability.CacheTtl = TimeSpan.FromHours(1);
+        PgCurrentLogFileCapability.Reset();
         PgLogFormatCapability.Reset();
     }
 
@@ -262,12 +265,13 @@ public sealed class PgReadBinaryFileCapabilityTests : IDisposable
     /// The runner's gate (#4046 part 1c): a PostgreSQL log-tail collector takes the probe's answer; any other
     /// collector, and any SQL Server target, stays on the text route with no round trip. A log-tail collector in
     /// <c>PgLogFormatCapability.RoutedCollectors</c> makes a second probe (#4053: whether csvlog is configured) —
-    /// pg_log_events since part a1b, pg_deadlocks since part b1 and pg_plan_capture since part b2.
+    /// pg_log_events since part a1b, pg_deadlocks since part b1 and pg_plan_capture since part b2. The
+    /// <c>pg_current_logfile</c> grant probe is one more (#12102).
     /// </summary>
     [Theory]
-    [InlineData(CollectorTargetEngine.PostgreSql, "pg_log_events", true, 2)]
-    [InlineData(CollectorTargetEngine.PostgreSql, "pg_deadlocks", true, 2)]
-    [InlineData(CollectorTargetEngine.PostgreSql, "pg_plan_capture", true, 2)]
+    [InlineData(CollectorTargetEngine.PostgreSql, "pg_log_events", true, 3)]
+    [InlineData(CollectorTargetEngine.PostgreSql, "pg_deadlocks", true, 3)]
+    [InlineData(CollectorTargetEngine.PostgreSql, "pg_plan_capture", true, 3)]
     [InlineData(CollectorTargetEngine.PostgreSql, "pg_database_stats", false, 0)]
     [InlineData(CollectorTargetEngine.SqlServer, "pg_log_events", false, 0)]
     public async Task TheRunnerGateProbesOnlyAPostgresLogTailCollector(
@@ -382,6 +386,28 @@ public sealed class PgReadBinaryFileCapabilityTests : IDisposable
         DarlingCollectorRunner.ForgetStaleReadBinaryFileVerdict(collectorName, fault, Runtime("stale-target"));
 
         Assert.Equal(!expectForgotten, PgReadBinaryFileCapability.TryGetCachedVerdict("stale-target", out _));
+    }
+
+    /// <summary>
+    /// #12102 review: a login with pg_monitor and no pg_read_file is probed granted for pg_current_logfile, then fails
+    /// 42501 on pg_read_file. That fault must not drop the pg_current_logfile verdict, or every run of all three tail
+    /// collectors re-probes forever. A 42501 that names pg_current_logfile does drop it, since the grant was revoked.
+    /// </summary>
+    [Theory]
+    [InlineData("permission denied for function pg_read_file", false)]
+    [InlineData("permission denied for function pg_read_binary_file", false)]
+    [InlineData("permission denied for function pg_current_logfile", true)]
+    public async Task A42501OnlyDropsThePgCurrentLogfileVerdictWhenItNamesThatFunction(string messageText, bool expectForgotten)
+    {
+        var connection = new FakeScalarConnection { Scalar = true };
+        Assert.True(await PgCurrentLogFileCapability.IsGrantedAsync(connection, "logfile-target", CancellationToken.None));
+
+        var fault = new PostgresException(messageText, "ERROR", "ERROR", "42501");
+        DarlingCollectorRunner.ForgetStaleReadBinaryFileVerdict("pg_log_events", fault, Runtime("logfile-target"));
+
+        var probesAfter = connection.ExecuteCount;
+        Assert.True(await PgCurrentLogFileCapability.IsGrantedAsync(connection, "logfile-target", CancellationToken.None));
+        Assert.Equal(expectForgotten ? probesAfter + 1 : probesAfter, connection.ExecuteCount);
     }
 
     /// <summary>

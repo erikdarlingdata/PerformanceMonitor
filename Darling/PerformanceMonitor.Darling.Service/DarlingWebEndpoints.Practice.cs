@@ -45,16 +45,11 @@ public static partial class DarlingWebEndpoints
     internal const int MaxDismissMetricNameLength = 512;
 
     /// <summary>
-    /// <c>POST /api/alert-history/dismiss</c>: marks the listed Alert History rows dismissed (the web twin of the
-    /// Viewer's Dismiss Selected; Dismiss All is the client sending every visible key, so there is no
-    /// dismiss-everything verb). The body is <c>{"alerts":[{"alert_time":"…","server_id":1,"metric_name":"…"}]}</c>,
-    /// the identity the Viewer's dismiss keys on, taken from the row <c>get_alert_history</c> returned.
-    /// <c>application/json</c> is required (415 otherwise, the CSRF defense the mute routes use); a read-only
-    /// seat is refused by the host's group-level write gate before this handler runs
-    /// (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/> allows only GET/HEAD/OPTIONS for it). The write
-    /// runs on the host's <c>viewer</c> pool, whose only privilege here is the column-level
-    /// <c>UPDATE (dismissed)</c> on <c>config_alert_log</c>. Keys are deduped; a key that names no alert row is
-    /// counted in <c>unknown</c>, not an error. 200 answers <c>{requested, dismissed, already_dismissed, unknown}</c>.
+    /// <c>POST /api/alert-history/dismiss</c>: the web twin of the Viewer's Dismiss Selected. Rows are identified by the
+    /// <c>alert_time</c>, <c>server_id</c> and <c>metric_name</c> that <c>get_alert_history</c> returned. Requires
+    /// <c>application/json</c> (415), and the host's write gate refuses a read-only seat. It writes on the <c>viewer</c>
+    /// pool, whose only privilege there is the column-level <c>UPDATE (dismissed)</c> on <c>config_alert_log</c>. Keys are
+    /// deduped, and one naming no row counts in <c>unknown</c>.
     /// </summary>
     private static void MapAlertHistoryDismiss(WebApplication app, NpgsqlDataSource postgres, ILogger logger)
     {
@@ -124,11 +119,9 @@ public static partial class DarlingWebEndpoints
     /* ─────────────────────── #5918 practice scores ─────────────────────── */
 
     /// <summary>
-    /// The web's list of practice scores (#5918, #5632 Phase B): <c>GET /api/investigation-practice-scores</c> answers the score per agent
-    /// over the practice requests opened in the last <c>hours_back</c> hours (default 720, at most 8760): <c>{hours_back, agents: [{agent_id,
-    /// cases, scored, matched, unscored, points, possible, percent, missed_step_cases}]}</c>, agents in name order, <c>percent</c> null for an
-    /// agent with nothing scored yet. This route only reads: the score is advisory, so nothing here decides anything or writes
-    /// (a practice request is started by <see cref="MapInvestigationPersonWrites"/>).
+    /// The web's practice scores (#5918, #5632): <c>GET /api/investigation-practice-scores</c> answers the score per agent over the
+    /// practice requests of the last <c>hours_back</c> hours (default 720, at most 8760), agents in name order, <c>percent</c> null for an
+    /// agent with nothing scored. It only reads. A practice request is started by <see cref="MapInvestigationPersonWrites"/>.
     /// </summary>
     internal static void MapInvestigationPractice(WebApplication app, NpgsqlDataSource postgres, ILogger logger)
     {
@@ -169,19 +162,13 @@ public static partial class DarlingWebEndpoints
     internal const int MaxInvestigationWriteBodyBytes = 64 * 1024;
 
     /// <summary>
-    /// The three investigation writes a person makes (#6265, #5632), the web's twins of the desktop Viewer's: <c>PUT /api/investigation-requests/{id}/close</c>
-    /// (body <c>{reason}</c>) closes an open, claimed or reported request; <c>PUT /api/investigation-notes</c> (body <c>{note_text, server_id?, metric_name?, days?}</c>)
-    /// writes a note a person stands behind, approved as written (an agent's proposed note still waits for Approve); <c>PUT /api/investigation-practice-requests/{id}</c>
-    /// opens a practice request replaying one judged case. They call the same storage code the Viewer does
-    /// (<see cref="InvestigationRequestStore.CloseRequestAsync"/>, <see cref="InvestigationRequestStore.WriteNoteAsync"/>,
-    /// <see cref="InvestigationPracticeStore.OpenAsync"/>), so the states, the refusals and the journal rows are the same: <c>closed</c>,
-    /// <c>note_written</c> and <c>opened</c>, each by <c>person:&lt;signed-in name&gt;</c>. Born gated as the other web writes are: <c>application/json</c>
-    /// required, a read-only seat refused by the host's write gate, a store login without the admin role answered 403 with
-    /// <see cref="InvestigationWriteRefusedMessage"/>. Each route needs a signed-in admin
-    /// (<see cref="DarlingWebSeat.IsSignedInAdmin"/>): a dashboard with no sign-in configured has no caller to name, so it answers 403 with
-    /// <see cref="InvestigationWriteSignInMessage"/> and writes nothing. An agent's MCP token is not a web sign-in either.
-    /// 400 for a value the rules refuse (in plain words), 404 for an unknown request or case, 409 for a request that cannot be closed or a case that
-    /// cannot be replayed, a fixed-sentence 500 or 503 for any other store failure.
+    /// The three investigation writes a person makes (#6265, #5632), web twins of the Viewer's: close a request, write a note
+    /// and open a practice request. They call the Viewer's storage code, so the journal rows match, by
+    /// <c>person:&lt;signed-in name&gt;</c>. Each needs <c>application/json</c>, a seat the write gate admits and a signed-in
+    /// admin (<see cref="DarlingWebSeat.IsSignedInAdmin"/>), else 403 with <see cref="InvestigationWriteSignInMessage"/> and
+    /// nothing written. An agent's MCP token is not a web sign-in. A store login without the admin role gets 403 with
+    /// <see cref="InvestigationWriteRefusedMessage"/>. A refused value is 400, an unknown request or case 404, a request that
+    /// cannot be closed or case that cannot be replayed 409, and other failures a fixed-sentence 500 or 503.
     /// </summary>
     internal static void MapInvestigationPersonWrites(WebApplication app, NpgsqlDataSource postgres, ILogger logger, bool managedStore = false,
         WebAdminArm? adminArm = null)
@@ -447,10 +434,9 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// <c>GET /api/webhook-signing</c> (#5998): whether the settings row's generic webhook and each route that has its own key holds
-    /// a signing key, whether a rotation is in its window and when it ends. A status page only: the web has no write surface for
-    /// notifications, and the answer is served from what the service read when it applied the store's configuration, so it holds no
-    /// key text and does not depend on the web login being able to read the key columns.
+    /// <c>GET /api/webhook-signing</c> (#5998): whether the generic webhook and each route with its own key holds a signing key, whether
+    /// a rotation is in its window and when it ends. Status only, served from what the service read when it applied the store's
+    /// configuration, so it holds no key text and needs no read of the key columns.
     /// </summary>
     internal static void MapWebhookSigningStatus(WebApplication app, CollectorRuntimeState collector, Func<DateTime>? utcNow = null)
     {
@@ -459,16 +445,13 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The feedback routes (#5913): <c>GET /api/investigation-feedback</c> lists the reported requests of the last
-    /// <c>hours_back</c> hours (default 168, at most 2160) with the feedback people gave each, and the false-positive counts per alert
-    /// family; <c>PUT /api/investigation-feedback/{requestId}</c> records the signed-in person's feedback on one report.
-    /// The write answers as the mute-rule writes do: <c>application/json</c> required, a read-only seat refused by the host's write gate,
-    /// 400 for a value the rules refuse (<see cref="InvestigationFeedbackRules"/>, in plain words), 404 for an unknown request, 409 for
-    /// a request with no report, 403 with <see cref="FeedbackRefusedMessage"/> when the store refuses the write for privilege (the web
-    /// decides only under an admin store login, as the notes screen does), a fixed-sentence 500 or 503 for any other store failure.
-    /// The author is the seat's <see cref="DarlingWebSeat.EditorPrincipal"/> shaped by <see cref="InvestigationFeedbackRules.AuthorFromIdentity"/>.
-    /// A second record by the same author replaces the first. Bodies go through the statement sweep (#4348): they carry text an agent
-    /// and a person wrote.
+    /// The feedback routes (#5913): <c>GET /api/investigation-feedback</c> lists reported requests with their feedback and
+    /// false-positive counts per alert family, and <c>PUT /api/investigation-feedback/{requestId}</c> records the signed-in
+    /// person's feedback on one report, through the host's write gate with <c>application/json</c>. It answers 400 for a value
+    /// <see cref="InvestigationFeedbackRules"/> refuses, 404 for an unknown request, 409 for a request with no report, 403
+    /// (<see cref="FeedbackRefusedMessage"/>) on a privilege refusal (only an admin store login decides), else a
+    /// fixed-sentence 500 or 503. A second record by the same author replaces the first. Bodies go through the statement
+    /// sweep (#4348).
     /// </summary>
     internal static void MapInvestigationFeedback(WebApplication app, NpgsqlDataSource postgres, ILogger logger, bool managedStore = false,
         WebAdminArm? adminArm = null)
@@ -590,15 +573,14 @@ public static partial class DarlingWebEndpoints
     internal const int InvestigationExportRetryAfterSeconds = 30;
 
     /// <summary>
-    /// The download of the investigation cases that have feedback (#6236): <c>GET /api/investigation-export?since=&amp;until=&amp;server=&amp;verdict=</c>
-    /// answers JSON lines (<c>application/x-ndjson</c>, one case per line, the same bytes <c>--export-investigations</c> writes) as an attachment.
-    /// Two gates, both required: the request is a signed-in dashboard session whose account holds the admin role
-    /// (<see cref="DarlingWebSeat.IsSignedInAdmin"/>; a viewer account and a dashboard with no sign-in are refused), and the web login holds INSERT and
-    /// UPDATE on the feedback table (<see cref="InvestigationFeedbackStore.CanRecordAsync"/>). The route is heavy from its first call (<see cref="ReadAdmission.AlwaysHeavyRoutes"/>), only one
-    /// export runs at a time (a second answers 429 with Retry-After), and the read-admission slot is released before the file is sent.
-    /// Text is masked at the <c>mcp.dataDetail</c> the service started with, with the store's pseudonym key, by <see cref="InvestigationFeedbackExport"/>,
-    /// the same code the command line runs. The cases are written one at a time to a work file in the service's own data folder and the file is then sent
-    /// through the same handle (deleted when it closes), so a refused case refuses the whole download and no case is held in memory. 400 for a date, verdict or server it cannot use.
+    /// The download of investigation cases that have feedback (#6236), one case per line (the bytes
+    /// <c>--export-investigations</c> writes). Both gates are required: a signed-in admin
+    /// (<see cref="DarlingWebSeat.IsSignedInAdmin"/>) and a web login with INSERT and UPDATE on the feedback table
+    /// (<see cref="InvestigationFeedbackStore.CanRecordAsync"/>). The route is heavy from its first call
+    /// (<see cref="ReadAdmission.AlwaysHeavyRoutes"/>), one export runs at a time (a second gets 429), and the admission slot
+    /// is released before the file is sent. <see cref="InvestigationFeedbackExport"/> masks text at the service's
+    /// <c>mcp.dataDetail</c> with the store's pseudonym key. Cases go one at a time to a work file that is sent through the
+    /// same handle (deleted on close), so a refused case refuses the download and nothing is held in memory.
     /// </summary>
     internal static void MapInvestigationExport(
         WebApplication app, NpgsqlDataSource postgres, ILogger logger, McpDataDetail dataDetail, IPseudonymKeySource? pseudonymKeys,
@@ -810,8 +792,8 @@ public static partial class DarlingWebEndpoints
     /// <summary>
     /// PURE: parses a feedback body, <c>{"verdict": "right|partly|wrong", "corrected_verdict": null|"real"|"false_positive"|"needs_person",
     /// "missed_step": null|"...", "comment": null|"..."}</c>, into the submission for <paramref name="request"/> by <paramref name="identity"/>.
-    /// False with a caller-facing <paramref name="refusal"/> when the body is not a JSON object, a field is not text, or a value fails
-    /// <see cref="InvestigationFeedbackRules"/>. Unknown fields are ignored.
+    /// False with a <paramref name="refusal"/> when the body is not an object, a field is not text, or <see cref="InvestigationFeedbackRules"/>
+    /// refuses a value. Unknown fields are ignored.
     /// </summary>
     internal static bool TryParseFeedbackBody(string body, Guid request, string identity, out InvestigationFeedbackSubmission? submission, out string? refusal)
     {
@@ -877,11 +859,8 @@ public static partial class DarlingWebEndpoints
         return true;
     }
 
-    /// <summary>The list body: <c>{hours_back, can_record, requests_returned, truncated, families: [{family, reported, with_feedback, marked_wrong,
-    /// agent_false_positives, false_positives}], requests: [{request_id, server_name, family, first_metric, opened_at_utc, reported_at_utc,
-    /// agent_id, report_verdict, root_cause, summary, corrections: [{corrected_at_utc, text}], feedback: [{verdict, corrected_verdict, missed_step, comment, author, recorded_at_utc}]}]}</c>,
-    /// newest report first. <c>can_record</c> is whether the web dashboard's own store login may write feedback (false on managed and
-    /// compose stores, where it connects as the viewer role): the page shows its form only when it is true (#5913).</summary>
+    /// <summary>The list body, newest report first. <c>can_record</c> is whether the web dashboard's own store login may write feedback
+    /// (false on managed and compose stores, where it is the viewer role), and the page shows its form only then (#5913).</summary>
     internal static JsonObject FeedbackListBody(
         IReadOnlyList<InvestigationFeedbackListRow> rows, bool truncated, IReadOnlyList<InvestigationFamilyCounts> counts, int hoursBack,
         bool canRecord)
@@ -940,11 +919,10 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// PURE: parses a dismiss body into its distinct keys, in first-seen order. False with a caller-facing
-    /// <paramref name="refusal"/> when the body is not a JSON object with a non-empty <c>alerts</c> array of at
-    /// most <see cref="MaxDismissKeys"/> objects, each with an ISO-8601 <c>alert_time</c>, an integer
-    /// <c>server_id</c> and a non-empty <c>metric_name</c>. A time that carries an offset is converted to UTC; a
-    /// bare time is taken as the store's naive UTC, which is how <c>get_alert_history</c> spells it.
+    /// PURE: parses a dismiss body into its distinct keys, in first-seen order. False with a <paramref name="refusal"/> when the body is
+    /// not an object with a non-empty <c>alerts</c> array of at most <see cref="MaxDismissKeys"/> objects, each with an ISO-8601
+    /// <c>alert_time</c>, an integer <c>server_id</c> and a non-empty <c>metric_name</c>. A time with an offset is converted to UTC, a
+    /// bare time is taken as the store's naive UTC, as <c>get_alert_history</c> spells it.
     /// </summary>
     internal static bool ParseDismissBody(string body, out List<AlertDismissKey> keys, out string? refusal)
     {

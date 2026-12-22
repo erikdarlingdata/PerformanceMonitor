@@ -17,43 +17,17 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Long-running query completions from the install's own XE ring-buffer session,
-/// PerformanceMonitor_{product}_{id}_LongQueryCompletions (see <see cref="XeSessionNameFor"/>) (#1496) — the
-/// Extended Events equivalent of the classic long-query trace
-/// (modeled on SSMS's QuickSessionStandard completion trio): <c>rpc_completed</c> +
-/// <c>sql_batch_completed</c> filtered by <c>duration &gt;= @long_query_threshold</c> (microseconds),
-/// plus <c>attention</c> captured UNFILTERED. Attention is the "long query that never finished —
-/// cancelled/timed out" evidence and is deliberately not duration-filtered: the attention event's own
-/// <c>duration</c> is the cancellation-HANDLING time (tens of milliseconds), not the query's runtime,
-/// so a <c>duration &gt;=</c> predicate would discard exactly the cancelled-long-query rows the trace
-/// exists to capture (MS Learn's timeout worked example: the batch's real duration ≈ 30 s while the
-/// paired attention's duration = 40 ms). The completed events still carry the true runtime AND a
-/// <c>result</c> = <c>Abort</c> when a long query is killed, so an aborted long query is captured on
-/// BOTH sides — a completed row (result=Abort) and, for correlation, an attention row on the same
-/// session_id.
+/// Long-running query completions from the install's own XE ring-buffer session (<see cref="XeSessionNameFor"/>, #1496):
+/// <c>rpc_completed</c> and <c>sql_batch_completed</c> filtered by duration, plus <c>attention</c> UNFILTERED, because its
+/// <c>duration</c> is the cancellation handling time and a predicate would drop the cancelled long queries.
 ///
-/// <para><b>Opt-in, default OFF (Erik's dedicated switch).</b> A completion trace is not free on a
-/// busy server — rpc_completed/sql_batch_completed fire per statement/batch even though the duration
-/// predicate discards most of them — so the collector is seeded DISABLED
-/// (<see cref="CollectorScheduleDefaults"/> DefaultEnabled = false) and the operator opts in per fleet.
-/// The XE session lifecycle FOLLOWS the flag: enabling creates the session on the monitored servers,
-/// disabling DROPS it there (the session itself is the cost, so merely skipping collection is not
-/// enough). Both SKUs drive that reconcile from the shared <see cref="BuildCreateSessionSql"/> /
-/// <see cref="BuildStartSessionSql"/> / <see cref="BuildDropSessionSql"/> here so the two hosts can
-/// never drift on the (complex, 3-event / 9-action on-prem, 8-action Azure) DDL — the same "reader and
-/// lifecycle never disagree" reason <see cref="XeSessionNameFor"/> lives here.</para>
+/// <para>Opt-in, default OFF: the completed events fire per statement, so the session itself is the cost, and disabling DROPS it.
+/// Both SKUs build the DDL here (<see cref="BuildCreateSessionSql"/>, <see cref="BuildStartSessionSql"/>,
+/// <see cref="BuildDropSessionSql"/>) so they cannot drift.</para>
 ///
-/// <para>Reads the ring buffer exactly like <see cref="BlockedProcessReportCollector"/>: server-scoped
-/// on on-prem/MI/RDS, database-scoped per monitored database on Azure SQL DB (#1535 — a single session
-/// only ever captured the connection's own database; rpc_completed/sql_batch_completed/attention are
-/// all available in an Azure database-scoped session, verified against MS Learn), with an
-/// <c>event_time</c> watermark (<c>CollectorContext.EventFallbackWindow</c> on a first run) that keeps ring-buffer lingerers from
-/// re-inserting. The event payload + the QuickSessionStandard actions are shredded in the SQL/read
-/// phase into typed columns. The ACTION surface is narrower on Azure SQL DB than the event surface
-/// (#3753): two of the nine actions are rejected by a database-scoped session outright, so the Azure
-/// DDL is built from a closed list of the rejects (<see cref="AzureSqlDbUnavailableActions"/>) and
-/// substitutes <see cref="AzureSqlDbUsernameAction"/> for the principal name — see
-/// <see cref="ActionList"/>.</para>
+/// <para>Read like <see cref="BlockedProcessReportCollector"/>: server-scoped, or per monitored database on Azure SQL DB (#1535), with an
+/// <c>event_time</c> watermark. Azure rejects some actions (#3753), see <see cref="ActionList"/>,
+/// <see cref="AzureSqlDbUnavailableActions"/> and <see cref="AzureSqlDbUsernameAction"/>.</para>
 /// </summary>
 public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<LongQueryCompletionsCollector.Row>
 {
@@ -68,9 +42,8 @@ public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<Long
        same server no longer share one session, so one's drop or restart cannot take the other's trace with it. */
 
     /// <summary>
-    /// The one name every install used to share. Nothing creates, starts or reads a session of this name any more: each
-    /// install makes and drops only the session that carries its own id (<see cref="XeSessionNameFor"/>). Code that has
-    /// to find a session an older version left behind, such as a clean-up that drops it, names it through this constant.
+    /// The session name every install once shared. Nothing creates, starts or reads it now: each install uses only its own
+    /// <see cref="XeSessionNameFor"/> name. A clean-up that drops a session an older version left names it through this constant.
     /// </summary>
     public const string LegacyXeSessionName = "PerformanceMonitor_LongQueryCompletions";
 
@@ -86,8 +59,8 @@ public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<Long
     /// <summary>
     /// This install's session name: <c>PerformanceMonitor_{product}_{id}_LongQueryCompletions</c>. Throws for a product
     /// other than <see cref="LiteProduct"/> or <see cref="DarlingProduct"/>, and for an id that fails
-    /// <see cref="InstallId.IsValid"/>. It never falls back to <see cref="LegacyXeSessionName"/>: a caller with no id
-    /// has no session to make. The check also keeps the name safe to put in a statement, because the id is hex only.
+    /// <see cref="InstallId.IsValid"/>. It never falls back to <see cref="LegacyXeSessionName"/>. The id is hex only, so the
+    /// name is safe to put in a statement.
     /// </summary>
     public static string XeSessionNameFor(string product, string? installId)
     {
@@ -153,14 +126,9 @@ public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<Long
     }
 
     /// <summary>
-    /// The default duration threshold (MICROSECONDS) for the completed-event predicate — 2 seconds,
-    /// matching the value the full Dashboard's long-running-query SQL Trace shipped
-    /// (install/30_collect_trace_management.sql: <c>@duration_threshold_ms bigint = 2000000</c>, which
-    /// is microseconds despite the name, and which captured the same RPC:Completed / SQL:BatchCompleted
-    /// / Attention trio). No per-collector numeric-knob surface exists in the schedule model today
-    /// (schedules carry only frequency + retention), so this is a hardcoded default per the
-    /// defaults-over-speculative-config rule — mirroring the blocked-process threshold, which is
-    /// likewise a hardcoded 5-second sp_configure bootstrap.
+    /// The default duration threshold in MICROSECONDS (2 seconds), matching the Dashboard's long-running-query trace
+    /// (install/30_collect_trace_management.sql: <c>@duration_threshold_ms bigint = 2000000</c>, microseconds despite the name).
+    /// Schedules carry no numeric knobs, so it is hardcoded.
     /// </summary>
     public const long DefaultDurationThresholdMicroseconds = 2_000_000;
 
@@ -209,49 +177,36 @@ public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<Long
     /// <summary>Lite schema names this table's prefix id "long_query_completion_id"; Darling mirrors it.</summary>
     public override string PrefixIdColumnName => "long_query_completion_id";
 
-    /// <summary>
-    /// Only events newer than the newest already-collected completion are fetched, so an event
-    /// lingering in the ring buffer across cycles is never inserted twice (mirrors the blocked-process
-    /// and deadlock collectors' timestamp watermark).
-    /// </summary>
+    /// <summary>Only events newer than the newest collected completion are fetched, so a ring-buffer lingerer is never inserted twice.</summary>
     public override string? WatermarkColumn => "event_time";
 
     /// <summary>#6893: not dispatched on an Amazon RDS Web or Express instance, where RDS refuses every Extended Events session create.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) => CollectorTargetInfo.XeSessionSupported(target);
 
-    /// <summary>
-    /// Azure SQL DB capture is a database-scoped session per monitored database (#1535). The host
-    /// ensures the session per database and this read then runs per database, exactly like the
-    /// blocked-process and deadlock collectors.
-    /// </summary>
+    /// <summary>Azure SQL DB capture is a database-scoped session per monitored database (#1535), read per database.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
     /// <summary>
     /// The read covers the databases the session lifecycle covers (<see cref="LongQueryTraceDatabases"/>). A database
-    /// monitored as its own server owns its session, so the logical server's registration skips it here too. While that
-    /// database's own trace is off it has no session, and a read there returns zero rows on both products, which look like
-    /// a quiet trace. While it is on, reading it would store its events twice. The read skips
-    /// <c>master</c> as well: the trace never creates its session there (<see cref="LongQueryTraceDatabases.CanHoldSession"/>),
-    /// so reading it is always an empty read, and a logical server whose user databases are all monitored separately
-    /// would list <c>master</c> alone and look like a quiet trace instead of one with nothing to read (#4961).
+    /// monitored as its own server owns its session, so reading it from the logical server would store its events twice, or
+    /// look like a quiet trace while its own trace is off. <c>master</c> is skipped too: the trace never creates a session
+    /// there (<see cref="LongQueryTraceDatabases.CanHoldSession"/>) (#4961).
     /// </summary>
     public override bool SkipsSeparatelyMonitoredDatabases => true;
 
     /// <summary>
-    /// The last sentence of the banner that Lite and the Darling Viewer show while this trace is off: where turning
-    /// it on creates this install's own Extended Events session, and where turning it off drops it. On Azure SQL
-    /// Database that is each monitored database (<see cref="RunsPerDatabase"/>); on every other engine it is the
-    /// server. Both wordings say when the drop is held back, because another registration of this install keeps the
-    /// session: on-premises it is a registration of the same instance, on Azure SQL Database one of the same database.
+    /// The last sentence of the banner Lite and the Darling Viewer show while this trace is off: where enabling creates this
+    /// install's session and where disabling drops it. On Azure SQL Database that is each monitored database
+    /// (<see cref="RunsPerDatabase"/>), elsewhere the server. Both wordings say when the drop is held back because another
+    /// registration of this install keeps the session.
     /// </summary>
     public static string SessionScopeSentence(bool isAzureSqlDatabase) => isAzureSqlDatabase
         ? "Enabling it creates this install's Extended Events session in each monitored database. Disabling it drops that session from every database that has it, except where another registration of that database still has the trace on. A database that is also monitored as its own server follows that server's setting."
         : "Enabling it creates this install's Extended Events session on this server. Disabling it drops that session, unless another registration of this install on the same instance still has the trace on.";
 
     /// <summary>
-    /// Per-database watermark for the per-database sessions: each database's ring buffer dispatches
-    /// independently, so one database's newer completion must not watermark past another's older one.
-    /// The <c>database_name</c> action carries the capture database.
+    /// Per-database watermark: each database's ring buffer dispatches independently, so one database's newer completion
+    /// must not watermark past another's older one. The <c>database_name</c> action carries the capture database.
     /// </summary>
     public override string? PerDatabaseWatermarkColumn => "database_name";
 
@@ -374,9 +329,9 @@ SELECT
     {RingBufferXml.TruncationColumnsSql},
     {RingBufferXml.PositionColumnsSql};";
 
-        /* Use the most recent event_time from the host store as the cutoff, or fall back to
-           CollectorContext.EventFallbackWindow on first run (mirrors the blocked-process / deadlock collectors). */
-        var cutoffTime = context.Watermark ?? context.CollectionTime - CollectorContext.EventFallbackWindow;
+        /* The newest stored event, or with none the last successful read less the window (mirrors the blocked-process /
+           deadlock collectors). */
+        var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
         return new CollectorQuery(query, new List<CollectorParameter>
         {
@@ -409,7 +364,7 @@ SELECT
     };
 
     /// <summary>#8146: the ring-buffer position the loss accounting compares against the next run, per server or per database.</summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { RingBufferLossAccounting.StateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { RingBufferLossAccounting.StateKey, LastReadState.StateKey };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
@@ -455,6 +410,8 @@ SELECT
                 SessionId = reader.IsDBNull(19) ? null : reader.GetInt32(19),
             });
         }
+
+        LastReadState.Stage(context, context.CollectionTime);
 
         /* #6441: the session's ring buffer is 4096 KB, whose XML can pass SQL Server's 4 MB cut; the cut keeps the
            OLDEST events, so the counts are what bands the collector WARNING when new completions are out of sight. */
@@ -508,12 +465,7 @@ SELECT
        centralized.
        --------------------------------------------------------------------------------------------- */
 
-    /// <summary>
-    /// The 9 QuickSessionStandard actions this collector adopted in #1496, in the order the
-    /// server-scoped DDL emits them (client_app_name, client_pid, database_id, database_name,
-    /// event_sequence, nt_username, query_hash, server_principal_name, session_id). On-prem/MI/RDS emit
-    /// all nine, unchanged since #1496.
-    /// </summary>
+    /// <summary>The 9 QuickSessionStandard actions (#1496), in the order the server-scoped DDL emits them.</summary>
     private static readonly string[] QuickSessionStandardActions =
     {
         "sqlserver.client_app_name",
@@ -528,35 +480,11 @@ SELECT
     };
 
     /// <summary>
-    /// The QuickSessionStandard actions Azure SQL DB REJECTS in a database-scoped session (#3753) — a
-    /// CLOSED list, and the ONLY thing the Azure DDL strips. The engine refuses the whole CREATE with
-    /// error 25744, <c>The action '%.*ls' is not available for Azure SQL Database</c> (MS Learn,
-    /// Database Engine events and errors 23000–25999:
-    /// https://learn.microsoft.com/sql/relational-databases/errors-events/database-engine-events-and-errors-23000-to-25999),
-    /// so a single rejected action means the session never exists and the collector is dead on every
-    /// Azure database, every sweep — which is exactly what #3753 reported for
-    /// <c>server_principal_name</c> after #1496 had already stripped <c>nt_username</c> ad hoc. The
-    /// first strip was a one-off string splice; the second showed the shape wants to be a list the
-    /// DDL is generated FROM and a pin asserts AGAINST, so that a third member is a one-line edit here
-    /// and the pin is what says the Azure DDL is clean.
-    ///
-    /// <para><b>Why a list here rather than a lookup on the server.</b> MS Learn publishes no static
-    /// per-action availability table for Azure SQL DB; its Extended Events page
-    /// (https://learn.microsoft.com/azure/azure-sql/database/xevent-db-diff-from-svr) directs you to
-    /// query <c>sys.dm_xe_objects</c> on the database itself. The DDL is built before any connection is
-    /// opened, and the reconcile that runs it is a create-or-start by session NAME (both hosts), not a
-    /// compare of the live definition against the desired one — so a wrong member here cannot make the
-    /// session flap; it can only fail the CREATE the way the reporter saw. Membership is verified
-    /// against Microsoft's own Azure profiler template instead: Azure Data Studio ships
-    /// <c>Standard_OnPrem</c> and <c>Standard_Azure</c> side by side on the same <c>attention</c> /
-    /// <c>rpc_completed</c> / <c>sql_batch_completed</c> events, and the Azure one drops exactly these
-    /// two actions and substitutes <see cref="AzureSqlDbUsernameAction"/>
+    /// The actions Azure SQL DB rejects in a database-scoped session (#3753), the only ones the Azure DDL strips. One rejected action fails
+    /// the whole CREATE with error 25744. MS Learn publishes no per-action table
+    /// (https://learn.microsoft.com/azure/azure-sql/database/xevent-db-diff-from-svr), so this follows Azure Data Studio's
+    /// <c>Standard_Azure</c> template, which substitutes <see cref="AzureSqlDbUsernameAction"/>
     /// (https://github.com/microsoft/azuredatastudio/blob/main/src/sql/workbench/contrib/profiler/browser/profiler.contribution.ts).
-    /// The seven actions that remain each appear in a Microsoft-authored <c>ON DATABASE</c> session on
-    /// Azure SQL DB (that template; the Azure DB Support team's login-audit session for
-    /// <c>database_name</c>, which the template happens not to carry). Consistent with that, the
-    /// reporter's own engine run named <c>server_principal_name</c> as the reject — the seventh action
-    /// in the Azure DDL as it then stood — and not any of the six emitted before it.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> AzureSqlDbUnavailableActions = new[]
     {
@@ -565,26 +493,17 @@ SELECT
     };
 
     /// <summary>
-    /// The action that carries the connecting principal's name in an Azure SQL DB database-scoped
-    /// session, emitted in place of the two rejected identity actions (#3753) so the
-    /// <c>server_principal_name</c> column is populated on Azure rather than landing NULL forever. It is
-    /// what Microsoft's own <c>Standard_Azure</c> profiler template substitutes for
-    /// <c>nt_username</c> + <c>server_principal_name</c> (link on
-    /// <see cref="AzureSqlDbUnavailableActions"/>), and it is the identity action in the Azure DB
-    /// Support team's published <c>ON DATABASE</c> sessions that capture a login (their login-audit and
-    /// change-tracking-audit examples). The value is the session's login name — a SQL login or an Entra principal on Azure —
-    /// which is the same information <c>server_principal_name</c> carries on-prem. The shred reads
-    /// either action into the one column (see <c>ShredSelect</c>); on-prem does NOT emit this action,
-    /// so the on-prem DDL and payload are unchanged.
+    /// The action that carries the principal name in an Azure SQL DB database-scoped session, emitted in place of the two
+    /// rejected identity actions (#3753) so <c>server_principal_name</c> is populated. It is what the <c>Standard_Azure</c>
+    /// template substitutes (see <see cref="AzureSqlDbUnavailableActions"/>). The shred reads either action into the one
+    /// column (see <c>ShredSelect</c>). On-prem does not emit it.
     /// </summary>
     public const string AzureSqlDbUsernameAction = "sqlserver.username";
 
     /// <summary>
-    /// The action block shared by all three events. Server-scoped: the nine
-    /// <see cref="QuickSessionStandardActions"/> verbatim. Database-scoped (Azure SQL DB): every member
-    /// of <see cref="AzureSqlDbUnavailableActions"/> stripped and <see cref="AzureSqlDbUsernameAction"/>
-    /// appended, for eight. Generated from the lists rather than spliced by hand so the Azure branch
-    /// can never again carry an action the closed list says it must not (#3753).
+    /// The action block shared by the three events. Database-scoped (Azure SQL DB) strips every member of
+    /// <see cref="AzureSqlDbUnavailableActions"/> and appends <see cref="AzureSqlDbUsernameAction"/>, so the Azure branch
+    /// cannot carry an action the closed list forbids (#3753).
     /// </summary>
     private static string ActionList(bool databaseScoped)
     {
@@ -601,13 +520,10 @@ SELECT
     }
 
     /// <summary>
-    /// The <c>CREATE EVENT SESSION</c> for the long-query completion trace. <paramref name="databaseScoped"/>
-    /// selects the Azure SQL DB (ON DATABASE) form; otherwise the server-scoped form (with
-    /// MEMORY_PARTITION_MODE = NONE for a single readable ring buffer / AWS RDS compatibility, mirroring
-    /// the deadlock session). The <paramref name="thresholdMicroseconds"/> duration predicate is applied
-    /// to the two COMPLETED events only; <c>attention</c> is captured unfiltered (see the class doc). The
-    /// customizable TEXT columns (statement / batch_text) are turned on via SET so they are actually
-    /// collected; object_name needs no SET — it is one of rpc_completed's default data fields (#2129).
+    /// The <c>CREATE EVENT SESSION</c> for the long-query trace. <paramref name="databaseScoped"/> selects the Azure SQL DB (ON DATABASE)
+    /// form. The server form uses MEMORY_PARTITION_MODE = NONE, for one readable ring buffer and AWS RDS.
+    /// <paramref name="thresholdMicroseconds"/> filters the two completed events only, never <c>attention</c>. object_name needs no SET
+    /// (#2129).
     /// </summary>
     public static string BuildCreateSessionSql(string sessionName, bool databaseScoped, long thresholdMicroseconds, int? ringBufferMaxEvents = RingBufferTarget.DefaultMaxEvents)
     {
@@ -661,19 +577,17 @@ WITH
     }
 
     /// <summary>
-    /// Starts the session. CREATE does not start it, and the DDL says STARTUP_STATE = OFF, so a session that was never
-    /// started, or that a server restart stopped, stays stopped until an ensure starts it (#4961). The name must be a
-    /// per-install one.
+    /// Starts the session. CREATE does not start it and the DDL says STARTUP_STATE = OFF, so a never-started or
+    /// restart-stopped session stays stopped until an ensure starts it (#4961). The name must be a per-install one.
     /// </summary>
     public static string BuildStartSessionSql(string sessionName, bool databaseScoped) =>
         $"ALTER EVENT SESSION [{RequireInstallSessionName(sessionName)}] ON {(databaseScoped ? "DATABASE" : "SERVER")} STATE = START;";
 
     /// <summary>
-    /// Stops the database-scoped session, when it runs on the connection's replica (#4961). Run state is per replica, so a
-    /// session that runs on a read-only replica is stopped over a connection to that replica, and only then is its
-    /// definition dropped over a connection to the primary. Guarded on <c>sys.dm_xe_database_sessions</c>, which lists the
-    /// sessions that run there, so a replica where it does not run is a clean no-op. A per-install name, or the legacy
-    /// one, like <see cref="BuildDropSessionSql"/>.
+    /// Stops the database-scoped session where it runs (#4961). Run state is per replica, so a session on a read-only replica
+    /// is stopped over a connection to that replica, and only then dropped over a connection to the primary. Guarded on
+    /// <c>sys.dm_xe_database_sessions</c>, so a replica where it does not run is a no-op. Takes a per-install name or the
+    /// legacy one, like <see cref="BuildDropSessionSql"/>.
     /// </summary>
     public static string BuildStopSessionSql(string sessionName)
     {
@@ -696,10 +610,8 @@ END;";
     }
 
     /// <summary>
-    /// Idempotently drops the session (the opt-out path — disabling the collector removes the
-    /// server-side session, which is the actual busy-server cost). Guarded by an existence check so a
-    /// drop on a server that never had the session is a clean no-op. Server- vs database-scoped catalog
-    /// + scope selected by <paramref name="databaseScoped"/>.
+    /// Idempotently drops the session, the opt-out path: the session on the server is the busy-server cost. An existence
+    /// guard makes a drop where the session never existed a no-op. <paramref name="databaseScoped"/> selects the catalog.
     /// </summary>
     public static string BuildDropSessionSql(string sessionName, bool databaseScoped)
     {

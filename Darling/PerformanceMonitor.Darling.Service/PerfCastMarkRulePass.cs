@@ -23,25 +23,20 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>What one rule pass over the marks of resolved did (#10531).</summary>
 /// <param name="Seen">Marks whose problem the rule still raised: a sighting, which counts as a check, was recorded.</param>
 /// <param name="Checked">Marks whose problem the rule did not raise: a check was recorded.</param>
-/// <param name="Skipped">Marks whose key the rule did not evaluate (no counted CPU hour, a file the storage projection left out or does not
-/// hold, a key no rule makes): nothing was recorded.</param>
+/// <param name="Skipped">Marks whose key the rule did not evaluate (no counted CPU hour, a file the projection left out, a key no rule makes).</param>
 /// <param name="Deferred">Marks the pass did not reach before its deadline or because their server's read failed.</param>
 /// <param name="Failed">Servers whose read or write threw.</param>
 /// <param name="DeadlineReached">True when the deadline stopped the pass with marks left.</param>
 internal sealed record PerfCastMarkRulePassResult(int Seen, int Checked, int Skipped, int Deferred, int Failed, bool DeadlineReached);
 
 /// <summary>
-/// #10531: the rule pass over PerfCast marks of resolved, on the hourly store-maintenance tick after the projection check pass. For each server
-/// with a mark that was not checked in the last <see cref="RecheckAfter"/>, dismissed again or not (#10690: a dismissed mark's sightings keep it
-/// past the year's purge while its problem is still in the data), it runs the rules that raise the marked
-/// kinds through <c>get_headroom_projection</c>'s own path with its default inputs, as of now
-/// (<see cref="DarlingMcpHeadroomTools.RaisedProblemsAsync"/>), and records a sighting
+/// #10531: the rule pass over PerfCast marks of resolved, on the hourly store-maintenance tick after the projection check pass. For each server with
+/// a mark not checked in the last <see cref="RecheckAfter"/> (dismissed or not, #10690), it runs the rules that raise the marked kinds through
+/// <c>get_headroom_projection</c>'s path with its default inputs (<see cref="DarlingMcpHeadroomTools.RaisedProblemsAsync"/>). It records a sighting
 /// (<see cref="PerfCastSavedProjectionStore.RecordSeenAsync"/>) for a problem still raised or a check
-/// (<see cref="PerfCastSavedProjectionStore.RecordCheckedAsync"/>) for one the rule evaluated and did not raise. A mark whose key the rule
-/// did not evaluate (a section with no data, a file left out of the projection, a key no rule makes) records nothing, so a gap in
-/// collection never reads as a resolution. A sighting at or after 7 days from the mark brings the
-/// problem back once, and a check at or after 7 days with no sighting since is the data confirming the resolution. The MCP read never writes:
-/// only this pass, under the service's own role, records sightings and checks.
+/// (<see cref="PerfCastSavedProjectionStore.RecordCheckedAsync"/>) for one the rule evaluated and did not raise. A key the rule did not evaluate
+/// records nothing, so a gap in collection never reads as a resolution. A sighting at or after 7 days from the mark brings the problem back once,
+/// and a check at or after 7 days with no sighting since confirms the resolution. Only this pass, under the service's own role, writes them.
 /// </summary>
 internal static class PerfCastMarkRulePass
 {

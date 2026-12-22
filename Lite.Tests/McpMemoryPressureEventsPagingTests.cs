@@ -11,6 +11,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
@@ -109,6 +110,9 @@ FROM generate_series(1, " + Samples + ") AS s(g)",
 
         var times = events.Select(e => ParseUtc(e.GetProperty("sample_time").GetString()!)).ToList();
         Assert.Equal(times.OrderBy(t => t).ToList(), times);
+
+        /* #11913: sample_time is stored from SYSUTCDATETIME, so every event ends in Z beside oldest_returned_at. */
+        Assert.All(events, e => Assert.EndsWith("Z", e.GetProperty("sample_time").GetString(), StringComparison.Ordinal));
         Assert.Equal(Anchor.AddMinutes(-PageLimit), times[0]);
         Assert.Equal(Anchor.AddMinutes(-1), times[^1]);
         Assert.Equal(McpHelpers.FormatEffectiveStart(times[0]), root.GetProperty("oldest_returned_at").GetString());
@@ -201,6 +205,35 @@ FROM generate_series(0, 249) AS s(g)",
         Assert.Equal(Samples, root.GetProperty("events").GetArrayLength());
         Assert.False(root.GetProperty("truncated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("limit_note").ValueKind);
+    }
+
+    /// <summary>#12519: a window one row over the limit names the one older event left out, its verb and noun agreeing with that count.</summary>
+    [Fact]
+    public async Task AWindowOneOverTheLimit_SaysTheOneOlderEventWasLeftOut()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await _seed.ExecuteAsync(@"
+INSERT INTO memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time, memory_notification, memory_indicators_process, memory_indicators_system)
+SELECT $1 + g, $2, $3, $4, $2 - (g * INTERVAL 1 MINUTE), 'RESOURCE_MEMPHYSICAL_LOW', 0, 1
+FROM generate_series(1, 4) AS s(g)",
+            1L, Naive(Anchor), _serverId, ServerName);
+        _seed.Flush();
+
+        foreach (var limit in new[] { 3, 2 })
+        {
+            var root = JsonDocument.Parse(await CallAsync(limit)).RootElement;
+            Assert.True(root.GetProperty("truncated").GetBoolean());
+            var expected = root.GetProperty("summary").GetProperty("total_events").GetInt64() - root.GetProperty("events_returned").GetInt64();
+            Assert.Equal(4 - limit, expected);
+
+            var note = root.GetProperty("limit_note").GetString()!;
+            var m = Regex.Match(note, @"(?<n>[\d,]+) older (?<noun>events?) (?<verb>was|were) left out");
+            Assert.True(m.Success, note);
+            var leftOut = long.Parse(m.Groups["n"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
+            Assert.Equal(expected, leftOut);
+            Assert.Equal(leftOut == 1 ? "event" : "events", m.Groups["noun"].Value);
+            Assert.Equal(leftOut == 1 ? "was" : "were", m.Groups["verb"].Value);
+        }
     }
 
     [Fact]

@@ -15,19 +15,16 @@ using Microsoft.Win32;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared "save this text to a user-chosen file" dialogs used by Lite's and Darling's plan-download and
-/// deadlock / blocked-process XML-download buttons. (The deprecated Full Dashboard keeps its own inline
-/// copies and is not developed further.)
+/// Shared "save this text to a user-chosen file" dialogs for the plan, deadlock and blocked-process XML downloads.
 /// </summary>
 public static class FileSaveHelper
 {
     /// <summary>
-    /// Prompts for a <c>.sqlplan</c> path and writes <paramref name="planXml"/> there; the pre-filled name is
-    /// <paramref name="defaultName"/> plus <paramref name="timestamp"/> (default: the local time as <c>yyyyMMdd_HHmmss</c>; a window that saves an older stored snapshot passes that snapshot's time), with any character a file name cannot hold
-    /// (a collected object name can carry one) replaced by an underscore (#7228). A plan the statement filter withheld whole
-    /// is refused with <see cref="PerformanceMonitor.Common.SensitiveStatements.WithheldPlanSentence"/> and nothing is written.
-    /// Returns true only when the file was written: a refusal, a cancelled dialog and a failed write (which shows its own
-    /// error) all return false, so a caller can show "Saved" on true alone.
+    /// Prompts for a <c>.sqlplan</c> path and writes <paramref name="planXml"/> there. The pre-filled name is
+    /// <paramref name="defaultName"/> plus <paramref name="timestamp"/> (default: local time as <c>yyyyMMdd_HHmmss</c>),
+    /// with characters a file name cannot hold replaced by an underscore (#7228). A plan the statement filter withheld whole
+    /// is refused with <see cref="PerformanceMonitor.Common.SensitiveStatements.WithheldPlanSentence"/>.
+    /// Returns true only when the file was written, so a caller can show "Saved" on true alone.
     /// </summary>
     public static bool SavePlanFile(string planXml, string defaultName, string? timestamp = null)
     {
@@ -80,9 +77,8 @@ public static class FileSaveHelper
 
     /// <summary>
     /// Prompts for a <c>.xml</c> path and writes <paramref name="xml"/> there. <paramref name="suggestedFileName"/>
-    /// is the full pre-filled file name; <paramref name="whatLabel"/> names the content in the error dialog;
-    /// <paramref name="withheldSubject"/> names it in the withheld sentence (#5367: "deadlock graph", "blocked process
-    /// report"; the plan viewers' own sentence says "plan").
+    /// is the full pre-filled file name, <paramref name="whatLabel"/> names the content in the error dialog and
+    /// <paramref name="withheldSubject"/> names it in the withheld sentence (#5367).
     /// </summary>
     public static void SaveXmlToFile(string xml, string suggestedFileName, string whatLabel, string withheldSubject)
     {

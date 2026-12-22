@@ -22,48 +22,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #2022 — Query Store phase 2 (of #1960): the newest-first backfill worker for the history the
-/// live path never takes. Phase 1 made the LIVE path hole-free, but two bounded windows still
-/// discard history by design: first contact takes only the trailing 60 minutes of a ~30-day
-/// catalog, and post-outage catch-up is clamped to <see cref="WatermarkPolicy.MaxCatchup"/> (the
-/// #1556 incident fix, tightened by #2102) as a bounded, logged hole. One mechanism fills
-/// both, and every slice of it windows at most <see cref="QueryStoreBackfillState.MaxSliceSpan"/>
-/// at a time (#2102 — the query's cost grows with window width, so an unchunked wide range on a
-/// big database re-times-out forever instead of draining):
-///
-/// <para><b>The tail (first contact).</b> The backfill ceiling is DERIVED, exactly like the live
-/// watermark: MIN(last_execution_time) over the rows already stored for a database. Everything at
-/// or above that boundary shipped complete (both of phase 1's bounded cuts — TOP ... WITH TIES and
-/// the byte budget — finish the boundary tie group), so each slice ships the newest missing chunk
-/// strictly BELOW it, and the write itself advances the boundary downward. A pre-existing store
-/// whose history already reaches the horizon marks itself done on the first look without shipping
-/// a row. The live watermark — MAX() — cannot see backfilled (older) rows by construction, which
-/// is the #1960 design constraint: the two paths can never race for the same boundary.</para>
-///
-/// <para><b>Clamp holes (post-outage).</b> An interior gap is invisible to MIN/MAX, so the runner
-/// records it at the moment the catch-up clamp fires — (raw watermark, clamped floor), merged wider on
-/// a repeat clamp — under this worker's own <c>collector_state</c> rows
-/// (<see cref="StateCollectorName"/>; deliberately NOT the definition's StateKeys machinery, so
-/// query_store itself still declares none). The worker services the hole newest-first and shrinks
-/// its ceiling as slices land, deleting the record when the hole is filled, empty, or expired.</para>
-///
-/// <para><b>The horizon.</b> Slices carry a BACKDATED collection_time (the slice ceiling), so the
-/// rows land in time buckets adjacent to their own activity — readers window on collection_time,
-/// hourly CAGGs bucket on it, and retention drops on it. That is exactly why this stage refuses to
-/// dig below <see cref="HorizonFor"/> (derived from the refresh window and the raw tier, not
-/// hand-maintained — the #1937 rule): inside it, the hourly CAGGs' refresh window re-materializes
-/// the touched buckets on their next scheduled run AND raw retention cannot immediately drop what
-/// was just shipped; below it, at least one of those stops holding, and that deeper stage is a
-/// separate decision (#2022's own staging note). Re-shipped interval rows are already deduped by
-/// every reader (#1907/#1841), so a boundary overlap is waste at worst, never a double-count.</para>
-///
-/// <para><b>Pacing.</b> One slice per server per tick on the worker's OWN loop (the command-loop
-/// precedent), each slice bounded by the same per-database byte budget as the live path, on its own
-/// SQL and store connections, never touching the sweep gate — backfill can be slow forever without
-/// delaying collection. Azure SQL DB targets ride the same state model on per-database connections
-/// (#2058 — the window travels as command parameters, since Azure rejects the sp_executesql
-/// nesting); Lite remains deferred scope with its own horizon decision (30-day raw + parquet, no
-/// CAGG/retention tiers), tracked on #2058.</para>
+/// #2022, Query Store backfill (#1960): fills the history the live path never takes, newest first, in slices of at most
+/// <see cref="QueryStoreBackfillState.MaxSliceSpan"/> (#2102). That is the first-contact tail and the catch-up clamp
+/// (<see cref="WatermarkPolicy.MaxCatchup"/>).
+/// <para>The tail ceiling is MIN(last_execution_time) per database, so it never races the live MAX watermark. An interior gap is invisible
+/// to MIN/MAX, so the runner records each clamp under <see cref="StateCollectorName"/> until the hole is filled, empty or expired.</para>
+/// <para>Slices carry a backdated collection_time. The worker stops at <see cref="HorizonFor"/> (#1937), below which a rollup refresh or
+/// raw retention would miss the rows. One slice per server per tick. Azure SQL DB passes the window as parameters (#2058).</para>
 /// </summary>
 public sealed class QueryStoreBackfill
 {
@@ -72,55 +37,23 @@ public sealed class QueryStoreBackfill
     public const string StateCollectorName = QueryStoreBackfillState.StateCollectorName;
 
     /// <summary>
-    /// How deep the hourly refresh policy can still reach on its NEXT run — its start offset minus one
-    /// schedule interval, because the window slides forward by exactly that much between runs. A row landed at
-    /// the start-offset boundary itself is already outside the window by the time the policy next fires.
+    /// How deep the hourly refresh policy can still reach on its next run: its start offset minus one schedule interval,
+    /// because the window slides forward by that much between runs.
     /// </summary>
     private static readonly TimeSpan RefreshReachableDepth =
         TimescaleSupport.HourlyRefreshStartSpan - TimescaleSupport.HourlyRefreshScheduleSpan;
 
     /// <summary>
-    /// How far below now a backfill slice may reach on a store WITHOUT continuous aggregates: the raw read
-    /// horizon alone.
-    ///
-    /// <para>TimescaleDB is optional and auto-detected, and plain PostgreSQL is a supported configuration
-    /// rather than a degraded one. On such a store there are no hourly rollups for a backdated row to fall
-    /// out of — every read goes to raw — so the refresh term below does not apply, and narrowing for it would
-    /// cost that deployment mode two days of catch-up reach in exchange for nothing. Raised by review; the
-    /// first version of #3012's change narrowed unconditionally.</para>
-    ///
-    /// <para>A store that LATER gains the extension is not left with a split: the aggregates are born
-    /// <c>WITH NO DATA</c> and <see cref="RetentionTierRouter"/> routes any window below a rollup's measured
-    /// floor to raw, so rows shipped while the store was plain are served from raw exactly as they were
-    /// before.</para>
+    /// How far below now a slice may reach on a store WITHOUT continuous aggregates: the raw read horizon alone.
+    /// Plain PostgreSQL is a supported configuration with no hourly rollups to fall out of (#3012). A store that later gains
+    /// the extension is not split: the aggregates are born <c>WITH NO DATA</c> and <see cref="RetentionTierRouter"/> routes
+    /// windows below a rollup's measured floor to raw.
     /// </summary>
     public static readonly TimeSpan PlainStoreHorizon = RetentionTierRouter.RawMaxAge;
 
     /// <summary>
-    /// How far below now a backfill slice may reach on a store WITH continuous aggregates — the SMALLER of
-    /// the two conditions that both have to hold, derived from each rather than hand-maintained.
-    ///
-    /// <para><b>Both, not either.</b> A slice lands rows at a BACKDATED <c>collection_time</c>, so for the
-    /// slice to be worth shipping two things must be true of the depth it lands at: raw retention must not
-    /// immediately drop it (<see cref="RetentionTierRouter.RawMaxAge"/>, raw retention minus the route
-    /// margin), and the hourly continuous aggregates must still re-materialize the buckets it touched
-    /// (<see cref="RefreshReachableDepth"/>). The rollups are materialized-only — the watermark is a hard
-    /// partition, not a fallback — so a bucket the refresh window no longer covers keeps whatever it was
-    /// materialized with, and the backfilled rows are invisible to every window that routes at hourly grain
-    /// while still being visible at raw grain. That is a silent split between two tiers, not a delay.</para>
-    ///
-    /// <para><b>Why this is a <c>min</c> now and was a single term before (#3012).</b> The two conditions
-    /// happened to coincide: the hourly refresh window was 3 days and <c>RawMaxAge</c> is 3 days, so taking
-    /// only the retention term looked complete. It was not — it was the retention term acting as a PROXY for
-    /// the refresh term, which is exactly the coupling that made the refresh expensive. The hourly window is
-    /// now chosen against its own cadence (<see cref="TimescaleSupport.HourlyRefreshStartOffset"/>), so the
-    /// two terms differ and the smaller one is the real horizon. The cost is stated rather than hidden: this
-    /// horizon narrows from three days to one day minus a refresh interval, so post-outage catch-up and
-    /// first-contact tail recovery reach less far back per store. The figure itself stays in the constants
-    /// this derives from — <c>QueryStoreBackfillTests</c> pins it — rather than being restated here where it
-    /// would go stale. Digging deeper than the refresh window is a separate stage that would have to
-    /// refresh the buckets it wrote — which is a decision about running
-    /// <c>refresh_continuous_aggregate</c> off the backfill loop, not a constant.</para>
+    /// The backfill reach on a store WITH continuous aggregates: the smaller of raw retention and the hourly refresh reach. A backdated row
+    /// outside the refresh window shows at raw grain but not at hourly grain (#3012). <c>QueryStoreBackfillTests</c> pins the figure.
     /// </summary>
     public static readonly TimeSpan RollupStoreHorizon =
         RetentionTierRouter.RawMaxAge <= RefreshReachableDepth
@@ -128,9 +61,8 @@ public sealed class QueryStoreBackfill
             : RefreshReachableDepth;
 
     /// <summary>
-    /// The horizon for THIS store. <paramref name="hasContinuousAggregates"/> is the TimescaleDB-extension
-    /// flag, which is the right question rather than a proxy for it: the hourly rollups are created by
-    /// <c>EnsureContinuousAggregatesAsync</c> under exactly that gate, so they exist if and only if it does.
+    /// The horizon for this store. <paramref name="hasContinuousAggregates"/> is the TimescaleDB-extension flag, the same
+    /// gate under which <c>EnsureContinuousAggregatesAsync</c> creates the hourly rollups.
     /// </summary>
     public static TimeSpan HorizonFor(bool hasContinuousAggregates)
         => hasContinuousAggregates ? RollupStoreHorizon : PlainStoreHorizon;
@@ -182,13 +114,10 @@ public sealed class QueryStoreBackfill
     }
 
     /// <summary>
-    /// Runs AT MOST one backfill slice for one server: the first database found with a pending
-    /// hole or an undrained first-contact tail gets one byte-budgeted slice; everything else waits
-    /// for a later tick. A database that has failed
-    /// <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> slices in a row is skipped
-    /// while any other database has work, then retried on a tick where none does. Returns true when a slice (or an exhaustion probe) ran, false when the
-    /// server had no backfill work — the common steady state, costing one candidate query and a
-    /// few MIN() lookups.
+    /// Runs at most one backfill slice for one server: the first database with a pending hole or undrained first-contact
+    /// tail gets one byte-budgeted slice. A database that failed
+    /// <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> slices in a row is skipped while any other
+    /// has work. Returns true when a slice (or an exhaustion probe) ran, false when the server had no backfill work.
     /// </summary>
     public async Task<bool> RunServerSliceAsync(ServerRuntime server, CancellationToken cancellationToken)
     {
@@ -323,29 +252,21 @@ public sealed class QueryStoreBackfill
     }
 
     /// <summary>
-    /// The slice window per server — the adaptive-shrink signal's backfill half (#2111 promoted): a server
-    /// whose hour-wide slices keep dying at the command timeout digs in progressively narrower chunks
-    /// (<see cref="QueryStoreBackfillState.AdaptiveSpan"/>) until one fits. #4771: a completed slice keeps the
-    /// span that fit, and a run of them widens it one step (<see cref="QueryStoreBackfillSliceSpans"/>);
-    /// in-memory on purpose, like the live counters — a restart forgetting it costs one full-width slice.
+    /// The slice window per server (#2111): a server whose slices keep hitting the command timeout digs in narrower chunks
+    /// (<see cref="QueryStoreBackfillState.AdaptiveSpan"/>) until one fits. A completed slice keeps the span that fit, and a
+    /// run of them widens it one step (#4771, <see cref="QueryStoreBackfillSliceSpans"/>). In memory on purpose.
     /// </summary>
     private readonly QueryStoreBackfillSliceSpans _sliceSpans = new();
 
     /// <summary>
-    /// Consecutive failed slices per (server, database), used ONLY to decide which database to skip: one that
-    /// fails <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> slices in a row is served
-    /// after the databases behind it instead of ahead of them, so it can no longer stall them. Reset by that
-    /// database's completed slice. It does not size the slice window: that stays the per-server count
-    /// above, because a command timeout usually means the whole server is loaded, and narrowing per database
-    /// would add timed-out queries per database against a server that is already struggling. In memory on
-    /// purpose, like the live counters.
+    /// Consecutive failed slices per (server, database), used only to pick which database to skip. It does not size the
+    /// window: a command timeout usually means the whole server is loaded, so narrowing per database would add timeouts.
     /// </summary>
     private readonly QueryStoreBackfillFailureLedger _sliceFailures = new();
 
     /// <summary>
-    /// Which of the candidate and stored-floor reads are in a run of failures (#4772): each read turns an error
-    /// into "no work", so the first failure of a run is logged at Warning and the repeats at Debug, and a read that
-    /// completes ends the run. In memory on purpose, like the ledger above.
+    /// Which candidate and stored-floor reads are in a run of failures (#4772): each read turns an error into "no work", so
+    /// the first failure of a run logs at Warning, repeats at Debug, and a completed read ends the run.
     /// </summary>
     private readonly QueryStoreBackfillReadFailureRuns _readFailures = new();
 
@@ -389,12 +310,10 @@ public sealed class QueryStoreBackfill
     internal bool CapturePlanXmlFor(ServerRuntime server) => _runner.CapturePlansFor(server.CapturePlans);
 
     /// <summary>
-    /// One byte-budgeted, newest-first slice for one database: probe PRODUCTVERSION (the same
-    /// version gates as the live path, so the reader ordinals cannot differ), run the backfill
-    /// window query, read through the SAME budget machinery, COPY through the SAME writer with the
-    /// slice ceiling as the backdated collection_time, then advance the boundary — derived for the
-    /// tail, shrunk-and-saved for a hole. An empty slice means Query Store retains nothing in the
-    /// window: the tail marks done, the hole record deletes.
+    /// One byte-budgeted, newest-first slice for one database: probe PRODUCTVERSION (the live path's version gates), run the
+    /// backfill window query, read through the same budget machinery, COPY through the same writer with the slice ceiling as
+    /// the backdated collection_time, then advance the boundary. An empty slice means Query Store retains nothing in the
+    /// window: the tail marks done and the hole record deletes.
     /// </summary>
     private async Task RunSliceAsync(
         ServerRuntime server, string databaseName, DateTime floorUtc, DateTime ceilingUtc, bool isHole, CancellationToken cancellationToken)
@@ -692,11 +611,10 @@ public sealed class QueryStoreBackfill
     internal const string CandidateSql =
         "SELECT DISTINCT database_name FROM query_store_stats WHERE server_id = $1 AND collection_time > $2 ORDER BY database_name";
 
-    /// <summary>#4662, TimescaleDB store, step 1: the chunk of <c>collect.query_store_stats</c> that holds the
-    /// floor, read from the catalog at run time. NEVER derived from a constant: <c>set_chunk_time_interval</c>
-    /// changes only chunks created after it, so a chunk width is wrong for every older chunk. <c>{floor}</c> is
-    /// replaced by the floor formatted <c>yyyy-MM-dd HH:mm:ss.ffffff</c> (invariant culture) - a literal, like
-    /// the statement below, so chunk exclusion happens at plan time. No row means no chunk holds the floor.</summary>
+    /// <summary>#4662, TimescaleDB store, step 1: the chunk of <c>collect.query_store_stats</c> that holds the floor, read
+    /// from the catalog at run time. Never derived from a constant: <c>set_chunk_time_interval</c> changes only later chunks.
+    /// <c>{floor}</c> is replaced by the floor as <c>yyyy-MM-dd HH:mm:ss.ffffff</c> (invariant culture), a literal so chunk
+    /// exclusion happens at plan time. No row means no chunk holds the floor.</summary>
     internal const string CutChunkCatalogSql =
         "SELECT range_start AT TIME ZONE 'UTC' AS cut_start, range_end AT TIME ZONE 'UTC' AS cut_end FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_store_stats' AND range_start <= TIMESTAMP '{floor}' AT TIME ZONE 'UTC' AND range_end > TIMESTAMP '{floor}' AT TIME ZONE 'UTC'";
 
@@ -745,18 +663,11 @@ public sealed class QueryStoreBackfill
         return CandidateSql;
     }
 
-    /// <summary>#5518: how long a cached cut-chunk list is trusted with no read. The fence makes the cache exact for
-    /// every write this service makes, so this bounds only a row some OTHER writer adds (a restore, a hand-run
-    /// INSERT). The age is counted from when the read began, so such a row can be missed for about an hour: this
-    /// span, plus the wait for the next backfill tick that notices it (one tick, five minutes today). A database
-    /// missing from the list waits for that read; a hole key is never held back, because the hole union runs on every
-    /// tick.
-    ///
-    /// <para>The one case where waiting costs a little more than time: a database CREATED by a writer outside this
-    /// service, with rows inside the cut chunk and no done or hole key yet, can be missing for that span. The backfill's
-    /// floor moves on in the meantime, so up to about an hour of that database's oldest backfill window (about 5% of
-    /// the 23-hour window) is then skipped for good. Every write this service makes is exempt, since the fence names
-    /// the new database before its transaction opens.</para></summary>
+    /// <summary>#5518: how long a cached cut-chunk list is trusted with no read. The fence makes the cache exact for every
+    /// write this service makes, so this bounds only a row another writer adds (a restore, a hand-run INSERT). Such a row
+    /// can be missed for about an hour plus one backfill tick. A database created by an outside writer with rows inside the
+    /// cut chunk and no done or hole key can be missing for that span, so up to about an hour of its oldest backfill window
+    /// is skipped for good. Hole keys are never held back, since the hole union runs every tick.</summary>
     internal static readonly TimeSpan CandidateCacheMaxAge = TimeSpan.FromHours(1);
 
     /// <summary>The monotonic clock the cache ages by (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>, so a
@@ -785,11 +696,10 @@ public sealed class QueryStoreBackfill
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, CandidateCacheEntry> _candidateCache = new();
 
-    /// <summary>#5518: true when a cached cut-chunk list still answers the read exactly. The statement text names the
-    /// cut chunk's start, so a new chunk (the cut moved) never matches. Within one chunk the list can only gain a
-    /// name, and every write this service makes records the names it writes in the fence BEFORE its transaction, so
-    /// a name outside the list written since the read invalidates it. The age bound covers writers outside the
-    /// fence.</summary>
+    /// <summary>#5518: true when a cached cut-chunk list still answers the read exactly. The statement text names the cut
+    /// chunk's start, so a new chunk never matches. Within one chunk the list can only gain a name, and every write here
+    /// records its names in the fence before its transaction, so a name outside the list written since the read
+    /// invalidates it. The age bound covers writers outside the fence.</summary>
     private bool TryServeCandidatesFromCache(int serverId, string sql, out List<string> names)
     {
         names = [];
@@ -806,29 +716,11 @@ public sealed class QueryStoreBackfill
         return true;
     }
 
-    /// <summary>Databases that shipped query_store rows since <paramref name="floorLimit"/>, unioned
-    /// with every database a hole key already names — the backfill universe.
-    ///
-    /// <para>#4197: bound at <paramref name="floorLimit"/> — the SAME boundary
-    /// <see cref="RunServerSliceAsync"/> uses to decide whether a database still needs digging —
-    /// rather than the old 7-day CandidateWindow, which sat wider than raw retention and so excluded
-    /// no chunk: on a heavy store that made this read decompress every retained chunk on every tick
-    /// (206 ms / 21,411 buffers measured; see the PR body). Bounding it can now make the predicate
-    /// hide a database that has gone fully quiet — all its rows are older than the horizon, even
-    /// though a recorded hole still needs servicing (case (a) in the design) — which is exactly what
-    /// <see cref="QueryStoreBackfillState.MergeHoleDatabases"/> restores below, from
-    /// <paramref name="state"/> the caller already loaded. A database with no hole key and nothing
-    /// newer than <paramref name="floorLimit"/> is either done or has never made first contact, and
-    /// either way this tick has nothing to do for it.</para>
-    ///
-    /// <para>#5518: the cut-chunk read costs an index search per chunk per database, so on a TimescaleDB store it is
-    /// kept per server and served again until a write names a database outside it, the cut chunk moves or
-    /// <see cref="CandidateCacheMaxAge"/> (about an hour) passes (<see cref="TryServeCandidatesFromCache"/>). The hole union below is
-    /// applied to the cached list every tick, so a new hole key is never held back.</para>
-    ///
-    /// <para>#4772: a failed read logs one Warning for each run of failures
-    /// (<see cref="QueryStoreBackfillReadFailureRuns"/>); <paramref name="serverLabel"/> names the server in it
-    /// and falls back to the id.</para>
+    /// <summary>Databases that shipped query_store rows since <paramref name="floorLimit"/>, plus every database a hole key names.
+    /// <para>#4197: bounded at <paramref name="floorLimit"/> so chunks outside it are excluded. A quiet database drops out, so
+    /// <see cref="QueryStoreBackfillState.MergeHoleDatabases"/> restores those with a hole in <paramref name="state"/>.</para>
+    /// <para>#5518: on TimescaleDB the list is cached per server (<see cref="TryServeCandidatesFromCache"/>), and the hole union is
+    /// applied every tick. #4772: a failed read warns once per run of failures, naming <paramref name="serverLabel"/> or the id.</para>
     /// </summary>
     internal async Task<List<string>> GetCandidateDatabasesAsync(
         int serverId, DateTime floorLimit, IReadOnlyDictionary<string, string> state, CancellationToken cancellationToken, string? serverLabel = null)
@@ -925,33 +817,12 @@ public sealed class QueryStoreBackfill
     internal int GoneReportedCountForTests(int serverId) => _goneReported.Keys.Count(key => key.ServerId == serverId);
 
     /// <summary>
-    /// #5483: removes from <paramref name="candidates"/> every database the server no longer has.
-    ///
-    /// <para><b>Why the candidate list needs this.</b> It is read from the rows this store holds
-    /// (<see cref="CandidateSql"/>), plus any database a hole key names, so a database dropped from the server stays
-    /// in it until its last row ages past the horizon. Each tick then reads its stored floor, finds the history does
-    /// not reach the horizon, and opens a slice that fails with "database does not exist" — every tick, and
-    /// <see cref="QueryStoreBackfillFailureLedger"/> only reorders the failures, it never retires them. The
-    /// <c>collector_state</c> keys were never the cause: a failed slice writes none, and the orphan prune
-    /// (<see cref="QueryStorePerDatabaseState"/>) retires a dropped database's <c>done:</c> and <c>hole:</c> keys, but the
-    /// candidate list does not read them.</para>
-    ///
-    /// <para><b>The rule is the prune's.</b> A candidate is gone when the newest <c>database_states</c> snapshot does
-    /// not name it AND the store holds no row for it at or after that snapshot. The second half is the same freshness
-    /// guard the prune has: a snapshot cannot judge a database created after it was taken, and such a database has
-    /// shipped rows since (<see cref="QueryStoreBackfillState.RowAtOrAfterSnapshotSql"/>). It holds whatever the
-    /// relative cadence of database_states and the backfill tick. No snapshot, or one with no database names,
-    /// drops nothing — an unknown list is not an empty one. No monitored-server round trip; the two reads are on
-    /// the store.</para>
-    ///
-    /// <para><b>A stale snapshot is no snapshot.</b> One older than three times the server's own database_states
-    /// interval (floor one hour, <see cref="QueryStoreBackfillState.IsSnapshotStale"/>) is unknown too. It still names a
-    /// database dropped after it, so it could not tell us anything, and each probe for a database it misses would
-    /// scan every chunk since it, compressed ones included, on every tick.</para>
-    ///
-    /// <para>A failed read keeps every candidate (the old behavior, never an invented drop) and logs one Warning for
-    /// each run of failures, the rest at Debug. A database found gone also forgets its in-memory failure counts, which
-    /// nothing else would ever clear.</para>
+    /// #5483: removes from <paramref name="candidates"/> every database dropped from the server, else each tick opens a slice that
+    /// fails on a dropped database until its rows age out.
+    /// <para>A candidate is gone only when the newest <c>database_states</c> snapshot does not name it AND the store has no row for it at
+    /// or after that snapshot (<see cref="QueryStoreBackfillState.RowAtOrAfterSnapshotSql"/>), so a newer database is never dropped.</para>
+    /// <para>No snapshot, an empty one, or a stale one (<see cref="QueryStoreBackfillState.IsSnapshotStale"/>) drops nothing. A failed
+    /// read keeps every candidate. A database found gone forgets its failure counts.</para>
     /// </summary>
     internal async Task<List<string>> DropGoneDatabasesAsync(
         int serverId, List<string> candidates, DateTime floorLimit, CancellationToken cancellationToken, string? serverLabel = null)
@@ -1067,26 +938,10 @@ public sealed class QueryStoreBackfill
         }
     }
 
-    /// <summary>The derived backfill ceiling for one database, the mirror of the runner's MAX()
-    /// watermark reads. Null (no rows / failure) skips the database this tick; failure never invents
-    /// a boundary.
-    ///
-    /// <para>#4197: exact and bounded, in two steps, rather than an unbounded MIN. First, an EXISTS
-    /// at <paramref name="floorLimit"/> (LIMIT 1, so it stops at the first matching row): a hit means
-    /// the database is done, because <c>last_execution_time</c> never exceeds its own row's
-    /// <c>collection_time</c> — a row's stats can only describe activity through the moment it was
-    /// collected — so a row with <c>collection_time &lt;= floorLimit</c> also has
-    /// <c>last_execution_time &lt;= floorLimit</c>, which puts the TRUE unbounded MIN at or below
-    /// floorLimit too. The caller only compares the result against <paramref name="floorLimit"/> on
-    /// that branch (<c>storedFloor &lt;= floorLimit</c>) and never reads the value past it, so
-    /// returning <paramref name="floorLimit"/> itself keeps the caller's decision byte-identical.
-    /// Otherwise (no row that old exists) every stored row is strictly newer than floorLimit, so the
-    /// MIN bounded the same way — <c>collection_time &gt; floorLimit</c> — ranges over the exact same
-    /// rows the unbounded MIN would have, and returns the exact same value.</para>
-    ///
-    /// <para>#4772: a failed read logs one Warning for each run of failures for that database
-    /// (<see cref="QueryStoreBackfillReadFailureRuns"/>); <paramref name="serverLabel"/> names the server in it
-    /// and falls back to the id.</para>
+    /// <summary>The backfill ceiling for one database, mirroring the runner's MAX() watermark reads. Null (no rows or a failure) skips it.
+    /// <para>#4197: first an EXISTS at <paramref name="floorLimit"/>. A hit returns floorLimit itself, which the caller treats the same as
+    /// the true MIN. Otherwise the MIN bounded by <c>collection_time &gt; floorLimit</c> equals the unbounded one.</para>
+    /// <para>#4772: a failed read warns once per run of failures, naming <paramref name="serverLabel"/> or the id.</para>
     /// </summary>
     internal async Task<DateTime?> GetStoredFloorAsync(int serverId, string databaseName, DateTime floorLimit, CancellationToken cancellationToken, string? serverLabel = null)
     {

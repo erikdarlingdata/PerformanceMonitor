@@ -12,12 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The discrete facts for a database-scoped AG alert (#2109): Database, Availability Group, and
-/// Replica as fields a webhook consumer can read by name — the same names the prose detail already
-/// speaks, now structured. Shared by both SKUs' AG evaluators for the same reason
-/// <c>AgAlertPolicy</c> is: the fact NAMES are a wire contract downstream automation keys on, and
-/// two hand-rolled copies would drift. Takes plain strings rather than <c>AgDatabaseReading</c>
-/// because this project cannot see Common — the caller passes the reading's members.
+/// The discrete facts for a database-scoped AG alert (#2109): Database, Availability Group and Replica as fields a webhook
+/// consumer reads by name. Shared by both SKUs' AG evaluators like <c>AgAlertPolicy</c>, because the fact names are a wire
+/// contract that automation keys on. Takes plain strings because this project cannot see Common.
 /// </summary>
 public static class AgAlertContexts
 {
@@ -53,10 +50,31 @@ public static class AgAlertContexts
         detailText is { } text
         && text.Contains($"database {database} in AG {agName} on replica {replica} has caught up with the primary", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>#12592: how far before the start a replica's open disconnect is looked for. 30 days covers a monitor that stayed
+    /// stopped through a long maintenance window, without answering an incident too old to still be anybody's.</summary>
+    public static readonly TimeSpan ReplicaDisconnectLookBack = TimeSpan.FromDays(30);
+
+    /// <summary>#12592: added to a reconnect raised from the history, whose time nobody saw.</summary>
+    public const string ReconnectTimeUnknownNote =
+        " Its last disconnect alert had no reconnect notice after it, and the first reading since monitoring started shows it " +
+        "connected, so when it reconnected is not known.";
+
+    /// <summary>#12592: true when the history's newest "AG Replica Disconnected" row of this group and replica has no "AG Replica
+    /// Reconnected" row after it. Both apps open the two messages the same way, and a replica's name is followed by a space, so
+    /// replica <c>R</c> does not own a row written for <c>R2</c>. The context JSON names no replica.</summary>
+    public static bool HasOpenReplicaDisconnect(AlertHistoryStanding standing, string agName, string replica)
+    {
+        var opening = $"Availability Group '{agName}': replica {replica} is ";
+        return standing.OpenFor(
+            fire => fire.DetailText is { } text
+                && (text.Contains(opening + "DISCONNECTED ", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains(opening + "STILL DISCONNECTED ", StringComparison.OrdinalIgnoreCase)),
+            clear => clear.DetailText is { } text && text.Contains(opening + "connected ", StringComparison.OrdinalIgnoreCase)) is not null;
+    }
+
     /// <summary>
-    /// The incident identity for the AG disconnect/reconnect pair: one replica within one group. A single
-    /// "AG:replica" member (not two), so it can't be set half-way. Only this pair carries it — every other
-    /// grain's incidents answer through fingerprints already.
+    /// The incident identity for the AG disconnect/reconnect pair: one replica within one group, as a single "AG:replica"
+    /// member so it cannot be set half-way. Only this pair carries it. Every other grain's incidents answer through fingerprints.
     /// </summary>
     public static AlertContext ForReplica(string agName, string replicaServerName) =>
         new() { AgReplicaIdentity = $"{agName}:{replicaServerName}" };

@@ -16,23 +16,22 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One group of the Wait Pile-up alert's read (#10153): how many active requests one <c>query_snapshots</c> collection held on one
-/// wait type in one database. The read groups by (collection_time, wait_type, database_name) so the engine can apply the excluded
-/// database list without a second read.
+/// One group of the Wait Pile-up read (#10153): active requests in one <c>query_snapshots</c> collection on one wait
+/// type and database, grouped by database so excluded databases need no second read.
 /// </summary>
-/// <param name="CollectionTime">The snapshot's <c>collection_time</c> (naive UTC), stamped when the collector run started.</param>
-/// <param name="WaitType">The request's wait type at the snapshot, trimmed. Never null: requests that were not waiting are not read.</param>
-/// <param name="DatabaseName">The request's database, or null when the snapshot carried none.</param>
+/// <param name="CollectionTime">The snapshot's <c>collection_time</c> (naive UTC), the run's start.</param>
+/// <param name="WaitType">The trimmed wait type, never null: requests not waiting are not read.</param>
+/// <param name="DatabaseName">The database, or null when the snapshot had none.</param>
 /// <param name="Requests">Active requests in the group.</param>
 public sealed record WaitPileupCount(DateTime CollectionTime, string WaitType, string? DatabaseName, int Requests);
 
 /// <summary>
-/// The Wait Pile-up alert's whole read (#10153), plain data with no judgment (<see cref="IAlertReadAdapter.GetWaitPileupWindowAsync"/>).
+/// The Wait Pile-up alert's whole read (#10153), with no judgment (<see cref="IAlertReadAdapter.GetWaitPileupWindowAsync"/>).
 /// </summary>
-/// <param name="RunTimes">Every SUCCESSFUL <c>query_snapshots</c> collector run in the lookback, from the collection log. A run that found
-/// no active request writes no snapshot row, so the log is the only proof the collector ran and the server had nothing waiting.</param>
-/// <param name="Counts">The snapshot rows from <see cref="WaitPileupEvaluator.CountsFloor"/> on that were waiting, grouped per (collection_time, wait_type,
-/// database_name): the collections the judged runs can match, not the whole lookback.</param>
+/// <param name="RunTimes">Every successful <c>query_snapshots</c> run in the lookback, from the collection log: the
+/// only proof a run with no active request happened.</param>
+/// <param name="Counts">Waiting rows from <see cref="WaitPileupEvaluator.CountsFloor"/> on, grouped per
+/// (collection_time, wait_type, database_name).</param>
 public sealed record WaitPileupWindow(IReadOnlyList<DateTime> RunTimes, IReadOnlyList<WaitPileupCount> Counts)
 {
     /// <summary>A read that found no run and no row.</summary>
@@ -53,16 +52,16 @@ public sealed record WaitPileupRequest(
     long ElapsedMs);
 
 /// <summary>
-/// The collector runs <see cref="WaitPileupEvaluator.Read"/> judged, and the requests per wait type in each of them.
+/// The runs <see cref="WaitPileupEvaluator.Read"/> judged and the requests per wait type in each.
 /// </summary>
-/// <param name="RunCount">How many collector runs the reading covers.</param>
-/// <param name="SpanMinutes">Whole minutes from the oldest covered run to the evaluation (at least 1).</param>
-/// <param name="NewestRunTime">The newest covered run (naive UTC, the collection log's time): the fresh-sample guard of the engine.</param>
-/// <param name="NewestCollectionTime">The snapshot <c>collection_time</c> of the newest covered run, or null when that run stored no waiting
-/// request. The detail read takes the requests of exactly this collection.</param>
-/// <param name="FewestRequests">Per wait type, the FEWEST requests it held in any covered run (a run without it counts 0, so a wait type
-/// that is missing from one run is not listed). This is the figure the bars are compared with: the pile-up lasted the whole window.</param>
-/// <param name="NewestRequests">Per wait type, the requests it held in the newest covered run.</param>
+/// <param name="RunCount">Runs covered.</param>
+/// <param name="SpanMinutes">Whole minutes from the oldest run to the evaluation, at least 1.</param>
+/// <param name="NewestRunTime">The newest run (naive UTC, log time), the fresh-sample guard.</param>
+/// <param name="NewestCollectionTime">That run's snapshot <c>collection_time</c>, or null when it stored no waiting
+/// request. The detail read takes exactly this collection.</param>
+/// <param name="FewestRequests">Per wait type, the fewest requests in any run (absent counts 0). The bars compare
+/// with this.</param>
+/// <param name="NewestRequests">Per wait type, the requests in the newest run.</param>
 public sealed record WaitPileupReading(
     int RunCount,
     int SpanMinutes,
@@ -72,24 +71,15 @@ public sealed record WaitPileupReading(
     IReadOnlyDictionary<string, int> NewestRequests);
 
 /// <summary>
-/// Grades the Wait Pile-up alert (#10153): many active requests on one server waiting on the same wait type, in every
+/// Grades the Wait Pile-up alert (#10153): many active requests on one server waiting on the same wait type in every
 /// <c>query_snapshots</c> collection over the window.
-///
-/// <para><b>Why.</b> On 2026-12-01 about 20 sessions of one procedure waited 13 to 21 minutes on <c>CLR_MANUAL_EVENT</c> and no alert fired:
-/// that wait is on the cumulative wait stats' ignore list, Poison Wait watches only <c>THREADPOOL</c> and <c>RESOURCE_SEMAPHORE*</c>,
-/// Long-Running Query fires per query at 30 minutes, and nobody held a lock. The snapshots held every request with its wait type the whole time.</para>
-///
-/// <para><b>The rule, at evaluation time t.</b> The collector runs come from the collection log. If <see cref="MinimumRuns"/> (3) or more runs fall
-/// at or after t - window minutes (default 5), those runs are judged; otherwise the newest 3 are judged when all of them fall inside Runnable Queue's
-/// cadence-scaled fallback window (<see cref="RunnableQueueEvaluator.FallbackWindowOfTimes"/>); otherwise there is no evaluation and the alert neither fires
-/// nor clears. A run stamps all its snapshot rows with one <c>collection_time</c>, taken when the run starts; the adapters hand back each run's START
-/// (Lite logs a run when it starts; Darling logs it when it ends, so its adapter takes the duration off), and the two sit milliseconds apart, not exactly
-/// equal. So each judged run takes the snapshot collection NEAREST to it, when that collection is within <see cref="MatchTolerance"/> (half the cadence);
-/// a run with no collection that near stored no waiting request and counts 0 for every wait type. A wait type fires when its FEWEST requests across the
-/// judged runs reach the Warning bar (default 10), Critical at the Critical bar (default 20).</para>
-///
-/// <para><b>Not counted.</b> Requests that were not waiting, waits in <see cref="ExcludedWaitTypes"/> or starting with one of
-/// <see cref="ExcludedWaitTypePrefixes"/>, and requests in an excluded database. The monitor's own sessions are left out by the read.</para>
+/// <para>If <see cref="MinimumRuns"/> or more runs fall in the window those are judged, else the newest 3 when all
+/// fall inside <see cref="RunnableQueueEvaluator.FallbackWindowOfTimes"/>. Otherwise there is no evaluation: no fire
+/// and no clear.</para>
+/// <para>Lite logs a run at start and Darling at end, so each run takes the snapshot collection nearest to it within
+/// <see cref="MatchTolerance"/>. No match counts 0. A wait fires on its fewest requests across the runs.</para>
+/// <para>Not counted: <see cref="ExcludedWaitTypes"/>, <see cref="ExcludedWaitTypePrefixes"/>, excluded databases,
+/// the monitor's own sessions.</para>
 /// </summary>
 public static class WaitPileupEvaluator
 {
@@ -282,10 +272,10 @@ public static class WaitPileupEvaluator
     }
 
     /// <summary>
-    /// The oldest snapshot <c>collection_time</c> that <see cref="Read"/> can match at <paramref name="now"/>: the oldest run it judges (the window's,
-    /// or the fallback's newest 3) less <see cref="MatchTolerance"/>, so a judged run whose collection was stamped a moment before the run's start
-    /// still finds it. Null when <see cref="Read"/> makes no evaluation, and the counts need not be read at all. The adapters floor the counts read
-    /// here, so it takes only the collections the rule judges rather than the whole lookback (#10153).
+    /// The oldest snapshot <c>collection_time</c> that <see cref="Read"/> can match at <paramref name="now"/>: the oldest
+    /// judged run less <see cref="MatchTolerance"/>, so a collection stamped a moment before the run's start is still found.
+    /// Null when <see cref="Read"/> makes no evaluation. The adapters floor the counts read here instead of reading the
+    /// whole lookback (#10153).
     /// </summary>
     public static DateTime? CountsFloor(IReadOnlyList<DateTime> runTimes, DateTime now, int windowMinutes)
     {
@@ -317,9 +307,9 @@ public static class WaitPileupEvaluator
     }
 
     /// <summary>
-    /// How far a snapshot collection may sit from its run's start and still be that run's: half the cadence (the median of the newest run gaps,
-    /// <see cref="RunnableQueueEvaluator.MedianGapOfTimes"/>), so on a regular cadence a run does not reach its neighbour's collection. 30 seconds when
-    /// the runs show no cadence, the 1-minute default's half.
+    /// How far a snapshot collection may sit from its run's start and still be that run's: half the cadence (the median
+    /// run gap, <see cref="RunnableQueueEvaluator.MedianGapOfTimes"/>), so a run does not reach its neighbour's collection.
+    /// 30 seconds when the runs show no cadence.
     /// </summary>
     public static TimeSpan MatchTolerance(IReadOnlyList<DateTime> runTimes)
     {
@@ -431,10 +421,10 @@ public static class WaitPileupEvaluator
     /// <summary>One wait type over a bar.</summary>
     /// <param name="WaitType">The wait type.</param>
     /// <param name="Severity">Warning, or Critical at the Critical bar.</param>
-    /// <param name="FewestRequests">The fewest requests the wait held in any judged run: the figure graded.</param>
-    /// <param name="NewestRequests">The requests it held in the newest judged run.</param>
+    /// <param name="FewestRequests">The fewest requests in any judged run, the figure graded.</param>
+    /// <param name="NewestRequests">Requests in the newest judged run.</param>
     /// <param name="BarCrossed">The bar of <paramref name="Severity"/>.</param>
-    /// <param name="RunCount">How many runs were judged.</param>
+    /// <param name="RunCount">Runs judged.</param>
     /// <param name="SpanMinutes">Whole minutes from the oldest judged run to the evaluation.</param>
     /// <param name="NewestRunTime">The newest judged run (naive UTC).</param>
     public sealed record Finding(
@@ -459,11 +449,11 @@ public static class WaitPileupEvaluator
             string.Create(CultureInfo.InvariantCulture, $"{BarCrossed} requests");
     }
 
-    /// <summary>The card's detail for one firing wait type, built from the newest run's requests on it.</summary>
+    /// <summary>The card's detail for one firing wait type, from the newest run's requests.</summary>
     /// <param name="WaitType">The wait type.</param>
-    /// <param name="Requests">How many requests the detail read returned for it.</param>
+    /// <param name="Requests">Requests the detail read returned.</param>
     /// <param name="LongestElapsedMs">The longest elapsed time among them.</param>
-    /// <param name="TopStatements">Statements by request count: the query hash (or the text when there is none), the count and one sample text.</param>
+    /// <param name="TopStatements">By request count: query hash (or text), count and one sample.</param>
     /// <param name="TopDatabases">Databases by request count.</param>
     /// <param name="TopLogins">Logins by request count.</param>
     /// <param name="TopPrograms">Client programs by request count.</param>

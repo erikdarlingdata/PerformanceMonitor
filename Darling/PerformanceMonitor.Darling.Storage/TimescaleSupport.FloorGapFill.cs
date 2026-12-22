@@ -18,21 +18,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #6081: the bounded fill of a small rollup floor gap, run by the hourly retention pass.
-///
-/// <para>A few raw rows can arrive too late for the hourly refresh policy (its <c>start_offset</c> is a day), so the
-/// rollup starts after them and the coverage gate holds the raw purge until an operator runs
-/// <c>--backfill-rollups</c>. When the gap is one day or less and holds few rows, the service fills it itself with
-/// one plain refresh. Anything larger stays with the verb.</para>
+/// #6081: the bounded fill of a small rollup floor gap. Raw rows that arrive too late for the refresh policy leave the
+/// rollup starting after them, and the coverage gate then holds the raw purge. Larger gaps need
+/// <c>--backfill-rollups</c>.
 /// </summary>
 public static partial class TimescaleSupport
 {
     /// <summary>
-    /// #6081: the most raw rows a floor gap may hold and still be filled by the hourly pass. 100,000 rows is a few
-    /// tens of megabytes of raw: the plain refresh over them takes seconds and sits well inside the retention
-    /// pass's five-minute budget, so a late arrival of this size never competes with the rest of the pass. A gap
-    /// past it is a backfill's work (a refresh over a hot day would read the whole day), so the pass leaves it to
-    /// the operator verb and says so.
+    /// #6081: the most raw rows a floor gap may hold and still be filled by the hourly pass. A plain refresh over this many rows fits
+    /// the retention pass's five-minute budget. A larger gap is a backfill's work, since a refresh over a hot day would read the whole day.
     /// </summary>
     public const int FloorGapFillMaxRows = 100_000;
 
@@ -76,10 +70,9 @@ public static partial class TimescaleSupport
     internal sealed record FloorGapFill(string Consumer, FloorGapOutcome Outcome, long Rows, DateTime? From, DateTime? To);
 
     /// <summary>
-    /// #6081: the bounded count of raw rows in <c>[from, to)</c> (and the slot's own source filter). The inner query
-    /// carries a <c>LIMIT</c> of <paramref name="maxRows"/> + 1, so the count stops there and a large gap never costs
-    /// a full scan; a result above <paramref name="maxRows"/> means "too many", not the real count. The time bounds
-    /// are plain comparisons on the hypertable's time column, so chunks outside the range are excluded.
+    /// #6081: the bounded count of raw rows in <c>[from, to)</c> (and the slot's own source filter). The inner query carries a <c>LIMIT</c> of
+    /// <paramref name="maxRows"/> + 1, so a large gap never costs a full scan, and a result above <paramref name="maxRows"/> means "too many", not
+    /// the real count. The time bounds are plain comparisons on the hypertable's time column, so chunks outside the range are excluded.
     /// </summary>
     internal static string FloorGapRowCountSql(string relation, string timeColumn, string sourceFilter)
     {
@@ -108,15 +101,10 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #6081: for each short consumer of a raw tier, measures the raw rows below the consumer's oldest bucket and,
-    /// when they span at most <see cref="FloorGapFillMaxSpan"/> and number at most <see cref="FloorGapFillMaxRows"/>,
-    /// refreshes the consumer over the whole buckets of the gap with one plain (not forced) refresh, then the dailies
-    /// above it over the same days in dependency order. Returns one result per consumer, in the order given.
-    ///
-    /// <para>Nothing here arms anything: the next pass measures the consumer as covered and arms on the existing
-    /// path. Skipped when <paramref name="otherRepairRunning"/> says another repair holds the aggregates, and on
-    /// SQLSTATE 55P03 (the refresh waits for no one on the hourly pass): both are Debug lines and the next pass tries
-    /// again. Failure-isolated per consumer; cancellation propagates.</para>
+    /// #6081: for each short consumer of a raw tier, fills a gap below its oldest bucket with one plain refresh when the raw
+    /// rows span at most <see cref="FloorGapFillMaxSpan"/> and number at most <see cref="FloorGapFillMaxRows"/>, then
+    /// refreshes the dailies above it in dependency order.
+    /// <para>Skipped when <paramref name="otherRepairRunning"/> or on SQLSTATE 55P03. Failure is isolated per consumer.</para>
     /// </summary>
     internal static async Task<IReadOnlyList<FloorGapFill>> FillSmallFloorGapsAsync(
         NpgsqlConnection connection, ILogger? logger, string relation, string timeColumn,

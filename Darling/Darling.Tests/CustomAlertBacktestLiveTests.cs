@@ -43,6 +43,91 @@ public sealed class CustomAlertBacktestLiveTests
         return connectionString!;
     }
 
+    /// <summary>#12706: one 90% sample 17 minutes before the end. A 5-minute window over 48 hours must read it, and a rule evaluated
+    /// hourly that needs 3 breaching samples in a row must not count it 3 times.</summary>
+    [Fact]
+    public async Task TheBacktest_ReadsAShortWindowsGaps_AndCountsNoMoreOftenThanTheRulesInterval()
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+
+        await using (var migrate = new NpgsqlConnection(connectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        var dataSourceConnectionString = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            SearchPath = "collect,config,public",
+        }.ConnectionString;
+        await using var dataSource = NpgsqlDataSource.Create(dataSourceConnectionString);
+
+        const int serverId = FirstServerId + ServerCount;
+        var name = "bt_" + Guid.NewGuid().ToString("N")[..12] + "_gap";
+        var end = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Utc);
+        var asOf = end.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        end = DateTime.SpecifyKind(DateTime.ParseExact(asOf, "yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), DateTimeKind.Utc);
+
+        static string Rule(string hours, int breachSamples, string extra) =>
+            "{\"metric\":{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"max\",\"hours\":" + hours + "}," +
+            "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":90}," +
+            "\"hysteresis\":{\"breachSamples\":" + breachSamples + ",\"clearSamples\":1}," + extra +
+            "\"scope\":{\"mode\":\"all\"}}";
+
+        var bodySucceeded = false;
+        try
+        {
+            await using (var insert = dataSource.CreateCommand("INSERT INTO servers (server_id, server_name, display_name) VALUES ($1, $2, $2)"))
+            {
+                insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = name });
+                await insert.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var seed = dataSource.CreateCommand(
+                "INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, "
+                + "sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time_utc) "
+                + "SELECT g, t, $1, $2, t, CASE WHEN g = 17 THEN 95 ELSE 10 END, 0, t "
+                + "FROM generate_series(0, 2880) AS g, LATERAL (SELECT $3::timestamp - make_interval(mins => g) AS t) AS s"))
+            {
+                seed.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                seed.Parameters.Add(new NpgsqlParameter<string> { TypedValue = name });
+                seed.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+                await seed.ExecuteNonQueryAsync(ct);
+            }
+
+            var shortWindow = (JsonObject)JsonNode.Parse(await DarlingMcpCustomAlertTools.BacktestCustomAlertRule(
+                dataSource, definition: Rule("0.08333333333333333", 1, ""), servers: name, hours: 48, as_of: asOf, cancellationToken: ct))!;
+            Assert.Equal("ok", (string?)shortWindow["status"]);
+            Assert.Equal(1, (int)shortWindow["servers"]![0]!["fire_count"]!);
+
+            var hourly = (JsonObject)JsonNode.Parse(await DarlingMcpCustomAlertTools.BacktestCustomAlertRule(
+                dataSource, definition: Rule("1", 3, "\"evaluationIntervalSeconds\":3600,"), servers: name, as_of: asOf, cancellationToken: ct))!;
+            Assert.Equal("ok", (string?)hourly["status"]);
+            Assert.Equal(3600, (long)hourly["servers"]![0]!["step_seconds"]!);
+            Assert.Equal(0, (int)hourly["servers"]![0]!["fire_count"]!);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, async (cleanup, token) =>
+            {
+                foreach (var statement in new[]
+                {
+                    "SET search_path TO collect, config, public",
+                    "DELETE FROM cpu_utilization_stats WHERE server_id = 991921",
+                    "DELETE FROM servers WHERE server_id = 991921",
+                })
+                {
+                    await using var delete = new NpgsqlCommand(statement, cleanup);
+                    await delete.ExecuteNonQueryAsync(token);
+                }
+            });
+        }
+    }
+
     [Fact]
     public async Task TheBacktest_AtItsCaps_HoldsTheQueryAndTimeCaps()
     {
@@ -105,21 +190,19 @@ public sealed class CustomAlertBacktestLiveTests
             var elapsed = (long)answer["elapsed_ms"]!;
             _output.WriteLine($"backtest at the caps: status={answer["status"]}, queries_run={queries}, elapsed_ms={elapsed}");
 
-            Assert.True((string?)answer["status"] is "ok" or "partial", json[..Math.Min(json.Length, 400)]);
+            // The 15-minute window makes the step 15 minutes, 672 steps per server, so a cap stops the replay.
+            Assert.Equal("partial", (string?)answer["status"]);
             Assert.InRange(queries, 1, CustomAlertBacktest.MaxQueries);
             Assert.InRange(elapsed, 0, (long)CustomAlertBacktest.MaxElapsed.TotalMilliseconds + 5_000); // one in-flight query past the cap at most
             var servers = (JsonArray)answer["servers"]!;
             Assert.Equal(ServerCount, servers.Count);
-            if ((string?)answer["status"] == "ok")
+            Assert.All(servers, s => Assert.Equal(672, (int)s!["steps"]!));
+            var cap = (string?)answer["stopped_at"]!["cap"];
+            Assert.True(cap is "queries" or "time", cap);
+            if (cap == "queries")
             {
                 Assert.Equal(CustomAlertBacktest.MaxQueries, queries);
-                Assert.All(servers, s => Assert.Equal(CustomAlertBacktest.StepsPerSpan, (int)s!["steps_run"]!));
-                Assert.All(servers, s => Assert.Equal("ok", (string?)s!["status"]));
                 Assert.All(servers, s => Assert.True((int)s!["fire_count"]! > 0, "the seeded hourly spikes fire"));
-            }
-            else
-            {
-                Assert.Equal("time", (string?)answer["stopped_at"]!["cap"]);
             }
 
             // The default span is 24 hours.

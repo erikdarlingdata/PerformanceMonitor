@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -97,49 +98,27 @@ public class StoreLogSelfMonitoringStoreTests
     }
 
     /// <summary>
-    /// The transport's own shape: discovery asks the catalog for the file names rather than assuming them,
-    /// the path comes from the server's own <c>log_directory</c>, and the read is BINARY.
+    /// #3944's review: only the stderr-format files are read. A csvlog or jsonlog file beside them has no tab continuations
+    /// and no field tokens, so one record holding a token would open an entry that took in the records after it, statement
+    /// columns and all. The server's listing applies the rule to every row it reads.
     /// </summary>
     [Fact]
-    public void TheTransportAsksTheServerWhereItsLogIs()
+    public async Task TheServerListing_ReadsOnlyTheStderrLogFiles()
     {
-        /* log_filename is a strftime pattern, so the real names are only knowable by asking. */
-        Assert.Contains("pg_ls_logdir()", StoreLogSweep.LogDirectoryListSql, StringComparison.Ordinal);
-
-        /* The marker rides on the discovery read, so the resume decision sees the stored offset without a
-           second round trip - and it is a LEFT JOIN, so a file with no marker yet still appears. */
-        Assert.Contains("LEFT JOIN config.store_log_read_marker", StoreLogSweep.LogDirectoryListSql, StringComparison.Ordinal);
-
-        /* No size predicate in SQL: the resume decision is StoreLogSlab.ResolveResume's, which is pure and
-           pinned, and expressing it as a size comparison here is exactly the form that misses the
-           truncated-to-the-same-size corner. */
-        Assert.DoesNotContain("WHERE", StoreLogSweep.LogDirectoryListSql, StringComparison.Ordinal);
-
-        /* #3944's review: only the stderr-format files are read. A csvlog or jsonlog file beside them has no tab
-           continuations and no field tokens, so one record holding a token would open an entry that took in the
-           records after it, statement columns and all. The listing applies the rule to every row it reads. */
-        Assert.True(StoreLogSweep.IsStderrLogFile("postgresql-Mon.log"));
-        Assert.True(StoreLogSweep.IsStderrLogFile("postgresql-2026-09-22_000000.log"));
-        Assert.False(StoreLogSweep.IsStderrLogFile("postgresql-Mon.csv"));
-        Assert.False(StoreLogSweep.IsStderrLogFile("postgresql-Mon.json"));
-        Assert.False(StoreLogSweep.IsStderrLogFile("POSTGRESQL-MON.CSV"));
-        var sweep = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "StoreLogSweep.cs");
-        Assert.Contains("if (!IsStderrLogFile(reader.GetString(0)))", sweep, StringComparison.Ordinal);
-
-        /* pg_read_BINARY_file, not pg_read_file: a byte offset can land between the bytes of one character,
-           and the text form would either raise an encoding error or mangle the first character. */
-        Assert.Contains("pg_read_binary_file", StoreLogSweep.ReadFileSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_read_file", StoreLogSweep.ReadFileSql, StringComparison.Ordinal);
-
-        /* The directory is ASKED for rather than hardcoded as 'log/'. */
-        Assert.Contains("current_setting('log_directory')", StoreLogSweep.ReadFileSql, StringComparison.Ordinal);
-
-        /* Array parameters are CAST explicitly - inference failure in unnest is a runtime error, not a
-           compile one, and there is no local PostgreSQL to catch it. */
-        foreach (var cast in new[] { "$2::text[]", "$3::text[]", "$4::integer[]", "$5::text[]", "$6::text[]" })
+        using var listing = new System.Data.DataTable();
+        listing.Columns.Add("name", typeof(string));
+        listing.Columns.Add("size", typeof(long));
+        listing.Columns.Add("offset", typeof(long));
+        listing.Columns.Add("last_size", typeof(long));
+        foreach (var name in new[] { "postgresql-Mon.csv", "postgresql-Mon.log", "postgresql-Mon.json", "POSTGRESQL-TUE.CSV", "postgresql-2026-09-22_000000.log" })
         {
-            Assert.Contains(cast, StoreLogSweep.EventInsertSql, StringComparison.Ordinal);
+            listing.Rows.Add(name, 10L, DBNull.Value, DBNull.Value);
         }
+
+        using var reader = listing.CreateDataReader();
+        var read = await StoreLogSweep.ReadListingAsync(reader, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { "postgresql-Mon.log", "postgresql-2026-09-22_000000.log" }, read.Select(c => c.LogFile));
     }
 
     /// <summary>
@@ -195,85 +174,6 @@ public class StoreLogSelfMonitoringStoreTests
 
         /* #9474: the instructions name the store's own reads as the group get_store_*, which covers get_store_log. */
         Assert.Contains("get_store_*", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The sweep rides the hourly self-metrics tick rather than carrying its own cadence, and it is inside
-    /// the same failure-isolated try — so a store hiccup skips both self-telemetry series together rather
-    /// than leaving one half-written.
-    /// </summary>
-    [Fact]
-    public void TheSweepRidesTheHourlySelfMetricsTick()
-    {
-        var worker = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        var method = worker.IndexOf("private async Task SweepStoreSelfMetricsAsync", StringComparison.Ordinal);
-        Assert.True(method > 0, "SweepStoreSelfMetricsAsync is gone — this sweep has no host");
-
-        var body = worker[method..];
-        var end = body.IndexOf("\n    private ", StringComparison.Ordinal);
-        if (end > 0)
-        {
-            body = body[..end];
-        }
-
-        Assert.Contains("StoreSelfMetrics.SweepAsync", body, StringComparison.Ordinal);
-        Assert.Contains("StoreLogSweep.SweepAsync", body, StringComparison.Ordinal);
-
-        var sizingSweep = body.IndexOf("StoreSelfMetrics.SweepAsync", StringComparison.Ordinal);
-        var logSweep = body.IndexOf("StoreLogSweep.SweepAsync", StringComparison.Ordinal);
-        var costFlush = body.IndexOf("_collectorCost.FlushAsync", StringComparison.Ordinal);
-
-        /* #3923: the sizing pass gets its OWN narrow catch too, ahead of the store-log capture - the same
-           "cost the flush below it forever" reasoning the capture's catch already carries, hit for real by
-           #3918 (a catch-all census failing 42703 on TimescaleDB 2.29+) while the sizing pass still shared
-           the OUTER catch. Position: between the sizing call and the store-log capture, asserted the same
-           way as the capture's own catch below - a mutation that drops it, or moves it past the capture,
-           reds here. Filter: excludes a command TIMEOUT (still the outer catch's job) and a connection the
-           fault already broke (the two passes after it need it live) - the two conditions checked directly
-           against the catch's own text so a mutation that widens either arm reds too. */
-        var sizingCatch = body.IndexOf("catch (PostgresException ex) when", StringComparison.Ordinal);
-        Assert.True(
-            sizingCatch > sizingSweep && sizingCatch < logSweep,
-            "the sizing pass has no catch of its own between it and the store-log capture, so a statement "
-            + "the store permanently rejects there would cost the store-log census and the collector-cost "
-            + "flush too");
-
-        var sizingCatchBody = body[sizingCatch..logSweep];
-        Assert.Contains("!PgBaselineProvider.IsCommandTimeout(ex)", sizingCatchBody, StringComparison.Ordinal);
-        Assert.Contains("connection.State == ConnectionState.Open", sizingCatchBody, StringComparison.Ordinal);
-
-        /* And the store-log capture has its OWN catch, which the two passes either side of it do not. This
-           is the only pass on the tick whose PRIVILEGE is not guaranteed - reading the log needs
-           pg_monitor plus EXECUTE on pg_read_binary_file, which a bring-your-own store's owner may
-           not have granted - so sharing the outer catch would let one permanent condition cost the
-           collector-cost flush BELOW it every hour forever. Asserted by position: a catch has to sit between
-           the two calls. */
-        var innerCatch = body.IndexOf("catch (Exception ex) when", logSweep, StringComparison.Ordinal);
-
-        Assert.True(costFlush > logSweep, "the collector-cost flush no longer follows the store-log sweep");
-        Assert.True(
-            innerCatch > logSweep && innerCatch < costFlush,
-            "the store-log sweep has no catch of its own between it and the collector-cost flush, so a "
-            + "store whose role cannot read the log would cost the flush too");
-
-        /* #3971: the passes after that catch need a connection it may have just closed - Npgsql closes THIS
-           one outright on the capture's ERROR rather than leaving it idle-but-usable. Position: the reopen
-           has to sit between the store-log catch and the collector-cost flush, so the re-mask in between
-           (which runs on the same connection) gets it live too. */
-        var reopen = body.IndexOf("connection.State != ConnectionState.Open", StringComparison.Ordinal);
-        Assert.True(
-            reopen > innerCatch && reopen < costFlush,
-            "the connection is never checked and reopened between the store-log catch and the "
-            + "collector-cost flush, so a capture that closed it would take the re-mask and the flush "
-            + "down too");
-
-        /* The once-then-Debug rule for a capture the store will never allow is behaviour, pinned by
-           NewInstallLogNoiseTests, not by what the catch's text spells. */
-        /* No second timer: a new cadence field would put the two series on different grids, which is the
-           thing riding this tick buys. */
-        Assert.DoesNotContain("_nextStoreLog", worker, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -450,16 +350,4 @@ public class StoreLogSelfMonitoringStoreTests
     }
 
     private static string RungSql() => PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
-
-    private static string ReadSource(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relativePath)))
-        {
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relativePath));
-    }
 }

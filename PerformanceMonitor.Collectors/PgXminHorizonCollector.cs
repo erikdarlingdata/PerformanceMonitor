@@ -15,21 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What is holding back the xmin horizon — the reason autovacuum can run, report success, and still
-/// reclaim nothing.
-/// <para>This is the highest-leverage composite signal in PostgreSQL monitoring, because <b>four
-/// unrelated causes present identically</b>: dead tuples accumulate, autovacuum runs and logs success,
-/// and the table never shrinks. A long-running or idle-in-transaction session, an abandoned replication
-/// slot, a standby feeding back its xmin with <c>hot_standby_feedback</c>, and an orphaned prepared
-/// transaction all produce exactly that picture — and the remedy is completely different for each. Kill
-/// a session, drop a slot, disable feedback, or commit/rollback a two-phase transaction: doing the wrong
-/// one is at best useless.</para>
-/// <para>So attribution IS the deliverable. A collector that reported only "the horizon is old" would
-/// leave the reader exactly where they started, which is why this emits the oldest holder <i>per source</i>
-/// and marks which source is winning, rather than a single aggregate number.</para>
-/// <para>The consequence compounds beyond bloat: a pinned horizon also blocks freezing, so an unattended
-/// xmin holder is an upstream cause of the wraparound risk <see cref="PgWraparoundStatsCollector"/>
-/// measures. Core catalog surfaces only, so this runs on any PostgreSQL target.</para>
+/// What is holding back the xmin horizon: the reason autovacuum can run, report success, and still reclaim nothing.
+/// <para>Four unrelated causes present identically (dead tuples accumulate, autovacuum logs success, the table never
+/// shrinks): a long or idle-in-transaction session, an abandoned replication slot, a standby feeding back its xmin with
+/// <c>hot_standby_feedback</c>, and an orphaned prepared transaction. Each has a different remedy, so attribution IS the
+/// deliverable: this emits the oldest holder <i>per source</i> and marks the winning source.</para>
+/// <para>A pinned horizon also blocks freezing, so it is an upstream cause of the risk <see cref="PgWraparoundStatsCollector"/>
+/// measures. Core catalogs only, so it runs on any PostgreSQL target.</para>
 /// </summary>
 public sealed class PgXminHorizonCollector : PostgresCollectorDefinitionBase<PgXminHorizonCollector.Row>
 {
@@ -62,7 +54,13 @@ public sealed class PgXminHorizonCollector : PostgresCollectorDefinitionBase<PgX
 
        age() rather than arithmetic on the raw xid: modular wrap makes naive subtraction wrong exactly
        near the boundary. */
-    private const string QueryText = @"
+    internal static string BuildQueryText(int postgresMajorVersion)
+    {
+        /* #12643: PostgreSQL skips a running plain VACUUM, autovacuum and its parallel workers when it works out what
+           cleanup may remove. pg_stat_progress_vacuum holds the leader's pid. leader_pid arrived in PostgreSQL 13. */
+        var vacuumPids = postgresMajorVersion >= 13 ? "a.pid, a.leader_pid" : "a.pid";
+
+        return @"
 WITH holders AS
 (
     SELECT
@@ -89,6 +87,7 @@ WITH holders AS
        'session' holder: zero-rows-when-healthy becomes unreachable, and it silently pads the persistence
        denominator so a real transient holder reads as chronic. */ @"
     AND   a.pid <> pg_backend_pid()
+    AND   NOT EXISTS (SELECT 1 FROM pg_stat_progress_vacuum AS v WHERE v.pid IN (" + vacuumPids + @"))
     " + /* Nor any other connection this service holds open (#7381): the wait sampler's batch runs on a second
        connection inside a transaction, and would otherwise be named as a 'session' holder. Same two
        application_name values the sampler excludes itself by. So the 'session' row is the oldest holder
@@ -153,6 +152,7 @@ WHERE xmin_age IS NOT NULL
    at the same moment looked like a holder). */ @"
 AND   xmin_age > 0
 ORDER BY source, xmin_age DESC";
+    }
 
     public override string Name => "pg_xmin_horizon";
 
@@ -161,7 +161,8 @@ ORDER BY source, xmin_age DESC";
     /// <summary>Core catalog surfaces only — any PostgreSQL target.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context)
+        => new(BuildQueryText(context.Target.PostgresMajorVersion));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

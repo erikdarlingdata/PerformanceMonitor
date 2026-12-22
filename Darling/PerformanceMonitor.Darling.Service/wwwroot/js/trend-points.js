@@ -24,6 +24,8 @@ export const TREND_POINT_READS = new Set([
   "get_pg_io_trend", /* reads, writes and bytes per second: rates */
   "get_pg_database_trend", /* transactions and temp bytes per second: rates */
   "get_pg_wait_trend", /* wait ms per second: a rate */
+  "get_pg_wait_load_trend", /* wait ms per second by class: a rate */
+  "get_pg_server_trend", /* transactions and temp bytes per second: rates */
   "get_wait_trend", /* wait ms per second: a rate */
   "get_file_io_trend", /* latency and MB/s from counter deltas: ratios of summed deltas */
   "get_procedure_duration_trend", /* executions and worker time per second: rates */
@@ -34,8 +36,10 @@ export const TREND_POINT_READS = new Set([
 
 /* The reads whose chart draws a level as a bucket mean: they never take a plot-sized ask. */
 export const MEAN_ONLY_READS = new Set([
+  "get_pg_checkpoint_trend", /* checkpoints and write ms per bucket: counts, drawn as the bucket mean */
   "get_cpu_utilization",
   "get_current_waits_trend", /* per-collection averages: a level, drawn as the bucket mean */
+  "get_pg_connection_trend", /* the capture with the most connections in each bucket: a level */
   "get_pg_cpu_utilization",
   "get_tempdb_trend",
   "get_memory_trend",

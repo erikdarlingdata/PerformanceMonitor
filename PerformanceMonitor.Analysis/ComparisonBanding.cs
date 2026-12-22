@@ -18,100 +18,34 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The arithmetic behind <c>compare_analysis</c>'s verdicts (#3538 A3), shared by Lite and Darling so the
-/// two SKUs cannot band the same pair of windows differently. Pure over two scored fact lists and the
-/// baseline buckets the caller looked up; the tools only serialize what comes back.
-///
-/// <para><b>The lie this replaces.</b> The tool compared ONE window against ONE window and banded every key
-/// by its severity delta on a flat ±0.1 dead-band: <c>worse</c> above +0.1, <c>better</c> below −0.1,
-/// <c>stable</c> between. Severity is a threshold-formula artifact, not a measurement — a saturating
-/// ladder (<c>critical == null</c> in <c>FactScorer.ApplyThresholdFormula</c>) reads a doubling from 30% to
-/// 60% of observed time as +0.0 ("stable") because both sides sit at 1.0, while a trace of a wait whose
-/// concerning bar is 1% of the period reads a few seconds an hour as +0.125 ("worse"). None of it used the
-/// per-server dispersion the baselines already store, one physical cause (an I/O stall) surfaced as four
-/// to six "worse" keys, and <c>BAD_ACTOR_&lt;hash&gt;</c> keys churned into <c>new_issues</c> /
-/// <c>resolved_issues</c> whenever the plan cache evicted a plan. The OtterTune field study measured DB
-/// time varying 4× on an UNCHANGED configuration; a same-hour-yesterday comparison at N=1 vs N=1 has to
-/// be read against that kind of noise, and this class is where the reading is decided.</para>
-///
-/// <para><b>Three bands, one rule per band, every rule stated in the payload.</b></para>
+/// The arithmetic behind <c>compare_analysis</c>'s verdicts (#3538), shared by Lite and Darling so both band a pair of windows
+/// alike. It does not band on severity deltas: a saturating ladder can read a doubling as no change.
 /// <list type="bullet">
-///   <item><b>Baseline-banded</b> (<see cref="BandSourceBaseline"/>): a key whose reading is measured in the
-///   same unit as one of the stored per-(server, metric, hour × day-of-week) baselines
-///   (<see cref="BaselinedMetricFor"/>; the reading is the value itself for every key but two PostgreSQL ones —
-///   the saturation fraction, whose peak count is read instead, and the WAL-volume mean, whose peak rate is —
-///   <see cref="BaselinedValueFor"/>) expresses its
-///   delta in that bucket's robust sigma
-///   (<see cref="BaselineBucket.EffectiveRobustSigma"/>, MAD-based with the model's own floors) and is
-///   <c>stable</c> inside ±<see cref="StableWithinRobustSigmas"/>. Used only when the bucket is
-///   <see cref="BaselineBucket.IsTrustworthy"/> — the never-blind rule the anomaly gate follows: an
-///   untrustworthy baseline routes to the absolute rule rather than to silence or to a giant sigma.</item>
-///   <item><b>Absolute-banded</b> (<see cref="BandSourceAbsolute"/>): every other key present on both sides
-///   changes status only when BOTH a relative move of at least <see cref="MinimumRelativeMove"/> of the
-///   larger side AND a position of at least <see cref="MinimumLadderPosition"/> on the key's own Layer-1
-///   severity ladder (the larger side's <see cref="Fact.BaseSeverity"/>) occurred. The ladder position is
-///   the scorer's — read off the base severity it already computed — so every concerning bar in
-///   <c>FactScorer</c> is reused without a single number copied here, including the ones that are not
-///   in a table (blocking per hour, I/O latency, CPU %, the step ladders).</item>
-///   <item><b>Present on one side only</b> (<see cref="BandSourcePresence"/>): a new or resolved issue only
-///   when the present side clears <see cref="MinimumLadderPosition"/>; a noise-level appearance is
-///   <c>stable</c>. <c>BAD_ACTOR_*</c> keys are the exception and never take this path — see
-///   <see cref="IsPlanCacheIdentityKey"/>.</item>
+///   <item><see cref="BandSourceBaseline"/>: a key with a trustworthy same-unit baseline, in robust sigmas.</item>
+///   <item><see cref="BandSourceAbsolute"/>: every other key on both sides (<see cref="MinimumRelativeMove"/>, <see cref="MinimumLadderPosition"/>).</item>
+///   <item><see cref="BandSourcePresence"/>: a one-sided key, except plan-cache identities (<see cref="IsPlanCacheIdentityKey"/>).</item>
 /// </list>
-///
-/// <para><b>Families.</b> Every row carries a physical-cause family (<see cref="FamilyFor"/>) and the result
-/// carries one family row per cause with its worst member, so the reader counts causes, not symptoms.
-/// The family map mirrors the collector's wait grouping (<see cref="FactCollectorHelpers.WaitFamilyKey"/>,
-/// applied first) and the symptom families <c>AnomalyIncidentReconciler</c> folds anomalies into, extended
-/// along the <c>RelationshipGraph</c> edges that tie the regular keys of one cause together
-/// (PAGEIOLATCH_* ↔ IO_READ_LATENCY_MS, WRITELOG ↔ IO_WRITE_LATENCY_MS ↔ HADR_SYNC_COMMIT, the memory-grant
-/// chain, the lock/blocking chain). The whole graph is NOT used as the family relation: union-find over
-/// its THREADPOOL bridge merges everything into one component, which is why the reconciler rejected it
-/// too.</para>
-///
-/// <para><b>What it does not do.</b> It does not make the comparison a statistical test — one window against
-/// one window cannot show that a change caused anything, and the tool's description says so. It does not
-/// band wait fractions by sigma: the wait baselines are ALL-TYPES totals (ms per collection, ms per
-/// second) and no per-type dispersion is stored, so per-type waits take the absolute rule. It does not
-/// change what either window's facts ARE — the collectors' observed-time divisor (#3538 A2) is upstream of
-/// it, and it composes with that lane's coverage caveat by flagging every verdict row when either side
-/// was partly observed rather than by restating the caveat.</para>
+/// <para>Each row has a physical-cause family (<see cref="FamilyFor"/>). The whole <c>RelationshipGraph</c> is not the family
+/// relation, because its THREADPOOL bridge merges everything. This is not a statistical test.</para>
 /// </summary>
 public static class ComparisonBanding
 {
     /// <summary>
-    /// The baseline band: a value delta inside ±1 robust sigma of the comparison hour's bucket is
-    /// <c>stable</c>. One sigma is the UNIT the bucket's dispersion is stored in, not a tuned cutoff — the
-    /// question this tool answers is "did it move more than this server routinely moves at this hour",
-    /// and the server's routine movement IS one sigma of its own same-hour history. The anomaly
-    /// detectors' 3.5σ / 5.0σ cutoffs (<see cref="AnomalyThresholds.ModifiedZThresholdFor(string)"/>)
-    /// answer a different question — "is this value abnormal against the median" — and are reported
-    /// beside the band as <c>beyond_anomaly_cutoff</c> rather than used as it. The per-sample sigma is an
-    /// UPPER bound on the dispersion of a window average (averaging removes within-hour jitter and keeps
-    /// day-to-day level differences), so the band is conservative for the averaged keys (CPU %, read
-    /// latency) and exact for the single-sample one (session count).
+    /// The baseline band: a delta within ±1 robust sigma of the hour's bucket is <c>stable</c>, meaning the server routinely moves
+    /// that much. The anomaly cutoffs (<see cref="AnomalyThresholds.ModifiedZThresholdFor(string)"/>) are reported beside it as
+    /// <c>beyond_anomaly_cutoff</c>. The per-sample sigma is conservative for a window average.
     /// </summary>
     public const double StableWithinRobustSigmas = 1.0;
 
     /// <summary>
-    /// The absolute band's relative arm: the value must have moved by at least a quarter of the larger
-    /// side. A judgment about materiality set by the #3538 engine review rather than a fleet measurement:
-    /// it refuses the 1%-of-value wobbles that the severity dead-band admitted whenever a ladder's slope
-    /// was steep, and it admits a doubling whatever the ladder did with it. The read that would revise it
-    /// is the fleet distribution of same-hour-yesterday relative deltas per fact key; until that exists
-    /// "a quarter" is stated, not hidden.
+    /// The absolute band's relative arm: the least move, as a share of the larger side. A materiality judgment (#3538),
+    /// not a fleet measurement.
     /// </summary>
     public const double MinimumRelativeMove = 0.25;
 
     /// <summary>
-    /// The absolute band's ladder arm: the larger side's Layer-1 base severity must be at least a quarter
-    /// — a quarter of the way to the concerning bar on a saturating ladder (<c>value / concerning</c>),
-    /// half of the way on a ramped one (<c>0.5 · value / concerning</c> below concerning), and the second
-    /// tier or above on the step ladders. A move between two values the scorer itself grades as
-    /// negligible is not a verdict. The same "quarter" as <see cref="MinimumRelativeMove"/> on purpose:
-    /// one number to explain. Together the two arms bound the absolute move from below at a sixteenth of
-    /// a saturating ladder's concerning bar and an eighth of a ramped one's, which is what keeps a
-    /// trace-to-trace doubling of a wait whose bar is 1% of the period from reading as change.
+    /// The absolute band's ladder arm: the larger side's base severity must reach this, so a move between negligible values
+    /// (such as a doubling of a trace-level wait with a low bar) is no verdict.
     /// </summary>
     public const double MinimumLadderPosition = 0.25;
 
@@ -131,18 +65,9 @@ public static class ComparisonBanding
     public const string PresenceComparisonOnly = "comparison_only";
     public const string PresenceBaselineOnly = "baseline_only";
 
-    /// <summary>The <c>BAD_ACTOR_&lt;query_hash&gt;</c> family — per-query identity, reported as churn.
-    ///
-    /// <para><b>Deliberately NOT <c>PG_BAD_ACTOR_</c> (#3542, decided between waves).</b> The PostgreSQL twin is keyed
-    /// on <c>pg_stat_statements.queryid</c>, which is stable for the life of a PostgreSQL major (it changes only
-    /// across a major upgrade or a <c>compute_query_id</c> change — the advice says so), whereas SQL Server's
-    /// <c>query_hash</c> is a plan-cache identity that a recompile can re-key inside one window. So for a
-    /// PostgreSQL bad actor the key-set arithmetic is HONEST: a statement present in one window and absent from
-    /// the other did start or stop being a top consumer (or fell out of the top-5 cut — the one churn source that
-    /// remains, and the presence text is read with that in mind). The churn band would hide a real new offender
-    /// behind "the cache held a different plan", which is not a thing PostgreSQL's identity does. A
-    /// <c>PG_BAD_ACTOR_*</c> key therefore falls through <see cref="IsPlanCacheIdentityKey"/> (no shared prefix)
-    /// and takes the presence path.</para></summary>
+    /// <summary>The <c>BAD_ACTOR_&lt;query_hash&gt;</c> family: per-query identity, reported as churn.
+    /// <para>Not <c>PG_BAD_ACTOR_</c> (#3542): the PostgreSQL queryid is stable within a major version, while a recompile can re-key
+    /// SQL Server's <c>query_hash</c> inside one window, so the PostgreSQL keys take the presence path.</para></summary>
     public const string PlanCacheIdentityPrefix = "BAD_ACTOR_";
 
     /// <summary>
@@ -157,60 +82,11 @@ public static class ComparisonBanding
     };
 
     /// <summary>
-    /// The stored baseline metric a fact key's <see cref="Fact.Value"/> is measured in, or null when the
-    /// key has no baseline in the same unit. Only same-unit pairs are mapped: <c>CPU_SQL_PERCENT</c> is the
-    /// window's average of the same <c>sqlserver_cpu_utilization</c> samples the CPU baseline is built from
-    /// and <c>CPU_SPIKE</c> is their maximum (a single sample, so per-sample sigma is exactly its scale);
-    /// <c>IO_READ_LATENCY_MS</c> is stall ÷ reads in ms, the I/O baseline's own ratio; <c>IO_WRITE_LATENCY_MS</c>
-    /// is stall ÷ writes in ms, the write-latency baseline's own ratio (#6696: it was unmapped while no such
-    /// bucket existed, and the anomaly gate that grades it now reads the write bucket, so leaving it unmapped
-    /// would band a write-latency move <c>absolute</c> in the window the detector calls it sigmas);
-    /// <c>SESSION_STATS</c>
-    /// is the latest total-connections reading, the session baseline's own sample. Wait fractions are
-    /// deliberately unmapped (the wait baselines are all-types totals, not per type), as are blocking and
-    /// deadlock rates (their baselines are events per day with no robust statistics).
-    ///
-    /// <para><b>The PostgreSQL-target keys (#3691 W1).</b> v1 shipped with only the SQL Server keys mapped, so
-    /// <c>compare_analysis</c> on a PostgreSQL target banded a 10 → 60 tps move "stable" (<c>band_source:
-    /// absolute</c>) in the same window whose anomaly detector called it 25σ — <c>PG_TPS</c>'s base severity is
-    /// 0 by design (throughput is context, not a grade), so the absolute rule's ladder arm can never move it,
-    /// and the only honest reading of a throughput change IS this server's own same-hour dispersion. The
-    /// four buckets <c>PgTargetBaselineProvider</c> stores are mapped where the fact's reading is in the
-    /// bucket's unit: <c>PG_TPS</c> is the window's transactions ÷ observed seconds and <c>pg_tps</c> is
-    /// per-collection transactions ÷ the collection's own gap (the averaged-key case: per-sample sigma is an
-    /// upper bound on the average's dispersion, so the band is conservative); <c>PG_DEADLOCK_RATE</c> is
-    /// deadlocks ÷ observed hours and <c>pg_deadlock_rate</c> is deadlocks × 3600 ÷ gap — the same unit, unlike
-    /// SQL Server's events-per-day deadlock baseline, and on a healthy server the bucket's median and MAD sit
-    /// at 0 so <see cref="BaselineBucket.EffectiveRobustSigma"/> is 0 and the key takes the absolute rule as
-    /// <see cref="Compare"/> already requires; <c>PG_CPU_PERCENT</c> is the peak <c>acu_utilization_percent</c>
-    /// when the window carried a capacity sample and <c>pg_cpu</c> is that column's buckets — a fact holding
-    /// the RAW <c>cpu_percent</c> instead (<c>capacity_measured = 0</c>) is in a different unit and
-    /// <see cref="BaselinedValueFor"/> withholds it. <c>PG_CONNECTION_SATURATION</c> is the one whose
-    /// <see cref="Fact.Value"/> is NOT the bucket's unit: the value is peak ÷ usable connections (a 0–1
-    /// fraction) and <c>pg_session_count</c> is <c>MAX(total_sessions)</c> per capture (a count), so the row is
-    /// banded on the fact's <c>peak_total_sessions</c> metadata — the very reading the bucket is built from and
-    /// the one <c>PgTargetAnomalyDetector</c> judges against it — never on the fraction in count-sigma.</para>
-    ///
-    /// <para><b>The v2 baselined keys (#3691 exit check, the same gap repeated).</b> The v2 lanes stored three more
-    /// <c>pg_</c> buckets and shipped detectors that judge against them, and the exit check found the compare tool
-    /// banding all three <c>absolute</c> / <c>baseline_metric: null</c> in the same window their detectors called
-    /// 25σ. Mapped, each in the bucket's own unit: <c>PG_IO_READ_LATENCY_MS</c> is the window's read time ÷ reads in
-    /// ms (<c>pg_io_stats</c>, reset-aware) and <c>pg_io_read_latency</c> is the same quotient per quarter-hour sample —
-    /// the averaged-key case again, so the band is conservative; a fact that makes no latency claim
-    /// (<c>latency_measured = 0</c>: no <c>pg_stat_io</c> on the major, or <c>track_io_timing</c> off) or whose quotient
-    /// the scorer states but does not grade (<c>insufficient_ops = 1</c>) has no reading and
-    /// <see cref="BaselinedValueFor"/> withholds it. <c>PG_REPLICATION_LAG</c> is the window's peak
-    /// <c>replay_bytes_behind</c> and <c>pg_replay_lag_bytes</c> is <c>MAX(replay_bytes_behind)</c> per collection — the
-    /// same bytes, the value itself. <c>PG_WAL_VOLUME_SHIFT</c> is the second key whose <see cref="Fact.Value"/> is NOT
-    /// the reading banded: the value is the window's MEAN bytes/s across rated collections, but the
-    /// <c>pg_wal_bytes_per_sec</c> bucket is per-collection bytes/s and <c>PgTargetAnomalyDetector.Wal.cs</c> judges
-    /// the window's PEAK against it, so the row is banded on the fact's <c>peak_wal_bytes_per_sec</c> metadata —
-    /// the reading whose verdict <c>beyond_anomaly_cutoff</c> claims to agree with — while <c>value_delta</c> stays
-    /// the mean; the <c>unavailable</c> shape (Aurora, pre-14, an all-zero series — see
-    /// <c>PgTargetFactCollector.Write.cs</c>) carries no peak and is withheld, so two unavailable sides read
-    /// <c>stable</c> by the absolute rule with no sigma. The remaining PostgreSQL keys stay unmapped for the
-    /// reasons the SQL Server ones do: the wait profile is per-type shares against an all-types baseline, and no
-    /// bucket exists for the buffer, checkpoint, vacuum, temp or config readings.</para>
+    /// The stored baseline metric a fact key's <see cref="Fact.Value"/> is measured in, or null when none shares the unit. An
+    /// unmapped key is banded <c>absolute</c> even when its detector speaks in sigmas (#6696, #3691).
+    /// <para><c>PG_TPS</c> needs its mapping because its base severity is 0, so the ladder arm can never move it.
+    /// <c>PG_DEADLOCK_RATE</c>'s sigma is 0 on a healthy server, so it takes the absolute rule. <c>PG_CONNECTION_SATURATION</c>
+    /// and <c>PG_WAL_VOLUME_SHIFT</c> are banded on peak metadata (<see cref="BaselinedValueFor"/>).</para>
     /// </summary>
     public static string? BaselinedMetricFor(string key) =>
         BaselinedKeyTable.MetricByKey.GetValueOrDefault(key);
@@ -219,9 +95,8 @@ public static class ComparisonBanding
     public sealed record BaselinedKey(string Key, string Metric, bool PostgresTarget);
 
     /// <summary>
-    /// #10454: every fact key that has a baseline, the one table <see cref=BaselinedMetricFor/> and
-    /// <see cref=BaselinedMetricsFor/> both read, so a key mapped to a metric is also a key whose metric an on-demand
-    /// comparison looks up.
+    /// #10454: every fact key that has a baseline, the one table <see cref="BaselinedMetricFor"/> and
+    /// <see cref="BaselinedMetricsFor"/> both read, so a mapped key's metric is also looked up by an on-demand comparison.
     /// </summary>
     public static IReadOnlyList<BaselinedKey> BaselinedKeys => BaselinedKeyTable.Rows;
 
@@ -249,34 +124,21 @@ public static class ComparisonBanding
     }
 
     /// <summary>
-    /// The metadata key the PostgreSQL sessions collector (<c>PgTargetFactCollector.Sessions.cs</c>) and its
-    /// advice read the window's peak session COUNT from — the same literal, because the shared vocabulary file
-    /// declares fact keys and sources, not metadata names. The live compare pin proves the two agree end to end.
+    /// The metadata key the PostgreSQL sessions collector writes the peak session count under. A literal because the shared
+    /// vocabulary declares no metadata names. A live test proves the two agree.
     /// </summary>
     private const string PgSessionPeakCountKey = "peak_total_sessions";
 
     /// <summary>
-    /// The metadata key the PostgreSQL write collector (<c>PgTargetFactCollector.Write.cs</c>), its anomaly detector
-    /// and its advice all read the window's PEAK WAL rate from — the same literal, for the same reason as
-    /// <see cref="PgSessionPeakCountKey"/>. Absent on the fact's <c>unavailable</c> shape, which is how that shape
-    /// is withheld from the sigma path without a second flag being consulted here.
+    /// The metadata key for the PostgreSQL write collector's peak WAL rate, a literal like <see cref="PgSessionPeakCountKey"/>.
+    /// Absent on the fact's <c>unavailable</c> shape, which keeps that shape off the sigma path.
     /// </summary>
     private const string PgWalPeakBytesPerSecKey = "peak_wal_bytes_per_sec";
 
     /// <summary>
-    /// The reading of <paramref name="fact"/> in its baseline metric's unit, or null when this fact cannot be
-    /// sigma-banded even though its key is mapped — the unit-reconciliation seam <see cref="BaselinedMetricFor"/>
-    /// describes. Every SQL Server key and three of the four PostgreSQL ones return <see cref="Fact.Value"/>
-    /// unchanged, so the SQL Server arithmetic is byte-for-byte what it was. <c>PG_CONNECTION_SATURATION</c>
-    /// returns its <c>peak_total_sessions</c> (null when the metadata is absent, as on a hand-built fact);
-    /// <c>PG_CPU_PERCENT</c> returns its value only when <c>capacity_measured</c> is stamped 1, because a fact
-    /// carrying the raw <c>cpu_percent</c> is percent of the capacity CURRENTLY allocated (#3281) and the
-    /// <c>pg_cpu</c> bucket is percent of the configured ceiling. Of the v2 keys, <c>PG_IO_READ_LATENCY_MS</c> returns
-    /// its value only when the collector stamped it a measured, graded quotient (<c>latency_measured = 1</c> and
-    /// <c>insufficient_ops = 0</c> — the unavailable shapes carry <c>latency_measured = 0</c>), and
-    /// <c>PG_WAL_VOLUME_SHIFT</c> returns its <c>peak_wal_bytes_per_sec</c> (null on the <c>unavailable</c> shape,
-    /// which does not carry it). A null routes the key to the absolute rule with <c>baseline_metric</c> still naming
-    /// the bucket that WOULD apply — the never-blind fallback, not silence.
+    /// The reading of <paramref name="fact"/> in its baseline metric's unit, or null when it cannot be sigma-banded.
+    /// <c>PG_CPU_PERCENT</c> needs <c>capacity_measured = 1</c>: raw <c>cpu_percent</c> is percent of the currently allocated
+    /// capacity (#3281) while the bucket is percent of the configured ceiling.
     /// </summary>
     public static double? BaselinedValueFor(Fact fact) => fact.Key switch
     {
@@ -297,10 +159,8 @@ public static class ComparisonBanding
     public sealed record BandedReading(string Metric, string Unit);
 
     /// <summary>
-    /// #8574: the reading <see cref="BaselinedValueFor"/> returns in place of <see cref="Fact.Value"/>, named, or null
-    /// for a key banded on the value the row shows. Kept beside <see cref="BaselinedValueFor"/> so a key that gains a
-    /// separate banded reading there is named here: a row whose verdict rests on a number the reply does not carry
-    /// reads as a contradiction (a fraction that fell 4.4% banded <c>worse</c> on a rise in peak sessions).
+    /// #8574: names the reading <see cref="BaselinedValueFor"/> substitutes for <see cref="Fact.Value"/>, or null. A verdict
+    /// resting on a number the reply does not carry reads as a contradiction.
     /// </summary>
     public static BandedReading? BandedReadingFor(string key) => key switch
     {
@@ -310,9 +170,8 @@ public static class ComparisonBanding
     };
 
     /// <summary>
-    /// The distinct baseline metrics the caller must look up for this pair of fact lists — only the
-    /// metrics some present key is measured in, so a comparison with no CPU fact costs no CPU baseline
-    /// read.
+    /// The distinct baseline metrics the caller must look up for this pair of fact lists, only those some present key is
+    /// measured in, so a comparison with no CPU fact costs no CPU baseline read.
     /// </summary>
     public static IReadOnlyList<string> DispersionMetricsFor(IEnumerable<Fact> baselineFacts, IEnumerable<Fact> comparisonFacts) =>
         baselineFacts.Concat(comparisonFacts)
@@ -324,9 +183,8 @@ public static class ComparisonBanding
             .ToList();
 
     /// <summary>
-    /// #10454: every baseline metric <see cref="BaselinedKeys"/> names for one engine, distinct and in ordinal order. An
-    /// on-demand comparison starts these lookups before its facts exist, so it reads the metrics a key of the engine can be
-    /// measured in, and <see cref="DispersionMetricsFor"/> later picks the ones the facts need.
+    /// #10454: every baseline metric <see cref="BaselinedKeys"/> names for one engine. An on-demand comparison starts these
+    /// lookups before its facts exist, and <see cref="DispersionMetricsFor"/> later picks the ones needed.
     /// </summary>
     public static IReadOnlyList<string> BaselinedMetricsFor(bool postgresTarget) =>
         BaselinedKeyTable.Rows
@@ -337,11 +195,8 @@ public static class ComparisonBanding
             .ToList();
 
     /// <summary>
-    /// #10454: <see cref="BandRulesPayload"/> itself when every baseline the comparison needed was read in time, so such a
-    /// reply keeps its bytes. Otherwise the same rules with <c>baselines_left_out</c> appended: one entry per metric whose
-    /// baseline read had not finished when the call's time budget ended, with the reason and what the reader can do. Every
-    /// key measured in such a metric is banded by the absolute rule, and its row still names the metric in
-    /// <c>baseline_metric</c>.
+    /// #10454: <see cref="BandRulesPayload"/> itself (byte-identical) when every needed baseline was read in time, else with
+    /// <c>baselines_left_out</c> appended. Those keys are banded by the absolute rule.
     /// </summary>
     public static object BandRulesPayloadFor(IReadOnlyList<string> baselinesLeftOut, TimeSpan? budget, JsonSerializerOptions options)
     {
@@ -361,29 +216,21 @@ public static class ComparisonBanding
     }
 
     /// <summary>
-    /// <c>BAD_ACTOR_&lt;query_hash&gt;</c>: the key IS a plan-cache identity. Its appearance in one window and
-    /// absence in the other says the cache held a different plan for the top-5 cut, not that a problem
-    /// began or ended — the same statement under a recompiled hash is a "new issue" and a "resolved
-    /// issue" at once under key-set arithmetic. Reported as <c>plan_cache_churn</c> instead.
+    /// The key is a plan-cache identity: present in one window only means the cache held a different plan, not that a problem
+    /// began or ended. Reported as <c>plan_cache_churn</c>.
     /// </summary>
     public static bool IsPlanCacheIdentityKey(string key) =>
         key.StartsWith(PlanCacheIdentityPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The one key whose value runs the other way: <c>DISK_SPACE</c> is the FREE fraction, so a lower value
-    /// is worse (<c>FactScorer.ScoreDiskFact</c> inverts it). Direction is taken from the base-severity
-    /// delta first, which already carries the inversion; this set only matters when both sides sit on the
-    /// same saturated rung and the value has to decide.
+    /// <c>DISK_SPACE</c> is the free fraction, so lower is worse. The base-severity delta carries the inversion, so this set
+    /// matters only when both sides sit on the same saturated rung.
     /// </summary>
     private static readonly HashSet<string> HigherIsBetterKeys = new(StringComparer.Ordinal) { "DISK_SPACE" };
 
     /// <summary>
-    /// The physical-cause family a fact key belongs to. Names are the <c>RelationshipGraph</c> edge
-    /// categories where one exists, so the vocabulary is the engine's own. The collector's wait grouping
-    /// is applied first (every CX* is already CXPACKET, every general lock mode already LCK by the time a
-    /// fact reaches this tool; calling <see cref="FactCollectorHelpers.WaitFamilyKey"/> keeps that true for a
-    /// hand-built fact too). A key with no family of its own is its own family, so every row has one and a
-    /// singleton family is simply a cause with one symptom.
+    /// The physical-cause family of a fact key, named after the <c>RelationshipGraph</c> edge category where one exists.
+    /// A key with no family is its own, so every row has one.
     /// </summary>
     public static string FamilyFor(string key)
     {
@@ -424,10 +271,9 @@ public static class ComparisonBanding
     }
 
     /// <summary>
-    /// Bands every key of the two scored fact lists. <paramref name="dispersionByMetric"/> is keyed by
-    /// baseline metric name (<see cref="DispersionMetricsFor"/>); a metric absent from it, or present with an
-    /// untrustworthy bucket, sends its keys to the absolute rule. <paramref name="coverageCaveat"/> is true
-    /// when either window was partly observed or unobserved (#3538 A2) and flags every verdict row.
+    /// Bands every key of the two scored fact lists. A metric absent from <paramref name="dispersionByMetric"/>, or with an
+    /// untrustworthy bucket, sends its keys to the absolute rule. <paramref name="coverageCaveat"/> (a window not fully observed,
+    /// #3538) flags every verdict row.
     /// </summary>
     public static ComparisonResult Compare(
         IReadOnlyList<Fact> baselineFacts,
@@ -558,39 +404,25 @@ public static class ComparisonBanding
     internal static bool IsNegligiblePresenceRow(ComparisonRow r) => r.Presence != PresenceBoth && IsZeroSeverity(r);
 
     /// <summary>
-    /// Whether the compared facts came from a PostgreSQL target: any fact carrying a <see cref="PgTargetSources.Prefix"/>
-    /// source. The engine is resolved per call upstream (<c>servers.engine_kind</c>, #2530) and the collector
-    /// that ran is the engine's own, so a <c>pg_</c> source IS that resolution carried on the fact — the same
-    /// prefix the shared scorer routes on — and this class never has to be told the engine through a
-    /// parameter both SKUs' tool bodies would have to plumb. The coverage witness keeps its engine-neutral
-    /// source and is filtered out before the comparison, so a PostgreSQL window with any fact at all has a
-    /// <c>pg_</c> one; a SQL Server window never does, and its churn note is unchanged.
+    /// Whether the facts came from a PostgreSQL target, read off any <see cref="PgTargetSources.Prefix"/> source. The coverage
+    /// witness is filtered out before the comparison, so a SQL Server window never has a <c>pg_</c> fact.
     /// </summary>
     private static bool IsPostgresTargetFactSet(IEnumerable<Fact> baselineFacts, IEnumerable<Fact> comparisonFacts) =>
         baselineFacts.Concat(comparisonFacts).Any(f => f.Source.StartsWith(PgTargetSources.Prefix, StringComparison.Ordinal));
 
     /// <summary>
-    /// #6305: the fraction of the baseline's own mean that no move is called a move inside, whatever the bucket's
-    /// dispersion says. <see cref="BaselineBucket.EffectiveRobustSigma"/> floors at 1% of the median, which a
-    /// near-flat bucket (sigma 0.07 on a mean of about 6 sessions) still collapses under, so a two-session move
-    /// read as delta_sigma 25 and the only <c>worse</c> family in a comparison that moved nothing.
+    /// #6305: a move within this fraction of the bucket's mean is no move. The 1%-of-median floor of
+    /// <see cref="BaselineBucket.EffectiveRobustSigma"/> still lets a near-flat bucket turn a small move into many sigmas.
     /// </summary>
     public const double NoiseFloorFractionOfMean = 0.05;
 
     /// <summary>
-    /// #6305: the smallest move, in sessions, that a session-count reading is allowed to call a move: the
-    /// sigma is never narrower than this, so a move of up to this many sessions reads at most 1 sigma (inside
-    /// the stable band) and a larger one reads as that many sigmas of it. Whole sessions are the unit of the
-    /// count, and one session either way is the count's own granularity, not a change in load.
+    /// #6305: the smallest move, in sessions, a session-count reading may call a move. The sigma is never narrower than this,
+    /// because one session either way is the count's own granularity, not a change in load.
     /// </summary>
     public const double CountMeasureNoiseFloorUnits = 2.0;
 
-    /// <summary>
-    /// The sigma the band divides by (#6305): the bucket's robust sigma, never narrower than
-    /// <see cref="NoiseFloorFractionOfMean"/> of the bucket's mean, and for the session-count measures never
-    /// narrower than <see cref="CountMeasureNoiseFloorUnits"/>. The other baselined measures are
-    /// percentages, latencies and rates, whose proportional floor is the 5% alone.
-    /// </summary>
+    /// <summary>The sigma the band divides by, with the noise floors applied (#6305).</summary>
     internal static double NoiseFlooredSigma(string metric, BaselineBucket bucket)
     {
         var sigma = Math.Max(bucket.EffectiveRobustSigma, Math.Abs(bucket.Mean) * NoiseFloorFractionOfMean);
@@ -733,11 +565,8 @@ public static class ComparisonBanding
     }
 
     /// <summary>
-    /// Which way a two-sided absolute-banded move went. The base-severity delta decides when it is
-    /// non-zero — the scorer already knows each ladder's direction, including the inverted free-space
-    /// one and the step ladders whose rung is set by metadata rather than <see cref="Fact.Value"/>. When
-    /// both sides sit on the same rung (a saturated ladder, the doubling-from-30%-to-60% case) the value
-    /// decides, inverted for the free-space key.
+    /// Direction of a two-sided absolute-banded move: a non-zero base-severity delta decides, since the scorer knows each ladder's
+    /// direction. On the same saturated rung the value decides, inverted for the free-space key.
     /// </summary>
     private static string Direction(string key, Fact baseline, Fact comparison)
     {
@@ -786,9 +615,8 @@ public sealed class ComparisonRow
     public bool CoverageCaveat { get; init; }
 
     /// <summary>
-    /// #7458: this row with no verdict. Values, severities and presence stay; everything a band decided
-    /// (status, move size, sigma and the baseline's reading) goes, because the band compared against a window
-    /// nobody collected.
+    /// #7458: this row with no verdict. Values, severities and presence stay. Everything a band decided (status, move size,
+    /// sigma, the baseline's reading) goes, because the band compared against a window nobody collected.
     /// </summary>
     public ComparisonRow AsNotCompared() => new()
     {
@@ -900,13 +728,8 @@ public sealed record ChurnEntry(string Key, string? DatabaseName, double Value, 
 }
 
 /// <summary>Plan-cache identity churn: what the top-5 cut held on one side and not the other.
-///
-/// <para><paramref name="PostgresTarget"/> (#3691 W2) picks the note. The block itself is emitted for both engines
-/// — the payload shape is one shape — but on a PostgreSQL target the three counters are 0 by construction
-/// (<c>PG_BAD_ACTOR_*</c> has no shared prefix with <see cref="ComparisonBanding.PlanCacheIdentityPrefix"/> and
-/// takes the presence path; <c>PgTargetBetweenWavesTests</c> pins that), and the SQL Server sentence beside them
-/// told a PostgreSQL operator that keys their payload does not contain are plan-cache identities. The PostgreSQL
-/// sentence says what the keys they DO see are and where a new or resolved statement is counted.</para></summary>
+/// <para><paramref name="PostgresTarget"/> (#3691) picks the note: the PostgreSQL counters are 0 by construction, and the
+/// SQL Server sentence would describe keys that payload does not have.</para></summary>
 public sealed record PlanCacheChurn(IReadOnlyList<ChurnEntry> Appeared, IReadOnlyList<ChurnEntry> Disappeared, int PresentInBoth, bool PostgresTarget = false)
 {
     public const string SqlServerNote = "BAD_ACTOR_<hash> keys are plan-cache identities: a hash present in one window only means the cache held a different plan for the top-5 cut, not that a problem began or ended. Not counted in new_issues / resolved_issues.";
@@ -945,13 +768,9 @@ public sealed record ComparisonResult(
     public const string StableNegligibleFamily = "stable_negligible";
 
     /// <summary>
-    /// The families list the tools return (#11221). A stable family whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) says
-    /// nothing a count does not, and a busy server has about a hundred of them (one idle wait each), which took most of the
-    /// 32 KB answer and pushed the fact rows off it. They fold into one <c>stable_negligible</c> entry: <c>count</c> is the number of
-    /// families and every key name is listed, with no per-family counts. The entry's note states both the family count and the
-    /// fact-row count (<see cref="FoldedFactRows"/>, the reply's <c>facts_folded</c>), which differ when a folded family holds several keys. Every other family is listed as <see cref="ComparisonFamily.ToPayload"/>
-    /// has always built it, so a comparison with none to fold returns exactly the old list. <see cref="Families"/> and the
-    /// summary counts keep every family.
+    /// The families list the tools return (#11221). Stable families whose every key has severity 0 fold into one
+    /// <c>stable_negligible</c> entry that lists the key names, to keep the answer small. Its <c>count</c> is families, not fact rows.
+    /// <see cref="Families"/> and the summary counts keep every family.
     /// </summary>
     public IReadOnlyList<object> FamiliesPayload()
     {
@@ -973,12 +792,8 @@ public sealed record ComparisonResult(
     }
 
     /// <summary>
-    /// The rows the tools page into <c>facts</c> (#11475). <see cref="Rows"/> stays whole, because the summary counts every row. The page
-    /// leaves out the keys of the folded <c>stable_negligible</c> family, which <see cref="FamiliesPayload"/> already names and which carry
-    /// severity 0 and a large relative move between two near-zero values, so they used to fill the budget ahead of the graded rows. Worse and
-    /// better rows keep their order. The stable rows rank by graded severity (the larger of the two sides), then the rows a listed
-    /// stable family names as its worst key, then the rest, with a key present in one window only at severity 0 last (#11221). A reply that
-    /// compared nothing (<see cref="NotCompared"/>) has no verdict to order by and no folded family, so it stays in key order.
+    /// The rows the tools page into <c>facts</c> (#11475), without the folded <c>stable_negligible</c> keys. <see cref="Rows"/> stays
+    /// whole because the summary counts every row. A reply that compared nothing (<see cref="NotCompared"/>) stays in key order.
     /// </summary>
     public IReadOnlyList<ComparisonRow> FactPageRows
     {
@@ -1005,9 +820,8 @@ public sealed record ComparisonResult(
     public int FoldedFactRows => Rows.Count - FactPageRows.Count;
 
     /// <summary>
-    /// <see cref="LeftOffNote"/> for a cut answer that kept <paramref name="returned"/> rows of <see cref="FactPageRows"/> (#11221, #11475).
-    /// It counts what the cut took: how many left-off rows have a graded severity above 0 (0 when every graded row fits) and how many have
-    /// severity 0, so a reader knows whether anything of weight was dropped.
+    /// <see cref="LeftOffNote"/> for an answer that kept <paramref name="returned"/> rows of <see cref="FactPageRows"/> (#11221, #11475).
+    /// It counts the left-off rows by severity, so a reader knows whether anything of weight is missing.
     /// </summary>
     public string FactPageLeftOffNote(int returned)
     {
@@ -1033,20 +847,38 @@ public sealed record ComparisonResult(
         ? "no row has a direction in this reply, so rows are in key order and the last keys come off first"
         : "the lowest-ranked: stable rows come last";
 
-    public object SummaryPayload() => new
+    /// <summary>
+    /// The summary block. <paramref name="cuts"/> is what the time budget left out (#11923), which makes <c>coverage_caveat</c> true.
+    /// On PostgreSQL some families run outside the budget and are in neither budgeted count.
+    /// </summary>
+    public object SummaryPayload(ComparisonFamilyCuts? cuts = null)
     {
-        worse = Worse,
-        better = Better,
-        stable = Stable,
-        not_compared = NotComparedRows,
-        new_issues = NewIssues,
-        resolved_issues = ResolvedIssues,
-        families_worse = FamiliesWorse,
-        families_better = FamiliesBetter,
-        families_stable = FamiliesStable,
-        plan_cache_churn_appeared = Churn.Appeared.Count,
-        plan_cache_churn_disappeared = Churn.Disappeared.Count,
-        /* True on every verdict row too; surfaced here so a reader of the summary alone sees it. */
-        coverage_caveat = CoverageCaveat
-    };
+        var cut = cuts is { Any: true };
+
+        var summary = new Dictionary<string, object?>
+        {
+            ["worse"] = Worse,
+            ["better"] = Better,
+            ["stable"] = Stable,
+            ["not_compared"] = NotComparedRows,
+            ["new_issues"] = NewIssues,
+            ["resolved_issues"] = ResolvedIssues,
+            ["families_worse"] = FamiliesWorse,
+            ["families_better"] = FamiliesBetter,
+            ["families_stable"] = FamiliesStable,
+            ["plan_cache_churn_appeared"] = Churn.Appeared.Count,
+            ["plan_cache_churn_disappeared"] = Churn.Disappeared.Count,
+            /* True on every verdict row too; surfaced here so a reader of the summary alone sees it. A family left out for time
+               makes the whole comparison partial (#11923). */
+            ["coverage_caveat"] = CoverageCaveat || cut,
+        };
+
+        if (cut)
+        {
+            summary["budgeted_families_compared"] = cuts!.FamiliesUnderBudget > 0 ? Math.Max(0, cuts.FamiliesUnderBudget - cuts.Families.Count) : null;
+            summary["budgeted_families_left_out"] = cuts.Families.Count;
+        }
+
+        return summary;
+    }
 }

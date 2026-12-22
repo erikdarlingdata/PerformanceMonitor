@@ -50,11 +50,9 @@ public sealed record FleetSweepWouldHavePagedEntry(
     string AlertFamily,
     string EvidenceJson);
 
-/// <summary>One would-have-paged ledger row inside a SPAN of sweeps — the daily rollup's read
-/// (#3466 lane 4), keyed back to the sweep that recorded it so the rollup can say how many sweeps a
-/// mute covered, not just how many rows it produced. Server NAMES are resolved separately (see
-/// <see cref="FleetSweepStore.GetSweepServerNamesBySpanSql"/>) so one names map serves the ledger
-/// AND the watch events the sweep documents carry by bare id.</summary>
+/// <summary>One would-have-paged ledger row inside a span of sweeps, for the daily rollup (#3466), keyed to the sweep that recorded it so the rollup can say
+/// how many sweeps a mute covered. Server names resolve separately (<see cref="FleetSweepStore.GetSweepServerNamesBySpanSql"/>) so one names map serves the ledger
+/// and the watch events the sweep documents carry by bare id.</summary>
 public sealed record FleetSweepLedgerSpanEntry(
     long SweepId,
     int ServerId,
@@ -78,91 +76,28 @@ public sealed record FleetSweepWatchItem(
     string? EvidenceJson);
 
 /// <summary>
-/// The fleet sweep's state store (#3466, lane 1 of 4): the sweep-over-sweep memory the alert engine
-/// deliberately is not. Four tables in <c>collect</c> — the run, its per-server verdicts, its
-/// would-have-paged ledger, and the watch-item worklist — plus the writer the sweep engine calls and
-/// the readers the web feed and MCP surface will call. The V123 rung concatenates
-/// <see cref="CreateTablesSql"/> (the V38/V121 idiom), so the shape a store gets and the shape these
-/// statements address cannot drift.
-///
-/// <para><b>Why this is data and not a rendered artifact.</b> #3466's decomposition: collect, diff,
-/// watch and discriminate are fully deterministic GIVEN persisted previous-sweep state, and the
-/// external sweep that produced the spec faked that state by reading its own previous report. The
-/// product implements it as rows: a run row per sweep (immutable — sweeps are per-run records, so
-/// there is no UPDATE statement against the run or its children in this file), and a watch-item
-/// worklist that carries condition state ACROSS sweeps.</para>
-///
-/// <para><b>The per-server verdicts are a normalized child table, not a payload blob</b>, because
-/// every later lane queries them relationally: the engine (lane 2) joins sweep N−1's verdicts to
-/// sweep N's per server to prove its diff instead of restating absolutes; the web timeline (lane 3)
-/// renders per-server cards for one sweep by key; the daily channel rollup (lane 4) ranks a day's
-/// worst episodes across sweeps. A JSON block can be rendered but not joined, and the diff is the
-/// acceptance test of the whole feature.</para>
-///
-/// <para><b>Instrument liveness is a verdict column beside its evidence block</b> — the V114
-/// verdict-beside-inputs idiom. <c>instruments_alive</c> is what the timeline and the connect-level
-/// reads band on; <c>instrument_liveness_json</c> is which counters were read and whether each was
-/// advancing, so a reader can disagree with the boolean rather than believe it. Both are NOT NULL:
-/// quiet-is-not-clean is the spec's third hard requirement, so a sweep that did not prove its
-/// instruments cannot be written at all — the frozen-counter-beside-a-delivering-path reading is how
-/// a real gating defect was caught (#3464), and an empty ledger with a dead reader must render as a
-/// loud failure, never as a green sweep.</para>
-///
-/// <para><b>The would-have-paged ledger is first-class rows, not a count.</b> The muted-mode
-/// contract is the spec's strongest argument: under <c>alerts_enabled: false</c> the sweep still
-/// runs and carries what WOULD have paged, with evidence, per server and family — on the evidence
-/// day a production server sat pinned for eighteen-plus minutes inside an operator mute and the
-/// external sweep's report was the only surface that carried it. Rows keyed
-/// (sweep_id, server_id, alert_family) let the daily rollup count and rank them in SQL and let an
-/// operator audit one afternoon's mute without deserializing every document it covered.</para>
-///
-/// <para><b>The watch-item table is a worklist, not a series</b> — the oversized-plan backlog
-/// precedent. One row per (server_id, item_key): re-sightings advance the row's state machine
-/// (<see cref="FleetSweepWatchStateMachine"/>) rather than inserting, first-seen stamps are written
-/// once and never touched by the upsert, and per-sweep history lives in the sweep documents the
-/// transitions were reported in. <c>server_id</c> 0 is the fleet-scope sentinel for items about the
-/// fleet rather than a member — the same synthetic-subject idiom the fleet self-alerts use — and it
-/// can sit in the PRIMARY KEY where the mute registry's NULL-means-global cannot.</para>
-///
-/// <para><b>Plain tables, deliberately — none of the four is a hypertable.</b> They are absent from
-/// <c>CollectorCatalog</c>, so <see cref="TimescaleSupport"/>'s catalog-driven conversion and
-/// <c>DarlingRetention</c>'s catalog purge never reach them — the <c>collect.store_metrics</c> and
-/// <c>collect.oversized_plan_backlog</c> precedents. The run table IS a time series, but at the
-/// default hourly cadence it is 24 rows a day against collector tables that take that per server per
-/// minute, and its children key on <c>sweep_id</c> — a hypertable's unique constraint must include
-/// the partitioning column, which is the same shape rejection the backlog records. The
-/// analysis_findings note in <see cref="TimescaleSupport"/> is the standing disposition: convertible
-/// later if volume ever warrants, and nothing at this volume does.</para>
-///
-/// <para><b>Growth is bounded by the horizon, wired with the engine.</b> Retention for these tables
-/// lands in lane 2 beside the engine that writes them, the way the backlog's landed beside its
-/// sweep: runs and their children prune on <c>swept_at</c> at the base data horizon
-/// (<c>DarlingRetention.DataRetentionBaseDays</c> — a sweep outliving the data it summarizes
-/// explains nothing), and watch items prune on <c>last_seen_at</c>, the backlog's own rule, so an
-/// episode still being carried never loses its row.</para>
-///
-/// <para><b>No ACL work.</b> The <c>collect</c> schema carries blanket SELECT for admin/viewer/mcp,
-/// re-asserted every managed start, plus <c>ALTER DEFAULT PRIVILEGES</c> so new tables inherit —
-/// which is exactly what the web feed (viewer role, lane 3) and <c>get_sweep_reports</c> (mcp role,
-/// lane 4) need. The engine writes as the service owner, so no new write grant exists to add, and a
-/// GRANT appearing in the rung would mean this feature had quietly taken on an ACL decision
-/// (<c>FleetSweepStateRungTests</c> pins its absence).</para>
-///
-/// <para>Postgres discipline throughout (PgCollectorRowWriter/PgFindingStore): timestamps written
-/// naive-UTC Kind-Unspecified, tagged Utc on read; "now" is always the caller's bound parameter,
-/// never a bare <c>now()</c>; SQL is exposed const so the rung tests pin the dialect ungated.</para>
+/// The fleet sweep's state store (#3466): the <c>collect</c> tables for runs, per-server verdicts, the would-have-paged
+/// ledger and the watch-item worklist, with the engine's writer and the web and MCP readers. The V123 rung concatenates
+/// <see cref="CreateTablesSql"/>, so shape and statements cannot drift. Rows, not JSON, because verdicts are joined across
+/// sweeps and ranked. No UPDATE here touches a run or its children.
+/// <para>Instrument liveness columns are NOT NULL, so a sweep that did not prove its instruments cannot be written and a
+/// dead reader never renders green (#3464). Under <c>alerts_enabled: false</c> the sweep still records what would have paged.</para>
+/// <para>Watch items are one row per (server_id, item_key), and the upsert never touches first-seen stamps. <c>server_id</c> 0
+/// is the fleet-scope sentinel, which can sit in the PRIMARY KEY where NULL cannot.</para>
+/// <para>Plain tables, absent from <c>CollectorCatalog</c>, so <see cref="TimescaleSupport"/> and the catalog purge never
+/// reach them. Runs and their children prune on <c>swept_at</c> at <c>DarlingRetention.DataRetentionBaseDays</c>, watch
+/// items on <c>last_seen_at</c> so a carried episode keeps its row.</para>
+/// <para>No GRANT in the rung: the <c>collect</c> schema's blanket SELECT and default privileges cover the tables, and the
+/// engine writes as the service owner (<c>FleetSweepStateRungTests</c> pins the absence).</para>
+/// <para>Timestamps are written naive-UTC Kind-Unspecified and tagged Utc on read, "now" is always the caller's parameter,
+/// and SQL is const so the rung tests pin the dialect.</para>
 /// </summary>
 public static class FleetSweepStore
 {
     /// <summary>
-    /// The command deadline for this store's own statements — its own constant, per the
-    /// <see cref="OversizedPlanBacklog.CommandTimeoutSeconds"/> reasoning: an inherited Npgsql
-    /// default is the defect class <see cref="StorageCommandDeadlines"/> exists to close, and the
-    /// MCP-read constant's regime is an interactive read, not a sweep persist. Every statement here
-    /// is a key-matched write or a small read on loopback; the one with real work is the run INSERT,
-    /// which carries the rendered report document — bounded by the renderer, kilobytes not
-    /// megabytes — so 30 s is orders of magnitude above the work while still low enough that a
-    /// stalled write is reported rather than held across a sweep slot.
+    /// The command deadline for this store's own statements, its own constant for the <see cref="OversizedPlanBacklog.CommandTimeoutSeconds"/> reason: an inherited Npgsql
+    /// default is the defect class <see cref="StorageCommandDeadlines"/> closes. Every statement is a key-matched write or a small read on loopback, and the run INSERT
+    /// carries the rendered report document, bounded by the renderer. 30 s is far above the work yet low enough that a stalled write is reported rather than held across a sweep slot.
     /// </summary>
     public const int CommandTimeoutSeconds = 30;
 
@@ -185,23 +120,11 @@ public static class FleetSweepStore
     public const int FleetScopeServerId = 0;
 
     /// <summary>
-    /// The DDL, owned here and concatenated into the V123 rung rather than transcribed there — the
-    /// V38/V121 idiom, so the shape the store gets and the shape the statements below address cannot
-    /// drift.
-    ///
-    /// <para><b>One index per table, deliberately: the primary key.</b> The run reads are latest and
-    /// by-span over a table bounded at dozens of rows a day; the children's reads lead on
-    /// <c>sweep_id</c>, their keys' first column; the watch reads lead on state or scan a worklist
-    /// bounded by what the fleet is actually watching. At these sizes every access path is served or
-    /// is a scan of a few thousand narrow rows, and an index chosen for an ORDER BY nobody has
-    /// measured would be a guess — the backlog's rule, restated. If the by-span read ever stops
-    /// being cheap the index to add is <c>(swept_at)</c> on the run table.</para>
-    ///
-    /// <para><b>No foreign keys from the children to the run</b>, matching every collect-schema
-    /// relationship in the store (servers to collector rows, findings to incidents): the writer's
-    /// single transaction is what makes a sweep atomic, and retention prunes the tables on the same
-    /// horizon, so a constraint would buy enforcement of an invariant the write path already owns at
-    /// the price of ordering every future prune.</para>
+    /// The DDL, concatenated into the V123 rung so shape and statements cannot drift.
+    /// <para>Primary keys are the only indexes: the reads are small. If the by-span read gets slow, add <c>(swept_at)</c> on the
+    /// run table.</para>
+    /// <para>No foreign keys to the run, as across the <c>collect</c> schema: one transaction makes a sweep atomic and retention
+    /// prunes on one horizon, so a constraint would only order every prune.</para>
     /// </summary>
     public const string CreateTablesSql = @"
 CREATE TABLE IF NOT EXISTS collect.fleet_sweep_runs
@@ -280,14 +203,10 @@ INSERT INTO collect.fleet_sweep_would_have_paged
 VALUES ($1, $2, $3, $4);";
 
     /// <summary>
-    /// One watch item's advanced state. The ENGINE is authoritative for every mutable column — it
-    /// read the row, ran <see cref="FleetSweepWatchStateMachine.Advance"/>, and hands back the full
-    /// image — so the conflict arm takes EXCLUDED wholesale rather than COALESCE-merging, with two
-    /// deliberate exceptions. The first-seen pair is NEVER in the DO UPDATE: those stamps are the
-    /// item's birth record, the backlog's <c>captured_at</c> rule. And <c>evidence_json</c> keeps
-    /// the standing evidence when the engine passes null — a MISS sweep has no fresh evidence, and
-    /// overwriting the evidence that opened an item with a miss's nothing would leave a carried item
-    /// citing no instrument at exactly the moment an operator asks why it is still open.
+    /// One watch item's advanced state. The engine is authoritative for every mutable column (it read the row, ran <see cref="FleetSweepWatchStateMachine.Advance"/>
+    /// and hands back the full image), so the conflict arm takes EXCLUDED wholesale, with two exceptions. The first-seen pair is never in the DO UPDATE, as the item's birth record
+    /// (the backlog's <c>captured_at</c> rule). And <c>evidence_json</c> keeps the standing evidence when the engine passes null: a MISS sweep has no fresh evidence, and overwriting
+    /// it would leave a carried item citing no instrument when an operator asks why it is still open.
     /// </summary>
     public const string UpsertWatchItemSql = @"
 INSERT INTO collect.fleet_sweep_watch_items AS w
@@ -322,10 +241,8 @@ ORDER BY swept_at DESC, sweep_id DESC
 LIMIT 1;";
 
     /// <summary>
-    /// The runs inside a caller-supplied span, newest first — the web feed's configurable-span read.
-    /// BOTH bounds are the caller's, the #2506 lesson: a read with a start and no end cannot be
-    /// anchored, and "now" belongs to the caller's clock, not a bare <c>now()</c> compared in the
-    /// store's time zone.
+    /// The runs inside a caller-supplied span, newest first, the web feed's configurable-span read. Both bounds are the caller's (#2506): a read with a start and no end cannot be anchored,
+    /// and "now" belongs to the caller's clock, not a bare <c>now()</c> in the store's time zone.
     /// </summary>
     public const string GetRunsBySpanSql = RunColumns + @"
 WHERE swept_at > $1
@@ -353,11 +270,8 @@ WHERE sweep_id = $1
 ORDER BY server_id, alert_family;";
 
     /// <summary>
-    /// Every would-have-paged ledger row across a SPAN of sweeps — the daily rollup's read (#3466
-    /// lane 4). Joined to the run table because the span lives on the run's <c>swept_at</c>, and
-    /// BOTH bounds are the caller's (#2506) like every span read here. Rows only exist under
-    /// master-off sweeps (the engine writes none otherwise), so no <c>alerts_enabled</c> predicate
-    /// restates what the write path already guarantees.
+    /// Every would-have-paged ledger row across a span of sweeps, the daily rollup's read (#3466). Joined to the run table because the span lives on the run's <c>swept_at</c>,
+    /// and both bounds are the caller's (#2506). Rows exist only under master-off sweeps, so no <c>alerts_enabled</c> predicate is needed.
     /// </summary>
     public const string GetWouldHavePagedBySpanSql = @"
 SELECT w.sweep_id, w.server_id, w.alert_family
@@ -368,19 +282,10 @@ AND   r.swept_at <= $2
 ORDER BY w.sweep_id, w.server_id, w.alert_family;";
 
     /// <summary>
-    /// The (server_id, server_name) pairs the span's sweeps carried verdicts for — one names map for
-    /// the rollup's render, because the sweep DOCUMENTS carry watch events and ledger rows by bare
-    /// id and a channel post naming "server id 7" would make the one surface an operator reads away
-    /// from the store the one surface that cannot name a server. GROUP BY because a server appears
-    /// once per sweep and the render needs it once.
-    ///
-    /// <para>The ORDER BY is the determinism every sibling span read in this file carries, applied to
-    /// the one case where this read has two rows for one id: a server RENAMED mid-span carries two
-    /// names for one server_id, and the reader builds its map last-write-wins — so the rows are
-    /// ordered with each pair's newest sighting LAST (ascending on when it was last swept, run id as
-    /// the tiebreak, <see cref="GetLatestRunSql"/>'s rule), which makes the newest name the one that
-    /// stays. Without it the winning spelling was whatever row order the store happened to return
-    /// for the dedup (#3473 review).</para>
+    /// The (server_id, server_name) pairs the span's sweeps carried verdicts for, one names map for the rollup's render because the sweep documents carry watch events
+    /// and ledger rows by bare id. GROUP BY because a server appears once per sweep and the render needs it once.
+    /// <para>The ORDER BY makes the map deterministic: a server renamed mid-span carries two names for one server_id and the reader builds its map last-write-wins,
+    /// so each pair's newest sighting comes LAST (ascending on when it was last swept, run id as the tiebreak, <see cref="GetLatestRunSql"/>'s rule) (#3473).</para>
     /// </summary>
     public const string GetSweepServerNamesBySpanSql = @"
 SELECT v.server_id, v.server_name
@@ -392,19 +297,10 @@ GROUP BY v.server_id, v.server_name
 ORDER BY v.server_id, MAX(r.swept_at), MAX(r.sweep_id);";
 
     /// <summary>
-    /// Every (server_id, server_name) pair the RETAINED sweep history holds a verdict for — the
-    /// watch-item worklist's names map (#3482). No span, deliberately: the worklist is current-STATE
-    /// rows, and a carried item can outlive its server's presence in the fleet (a departure is a
-    /// miss, and misses are evaluations), so the newest sweep's verdicts cannot name it and any span
-    /// a caller picked would be a guess about how far back "far enough" is. The whole history is the
-    /// honest population, and it is bounded by the same base horizon that prunes the worklist itself:
-    /// a name this read cannot find is a name the store no longer holds anywhere.
-    ///
-    /// <para>Same dedup-and-determinism contract as <see cref="GetSweepServerNamesBySpanSql"/>: a
-    /// server RENAMED across its history carries two names for one server_id, the reader builds its
-    /// map last-write-wins, and the ORDER BY delivers each pair's newest sighting LAST (ascending on
-    /// when it was last swept, run id as the tiebreak, <see cref="GetLatestRunSql"/>'s rule) so the
-    /// newest name is deterministically the one that stays.</para>
+    /// Every (server_id, server_name) pair the retained sweep history holds a verdict for, the watch-item worklist's names map (#3482). No span: a carried item can outlive its
+    /// server's presence in the fleet (a departure is a miss, and misses are evaluations), so the newest sweep's verdicts cannot name it and any span would be a guess.
+    /// The whole history is bounded by the base horizon that prunes the worklist itself.
+    /// <para>Same dedup and ordering contract as <see cref="GetSweepServerNamesBySpanSql"/>: a renamed server's newest sighting comes last so the newest name wins the last-write-wins map.</para>
     /// </summary>
     public const string GetSweepServerNamesSql = @"
 SELECT v.server_id, v.server_name
@@ -426,46 +322,28 @@ WHERE state = $1
 ORDER BY last_seen_at DESC, server_id, item_key;";
 
     /// <summary>
-    /// Watch items that are open OR carried — the presentation surfaces' "open right now" default
-    /// view, in ONE statement (#3466 lane 3). "Open right now" genuinely means the union: the open
-    /// state lasts exactly one sweep by design (the very next evaluation moves an open item to
-    /// carried or toward closed), so a read of <c>open</c> alone shows only items that opened on the
-    /// newest sweep and hides every standing episode. Two round trips would serve it, but the union
-    /// is one worklist with one ORDER BY, and two calls invite the two halves to be read at two
-    /// instants. Both literals are spliced from the state machine's own constants, the
-    /// <see cref="GetActiveWatchItemsSql"/> rule, so the statement and the machine cannot disagree
-    /// about the words. Pending is deliberately absent: an unconfirmed first sighting is exactly what
-    /// the hysteresis bars exist to withhold, and closed is the history the caller asks for by name.
+    /// Watch items that are open OR carried, the presentation surfaces' "open right now" default view, in one statement (#3466). The open state lasts exactly one sweep
+    /// (the next evaluation moves an open item to carried or toward closed), so <c>open</c> alone would hide every standing episode. One statement keeps both halves at one instant
+    /// with one ORDER BY. Both literals come from the state machine's constants (the <see cref="GetActiveWatchItemsSql"/> rule). Pending is absent because an unconfirmed first sighting
+    /// is what the hysteresis bars withhold, and closed is the history the caller asks for by name.
     /// </summary>
     public const string GetOpenAndCarriedWatchItemsSql = WatchItemColumns + @"
 WHERE state IN ('" + FleetSweepWatchStateMachine.Open + "', '" + FleetSweepWatchStateMachine.Carried + @"')
 ORDER BY last_seen_at DESC, server_id, item_key;";
 
     /// <summary>
-    /// Every watch item the engine must evaluate on a sweep: everything not closed, because a
-    /// pending item's entry count and an open item's exit count both advance on sweeps that do NOT
-    /// sight them — a miss is an evaluation, not an absence. The state literal is spliced from
-    /// <see cref="FleetSweepWatchStateMachine.Closed"/> so the statement and the state machine
-    /// cannot disagree about the word.
+    /// Every watch item the engine must evaluate on a sweep: everything not closed, because a pending item's entry count and an open item's exit count both advance on sweeps that
+    /// do not sight them (a miss is an evaluation). The state literal comes from <see cref="FleetSweepWatchStateMachine.Closed"/> so the statement and the state machine agree.
     /// </summary>
     public const string GetActiveWatchItemsSql = WatchItemColumns + @"
 WHERE state <> '" + FleetSweepWatchStateMachine.Closed + @"'
 ORDER BY server_id, item_key;";
 
     /// <summary>
-    /// Persists one completed sweep — the run row, its per-server verdicts, its would-have-paged
-    /// ledger, and every watch-item transition the engine computed — in ONE transaction.
-    ///
-    /// <para><b>The transaction is the method's promise, and it THROWS</b> — the
-    /// <c>PgFindingStore.InsertFindingsAsync</c> discipline (#2448), restated for sweeps: a sweep is
-    /// one indivisible statement about the fleet at one instant. A run row without its verdicts
-    /// reads as a fleet with no servers; verdicts without the would-have-paged ledger read as a
-    /// clean mute, which is the exact misreading the muted-mode contract exists to prevent; and
-    /// watch transitions committed without their run would advance hysteresis counters against a
-    /// sweep the store denies happened. Rolling everything back leaves the PREVIOUS sweep as the
-    /// newest complete one — stale, stamped with its own instant, incapable of misleading anyone —
-    /// and the throw makes the engine report the sweep failed rather than announce a sweep the store
-    /// does not hold.</para>
+    /// Persists one completed sweep (the run row, its per-server verdicts, its would-have-paged ledger and every watch-item transition) in one transaction.
+    /// <para>It throws (the <c>PgFindingStore.InsertFindingsAsync</c> discipline, #2448). A run row without its verdicts reads as a fleet with no servers, verdicts without the ledger
+    /// read as a clean mute, and watch transitions committed without their run would advance hysteresis counters against a sweep the store denies happened.
+    /// Rolling back leaves the previous sweep as the newest complete one, and the throw makes the engine report the failure rather than announce a sweep the store does not hold.</para>
     /// </summary>
     public static async Task RecordSweepAsync(
         NpgsqlDataSource postgres,
@@ -598,14 +476,9 @@ ORDER BY server_id, item_key;";
     }
 
     /// <summary>
-    /// The newest completed sweep, or null when the store holds none — which the caller must treat
-    /// as "no previous sweep persisted" and SAY so in its document, never as a quiet first day.
-    ///
-    /// <para><b>Throws on a store fault, deliberately</b>, unlike the presentation reads below: this
-    /// is the ENGINE's diff anchor, and a fault swallowed into null would make sweep N silently diff
-    /// against nothing and restate absolutes — a sweep that reads healthier because the store
-    /// failed, the #2448 misreading at the read end. The distinction between "empty" and "unreadable"
-    /// is the whole quiet-is-not-clean contract, and only the caller can render it.</para>
+    /// The newest completed sweep, or null when the store holds none, which the caller must say in its document ("no previous sweep persisted"), never treat as a quiet first day.
+    /// <para>It throws on a store fault, unlike the presentation reads below: this is the engine's diff anchor, and a fault swallowed into null would make sweep N diff against nothing
+    /// and restate absolutes, a sweep that reads healthier because the store failed (#2448). Only the caller can render "empty" versus "unreadable".</para>
     /// </summary>
     public static async Task<FleetSweepRun?> GetLatestSweepAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -623,10 +496,8 @@ ORDER BY server_id, item_key;";
     }
 
     /// <summary>
-    /// Every watch item that is not closed — the engine's evaluation set. Throws on a store fault
-    /// for <see cref="GetLatestSweepAsync"/>'s reason: an unreadable worklist degraded to empty
-    /// would reset every hysteresis counter to "first sighting" on the next sweep, re-opening
-    /// nothing and re-confirming everything from scratch, silently.
+    /// Every watch item that is not closed, the engine's evaluation set. Throws on a store fault for <see cref="GetLatestSweepAsync"/>'s reason: an unreadable worklist degraded to empty
+    /// would silently reset every hysteresis counter to "first sighting" on the next sweep.
     /// </summary>
     public static async Task<List<FleetSweepWatchItem>> GetActiveWatchItemsAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -651,15 +522,9 @@ ORDER BY server_id, item_key;";
     }
 
     /// <summary>
-    /// One sweep's per-server verdicts for the ENGINE's diff — the same statement as
-    /// <see cref="GetServerVerdictsAsync"/>, kept as its own method rather than merged into it: this
-    /// read is sweep N's join target for previous-band and transition computation, and a fault
-    /// swallowed into empty would make every server read as NEW to the sweep — a diff that restates
-    /// absolutes because the store failed, the same misreading <see cref="GetLatestSweepAsync"/>
-    /// throws to prevent. The engine has no degraded rendering to fall back to, so it throws and the
-    /// sweep fails loudly instead of publishing a wrong document — since #4315 the presentation read
-    /// throws too (its own reason: a document with a section silently missing), so the two methods'
-    /// fault posture no longer splits, only their callers do.
+    /// One sweep's per-server verdicts for the engine's diff, the same statement as <see cref="GetServerVerdictsAsync"/> but its own method: this is sweep N's join target
+    /// for previous-band and transition computation, and a fault swallowed into empty would make every server read as NEW, the misreading <see cref="GetLatestSweepAsync"/> throws to prevent.
+    /// The engine has no degraded rendering, so it throws and the sweep fails loudly. The presentation read throws too since #4315 (a document with a section silently missing).
     /// </summary>
     public static async Task<List<FleetSweepServerVerdict>> GetServerVerdictsForEngineAsync(
         NpgsqlDataSource postgres, long sweepId, CancellationToken cancellationToken)
@@ -685,15 +550,9 @@ ORDER BY server_id, item_key;";
     }
 
     /// <summary>
-    /// The runs inside a span for the DAILY ROLLUP (#3466 lane 4) — the same statement as
-    /// <see cref="GetSweepsBySpanAsync"/>, kept as its own method rather than merged into it: the
-    /// rollup posts NOTHING on an empty day by design, so a store fault swallowed into an empty list
-    /// would convert an unreadable store into a permanently quiet channel with no artifact anywhere —
-    /// the quiet-is-not-clean misreading, applied to delivery. The throw lands in the evaluator's
-    /// catch, which counts it on the swallowed-read surface (#3013) and skips the tick without
-    /// consuming the daily interval, so the next tick asks again. Since #4315 the presentation read
-    /// throws too (its own reason: an empty timeline reading as a quiet span), so the two methods'
-    /// fault posture no longer splits, only their callers do.
+    /// The runs inside a span for the daily rollup (#3466), the same statement as <see cref="GetSweepsBySpanAsync"/> but its own method: the rollup posts nothing on an empty day,
+    /// so a store fault swallowed into an empty list would become a permanently quiet channel. The throw lands in the evaluator's catch, which counts it on the swallowed-read surface (#3013)
+    /// and skips the tick without consuming the daily interval. The presentation read throws too since #4315 (an empty timeline reading as a quiet span).
     /// </summary>
     public static async Task<List<FleetSweepRun>> GetSweepsBySpanForRollupAsync(
         NpgsqlDataSource postgres,
@@ -788,12 +647,9 @@ ORDER BY server_id, item_key;";
         return names;
     }
 
-    /// <summary>The whole retained history's (server_id, server_name) map — the presentation
-    /// surfaces' names for the watch-item worklist, whose rows can outlive their server's presence
-    /// in the fleet (see <see cref="GetSweepServerNamesSql"/> for why no span serves). Logs and
-    /// degrades to empty on a fault, the presentation-read discipline, and unlike the throwing span
-    /// sibling above: a failed lookup costs the NAMES — the render falls back to the bare id,
-    /// honestly — never the worklist it decorates.</summary>
+    /// <summary>The whole retained history's (server_id, server_name) map, the presentation surfaces' names for the watch-item worklist, whose rows can outlive their server's presence
+    /// in the fleet (see <see cref="GetSweepServerNamesSql"/>). Logs and degrades to empty on a fault, unlike the throwing span sibling above: a failed lookup costs the names
+    /// (the render falls back to the bare id), never the worklist it decorates.</summary>
     public static async Task<Dictionary<int, string>> GetSweepServerNamesAsync(
         NpgsqlDataSource postgres,
         ILogger? logger,
@@ -829,10 +685,8 @@ ORDER BY server_id, item_key;";
     }
 
     /// <summary>
-    /// The worklist's names map (#3482), gated on the worklist actually naming a server: one read of the
-    /// retained verdict history (<see cref="GetSweepServerNamesAsync"/>), skipped when the worklist is empty
-    /// or all fleet-scope. The ONE copy of that gate: the web feed, <c>get_sweep_reports</c> and the Viewer's
-    /// Fleet Sweeps tab (#6390) all call it, so none of them can join names on different rules.
+    /// The worklist's names map (#3482), gated on the worklist naming a server: one read of the retained verdict history (<see cref="GetSweepServerNamesAsync"/>),
+    /// skipped when the worklist is empty or all fleet-scope. The web feed, <c>get_sweep_reports</c> and the Viewer's Fleet Sweeps tab (#6390) all call it, so names join on one rule.
     /// </summary>
     public static async Task<Dictionary<int, string>> GetWatchItemNamesAsync(
         NpgsqlDataSource postgres,
@@ -848,13 +702,8 @@ ORDER BY server_id, item_key;";
     }
 
     /// <summary>
-    /// The runs inside a span, newest first — the web feed's timeline and <c>get_sweep_reports</c>'s
-    /// timeline half. THROWS on a store fault (#4315): this used to log-and-degrade to an empty list,
-    /// which the timeline could not tell apart from a genuinely quiet span — the page rendered "No
-    /// sweeps in this span" and the tool answered an empty timeline, both reading healthier than a
-    /// store the collector cannot reach. The caller's own backstop now answers the loud shape (the
-    /// web pipeline's #4276 handler, or <c>get_sweep_reports</c>'s catch); nothing here swallows a
-    /// fault into a list that looks like a clean answer.
+    /// The runs inside a span, newest first, for the web feed's timeline and <c>get_sweep_reports</c>'s timeline half. Throws on a store fault (#4315): an empty list on a fault
+    /// could not be told from a quiet span and read healthier than an unreachable store. The caller's backstop (the web pipeline's #4276 handler, or <c>get_sweep_reports</c>'s catch) answers loudly.
     /// </summary>
     public static async Task<List<FleetSweepRun>> GetSweepsBySpanAsync(
         NpgsqlDataSource postgres,
@@ -884,11 +733,8 @@ ORDER BY server_id, item_key;";
     }
 
     /// <summary>
-    /// One sweep's run row by id, or null when no such sweep exists. THROWS on a store fault, like
-    /// the engine reads and unlike the span read: this serves the web feed's detail route, whose
-    /// degraded rendering is its own HTTP error body — and a fault swallowed into null here would be
-    /// answered as a 404, telling an operator a sweep the store holds does not exist. Null means
-    /// exactly "absent"; the caller maps the throw to its loud shape.
+    /// One sweep's run row by id, or null when no such sweep exists. Throws on a store fault, like the engine reads and unlike the span read: this serves the web feed's detail route,
+    /// and a fault swallowed into null would answer as a 404, telling an operator a sweep the store holds does not exist. Null means exactly "absent".
     /// </summary>
     public static async Task<FleetSweepRun?> GetSweepAsync(
         NpgsqlDataSource postgres, long sweepId, CancellationToken cancellationToken)
@@ -906,12 +752,8 @@ ORDER BY server_id, item_key;";
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadRun(reader) : null;
     }
 
-    /// <summary>One sweep's per-server verdicts — the sweep document's presentation read. THROWS on a
-    /// store fault (#4315): a verdicts read that failed used to degrade its section to an empty list
-    /// while the rest of the document rendered clean — the "quiet is not clean" misreading the
-    /// sweep's own instrument-liveness block warns readers about, applied to the store read itself.
-    /// The caller now fails the whole document rather than publish one with a section silently
-    /// missing.</summary>
+    /// <summary>One sweep's per-server verdicts, the sweep document's presentation read. Throws on a store fault (#4315): an empty section while the rest of the document
+    /// rendered clean is the "quiet is not clean" misreading, so the caller fails the whole document rather than publish one with a section silently missing.</summary>
     public static async Task<List<FleetSweepServerVerdict>> GetServerVerdictsAsync(
         NpgsqlDataSource postgres, long sweepId, CancellationToken cancellationToken)
     {
@@ -965,11 +807,8 @@ ORDER BY server_id, item_key;";
         return entries;
     }
 
-    /// <summary>Watch items in one state — presentation read. THROWS on a store fault (#4315): a
-    /// failed read used to degrade to an empty list, which a caller reads as "nothing in this state"
-    /// rather than "the store could not answer". The state names are
-    /// <see cref="FleetSweepWatchStateMachine"/>'s constants; an unknown state still matches nothing,
-    /// which stays the honest answer for it.</summary>
+    /// <summary>Watch items in one state, a presentation read. Throws on a store fault (#4315): an empty list reads as "nothing in this state" rather than "the store could not answer".
+    /// The state names are <see cref="FleetSweepWatchStateMachine"/>'s constants, and an unknown state matches nothing.</summary>
     public static async Task<List<FleetSweepWatchItem>> GetWatchItemsByStateAsync(
         NpgsqlDataSource postgres, string state, CancellationToken cancellationToken)
     {

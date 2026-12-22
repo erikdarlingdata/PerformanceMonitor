@@ -18,32 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Query Store CLUTTER read for the Viewer (#3797) — the desktop half of <c>get_query_store_clutter</c>.
-///
-/// <para><b>No SQL here, on purpose.</b> The four arms run the SAME statements the MCP tool runs, from
-/// <see cref="DarlingQueryStoreClutterReader"/> in <c>PerformanceMonitor.Darling.Storage</c>, and the verdict,
-/// the reason tokens, the derived figures and the recommendation prose all come from
-/// <see cref="QueryStoreClutter"/> beside it. That is the <c>DarlingPg*Reader</c> rule (#2530) applied to a
-/// SQL Server read: a second copy of the composition would be a second place a database could be called
-/// Critical, and the copy that drifts is never the one being read.</para>
-///
-/// <para><b>What IS here</b> is the projection — the grid cannot bind a nullable record graph, so each arm's
-/// figures are flattened onto one row, and the stamps are passed through
-/// <see cref="ViewerTimeHelper.ForDisplay"/> like every other timestamp the Viewer shows.</para>
-///
-/// <para><b>The measurements stay NUMBERS and nulls, and the em-dash is the XAML's job.</b> This is a grid
-/// whose whole purpose is ranking, so a column has to sort by magnitude; a pre-formatted string sorts
-/// lexicographically, which puts 9 above 1,234 while looking like a working sort — the same defect class as
-/// a band sorted alphabetically. So every measured figure is a nullable numeric that WPF sorts correctly, and
-/// each column's binding carries <c>StringFormat</c> for the value and <c>TargetNullValue</c> for the
-/// absence, which is where the em-dash every other Viewer grid uses for "not measured" comes from. Only the
-/// genuinely textual cells — the band, the reason tokens, the exclusion and the capture mode — are strings,
-/// and those carry the dash themselves.</para>
-///
-/// <para><b>The replica exclusion is a COLUMN, never a filter.</b> A database whose <c>readonly_reason</c>
-/// carries the readable-secondary bit stays in the grid with <c>Excluded</c> = "excluded" and
-/// <c>ExcludedReason</c> naming the architecture; dropping the row would leave an operator who knows the
-/// database exists unable to tell "not cluttered" from "not shown" (topology ruling, 2026-09-20).</para>
+/// The Viewer's Query Store clutter read (#3797), the desktop half of <c>get_query_store_clutter</c>. It runs the MCP tool's
+/// statements (<see cref="DarlingQueryStoreClutterReader"/>) and takes verdicts and prose from <see cref="QueryStoreClutter"/>,
+/// so one place decides Critical (#2530). Measurements stay nullable numbers so columns sort by magnitude.
+/// A replica-excluded database stays in the grid as "excluded", so "not cluttered" differs from "not shown".
 /// </summary>
 public partial class ViewerDataService
 {
@@ -158,24 +136,10 @@ public partial class ViewerDataService
         QueryStoreOverheadSummary Overhead);
 
     /// <summary>
-    /// Where this server's coverage starts for the window the clutter read draws (#4966), through the shared probe
-    /// (<see cref="DataWindowFloor"/>). The panel draws from two ranged sources: the plan churn from <c>query_store_stats</c>, and the
-    /// read cost from the collection log (the runs of the <c>query_store</c> collector). Both are aggregates over the window, so the
-    /// coverage rule applies to each, and the note names the LATER of the two starts, which makes it true of every column the panel
-    /// shows. Its config and memory-clerk sections show the newest snapshot only and need no note. A source that comes back alone is
-    /// named; when neither does the answer is null.
-    ///
-    /// <para>The read cost's source counts the <c>query_store</c> collector's runs and no other collector's (#5022): the name is the
-    /// one the panel's read-cost SQL binds (<see cref="DarlingQueryStoreClutterReader.CollectorName"/>). A server that logged other
-    /// collectors' runs but never ran that one has no read cost, so it names nothing above an empty panel, and another collector's
-    /// earlier runs cannot move the note earlier.</para>
-    ///
-    /// <para>Two probe calls, not one: <see cref="DataWindowFloor.GetForServerAsync"/> takes one source, and the shared probe's
-    /// several-source form (<see cref="DataWindowFloor.GetAsync"/>) answers the EARLIEST start among its sources, which is the rule for
-    /// the two halves of a stitched rollup and the opposite of this panel's. The caller works the window out once and hands the same
-    /// start to this probe and to <see cref="GetQueryStoreClutterAsync"/>. A range that reaches before the later start names it, and a
-    /// covered range whose first rows came late names nothing. Null too when the window lies wholly before the coverage, and for a
-    /// window of 90 minutes or less, which makes no probe call. A probe that throws throws here (see <see cref="LaterStartAsync"/>).</para>
+    /// Where this server's coverage starts for the clutter window (#4966): the later of the plan churn
+    /// (<c>query_store_stats</c>) and the read cost (<c>query_store</c> collector runs, #5022) starts, or the one that answers. Two probes, since
+    /// <see cref="DataWindowFloor.GetAsync"/> answers the earliest. Null when the window lies before coverage, when no source
+    /// answers, and without probing for a window of 90 minutes or less. A probe that throws, throws here (<see cref="LaterStartAsync"/>).
     /// </summary>
     public Task<DateTime?> GetQueryStoreClutterDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         LaterStartAsync(
@@ -199,10 +163,9 @@ public partial class ViewerDataService
     }
 
     /// <summary>
-    /// The later of the two coverage starts the clutter panel's sources came back with (#4966): the plan churn's, then the read cost's,
-    /// each probed in turn. A start that came back alone is the answer, and neither is null. A probe that throws throws here, so the
-    /// tab's guard (<c>DataStartOrNullAsync</c>) drops the note and the panel loads without it, and a first probe that failed starts no
-    /// second. <c>internal static</c> so the tests run the choice, and a failing probe, without a store.
+    /// The later of the plan churn's and the read cost's coverage start (#4966). A start that came back alone is the answer, and neither is null.
+    /// A probe that throws throws here, so the tab's guard (<c>DataStartOrNullAsync</c>) drops the note, and a failed first probe starts no second.
+    /// <c>internal static</c> so tests run it without a store.
     /// </summary>
     internal static async Task<DateTime?> LaterStartAsync(Func<Task<DateTime?>> planChurnStart, Func<Task<DateTime?>> readCostStart)
     {
@@ -215,13 +178,8 @@ public partial class ViewerDataService
     }
 
     /// <summary>
-    /// The clutter view for one server over the toolbar's window. Runs the four shared arms, composes them
-    /// with the shared arithmetic, and projects the result for the grid.
-    ///
-    /// <para><paramref name="databaseNames"/> is the tab's database filter, applied HERE rather than in the
-    /// SQL: the arms' denominators are per server (how often a database was the slowest of all of them), so
-    /// filtering inside the read would change what the remaining rows MEAN. Filtering the composed rows
-    /// keeps every figure the figure it would have been with the filter off.</para>
+    /// The clutter view for one server over the toolbar's window: runs the four shared arms, composes them, and projects for the grid.
+    /// <paramref name="databaseNames"/> filters the composed rows here, not in the SQL, because the arms' denominators are per server.
     /// </summary>
     public async Task<QueryStoreClutterResult> GetQueryStoreClutterAsync(
         int serverId,

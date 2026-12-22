@@ -15,29 +15,15 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The subject of a hypothetical-index experiment (#2612): one candidate index, and one stored statement
-/// to re-plan with and without it.
+/// The subject of a hypothetical-index experiment (#2612): one candidate index and one stored statement to re-plan with and without.
 ///
-/// <para>
-/// <b>On demand only, never scheduled</b> — the decision recorded on the issue before any code was written.
-/// There is no collector, no cadence and no sweep: this is a tool invocation with a caller and a subject,
-/// driven from a <c>pg_predicate_stats</c> row a human is already looking at. That collector separates the
-/// two reasons a column looks interesting, and only one of them is this experiment's business: poor
-/// selectivity, where an index might help. A large estimate error means the planner does not understand
-/// the column, and an index will not fix a plan built on a wrong row count.
-/// </para>
+/// <para>On demand only, never scheduled, from a <c>pg_predicate_stats</c> row a human is looking at. Only poor selectivity is in
+/// scope: an index will not fix a large row estimate error.</para>
 ///
-/// <para>
-/// <b>Which server.</b> The registered server the caller names, and no other. The statistics that made the
-/// column a candidate are that server's statistics, and a hypothetical index tested against different ones
-/// answers a different question. An operator who wants the experiment run on a replica registers the
-/// replica — which is a decision they can see, rather than a substitution the product made quietly.
-/// </para>
+/// <para>Runs only on the registered server the caller names, whose statistics made the column a candidate. To test a replica,
+/// register it.</para>
 ///
-/// <para>
-/// Property names are camelCase to match the viewer's serialization (parsed case-insensitively). Pure args
-/// model plus validation; never throws.
-/// </para>
+/// <para>Property names are camelCase to match the viewer's serialization (parsed case-insensitively).</para>
 /// </summary>
 public sealed record HypotheticalIndexRequest(
     [property: JsonPropertyName("queryid")] string? QueryId,
@@ -47,25 +33,22 @@ public sealed record HypotheticalIndexRequest(
     [property: JsonPropertyName("databaseName")] string? DatabaseName)
 {
     /// <summary>
-    /// How many columns one candidate may carry. A bound rather than a judgment about index design: the
-    /// column list is spliced into DDL text handed to <c>hypopg_create_index</c>, and an unbounded list is
-    /// an unbounded statement.
+    /// How many columns one candidate may carry. The column list is spliced into DDL text handed to <c>hypopg_create_index</c>,
+    /// so an unbounded list is an unbounded statement.
     /// </summary>
     public const int MaxColumns = 8;
 
     /// <summary>
-    /// <c>queryid</c> travels as a STRING, both directions, like every other queryid on this surface: it is
-    /// a signed 64-bit value and a JSON number would round it in any double-decoding parser, producing an
-    /// id that resolves to no stored statement.
+    /// <c>queryid</c> travels as a string in both directions: it is a signed 64-bit value and a JSON number would round it in a
+    /// double-decoding parser, giving an id that resolves to no stored statement.
     /// </summary>
     public bool TryGetQueryId(out long queryId)
         => long.TryParse(QueryId, System.Globalization.NumberStyles.Integer,
             System.Globalization.CultureInfo.InvariantCulture, out queryId);
 
     /// <summary>
-    /// True when the request names a statement AND a candidate. Both halves are required and neither has a
-    /// sensible default: without the statement there is nothing to re-plan, and without the candidate there
-    /// is no experiment — only an EXPLAIN of somebody's query, which this is not for.
+    /// True when the request names both a statement and a candidate. Neither has a sensible default: without the statement there is nothing
+    /// to re-plan, and without the candidate it is only an EXPLAIN of somebody's query.
     /// </summary>
     public bool IsComplete =>
         TryGetQueryId(out _)
@@ -75,14 +58,9 @@ public sealed record HypotheticalIndexRequest(
         && Columns.All(IsSafeIdentifier);
 
     /// <summary>
-    /// Identifier acceptance, and it is deliberately narrow.
-    ///
-    /// <para>These names are spliced into a DDL string that <c>hypopg_create_index</c> parses, so they are
-    /// the one place in this feature where caller-supplied text reaches SQL text. They cannot be passed as
-    /// parameters — the function takes a whole CREATE INDEX statement as a string — so the defence is that
-    /// nothing but an unqualified, unquoted identifier is accepted at all. A name needing quoting is
-    /// refused rather than escaped: refusing is auditable, and escaping is the thing that gets one case
-    /// wrong three years later.</para>
+    /// Identifier acceptance, deliberately narrow. These names are spliced into the DDL string <c>hypopg_create_index</c> parses, the one place
+    /// caller-supplied text reaches SQL text, and the function takes a whole CREATE INDEX statement so they cannot be parameters.
+    /// Only an unqualified, unquoted identifier is accepted. A name needing quoting is refused, not escaped.
     /// </summary>
     public static bool IsSafeIdentifier(string? value)
         => !string.IsNullOrWhiteSpace(value)
@@ -98,9 +76,8 @@ public sealed record HypotheticalIndexRequest(
     };
 
     /// <summary>
-    /// Parses <c>args_json</c>, returning false for null, blank, malformed, or incomplete input. Never
-    /// throws — the dispatch turns a false here into a command failure with a message, which is the only
-    /// way a caller finds out they sent something unusable.
+    /// Parses <c>args_json</c>, returning false for null, blank, malformed, or incomplete input. Never throws: the dispatch turns a false
+    /// into a command failure with a message.
     /// </summary>
     public static bool TryParse(string? argsJson, out HypotheticalIndexRequest request)
     {
@@ -130,9 +107,8 @@ public sealed record HypotheticalIndexRequest(
     }
 
     /// <summary>
-    /// The <c>CREATE INDEX</c> text handed to <c>hypopg_create_index</c>. Composed only from identifiers
-    /// that already passed <see cref="IsSafeIdentifier"/>, and asserted again here so a future caller that
-    /// skips <see cref="TryParse"/> cannot compose one.
+    /// The <c>CREATE INDEX</c> text handed to <c>hypopg_create_index</c>. Composed only from identifiers that passed <see cref="IsSafeIdentifier"/>,
+    /// and checked again so a caller that skips <see cref="TryParse"/> cannot compose one.
     /// </summary>
     public string BuildCreateIndexStatement()
     {

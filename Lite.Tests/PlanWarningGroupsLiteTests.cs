@@ -308,6 +308,30 @@ public sealed class PlanWarningGroupsLiteTests
     }
 
     [Fact]
+    public void ADrillDownWarningList_IsCut_AndNamesHowManyGroupsItLeftOff()
+    {
+        /* #11912: twelve distinct findings, the first repeated on different nodes of different statements. A group is a type and
+           text, so the repeats are one entry. The list holds ten groups, most severe first, and says two were left off. */
+        var warnings = new List<PlanWarning>();
+        for (var i = 0; i < 12; i++)
+            warnings.Add(new PlanWarning { WarningType = "Type " + i, Message = "Text " + i, Severity = i == 11 ? PlanWarningSeverity.Critical : PlanWarningSeverity.Warning, OriginNodeIds = { i } });
+        for (var i = 0; i < 5; i++)
+            warnings.Add(new PlanWarning { WarningType = "Type 0", Message = "Text 0", Severity = PlanWarningSeverity.Warning, OriginNodeIds = { 100 + i } });
+
+        var fields = McpPlanAnalysisFormatter.DrillDownWarnings(warnings, 10, 300);
+
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(fields);
+        var list = json.GetProperty("warnings").EnumerateArray().ToList();
+        Assert.Equal(12, json.GetProperty("warning_count").GetInt32());
+        Assert.Equal(17, json.GetProperty("total_warning_occurrences").GetInt32());
+        Assert.Equal(1, json.GetProperty("critical_count").GetInt32());
+        Assert.Equal(10, list.Count);
+        Assert.Equal(2, json.GetProperty("warnings_left_off").GetInt32());
+        Assert.Equal("Critical", list[0].GetProperty("severity").GetString());
+        Assert.Equal(6, list.Single(w => w.GetProperty("type").GetString() == "Type 0").GetProperty("count").GetInt32());
+    }
+
+    [Fact]
     public void AnEngineWarningAndAnAnalyzerWarningWithTheSameTextAndNodes_AreTwoGroups_EachWithItsOwnSource()
     {
         PlanWarning Warning(PlanWarningSource source) => new()

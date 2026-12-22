@@ -291,6 +291,99 @@ function silenceButton(c) {
   return btn;
 }
 
+/* #12487: a store section's body height from the last visit, kept per store with the grid's column count in the page's own browser
+   storage. A section still loading holds that height when the column count is the same now, so a section that answers first is not
+   moved when the sections above it arrive. */
+const SECTION_HEIGHTS_KEY = "darling.fleet.sectionHeights";
+export const MAX_SECTION_HEIGHT_PX = 20000;
+/* The .server-grid track minimum and the .grid gap in app.css (1rem at the 14px root font size). */
+const GRID_MIN_PX = 380;
+export const GRID_GAP_PX = 14;
+
+/** The columns the card grid has at `body`'s width, or 0 when the body has no width to measure. */
+export function gridColumns(body) {
+  const w = body.clientWidth;
+  return typeof w === "number" && w > 0 ? Math.max(1, Math.floor((w + GRID_GAP_PX) / (GRID_MIN_PX + GRID_GAP_PX))) : 0;
+}
+
+/** The kept height in pixels of `store`'s section at `columns`, or 0 when none is kept for that column count or the value is not a positive number. */
+export function rememberedSectionHeight(store, columns) {
+  if (!columns) return 0;
+  const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
+  const v = kept && typeof kept === "object" ? kept[store] : null;
+  const h = v && typeof v === "object" && v.c === columns ? v.h : null;
+  return typeof h === "number" && Number.isFinite(h) && h > 0 ? Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX) : 0;
+}
+
+/** Keeps the height `body` has now, with its column count, as `store`'s section height. A body with no measurable height or width keeps nothing. */
+function rememberSectionHeight(store, body) {
+  const h = body.offsetHeight;
+  const c = gridColumns(body);
+  if (typeof h !== "number" || !(h > 0) || !c) return;
+  const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
+  const heights = kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
+  writeStored(SECTION_HEIGHTS_KEY, JSON.stringify({ ...heights, [store]: { h: Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX), c } }));
+}
+
+/** Drops `store`'s kept height, so the next visit starts it on the strip its server count sizes (the plain strip with no count). */
+function forgetSectionHeight(store) {
+  const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
+  if (!kept || typeof kept !== "object" || Array.isArray(kept) || kept[store] === undefined) return;
+  const heights = { ...kept };
+  delete heights[store];
+  writeStored(SECTION_HEIGHTS_KEY, JSON.stringify(heights));
+}
+
+/* #12567: a store with no kept height holds what its server count lays out to: the roll-up, the all-healthy line, the rows its cards fill at the
+   grid's column count (each as tall as a card measures in the page's own CSS) and the Updated line. The attention list, tag pills, a wrapped status
+   line, the taller rows of a mixed store's PostgreSQL cards and a PostgreSQL server not yet connected (no engine yet) are not known before the answer, so they stay out. A card that draws no chip past the standard band is shorter than the probe card (#12733). The probe is gone before the next paint. */
+const PROBE_FLEET = {
+  total_servers: 1, healthy_count: 1, warning_count: 0, critical_count: 0, offline_count: 0, total_blocking_events: 0, total_deadlocks: 0,
+  deadlock_coverage: { servers_total: 1, servers_read: 1, note: "" },
+};
+
+/** The rows `count` cards fill at `columns`, or 0 when the count is not a number of one or more (a missing, zero or garbage count). */
+function cardRows(count, columns) {
+  const n = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 0;
+  return n >= 1 && columns >= 1 ? Math.ceil(n / columns) : 0;
+}
+
+/** The height from the top of a section's body to its first card (the roll-up and the all-healthy line), one card's height with the usual band of
+ *  `engine` ("sqlserver" or "postgres", as metricBandsPending names them) and the height from the grid's bottom to the Updated line's bottom,
+ *  measured in `body`'s own layout. Null when nothing measures. */
+function measureSectionParts(body, engine) {
+  const head = rollup(PROBE_FLEET);
+  const healthy = el("div", { class: "all-healthy" }, [el("span", { class: "dot band-Healthy" }), "\u00a0"]);
+  const card = el("div", { class: "server-card" }, [
+    el("div", { class: "head" }, [el("span", { class: "dot" }), el("span", { class: "title", text: "\u00a0" })]),
+    el("div", { class: "status-line", text: "\u00a0" }),
+    /* #12733: the engine's standard tiles and the one more chip a settled card usually draws, so the probe card is as tall as the cards that fill the section. */
+    metricBandsPending(engine, false, true),
+  ]);
+  const grid = el("div", { class: "grid server-grid" }, [card]);
+  const updated = el("div", { class: "meta fleet-store-updated", text: "\u00a0" });
+  const probe = el("div", { "aria-hidden": "true" }, [head, healthy, grid, updated]);
+  body.appendChild(probe);
+  const top = grid.offsetTop - head.offsetTop;
+  const cardHeight = card.offsetHeight;
+  const tail = updated.offsetTop + updated.offsetHeight - (grid.offsetTop + grid.offsetHeight);
+  body.removeChild(probe);
+  return top > 0 && cardHeight > 0 && tail >= 0 ? { top, cardHeight, tail } : null;
+}
+
+/** True when the store's list names every one of its servers as PostgreSQL, the one case that holds the PostgreSQL band (the Uptime chip after
+ *  the standard six). A store with no PostgreSQL count, a mixed store and a SQL Server store hold the standard SQL Server band. */
+function onlyPostgres(st) {
+  return st.postgres_count >= 1 && st.postgres_count === st.server_count;
+}
+
+/** The height a loading section of `count` servers holds at `columns`, capped like a kept height. 0 when the count or the measure gives nothing. */
+function estimatedSectionHeight(count, columns, parts) {
+  const rows = cardRows(count, columns);
+  if (!rows || !parts) return 0;
+  return Math.min(Math.round(parts.top + rows * parts.cardHeight + (rows - 1) * GRID_GAP_PX + parts.tail), MAX_SECTION_HEIGHT_PX);
+}
+
 /**
  * Front door (#6840): one section per store, each with the store's name and health and the roll-up and cards of that
  * store's own /api/fleet. The sections fill independently: a store whose read fails shows its error inside its own section
@@ -307,7 +400,8 @@ async function renderStoreFleets(main, isPoll) {
     return;
   }
   const parts = currentFirst(listed, (s) => s.name, current).map((st) => {
-    const body = el("div", { class: "fleet-store-body" }, [loadingStrip("Loading " + st.name + "…")]);
+    const strip = loadingStrip("Loading " + st.name + "…");
+    const body = el("div", { class: "fleet-store-body" }, [strip]);
     const isCurrent = st.name === current;
     const head = el("h3", { class: "section-title fleet-store-head" + (isCurrent ? " current" : ""), "aria-current": isCurrent ? "true" : null }, [
       el("span", { class: "dot " + healthBandClass(st.health) }),
@@ -318,7 +412,7 @@ async function renderStoreFleets(main, isPoll) {
       st.service_build ? el("span", { class: "fleet-store-build muted", text: st.service_build }) : null,
       st.server_count != null ? el("span", { class: "muted", text: st.server_count + " server" + (st.server_count === 1 ? "" : "s") }) : null,
     ]);
-    return { st, body, section: el("section", { class: "fleet-store", dataset: { store: st.name } }, [head, body]) };
+    return { st, body, strip, section: el("section", { class: "fleet-store", dataset: { store: st.name } }, [head, body]) };
   });
   /* #6933: a poll over the same stores in the same order keeps each section's body on screen and swaps it when that store's read
      returns. A store whose read fails keeps what it showed, with the error above it. */
@@ -331,6 +425,22 @@ async function renderStoreFleets(main, isPoll) {
     });
   } else {
     showPage(main, "fleet-stores", [pageHead(null), ...parts.map((x) => x.section)]);
+    /* #12487: the column count needs the bodies in the page. */
+    const columns = gridColumns(parts[0].body);
+    const measured = {};
+    parts.forEach((x) => {
+      const kept = rememberedSectionHeight(x.st.name, columns);
+      if (kept) {
+        x.body.style.minHeight = kept + "px";
+        return;
+      }
+      if (!cardRows(x.st.server_count, columns)) return;
+      /* The count is the store's whole list: a front door refuses a scoped reader, so every seat's cards fill it. */
+      const engine = onlyPostgres(x.st) ? "postgres" : "sqlserver";
+      if (!(engine in measured)) measured[engine] = measureSectionParts(parts[0].body, engine);
+      const h = estimatedSectionHeight(x.st.server_count, columns, measured[engine]);
+      if (h) x.strip.style.minHeight = h + "px";
+    });
   }
 
   await Promise.all(
@@ -338,21 +448,31 @@ async function renderStoreFleets(main, isPoll) {
       try {
         const res = await apiGetFleet(x.st.name);
         if (res.kind !== "data") {
-          showStoreFailure(x.body, inPlace, res.message || "This store's fleet could not be read.");
+          showStoreFailure(x.st.name, x.body, inPlace, res.message || "This store's fleet could not be read.");
           return;
         }
-        keepScroll(() => mount(x.body, storeFleetBody(res.data, x.st.name, x.st.name === current)));
+        keepScroll(() => {
+          x.body.style.minHeight = "";
+          mount(x.body, storeFleetBody(res.data, x.st.name, x.st.name === current));
+        });
+        rememberSectionHeight(x.st.name, x.body);
       } catch (e) {
-        showStoreFailure(x.body, inPlace, "This store's fleet could not be drawn: " + (e && e.message ? e.message : String(e)));
+        showStoreFailure(x.st.name, x.body, inPlace, "This store's fleet could not be drawn: " + (e && e.message ? e.message : String(e)));
       }
     })
   );
 }
 
-/** A store section whose read failed: its error replaces the loading line, or sits above the section's old content on a poll. */
-function showStoreFailure(body, inPlace, message) {
-  if (inPlace) noteRefreshError(body, message);
-  else mount(body, [errorStrip(message)]);
+/** A store section whose read failed: its error replaces the loading line, or sits above the section's old content on a poll.
+ *  Off a poll the kept height is dropped, as the error strip is not the height the store's section has once it answers. */
+function showStoreFailure(store, body, inPlace, message) {
+  body.style.minHeight = "";
+  if (inPlace) {
+    noteRefreshError(body, message);
+  } else {
+    forgetSectionHeight(store);
+    mount(body, [errorStrip(message)]);
+  }
 }
 
 function storeFleetBody(d, store, own) {
@@ -878,6 +998,38 @@ function serverCard(c, store, own = true) {
    wrote a collection, or the read failed) is there no date, and the page then says what is known: the window's bound. */
 export const DARK_PAST_WINDOW = "last collected more than 2 days ago";
 
+/** #12019, #12394: the header of the server page before its card arrives, so the page under it does not move when the card lands. It draws what the
+ *  card's band draws, hidden: the engine's standard tiles in metricBands' order, each with the three text lines a real tile has (non-breaking spaces,
+ *  so each line takes its real height) in the same grid, so the column and row count follow the page's width exactly as the real tiles do. `engine` is
+ *  "sqlserver" (six standard tiles), "postgres" (those six with Uptime after them), or anything else for a server whose engine the page does not know
+ *  yet, which holds the tallest standard band (the PostgreSQL one). `usualExtra` adds what a server with no remembered height holds past them. `holdReason` adds the reason sentence's line above the tiles: only a server that
+ *  needs attention has one, so it is true only when this browser remembers the server's last card drawing one. A tile a card adds only when its server
+ *  needs it (a capacity, backup, Agent alert, database state or restart pending chip) and a Collectors detail that wraps are the things the card can
+ *  still add, and a band that turns out shorter shrinks. */
+export function metricBandsPending(engine, holdReason, usualExtra) {
+  const line = () => el("span", { text: "\u00a0" });
+  const tile = (lines = 1) => {
+    const detail = [line()];
+    for (let i = 1; i < lines; i++) detail.push(el("br"), line());
+    return el("div", { class: "metric-chip sev-Unknown" }, [
+      el("div", { class: "label" }, [line()]),
+      el("div", { class: "value", text: "\u00a0" }),
+      el("div", { class: "detail" }, detail),
+    ]);
+  };
+  /* metricBands' standard tiles: CPU, Threads or Connections, Memory, Blocking, Deadlocks, Collectors, and a PostgreSQL target's Uptime. */
+  const tiles = [tile(), tile(), tile(), tile(usualExtra === true && engine === "postgres" ? 2 : 1), tile(), tile()];
+  if (engine !== "sqlserver") tiles.push(tile());
+  /* #12527: a server with no remembered height also holds what its engine's card usually draws past those: one more chip whose detail wraps to the
+     three lines a tile clamps at (Protection on SQL Server, Restart pending on PostgreSQL), and on PostgreSQL one first-row detail on two lines.
+     Tiles rather than a pixel height, so the room wraps as the band does at any width. */
+  if (usualExtra === true) tiles.push(tile(3));
+  return el("div", { class: "pending", "aria-hidden": "true" }, [
+    holdReason === true ? el("div", { class: "server-reason" }, [line()]) : null,
+    el("div", { class: "metric-bands" }, tiles),
+  ]);
+}
+
 export function metricBands(c, store) {
   const threadsValue =
     c.threads_severity === "Unknown"
@@ -998,7 +1150,7 @@ export function metricBands(c, store) {
     const staleDetail = c.last_collection ? "last collected " + relTime(c.last_collection) : DARK_PAST_WINDOW;
     return el("div", { class: "metric-bands stale" }, [
       chip("CPU", "n/a", "Unknown", staleDetail),
-      chip("Threads", "n/a", "Unknown", staleDetail),
+      chip(c.is_postgres === true ? "Connections" : "Threads", "n/a", "Unknown", staleDetail),
       chip("Memory", "n/a", "Unknown", staleDetail),
       chip("Blocking", "n/a", "Unknown", staleDetail),
       chip("Deadlocks", "n/a", "Unknown", staleDetail),
@@ -1011,7 +1163,11 @@ export function metricBands(c, store) {
        process alone, so this chip says which one it shows. The cpu_percent fallback (a PostgreSQL target) stays "CPU". */
     /* #7682: a server that cannot report host CPU (SQL Server on Linux before 2025 CU1) has a SQL figure and no total, and the chip says so. */
     chip(c.total_cpu_percent != null ? "Total CPU" : noHostFigure ? "SQL CPU" : "CPU", cpuValue, sevOf(c.cpu_severity), known(cpuDetail)),
-    chip("Threads", threadsValue, sevOf(c.threads_severity), known(threadsDetail)),
+    /* #12095: a PostgreSQL target has no worker-thread reading, so its Threads tile is the backend count over max_connections. It is not banded here:
+       the analysis result PG_CONNECTION_SATURATION grades saturation, and this tile shows the level beside it. */
+    c.is_postgres === true
+      ? chip("Connections", pgConnectionsValue(c), "Unknown", known(pgConnectionsDetail(c)))
+      : chip("Threads", threadsValue, sevOf(c.threads_severity), known(threadsDetail)),
     chip("Memory", memValue, sevOf(c.memory_severity), known(memDetail)),
     /* #7616 / #7654: a PostgreSQL target's Blocking is how many of its per-minute blocking captures saw any blocking, so the value names that unit.
        A measured 0 prints "0 captures". "n/a" is only for a target with no capture in the window, and the detail says so in words. */
@@ -1028,7 +1184,64 @@ export function metricBands(c, store) {
     ...databaseProtectionChip(c),
     /* #7647: a chip when a database's state deviates (a Critical one bands the server), and a muted "n/a" when the state is not collected, never a 0 or an OK. */
     ...databaseStateChip(c),
+    /* #12095: a PostgreSQL target's uptime, since the postmaster started. #12094: a chip only when settings wait for a restart. */
+    ...pgUptimeChip(c),
+    ...pgPendingRestartChip(c),
+    /* #12770: a chip only when a PostgreSQL target has a stored capacity date. It is not a band. */
+    ...pgCapacityChip(c),
   ]);
+}
+
+/* #12095: "42 of 100" when both the backend count and max_connections were collected, the bare count when only it was, "n/a" otherwise. */
+export function pgConnectionsValue(c) {
+  if (c.pg_connections == null) return "n/a";
+  return c.pg_max_connections != null ? fmtInt(c.pg_connections) + " of " + fmtInt(c.pg_max_connections) : fmtInt(c.pg_connections);
+}
+
+export function pgConnectionsDetail(c) {
+  if (c.pg_connections == null) return "no recent backend count";
+  return c.pg_connection_percent != null ? fmtPct(c.pg_connection_percent) + " of max_connections" : "max_connections not collected";
+}
+
+const PG_CAPACITY_RESOURCES = { disk: "Disk", transaction_ids: "Transaction IDs", multixacts: "MultiXacts", sequences: "Sequence", connections: "Connections" };
+
+export function pgCapacityValue(c) {
+  const f = c.pg_capacity;
+  if (!f) return null;
+  const word = PG_CAPACITY_RESOURCES[f.resource] || f.resource;
+  return word + (f.days === 0 ? " today" : f.days === 1 ? " in 1 day" : " in " + fmtInt(f.days) + " days");
+}
+
+export function pgCapacityDetail(c) {
+  const f = c.pg_capacity;
+  if (!f) return null;
+  return f.name ? f.name + ", " + f.date : f.date;
+}
+
+function pgCapacityChip(c) {
+  if (c.is_postgres !== true || !c.pg_capacity) return [];
+  return [chip("Capacity", pgCapacityValue(c), "Unknown", pgCapacityDetail(c), true)];
+}
+
+/* #12095: whole days and hours, then hours and minutes under a day, then minutes. */
+export function pgUptimeText(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return fmtInt(minutes) + "m";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return fmtInt(hours) + "h " + fmtInt(minutes % 60) + "m";
+  return fmtInt(Math.floor(hours / 24)) + "d " + fmtInt(hours % 24) + "h";
+}
+
+function pgUptimeChip(c) {
+  if (c.is_postgres !== true) return [];
+  if (c.pg_uptime_seconds == null) return [chip("Uptime", "n/a", "Unknown", "no recent postmaster start time")];
+  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown", "since the postmaster started")];
+}
+
+function pgPendingRestartChip(c) {
+  if (!(c.pg_pending_restart_count > 0)) return [];
+  const n = c.pg_pending_restart_count;
+  return [chip("Restart pending", fmtInt(n) + (n === 1 ? " setting" : " settings"), "Warning", c.pg_pending_restart_advisory, true)];
 }
 
 /* #7647: names at most three databases, then "and N more". The service sends the Critical states first. */

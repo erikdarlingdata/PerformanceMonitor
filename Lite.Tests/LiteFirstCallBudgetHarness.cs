@@ -75,6 +75,22 @@ public sealed class LiteFirstCallBudgetHarness
     /// </summary>
     internal static bool IsMiss(Row r) => MissedOnce(r) && (r.Retry is null || IsMiss(r.Retry));
 
+    /// <summary>The rows whose child crashed, first calls and re-times alike (#11875): a re-time that crashed gave no second timing, so the pass must fail on it.</summary>
+    internal static string[] CrashedRows(IEnumerable<Row> rows)
+    {
+        var crashed = new List<string>();
+        foreach (var r in rows)
+        {
+            if (r.Status == "crashed") crashed.Add($"{r.Tool}: {r.Error}");
+            if (r.Retry is { Status: "crashed" }) crashed.Add($"{r.Tool} (re-time): {r.Retry.Error}");
+        }
+
+        return [.. crashed];
+    }
+
+    /// <summary>A row that is not a timing (#11875): the call errored, timed out or crashed, so its milliseconds say nothing.</summary>
+    internal static bool IsNotATiming(Row r) => r.Status is "timeout" or "crashed" or "exception" or "error" || r.Error is not null;
+
     /// <summary>
     /// After the timed pass, times every row that missed once more (#11715), the same way it was timed the first time: <paramref name="again"/> returns a
     /// fresh child on a fresh copy of the store with the same arguments, or null for a row it has no call for. A row under the bar is never re-timed.
@@ -157,7 +173,7 @@ public sealed class LiteFirstCallBudgetHarness
             rows.AddRange(timed);
             Console.WriteLine($"Re-timed {rows.Count(r => r.Retry is not null)} tools that missed the first time.");
             Report(rows, noRecipe, plan.Count, partial: false);
-            var crashed = rows.Where(r => r.Status == "crashed").Select(r => $"{r.Tool}: {r.Error}").ToArray();
+            var crashed = CrashedRows(rows);
             Assert.True(noRecipe.Count == 0, "a served tool has a required parameter with no recipe in Recipes (add one, keyed by the parameter name):" + Environment.NewLine + string.Join(Environment.NewLine, noRecipe));
             Assert.True(crashed.Length == 0, "a child process crashed:" + Environment.NewLine + string.Join(Environment.NewLine, crashed));
         }
@@ -193,12 +209,26 @@ public sealed class LiteFirstCallBudgetHarness
         return result;
     }
 
-    private static async Task<Row> RunChildAsync(string tool, string root, LiteSpeedBudgetStore.Seeded seeded, DateTime end, CancellationToken ct)
+    /// <summary>
+    /// The paths of one child run, with nothing left in them by an earlier run of the same tool (#11875). The config folder holds the servers.json the
+    /// child's ServerManager saved when it added the seeded server, so a second child over the same folder loads that server and its own AddServer is
+    /// refused as "already monitored" (ServerManager.AddServer, #4789): the re-time threw before its timed call and reported 0 ms, crashed, every time.
+    /// A result file from the first run would also be read back as the second run's answer if the second child wrote none.
+    /// </summary>
+    internal static (string ResultFile, string ConfigDir, string CopyDir) PrepareRunPaths(string root, string tool)
     {
         var resultFile = Path.Combine(root, "result-" + tool + ".json");
         var configDir = Path.Combine(root, "config-" + tool);
-        Directory.CreateDirectory(configDir);
         var copyDir = Path.Combine(root, "copy-" + tool);
+        if (File.Exists(resultFile)) File.Delete(resultFile);
+        if (Directory.Exists(configDir)) Directory.Delete(configDir, recursive: true);
+        Directory.CreateDirectory(configDir);
+        return (resultFile, configDir, copyDir);
+    }
+
+    private static async Task<Row> RunChildAsync(string tool, string root, LiteSpeedBudgetStore.Seeded seeded, DateTime end, CancellationToken ct)
+    {
+        var (resultFile, configDir, copyDir) = PrepareRunPaths(root, tool);
         var copyWatch = Stopwatch.StartNew();
         CopyFolder(Path.GetDirectoryName(seeded.StorePath)!, copyDir);
         var copyMs = copyWatch.Elapsed.TotalMilliseconds;
@@ -319,7 +349,12 @@ public sealed class LiteFirstCallBudgetHarness
         {
             var note = r.Error is not null ? r.Error : r.Note ?? "";
             if (r.Retry is not null)
-                note = (note.Length > 0 ? note + ". " : "") + string.Create(CultureInfo.InvariantCulture, $"over the bar on the first call, re-timed once: {r.Retry.Ms:0} ms{(IsMiss(r.Retry) ? ", a miss both times" : ", under the bar, not a miss")}");
+            {
+                var retryText = IsNotATiming(r.Retry)
+                    ? string.Create(CultureInfo.InvariantCulture, $"re-time gave no timing, status {r.Retry.Status}{(r.Retry.Error is null ? "" : ": " + Truncate(r.Retry.Error, 200))}")
+                    : string.Create(CultureInfo.InvariantCulture, $"re-timed once: {r.Retry.Ms:0} ms{(IsMiss(r.Retry) ? ", a miss both times" : ", under the bar, not a miss")}");
+                note = (note.Length > 0 ? note + ". " : "") + "over the bar on the first call, " + retryText;
+            }
             table.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| {r.Tool} | {r.Ms:0} | {r.WallMs:0} | {r.CopyMs:0} | {(r.Live ? "live, not held to the budget" : Miss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {note.Replace('|', '/').Replace('\n', ' ')} |"));
         }
 

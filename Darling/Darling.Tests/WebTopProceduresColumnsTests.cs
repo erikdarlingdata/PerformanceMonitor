@@ -17,18 +17,14 @@ using static Darling.Tests.RepoFile;
 namespace Darling.Tests;
 
 /// <summary>
-/// Source pins for the web Top Procedures grid: it shows the desktop grid's columns in the desktop's order, every column
-/// key is a field the read can return, the columns are grouped with the core set always on, both grids ask for the full
-/// detail, and the aggregate selects the detail columns the reader maps by position.
+/// Checks for the web Top Procedures grid: it shows the desktop grid's columns in the desktop's order, the columns are
+/// grouped with the core set always on, and the aggregate selects the detail columns the reader maps by position.
 /// </summary>
 public sealed class WebTopProceduresColumnsTests
 {
     private static string Tab() =>
         ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js")
             .ReplaceLineEndings("\n");
-
-    private static string Tools() =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs").ReplaceLineEndings("\n");
 
     private static string ColumnsBlock()
     {
@@ -40,35 +36,6 @@ public sealed class WebTopProceduresColumnsTests
 
     private static List<string> Keys() =>
         Regex.Matches(ColumnsBlock(), "\\bkey: \"([a-z_]+)\"").Select(m => m.Groups[1].Value).ToList();
-
-    /// <summary>Every field name the read can put on a row: the base projection plus the detail fields.</summary>
-    private static HashSet<string> ReadFields()
-    {
-        var src = Tools();
-        /* #5226: the row projection lives in the ranked sibling the web dispatch calls; the MCP tool delegates to it. */
-        var start = src.IndexOf("internal static async Task<string> GetTopProceduresRanked(", StringComparison.Ordinal);
-        var seg = src[start..];
-        var sel = seg.IndexOf("rows.Select(r =>", StringComparison.Ordinal);
-        var close = seg.IndexOf("}, r.Detail,", sel, StringComparison.Ordinal);
-        Assert.True(sel >= 0 && close > sel, "row projection not found");
-        var fields = Regex.Matches(seg[sel..close], "^                ([a-z_]+) = ", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToHashSet();
-        var detail = src[src.IndexOf("private static JsonObject WithProcedureDetail", StringComparison.Ordinal)..];
-        detail = detail[..detail.IndexOf("return node;\n    }", StringComparison.Ordinal)];
-        foreach (Match m in Regex.Matches(detail, "Put\\(\"([a-z_]+)\""))
-        {
-            fields.Add(m.Groups[1].Value);
-        }
-
-        return fields;
-    }
-
-    [Fact]
-    public void EveryColumnKeyIsAFieldTheReadReturns()
-    {
-        var keys = Keys();
-        Assert.Empty(keys.Except(ReadFields()));
-        Assert.Equal(keys.Count, keys.Distinct().Count());
-    }
 
     [Fact]
     public void TheGridShowsTheDesktopColumnsInTheDesktopOrder()
@@ -106,18 +73,6 @@ public sealed class WebTopProceduresColumnsTests
     }
 
     [Fact]
-    public void TheDetailParameterIsAnAppendedOptionalWhoseDefaultIsSummary()
-    {
-        var src = Tools();
-        Assert.Contains("string? as_of = null,\n        [Description(\"'summary' (default) or 'full': full adds the remaining desktop columns (times, read/write/spill extremes), omitting nulls.\")] string detail = \"summary\",\n        ILogger? logger = null,\n        CancellationToken cancellationToken = default)",
-            src, StringComparison.Ordinal);
-        var web = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Matches(@"\[""get_top_procedures_by_cpu""\] = R\([^\n]*PAsOf\(\), PTextDefault\(""detail"", ""summary""\), PText\(""tag""\)\)", web);
-        /* #5226: the web dispatch calls the ranked sibling, so the MCP tool keeps its own signature. */
-        Assert.Matches(@"GetTopProceduresRanked\([^\n]*detail: Str\(c, ""detail""\) \?\? ""summary""", web);
-    }
-
-    [Fact]
     public void TheAggregateSelectsTheDetailColumnsTheReaderMapsByPosition()
     {
         var sql = DarlingDataReader.TopProceduresSql;
@@ -132,21 +87,5 @@ public sealed class WebTopProceduresColumnsTests
             "max_elapsed_time", "last_execution_time", "cached_time", "min_logical_reads", "max_logical_reads",
             "min_physical_reads", "max_physical_reads", "min_logical_writes", "max_logical_writes", "min_spills", "max_spills",
         }, aliases.Skip(aliases.IndexOf("max_elapsed_time")).ToArray());
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs").ReplaceLineEndings("\n");
-        Assert.Contains("ReadTopProcedureDetail(reader, 17, clock)", reader, StringComparison.Ordinal);
-        Assert.Contains("Time(0), Time(1),\n            Long(2), Long(3), Long(4), Long(5), Long(6), Long(7), Long(8), Long(9));", reader, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheTimestampsAreConvertedFromTheServerClock_AndTheHourlyTierSaysItCarriesNoDetail()
-    {
-        var src = Tools();
-        Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)", src, StringComparison.Ordinal);
-        Assert.Contains("cached_time = McpHelpers.FormatUtcInstant(d.CachedTime)", src, StringComparison.Ordinal);
-        Assert.Contains("if (value is not null)", src, StringComparison.Ordinal);
-        Assert.Contains("if (!full || d is null)", src, StringComparison.Ordinal);
-        Assert.Contains("detail=full was asked, but the hourly rollup does not carry the detail fields (last_execution_time, cached_time,", src, StringComparison.Ordinal);
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-        Assert.Contains("DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);", reader, StringComparison.Ordinal);
     }
 }

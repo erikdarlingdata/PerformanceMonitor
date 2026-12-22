@@ -76,7 +76,8 @@ public sealed class QueryTagRollupLiveTests
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object?[] args)
     {
-        await using var command = new NpgsqlCommand(sql, connection);
+        /* Setup copies and clusters 30 servers' rows, which passes the default 30 s on a loaded CI runner. */
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
         foreach (var arg in args)
         {
             command.Parameters.Add(new NpgsqlParameter { Value = arg ?? DBNull.Value });
@@ -208,7 +209,7 @@ public sealed class QueryTagRollupLiveTests
     }
 
     /// <summary>#6860: a server whose display name differs from its connection key is named by the display name in the answer's
-    /// <c>server</c> field and in the not_collected sentence (#6179), not by the key, whether the caller asked by key or by display name.</summary>
+    /// <c>server</c> field (#6179), not by the key, whether the caller asked by key or by display name.</summary>
     [Fact]
     public async Task ADisplayNamedServer_IsAnsweredByItsDisplayName_NotItsConnectionKey()
     {
@@ -231,8 +232,10 @@ public sealed class QueryTagRollupLiveTests
             foreach (var asked in new[] { "srv-two", "Orders Reporting Postgres" })
             {
                 using var unmet = await ReadAsync(c, asked);
-                Assert.Equal("not_collected", unmet.RootElement.GetProperty("status").GetString());
-                Assert.Contains("Orders Reporting Postgres", unmet.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+                /* #12363: a PostgreSQL server is answered from its stored session samples, so it is empty (none in the window), not not_collected. */
+                Assert.Equal("empty", unmet.RootElement.GetProperty("status").GetString());
+                Assert.Equal("Orders Reporting Postgres", unmet.RootElement.GetProperty("server").GetString());
+                Assert.Equal("pg_active_sessions", Assert.Single(unmet.RootElement.GetProperty("sections").EnumerateArray()).GetProperty("section").GetString());
                 Assert.DoesNotContain("srv-two", unmet.RootElement.GetRawText(), StringComparison.Ordinal);
             }
         });
@@ -260,6 +263,75 @@ public sealed class QueryTagRollupLiveTests
             Assert.Equal(64, Figure(Row(qs, "A").GetProperty("own"), "peak_memory_pages"));
             Assert.Contains("query_stats", plan.GetProperty("source").GetString(), StringComparison.Ordinal);
             Assert.Contains("query_store_interval_wide", qs.GetProperty("source").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #11774: the sections' reads run together, not one after another. The blocking reports, the blocking snapshots and the deadlocks
+    /// each sit behind a table lock held here, and all three statements must be seen waiting on their lock at the same moment. Read one
+    /// after another, only the first would be issued. Once the locks go, the answer holds every section's rows as before.
+    /// </summary>
+    [Fact]
+    public async Task TheSectionReads_RunAtTheSameTime_AndTheAnswerKeepsEverySectionsRows()
+    {
+        await WithStoreAsync(async c =>
+        {
+            var a = await TagAsync(c, "A");
+            await MapAsync(c, ServerOne, "hash", "0xA1", a);
+            await PlanCacheAsync(c, ServerOne, "0xA1", 30, 4_000_000, 2);
+            await PlanCacheAsync(c, ServerOne, "0xFF", 30, 1_000_000, 1);
+            await QueryStoreAsync(c, ServerOne, "0xA1", 1, 4_000_000, 7);
+            await CoverQueryStoreAsync(c, ServerOne);
+            await DeadlockWithoutGraphAsync(c, ServerOne);
+
+            await using var holder = await c.Source.OpenConnectionAsync(c.Ct);
+            await using var hold = await holder.BeginTransactionAsync(c.Ct);
+            await ExecAsync(holder, "LOCK TABLE collect.blocked_process_reports, collect.dmv_blocking_snapshots, collect.deadlocks IN ACCESS EXCLUSIVE MODE", c.Ct);
+
+            var read = ReadAsync(c, "srv-one");
+            var waiting = new HashSet<string>();
+            try
+            {
+                /* A hang guard of 300 looks 100 ms apart: the three waits show within the first few, so no timing is asserted. */
+                for (var look = 0; look < 300 && waiting.Count < 3; look++)
+                {
+                    waiting.Clear();
+                    await using var probe = new NpgsqlCommand(
+                        "SELECT query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'", c.Store);
+                    await using var rows = await probe.ExecuteReaderAsync(c.Ct);
+                    while (await rows.ReadAsync(c.Ct))
+                    {
+                        var text = rows.GetString(0);
+                        foreach (var table in new[] { "collect.blocked_process_reports", "collect.dmv_blocking_snapshots", "collect.deadlocks" })
+                        {
+                            if (text.Contains(table, StringComparison.Ordinal))
+                            {
+                                waiting.Add(table);
+                            }
+                        }
+                    }
+
+                    if (waiting.Count < 3)
+                    {
+                        await Task.Delay(100, c.Ct);
+                    }
+                }
+            }
+            finally
+            {
+                await hold.RollbackAsync(c.Ct);
+            }
+
+            using var doc = await read;
+            Assert.True(waiting.Count == 3, "the three statements were not all waiting at once: " + string.Join(", ", waiting));
+
+            var plan = Section(doc, "plan_cache");
+            Assert.Equal(4_000, Figure(Row(plan, "A").GetProperty("own"), "cpu_ms"));
+            Assert.Equal(1_000, Figure(plan.GetProperty("untagged"), "cpu_ms"));
+            Assert.Equal(5_000, Figure(plan.GetProperty("total"), "cpu_ms"));
+            var qs = Section(doc, "query_store");
+            Assert.Equal(7, Figure(qs.GetProperty("total"), "executions"));
+            Assert.Equal(1, Figure(Section(doc, "deadlocks").GetProperty("total"), "deadlocks"));
         });
     }
 
@@ -498,7 +570,8 @@ public sealed class QueryTagRollupLiveTests
             await CoverQueryStoreAsync(c, ServerOne);
 
             using var doc = await ReadAsync(c, null);
-            var sections = doc.RootElement.GetProperty("sections").EnumerateArray().ToList();
+            /* #12363: the PostgreSQL target has a section of its own beside the six SQL Server ones. */
+            var sections = doc.RootElement.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("section").GetString() != "pg_active_sessions").ToList();
             Assert.Equal(6, sections.Count);
             foreach (var section in sections)
             {
@@ -620,17 +693,20 @@ public sealed class QueryTagRollupLiveTests
         });
     }
 
-    /// <summary>#7374: a fleet of PostgreSQL servers only has nothing to read, so the whole answer is not_collected with the engine reason.</summary>
+    /// <summary>#12363: a fleet of PostgreSQL servers only reads its stored session samples, so with none in the window the answer is empty with
+    /// the PostgreSQL section alone, where it was not_collected with the engine reason when the six SQL Server sections were all there was.</summary>
     [Fact]
-    public async Task AFleetOfOnlyPostgresServers_AnswersNotCollected()
+    public async Task AFleetOfOnlyPostgresServers_AnswersTheSessionSectionAlone()
     {
         await WithStoreAsync(async c =>
         {
             await ExecAsync(c.Store, "UPDATE servers SET engine_kind = 'postgres'", c.Ct);
 
             using var doc = await ReadAsync(c, null);
-            Assert.Equal("not_collected", doc.RootElement.GetProperty("status").GetString());
-            Assert.Contains("srv-one", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            var only = Assert.Single(doc.RootElement.GetProperty("sections").EnumerateArray());
+            Assert.Equal("pg_active_sessions", only.GetProperty("section").GetString());
+            Assert.Equal("empty", only.GetProperty("status").GetString());
         });
     }
 

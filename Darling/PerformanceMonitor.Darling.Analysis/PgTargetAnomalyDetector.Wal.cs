@@ -21,21 +21,19 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The WAL-volume window read: <see cref="PgTargetFactCollector.PgTargetWalVolumeSql"/> BY ALIAS — the same
-    /// text the <c>PG_WAL_VOLUME_SHIFT</c> fact is built from, so the peak this detector judges and the peak the
-    /// fact states are one number from one differencing (per-collection Δ<c>wal_bytes</c> over the collection's
-    /// own gap, reset-clamped, the <c>pg_wal_bytes_per_sec</c> bucket's unit). Declared here as well so the
-    /// detector census (<c>PgTargetAnomalyTests</c>: every <c>public const string …Sql</c> on this type is
+    /// The WAL-volume window read: <see cref="PgTargetFactCollector.PgTargetWalVolumeSql"/> BY ALIAS, the same text the
+    /// <c>PG_WAL_VOLUME_SHIFT</c> fact is built from, so the peak this detector judges and the peak the fact states are one number from one
+    /// differencing (per-collection delta <c>wal_bytes</c> over the collection's own gap, reset-clamped, the <c>pg_wal_bytes_per_sec</c> bucket's
+    /// unit). Declared here as well so the detector census (<c>PgTargetAnomalyTests</c>: every <c>public const string ...Sql</c> on this type is
     /// PostgreSQL dialect, server-scoped, window-bound, collector tables only) reflects it.
     /// </summary>
     public const string WalVolumeWindowSql = PgTargetFactCollector.PgTargetWalVolumeSql;
 
     /// <summary>
-    /// #3653 A8 option B (lane L3c): <see cref="WalVolumeWindowSql"/>'s tile twin — keeps the <c>sampled</c>/<c>rated</c>
-    /// CTEs (<c>rated</c> already exposes <c>collection_time</c> under that name, so <see cref="WindowTiles.LocalHourSql"/>
-    /// reads it unchanged) and groups the OUTER select by target-local hour. Column order per tile mirrors the
-    /// whole-window read (0 local_hour, 1 peak, 2 avg, 3 rated_samples, 4 wal_bytes, 5 wal_records, 6 wal_reset_count,
-    /// 7 wal_tracked, 8 sample_count), with a per-tile peak-time column appended at the end for
+    /// #3653 A8 option B: <see cref="WalVolumeWindowSql"/>'s tile twin. It keeps the <c>sampled</c>/<c>rated</c> CTEs (<c>rated</c> already
+    /// exposes <c>collection_time</c> under that name, so <see cref="WindowTiles.LocalHourSql"/> reads it unchanged) and groups the OUTER select
+    /// by target-local hour. Column order per tile mirrors the whole-window read (0 local_hour, 1 peak, 2 avg, 3 rated_samples, 4 wal_bytes,
+    /// 5 wal_records, 6 wal_reset_count, 7 wal_tracked, 8 sample_count), with a per-tile peak-time column appended at the end for
     /// <see cref="WindowTiles.ReadTile"/>. Binds <c>$4..$6</c> from the analysis window's clock.
     /// </summary>
     public const string WalVolumeTileWindowSql = @"
@@ -80,37 +78,30 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_WAL_VOLUME</c> (/* filled by lane 15 — #3691 step 15, design §3.11 */): the window's peak WAL
-    /// bytes per second per collection against the <c>pg_wal_bytes_per_sec</c> bucket, through the shared gate —
-    /// robust modified-z at the standard 3.5 cutoff when the bucket carries median/MAD, classical 2σ otherwise,
+    /// <c>ANOMALY_PG_WAL_VOLUME</c>: the window's peak WAL bytes per second per collection against the <c>pg_wal_bytes_per_sec</c> bucket,
+    /// through the shared gate: robust modified-z at the standard 3.5 cutoff when the bucket carries median/MAD, classical 2 sigma otherwise,
     /// <see cref="AnomalyThresholds.PgWalBytesFloorPerSec"/> as the magnitude ceiling on the trusted path and
-    /// <see cref="AnomalyThresholds.PgWalBytesFallbackPerSec"/> as the bar on an untrustworthy one (both
-    /// unmeasured; the fact says so with <c>threshold_lineage = 0</c>). The detector behind the CONTEXT fact
-    /// <c>PG_WAL_VOLUME_SHIFT</c>: that fact states the volume, this one grades it, and there is no absolute bar
-    /// anywhere because WAL volume is server-relative. Folds onto <c>PG_CHECKPOINT_PRESSURE</c>'s incident
-    /// through <c>PgTargetFactKeys.AnomalyToFamilies</c> and lifts it through the write scorer's trigger
-    /// amplifier when both fire — the leading edge of the pressure, stated as the pressure's evidence.
+    /// <see cref="AnomalyThresholds.PgWalBytesFallbackPerSec"/> as the bar on an untrustworthy one (both unmeasured, so the fact says
+    /// <c>threshold_lineage = 0</c>). The detector behind the CONTEXT fact <c>PG_WAL_VOLUME_SHIFT</c>: that fact states the volume and this one
+    /// grades it, with no absolute bar because WAL volume is server-relative. Folds onto <c>PG_CHECKPOINT_PRESSURE</c>'s incident through
+    /// <c>PgTargetFactKeys.AnomalyToFamilies</c> and lifts it through the write scorer's trigger amplifier when both fire.
     ///
-    /// <para><b>Trackedness first, bucket second — the reverse of the five v1 detectors, on purpose.</b> On every
-    /// PostgreSQL target the fleet monitors today WAL is not reported (Aurora types <c>wal_bytes</c> NULL;
-    /// calibration §A7 measured fifty clusters at zero for fourteen days), and a detector that fetched a thirty-day
-    /// bucket before discovering the window had nothing to judge would run the largest read in the family for
-    /// nothing on every pass. So the four-hour window is read first; a window with no non-NULL <c>wal_bytes</c>, or
-    /// zero bytes AND zero records across every sample, returns without asking for the bucket and without a fact. The
-    /// collector tells those apart (#7457: NULL is a flavour gap, zero beside checkpoint buffers is counters not
-    /// populated, zero with nothing written is a quiet server) and the context fact carries which; the detector needs
-    /// only what they share, that there is no volume to judge, and an anomaly about one would be a claim about
-    /// nothing. Only a tracked window with at least one rated collection reaches the baseline.</para>
+    /// <para><b>Trackedness first, bucket second</b>, the reverse of the five v1 detectors, on purpose. On every PostgreSQL target the fleet
+    /// monitors today WAL is not reported (Aurora types <c>wal_bytes</c> NULL, and calibration section A7 measured fifty clusters at zero for
+    /// fourteen days), and fetching a thirty-day bucket before finding the window had nothing to judge would run the largest read in the family
+    /// for nothing on every pass. So the four-hour window is read first, and a window with no non-NULL <c>wal_bytes</c>, or zero bytes AND zero
+    /// records across every sample, returns without asking for the bucket and without a fact. The collector tells those apart (#7457: NULL is a
+    /// flavour gap, zero beside checkpoint buffers is counters not populated, zero with nothing written is a quiet server) and the context fact
+    /// carries which. The detector needs only what they share, that there is no volume to judge. Only a tracked window with at least one rated
+    /// collection reaches the baseline.</para>
     /// </summary>
     private async partial Task DetectWalVolumeAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
         try
         {
-            /* #3653 A8 option B: per-hour tiles against the tile's own (hour, dow) bucket, never-blind fallback to
-               today's window-peak path when no tile scores. The trackedness/zero-volume early return (design's
-               own reason: an untracked window has nothing to judge before a bucket is even fetched) still reads
-               the WHOLE window first, summed across tiles, because that decision is about the window's data
-               shape, not about any one hour. */
+            /* #3653 A8 option B: per-hour tiles against the tile's own (hour, dow) bucket, never-blind fallback to today's window-peak path when
+               no tile scores. The trackedness/zero-volume early return (an untracked window has nothing to judge before a bucket is fetched) still
+               reads the WHOLE window first, summed across tiles, because that decision is about the window's data shape, not any one hour. */
             var map = await _baselineProvider.GetBucketMapAsync(
                 context.ServerId, MetricNames.PgWalBytesPerSec, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
 

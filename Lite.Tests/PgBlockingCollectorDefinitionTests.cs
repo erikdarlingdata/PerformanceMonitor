@@ -241,6 +241,11 @@ public class PgBlockingCollectorDefinitionTests
             ("blocked_pid_count", CollectorColumnType.Integer),
             ("blocking_is_idle_in_transaction", CollectorColumnType.Boolean),
             ("query_text_may_be_truncated", CollectorColumnType.Boolean),
+            ("blocked_lock_type", CollectorColumnType.Varchar),
+            ("blocked_lock_mode", CollectorColumnType.Varchar),
+            ("blocked_lock_relation_oid", CollectorColumnType.BigInt),
+            ("blocked_lock_relation_name", CollectorColumnType.Varchar),
+            ("blocked_wait_ms", CollectorColumnType.BigInt),
         };
 
         var actual = PgBlockingCollector.Instance.PayloadColumns;
@@ -272,6 +277,8 @@ public class PgBlockingCollectorDefinitionTests
                 "app_rw", "nightly-recon", "10.0.0.9", "idle in transaction", DBNull.Value, DBNull.Value,
                 "SELECT * FROM orders WHERE id = $1", 240_000L, 239_500L,
                 3, true, false,
+                "transactionid", "ShareLock", DBNull.Value, DBNull.Value,
+                1_200L,
             });
 
         var rows = await PgBlockingCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -283,6 +290,12 @@ public class PgBlockingCollectorDefinitionTests
         Assert.Equal("idle in transaction", row.BlockingState);
         Assert.True(row.BlockingIsIdleInTransaction);
         Assert.Equal(3, row.BlockedPidCount);
+        /* #12276: a waiter on a transaction id has a lock type and mode and no relation, and the row says so rather than inventing one. */
+        Assert.Equal("transactionid", row.BlockedLockType);
+        Assert.Equal("ShareLock", row.BlockedLockMode);
+        Assert.Null(row.BlockedLockRelationOid);
+        Assert.Null(row.BlockedLockRelationName);
+        Assert.Equal(1_200, row.BlockedWaitMs);
         /* The identities are distinct and non-zero — the read must not collapse them onto the pid. */
         Assert.NotEqual(row.BlockedBackendId, row.BlockingBackendId);
     }
@@ -306,6 +319,8 @@ public class PgBlockingCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value,
                 1, false, false,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value,
             });
 
         var rows = await PgBlockingCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);

@@ -13,10 +13,10 @@ namespace PerformanceMonitor.Ui
 {
     /// <summary>
     /// Keeps a control that is shown outside every window on the application theme. <see cref="ThemeManager.Apply"/> replaces the
-    /// dictionaries in <c>Application.Current.Resources</c>, and WPF re-resolves the <c>{DynamicResource}</c> references under each open
-    /// Window; a tray balloon sits in a Popup with no window above it, so its brushes keep the values they resolved when it was built.
-    /// <see cref="Attach"/> subscribes the element to <see cref="ThemeManager.ThemeChanged"/> until it is unloaded; on a change, the new
-    /// theme's dictionary goes into the element's own resources, which re-resolves every brush and implicit style under it.
+    /// dictionaries in <c>Application.Current.Resources</c> and WPF re-resolves <c>{DynamicResource}</c> under each open Window, but
+    /// a tray balloon sits in a Popup with no window above it, so its brushes keep the values they resolved when built.
+    /// <see cref="Attach"/> subscribes the element to <see cref="ThemeManager.ThemeChanged"/> until it is unloaded and puts the new
+    /// theme's dictionary into the element's own resources.
     /// </summary>
     public static class WindowlessThemeFollower
     {

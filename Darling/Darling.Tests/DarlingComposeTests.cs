@@ -298,15 +298,12 @@ public sealed class DarlingComposeTests
             PostgresMajorVersion = 17, PostgresVersionNum = 170_005, IsInRecovery = false,
         };
 
-        /* #3604: pg_wait_sampling is gated OFF Aurora (the module cannot be preloaded there; pg_wait_stats is
-           the instrument on that engine), so its measures surface for a stock writer instead. Every other
-           PostgreSQL measure still clears the Aurora writer, and the two shapes together still cover the
-           whole PostgreSQL measure set - which is the property this test exists for. */
-        var stockWriterWithExtension = new CollectorTargetInfo
+        var selfHostedWriter = new CollectorTargetInfo
         {
-            Engine = CollectorTargetEngine.PostgreSql, IsAurora = false, HasPgWaitSamplingExtension = true,
-            PostgresMajorVersion = 17, PostgresVersionNum = 170_005, IsInRecovery = false,
+            Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17, PostgresVersionNum = 170_005, IsInRecovery = false,
         };
+
+        /* #12055: pg_wait_sampling applies on Aurora again (the sampler arm), so every PostgreSQL measure clears the Aurora writer. */
 
         var pg = PostgresMeasures();
         Assert.NotEmpty(pg);
@@ -320,17 +317,10 @@ public sealed class DarlingComposeTests
             Assert.False(CollectorCatalog.AppliesTo(collector!, sqlServer),
                 $"pg measure '{measure.Key}' source '{measure.SourceTable}' must not apply to a SQL Server target.");
 
-            if (string.Equals(measure.SourceTable, PgWaitSamplingCollector.Instance.TargetTable, StringComparison.Ordinal))
-            {
-                Assert.False(CollectorCatalog.AppliesTo(collector!, auroraWriter),
-                    $"pg measure '{measure.Key}' reads pg_wait_sampling, which #3604 gated off Aurora - it must not surface there.");
-                Assert.True(CollectorCatalog.AppliesTo(collector!, stockWriterWithExtension),
-                    $"pg measure '{measure.Key}' source '{measure.SourceTable}' must apply to a stock writer with the extension.");
-                continue;
-            }
-
-            Assert.True(CollectorCatalog.AppliesTo(collector!, auroraWriter),
-                $"pg measure '{measure.Key}' source '{measure.SourceTable}' must apply to a modern Aurora writer.");
+            /* #12551: a collector reading an extension no managed service offers applies to a self-hosted writer only. */
+            var writer = ManagedPostgresExtensions.HasNoSourceOnManaged(collector!) ? selfHostedWriter : auroraWriter;
+            Assert.True(CollectorCatalog.AppliesTo(collector!, writer),
+                $"pg measure '{measure.Key}' source '{measure.SourceTable}' must apply to a modern Aurora writer, or a self-hosted one.");
         }
     }
 
@@ -3549,10 +3539,11 @@ public sealed class DarlingComposeTests
         return EdgeFromWithRawMeasures(suffix, raw);
     }
 
+    /* #11932: every caller is a fleet query_stats panel with no hash filter, so its middle arm names sample_count and reads the rollup by time. */
     private static string EdgeFromWithRawMeasures(string suffix, string raw) =>
         "(SELECT mid.server_id, mid.server_name, mid.database_name, mid.query_hash, mid.sql_handle, mid.bucket AS collection_time, "
         + $"mid.worker_time_{suffix} AS delta_worker_time, mid.elapsed_time_{suffix} AS delta_elapsed_time, mid.execution_count_{suffix} AS delta_execution_count, "
-        + "1 AS sample_interval_seconds FROM collect.query_stats_interval_hourly AS mid WHERE mid.bucket >= $3 AND mid.bucket < $4 "
+        + "1 AS sample_interval_seconds FROM collect.query_stats_interval_hourly AS mid WHERE mid.bucket >= $3 AND mid.bucket < $4 AND mid.sample_count IS NOT NULL "
         + $"UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, {raw}, sample_interval_seconds "
         + "FROM collect.query_stats WHERE collection_time >= $3 AND collection_time < $4 AND sample_interval_seconds = 0 "
         + $"UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, {raw}, sample_interval_seconds "

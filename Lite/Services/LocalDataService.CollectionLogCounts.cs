@@ -48,9 +48,8 @@ AND   ($6 IS NULL OR status = UPPER($6))";
     }
 
     /// <summary>
-    /// #8571, Darling's <c>CountCollectionLogFleetAsync</c>: the fleet twin of <see cref="CountRecentCollectionLogAsync"/>. The log rows that
-    /// match <see cref="GetRecentCollectionLogFleetAsync"/>'s filters in the window across the same <paramref name="serverIds"/>, uncapped, for
-    /// the fleet page's <c>runs_total</c>. Asked only when the over-fetch saw more rows than the limit.
+    /// #8571: the uncapped count of the rows <see cref="GetRecentCollectionLogFleetAsync"/> filters to, for the fleet page's
+    /// <c>runs_total</c>. Asked only when the over-fetch saw more rows than the limit. Twin of Darling's <c>CountCollectionLogFleetAsync</c>.
     /// </summary>
     public async Task<long> CountRecentCollectionLogFleetAsync(
         IReadOnlyList<int> serverIds, int hoursBack, DateTime? asOfUtc, string? collectorName, double? minDurationMs, string? status)

@@ -36,20 +36,15 @@ internal enum AliasKind
 internal sealed record BundleLeak(string Section, string Field, string Class);
 
 /// <summary>
-/// Replaces every known name in a diagnostics bundle with an ordinal alias, and then proves none survived.
+/// Replaces every known name in a diagnostics bundle with an ordinal alias, then proves none survived.
 ///
-/// <para><b>Ordinals, never hashes.</b> <c>server-1</c>, <c>db-3</c>, <c>host-2</c>, <c>ip-1</c> are derived from
-/// nothing, so there is nothing to enumerate or reverse. Aliases are stable for a given order of registration, so two
-/// bundles from one store use the same alias for the same server. The alias map leaves this class only through
-/// <see cref="AliasMapLines"/>, for the opt-in map file; the bundle never carries it.</para>
+/// <para>Ordinals, never hashes, so there is nothing to reverse. The alias map leaves only through
+/// <see cref="AliasMapLines"/>, for the opt-in map file.</para>
 ///
-/// <para><b>The scan</b> rewrites string VALUES, never keys, with one compiled alternation, longest token first, with
-/// word-character boundaries so <c>sales</c> does not match inside <c>wholesales</c>. It runs in one pass, so an alias
-/// is never re-scanned. <see cref="Finish"/> is the proof: it scans the serialized bytes and the JSON-unescaped text
-/// for every known token of <see cref="VerifyMinimumLength"/> characters or more as a plain substring, replaces a
-/// glued hit, and reports anything that still survives. A hit counts when the name is a whole sub-token of the
-/// identifier it sits in (see <see cref="EdgeIsSubTokenBoundary"/>); a name buried inside an ordinary run of letters
-/// (<c>data</c> in <c>database</c>) is neither a leftover nor rewritten (#6256).</para>
+/// <para>One pass rewrites string values, never keys, longest token first and on word boundaries, so an alias is never
+/// re-scanned. <see cref="Finish"/> scans the serialized bytes and the JSON-unescaped text for every token of
+/// <see cref="VerifyMinimumLength"/> characters or more as a substring, replaces a glued hit and reports any survivor.
+/// A hit counts only when the name is a whole sub-token (<see cref="EdgeIsSubTokenBoundary"/>, #6256).</para>
 /// </summary>
 internal sealed class BundleAliaser
 {
@@ -60,9 +55,8 @@ internal sealed class BundleAliaser
     internal const int TokenMinimumLength = 2;
 
     /// <summary>
-    /// Names that identify nothing and appear in product text: the system databases, the product's own roles, and
-    /// the operating-system accounts every install shares. A name in this set is never aliased, wherever it stands.
-    /// Pinned by a test.
+    /// Names that identify nothing and appear in product text: the system databases, the product's own roles, and the
+    /// operating-system accounts every install shares. Never aliased.
     /// </summary>
     internal static readonly string[] KeptNames =
     {
@@ -71,15 +65,9 @@ internal sealed class BundleAliaser
     };
 
     /// <summary>
-    /// The words the service log uses for its own listeners and for a reverse proxy (<c>mcp</c>, <c>web</c> and
-    /// <c>dashboard</c>: "MCP server", "Web dashboard", <c>mcp.network.allowFrom</c>; <c>proxy</c>: "reverse proxy"),
-    /// skipped only as the FIRST LABEL of a host name. A configured host name that starts with one of them
-    /// (<c>mcp.corp.example</c> as <c>mcp.network.hostName</c>, <c>https://web.corp.example</c> as
-    /// <c>web.publicBaseUrl</c>, <c>http://proxy.corp.example:3128</c> as a webhook proxy) is aliased whole, with its
-    /// domain, but its first label is not registered on its own, so the log's own words are not rewritten as
-    /// <c>host-N</c> (#5288). The words are deliberately not in <see cref="KeptNames"/>: a server, a database or an
-    /// account domain that is literally called <c>web</c> is a name like any other and is aliased, even though that
-    /// also rewrites the log's "Web" words. Privacy wins over readability here. Pinned by a test.
+    /// The service log's own words for its listeners and a reverse proxy, skipped only as a host name's first label: the host
+    /// is still aliased whole (#5288). Not in <see cref="KeptNames"/>: a server, database or domain called <c>web</c> is
+    /// aliased, because privacy wins over readability.
     /// </summary>
     internal static readonly string[] KeptFirstLabels = { "mcp", "web", "dashboard", "proxy" };
 
@@ -188,10 +176,9 @@ internal sealed class BundleAliaser
     }
 
     /// <summary>
-    /// Adds a name and its pieces to the name set. <c>host\instance</c> adds the host and the instance;
-    /// <c>host,port</c> and <c>host:port</c> add the host; an FQDN adds the full name, its first label and its domain
-    /// suffix (as <see cref="AliasKind.Domain"/>); a bracketed or quoted form adds the bare name; an IP literal is an
-    /// <see cref="AliasKind.Ip"/>. The whole spelling and the host share one alias.
+    /// Adds a name and its pieces to the name set. <c>host\instance</c> adds the host and the instance. <c>host,port</c> and
+    /// <c>host:port</c> add the host. An FQDN adds the full name, its first label and its domain suffix. A bracketed or quoted
+    /// form adds the bare name. An IP literal is an <see cref="AliasKind.Ip"/>. The whole spelling and the host share one alias.
     /// </summary>
     internal void AddName(AliasKind kind, string? raw)
     {
@@ -346,9 +333,8 @@ internal sealed class BundleAliaser
     private readonly HashSet<string> _productValues = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Registers text the product itself writes as a value (the section names in the manifest listing). A value that is
-    /// exactly one of these is the product's vocabulary, so a real name that is a substring of it (a database called
-    /// <c>Store</c> against <c>store_log</c>) is not a leak there.
+    /// Registers text the product itself writes as a value. A value that is exactly one of these is the product's vocabulary,
+    /// so a real name that is a substring of it (a database called <c>Store</c> against <c>store_log</c>) is not a leak there.
     /// </summary>
     internal void NoteProductValues(IEnumerable<string> values)
     {
@@ -499,10 +485,9 @@ internal sealed class BundleAliaser
     }
 
     /// <summary>
-    /// The key a source key is written under. A key whose whole text equals a known name (the same case-insensitive
-    /// lookup the value pass uses) is renamed to that name's alias, so a name used as a key is never left for the verify
-    /// to exempt as product vocabulary. The product's own keys (<c>status</c>, the harvest keys, the section names and
-    /// the statuses) are never names. A second key that lands on an alias already written gets a numbered suffix.
+    /// The key a source key is written under. A key whose whole text equals a known name is renamed to that name's alias, so a
+    /// name used as a key is never left for the verify to exempt as product vocabulary. The product's own keys are never names.
+    /// A second key that lands on an alias already written gets a numbered suffix.
     /// </summary>
     private string AliasKey(string key, JsonObject written)
     {
@@ -523,10 +508,9 @@ internal sealed class BundleAliaser
     private static readonly HashSet<string> s_productKeys = new(StringComparer.Ordinal) { "status", "server_id", "server_alias" };
 
     /// <summary>
-    /// Rewrites a tree: every string value goes through <see cref="Alias"/>; every key naming a secret has its value
-    /// replaced by the redaction marker at any depth; a <c>server_id</c> number becomes a <c>server_alias</c> string.
-    /// A key is rewritten only when its WHOLE text is a known name (see <see cref="AliasKey"/>), so the structure
-    /// survives and a monitored name used as a key never reaches the file.
+    /// Rewrites a tree: every string value goes through <see cref="Alias"/>, every key naming a secret has its value replaced by
+    /// the redaction marker at any depth, and a <c>server_id</c> number becomes a <c>server_alias</c> string. A key is rewritten
+    /// only when its whole text is a known name (<see cref="AliasKey"/>).
     /// </summary>
     internal JsonNode? AliasTree(JsonNode? node)
     {
@@ -581,13 +565,10 @@ internal sealed class BundleAliaser
     }
 
     /// <summary>
-    /// #4348: one string of a section through the statement filter, BEFORE the alias pass (the filter reads the text the
-    /// store held, not a name already replaced). A value that opens with <c>&lt;</c> is a plan or report document and
-    /// goes to <see cref="SensitiveStatements.Xml(string?, int)"/>; one that opens with <c>{</c> or <c>[</c> and parses is
-    /// a JSON document and goes to <see cref="SensitiveStatements.Json(string)"/>, which walks its strings; anything else of
-    /// five characters or more goes to <see cref="SensitiveStatements.Text"/>. A value that merely looks like JSON (a log
-    /// line that opens with a bracket) is judged as text, so it is not replaced by the refusal sentence. Each value has
-    /// its own judging budget (<see cref="NewJudgeBudget"/>), so a long section never runs a later value out of time.
+    /// #4348: one section string through the statement filter, BEFORE the alias pass (the filter reads the stored text).
+    /// <c>&lt;</c> goes to <see cref="SensitiveStatements.Xml(string?, int)"/>, <c>{</c> or <c>[</c> that parses to
+    /// <see cref="SensitiveStatements.Json(string)"/>, anything else long enough to <see cref="SensitiveStatements.Text"/>.
+    /// Each value has its own budget (<see cref="NewJudgeBudget"/>), so one never runs a later one out of time.
     /// </summary>
     internal static string JudgeStatementText(string text)
     {
@@ -656,10 +637,9 @@ internal sealed class BundleAliaser
     }
 
     /// <summary>
-    /// The proof. Serializes <paramref name="root"/> (indented), scans the bytes and the JSON-unescaped text for every
-    /// known token and secret, replaces a name that was glued to other characters (which the boundary rule let
-    /// through) when it is a whole sub-token of its identifier (#6256), and scans again. A secret is matched as a
-    /// plain substring. Returns the leaks that survive, and the final serialized text when there are none.
+    /// The proof. Serializes <paramref name="root"/>, scans the bytes and the JSON-unescaped text for every known token and
+    /// secret, replaces a name glued to other characters when it is a whole sub-token of its identifier (#6256), and scans
+    /// again. A secret is matched as a plain substring. Returns the leaks that survive, and the final text when there are none.
     /// </summary>
     internal (IReadOnlyList<BundleLeak> Leaks, string? Text) Finish(JsonNode root, JsonSerializerOptions options)
     {
@@ -946,9 +926,9 @@ internal sealed class BundleAliaser
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
 
     /// <summary>
-    /// Blanks every JSON key whose WHOLE text has the product's key shape (<c>^[a-z0-9_]+$</c>): keys are never rewritten,
-    /// so a name that is a substring of <c>store_log</c> is the product's own vocabulary. A key with mixed case, a dot, a
-    /// space or a hyphen is data-shaped and stays in the text, so a name inside it is still a leak.
+    /// Blanks every JSON key whose whole text has the product's key shape (<c>^[a-z0-9_]+$</c>), because keys are never
+    /// rewritten and a name that is a substring of <c>store_log</c> is the product's vocabulary. A key with mixed case, a dot, a
+    /// space or a hyphen is data-shaped and stays, so a name inside it is still a leak.
     /// </summary>
     private string MaskProductKeys(string serialized) =>
         s_serializedProductKey.Replace(serialized, m =>
@@ -962,19 +942,12 @@ internal sealed class BundleAliaser
         s_aliasShape.Replace(text, m => minted.Contains(m.Value) ? new string('\u0001', m.Length) : m.Value);
 
     /// <summary>
-    /// True when the match of <paramref name="length"/> characters at <paramref name="at"/> in <paramref name="text"/>
-    /// is a whole sub-token of the identifier it sits in. A match that holds anything but letters (a digit, <c>-</c>,
-    /// <c>_</c>, <c>.</c>, a path separator) is always a sub-token: no ordinary word looks like that. A match of
-    /// letters only is a sub-token when both edges are boundaries, and an edge is a boundary unless the name's own edge
-    /// character and its neighbour are both ASCII letters in one ordinary run, the same <c>[A-Za-z0-9_]</c> alphabet the
-    /// main pass uses. Letters still split a run at a case change (<c>Sales|Report</c>, <c>SQLPROD|Backup</c>,
-    /// <c>SQLPROD|backup</c>, <c>DBA|sqlprod</c>) and after an escape sequence (<c>\n</c>, <c>\u003C</c>, <c>%3D</c>), whose
-    /// last character is a letter that belongs to the escape, not to the word; a single letter after a digit (<c>%253D</c>,
-    /// <c>=3D</c>, <c>ESC[1m</c>) is read the same way. A name of <see cref="AlwaysReplacedLetterCount"/> letters or more is always a
-    /// sub-token. Whitespace and the ends of the text are
-    /// always boundaries. The name itself is matched case-insensitively. <c>wholesales</c> holds <c>sales</c>,
-    /// <c>database</c> holds <c>data</c> and <c>administrator</c> holds <c>admin</c> inside plain letter runs, so none
-    /// of them is a hit; <c>prod01</c>, <c>SQLPROD_Full.bak</c> and <c>SalesReport</c> are (#6256).
+    /// True when the match is a whole sub-token of the identifier it sits in (#6256). One holding anything but letters, or
+    /// <see cref="AlwaysReplacedLetterCount"/> letters or more, always is. A letters-only one needs both edges to be
+    /// boundaries: an edge is one unless its character and the neighbour are ASCII letters of one run. A case change
+    /// and an escape sequence (<c>\n</c>, <c>\u003C</c>, <c>%3D</c>, whose last character belongs to the escape) split
+    /// a run.
+    /// So <c>sales</c> misses <c>wholesales</c> but hits <c>SalesReport</c>.
     /// </summary>
     internal static bool EdgeIsSubTokenBoundary(string text, int at, int length)
     {
@@ -996,9 +969,8 @@ internal sealed class BundleAliaser
     }
 
     /// <summary>
-    /// A name of this many letters or more is replaced wherever it stands, even inside a plain run of letters: a long
-    /// name glued to other letters (<c>SALESDWFULL.BAK</c>, <c>sqlprodsalesdw</c>) is far more often a hand-made
-    /// identifier than an ordinary word. Shorter names (4 to 6 letters) stay readable inside ordinary words.
+    /// A name of this many letters or more is replaced wherever it stands, even inside a plain run of letters, because a long
+    /// name glued to other letters (<c>SALESDWFULL.BAK</c>) is far more often a hand-made identifier than an ordinary word.
     /// </summary>
     internal const int AlwaysReplacedLetterCount = 7;
 
@@ -1187,11 +1159,9 @@ internal sealed class BundleAliaser
     }
 
     /// <summary>
-    /// Replaces each occurrence of a token that is a whole sub-token of its identifier (see
-    /// <see cref="EdgeIsSubTokenBoundary"/>), longest token first at each position, except inside alias text the
-    /// generator minted (which is output, never information). The text is matched with the minted spans blanked to a
-    /// non-letter character, so the edge checks read the real neighbouring characters and a name cannot match inside
-    /// or across an alias; the replacement is written into the original text.
+    /// Replaces each occurrence of a token that is a whole sub-token of its identifier (<see cref="EdgeIsSubTokenBoundary"/>),
+    /// longest token first, except inside alias text the generator minted. The text is matched with the minted spans blanked to
+    /// a non-letter character, so a name cannot match inside or across an alias. The replacement is written into the original.
     /// </summary>
     private string ReplaceNoBoundary(string text, Dictionary<char, List<string>> names, HashSet<string> minted)
     {

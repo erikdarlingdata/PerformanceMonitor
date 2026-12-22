@@ -169,6 +169,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
             Assert.Equal(seeded, root.GetProperty("event_count").GetInt32());
             var events = root.GetProperty("events");
             Assert.InRange(events.GetArrayLength(), 1, seeded - 1);
+            /* #11943: the XE timestamp is UTC, and the reply ends it in Z. */
+            Assert.EndsWith("Z", events[0].GetProperty("event_time").GetString()!, StringComparison.Ordinal);
             var first = DateTime.Parse(events[0].GetProperty("event_time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
             Assert.InRange((first - end.AddMinutes(-30)).TotalSeconds, -1, 1);
             Assert.Equal(events.GetArrayLength(), root.GetProperty("shown").GetInt32());

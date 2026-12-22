@@ -53,25 +53,13 @@ public static partial class DarlingWebEndpoints
     internal const int DefaultComposeHours = ComposePanelRunner.DefaultComposeHours;
 
     /// <summary>
-    /// Compile-and-run a single composed panel spec (Custom Views v2, #1563) against <paramref name="postgres"/>
-    /// — the ONE runner shared by the web <c>/api/compose/run</c> endpoint and the MCP <c>run_custom_view_panel</c>
-    /// tool, so the two surfaces can never diverge on validation, compilation, or query shape. Takes an
-    /// already-parsed request body <c>{panel, variables?, values?, server?, hours?}</c> and returns a
-    /// <see cref="ComposeRunOutcome"/> the caller maps to its surface. The panel is validated by the SAME
-    /// <see cref="ComposeSpec.TryParsePanel"/> authority the write path uses (so a panel that runs here is a
-    /// panel that stores), the compiler emits only catalog identifiers — schema-qualified <c>collect.*</c>, every
-    /// value bound — and the query runs under the pool's role <c>statement_timeout</c> backstop. A cancellation
-    /// (<see cref="OperationCanceledException"/>) is deliberately NOT caught: it propagates to the caller as a
-    /// client-abort, exactly as the endpoint has always done.
-    ///
-    /// <para><paramref name="readLatency"/> (#4782) is the read-latency seat this run is recorded into: the web
-    /// route passes the one its own <see cref="MapAll"/> call built, the MCP tool the one its host registered.
-    /// Null records nothing (a test calling the runner directly).</para>
-    ///
-    /// <para><paramref name="includeDataStartFields"/> adds the data-start sentence and the instants it names beside
-    /// <c>notice</c> (<see cref="WebDataStartNote.AddComposedPanelInstants"/>), so the page can write the sentence again
-    /// in the browser's zone. Only the web route sets it; the MCP tool leaves it off, so its client reads the sentence
-    /// once, in <c>notice</c>.</para>
+    /// Compiles and runs one composed panel spec (#1563), shared by web <c>/api/compose/run</c> and the MCP
+    /// <c>run_custom_view_panel</c> tool. The body is <c>{panel, variables?, values?, server?, hours?}</c>. The panel is validated by
+    /// <see cref="ComposeSpec.TryParsePanel"/>, the compiler emits only catalog identifiers with bound values, and the
+    /// role's <c>statement_timeout</c> is the backstop. A cancellation propagates.
+    /// <para><paramref name="readLatency"/> (#4782) records this run, null records nothing.</para>
+    /// <para><paramref name="includeDataStartFields"/> adds the data-start sentence and instants for the web page to rewrite
+    /// in the browser's zone (<see cref="WebDataStartNote.AddComposedPanelInstants"/>).</para>
     /// </summary>
     internal static async Task<ComposeRunOutcome> RunComposedPanelAsync(
         NpgsqlDataSource postgres, JsonObject body, System.Threading.CancellationToken cancellationToken,
@@ -201,7 +189,8 @@ public static partial class DarlingWebEndpoints
         }
 
         stopwatch.Restart();
-        var outcome = await ComposePanelRunner.RunComposedPanelCoreAsync(ComposeHost, postgres, body, clientDeadlineHeadroomSeconds, remapClientTimeout, includeDataStartFields, cancellationToken, readLatency?.Logger, onRunException, authorizedServerIds, nowUtc);
+        var outcome = await ComposePanelRunner.RunComposedPanelCoreAsync(ComposeHost, postgres, body, clientDeadlineHeadroomSeconds, remapClientTimeout, includeDataStartFields, cancellationToken, readLatency?.Logger, onRunException, authorizedServerIds, nowUtc,
+            responseByteBudget: cacheHost == ReadSurface.Mcp ? McpResponseBudget.DefaultBytes : null);
         /* Round 1, C1: the text the host answers, taken once here so a cached copy of it is the same bytes. */
         if (cacheHost is { } host && outcome.Payload is { } payload)
         {
@@ -246,11 +235,10 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// #5506 part 3 (round 1, C3): a copy of a read request for a read several callers share. It carries what a read
-    /// handler and the recording read (method, path, query string, headers and cookies, user, services, remote address)
-    /// and <paramref name="readToken"/> as its <c>RequestAborted</c>, so the shared read runs under the flight's token while
-    /// the caller's own request keeps its own, and nothing the read does (its <c>as_of</c> added to the query string)
-    /// changes the caller's request.
+    /// #5506 part 3: a copy of a read request for a read several callers share. It carries what a read handler and the recording read use
+    /// (method, path, query string, headers, cookies, user, services, remote address) with <paramref name="readToken"/> as its
+    /// <c>RequestAborted</c>, so the shared read runs under the flight's token and nothing it does to the query string changes the
+    /// caller's request.
     /// </summary>
     internal static HttpContext DetachedReadContext(HttpContext source, CancellationToken readToken)
     {
@@ -278,18 +266,22 @@ public static partial class DarlingWebEndpoints
         return copy;
     }
 
-    /// <summary>#5506 part 3: admits a dedicated web read route (<c>/api/fleet</c>, <c>/api/triage</c>,
-    /// <c>/api/alerts/test</c>) and, given a recorder and the route's open scope, records its admission sample under the
-    /// <c>web</c> surface and <paramref name="route"/> as the read loop does: <c>busy</c> when refused, <c>cancelled</c> when
-    /// the browser left the queue, <c>queue_wait</c> when it waited. The run itself is recorded by <see cref="WebRouteRun"/>.
-    /// A browser that leaves the queue ends the request, as the read loop's #4276 arm does.</summary>
+    /// <summary>#5506 part 3: admits a dedicated web read route (<c>/api/fleet</c>, <c>/api/triage</c>, <c>/api/alerts/test</c>) and,
+    /// given a recorder and scope, records its admission sample under the <c>web</c> surface and <paramref name="route"/> as the read loop
+    /// does: <c>busy</c> when refused, <c>cancelled</c> when the browser left the queue, <c>queue_wait</c> when it waited. The run is
+    /// recorded by <see cref="WebRouteRun"/>. A browser that leaves the queue ends the request (#4276).</summary>
     internal static Task<ReadAdmissionTicket> AdmitWebRouteAsync(ReadAdmission? admission, string route, string band, HttpContext context,
         ReadLatencyRecorder? recorder = null, ReadScope? scope = null)
     {
+        /* #12020: every dedicated web route sends Server-Timing as /api/read/* does. The header is attached before admission so
+           admit and total cover the wait; the route's own run adds store (WebRouteRun). A route with no admission has no admit part. */
+        var timings = ServerTimingOf(context);
         if (admission is null)
         {
             return Task.FromResult(ReadAdmissionTicket.Passed);
         }
+
+        var admitStarted = ReadServerTiming.Begin();
 
         /* Not async (round 1, L4): AdmitAsync sets the nesting marker in the CALLER's flow, and an async method undoes
            every AsyncLocal it sets when it returns, so a read nested under this route would take a second slot (a
@@ -299,6 +291,7 @@ public static partial class DarlingWebEndpoints
         async Task<ReadAdmissionTicket> RecordAsync(Task<ReadAdmissionTicket> admitting)
         {
             var ticket = await admitting;
+            timings.NoteAdmit(ReadServerTiming.Since(admitStarted));
             if (ticket.Refusal is not null)
             {
                 RecordWebRouteSample(recorder, route, ReadOutcome.Busy, ticket.QueueMs ?? 0, band, scope, context);
@@ -316,6 +309,22 @@ public static partial class DarlingWebEndpoints
 
             return ticket;
         }
+    }
+
+    private const string ServerTimingItemKey = "PerformanceMonitor.ReadServerTiming";
+
+    /// <summary>#12020: the Server-Timing spans of this request, attached to the response on first use and found again by the route's
+    /// <see cref="WebRouteRun"/>, so the admission and the run write one header.</summary>
+    internal static ReadServerTiming ServerTimingOf(HttpContext context)
+    {
+        if (context.Items.TryGetValue(ServerTimingItemKey, out var existing) && existing is ReadServerTiming found)
+        {
+            return found;
+        }
+
+        var timings = ReadServerTiming.Attach(context.Response);
+        context.Items[ServerTimingItemKey] = timings;
+        return timings;
     }
 
     /// <summary>#5506 part 3: one sample of a dedicated web read route under the <c>web</c> surface. Never throws into the
@@ -341,14 +350,12 @@ public static partial class DarlingWebEndpoints
     internal static ReadOutcome ToolResultOutcome(string result, System.Threading.CancellationToken requestAborted) =>
         WebReadVerdict(result, null, requestAborted).Outcome;
 
-    /// <summary>#11776: the outcome and the slow-read <c>error_class</c> the <c>/api/read/*</c> loop records for a tool's answer text.
-    /// A server-error envelope is read by its sentence (a caught 57014 is a timeout, any other caught failure is an error with the class
-    /// <c>tool_error</c>). A <c>timed_out</c> status answer is a read the service's own deadline stopped, which a tool answers as a payload
-    /// and not as the error envelope: it is <see cref="ReadOutcome.Timeout"/> with <see cref="SlowReadLog.ClientTimeoutClass"/>, the outcome and
-    /// class the MCP surface records for the same answer (<c>McpToolLatencyFilter.ClassifyResult</c>). Every other answer is
-    /// <see cref="ReadOutcome.Ok"/>, which a noted <paramref name="fallback"/> replaces (<see cref="ReadScope.Resolve"/>), with no class.
-    /// A non-<c>ok</c> status answer is never cached (<see cref="ReadResultCache.IsCacheableText"/>), whatever outcome it records.
-    /// Internal so a unit test can pin it.</summary>
+    /// <summary>#11776: the outcome and slow-read <c>error_class</c> the <c>/api/read/*</c> loop records for a tool's answer text.
+    /// A server-error envelope is read by its sentence (a caught 57014 is a timeout, any other caught failure is <c>tool_error</c>).
+    /// A <c>timed_out</c> status answer, a read the service's own deadline stopped, is <see cref="ReadOutcome.Timeout"/> with
+    /// <see cref="SlowReadLog.ClientTimeoutClass"/>, as the MCP surface records it (<c>McpToolLatencyFilter.ClassifyResult</c>). Every
+    /// other answer is <see cref="ReadOutcome.Ok"/>, which a noted <paramref name="fallback"/> replaces (<see cref="ReadScope.Resolve"/>).
+    /// A non-<c>ok</c> status answer is never cached (<see cref="ReadResultCache.IsCacheableText"/>). Internal for a unit test.</summary>
     internal static (ReadOutcome Outcome, string? ErrorClass) WebReadVerdict(string result, ReadFallback? fallback, System.Threading.CancellationToken requestAborted)
     {
         var isServerError = ClassifyToolResponse(result) == ToolResponseKind.ServerError;
@@ -365,12 +372,10 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// #5506 part 3: the run sample of a dedicated web read route (<c>/api/fleet</c>, <c>/api/triage</c>,
-    /// <c>/api/alerts/test</c>), so the long-read table (<see cref="ReadAdmission"/>) learns these routes from their own
-    /// p90 instead of the window-size rule alone. Created once the read may run, so the elapsed time starts after
-    /// admission (D1). Disposing records once: the outcome given to <see cref="Complete"/>, a fallback the scope noted on an
-    /// <c>ok</c>, or, when the route threw before completing, <c>cancelled</c> for a browser that left and <c>error</c>
-    /// otherwise.
+    /// #5506 part 3: the run sample of a dedicated web read route (<c>/api/fleet</c>, <c>/api/triage</c>, <c>/api/alerts/test</c>), so
+    /// the long-read table (<see cref="ReadAdmission"/>) learns these routes from their own p90. Created once the read may run, so the
+    /// elapsed time starts after admission. Disposing records once: the outcome given to <see cref="Complete"/>, a fallback the scope
+    /// noted on an <c>ok</c>, or, when the route threw first, <c>cancelled</c> for a browser that left and <c>error</c> otherwise.
     /// </summary>
     internal sealed class WebRouteRun : IDisposable
     {
@@ -380,6 +385,7 @@ public static partial class DarlingWebEndpoints
         private readonly HttpContext _context;
         private readonly ReadScope _scope;
         private readonly Stopwatch _stopwatch = Stopwatch.StartNew();
+        private readonly ReadServerTiming _timings;
         private ReadOutcome? _outcome;
         private int _recorded;
 
@@ -390,6 +396,12 @@ public static partial class DarlingWebEndpoints
             _band = band;
             _context = context;
             _scope = scope;
+            _timings = ServerTimingOf(context);
+
+            /* #12020: a route recorded here offers its slow runs to the slow-read log under its own name, as /api/read/* does, with the
+               statements it ran named in the row. The scope holds no caller text: a statement is its label and a hash. */
+            scope.CaptureStatements = true;
+            scope.RecordsTo(recorder?.SlowReads, ReadSurface.Web, WebReadCaller(context));
         }
 
         /// <summary>The outcome the route answered with.</summary>
@@ -405,8 +417,14 @@ public static partial class DarlingWebEndpoints
                 return;
             }
 
-            var outcome = _outcome ?? (_context.RequestAborted.IsCancellationRequested ? ReadOutcome.Cancelled : ReadOutcome.Error);
-            RecordWebRouteSample(_recorder, _route, ReadScope.Resolve(outcome, _scope.Fallback), _stopwatch.ElapsedMilliseconds, _band, _scope, _context);
+            var outcome = ReadScope.Resolve(_outcome ?? (_context.RequestAborted.IsCancellationRequested ? ReadOutcome.Cancelled : ReadOutcome.Error), _scope.Fallback);
+            var elapsedMs = _stopwatch.ElapsedMilliseconds;
+            _timings.NoteStore(_stopwatch.Elapsed.TotalMilliseconds);
+            RecordWebRouteSample(_recorder, _route, outcome, elapsedMs, _band, _scope, _context);
+            if (_recorder is not null)
+            {
+                OfferWebSlowRead(_recorder, _scope, _route, outcome, elapsedMs, _context, outcome == ReadOutcome.Error ? "route_error" : SlowReadLog.ErrorClassOf(outcome));
+            }
         }
     }
 
@@ -622,24 +640,12 @@ public static partial class DarlingWebEndpoints
         return ReadWindowBand.Of(body["hours"] is JsonValue hoursValue && hoursValue.TryGetValue<int>(out var hours) ? hours : DefaultComposeHours);
     }
 
-    /// <summary>Maps a failed (non-<see cref="ComposeRunOutcome.Payload"/>) <see cref="ComposeRunOutcome"/> onto
-    /// its HTTP answer — factored out of the <c>/api/compose/run</c> route (the <see cref="ToHttpResult"/> /
-    /// <see cref="MuteRuleToolResult"/> shape) so the three arms are directly testable without a live Postgres
-    /// round trip. <see cref="ComposeRunOutcome.Fault"/> (#4283 M1) is checked first: a STORE fault the panel
-    /// author could not have caused answers through the same fixed-body backstop #4276 gives an uncaught
-    /// exception, logged once, no role/host text on the wire — even though the outcome that carried it is
-    /// itself a BadRequest shape (<see cref="ComposeRunOutcome.IsServerError"/> false), it still needs the
-    /// 500-class backstop treatment, not a 400. Absent a Fault, <see cref="ComposeRunOutcome.IsServerError"/>
-    /// false is a bad spec or #4283's allow-listed "Query failed: {ex.MessageText}" (a Custom Views author
-    /// needs that syntax error, statement_timeout cancel included, to fix their own panel) — that text STAYS;
-    /// true is the generic-Exception catch's "Error running query: {ex.Message}", reclassified here exactly as
-    /// <see cref="ToHttpResult"/>'s ServerError arm reclassifies a tool's envelope, since by this point the
-    /// real Exception is equally gone — only the sentence survived the round trip through
-    /// <see cref="ComposeRunOutcome"/>. #8323: a cell the store stopped at the viewer role's statement timeout
-    /// (SQLSTATE 57014) is not the author's error, and a saved notebook's reader is usually not its author, so that one
-    /// arm answers <see cref="ComposeStatementTimeoutSentence"/> as <c>error</c>, built from <paramref name="body"/> (the
-    /// run's own window and server set), with the engine's text behind <c>detail</c>, where the author case still finds
-    /// it. Still 400, still the one Warning log line.</summary>
+    /// <summary>Maps a failed <see cref="ComposeRunOutcome"/> to its HTTP answer, split from the route so it tests without
+    /// Postgres. <see cref="ComposeRunOutcome.Fault"/> (#4283) comes first: a store fault the author could not cause gets a
+    /// fixed body (#4276) with no role or host text. Otherwise a non-server error keeps the "Query failed" text for syntax
+    /// errors, and a server error is reclassified as <see cref="ToHttpResult"/> does. #8323: a viewer-role statement timeout
+    /// (57014) is not the author's error, so it answers <see cref="ComposeStatementTimeoutSentence"/> with the engine's text
+    /// in <c>detail</c>, still a 400 with one Warning.</summary>
     internal static IResult ComposeRunFailureResult(ComposeRunOutcome outcome, string route, ILogger logger, long elapsedMs, CancellationToken requestAborted, JsonObject? body = null)
     {
         /* W13: an unknown server is a plain 404 with its message, never a quiet empty answer. */
@@ -680,12 +686,10 @@ public static partial class DarlingWebEndpoints
     /// on it, not on the sentence, to leave that cell alone on its own refresh until the viewer asks again.</summary>
     internal const string ComposeStatementTimeoutReason = "statement_timeout";
 
-    /// <summary>#8323: the plain sentence a composed cell answers when the store stopped it at its statement timeout: what
-    /// the cell was reading (<paramref name="body"/>'s <c>windowStart</c>/<c>windowEnd</c>, else its <c>hours</c>, else the
-    /// default window) and for how many servers, counted by the run's own scope rule
-    /// (<see cref="ComposePanelRunner.ServerScopeOf"/>: the top-level <c>server</c> name or list, else the bound server
-    /// variable; the literal "All" and blank entries are no server, so a fleet run reads every server), and what to do next.
-    /// The engine's own text rides beside it, in <c>detail</c>, not in this sentence.</summary>
+    /// <summary>#8323: the sentence a composed cell answers when the store stopped it at its statement timeout: what it was reading
+    /// (<paramref name="body"/>'s <c>windowStart</c>/<c>windowEnd</c>, else <c>hours</c>, else the default window), for how many servers
+    /// by <see cref="ComposePanelRunner.ServerScopeOf"/> (the literal "All" and blanks are no server, so a fleet run reads every server),
+    /// and what to do next. The engine's text rides in <c>detail</c>.</summary>
     internal static string ComposeStatementTimeoutSentence(JsonObject? body)
     {
         string window;
@@ -708,46 +712,26 @@ public static partial class DarlingWebEndpoints
             + ". Narrow the window or the server set, or run the cell again when fewer reads are running.";
     }
 
-    internal static JsonValue? DbValueToJson(object value) => ComposePanelRunner.DbValueToJson(value);
-
     /// <summary>
-    /// The <c>updated_by</c> stamp for a web edit made by a seat with NO subject — the shared token and the
-    /// tokenless loopback operator. A named OIDC seat stamps its own subject instead
-    /// (<see cref="DarlingWebSeat.EditorPrincipal"/> is the one place that choice is made), so this is the
-    /// fallback, not the web stamp.
-    ///
-    /// <para><b>The column is therefore heterogeneous, deliberately.</b> A row reads either as a person or as
-    /// the surface that wrote it, and a reader cannot tell which by shape alone — a directory that stamps an
-    /// opaque <c>sub</c> GUID produces values no more person-like than this one. The alternative was a second
-    /// column separating identity from provenance, rejected because the only consumer is a rendered byline
-    /// ("updated by X") that wants exactly one value, and splitting it would make every reader join two columns
-    /// to recover the string they already display. Nothing filters, sorts or groups on <c>updated_by</c>, so
-    /// heterogeneity costs nothing a query has to cope with; if something ever does, that is the moment to
-    /// revisit this, not before.</para>
+    /// The <c>updated_by</c> stamp for a web edit by a seat with no subject, the shared token and the tokenless loopback operator. A
+    /// named OIDC seat stamps its own subject (<see cref="DarlingWebSeat.EditorPrincipal"/>).
+    /// <para>The column is heterogeneous on purpose: a row reads as a person or as the surface that wrote it. The only consumer is a
+    /// byline that wants one value, and nothing filters, sorts or groups on <c>updated_by</c>.</para>
     /// </summary>
     internal const string WebEditorPrincipal = "web";
 
     /// <summary>
-    /// The <c>updated_by</c> stamp for a custom view created/updated over MCP (the <c>create_custom_view</c> /
-    /// <c>update_custom_view</c> tools). Unlike <see cref="WebEditorPrincipal"/> this stays an unconditional
-    /// constant, and the asymmetry is chosen rather than left over: MCP authenticates a CLIENT on its own
-    /// network block with its own shared token and has no sign-in flow to carry a person through, so there is no
-    /// subject to prefer. Stamping <c>mcp</c> always is the honest answer for a surface where per-user identity
-    /// does not exist, and MCP is such a surface: it has no OIDC path, so a seat-derived stamp here would have
-    /// nothing to derive from. Giving MCP identity is a separate piece of work on a separate credential model,
-    /// not a line change here.
+    /// The <c>updated_by</c> stamp for a custom view written over MCP. Unlike <see cref="WebEditorPrincipal"/> it is unconditional: MCP
+    /// authenticates a client with a shared token and has no sign-in flow, so there is no subject to prefer.
     /// </summary>
     internal const string McpEditorPrincipal = "mcp";
 
     /* ── loopback determination (the web host's tokenless-loopback auth arm) ── */
 
     /// <summary>
-    /// PURE: whether a request's remote address is loopback — the CIDR-exemption arm of the web host's auth
-    /// gate (<see cref="DarlingWebHostService.DecideWebAuth"/> calls this). A loopback request skips the CIDR
-    /// test, because 127.0.0.1 is not inside a LAN CIDR and would otherwise 403 the operator's own browser; it
-    /// still has to present a session cookie or token (#1649). Unwraps an IPv4-mapped-IPv6 address
-    /// (<c>::ffff:127.0.0.1</c>) then defers to <see cref="IPAddress.IsLoopback"/>; a null/unverifiable remote
-    /// is NOT loopback (fail-closed).
+    /// PURE: whether a request's remote address is loopback, the CIDR-exemption arm of <see cref="DarlingWebHostService.DecideWebAuth"/>.
+    /// A loopback request skips the CIDR test because 127.0.0.1 is not inside a LAN CIDR, but still needs a session cookie or token
+    /// (#1649). Unwraps an IPv4-mapped IPv6 address (<c>::ffff:127.0.0.1</c>). A null remote is not loopback.
     /// </summary>
     internal static bool IsLoopbackRemote(IPAddress? remoteIp)
     {
@@ -763,12 +747,9 @@ public static partial class DarlingWebEndpoints
     /* ── Content-Type gate (the CSRF defense on the mutation routes) ── */
 
     /// <summary>
-    /// PURE: whether a mutation request's Content-Type is <c>application/json</c> (a trailing <c>; charset=…</c>
-    /// parameter is ignored; the match is case-insensitive). The POST/PUT/DELETE routes require this and return
-    /// 415 otherwise. Requiring a non-simple Content-Type forces the browser to CORS-preflight ANY cross-origin
-    /// write, and the dashboard answers no preflight — so a simple-request CSRF (which can only send
-    /// <c>text/plain</c> / <c>application/x-www-form-urlencoded</c> / <c>multipart/form-data</c>) can never reach
-    /// a write. A null/empty or non-json Content-Type is rejected. The test itself lives in
+    /// PURE: whether a mutation request's Content-Type is <c>application/json</c> (a <c>; charset=…</c> parameter is ignored, the match
+    /// is case-insensitive). POST/PUT/DELETE routes answer 415 otherwise. A non-simple Content-Type forces a CORS preflight on any
+    /// cross-origin write, which the dashboard never answers, so a simple-request CSRF cannot reach a write. The test is
     /// <c>PerformanceMonitor.Common.JsonContentType</c>, shared with Lite's MCP host.
     /// </summary>
     internal static bool IsJsonContentType(string? contentType)
@@ -870,10 +851,8 @@ public static partial class DarlingWebEndpoints
     internal static CatalogParam PHours(int def) => new("hours", TypeInt, false, def);
 
     /// <summary>
-    /// The window ANCHOR (#2495): <c>?as_of=</c> moves the END of a <see cref="PHours"/> window off "now" so a
-    /// caller can ask about a past incident. Typed <c>text</c> rather than a new catalog type because it IS a
-    /// string on the wire — an ISO-8601 instant the tool parses and REFUSES if it cannot, which is where the
-    /// error message belongs; a new type would only teach the picker to render a box it already renders.
+    /// The window anchor (#2495): <c>?as_of=</c> moves the end of a <see cref="PHours"/> window off "now". Typed <c>text</c> because it is
+    /// an ISO-8601 string on the wire that the tool parses and refuses if it cannot.
     /// </summary>
     internal static CatalogParam PAsOf() => new("as_of", TypeText, false, null);
     internal static CatalogParam PLimit(int def) => new("limit", TypeInt, false, def);
@@ -881,11 +860,9 @@ public static partial class DarlingWebEndpoints
     internal static CatalogParam PText(string name) => new(name, TypeText, false, null);
 
     /// <summary>
-    /// #5245: the catalog row of a read that takes the picker's database list. It is the same
-    /// <see cref="CatalogParam"/> as <c>PText("database_name")</c> (text, optional, no default), so the served
-    /// catalog keeps its shape and a client that sends one <c>database_name</c> is unchanged. The helper exists so
-    /// a census can tell a read that takes a LIST (a <c>PDatabases(</c> row, whose dispatch entry calls
-    /// <see cref="DatabaseNames"/>) from a read that takes one name.
+    /// #5245: the catalog row of a read that takes the picker's database list. It is the same <see cref="CatalogParam"/> as
+    /// <c>PText("database_name")</c>, so the served catalog keeps its shape. The helper lets a census tell a read taking a list (whose
+    /// dispatch entry calls <see cref="DatabaseNames"/>) from a read taking one name.
     /// </summary>
     internal static CatalogParam PDatabases() => PText("database_name");
 
@@ -900,23 +877,17 @@ public static partial class DarlingWebEndpoints
     internal static CatalogParam PInt(string name, int def) => new(name, TypeInt, false, def);
 
     /// <summary>
-    /// An optional integer with NO default — <see cref="PDouble(string)"/>'s shape for an int. Absent is a third
-    /// state, not a number: <c>bucket_minutes</c> absent means the read sizes its points to the window (#3897),
-    /// and advertising a default would tell a catalog consumer that sending nothing and sending that width are
-    /// the same request.
+    /// An optional integer with no default, <see cref="PDouble(string)"/>'s shape. Absent is a third state, not a number:
+    /// <c>bucket_minutes</c> absent sizes the points to the window (#3897), and a default would claim that sending nothing and sending
+    /// that width are the same request.
     /// </summary>
     internal static CatalogParam PInt(string name) => new(name, TypeInt, false, null);
     internal static CatalogParam PBool(string name, bool def) => new(name, TypeBool, false, def);
     internal static CatalogParam PDouble(string name, double def) => new(name, TypeDouble, false, def);
 
     /// <summary>
-    /// A numeric FILTER, which carries no default — the <see cref="PText"/> shape rather than
-    /// <see cref="PDouble(string, double)"/>'s.
-    ///
-    /// <para>The distinction is load-bearing for <c>min_duration_ms</c>: <c>0</c> is a real value there (it
-    /// admits every row AND ranks the page by duration), so advertising <c>0</c> as the default would tell a
-    /// catalog consumer that sending nothing and sending zero are the same request. Absent means no filter,
-    /// which is a third state and not a number.</para>
+    /// A numeric filter with no default, the <see cref="PText"/> shape rather than <see cref="PDouble(string, double)"/>'s. For
+    /// <c>min_duration_ms</c>, <c>0</c> is a real value (it admits every row and ranks by duration), so absent means no filter.
     /// </summary>
     internal static CatalogParam PDouble(string name) => new(name, TypeDouble, false, null);
 
@@ -924,12 +895,10 @@ public static partial class DarlingWebEndpoints
         new(category, description, parameters);
 
     /// <summary>
-    /// The hand-authored per-read param + category metadata, keyed by read name. There is NO declarative param
-    /// source (the dispatch lambdas bind STRING-LITERAL query keys imperatively, and those keys ≠ the C# method
-    /// param names — e.g. <c>hours_back</c> ≠ <c>hoursBack</c> — so reflection would send params under the wrong
-    /// keys). Each entry's <see cref="CatalogParam.Name"/> is therefore the ACTUAL query-string key its
-    /// <see cref="BuildReadDispatch"/> lambda reads. A test pins <c>CatalogDescriptors.Keys ==
-    /// BuildReadDispatch().Keys</c>, so a new read forces a catalog entry (it cannot silently ship key-less).
+    /// The hand-authored per-read param and category metadata, keyed by read name. There is no declarative source: the dispatch lambdas
+    /// bind string-literal query keys that differ from the C# parameter names (<c>hours_back</c> vs <c>hoursBack</c>), so reflection
+    /// would send the wrong keys. Each <see cref="CatalogParam.Name"/> is the query-string key its <see cref="BuildReadDispatch"/> lambda
+    /// reads. A test pins <c>CatalogDescriptors.Keys == BuildReadDispatch().Keys</c>, so a new read needs a catalog entry.
     /// </summary>
     private static readonly IReadOnlyDictionary<string, CatalogRead> SharedCatalogDescriptors =
         new Dictionary<string, CatalogRead>(StringComparer.Ordinal)
@@ -1004,13 +973,13 @@ public static partial class DarlingWebEndpoints
             ["get_memory_clerks"] = R(CatData, "Top memory clerks by allocation.", PServer()),
             ["get_memory_stats"] = R(CatData, "Server memory summary counters.", PServer()),
             ["get_perfmon_stats"] = R(CatData, "Perfmon counter values, filtered by counter/instance.", PServer(), PText("counter_name"), PText("instance_name")),
-            ["get_query_heatmap"] = R(CatData, "Query counts per (time bin x log-magnitude bucket) - the viewer's Query Heatmap as a table.", PServer(), PHours(24), PText("metric"), PDatabases(), PInt("bucket_minutes", 5), PLimit(500), PAsOf()),
+            ["get_query_heatmap"] = R(CatData, "Query counts per (time bin x log-magnitude bucket) - the viewer's Query Heatmap as a table.", PServer(), PHours(24), PText("metric"), PDatabases(), PInt("bucket_minutes", 5), PLimit(500), PAsOf(), PBool("texts_on_demand", false)),
             ["get_query_store_regressions"] = R(CatData, "Queries whose Query Store performance got WORSE vs their baseline.", PServer(), PHours(24), PDatabases(), PLimit(50), PBool("full_text", true), PAsOf()),
             ["get_query_store_clutter"] = R(CatData, "The Query Store CLUTTER view: per database the collector's read cost (how often and by how much it was the slowest fan-out item), plan churn (plans per query, arrivals per day, one-shot plans) and the options row, each with raw numbers and a decomposed verdict; ONE per-server overhead block (non-sleep QDS_* wait deltas with the excluded sleep waits named, and the Query Store memory clerk). Replicas excluded by architecture with the reason on the row; query_capture_mode (ALL / AUTO / CUSTOM / NONE) carried with capture_mode_known beside it, null meaning a capture older than the V137 rung rather than NONE. window_truncated says the raw tier did not hold the whole window. Composed from collected rows - no new query against the server.", PServer(), PHours(24), PLimit(DarlingMcpQueryStoreClutterTools.DefaultLimit), PBool("include_fleet_median", false), PAsOf(), PDatabases()),
             ["get_resource_use_by_tag"] = R(CatData, "Resource use rolled up by query tag, one section per source (plan cache, Query Store, procedures, blocking, deadlocks); sections are never summed. Omit the server for the fleet.", PServer(), PHours(24), PText("tag"), PLimit(DarlingMcpQueryTagRollupTools.DefaultLimit), PAsOf()),
             ["get_query_store_query_history"] = R(CatData, "One Query Store query's executions, duration and CPU per plan over the window (requires database_name, query_id).", PReqText("database_name"), PReqInt("query_id"), PServer(), PHours(24), PAsOf()),
             ["get_query_store_hints"] = R(CatData, "Which Query Store hints are in place: one entry per hint in its database's newest capture, with the query, the hint text, its source, whether the engine records a failure (FAILING or NO_FAILURE) and the query text (database_name optional). SQL Server 2022 and later.", PServer(), PHours(24), PAsOf(), PDatabases()),
-            ["get_forced_plans"] = R(CatData, "Whether each Query Store force works: one entry per plan forced in its database's newest capture, with a state (WORKING, NOT_EXERCISED, IGNORED, FAILING, UNKNOWN_PLAN_NOT_COLLECTED or REMOVED) and the evidence (database_name optional).", PServer(), PHours(24), PAsOf(), PDatabases()),
+            ["get_forced_plans"] = R(CatData, "Whether each Query Store force works: one entry per plan forced in its database's newest capture, with a state (WORKING, NOT_EXERCISED, IGNORED, FAILING, UNKNOWN_PLAN_NOT_COLLECTED or REMOVED) and the evidence, listed FAILING first, then the forces still in effect, then REMOVED, then in database and plan order. state_counts_returned covers the listed forces only (database_name optional).", PServer(), PHours(24), PAsOf(), PDatabases()),
             ["get_plan_force_precheck"] = R(CatData, "Reads one Query Store plan before anyone forces it: verdict blocked (plan_not_found or plan_already_forced, a force that cannot work) or not_blocked (never safe), the warnings with stable codes for the agent's own instructions to weigh, what a person should read first, and the checks the store could not answer (requires database_name, query_id, plan_id; compare_plan_id optional).", PReqText("database_name"), PReqInt("query_id"), PReqInt("plan_id"), PInt("compare_plan_id"), PServer(), PHours(24), PAsOf()),
             ["get_query_store_aborts"] = R(CatData, "Queries ranked by Query Store runs that ended aborted (a client timeout or cancel) or with an exception, with each query's share of its own runs, the average aborted duration and the newest failure time; window_truncated says the store did not hold the whole window.", PServer(), PHours(24), PTop(20), PText("database_name"), PAsOf(), PBool("full_text", false)),
             ["get_cpu_by_database"] = R(CatData, "Databases ranked by CPU over the window with each one's share of the server total, its heaviest statement and the procedure stats' CPU beside it (never added to it).", PServer(), PHours(24), PTop(20), PAsOf()),
@@ -1022,7 +991,8 @@ public static partial class DarlingWebEndpoints
             ["get_tempdb_trend"] = R(CatData, "tempdb space usage over time.", PServer(), PHours(24), PAsOf(), PInt("bucket_minutes")),
             ["get_top_procedures_by_cpu"] = R(CatData, "Top stored procedures, ranked by CPU (the default), duration, reads or executions (order_by).", PServer(), PHours(24), PTop(20), PDatabases(), PTextDefault("order_by", "cpu"), PAsOf(), PTextDefault("detail", "summary"), PText("tag")),
             ["get_top_queries_by_cpu"] = R(CatData, "Top queries, ranked by CPU (the default), duration, reads or executions (order_by), optionally parallel-only / min-DOP.", PServer(), PHours(24), PTop(20), PDatabases(), PBool("parallel_only", false), PInt("min_dop", 0), PTextDefault("order_by", "cpu"), PAsOf(), PTextDefault("detail", "summary"), PText("tag")),
-            ["get_pg_top_queries"] = R(CatData, "Top PostgreSQL query shapes by total execution time (Aurora targets).", PServer(), PHours(24), PLimit(20), PBool("full_text", true), PAsOf()),
+            ["get_pg_top_queries"] = R(CatData, "Top PostgreSQL query shapes by total execution time (Aurora targets). group_by is query_id (default, one row per query and database) or fingerprint (one row per statement across the server's databases).", PServer(), PHours(24), PLimit(20), PBool("full_text", true), PAsOf(), PTextDefault("group_by", "query_id"), PText("window_start"), PText("window_end")),
+            ["get_pg_query_detail"] = R(CatData, "Everything stored about one PostgreSQL statement by queryid: text, totals, series, waits, kernel CPU, plans, regression, predicates and findings, each part with its own status.", PServer(), PText("queryid"), PText("database"), PHours(24), PAsOf()),
             ["get_pg_plans"] = R(CatData, "Captured PostgreSQL execution plans, grouped by shape. Plans are redacted at collection. query_text is the statement behind each queryid.", PServer(), PHours(24), PLimit(10), PText("query_id"), PBool("full_text", true), PAsOf()),
             ["get_pg_plan_capture_readiness"] = R(CatData, "Whether a PostgreSQL target can capture execution plans at all, facet by facet, with the remedy for each step that is not in place. Read this when a plan or target-log read is empty.", PServer(), PHours(24), PLimit(25), PAsOf()),
             ["get_pg_logging_audit"] = R(CatData, "Whether a PostgreSQL target's logging settings (log_min_duration_statement, log_lock_waits, log_temp_files, log_autovacuum_min_duration, log_checkpoints, log_connections, log_disconnections; on PostgreSQL 19 and later the autovacuum row also judges log_autoanalyze_min_duration, the setting for automatic analyze runs) are producing the lines they could, per setting: verdict, what it unlocks, the recommended value with its cost, and the remedy in the hosting flavour's syntax. Judged from the newest stored pg_server_config snapshot, not the live server; plan capture's own settings are listed and pointed at get_pg_plan_capture_readiness.", PServer()),
@@ -1037,22 +1007,43 @@ public static partial class DarlingWebEndpoints
             ["get_pg_kernel_stats"] = R(CatData, "Per-query OS CPU (user and system), device bytes and major faults, from pg_stat_kcache. The CPU half of the elapsed time get_pg_top_queries reports. query_text is the statement behind each queryid.", PServer(), PHours(24), PLimit(20), PBool("full_text", true), PAsOf()),
             ["get_pg_predicate_stats"] = R(CatData, "Which columns queries actually filter on and how selectively, from pg_qualstats. SAMPLED counts - the evidence behind an index recommendation. query_text is the statement behind each queryid.", PServer(), PHours(24), PLimit(25), PBool("full_text", true), PAsOf()),
             ["get_pg_index_bloat"] = R(CatData, "ESTIMATED PostgreSQL index bloat from catalog statistics: reclaimable bytes, the modelled inputs behind them, and a reason instead of an answer where the statistics cannot support one. Answerless rows sort FIRST by design, so pass answered_only for the ranking on a server whose answerless population exceeds the row cap. Read the reach field, which says whether raising the limit would help at all. The complete btree census, no size floor, so it counts MORE indexes than get_pg_index_usage (which floors at 64 kB).", PServer(), PHours(168), PLimit(25), PBool("answered_only", false), PAsOf()),
+            ["get_pg_cron_jobs"] = R(CatConfig, "The pg_cron jobs of a PostgreSQL server with their last run, failures and durations in the window. A server without pg_cron answers not_collected, and a monitoring login without the cron grants is told which GRANT to run.", PServer(), PHours(24), PBool("failed_only", false), PLimit(100), PAsOf()),
+            ["get_pg_index_candidates"] = R(CatData, "Ranked index suggestions for a PostgreSQL target from stored data: sampled pg_qualstats predicates and foreign keys with no index, each with the indexes it overlaps, the table's write rate and a CREATE INDEX line. Nothing is checked against the planner here.", PServer(), PHours(48), PText("database_name"), PLimit(100), PAsOf()),
+            ["get_pg_index_gaps"] = R(CatData, "Duplicate and overlapping PostgreSQL indexes, and foreign keys with no supporting index, with the scan counts of each index. An index that backs a constraint is listed with droppable false and is never recommended for a drop.", PServer(), PHours(48), PText("database_name"), PText("kind"), PLimit(100), PAsOf()),
+            ["get_pg_top_functions"] = R(CatData, "PostgreSQL time per function: calls, total and self milliseconds and averages, per database and overload. Empty unless track_functions is pl or all.", PServer(), PHours(24), PText("database_name"), PText("order"), PLimit(100), PAsOf()),
+            ["get_pg_subscriptions"] = R(CatData, "State of each logical replication subscription: streaming, no worker or disabled, the lag in seconds, and the apply and sync errors in the window. A server with no subscriptions answers empty.", PServer(), PHours(24), PText("subscription_name"), PLimit(200), PAsOf()),
+            ["get_pg_wraparound_tables"] = R(CatConfig, "The relations with the oldest frozen transaction id or MultiXact id in each PostgreSQL database, so a wraparound alert names the table that holds the floor. A temporary table is flagged: autovacuum cannot vacuum another session's.", PServer(), PHours(24), PText("database_name"), PLimit(20), PAsOf()),
+            ["get_pg_disk_usage"] = R(CatConfig, "WAL archiving health and the disk a PostgreSQL server uses itself: pg_wal, temp files, the log directory and tablespaces. Free space on the volume is never stated, because core PostgreSQL has no source for it.", PServer(), PHours(24), PAsOf()),
+            ["get_pg_autovacuum_workers"] = R(CatConfig, "The autovacuum workers running on a PostgreSQL server now and how far each has got (phase, heap blocks scanned, index passes, anti-wraparound runs), with how often every worker slot was busy and the longest runs of the window.", PServer(), PHours(24), PAsOf()),
+            ["get_pg_progress"] = R(CatConfig, "Running and recently finished index builds, ANALYZEs, CLUSTERs, base backups and COPYs on a PostgreSQL server, with the percent of the current phase and when the figures last moved.", PServer(), PHours(24), PLimit(50), PAsOf()),
+            ["get_pg_capacity_forecast"] = R(CatConfig, "When a PostgreSQL server runs out of disk, transaction IDs, MultiXacts, sequence values or connections.", PServer(), PAsOf()),
+            ["get_pg_sequence_capacity"] = R(CatConfig, "How full each PostgreSQL sequence and the key column it feeds are, and how long until one runs out. Cycling sequences are not graded and a sequence the monitoring login cannot read is listed with its grant, never as healthy.", PServer(), PHours(168), PDouble("min_percent_used", 10), PText("database_name"), PLimit(200), PAsOf()),
             ["get_pg_column_stats"] = R(CatData, "Per-column distribution statistics the PLANNER uses: n_distinct, null fraction, correlation and top-value frequency.", PServer(), PHours(168), PLimit(25), PAsOf()),
             ["get_pg_buffer_usage"] = R(CatData, "What is resident in the shared buffer pool per relation, from pg_buffercache. Residency, not read volume.", PServer(), PHours(24), PLimit(25), PAsOf()),
             ["get_pg_extensions"] = R(CatData, "Which PostgreSQL extensions are installed, outdated, available or absent, per database. Usually the reason another read is empty. Rows are databases x extension names, so a multi-database host outgrows any row cap: read install_census for what is installed where (aggregated, limit-independent), or pass database_name to complete one database at a time.", PServer(), PHours(168), PLimit(50), PText("database_name"), PAsOf()),
             ["get_pg_lock_stats"] = R(CatData, "Sampled PostgreSQL lock activity by type, mode and relation. A sample of pg_locks, not an event log; for who blocks whom use get_pg_blocking.", PServer(), PHours(24), PLimit(25), PAsOf()),
+            ["get_pg_connections"] = R(CatData, "Who holds a PostgreSQL server's connections: counts by state, database, user, application or client, newest and peak, against the usable ceiling.", PServer(), PHours(24), PText("group_by"), PLimit(25), PAsOf()),
+            ["get_pg_connection_trend"] = R(CatTrends, "A PostgreSQL server's connections by state over time, with the usable ceiling and new sessions per minute.", PServer(), PHours(24), PAsOf(), PInt("bucket_minutes")),
+            ["get_pg_host_stats"] = R(CatData, "Host CPU, memory, load average and free disk of a self-hosted PostgreSQL server, read through the optional system_stats extension: the newest snapshot, a window summary and a thinned series. A server without the extension answers with the CREATE EXTENSION line, and Aurora does not allow it.", PServer(), PHours(24), PAsOf()),
             ["get_pg_write_stats"] = R(CatData, "Checkpoint and WAL write activity across the window: timed versus requested checkpoints, buffers written by whom, and WAL volume.", PServer(), PHours(24), PAsOf()),
             ["get_pg_server_config"] = R(CatData, "The PostgreSQL server's configuration from pg_settings, non-default first, saying where each value came from and whether changing it needs a restart. Reports pending_restart, where the file and the running server disagree. Per-database and per-role overrides (ALTER DATABASE / ALTER ROLE ... SET) are a separate section, present only when the cluster has any: those are what sessions in that database or as that role actually run with.", PServer(), PLimit(100), PBool("include_defaults", false)),
             ["get_pg_server_config_changes"] = R(CatData, "PostgreSQL configuration parameters whose value CHANGED in the window, old beside new - per-database and per-role overrides included, as changed, set or reset. Nothing else can reconstruct this after the fact.", PServer(), PHours(168), PLimit(100), PAsOf()),
             ["get_pg_deadlocks"] = R(CatData, "PostgreSQL deadlocks reported in the window, with the victim, the lock modes and resources, and the victim's statement. Needs nothing configured on the target.", PServer(), PHours(24), PLimit(25), PAsOf()),
             ["get_pg_deadlock_detail"] = R(CatData, "PostgreSQL deadlock graphs in full: the whole wait graph as the server wrote it, and every participant's statement with its literals normalized. Newest first, or one by deadlock_hash.", PServer(), PText("deadlock_hash"), PLimit(5)),
+            ["get_pg_instance_events"] = R(CatData, "Control-plane events of an Aurora or RDS PostgreSQL instance from AWS (failover, restart, parameter_change, maintenance, low_storage, other), newest first. Filter by event_kind. Stock PostgreSQL has no control plane and answers not collected.", PServer(), PHours(24), PText("event_kind"), PLimit(50), PAsOf()),
             ["get_pg_log_events"] = R(CatData, "PostgreSQL server-log events in the window, classified by family (error, connection, lock_wait, temp_file, autovacuum, checkpoint), newest first, SQL in them normalized. The 'check the error log' read. Filter by family and min_severity; the page says what bounded it.", PServer(), PHours(24), PText("family"), PText("min_severity"), PLimit(50), PAsOf()),
             ["get_pg_wait_trend"] = R(CatTrends, "One PostgreSQL wait event over time, per second. Omit wait_event to follow whichever dominates. Estimates from a sampling profiler, so the shape is the finding.", PServer(), PText("wait_event"), PHours(24), PAsOf(), PInt("bucket_minutes")),
+            ["get_pg_wait_load_trend"] = R(CatTrends, "PostgreSQL wait load by wait class over time, wait ms per second per class. Measured on Aurora, estimated from a sampling profiler elsewhere, so the shape is the finding.", PServer(), PHours(24), PAsOf(), PInt("bucket_minutes")),
             ["get_pg_query_duration_trend"] = R(CatTrends, "One PostgreSQL statement over time by queryid: what a single execution cost in each interval. Omit queryid for the busiest statement. The regression read.", PServer(), PText("queryid"), PHours(24), PAsOf(), PInt("bucket_minutes")),
             ["get_pg_io_trend"] = R(CatTrends, "One PostgreSQL (backend_type, context) pair over time: I/O rates per second, the hit ratio per point, and latency where the server measures it. Omit both to follow whichever pair moved the most I/O.", PServer(), PText("backend_type"), PText("context"), PHours(24), PAsOf(), PInt("bucket_minutes")),
+            ["get_pg_server_trend"] = R(CatTrends, "The whole PostgreSQL server over time: transactions per second and temp-file bytes per second summed over every database, with a flag on a bucket holding a stats reset. Same bucket edges as the other trends.", PServer(), PHours(24), PAsOf(), PInt("bucket_minutes")),
+            ["get_pg_checkpoint_trend"] = R(CatTrends, "PostgreSQL checkpoints over time: timed, requested and write milliseconds per bucket, with a flag on a bucket holding a restart, which has no requested or write figure. A rising requested count against timed says max_wal_size is too small.", PServer(), PHours(24), PAsOf(), PInt("bucket_minutes")),
             ["get_pg_database_trend"] = R(CatTrends, "One PostgreSQL database over time: temp-file spills, the cache hit ratio per point with its worst interval, deadlocks and the rollback share. Omit database for the biggest spiller. The cumulative ratio is a lifetime average that hides a cliff.", PServer(), PText("database"), PHours(24), PAsOf(), PInt("bucket_minutes")),
+            ["get_pg_standby_stats"] = R(CatData, "A PostgreSQL standby's own replication state: WAL receiver status, replay pause state, replay lag in bytes and seconds, and recovery-conflict cancels. A primary answers not collected.", PServer(), PHours(24), PAsOf()),
             ["get_pg_replication_stats"] = R(CatData, "Health of CONNECTED replicas from pg_stat_replication, with the worst lag in the window beside the latest. Counterpart of get_pg_replication_slots.", PServer(), PHours(24), PLimit(25), PAsOf()),
             ["get_pg_blocking"] = R(CatData, "PostgreSQL blocking chains that were sampled, with the root blocker attributed. A sample, not an event log.", PServer(), PHours(24), PLimit(50), PAsOf()),
+            /* #12276: a web-only read (no MCP tool behind it, see WebOnlyReadNames): the blocking trees of the capture a Blocking Chains row came from. */
+            ["get_pg_blocking_tree"] = R(CatData, "The PostgreSQL blocking trees of one sampled capture: each root blocker with the sessions it blocks under it, and a lock cycle as one node listing its members. Rebuilt from the stored blocked and blocking pairs of the capture nearest at or before captured_at. Status empty means the collector ran and found no blocking, unavailable means it has no run near that time.", PServer(), PReqText("captured_at")),
             ["get_pg_database_stats"] = R(CatData, "PostgreSQL per-database temp-file spills, cache hit ratio, deadlocks and commit/rollback split, differenced across the window.", PServer(), PHours(24), PLimit(20), PAsOf()),
             ["get_pg_index_usage"] = R(CatData, "PostgreSQL per-index scan counts and size, with the constraint, replica-identity and validity facts that decide whether an unused index can actually be dropped. Reports indexes of at least 64 kB plus any invalid index at any size, so it counts FEWER indexes than get_pg_index_bloat (the complete btree census). That floor is the whole difference.", PServer(), PHours(168), PLimit(25), PAsOf()),
             ["get_pg_table_bloat"] = R(CatData, "PostgreSQL per-table bloat ESTIMATE with its measured sizes and dead-tuple counts. The estimate is suppressed, not captioned, when its statistics cannot be trusted.", PServer(), PHours(168), PLimit(25), PAsOf()),
@@ -1187,11 +1178,10 @@ public static partial class DarlingWebEndpoints
     internal static JsonObject BuildCatalogNode() => BuildCatalogNode(null, Array.Empty<ScheduleOverride>());
 
     /// <summary>
-    /// The catalog with each windowed read's reach (#5562): its <c>hours</c> param carries <c>max_hours</c> (the longest
-    /// window the read's validator accepts, from <see cref="WebReadReach"/>), <c>shape</c>, and the main collector's
-    /// <c>collector</c> id, <c>collector_interval_minutes</c> (the schedule in force: <paramref name="schedules"/> over
-    /// the shipped default) and <c>collector_default_interval_minutes</c>, so the picker can grey out a longer period
-    /// with its reason and say "collected every N minutes" under a range too short to hold three samples.
+    /// The catalog with each windowed read's reach (#5562): its <c>hours</c> param carries <c>max_hours</c> (from
+    /// <see cref="WebReadReach"/>), <c>shape</c>, the main collector's <c>collector</c> id, <c>collector_interval_minutes</c>
+    /// (<paramref name="schedules"/> over the shipped default) and <c>collector_default_interval_minutes</c>, so the picker can grey out a
+    /// period the read cannot reach or one too short to hold three samples.
     /// </summary>
     internal static JsonObject BuildCatalogNode(int? serverId, IReadOnlyList<ScheduleOverride> schedules)
     {
@@ -1270,10 +1260,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The v2 (Custom Views composer) catalog: the measure/dimension/unit-family/aggregate/time-bucket/filter-op
-    /// vocabularies the composer picks from, straight off <see cref="MeasureCatalog"/> (the SOLE identifier
-    /// source the compiler emits). Served under <c>/api/catalog</c>'s <c>compose</c> key so a single fetch backs
-    /// both the v1 read picker and the v2 composer.
+    /// The Custom Views composer catalog: the measure, dimension, unit-family, aggregate, time-bucket and filter-op vocabularies, straight
+    /// off <see cref="MeasureCatalog"/>, the only identifier source the compiler emits. Served under <c>/api/catalog</c>'s <c>compose</c> key.
     /// </summary>
     internal static JsonObject BuildComposeCatalogNode()
     {
@@ -1387,27 +1375,11 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The MCP <c>describe_custom_view_catalog</c> tool's DEFAULT shape (#4198 — the full catalog measured 98,173
-    /// bytes at default arguments, three times the tool's 32 KB response budget). Re-groups
-    /// <see cref="BuildComposeCatalogNode"/>'s flat <c>measures</c> by <c>source</c> (collector table) and keeps
-    /// only the fields an author needs to pick a measure and know its legal vocabulary: <c>key</c>,
-    /// <c>displayName</c> (the one-line purpose), <c>kind</c>, <c>unitFamily</c>, <c>validAggregates</c> (this one
-    /// VARIES within a source — e.g. a ratio measure's is empty where its source's scalars allow sum/avg/min/max —
-    /// so, unlike <c>allowedDimensions</c>, it cannot be hoisted to the source level without hiding a real
-    /// restriction). Left out: <c>category</c>/<c>archetype</c> (neither is part of the vocabulary a panel spec
-    /// names — <see cref="ComposeSpec"/>'s required panel fields are measure/aggregate/unit, never these),
-    /// <c>nativeUnit</c>/<c>defaultUnit</c>/<c>defaultAggregate</c> (suggestions, not requirements — any unit in
-    /// the measure's family and any aggregate in its validAggregates is legal), <c>allowedDimensions</c> (uniform
-    /// across every measure of a source — pinned by <c>DarlingComposeTests</c> — so it is the source's dimension
-    /// list, one <see cref="FilterComposeCatalogNodeBySource"/> call away), and <c>appliesTo</c> (server-type
-    /// availability is a UI greying hint for the web composer, per design D4 — it gates nothing at compose time).
-    /// Every dropped field is reachable per-source via <c>source=&lt;name&gt;</c>
-    /// (<see cref="FilterComposeCatalogNodeBySource"/>) or for the whole catalog via <c>full_detail=true</c>
-    /// (this method's own return, unfiltered).
-    ///
-    /// <para>Takes the ALREADY-BUILT full node so the compact view is a pure re-shape of it, never a second read
-    /// of <see cref="MeasureCatalog"/> — it can't drift from what <c>full_detail=true</c> and <c>/api/catalog</c>
-    /// (which never compacts; the web Custom Views editor needs the fields this trims) both serve.</para>
+    /// The default shape of MCP <c>describe_custom_view_catalog</c> (#4198), small enough for its response budget: groups
+    /// the full node's <c>measures</c> by <c>source</c>, keeping <c>key</c>, <c>displayName</c>, <c>kind</c>,
+    /// <c>unitFamily</c> and <c>validAggregates</c> (which varies within a source). Other fields are reached by
+    /// <c>source=&lt;name&gt;</c> (<see cref="FilterComposeCatalogNodeBySource"/>) or <c>full_detail=true</c>.
+    /// <para>Re-shapes the built full node so it cannot drift from it or <c>/api/catalog</c>.</para>
     /// </summary>
     internal static JsonObject BuildComposeCatalogCompactNode(JsonObject full)
     {
@@ -1467,13 +1439,10 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The MCP <c>describe_custom_view_catalog</c> tool's <c>source=&lt;name&gt;</c> drill-down (#4198): the FULL
-    /// per-entry detail <see cref="BuildComposeCatalogNode"/> serves, filtered to one source (collector table)'s
-    /// measures and dimensions. <c>annotationSources</c> rides along whole either way — five entries total, cheap
-    /// regardless of the filter, and its underlying source table is not itself a served field to filter on. An
-    /// unmatched <paramref name="source"/> comes back with empty <c>measures</c>/<c>dimensions</c> and a
-    /// <c>note</c> pointing at the default (unfiltered) call for the real source names, rather than an error
-    /// envelope — this tool has never returned one, and a typo should not change the shape the caller parses.
+    /// The <c>describe_custom_view_catalog</c> <c>source=&lt;name&gt;</c> drill-down (#4198): the full detail of
+    /// <see cref="BuildComposeCatalogNode"/> filtered to one source's measures and dimensions. <c>annotationSources</c> rides along whole.
+    /// An unmatched <paramref name="source"/> returns empty <c>measures</c> and <c>dimensions</c> with a <c>note</c> pointing at the
+    /// unfiltered call, not an error envelope, so a typo does not change the shape the caller parses.
     /// </summary>
     internal static JsonObject FilterComposeCatalogNodeBySource(JsonObject full, string source)
     {
@@ -1547,15 +1516,11 @@ public static partial class DarlingWebEndpoints
     private static readonly CollectorTargetInfo s_auroraTarget =
         new() { Engine = CollectorTargetEngine.PostgreSql, IsAurora = true, PostgresMajorVersion = 17, PostgresVersionNum = 170_005 };
 
-    /// <summary>The per-server-type availability of a measure (design D4), derived from its owning collector's
-    /// target gate so the composer can label/grey a measure a given server type can't collect. Each flag is
-    /// the FULL dispatch gate <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
-    /// (<c>EngineMatches AND definition.AppliesTo</c>), NOT the raw <see cref="ICollectorDefinition{TRow}.AppliesTo"/>
-    /// override: the engine half is what makes a PostgreSQL measure read unavailable on the SQL Server profiles
-    /// and a SQL Server measure unavailable on the PostgreSQL profiles. <c>postgres</c>/<c>aurora</c> were added
-    /// with the #3285 PostgreSQL measures; <c>needsMsdb</c> is the SQL-Agent dependency (job/agent measures),
-    /// taken from the named SQL-Agent set rather than probed from the gate - see the note there on why #2559
-    /// made probing impossible. Returns null only if a measure's source has no collector (impossible, pinned by test).</summary>
+    /// <summary>The per-server-type availability of a measure, from its collector's target gate, so the composer can grey a measure a
+    /// server type cannot collect. Each flag is the full dispatch gate <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
+    /// (<c>EngineMatches AND definition.AppliesTo</c>), not the raw <see cref="ICollectorDefinition{TRow}.AppliesTo"/>, because the engine
+    /// half makes a PostgreSQL measure unavailable on SQL Server profiles and the reverse. <c>needsMsdb</c> is the SQL-Agent dependency,
+    /// taken from the named SQL-Agent set because #2559 made probing the gate impossible. Null only if a measure's source has no collector.</summary>
     private static JsonObject? BuildAppliesToNode(string sourceTable)
     {
         if (!s_collectorByTable.TryGetValue(sourceTable, out var collector))
@@ -1690,8 +1655,8 @@ public static partial class DarlingWebEndpoints
         ["description"] = view.Description,
         ["definition"] = JsonNode.Parse(view.DefinitionJson),
         ["version"] = view.Version,
-        ["created_at"] = view.CreatedAt,
-        ["updated_at"] = view.UpdatedAt,
+        ["created_at"] = McpHelpers.FormatUtcInstant(view.CreatedAt),
+        ["updated_at"] = McpHelpers.FormatUtcInstant(view.UpdatedAt),
         ["updated_by"] = view.UpdatedBy,
         ["folder"] = view.Folder,
         ["personal"] = view.Personal,
@@ -1719,7 +1684,7 @@ public static partial class DarlingWebEndpoints
                 ["name"] = view.Name,
                 ["description"] = view.Description,
                 ["version"] = view.Version,
-                ["updated_at"] = view.UpdatedAt,
+                ["updated_at"] = McpHelpers.FormatUtcInstant(view.UpdatedAt),
                 ["updated_by"] = view.UpdatedBy,
                 ["kind"] = view.Kind ?? "dashboard",
                 ["folder"] = view.Folder,
@@ -1868,16 +1833,21 @@ public static partial class DarlingWebEndpoints
     /// <see cref="Mcp.DarlingMcpCustomAlertTools"/>'s (definition embedded as JSON, plus the <c>enabled</c>
     /// column alert rules carry), so the web GET/POST/PUT and the MCP get/create/update return the same rule
     /// shape.</summary>
-    internal static JsonObject BuildFullRuleNode(CustomAlertRule rule) =>
-        JsonSerializer.SerializeToNode(new CustomAlertRuleImage(rule.Id, rule.Name, rule.Description, JsonNode.Parse(rule.DefinitionJson),
+    internal static JsonObject BuildFullRuleNode(CustomAlertRule rule)
+    {
+        var node = JsonSerializer.SerializeToNode(new CustomAlertRuleImage(rule.Id, rule.Name, rule.Description, JsonNode.Parse(rule.DefinitionJson),
             rule.Enabled, rule.Version, rule.CreatedAt, rule.UpdatedAt, rule.UpdatedBy,
             CustomAlertExpiry.Format(rule.ExpiresAtUtc), rule.IsExpiredAt(DateTime.UtcNow)))!.AsObject();
+        /* #11922: the store's created_at and updated_at are UTC, and the image type writes them without a zone. The image itself is left as it
+           is (the agent change log compares it), so the wire node carries the Z. */
+        node["created_at"] = McpHelpers.FormatUtcInstant(rule.CreatedAt);
+        node["updated_at"] = McpHelpers.FormatUtcInstant(rule.UpdatedAt);
+        return node;
+    }
 
-    /// <summary>The bare-array list wire shape (no definition body), carrying <c>enabled</c> so the list can
-    /// badge a paused rule without fetching each full definition — plus <c>last_fired</c> (#3360), the naive-UTC
-    /// ISO-8601 instant the rule most recently fired (JSON <c>null</c> when it never has) so a card can show
-    /// "last fired …" / "never fired" without a per-rule read. Mirrors the MCP list surface (they share this
-    /// builder AND <see cref="CustomAlertRuleSummary"/>, so the field reaches both surfaces identically).</summary>
+    /// <summary>The bare-array list wire shape (no definition body), with <c>enabled</c> so the list can badge a paused rule and
+    /// <c>last_fired</c> (#3360), the naive-UTC ISO-8601 instant the rule last fired (null when never). Shared with the MCP list surface
+    /// through this builder and <see cref="CustomAlertRuleSummary"/>.</summary>
     internal static JsonArray BuildRuleSummariesNode(IReadOnlyList<CustomAlertRuleSummary> rules)
     {
         var array = new JsonArray();
@@ -1890,9 +1860,9 @@ public static partial class DarlingWebEndpoints
                 ["description"] = rule.Description,
                 ["enabled"] = rule.Enabled,
                 ["version"] = rule.Version,
-                ["updated_at"] = rule.UpdatedAt,
+                ["updated_at"] = McpHelpers.FormatUtcInstant(rule.UpdatedAt),
                 ["updated_by"] = rule.UpdatedBy,
-                ["last_fired"] = rule.LastFired,
+                ["last_fired"] = McpHelpers.FormatUtcInstant(rule.LastFired),
                 ["expires_at_utc"] = CustomAlertExpiry.Format(rule.ExpiresAtUtc),
                 ["expired"] = rule.IsExpiredAt(DateTime.UtcNow),
             });

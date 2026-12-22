@@ -16,40 +16,22 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Per-item execution HISTORY reads backing the double-click drill-down windows (Query Stats / Procedure /
-/// Query Store): the full per-collection-snapshot row set for one query (by query_hash), procedure (by
-/// db+schema+object), or Query Store query (by query_id, across every plan) over the window. This is the
-/// FULLER companion to <see cref="ItemTimelinePoint"/> (ViewerDataService.ItemTimeline.cs, #1409): that read
-/// returns a five-metric per-interval curve for the slicer overlay; the history windows need every collected
-/// column (the deltas, the min/max spreads, the memory-grant / spill / thread columns, the plan identity), so
-/// these reads carry Lite's whole <c>Get{QueryStats,ProcedureStats,QueryStore}HistoryAsync</c> column list
-/// (LocalDataService.QueryStats.cs / .QueryStore.cs) ported DuckDB → Postgres. Every column was verified
-/// present in the shared collector schema (QueryStatsCollector / ProcedureStatsCollector / query_store_stats).
-///
-/// <para>
-/// Convention deviations from Lite (matching every other viewer read): (1) reads are both-sides window-bound
-/// on naive-UTC <c>collection_time</c> ($ positional params, Kind=Unspecified); (2) <c>collection_time</c> is
-/// naive UTC and renders through <see cref="ViewerTimeHelper.ForDisplay"/>, while the DMV wall-clock stamps
-/// (query_stats' creation_time / last_execution_time and procedure_stats' cached_time /
-/// last_execution_time) are the SQL server's own local time and convert through
-/// <see cref="FormatServerClock"/> — query_store_stats' first_execution_time / last_execution_time are
-/// NOT in that family, being normalised to UTC by the collector, and take ForDisplay; (3) Darling's
-/// <c>delta_*</c> columns are
-/// already per-collection-cycle deltas, so — like the overlay — there is no C# row-over-row differencing
-/// (Lite's history rows carry the same collector-computed deltas). Numeric columns read through
-/// <c>Convert.ToXxx(GetValue)</c> so a bigint / integer / numeric provider type all bind cleanly.
-/// </para>
+/// Execution history reads behind the drill-down windows: every per-snapshot row for one query, procedure or Query Store
+/// query (across every plan), ported from Lite's <c>Get*HistoryAsync</c> to Postgres. <see cref="ItemTimelinePoint"/> (#1409)
+/// is the overlay's smaller curve.
+/// <para>Deviations from Lite: both window bounds are on naive-UTC <c>collection_time</c>. DMV wall-clock stamps
+/// (creation, cached and last execution times) are server local and go through <see cref="FormatServerClock"/>. <c>collection_time</c> and Query Store
+/// times (UTC) take <see cref="ViewerTimeHelper.ForDisplay"/>. <c>delta_*</c> is already per cycle. Numerics read through
+/// <c>Convert.ToXxx(GetValue)</c> so bigint, integer and numeric all bind.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
     // ══════════════════════════════ Query Stats history ══════════════════════════════
 
     /// <summary>
-    /// Every collected query_stats snapshot for one (database, query_hash) over the window — Lite's
-    /// <c>GetQueryStatsHistoryAsync</c> column list against the base <c>query_stats</c> table (Lite reads its
-    /// <c>v_query_stats</c> view; Darling's collector writes the deltas directly, so the base table already
-    /// carries the per-cycle <c>delta_*</c> the view computes). $1 server_id, $2 database_name, $3 query_hash,
-    /// $4 window start, $5 window end (naive UTC).
+    /// Every collected query_stats snapshot for one (database, query_hash) over the window, with Lite's <c>GetQueryStatsHistoryAsync</c>
+    /// columns from the base <c>query_stats</c> table (it already carries the per-cycle <c>delta_*</c> Lite's <c>v_query_stats</c> view computes).
+    /// $1 server_id, $2 database_name, $3 query_hash, $4 window start, $5 window end (naive UTC).
     /// </summary>
     public const string QueryStatsHistorySql = """
         SELECT
@@ -181,14 +163,10 @@ public sealed partial class ViewerDataService
     // ══════════════════════════════ Procedure stats history ══════════════════════════════
 
     /// <summary>
-    /// Every collected procedure_stats snapshot for one (database, schema, object) over the window — Lite's
-    /// <c>GetProcedureStatsHistoryAsync</c> column list against the base <c>procedure_stats</c> table.
-    /// procedure_stats carries <c>sample_interval_seconds</c> since V128 (#3540; query_stats always has), so
-    /// — exactly as Lite does — the row's STORED interval is shown where it has one (a 0 is the "Interval
-    /// (sec)" 0 the query-stats history has always shown for an unknowable row), and a pre-V128 row (NULL)
-    /// keeps the interval this read always derived from the gap to the previous collection via
-    /// <c>LAG(collection_time)</c> (identical syntax in Postgres). $1 server_id, $2 database_name, $3
-    /// schema_name, $4 object_name, $5 window start, $6 window end (naive UTC).
+    /// Every collected procedure_stats snapshot for one (database, schema, object) over the window, with Lite's <c>GetProcedureStatsHistoryAsync</c>
+    /// columns from the base <c>procedure_stats</c> table. The row's stored <c>sample_interval_seconds</c> (V128, #3540) is shown where it has one,
+    /// as Lite does, and a NULL row derives it from the gap to the previous collection via <c>LAG(collection_time)</c>.
+    /// $1 server_id, $2 database_name, $3 schema_name, $4 object_name, $5 window start, $6 window end (naive UTC).
     /// </summary>
     public const string ProcStatsHistorySql = """
         WITH history AS
@@ -304,13 +282,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #5449: the collector's SUCCESS runs for <c>procedure_stats</c> over a window, ascending. The per-procedure history chart
-    /// reads them to plot a 0 for each run that stored nothing for the procedure (the collector keeps no row for a procedure
-    /// that did no work in a cycle). The same <c>collection_log</c> runs the bucketed trend's <c>ProcedureCollectionsCte</c> reads; it uses
-    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>. The log time and the run's logged
-    /// <c>duration_ms</c> come back together: the log row is written after the run, so the 0 for a quiet run is placed at the log
-    /// time minus the duration (<see cref="ViewerProcedureHistoryIdleRuns.IdleRunTimes"/>). $1 server_id, $2 window start,
-    /// $3 window end (naive UTC).
+    /// #5449: the <c>procedure_stats</c> SUCCESS runs in a window. The history chart plots 0 for a run that stored nothing for the
+    /// procedure, since an idle cycle keeps no row. The log row is written after the run, so the 0 goes at log time minus
+    /// <c>duration_ms</c> (<see cref="ViewerProcedureHistoryIdleRuns.IdleRunTimes"/>). $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string ProcStatsRunTimesSql = """
         SELECT collection_time, duration_ms
@@ -324,10 +298,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #5449: the rows the per-procedure history CHART plots: <paramref name="history"/> plus a zero row at each collector run
-    /// that stored nothing for this procedure between its first and last stored row (<see cref="ViewerProcedureHistoryIdleRuns"/>).
-    /// An older store kept a zero row for a quiet minute, so without these a newer store's chart draws a line across it. The
-    /// grid keeps listing the stored rows.
+    /// #5449: the rows the per-procedure history CHART plots: <paramref name="history"/> plus a zero row at each collector run that stored
+    /// nothing for this procedure between its first and last stored row (<see cref="ViewerProcedureHistoryIdleRuns"/>). An older store kept
+    /// a zero row for a quiet minute, so without these the chart draws a line across it. The grid lists the stored rows.
     /// </summary>
     public async Task<List<ViewerProcedureStatsHistoryRow>> GetProcedureStatsHistoryChartRowsAsync(
         int serverId, IReadOnlyList<ViewerProcedureStatsHistoryRow> history, CancellationToken cancellationToken = default)
@@ -357,27 +330,12 @@ public sealed partial class ViewerDataService
     // ══════════════════════════════ Query Store history ══════════════════════════════
 
     /// <summary>
-    /// Every collected query_store_stats snapshot for one (database, query_id) over the window — Lite's
-    /// <c>GetQueryStoreHistoryAsync</c> column list against the base <c>query_store_stats</c> table. Query-scoped
-    /// (NOT plan-filtered): the window returns every plan the query ran under so plan switches / regressions
-    /// draw as separate chart series, exactly like Lite. Duration / CPU / CLR convert us → ms and memory pages
-    /// → MB in SQL (mirroring the DuckDB casts). $1 server_id, $2 database_name, $3 query_id, $4 window start,
-    /// $5 window end (naive UTC).
-    ///
-    /// <para>Deliberately NOT deduped per interval (#1841), unlike every Query Store AGGREGATE read: this is
-    /// the "show me every snapshot" surface — a raw per-collection projection with no SUM, AVG or COUNT, so
-    /// nothing is multiply-counted. What it does show is the cumulative restatement itself (one interval
-    /// re-collected N times appears as N rows with a growing execution_count), and first_execution_time is
-    /// already projected so a reader can tell those rows apart. Collapsing them would change what this
-    /// drilldown displays, which is a product call rather than an arithmetic fix — left to #1841 tier 2 along
-    /// with storing the real interval identity. Mirrors Lite's GetQueryStoreHistoryAsync.</para>
-    ///
-    /// <para>The window that shows it did add these rows up, though: its summary's Total Executions summed
-    /// execution_count over the list, which counts an interval collected N times about N times (#5306). A
-    /// total over this list takes <see cref="ViewerQueryStoreHistoryRow.TotalExecutions"/>, which keeps the
-    /// latest snapshot of each interval first. That is why the projection ends with runtime_stats_interval_id and
-    /// replica_role: they are the rest of the identity the aggregate reads dedup on, and are not shown in the grid.
-    /// The grid itself still lists every snapshot.</para>
+    /// Every query_store_stats snapshot for one (database, query_id) over the window, not plan-filtered, so plan switches draw as
+    /// separate series. $1 server_id, $2 database_name, $3 query_id, $4/$5 window (naive UTC). Mirrors Lite.
+    /// <para>Not deduped per interval (#1841, tier 2): a restatement shows as rows with growing execution_count, told apart by
+    /// first_execution_time. A total must take <see cref="ViewerQueryStoreHistoryRow.TotalExecutions"/>, the latest snapshot
+    /// of each interval, never a sum of execution_count (#5306). runtime_stats_interval_id and replica_role, not shown in the grid,
+    /// are the rest of that identity.</para>
     /// </summary>
     public const string QueryStoreHistorySql = """
         SELECT

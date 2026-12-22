@@ -27,13 +27,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgSlotTools
 {
     /// <summary>
-    /// Severity from slot state, not from the retained figure alone. The size of the hole matters far
-    /// less than whether it is still being dug: a slot holding 45 GB steadily is a consumer keeping pace,
-    /// while one that grew from 2 GB to 45 GB in an hour is a volume filling in front of you.
-    /// <para>Growth is nullable because it is not always measurable — the collector's -1 sentinel on
-    /// either endpoint, or a one-sample window. Unknown never escalates to the growing verdict, and never
-    /// reads as the flat one either: "flat" is a measured claim, and it is the claim that separates a
-    /// consumer between polls from a volume filling (#3535).</para>
+    /// Severity from slot state, not the retained figure alone: a slot steadily holding 45 GB is a consumer keeping pace, while one that grew from 2 GB to
+    /// 45 GB in an hour is a volume filling.
+    /// <para>Growth is nullable (the collector's -1 sentinel on either endpoint, or a one-sample window). Unknown never escalates to growing and never
+    /// reads as flat, because "flat" is a measured claim (#3535).</para>
     /// </summary>
     internal static string Classify(string? walStatus, bool isActive, bool? retainedWalGrowing) =>
         walStatus switch
@@ -53,11 +50,8 @@ public sealed class DarlingMcpPgSlotTools
         };
 
     /// <summary>
-    /// Rank by how bad the label is, so the headline slot is the worst-CLASSIFIED one rather than the
-    /// fattest one (the get_pg_wraparound_risk pattern). Picking worst_slot by retained size contradicted
-    /// this type's own design note: an active 45 GB keeping-pace slot ("ok") outranked an inactive 2→8 GB
-    /// grower ("critical_orphan_filling_disk") — the one slot the caller needed to see first (#3535).
-    /// Size still breaks ties within a label.
+    /// Rank by how bad the label is, so the headline slot is the worst-CLASSIFIED one, not the fattest. Ranking by retained size let an active 45 GB
+    /// keeping-pace slot outrank an inactive 2 to 8 GB grower (#3535). Size breaks ties within a label.
     /// </summary>
     internal static int Rank(string severity) => severity switch
     {
@@ -74,8 +68,27 @@ public sealed class DarlingMcpPgSlotTools
         _ => 0,
     };
 
+    /// <summary>The window's decoding cost (#12755). Null when there is nothing to difference, and <c>decoding_note</c> then says why.</summary>
+    private static object? Decoding(DarlingPgSlotReader.PgSlotDecoding? d) =>
+        d is null || d.Intervals == 0
+            ? null
+            : new
+            {
+                decoded_bytes = d.TotalBytes,
+                spilled_bytes = d.SpillBytes,
+                streamed_bytes = d.StreamBytes,
+                spilled_share_pct = DarlingPgSlotReader.SpilledShare(d.SpillBytes, d.TotalBytes) is { } share ? Math.Round(share * 100, 1) : (double?)null,
+                total_txns = d.TotalTxns,
+                spill_txns = d.SpillTxns,
+                spill_count = d.SpillCount,
+                stream_txns = d.StreamTxns,
+                stream_count = d.StreamCount,
+                counter_resets = d.CounterResets,
+                stats_reset = d.StatsReset,
+            };
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_replication_slots"), Description("Replication slot health: whether retained WAL is unbounded and GROWING (fills disk, pins vacuum). Window ends at as_of. not_collected: engine is not PostgreSQL. empty: none sampled in hours_back, none exist or none collected; per-instance, a replica's empty doesn't clear the writer. slots_present: slots in window; read worst_severity. retained_wal_bytes/_gb, safe_wal_size_bytes, xmin ages: null on the collector's -1 sentinel; no ceiling by default isn't a gap. retained_wal_growth_bytes is 0 when flat (measured), null when unmeasurable. worst_slot ranks by severity, not size.<<GUIDE>>Gets PostgreSQL replication slot health, including whether any slot is retaining WAL without bound. An abandoned slot is one of the few PostgreSQL conditions that can take a server down by itself, and it does so two independent ways: it retains every WAL segment its consumer has not confirmed - unbounded by default, so it will fill the volume and stop the server - and it simultaneously pins the vacuum horizon so nothing gets reclaimed cluster-wide. Reports whether retained WAL is still GROWING across the window, which is the difference between a consumer that is merely behind and a volume filling in front of you. total_retained_wal_gb is the WAL the disk holds because of slots: the furthest slot's figure, since slots hold overlapping stretches of the same log, not the sum; null when no slot was measured. Common orphan sources are a removed CDC task, a finished blue/green deployment, a decommissioned Debezium consumer, or a failed major-version upgrade. Works on any PostgreSQL target.")]
+    [McpServerTool(Name = "get_pg_replication_slots"), Description("Replication slot health: whether retained WAL is unbounded and GROWING (fills disk, pins vacuum). Window ends at as_of. not_collected: engine is not PostgreSQL. empty: none sampled in hours_back, none exist or none collected; per-instance, a replica's empty doesn't clear the writer. slots_present: slots in window; read worst_severity. retained_wal_bytes/_gb, safe_wal_size_bytes, xmin ages: null on the collector's -1 sentinel; no ceiling by default isn't a gap. retained_wal_growth_bytes is 0 when flat (measured), null when unmeasurable. worst_slot ranks by severity, not size.<<GUIDE>>Gets PostgreSQL replication slot health, including whether any slot is retaining WAL without bound. An abandoned slot is one of the few PostgreSQL conditions that can take a server down by itself, and it does so two independent ways: it retains every WAL segment its consumer has not confirmed - unbounded by default, so it will fill the volume and stop the server - and it simultaneously pins the vacuum horizon so nothing gets reclaimed cluster-wide. Reports whether retained WAL is still GROWING across the window, which is the difference between a consumer that is merely behind and a volume filling in front of you. total_retained_wal_gb is the WAL the disk holds because of slots: the furthest slot's figure, since slots hold overlapping stretches of the same log, not the sum; null when no slot was measured. Common orphan sources are a removed CDC task, a finished blue/green deployment, a decommissioned Debezium consumer, or a failed major-version upgrade. Works on any PostgreSQL target. Each logical slot also carries decoding (PostgreSQL 14+): decoded_bytes, spilled_bytes (written to disk because a transaction passed logical_decoding_work_mem), streamed_bytes, spilled_share_pct and transaction counts over the window; counter_resets counts restarted counters. decoding_note says why it is absent.")]
     public static async Task<string> GetPgReplicationSlots(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -195,6 +208,8 @@ public sealed class DarlingMcpPgSlotTools
                     inactive_since = r.InactiveSince,
                     invalidation_reason = r.InvalidationReason,
                     conflicting = r.Conflicting,
+                    decoding = Decoding(r.Decoding),
+                    decoding_note = DarlingPgSlotReader.DecodingNote(r.SlotType, r.Decoding),
                 };
             })
             /* Worst-CLASSIFIED first; size only breaks ties. Ordering by size alone put the fattest slot
@@ -234,6 +249,9 @@ public sealed class DarlingMcpPgSlotTools
                 worst_severity = worst.severity,
                 omitted_slots = omittedSlots,
                 omitted_slots_note = omittedNote,
+                decoding_note = slots.Any(s => s.slot_type == "logical")
+                    ? null
+                    : DarlingPgSlotReader.NoLogicalSlotNote,
                 total_retained_wal_gb = walHeldBySlots is null
                     ? (double?)null
                     : Math.Round(walHeldBySlots.Value / 1024.0 / 1024.0 / 1024.0, 2),

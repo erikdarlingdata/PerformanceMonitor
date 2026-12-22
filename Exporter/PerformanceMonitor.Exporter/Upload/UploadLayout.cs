@@ -1,15 +1,11 @@
 namespace PerformanceMonitor.Exporter.Upload;
 
 /// <summary>
-/// Builds the keys an export uploads to. Every key is joined with '/' only, never <c>Path.Combine</c>: a key is a
-/// string with a fixed separator, not a local file-system path, and on Windows <c>Path.Combine</c> would emit a
-/// backslash that S3 treats as a literal character in the key rather than a separator.
+/// Builds the keys an export uploads to. Keys are joined with '/' only, never <c>Path.Combine</c>, which on Windows
+/// emits a backslash that S3 treats as a literal character in the key.
 /// </summary>
-/// <param name="Prefix">Leading key segment. May be empty (the segment is then omitted); a trailing '/' is stripped.</param>
-/// <param name="HiveStoreFolder">
-/// When true the store folder is <c>store=&lt;store&gt;</c> instead of <c>&lt;store&gt;</c>. Off by default, which
-/// gives the keys the exporter has always produced.
-/// </param>
+/// <param name="Prefix">Leading key segment. May be empty (the segment is then omitted). A trailing '/' is stripped.</param>
+/// <param name="HiveStoreFolder">When true the store folder is <c>store=&lt;store&gt;</c> instead of <c>&lt;store&gt;</c>.</param>
 public sealed record UploadLayout(string Prefix, bool HiveStoreFolder = false)
 {
     /// <summary>

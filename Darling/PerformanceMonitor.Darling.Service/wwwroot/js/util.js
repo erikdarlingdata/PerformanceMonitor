@@ -1690,53 +1690,38 @@ const joinedReads = new Map();
 const PASS_SHARED_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend"]);
 const passReads = new WeakMap();
 
-/* #8452: the reads a tab issues that take seconds each on an ordinary store: the Queries tab's Query Store clutter, regressions,
-   heatmap and plan corrections, 5 to 9 s apiece under ordinary load. A browser opens about six connections to one origin over
-   HTTP/1.1, and the tab issues about eighteen reads at once, so with all four heavy reads sent together they held four
-   connections for their whole run and every later request on the page queued behind them: the tab's small reads, and the
-   page's own ping, store size and alert badge, which have nothing to do with the tab. At most HEAVY_READ_CAP of these are in
-   flight at once per page; the rest wait their turn here, in the order asked, and every other read is sent at once. A heavy
-   read whose caller aborts while it waits is dropped without a request. The four take two rounds, so the slowest of them lands
-   later than it would alone, while nothing else on the page waits on them. The server's own long-read limit is per store, across
-   every visitor; this one is the page's share of it.
-   The connection hold is an HTTP/1.1 matter: the plain-HTTP listeners (loopback, and the network listener without a certificate)
-   and a front door reached over plain HTTP. Over TLS the browser negotiates HTTP/2, one connection carries every request as its
-   own stream, and the gate changes nothing there but how many of the four heavy reads run side by side.
-
-   #8554: a caller can send a read through the same gate with `options.heavy` (readTool). The Overview does for the reads that took
-   4 to 10 s each on a server's first visit, all four ending within 300 ms of one another: the daily summary range, the baseline
-   read and the three 24 h trends. The service's read path gives them nothing to wait on together but the store itself (no per-server
-   lock, no shared connection, and its own long-read limit is per process, not per page), so four cold scans at once share the store's
-   disk and CPU and the slowest read holds the others back. Sent two at a time, in the order asked (the trends the strips draw from
-   first, the baseline and the daily summary last), the strips paint after the first rounds and the slow reads no longer sit on the
-   browser's connections beside the page's own. */
+/* #8452: the page's read gate. A browser opens about six connections to one origin over HTTP/1.1, so long reads sent all at once
+   would hold them and queue the page's own ping, store size and alert badge. The gate keeps at most GATED_READ_CAP long reads in
+   flight per page. The rest wait in the order asked, and one whose caller aborts while it waits is dropped without a request. Over
+   HTTP/2 one connection carries every request, so there the gate only limits how many run side by side. The server's own long-read
+   limit is per store, across every visitor; this one is the page's share of it.
+   These are the Queries tab's four Query Store reads, one per panel. They take the combined cap only (#11970), so a panel in view
+   does not wait for another panel's read while a slot is free. */
 const HEAVY_PAGE_READS = new Set(["get_query_store_clutter", "get_query_store_regressions", "get_query_heatmap", "get_plan_corrections"]);
+/* #8554: the tighter cap inside the gate, for reads a caller marks `options.heavy` (readTool), such as the Overview's 24 h trends,
+   baseline and daily summary. Cold, they scan enough that four at once share the store's disk and CPU and hold each other back, so
+   they go two at a time, in the order asked. */
 const HEAVY_READ_CAP = 2;
-/* #8632: the Queries tab's other long reads. On a server's first visit the three duration trends and the two top lists at
-   detail=full took 3 to 6 s each, were sent at once with the rest of the tab, and held five of the browser's six connections
-   until they landed, so the page's own ping, store host and alert badge queued 3.4 to 4.5 s behind them although the service
-   answered each in 30 to 280 ms. They go through the gate beside the heavy reads, under one cap on the connections the gate holds,
-   GATED_READ_CAP, which stays below the six a browser opens so that some connections are always free for the reads nothing gates.
-   The heavy reads keep their own cap inside it (HEAVY_READ_CAP), and a read that is next in line but not allowed yet does not hold
-   back one behind it that is. */
-/* #8681: the tab's other two data reads, the active-query snapshots (get_active_queries) and get_query_store_top, took 1.2 to 3.9 s on a
-   first visit and were not gated, so they held the two connections the gate leaves free, and ping, store host and the alert badge
-   still queued 1.1 to 3.3 s behind them. Every data read the tab makes now goes through the gate, so two of the browser's six
-   connections always stay free for the page's own reads. */
+/* #8632, #8681: the Queries tab's other data reads. Every data read the tab makes goes through the gate, under one cap on the connections
+   the gate holds, GATED_READ_CAP. It stays below the six a browser opens, for the page's own reads. A read marked
+   `options.heavy` also counts against HEAVY_READ_CAP, and one that is next in line but not allowed yet does not hold back one behind it
+   that is.
+   #11999: the cap is five, the Queries tab's five long Query Store reads (top, clutter, regressions, heatmap, plan corrections) asked together, which
+   leaves one of the six connections for the page's short reads (ping, store size, alert badge) while no sidebar fleet read is out. The sidebar's fleet
+   reads go outside this gate: while one is out, all six can be busy and the short reads wait for the first to end. */
 const LONG_TAB_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend", "get_active_queries", "get_query_store_top"]);
 const LONG_TOP_READS = new Set(["get_top_queries_by_cpu", "get_top_procedures_by_cpu"]);
-const GATED_READ_CAP = 4;
+const GATED_READ_CAP = 5;
 let heavyInFlight = 0;
 let gatedInFlight = 0;
 const gateWaiting = [];
 
-/** True for a read the page sends through the heavy-read gate (#8452): the Queries tab's four Query Store reads. The gate keeps
- *  them from holding the browser's connections over HTTP/1.1; over HTTP/2 it only limits how many of them run side by side. */
+/** True for the Queries tab's four Query Store reads, which go through the read gate under its combined cap (#8452, #11970). */
 export function isHeavyPageRead(tool) {
   return HEAVY_PAGE_READS.has(tool);
 }
 
-/** True for one of the Queries tab's other data reads (#8632, #8681), which go through the gate beside the heavy ones: the three duration
+/** True for one of the Queries tab's other data reads (#8632, #8681), which go through the gate beside the Query Store ones: the three duration
  *  trends, the active-query snapshots, the Query Store top list, and the two top lists when asked at detail=full (the CPU tab's plain
  *  top list is small and goes at once). */
 export function isLongTabRead(tool, params) {
@@ -1753,7 +1738,7 @@ function grantGateSlot(heavy) {
 /* Resolves true when a slot is this request's, in the order asked, or false if `signal` aborted while it waited. */
 function takeGateSlot(signal, heavy) {
   /* A read that can take a slot now goes at once unless a waiter ahead of it could take one too: waiters held back only by the heavy cap
-     (#8681: four heavy reads asked first leave two waiting) do not hold back a read with a free slot and room under its own cap. */
+     (four `options.heavy` reads asked first leave two waiting) do not hold back a read with a free slot and room under its own cap. */
   if (canTakeGateSlot(heavy) && !gateWaiting.some((w) => canTakeGateSlot(w.heavy))) {
     grantGateSlot(heavy);
     return Promise.resolve(true);
@@ -1810,8 +1795,8 @@ async function gatedFetchBody(path, signal, gate) {
  * Nothing outlives the response: a caller that starts after it landed sends a fresh request, so no page renders an
  * older answer than it would have. Each caller classifies (so parses) the shared body for itself, so every panel owns
  * the rows it was handed. A caller's `signal` (#4191) cancels only that caller: it gets { kind: "aborted" } at once,
- * and the request itself is cancelled only when no caller is left waiting on it. A `gate` ("heavy", #8452 isHeavyPageRead, or "long", #8632 isLongTabRead) sends the
- * read through the read gate above, once per joined request rather than once per caller. `passShare` (#11848, PASS_SHARED_READS) also keeps the
+ * and the request itself is cancelled only when no caller is left waiting on it. A `gate` ("heavy" for a read
+ * marked `options.heavy`, #8554, or "long" for isHeavyPageRead and isLongTabRead, #8452 and #8632) sends the read through the read gate above, once per joined request rather than once per caller. `passShare` (#11848, PASS_SHARED_READS) also keeps the
  * successful answer for the caller's signal, so a caller of the same pass that asks after it landed takes it instead of sending the read again.
  */
 export async function apiGetJoined(path, signal, gate, passShare) {
@@ -1919,9 +1904,47 @@ export async function apiGetFleetShell(store) {
   return readFleet(store, true);
 }
 
+/* #11998: the shell's fleet reads (one per store, the sidebar's) are not the page's reads, so they are not in the page's read count: a page
+   settles when its own reads end, however long the sidebar's slowest store takes. The page's own fleet read (apiGetFleet, which may join
+   the shell's request) still counts. */
+
+/* #11998: a browser opens six connections to one origin over HTTP/1.1. The sidebar sends one fleet read per store at once, so three stores hold
+   three of the six, and with a page's own three reads (Store Health sends three at open) none is left for the alert badge, the store size and the
+   ping, which then wait for the first read to end. At most SHELL_FLEET_CAP of the sidebar's fleet reads are in flight; the rest wait in the order asked. */
+const SHELL_FLEET_CAP = 2;
+let shellFleetInFlight = 0;
+const shellFleetWaiting = [];
+
+/* A request that waits for a slot can be sent at once, past the cap, by sendNow (#11998): a page's own read of that store joins the request,
+   and it must not wait behind two other stores' reads before its own is sent. That request never took a slot, so it frees none. */
+function withShellFleetSlot(send) {
+  const entry = {};
+  const run = (async () => {
+    let tookSlot = true;
+    if (shellFleetInFlight >= SHELL_FLEET_CAP) tookSlot = await new Promise((resolve) => { entry.go = resolve; shellFleetWaiting.push(entry); });
+    else shellFleetInFlight++;
+    try {
+      return await send();
+    } finally {
+      if (tookSlot) {
+        const next = shellFleetWaiting.shift();
+        if (next) next.go(true);
+        else shellFleetInFlight--;
+      }
+    }
+  })();
+  run.sendNow = () => {
+    const at = shellFleetWaiting.indexOf(entry);
+    if (at < 0) return;
+    shellFleetWaiting.splice(at, 1);
+    entry.go(false);
+  };
+  return run;
+}
+
 async function readFleet(store, shell) {
   const scope = pageReads;
-  scope.n++;
+  if (!shell) scope.n++;
   try {
     /* #6840: `store` reads another store's roll-up (the front door's fleet page and sidebar read every store); with none it
        is the current store's, and without a front door the one key and the one request it always was. */
@@ -1933,13 +1956,24 @@ async function readFleet(store, shell) {
       if (!request && kept && Date.now() - kept.at <= SHELL_FLEET_SHARE_MS) request = kept.request;
     }
     if (!request) {
-      request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
-        if (fleetRequests.get(key) === request) fleetRequests.delete(key);
-      });
+      if (shell) {
+        const slot = withShellFleetSlot(() => fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined));
+        request = slot.finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+        request.sendNow = slot.sendNow;
+      } else {
+        request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+      }
       request.startedAt = Date.now();
       fleetRequests.set(key, request);
     }
     if (shell) shellFleets.set(key, { request, at: request.startedAt ?? Date.now() });
+    /* #11998: the page's read joins the sidebar's request for this store, which may still wait for a slot: send it now, so the page is not
+       behind two other stores' reads. One request per store stays the rule, nothing is fetched twice. */
+    if (!shell && request.sendNow) request.sendNow();
 
     const shared = await request;
     if (shell && !shared.ok && shellFleets.get(key)?.request === request) shellFleets.delete(key);
@@ -1948,7 +1982,7 @@ async function readFleet(store, shell) {
     if (res.kind === "data") stampFleetWindow(res.data);
     return res;
   } finally {
-    scope.n--;
+    if (!shell) scope.n--;
   }
 }
 
@@ -2314,7 +2348,7 @@ export function readTool(tool, params, signal, options) {
      a table, a stat or any other caller passes none and its read keeps the old budget, and so does a read of a level (withPlotPoints). */
   const plotPx = options && options.plotPx > 0 ? options.plotPx : 0;
   const sized = withPlotPoints(tool, plan.params, plotPx);
-  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, isHeavyPageRead(tool) || !!(options && options.heavy) ? "heavy" : isLongTabRead(tool, params) ? "long" : null, PASS_SHARED_READS.has(tool))
+  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, options && options.heavy ? "heavy" : isHeavyPageRead(tool) || isLongTabRead(tool, params) ? "long" : null, PASS_SHARED_READS.has(tool))
     .then(localizeWindowNote)
     .then((res) => finishCustomRange(res, plan, bucketStarts))
     .then((res) => (selection && res && res.kind === "data" ? { ...res, data: trimToRange(res.data, selection.startMs, selection.endMs, 0, bucketStarts) } : res));
@@ -2395,6 +2429,13 @@ function liveRange() {
 export function activeRangeStamp() {
   const range = liveRange();
   return range ? [range.server, range.hours, range.asOf || ""].join("|") : "";
+}
+
+/** The end of the page's custom range for `server`, or undefined with none. For a read that takes `as_of` and no `hours`: planCustomRange adds the
+ *  end only to a read that asks for the range's hours. */
+export function activeRangeEnd(server) {
+  const range = liveRange();
+  return range && range.server === server ? range.asOf || undefined : undefined;
 }
 
 /* Marks the retry readWithinKeptHistory sends for fewer hours, with the hours the read first asked for. */

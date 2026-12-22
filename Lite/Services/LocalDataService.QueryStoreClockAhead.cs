@@ -16,25 +16,24 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #10959: a monitored server whose clock runs ahead of the store's writes Query Store intervals that start after the moment they were
-/// collected. <see cref="GetQueryStoreTopQueriesAsync"/> places a row by its interval start and bounds the read with
-/// <c>collection_time &gt;= start - 1 day</c> (#7776), so a server more than a day ahead has its newest rows dropped by that bound without a word.
-/// The read probes the server's newest collected rows first. When their interval starts run more than <see cref="QueryStoreClockAheadSlack"/> past
-/// their collection time, the read moves the lower collection-time bound down by that skew, so it stays bounded and keeps the server's rows, and the
-/// answer carries <see cref="QueryStoreClockAheadNote"/>.
+/// #10959: a monitored server whose clock runs ahead writes Query Store rows stamped later than they were collected.
+/// <see cref="GetQueryStoreTopQueriesAsync"/> bounds the read with <c>collection_time &gt;= start - 1 day</c> (#7776), which would drop that
+/// server's newest rows. The read probes the newest collected rows and, when execution times run more than <see cref="QueryStoreClockAheadSlack"/>
+/// past collection time, lowers the bound by that skew and the answer carries <see cref="QueryStoreClockAheadNote"/>.
 /// </summary>
 public sealed partial class LocalDataService
 {
-    /// <summary>How far an interval's start may sit after its collection time before the top read's one-day collection floor misses it. The floor's own day.</summary>
+    /// <summary>How far a row's own times may sit after its collection time before the top read's one-day collection floor misses it. The floor's own day.</summary>
     internal static readonly TimeSpan QueryStoreClockAheadSlack = TimeSpan.FromDays(1);
 
     /// <summary>
     /// How far the server's clock runs ahead of the store's, or null when it does not by more than <see cref="QueryStoreClockAheadSlack"/>, or the
-    /// server has no row. Both arguments come from the server's newest collected rows.
+    /// server has no row. Both arguments come from the server's newest collected rows. An execution time is the server's clock moments before
+    /// the collection, whatever the Query Store interval length. An interval start can be a whole interval older (#12690).
     /// </summary>
-    internal static TimeSpan? QueryStoreClockAhead(DateTime? newestCollection, DateTime? newestIntervalStart) =>
-        newestCollection is { } collected && newestIntervalStart is { } started && started - collected > QueryStoreClockAheadSlack
-            ? started - collected
+    internal static TimeSpan? QueryStoreClockAhead(DateTime? newestCollection, DateTime? newestExecution) =>
+        newestCollection is { } collected && newestExecution is { } executed && executed - collected > QueryStoreClockAheadSlack
+            ? executed - collected
             : null;
 
     /// <summary>The note a Query Store top answer carries when the server's clock runs ahead and its read's collection-time floor moved down by the skew (#10959).
@@ -42,23 +41,21 @@ public sealed partial class LocalDataService
     internal static string QueryStoreClockAheadNote(string serverName, TimeSpan ahead)
     {
         var hours = Math.Round(ahead.TotalHours, 1).ToString(CultureInfo.InvariantCulture);
-        return $"The clock of {serverName} runs about {hours} hours ahead of the store's: its newest Query Store interval starts that long after it was collected. "
+        return $"The clock of {serverName} runs about {hours} hours ahead of the store's: its newest Query Store execution time is that long after the row was collected. "
             + "Its part of this window was read with the collection-time bound moved down by that long, which keeps those rows. The usual one-day bound would have dropped them.";
     }
 
     /// <summary>
-    /// The collection-time floor of a Query Store read that places a row by its interval's start (#7776, #10959): the window's start less the
-    /// one-day slack, less how far this server's clock runs ahead of ours (<see cref="ReadQueryStoreClockAheadAsync"/>). The top read, the strip,
-    /// the item overlay and the duration trend all take their floor here, so a server whose clock runs ahead keeps its rows in each of them.
+    /// The collection-time floor of a Query Store read that places a row by its interval start (#7776, #10959): the window's start less the
+    /// one-day slack and less the server's clock skew (<see cref="ReadQueryStoreClockAheadAsync"/>).
     /// </summary>
     internal async Task<DateTime> QueryStoreCollectionFloorAsync(int serverId, DateTime startTime, CancellationToken ct = default) =>
         startTime.AddDays(-1) - (await ReadQueryStoreClockAheadAsync(serverId, ct) ?? TimeSpan.Zero);
 
     /// <summary>
-    /// The probe (#10959): the server's newest collected rows, from the hot table first. That is where the newest rows are, and it never opens an
-    /// archive file. A server with no hot row (everything archived since its last collection) is probed in the view, which holds the archive:
-    /// bounded by THIS server's newest archived row, since the archive's newest row of any server can be later than this server's last one, and a
-    /// bound at that time would find none of this server's rows. Null: no row found, or the server's clock is not ahead.
+    /// The probe (#10959): the server's newest collected rows, from the hot table first so no archive file opens. A server with no hot row
+    /// is probed in the archive view, bounded by THIS server's newest archived row (the archive's newest row of any server can be later).
+    /// Null: no row found, or the server's clock is not ahead.
     /// </summary>
     internal async Task<TimeSpan?> ReadQueryStoreClockAheadAsync(int serverId, CancellationToken ct = default)
     {
@@ -71,18 +68,18 @@ public sealed partial class LocalDataService
             newest = await ReadNewestCollectedAsync(connection, serverId, "v_query_store_stats", ct);
         }
 
-        return QueryStoreClockAhead(newest.Collection, newest.IntervalStart);
+        return QueryStoreClockAhead(newest.Collection, newest.Execution);
     }
 
-    /// <summary>One server's newest collection time, and the newest interval start among the rows collected within an hour of it. The hour is the
+    /// <summary>One server's newest collection time, and the newest execution time among the rows collected within an hour of it. The hour is the
     /// read's own cycle: a collection pass stamps its rows within it, so no row of the newest pass is missed. The hour's lower bound is a scalar
     /// subquery, the same shape as the Darling raw probe (#10959). A server with no row gets one row of NULLs, which reads as no row found.</summary>
-    private static async Task<(DateTime? Collection, DateTime? IntervalStart)> ReadNewestCollectedAsync(
+    private static async Task<(DateTime? Collection, DateTime? Execution)> ReadNewestCollectedAsync(
         LockedConnection connection, int serverId, string relation, CancellationToken ct)
     {
         using var command = connection.CreateCommand();
         command.CommandText = SwapArchiveView(@"
-SELECT MAX(s.collection_time), MAX(s.interval_start_time_utc)
+SELECT MAX(s.collection_time), MAX(s.last_execution_time)
 FROM v_query_store_stats AS s
 WHERE s.server_id = $1
 AND   s.collection_time >=

@@ -9,10 +9,8 @@
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// One row of a picker's checkbox list: a display name and whether it is checked. Mutable -- the checkbox
-/// two-way-binds <see cref="IsSelected"/>, and the checked-to-top reorder rewrites the list. Shared by Lite's
-/// and Darling's wait-type / perfmon / memory-clerk / database pickers. (The deprecated Full Dashboard keeps
-/// its own copy in Dashboard/Models/SelectableItem.cs and is not developed further.)
+/// One row of a picker's checkbox list: a display name and whether it is checked. Mutable because the checkbox two-way-binds
+/// <see cref="IsSelected"/> and the checked-to-top reorder rewrites the list. Shared by Lite's and Darling's pickers.
 /// </summary>
 public sealed class SelectableItem
 {

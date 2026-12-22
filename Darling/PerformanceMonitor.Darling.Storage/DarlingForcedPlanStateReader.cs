@@ -35,17 +35,15 @@ public enum ForcedPlanState
     Removed,
 
     /// <summary>
-    /// A later plan of the query ran after the force was first seen, and its XML is not in the store (the Query Store collector has not fetched it
-    /// yet), or was not read because more later plans ran than one read checks (#6221). Whether it is a variant of the force, which would make the
-    /// force WORKING, or another plan, which would make it IGNORED, is not known. A definite other plan beats it: IGNORED stays IGNORED.
+    /// A later plan ran after the force was first seen, and its XML is not in the store or was not read because more later plans ran
+    /// than one read checks (#6221). Whether it is a variant (WORKING) or another plan (IGNORED) is unknown. A definite other plan beats it.
     /// </summary>
     UnknownPlanNotCollected,
 }
 
 /// <summary>
-/// A plan guide that covers a forced query (#6160): its name, whether it is enabled, and its scope (OBJECT, SQL or TEMPLATE). Where the
-/// collector found it: an OBJECT-scoped guide on the query's object, or a guide whose name a plan of the query carries. A guide is a fact
-/// beside the state, never a state.
+/// A plan guide that covers a forced query (#6160): its name, whether it is enabled, and its scope (OBJECT, SQL or TEMPLATE).
+/// A guide is a fact beside the state, never a state.
 /// </summary>
 public sealed record ForcedPlanGuide(string Name, bool? Enabled, string? Scope);
 
@@ -78,17 +76,15 @@ public sealed record ForcedPlanFact(
     string? UnknownReason = null)
 {
     /// <summary>
-    /// The later plans that ran since <see cref="Since"/> whose stored XML could not be checked (#6221), so it is not known whether they are
-    /// variants of the forced plan. They are in neither <see cref="OtherPlans"/> nor <see cref="VariantPlans"/>. Non-empty only with
-    /// <see cref="UnknownReason"/>, and when <see cref="State"/> is not IGNORED, FAILING or REMOVED it is
-    /// <see cref="ForcedPlanState.UnknownPlanNotCollected"/>.
+    /// The later plans that ran since <see cref="Since"/> whose stored XML could not be checked (#6221), so it is not known whether they
+    /// are variants. They are in neither <see cref="OtherPlans"/> nor <see cref="VariantPlans"/>.
     /// </summary>
     public IReadOnlyList<ForcedPlanOtherPlan> UnknownPlans => Unknowns ?? Array.Empty<ForcedPlanOtherPlan>();
 
     /// <summary>
-    /// The variants of the forced plan that ran since <see cref="Since"/> (#6160): plans of the query, other than the forced one, whose
-    /// stored XML carries <c>UsePlan="1"</c> and no <c>PlanGuideName</c>, which is how SQL Server stores a force it recompiled under a new
-    /// plan id. Their runs count as the forced plan running, and they are not in <see cref="OtherPlans"/>.
+    /// The variants of the forced plan that ran since <see cref="Since"/> (#6160): other plans of the query whose stored XML carries
+    /// <c>UsePlan="1"</c> and no <c>PlanGuideName</c>, which is how SQL Server stores a force recompiled under a new plan id.
+    /// Their runs count as the forced plan running.
     /// </summary>
     public IReadOnlyList<ForcedPlanOtherPlan> VariantPlans => Variants ?? Array.Empty<ForcedPlanOtherPlan>();
 }
@@ -98,43 +94,49 @@ public sealed record ForcedPlanFact(
 public sealed record ForcedPlanCapture(string DatabaseName, DateTime NewestCapture, int ForcedPlanCount);
 
 /// <summary>What <see cref="DarlingForcedPlanStateReader.ReadAsync"/> found.</summary>
-/// <param name="Plans">One entry per force, a plan in its database's newest capture or a REMOVED one.</param>
-/// <param name="Captures">Each database that has a marker row in the window, with its own newest capture.</param>
-/// <param name="StatsFloor">The oldest Query Store stats row in the span the states were read over; null when there is none.</param>
-/// <param name="StatsComplete">False when the stored stats start after the oldest time a state is measured from, or hold nothing in the span: a
-/// NOT_EXERCISED state is then a statement about what the store holds, not about the server.</param>
-/// <param name="ReadCapped">The window holds more forces than <see cref="DarlingForcedPlanStateReader.MaxForces"/> and the read left some out: failing forces
-/// first, then the other forces of each database's newest capture, then the removed ones, each in database and plan order.</param>
+/// <param name="Plans">One entry per force in its database's newest capture or REMOVED, with its runs evidence (#12395, #12554).
+/// With a <see cref="ForcedPlanPage"/>, only the page: FAILING first, then newest capture, then REMOVED.</param>
+/// <param name="Captures">Each database with a marker row in the window, with its newest capture.</param>
+/// <param name="StatsFloor">The oldest Query Store stats row in the span read, or null.</param>
+/// <param name="StatsComplete">False when stored stats start after the oldest time measured from, or are empty, so
+/// NOT_EXERCISED describes the store, not the server.</param>
+/// <param name="ReadCapped">The window holds more than <see cref="DarlingForcedPlanStateReader.MaxForces"/> forces
+/// (failing ones are kept first).</param>
+/// <param name="TotalForces">Every force the read holds, from the capture rows (#12395). Equals <c>Plans.Count</c> with no page.</param>
+/// <param name="FailingForces">Every FAILING force (failure count or reason in the newest capture), not just the page (#12395).</param>
+/// <param name="RemovedForces">Every REMOVED force (absent from the newest capture), not just the page (#12395).</param>
 public sealed record ForcedPlanRead(
     IReadOnlyList<ForcedPlanFact> Plans,
     IReadOnlyList<ForcedPlanCapture> Captures,
     DateTime? StatsFloor,
     bool StatsComplete,
-    bool ReadCapped = false);
+    bool ReadCapped = false,
+    int TotalForces = -1,
+    int FailingForces = -1,
+    int RemovedForces = -1)
+{
+    /// <summary>The forces the read holds: <see cref="TotalForces"/>, or the listed forces when the read was not paged.</summary>
+    public int ForceCount => TotalForces < 0 ? Plans.Count : TotalForces;
+}
 
 /// <summary>
-/// #5632 step 1b: whether each Query Store force works, from <c>collect.query_store_forced_plans</c> (V195, the collector's
-/// per-database marker row plus one row per forced plan, every pass) and the per-plan <c>query_store_stats</c> rows.
-///
-/// <para><b>The newest capture of a database</b> is the newest marker row (<c>plan_id</c> NULL) inside the window, per database, so a
-/// database whose last capture is older than another's is judged against its own. A force is REMOVED when an earlier capture of
-/// that database showed it and the newest one does not.</para>
-///
-/// <para><b>First seen.</b> The first capture of the CURRENT run of captures that show the force (a force removed and set again
-/// starts a new run). Query Store keeps no force time, so the real force can be up to one collector pass earlier (five minutes by
-/// default). A caller that knows the real time passes it as <c>forcedAt</c>, and it replaces first seen.</para>
-///
-/// <para><b>Access.</b> Both table reads are bounded by <c>server_id</c> and the window on <c>collection_time</c>
-/// (<c>idx_query_store_forced_plans_time</c>). The stats read starts from the forced plans' own queries (an inner join on
-/// database and query_id, so it takes <c>idx_query_store_stats_server_db_query_plan_time</c>) and is bounded below by the
-/// plan's own since time and by the earliest of them as one constant, so the plan leaves out the chunks before it; never the whole table.</para>
-///
-/// <para><b>Variants and plan guides come from the stored plans (#6221).</b> The collector reads no plan XML on the monitored server. When a
-/// force's runs moved to a LATER plan id of the same query, this reads that plan's stored XML (the plan map, then <c>query_plan_dim</c>: two
-/// index lookups a plan) and looks for <c>UsePlan="1"</c>: with no <c>PlanGuideName</c> it is a variant and counts as the force running, with
-/// one it is another plan and the guide is named. Only the later plans that ran in the window are read, at most <see cref="MaxStoredPlanChecks"/>
-/// plans a read. A later plan with no stored XML, and a plan past that bound, make the force
-/// <see cref="ForcedPlanState.UnknownPlanNotCollected"/> with a reason, never IGNORED.</para>
+/// #12395, #12554: a page of the force list, cut BEFORE the runs evidence is read. Order: FAILING, then forces in the newest capture, then REMOVED,
+/// then database, plan id and query id, all from capture rows (<see cref="DarlingForcedPlanStateReader.Classify"/>). States that need the runs
+/// evidence are not ranked among themselves: they are known only for the page's forces.
+/// </summary>
+public readonly record struct ForcedPlanPage(int Offset, int Limit);
+
+/// <summary>
+/// #5632: whether each Query Store force works, from <c>collect.query_store_forced_plans</c> (V195, a marker row per
+/// database plus one row per forced plan, every pass) and the per-plan <c>query_store_stats</c> rows.
+/// <para>A database's newest capture is its newest marker row (<c>plan_id</c> NULL) in the window. A force is REMOVED when an
+/// earlier capture showed it and the newest does not.</para>
+/// <para>First seen is the first capture of the CURRENT run. Query Store keeps no force time, so the real force can be up to
+/// one pass earlier. A caller's <c>forcedAt</c> replaces it.</para>
+/// <para>Both reads are bounded by <c>server_id</c> and <c>collection_time</c> so the planner leaves out earlier chunks.</para>
+/// <para>#6221: when a force's runs moved to a LATER plan id, that plan's stored XML is checked for <c>UsePlan="1"</c>:
+/// without <c>PlanGuideName</c> it is a variant, with one another plan. With no stored XML, or past
+/// <see cref="MaxStoredPlanChecks"/>, the force is <see cref="ForcedPlanState.UnknownPlanNotCollected"/>, never IGNORED.</para>
 /// </summary>
 public static class DarlingForcedPlanStateReader
 {
@@ -142,16 +144,15 @@ public static class DarlingForcedPlanStateReader
     public const int MaxForces = 2000;
 
     /// <summary>
-    /// The most later plans one read looks up in the store (#6221), busiest first within each force. Past it the plans are not read and their
-    /// force is UNKNOWN_PLAN_NOT_COLLECTED with a reason that says so. A force check reads one query, so it never gets near this; the fleet list
-    /// of a database with hundreds of recompiling forces can.
+    /// The most later plans one read looks up in the store (#6221), busiest first within each force. Past it the force is
+    /// UNKNOWN_PLAN_NOT_COLLECTED with a reason that says so. A single-query check never nears this, a fleet list can.
     /// </summary>
     public const int MaxStoredPlanChecks = 200;
 
     /// <summary>
     /// The stored plan XML of the plans of one database that ran after a force, through the plan map. $1 server, $2 database array, $3 plan_id
-    /// array (parallel). A plan with no map row is absent from the result; a row with NULL XML and NULL gzip is a map row whose content is not
-    /// there (a NULL digest, or a digest whose content is no longer stored). The content is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>).
+    /// array (parallel). A plan with no map row is absent. A row with NULL XML and NULL gzip is a map row whose content is not stored. The
+    /// content is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>).
     /// </summary>
     public static readonly string StoredPlansSql = @"
 WITH t AS (
@@ -180,31 +181,17 @@ JOIN collect.query_store_plan_map AS m
     }
 
     /// <summary>
-    /// The newest collector capture of each force, read from the window, with the row cap given. $1 server, $2 start, $3 end, $4 database filter,
-    /// $5 query_id or NULL, $6 plan_id or NULL (#6560: both narrow the read itself, before the cap, so a force past the cap is still found). The cap cuts the LAST rows of this order: a force that fails (a failure count or
-    /// a reason) in its database's newest capture first, then the other forces of the newest capture, then the removed ones, each by database and plan
-    /// id, so a standing force that needs a person is never what a cap drops. It reads one row past the cap so the caller can tell the read was cut.
-    /// First seen (#6833) comes from one grouped pass over the plan rows (<c>firsts</c>): the earliest row after the force's last absence. A correlated
-    /// per-force minimum scanned every captured row once per force (500 forces over 24 hours of captures took 11 seconds).
-    /// <para>#8570: the capture rows are read once. One grouped pass finds each force's newest row time, its first row time and how many captures
-    /// (marker rows) it was present in; the newest row itself is then probed at that time through <c>idx_query_store_forced_plans_time</c>, not
-    /// picked by sorting every row of the window. A force that was present in every capture from its first row on was never absent after it, so its
-    /// first sighting is its first row: that is every force but the ones with a gap or a removal, and only those go through the absence step (<c>absent</c>,
-    /// <c>firsts</c>) the statement used to run for all of them. The old statement sorted 427,000 rows twice (28 MB and 14 MB to disk) and took 6,800 ms
-    /// on a 24 hour window of 300 forces, against 380 ms.</para>
-    /// <para>#8570 regression (a busy primary with 274 forces: 21 s, against 9 s before): <c>due</c> counted the markers from each force's first row on
-    /// with a correlated COUNT over the <c>markers</c> CTE, which has no index, so each of the forces read every marker of EVERY database (172,800 markers
-    /// of 600 databases, 24 hours at one capture every five minutes: 18 s of the 22 s). The markers are now ranked once per database, so the count is the
-    /// database's marker total less the rank of the marker at the force's first row, a lookup on (database, time). A first row with no marker at its
-    /// time (the collector writes both at one time, so none in practice) keeps the old count as the fallback. The markers are also read only for
-    /// databases that have a force row in the window: a database without a force never reaches <c>bounds</c>, <c>newest</c> or the absence step,
-    /// and a store of hundreds of databases with a handful of forces read and sorted every database's markers for nothing.</para>
-    /// <para>#11774: the last absence (<c>absent</c>) is found without joining the markers to the force rows. <c>presence</c> numbers each database's
-    /// markers newest first (<c>mr</c>) and numbers the markers a gappy force is present at in the same order (<c>i</c>). Present at the markers
-    /// numbered 1, 2, 4 gives i = 1, 2, 3, so the first position where <c>mr</c> differs from <c>i</c> is the newest marker the force missed
-    /// (<c>miss_rank</c>), or one past its last present marker when every position matches, or the newest marker when it is present at none. The
-    /// marker with that number is <c>last_absent</c>. The numbering needs one marker row per database and time, which one collector pass gives
-    /// (each pass takes a later time than the one before it, and a write that fails before its first row is retried whole).</para>
+    /// The newest capture of each force. $1 server, $2 start, $3 end, $4 database filter, $5 query_id or NULL, $6 plan_id or
+    /// NULL (#6560: they narrow before the cap). Order: failing forces of the newest capture, then its others, then removed,
+    /// so the cap never drops a force that needs a person. It reads one row past the cap to detect the cut.
+    /// <para>First seen (#6833) is the earliest row after the force's last absence, found in one grouped pass, not a
+    /// correlated per-force minimum.</para>
+    /// <para>#8570: the capture rows are read once, and only forces with a gap or removal go through <c>absent</c> and
+    /// <c>firsts</c>. <c>due</c> counts markers from the force's first row as the database total less its rank there, falling
+    /// back to a COUNT when no marker has that time, to avoid a per-force COUNT over the unindexed <c>markers</c> CTE.</para>
+    /// <para>#11774: <c>presence</c> numbers each database's markers newest first, and the first position where <c>mr</c>
+    /// differs from the force's <c>i</c> is the newest marker it missed. This needs one marker row per database and time, which
+    /// one collector pass gives.</para>
     /// </summary>
     internal static string ForcesSql(DatabaseFilter databases, int maxForces) => $@"
 WITH plans AS NOT MATERIALIZED (
@@ -281,15 +268,10 @@ ORDER BY CASE WHEN l.collection_time >= n.newest_capture AND (l.force_failure_co
 LIMIT {maxForces + 1}";
 
     /// <summary>
-    /// How many forces each database's newest capture holds, over the whole set (no cap), so <c>captures[].forced_plan_count</c> stays the
-    /// database's real count when the read was cut. $1 server, $2 database array and $3 newest capture array (parallel, the
-    /// <see cref="CapturesSql(DatabaseFilter)"/> rows, so the database filter is already applied), $4 query_id or NULL, $5 plan_id or NULL
-    /// (#6560). A database with no marker in the window has no count either way.
-    /// <para>#8570: a force counts when its newest row of the window is at or after its database's newest marker, which is the same as
-    /// a row at or after that marker existing, so the count reads those rows only and counts distinct plan ids.</para>
-    /// <para>#11774: the rows are matched to each database's newest capture by equality, because one collector pass stamps the marker row and its
-    /// plan rows with one collection_time, and the capture times the caller already read are passed in, so the statement does not find
-    /// the newest markers again. <c>= ANY($3)</c> on the scan bounds the read to the capture times themselves.</para>
+    /// Forces per database in the newest capture, uncapped, so <c>captures[].forced_plan_count</c> stays real when the read was
+    /// cut. $1 server, $2/$3 parallel database and newest capture arrays, $4 query_id or NULL, $5 plan_id or NULL (#6560).
+    /// <para>#11774: rows match the capture by equality, as one collector pass stamps marker and plan rows with one
+    /// collection_time (#8570). <c>= ANY($3)</c> bounds the scan.</para>
     /// </summary>
     public const string CountsSql = @"
 SELECT p.database_name, COUNT(DISTINCT p.plan_id)
@@ -308,14 +290,11 @@ GROUP BY database_name
 ORDER BY database_name";
 
     /// <summary>
-    /// The executions of every plan of each forced plan's query after its since time. $1 server, $2 as_of, then five parallel arrays,
-    /// one element per forced plan: database, query_id, forced plan_id, since (the instant a run counts as after the force) and
-    /// read_from (since clamped to the window, the lower bound of the read), then $8, the earliest read_from. Each target's rows are bounded
-    /// by its own read_from; $8 is the same bound as one constant, so the planner excludes the chunks before it (a join qual alone leaves
-    /// every chunk up to $2 in the scan, compressed ones included). #11774: the two arrays also bound the chunk scan itself, so a compressed chunk
-    /// (segmented by server only) keeps the rows of the forced queries instead of handing every row of the server to the join, which then sorted them
-    /// to disk. The join still pairs each row with its own target, so the rows are the same. The interval dedupe is the history tool's (#1841): the collector stores
-    /// an open interval again every cycle, so only its newest snapshot counts.
+    /// Executions of every plan of each forced plan's query after its since time. $1 server, $2 as_of, then parallel arrays
+    /// (database, query_id, forced plan_id, since, read_from), then $8, the earliest read_from as a constant so the planner
+    /// excludes earlier chunks (a join qual does not). #11774: the arrays also bound the chunk scan, which matters on
+    /// compressed chunks segmented by server only. Only an interval's newest snapshot counts (#1841), as open intervals are
+    /// stored again every cycle.
     /// </summary>
     public static readonly string StatsSql = @"
 WITH t AS (
@@ -347,10 +326,9 @@ GROUP BY target_database, forced_plan_id, plan_id";
 
     /// <summary>
     /// What every plan of one query did in a window that ends at the force (#5632, step 8), with the same interval dedupe as
-    /// <see cref="StatsSql"/>: only the newest stored snapshot of each interval counts, here the newest one collected by the window's end,
-    /// so an interval that was open at the force is counted as it stood at the last collection before it. $1 server, $2 database, $3 query_id,
-    /// $4 window start, $5 window end (both naive UTC, on <c>collection_time</c>). Per plan: executions, execution-weighted CPU and duration
-    /// per execution (microseconds), the largest maximum duration, the start of the earliest interval and the last execution seen.
+    /// <see cref="StatsSql"/>, counted as the interval stood at the last collection by the window's end. $1 server, $2 database, $3 query_id,
+    /// $4 window start, $5 window end (naive UTC, on <c>collection_time</c>). Per plan: executions, execution-weighted CPU and duration per
+    /// execution (microseconds), the largest maximum duration, the start of the earliest interval and the last execution seen.
     /// </summary>
     public static readonly string WindowStatsSql = @"
 WITH d AS (
@@ -428,11 +406,10 @@ LIMIT 50";
     }
 
     /// <summary>
-    /// The state, from the facts alone. REMOVED first (an absent force has no state to speak of), then FAILING (a failure count or a
-    /// reason beats what ran), then IGNORED (another plan of the query ran after the force), WORKING (the forced plan ran, or a variant
-    /// of it did: SQL Server recompiled the force under a new plan id, #6160) and NOT_EXERCISED (nothing ran). A variant is never
+    /// The state, from the facts alone, in this order: REMOVED, FAILING (a failure count or reason beats what ran), IGNORED (another plan of
+    /// the query ran), WORKING (the forced plan or a variant ran, #6160), NOT_EXERCISED (nothing ran). A variant is never
     /// <paramref name="otherPlanRan"/>. A later plan whose XML could not be checked (<paramref name="unknownPlanRan"/>, #6221) is UNKNOWN
-    /// unless a definite other plan ran (IGNORED), whatever the forced plan or a variant did: the unknown plan could be either.
+    /// unless a definite other plan ran, because the unknown plan could be either.
     /// </summary>
     public static ForcedPlanState Classify(bool inNewestCapture, long failureCount, string? failureReason, bool otherPlanRan, bool forcedPlanRan,
         bool variantPlanRan = false, bool unknownPlanRan = false)
@@ -465,9 +442,9 @@ LIMIT 50";
     }
 
     /// <summary>
-    /// Looks up the stored XML of the later plans that ran (#6221): plans of a forced query with a higher plan id than the forced plan, that ran
-    /// after the force, and that no collector row already named a variant. At most <see cref="MaxStoredPlanChecks"/> plans, taken force by force,
-    /// busiest first; a plan not in the result was not looked up. A plan whose XML is not in the store is <see cref="PlanKind.Unknown"/>.
+    /// Looks up the stored XML of the later plans that ran (#6221): plans of a forced query with a higher plan id than the forced plan, that
+    /// ran after the force, and that no collector row already named a variant. At most <see cref="MaxStoredPlanChecks"/> plans, force by
+    /// force, busiest first. A plan whose XML is not in the store is <see cref="PlanKind.Unknown"/>.
     /// </summary>
     private static async Task<Dictionary<(string Database, long Plan), Inspected>> InspectLaterPlansAsync(
         NpgsqlDataSource postgres, int serverId, List<Force> live, Dictionary<(string Database, long ForcedPlan, long Plan), Ran> ran,
@@ -529,25 +506,27 @@ LIMIT 50";
     }
 
     /// <summary>
-    /// Reads the forces of one server in the window <paramref name="start"/> to <paramref name="end"/> (naive UTC), optionally
-    /// narrowed to databases, to one query and to one plan id (<paramref name="planId"/>, a trailing parameter). <paramref name="forcedAt"/> is the seam for a caller that knows when a force was
-    /// placed (key: database and plan_id): the time replaces first seen for that force's IGNORED and WORKING rules.
+    /// Reads the forces of one server in the window (naive UTC), optionally narrowed to databases, one query and one plan id
+    /// (<paramref name="planId"/>, a trailing parameter). <paramref name="forcedAt"/> (key: database and plan_id) is the time a caller knows a
+    /// force was placed, and it replaces first seen for that force's IGNORED and WORKING rules.
     /// </summary>
     public static Task<ForcedPlanRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, long? queryId, DateTime start, DateTime end,
         IReadOnlyDictionary<(string Database, long PlanId), DateTime>? forcedAt = null,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         long? planId = null,
+        ForcedPlanPage? page = null,
         CancellationToken cancellationToken = default) =>
-        ReadAsync(postgres, serverId, databases, queryId, start, end, MaxForces, forcedAt, commandTimeoutSeconds, planId, cancellationToken);
+        ReadAsync(postgres, serverId, databases, queryId, start, end, MaxForces, forcedAt, commandTimeoutSeconds, planId, page, cancellationToken);
 
-    /// <summary><see cref="ReadAsync(NpgsqlDataSource,int,DatabaseFilter,long?,DateTime,DateTime,IReadOnlyDictionary{ValueTuple{string,long},DateTime},int,long?,CancellationToken)"/> with the row cap given (a test lowers it).</summary>
+    /// <summary><see cref="ReadAsync(NpgsqlDataSource,int,DatabaseFilter,long?,DateTime,DateTime,IReadOnlyDictionary{ValueTuple{string,long},DateTime},int,long?,ForcedPlanPage,CancellationToken)"/> with the row cap given (a test lowers it).</summary>
     internal static async Task<ForcedPlanRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, long? queryId, DateTime start, DateTime end,
         int maxForces,
         IReadOnlyDictionary<(string Database, long PlanId), DateTime>? forcedAt = null,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         long? planId = null,
+        ForcedPlanPage? page = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -623,6 +602,23 @@ LIMIT 50";
 
         DateTime SinceOf(Force f) =>
             forcedAt is not null && forcedAt.TryGetValue((f.Database, f.PlanId), out var at) ? at : f.FirstSeen;
+
+        /* #12395: the page is cut from the capture rows alone, before any runs evidence is read. The evidence read, the later-plan XML check and
+           so the state are for the page's forces only, in page order (the stored-plan check budget is spent in that order). The cap above still
+           keeps failing forces first, because it decides which forces the read holds at all. */
+        var totalForces = forces.Count;
+        /* The states the capture rows alone decide, as Classify decides them: REMOVED beats FAILING, so a failure count on a force absent from
+           the newest capture is REMOVED. Rank 0 FAILING, 1 still in the newest capture, 2 REMOVED (#12554). */
+        int Rank(Force f) => !InNewest(f) ? 2 : f.FailureCount > 0 || !string.IsNullOrWhiteSpace(f.FailureReason) ? 0 : 1;
+        var failingForces = forces.Count(f => Rank(f) == 0);
+        var removedForces = forces.Count(f => Rank(f) == 2);
+        if (page is { } slice)
+        {
+            forces = forces
+                .OrderBy(Rank).ThenBy(f => f.Database, StringComparer.Ordinal).ThenBy(f => f.PlanId).ThenBy(f => f.QueryId)
+                .Skip(slice.Offset).Take(slice.Limit)
+                .ToList();
+        }
 
         var live = forces.Where(InNewest).ToList();
         var ran = new Dictionary<(string Database, long ForcedPlan, long Plan), Ran>();
@@ -720,6 +716,6 @@ LIMIT 50";
         var captureList = captures
             .Select(c => new ForcedPlanCapture(c.Database, c.Newest, counts.TryGetValue(c.Database, out var n) ? n : 0))
             .ToList();
-        return new ForcedPlanRead(facts, captureList, floor, complete, readCapped);
+        return new ForcedPlanRead(facts, captureList, floor, complete, readCapped, totalForces, failingForces, removedForces);
     }
 }

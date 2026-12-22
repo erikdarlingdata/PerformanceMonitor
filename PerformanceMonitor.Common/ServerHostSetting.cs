@@ -8,28 +8,21 @@
 
 using System;
 using System.Buffers;
+using System.Globalization;
 using System.Net;
 
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one rule every path that takes a SQL Server host for a NEW or EDITED registration applies to the text (#6352):
-/// the web add and edit routes, the MCP <c>add_servers</c> and <c>edit_server</c> tools, the command-line add, the Darling
-/// Viewer's dialogs and server store, and Lite's dialogs and server manager.
+/// The rule for SQL Server host text in a new or edited registration (#6352), on every path: web, MCP, command line, Viewer and Lite.
 ///
-/// <para>SqlClient reads a protocol prefix at the start of a Data Source (<c>np:</c>, <c>lpc:</c>, <c>admin:</c> and the
-/// like) and a path-looking one (<c>\\host\pipe\...</c>, <c>\host</c>, <c>//host/...</c>) as a named pipe, shared
-/// memory or a dedicated admin connection instead of TCP. A named pipe is opened over SMB with the Windows credentials
-/// of the process that connects, even for a registration that uses SQL authentication. So a host is refused when it
-/// starts with <c>\</c> or <c>/</c>, or with letters followed by <c>:</c>, except <c>tcp:</c>, which only
-/// names the protocol the connection uses anyway and which existing registrations may carry. An IPv6 literal is
-/// not a prefix (<c>fe80::1</c>, <c>2001:db8::1</c>, <c>::1</c>, and <c>abcd::1</c>, whose first word is all letters):
-/// text that parses as an IP address is allowed as it is. Plain names, <c>host,port</c>, <c>host\instance</c>,
-/// listener names and IPv4 literals pass.</para>
+/// <para>SqlClient reads a protocol prefix (<c>np:</c>, <c>lpc:</c>, <c>admin:</c>) or a path-like host (<c>\\host\pipe\...</c>) as a named
+/// pipe, shared memory or DAC, and a named pipe opens over SMB with the process's Windows credentials even for SQL
+/// authentication. So a host is refused
+/// when it starts with <c>\</c>, <c>/</c> or letters and <c>:</c>, except <c>tcp:</c>. Text that parses as an IP address is allowed
+/// (IPv6).</para>
 ///
-/// <para>Existing rows are never rewritten, and collecting from an existing registration is not blocked: callers apply
-/// this to what a person types into a new or changed host field. #6254's replica field can call <see cref="Refusal"/>
-/// too.</para>
+/// <para>Existing rows are never rewritten and stay collected.</para>
 /// </summary>
 public static class ServerHostSetting
 {
@@ -38,9 +31,9 @@ public static class ServerHostSetting
     private static readonly SearchValues<char> HostTailChars = SearchValues.Create("\\,");
 
     /// <summary>
-    /// Null when <paramref name="host"/> may be saved as a SQL Server host; otherwise the plain sentence to refuse
-    /// with, naming the value and the reason. Null or blank text is not this rule's business (callers refuse a
-    /// missing host themselves), so it returns null.
+    /// Null when <paramref name="host"/> may be saved as a SQL Server host, otherwise the plain sentence to refuse
+    /// with, naming the value and the reason. Null or blank text returns null (callers refuse a missing host
+    /// themselves).
     /// </summary>
     public static string? Refusal(string? host)
     {
@@ -107,6 +100,49 @@ public static class ServerHostSetting
     private static bool IsBidiControl(char c) =>
         c == '\u061C' || c == '\u200E' || c == '\u200F' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069');
 
+    /// <summary>
+    /// One SQL Server engine endpoint as a comparison key, with spellings folded together (#6281, #12630): case, a trailing
+    /// dot, a <c>tcp:</c> prefix, <c>host,port</c> (the port is taken from it when <paramref name="port"/> is 0),
+    /// <c>host\MSSQLSERVER</c> and the default port 1433. Another port or a named instance stays a different key.
+    /// </summary>
+    public static string SqlMachineKey(string host, int port = 0)
+    {
+        var name = host.Trim();
+        var instance = "";
+        if (name.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name.Substring(4).TrimStart();
+        }
+
+        var comma = name.LastIndexOf(',');
+        if (comma >= 0
+            && int.TryParse(name.Substring(comma + 1).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var spelled)
+            && spelled is > 0 and <= 65535)
+        {
+            port = port > 0 ? port : spelled;
+            name = name.Substring(0, comma);
+        }
+
+        var slash = name.IndexOf('\\');
+        if (slash >= 0)
+        {
+            instance = name.Substring(slash + 1).Trim();
+            name = name.Substring(0, slash);
+            if (string.Equals(instance, "MSSQLSERVER", StringComparison.OrdinalIgnoreCase))
+            {
+                instance = "";
+            }
+        }
+
+        name = name.Trim().TrimEnd('.');
+        if (port <= 0 && instance.Length == 0)
+        {
+            port = 1433;
+        }
+
+        return string.Create(CultureInfo.InvariantCulture, $"{name.ToLowerInvariant()}\\{instance.ToLowerInvariant()}|{port}");
+    }
+
     private static string Message(string host, string why)
     {
         /* The host is echoed into log lines and error text: control characters (CR/LF would forge a log line) and
@@ -138,23 +174,13 @@ public static class ServerHostSetting
     static ServerHostSetting() => AppContext.SetSwitch(IgnoreServerProvidedFailoverPartnerSwitch, true);
 
     /// <summary>
-    /// The Data Source to hand SqlClient for a connection to a MONITORED SQL Server (#6352): the host with <c>tcp:</c>
-    /// in front, so the connection is TCP and never falls back to a named pipe.
+    /// The Data Source for every SqlClient connection to a monitored server: the host with <c>tcp:</c> in front (#6352). Without it
+    /// SqlClient falls back to a named pipe, which sends the process's Windows credentials over SMB even for SQL
+    /// authentication. The stored host is not rewritten.
     ///
-    /// <para>With no protocol prefix and no port, Microsoft.Data.SqlClient tries TCP and, when that fails, a named pipe
-    /// (measured on 7.1.1: for <c>192.0.2.1</c> it opened 1433, then 445). A named pipe is opened over SMB with the
-    /// Windows credentials of the process, even for a registration that uses SQL authentication, so a host with 1433
-    /// closed would still receive them. <c>tcp:</c> opens only the TCP port. Every place that builds a SqlClient
-    /// connection to a monitored server takes its Data Source from here. The stored host is never rewritten: the prefix is
-    /// added only when the connection string is built.</para>
-    ///
-    /// <para>Two kinds of host are returned as typed. One that already starts with a protocol prefix (<c>tcp:</c>,
-    /// <c>np:</c>, <c>lpc:</c>, <c>admin:</c>, any letters followed by <c>:</c>, or a leading slash), matched the way
-    /// <see cref="Refusal"/> matches them: an existing row with an explicit protocol keeps working as it does today, and a new
-    /// one cannot be saved because <see cref="Refusal"/> refuses it. And a host on this machine, which cannot send
-    /// credentials off the machine and which should keep reaching a local instance over shared memory, where TCP is off by
-    /// default (Developer and Express): <c>(localdb)\...</c>, <c>.</c>, <c>(local)</c>, <c>localhost</c>, <c>127.0.0.1</c>,
-    /// <c>::1</c> and this machine's own name, each with or without <c>\instance</c> or <c>,port</c>, in any case.</para>
+    /// <para>Returned as typed: a host with a protocol prefix (matched as <see cref="Refusal"/> matches), and a local-machine host, which
+    /// keeps shared memory (TCP is off by default on Developer and Express) and cannot send credentials off the
+    /// machine.</para>
     /// </summary>
     public static string TcpDataSource(string host)
     {

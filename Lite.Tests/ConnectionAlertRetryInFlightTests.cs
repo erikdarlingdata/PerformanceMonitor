@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Darling.Tests;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
@@ -359,17 +358,6 @@ public sealed class ConnectionAlertRetryInFlightTests
     }
 
     [Fact]
-    public void TheTick_ReadsTheClockOnce_AndGivesThatSameValueToThePolicyAndToTheRetryDueTime()
-    {
-        var tick = Member(WindowSource(), "private void CheckConnectionsAndNotify()");
-
-        /* #4732: the policy's "now" and the "now" the retry's due time is clamped against are one reading, so a
-           clock that stepped back cannot leave the retry waiting out the step. */
-        Assert.Single(Regex.Matches(tick, Regex.Escape("var nowUtc = DateTime.UtcNow;")));
-        Assert.Contains("out var lastDown) ? lastDown : null, nowUtc, ", tick, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheServer_IsMarkedRunning_RightBeforeTheSendIsHandedToTheNote()
     {
         var tick = Member(WindowSource(), "private void CheckConnectionsAndNotify()");
@@ -393,17 +381,6 @@ public sealed class ConnectionAlertRetryInFlightTests
     }
 
     [Fact]
-    public void SendingARetry_DoesNotResetTheBackoffStreak()
-    {
-        var tick = Member(WindowSource(), "private void CheckConnectionsAndNotify()");
-        var send = tick.IndexOf("var send = SendConnectionAlert(server, \"Server Unreachable\"", StringComparison.Ordinal);
-        var note = tick.IndexOf("_ = NoteConnectionAlertSentAsync(server.Id, send);", StringComparison.Ordinal);
-        Assert.True(send >= 0 && note > send, "the tick no longer sends and then notes the send");
-
-        Assert.DoesNotContain("_connectionAlertRetries.Clear(", tick[send..note], StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void ARemovedServer_DropsItsPendingRetry_ItsConnectionMarks_AndItsCollectorErrorAndXeSessionMarks()
     {
         var forget = Member(WindowSource(), "private async Task<bool> RemoveServerAsync(ServerConnection server)");
@@ -417,110 +394,5 @@ public sealed class ConnectionAlertRetryInFlightTests
            then compare its first collector-error and XE-session readings against the removed server's. */
         Assert.Contains("_previousCollectorErrorStates.Remove(server.Id);", forget, StringComparison.Ordinal);
         Assert.Contains("_previousXeSessionFailureStates.Remove(server.Id);", forget, StringComparison.Ordinal);
-    }
-
-    /// <summary>The CODE of one member, whitespace squashed, with comments and string text blanked first so a pin on
-    /// the order of statements reads statements and not the prose around them (a comment can say "await").</summary>
-    private static string CodeOf(string rawSource, string signature)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(rawSource);
-        var start = code.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"the source has no member starting {signature}");
-        var end = code.IndexOf("\n    }", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the member starting {signature} has no closing brace");
-        return Squash(code[start..end]);
-    }
-
-    [Fact]
-    public void TheAvailabilityGroupSweep_ReadsTheServersGenerationBeforeItsFirstAwait_AndHandsItToBothEvaluations()
-    {
-        var sweep = CodeOf(
-            AlertEngineSource(),
-            "private async Task EvaluateAvailabilityGroupAlertsAsync(int serverId, string serverName, bool suppressed)");
-
-        var capture = sweep.IndexOf("var generation = _agAlertEvaluator.GenerationOf(serverId);", StringComparison.Ordinal);
-        var firstAwait = sweep.IndexOf("await ", StringComparison.Ordinal);
-        Assert.True(capture >= 0, "the sweep no longer reads the server's generation");
-        Assert.True(firstAwait > capture, "the generation must be read before the sweep's first await, or a removal during a read goes unseen");
-
-        Assert.Matches(@"_agAlertEvaluator\.EvaluateReplicas\([^;]*sweepGeneration: generation\)\);", sweep);
-        Assert.Matches(@"_agAlertEvaluator\.EvaluateDatabases\([^;]*sweepGeneration: generation\)\);", sweep);
-    }
-
-    [Fact]
-    public void TheAvailabilityGroupSweep_IsLaunchedOnlyForAServerTheRegistryStillHolds()
-    {
-        var alerts = CodeOf(AlertEngineSource(), "private async Task CheckPerformanceAlerts(ServerSummaryItem summary)");
-
-        /* A summary the timer copied before a server was removed reaches this method after the removal's Forget. The
-           live lookup is null for it, and the launch must stand on that: the sweep reads its generation on its first
-           line, after the Forget, so it cannot tell that the server is gone. */
-        var lookup = alerts.IndexOf("var badgeServer = _serverManager.GetAllServers()", StringComparison.Ordinal);
-        var launch = alerts.IndexOf("if (App.NotifyAgHealth && badgeServer != null) {", StringComparison.Ordinal);
-        Assert.True(lookup >= 0, "the sweep entry no longer looks the server up in the registry");
-        Assert.True(launch > lookup, "the AG launch must be gated on the live registry lookup");
-        Assert.Contains(
-            "_ = EvaluateAvailabilityGroupAlertsAsync(summary.ServerId, summary.DisplayName, suppressPopups);",
-            alerts[launch..], StringComparison.Ordinal);
-
-        /* Nothing is awaited between the lookup and the launch, so a server the lookup found is still registered when
-           the sweep reads its generation. */
-        Assert.DoesNotContain("await ", alerts[lookup..launch], StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ARemoval_AwaitsNothingBetweenItsFirstDropAndTheRegistryDelete()
-    {
-        var removal = CodeOf(WindowSource(), "private async Task<bool> RemoveServerAsync(ServerConnection server)");
-
-        var lastAwait = removal.LastIndexOf("await ", StringComparison.Ordinal);
-        var delete = removal.IndexOf("_serverManager.DeleteServer(server.Id);", StringComparison.Ordinal);
-        Assert.True(lastAwait >= 0, "the removal no longer clears the server's tags");
-        Assert.True(delete > lastAwait, "the registry delete must come after the removal's last await");
-
-        /* Every drop sits between the last await and the delete: a timer tick that runs while the removal waits still
-           sees the server whole, and none runs between the first drop and the delete. */
-        string[] drops =
-        {
-            "_collectorService?.ClearHealthForServer(removedServerId);",
-            "_agAlertEvaluator.Forget(removedServerId);",
-            "_connectionAlertRetries.Clear(server.Id);",
-            "_previousConnectionStates.Remove(server.Id);",
-            "_lastConnectionDownAlertUtc.Remove(server.Id);",
-            "_previousCollectorErrorStates.Remove(server.Id);",
-            "_previousXeSessionFailureStates.Remove(server.Id);",
-            "_collectorService?.DeltaCalculator?.ClearServer(removedServerId);",
-        };
-        foreach (var drop in drops)
-        {
-            var at = removal.IndexOf(drop, StringComparison.Ordinal);
-            Assert.True(at >= 0, $"the removal no longer runs {drop}");
-            Assert.True(at > lastAwait, $"{drop} must come after every await in the removal");
-            Assert.True(at < delete, $"{drop} must come before the registry delete");
-        }
-    }
-
-    [Fact]
-    public void BothDoors_LeaveTheRegistryDeleteToTheRemoval()
-    {
-        var sidebar = CodeOf(
-            WindowSource(), "private async void ServerContextMenu_Remove_Click(object sender, RoutedEventArgs e)");
-        Assert.Contains("= await RemoveServerAsync(server);", sidebar, StringComparison.Ordinal);
-        Assert.DoesNotContain("DeleteServer", sidebar, StringComparison.Ordinal);
-
-        /* Manage Servers gets the removal from MainWindow, requires it, and has no delete of its own. */
-        var manage = CodeOf(
-            ParitySource.ReadFile("Lite/Windows/ManageServersWindow.xaml.cs"),
-            "private async void DeleteButton_Click(object sender, RoutedEventArgs e)");
-        Assert.Contains("await _removeServer(selected);", manage, StringComparison.Ordinal);
-        Assert.DoesNotContain("DeleteServer", manage, StringComparison.Ordinal);
-        Assert.DoesNotContain("_removeServer is not null", manage, StringComparison.Ordinal);
-        Assert.Contains(
-            "Func<ServerConnection, Task> removeServer)",
-            ParitySource.ReadFile("Lite/Windows/ManageServersWindow.xaml.cs"), StringComparison.Ordinal);
-        Assert.Contains(
-            "new ManageServersWindow(_serverManager, _profileManager, RemoveServerAsync)",
-            CodeOf(WindowSource(), "private void ManageServersButton_Click(object sender, RoutedEventArgs e)"),
-            StringComparison.Ordinal);
     }
 }

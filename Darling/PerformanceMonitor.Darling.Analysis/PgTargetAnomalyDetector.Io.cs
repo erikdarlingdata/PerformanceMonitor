@@ -21,29 +21,15 @@ public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
     /// The window's ms per data-file read per FIFTEEN-MINUTE sample: the per-identity reset-aware difference of
-    /// <c>pg_io_stats</c> (<c>object_type = 'relation'</c>, every backend and context) at the quarter-hour grain —
-    /// the last counter value of each identity in each sample, differenced against the previous sample's, clamped
-    /// at 0, summed over identities — then peak, average and count over the samples that clear the reads floor,
-    /// plus the peak sample and the reads behind it. The same quantity, at the same grain and under the same floor,
-    /// as the <c>pg_io_read_latency</c> baseline arm (<c>PgTargetBaselineProvider.Io.cs</c>), so the number a
-    /// sample is judged against is the number the buckets were built from; the calibration read (§B1) distributed
-    /// the same quotient at the hour grain, and a ratio of two sums is the same ratio over any partition of the
-    /// same rows.
-    ///
-    /// <para><b>Why the quarter-hour (#3691 between waves).</b> Lane 11 shipped the hour: one sample per hour-of-week
-    /// bucket per week, four or five in 30 days, under <c>BaselineMath.RestoreThreshold</c> — so every I/O anomaly
-    /// was judged against the hour-of-day collapse. Four samples an hour restores the hour-of-week tier, and the
-    /// detector reads the grain the baseline is built at or the comparison is apples to oranges. A one-minute
-    /// ms-per-read on a server doing a few hundred reads a minute is a quotient over a handful of operations; at
-    /// the quarter-hour the quotient stabilises and the reads floor (<c>PgTargetScorer.IoBaselineBucketMinimumReads</c>,
-    /// the literal 250 below — <c>PgTargetIoTests</c> pins them equal) has a population to apply to. A sample under
-    /// the floor is not rated, on either side of the comparison.</para>
-    ///
-    /// <para><c>MAX(counter)</c> per sample is the per-identity last value — a cumulative counter is monotone within
-    /// one <c>stats_reset</c> epoch, and a reset inside the sample makes the next difference negative, where
-    /// <c>GREATEST(raw, 0)</c> drops it — the shape the calibration read validated. With timing off every
-    /// <c>read_time_ms</c> delta is 0, the quotient is 0 and the peak sits under the floor: the detector is silent
-    /// where the regular fact says <c>unavailable</c>, never "0 ms, 20σ below normal".</para>
+    /// <c>pg_io_stats</c> (<c>object_type = 'relation'</c>), then peak, average and count over the samples clearing the reads
+    /// floor. Same quantity, grain and floor as the <c>pg_io_read_latency</c> baseline arm
+    /// (<c>PgTargetBaselineProvider.Io.cs</c>).
+    /// <para>Quarter-hour, not hour (#3691): one sample per hour-of-week bucket per week is too few for
+    /// <c>BaselineMath.RestoreThreshold</c>, so anomalies would be judged against the hour-of-day collapse. The floor is
+    /// <c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, the literal 250 below, pinned equal by <c>PgTargetIoTests</c>.</para>
+    /// <para><c>MAX(counter)</c> per sample is the identity's last value, as a counter is monotone within one
+    /// <c>stats_reset</c> epoch, and a reset makes the next difference negative, which <c>GREATEST(raw, 0)</c> drops. With
+    /// timing off every delta is 0, so the detector is silent where the regular fact says <c>unavailable</c>.</para>
     /// </summary>
     public const string IoLatencyWindowSql = @"
 WITH sampled AS (
@@ -97,25 +83,15 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_IO_LATENCY</c>: the window's peak quarter-hour read latency (ms per read, from <c>pg_io_stats</c>) against the <c>pg_io_read_latency</c> bucket — the z-score shape <c>DetectSessionAnomalies</c> takes, graded by the shared deviation ramp (registered in <c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>).
-    /// <para>/* filled by lane 11 of #3691 (design §2a, the I/O analogue). The body copies the five v1 detectors in
-    /// the root file: its own <c>try</c> / <c>catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex,
-    /// context.CancellationToken))</c> fence, the bucket through <see cref="Baselines"/>, the window read
-    /// <see cref="IoLatencyWindowSql"/> over the collector table, <c>CommandTimeout =
-    /// DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c> (through <c>WindowCommand</c>), the token on every
-    /// call, and <c>AnomalyGate</c>'s metadata. */</para>
-    ///
-    /// <para><b>The gate's two bars, both measured.</b> <see cref="AnomalyThresholds.PgIoLatencyFloorMs"/> (2 ms) is
-    /// the magnitude ceiling on the trusted path — under it a deviation is fast storage's jitter — and
-    /// <see cref="AnomalyThresholds.PgIoLatencyFallbackMs"/> (20 ms) is the bar on an untrustworthy bucket, sitting
-    /// between the regular fact's WARNING and CRITICAL so a young store's anomaly is never a finding the fact did
-    /// not already make. The fact therefore carries <c>threshold_lineage = 1</c>, overriding the lane-9 helper's
-    /// unmeasured stamp: these bars were read off the fleet (measurements-3691.md §B1, 2026-09-19) and the
-    /// population is named in <c>PgTargetScorer.Io.cs</c>.</para>
-    ///
-    /// <para><b>Folds into <c>PG_IO_READ_LATENCY_MS</c></b> (<c>PgTargetFactKeys.AnomalyToFamilies</c>) and is that
-    /// fact's first corroborator (<c>PgTargetScorer.Io.cs</c> amplifiers); it has no amplifier arm of its own — the
-    /// impact lives in the parent, which is never capped.</para>
+    /// <c>ANOMALY_PG_IO_LATENCY</c>: the window's peak quarter-hour read latency (from <c>pg_io_stats</c>) against the
+    /// <c>pg_io_read_latency</c> bucket, graded by the shared deviation ramp (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>).
+    /// <para><see cref="AnomalyThresholds.PgIoLatencyFloorMs"/> is the magnitude bar on the trusted path (under it a
+    /// deviation is fast storage's jitter). <see cref="AnomalyThresholds.PgIoLatencyFallbackMs"/> is the bar on an
+    /// untrustworthy bucket, between the regular fact's WARNING and CRITICAL, so a young store's anomaly is never a finding
+    /// the fact did not make. The fact carries <c>threshold_lineage = 1</c> (measured bars, #3691), overriding the helper's
+    /// unmeasured stamp.</para>
+    /// <para>Folds into <c>PG_IO_READ_LATENCY_MS</c> (<c>PgTargetFactKeys.AnomalyToFamilies</c>) as its first corroborator,
+    /// with no amplifier arm of its own: the impact lives in the parent, which is never capped.</para>
     /// </summary>
     private async partial Task DetectIoAnomalies(AnalysisContext context, List<Fact> anomalies)
     {

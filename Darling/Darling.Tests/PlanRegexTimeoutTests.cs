@@ -465,6 +465,7 @@ public sealed class PlanRegexTimeoutTests
             NodeId = 0,
             PhysicalOp = "Table Scan",
             LogicalOp = "Table Scan",
+            SchemaName = "dbo",
             ObjectName = "dbo.t",
             Predicate = predicate
         };

@@ -15,16 +15,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Configuration tab's four latest-snapshot reads (W1g viewer copy-parity) — Lite's
-/// <c>LocalDataService.Config.cs</c> ported byte-for-byte to Postgres. Each read pulls the most
-/// recent capture for one server via <c>capture_time = (SELECT MAX(capture_time) ...)</c> against
-/// the config passthrough views (<c>v_server_config</c> / <c>v_database_config</c> /
-/// <c>v_database_scoped_config</c> / <c>v_trace_flags</c>, all V4/V5 twins of Lite's DuckDB views).
-/// The SELECT column lists — and the database-config reader's incrementing-ordinal mapping — stay
-/// identical to Lite so the 28-column database-config grid binds the same properties.
-/// Only <c>server_id</c> ($1) is parameterized; there is no timestamp parameter (the snapshot is
-/// chosen in SQL), so no naive-UTC handling is needed here. The row classes port as-is from Lite
-/// (the display properties are pure C#), so the copied XAML column bindings resolve unchanged.
+/// The Configuration tab's latest-snapshot reads, ported from Lite's <c>LocalDataService.Config.cs</c>, each the newest
+/// capture per server. Column lists and reader ordinals match Lite so the grid binds the same properties.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -80,15 +72,11 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #3999: anchored on the trace_flags collector's newest SUCCESSFUL run, not the newest row. A capture
-    /// that finds every flag off writes ZERO rows (<c>DBCC TRACESTATUS(-1)</c> only lists flags that are ON),
-    /// so a plain <c>capture_time = MAX(capture_time)</c> falls back to an older capture that still had a
-    /// flag on. The second <c>AND</c> decides on the ROW COUNT of the newest SUCCESS this collector logged
-    /// in <c>v_collection_log</c>: every capture writes the full list of flags that are on, so 0 rows means
-    /// every flag was off and the read reports none. Not on timestamps: the service stamps collection_log at
-    /// a run's END, after its capture rows, so "newest success is newer than the newest capture" holds after
-    /// every ordinary run and would hide every enabled flag. No SUCCESS row, or a NULL count, keeps the
-    /// pre-fix reading. <c>DarlingCurrentConfigReader.TraceFlagsSql</c> and Lite's twin carry the same test.
+    /// #3999: anchored on the collector's newest successful run. A capture with every flag off writes zero rows
+    /// (<c>DBCC TRACESTATUS(-1)</c> lists only ON flags), so <c>MAX(capture_time)</c> alone would show an older capture. A
+    /// newest SUCCESS in <c>v_collection_log</c> with 0 rows means all off (timestamps can't decide: the log is stamped at
+    /// run end). No SUCCESS or a NULL count falls back to the newest capture.
+    /// <c>DarlingCurrentConfigReader.TraceFlagsSql</c> and Lite's twin carry the same test.
     /// </summary>
     public const string TraceFlagsSql = """
         SELECT trace_flag, status, is_global, is_session, capture_time
@@ -208,9 +196,9 @@ public sealed partial class ViewerDataService
 
 
     /// <summary>
-    /// #8576: the interval in minutes the <c>query_store_health</c> collector runs at on this server (the server's schedule row, else the
-    /// fleet row, else the shipped one), which the Query Store grid's Collected cell judges a row's age by. Zero when it cannot be read: the
-    /// grid then shows no age cue rather than failing.
+    /// #8576: the interval in minutes the <c>query_store_health</c> collector runs at on this server (server row, else fleet row,
+    /// else shipped), which the Query Store grid's Collected cell judges a row's age by. Zero when it cannot be read, and the
+    /// grid then shows no age cue.
     /// </summary>
     public async Task<int> GetQueryStoreHealthIntervalMinutesAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -369,23 +357,11 @@ public class DatabaseConfigRow
 
 
 /// <summary>
-/// One database's Query Store health row (#2319) — the latest collected
-/// sys.database_query_store_options snapshot. <see cref="StateDisplay"/> folds the classic silent
-/// failure into one glanceable cell: actual and desired agreeing shows one state; disagreeing shows
-/// both, because desired READ_WRITE with actual READ_ONLY is precisely the condition this collector
-/// exists to surface. <see cref="ReadonlyReasonDisplay"/> decodes the bitmask values an operator
-/// actually meets; unknown bits fall back to the raw number rather than guessing.
-///
-/// <para>V137 (#3796) added the two capture modes as the row's trailing pair. <see cref="QueryCaptureMode"/>
-/// is the one option on this row that names a plan-churn factory: <c>ALL</c> captures every query the engine
-/// compiles, one-off ad hoc statements included, so on an ad hoc workload each distinct text is a new query
-/// with a new plan and the store fills toward its cap; <c>AUTO</c> (the engine default since 2019) skips
-/// insignificant queries; <c>CUSTOM</c> (2019+) is <c>AUTO</c> with operator-set thresholds; <c>NONE</c> stops
-/// capturing new queries. <see cref="WaitStatsCaptureMode"/> <c>ON</c> / <c>OFF</c> is whether per-plan wait
-/// statistics are recorded into every runtime interval. Both are the DMV's <c>*_desc</c> spelling verbatim and
-/// both are nullable, because NULL is a real state here — the row predates the rung, or (wait stats) the engine
-/// is SQL Server 2016, where the column does not exist — and the two <c>*Display</c> properties render it as the
-/// grid's absence glyph rather than as a blank that reads like a value.</para>
+/// One database's latest Query Store health row (#2319). <see cref="StateDisplay"/> shows both states when actual and
+/// desired differ, since desired READ_WRITE with actual READ_ONLY is what this surfaces.
+/// <see cref="ReadonlyReasonDisplay"/> decodes common bitmask values, else the raw number.
+/// <para>V137 (#3796) capture modes are the DMV's <c>*_desc</c> text. <c>ALL</c> capture is a plan-churn factory. NULL
+/// is a real state (an older row, or wait stats on SQL Server 2016) and displays as the absence glyph.</para>
 /// </summary>
 public class QueryStoreHealthRow
 {

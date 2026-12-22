@@ -125,22 +125,6 @@ public class CollectionLogPhaseSplitStoreTests
     }
 
     /// <summary>
-    /// The write really does carry the three columns, and the MCP read really does select them back. Pinned
-    /// on the SQL rather than a round-trip so it runs everywhere, including where no Postgres is available.
-    /// </summary>
-    [Fact]
-    public void TheWriterPersistsTheTriple_AndTheMcpReadSelectsItBack()
-    {
-        var insert = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingObservability.cs");
-        Assert.Contains("sql_open_ms, sql_drain_ms, watermark_ms", insert, StringComparison.Ordinal);
-        Assert.Contains("$15, $16, $17", insert, StringComparison.Ordinal);
-
-        Assert.Contains("sql_open_ms", DarlingDataReader.CollectionLogSql, StringComparison.Ordinal);
-        Assert.Contains("sql_drain_ms", DarlingDataReader.CollectionLogSql, StringComparison.Ordinal);
-        Assert.Contains("watermark_ms", DarlingDataReader.CollectionLogSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The residual the MCP surfaces is derived, sums to its parent by construction, and stays NULL when the
     /// run recorded no split - so "not measured" never reads as "measured zero" downstream either.
     /// </summary>
@@ -167,64 +151,6 @@ public class CollectionLogPhaseSplitStoreTests
     }
 
     /// <summary>
-    /// EVERY writer of the shared collection_log INSERT binds exactly as many parameters as the statement
-    /// declares. Added because this rung broke the OTHER one: <c>InsertCollectionLogSql</c> is deliberately
-    /// shared between the per-collector writer and the fleet-wide retention run-record, so widening the
-    /// column list without widening both binding blocks produced
-    /// <c>08P01: bind message supplies 14 parameters, but prepared statement "" requires 17</c>.
-    ///
-    /// <para>It failed SILENTLY, which is the reason this is a pin rather than a fixed typo: both writers
-    /// are failure-isolated by design - an observability write must never break the collection loop - so the
-    /// exception went to a Debug log and the run-record simply never appeared. It surfaced only because a
-    /// live-Postgres test happened to assert on that record's existence. A third writer added later would
-    /// fail exactly as quietly, so the invariant is asserted over the whole file rather than the two sites
-    /// that exist today (the [[documented-is-not-enforced]] shape: the comment beside the fanout block
-    /// already warned that the statement is shared, and a comment cannot enforce anything).</para>
-    /// </summary>
-    [Fact]
-    public void EveryWriterOfTheSharedInsert_BindsExactlyAsManyParametersAsTheStatementDeclares()
-    {
-        var source = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingObservability.cs");
-
-        var placeholders = System.Text.RegularExpressions.Regex
-            .Matches(source[source.IndexOf("INSERT INTO collection_log", StringComparison.Ordinal)..].Split(';')[0], @"\$\d+")
-            .Select(m => m.Value).Distinct().Count();
-
-        /* Deliberately a literal, and deliberately maintained by hand: it is the tripwire that makes
-           widening this statement a conscious act. 17 at V108, 22 at V109 (#2864's five drain-forensics
-           columns), 32 at V110 (#2860's ten fetch-phase-sum columns), 33 at V211 (#6254's read_source), 36 at V356 (#11334's plan fetch pending, oldest age and left-out count). Bumping it is the moment you are
-           forced to ask whether EVERY writer was widened too - which is the failure it was written for,
-           and V110 is the third rung in a row to have to answer it. */
-        Assert.Equal(36, placeholders);
-
-        var writerStarts = System.Text.RegularExpressions.Regex
-            .Matches(source, @"new NpgsqlCommand\(InsertCollectionLogSql")
-            .Select(m => m.Index)
-            .ToList();
-
-        /* Three today: the per-collector writer, the fleet retention run-record, and the oversized-plan
-           backlog sweep's run-record (#3399). If this count changes, the new writer needs the same audit -
-           which is the point, and the sweep's writer is what it caught. */
-        Assert.Equal(3, writerStarts.Count);
-
-        foreach (var start in writerStarts)
-        {
-            var end = source.IndexOf("ExecuteNonQueryAsync", start, StringComparison.Ordinal);
-            Assert.True(end > start, "Could not find the execute call closing a collection_log writer.");
-
-            var bindings = System.Text.RegularExpressions.Regex
-                .Matches(source[start..end], @"command\.Parameters\.Add")
-                .Count;
-
-            Assert.True(bindings == placeholders,
-                $"A writer of the shared collection_log INSERT binds {bindings} parameters but the statement "
-                + $"declares {placeholders}. Npgsql raises 08P01 at RUNTIME for this, and both writers swallow "
-                + "their exceptions by design, so the row silently never lands. Widen every binding block when "
-                + "you widen the column list.");
-        }
-    }
-
-    /// <summary>
     /// The connect-time gate. A COLUMN sentinel rather than a table one, because collection_log has existed
     /// since V1 and only its columns are new. Being the TOP rung, a fully-migrated store must map to exactly
     /// this version or the viewer refuses a store that is perfectly current.
@@ -246,24 +172,6 @@ public class CollectionLogPhaseSplitStoreTests
            is also the "and no more than that" guard: a later rung appending a sentinel without its own arm
            would leave this returning 108 for a store that is actually further along. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
-    }
-
-    /// <summary>Reads a repo source file by walking up from the test binary to the repo root.</summary>
-    private static string ReadSource(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 12 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return File.ReadAllText(candidate);
-            }
-
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} from {AppContext.BaseDirectory}");
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
     }
 }

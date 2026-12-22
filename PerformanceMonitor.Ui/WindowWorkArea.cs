@@ -14,25 +14,11 @@ using System.Windows.Interop;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// The work area of the monitor a window is actually ON, and the clamp that keeps a growing
-    /// <c>SizeToContent</c> dialog inside it (#1891).
-    ///
-    /// <para><b>Why not <see cref="SystemParameters.WorkArea"/>.</b> That property always reports the PRIMARY
-    /// monitor, whatever monitor the window is on. #1828/#1829 fixed a dialog whose footer grew off the
-    /// bottom of the screen by clamping against it — which is correct on one monitor and wrong on a second
-    /// one that is shorter than the primary, where the dialog is allowed to grow to the primary's height and
-    /// the footer goes off-screen again. Screen-overflow correctness was the whole point of that fix, so the
-    /// remaining hole is closed here rather than left to the common case.</para>
-    ///
-    /// <para><b>Win32 rather than WinForms.</b> <c>System.Windows.Forms.Screen.FromHandle</c> would answer the
-    /// same question, but neither app references WinForms today and turning <c>UseWindowsForms</c> on for one
-    /// lookup drags a second UI framework into both. Two P/Invokes are the lighter dependency, and this
-    /// project already carries Win32 interop (<see cref="Win32ProcessInspector"/>).</para>
-    ///
-    /// <para><b>Fails to the old behaviour, never throws.</b> Before a window is shown it has no HWND, and
-    /// <c>MonitorFromWindow</c> on <see cref="IntPtr.Zero"/> answers about the wrong thing — so every path
-    /// that cannot get a real answer returns <see cref="SystemParameters.WorkArea"/>, which is exactly what
-    /// the code did before this existed. A dialog can therefore only be MORE correct than it was.</para>
+    /// The work area of the monitor a window is on, and the clamp that keeps a growing <c>SizeToContent</c> dialog inside it (#1891).
+    /// <para><see cref="SystemParameters.WorkArea"/> is always the primary monitor's, so clamping against it pushes a dialog's
+    /// footer off a shorter second monitor (#1828, #1829). P/Invoke, not <c>Screen.FromHandle</c>: neither app references WinForms.</para>
+    /// <para>Never throws. A window with no HWND makes <c>MonitorFromWindow</c> answer about the wrong thing, so any path without a
+    /// real answer returns <see cref="SystemParameters.WorkArea"/>.</para>
     /// </summary>
     public static class WindowWorkArea
     {
@@ -64,15 +50,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The work area — screen minus taskbar and appbars — of the monitor <paramref name="window"/> is on,
-        /// in WPF device-independent units, or <see cref="SystemParameters.WorkArea"/> when that cannot be
-        /// determined (no HWND yet, or either Win32 call fails).
-        ///
-        /// <para>The DIP conversion is not optional. <c>GetMonitorInfo</c> answers in PHYSICAL PIXELS while
-        /// <c>Top</c>/<c>MaxHeight</c> are DIPs, so on a 150%-scaled monitor an unconverted 2160-pixel work
-        /// area would let a dialog claim 2160 DIPs = 3240 physical pixels of height. That is a worse bug than
-        /// the one being fixed, which is why the transform comes off the window's OWN
-        /// <see cref="PresentationSource"/> rather than any process-wide DPI.</para>
+        /// The work area of the monitor <paramref name="window"/> is on, in DIPs, or <see cref="SystemParameters.WorkArea"/> when
+        /// unknown (no HWND yet, or a Win32 failure). <c>GetMonitorInfo</c> answers in physical pixels while <c>Top</c> and
+        /// <c>MaxHeight</c> are DIPs, so convert with the window's own <see cref="PresentationSource"/>, not a process-wide DPI.
         /// </summary>
         public static Rect ForWindow(Window window)
         {
@@ -125,13 +105,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Keeps <paramref name="window"/> inside its own monitor's work area: caps its height, and when
-        /// top-anchored <c>SizeToContent</c> growth has pushed the bottom edge past the work area, pulls the
-        /// window up so the footer stays visible.
-        ///
-        /// <para>Shared rather than duplicated in each dialog on purpose — the two Add Server dialogs are
-        /// twins, and Lite/Viewer drift in exactly this kind of window-behaviour detail is the recurring
-        /// complaint. One body means they cannot disagree.</para>
+        /// Keeps <paramref name="window"/> inside its own monitor's work area: caps its height, and when top-anchored
+        /// <c>SizeToContent</c> growth has pushed the bottom edge past the work area, pulls the window up so the footer stays
+        /// visible. Shared by the two Add Server dialogs so they cannot drift.
         /// </summary>
         public static void Clamp(Window window)
         {
@@ -157,16 +133,10 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Where the window's top edge belongs given its height and work area: unchanged while the bottom edge
-        /// fits, otherwise pulled up just enough to fit — and never above the work area's top in either case,
-        /// since a dialog taller than the screen must lose its bottom rather than its title bar and the controls
-        /// under it. The fits case needs the floor too (#9093): <c>CenterOwner</c> places a window by its
-        /// DECLARED height before <see cref="Clamp"/> shrinks <c>MaxHeight</c>, so a window can start above the
-        /// work area and then fit once capped.
-        ///
-        /// <para>Split out from <see cref="Clamp"/> because it is the whole decision and the only part worth
-        /// testing: a WPF <see cref="Window"/> needs an STA thread and an <c>Application</c>, while this is
-        /// arithmetic.</para>
+        /// The window's top edge: unchanged while the bottom fits, else pulled up, never above the work area's top (a too-tall dialog
+        /// must lose its bottom, not its title bar). The floor applies when it fits too (#9093): <c>CenterOwner</c> places by the
+        /// declared height before <see cref="Clamp"/> shrinks <c>MaxHeight</c>. Split from <see cref="Clamp"/> because a WPF
+        /// <see cref="Window"/> needs an STA thread.
         /// </summary>
         internal static double ClampTop(double top, double actualHeight, Rect workArea) =>
             Math.Max(

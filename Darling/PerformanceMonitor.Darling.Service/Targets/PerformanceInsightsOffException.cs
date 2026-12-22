@@ -11,18 +11,14 @@ using System;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// #11768: Performance Insights is turned off on the instance, so the CPU and host-memory collector has nothing to
-/// read. A setup choice on the monitored instance, not a fault of the monitor and not a missing IAM grant.
-///
-/// <para><b>Two producers, one type.</b> <see cref="RdsCpuIngestor"/> raises it before the Performance Insights call when
-/// <c>DescribeDBInstances</c> reports <c>PerformanceInsightsEnabled</c> false for the instance, and when Performance Insights
-/// itself answers with <see cref="IsOffAnswer"/>. The worker records either one under the named setup status the extension
-/// collectors use (<c>EXTENSION_MISSING</c>), with <see cref="Sentence"/> as the stored remedy.</para>
-///
-/// <para><b>Told apart from an IAM refusal by the message.</b> Performance Insights answers an instance that has it off with
-/// <c>NotAuthorizedException</c>, the same type an IAM refusal arrives as, so the type alone says nothing about the cause. The
-/// IAM shapes (<see cref="RdsLogUnavailableException.IsAuthorizationRefusal"/>) name the denied action and the missing policy;
-/// the Performance Insights answer names neither.</para>
+/// #11768: Performance Insights is off on the instance, so the CPU and host-memory collector has nothing to read. A setup choice on the
+/// monitored instance, not a monitor fault or a missing IAM grant.
+/// <para><see cref="RdsCpuIngestor"/> raises it before the Performance Insights call when <c>DescribeDBInstances</c> reports
+/// <c>PerformanceInsightsEnabled</c> false, and when Performance Insights answers with <see cref="IsOffAnswer"/>. The worker records either
+/// under <c>EXTENSION_MISSING</c> with <see cref="Sentence"/> as the remedy.</para>
+/// <para>Performance Insights answers an off instance with <c>NotAuthorizedException</c>, the type an IAM refusal also arrives as, so the
+/// message tells them apart: the IAM shapes (<see cref="RdsLogUnavailableException.IsAuthorizationRefusal"/>) name the denied action and
+/// missing policy, and the Performance Insights answer names neither.</para>
 /// </summary>
 public sealed class PerformanceInsightsOffException : Exception
 {
@@ -40,11 +36,22 @@ public sealed class PerformanceInsightsOffException : Exception
     {
     }
 
+    /// <summary>The sentence for a collector that reads Performance Insights for something other than CPU and host memory (#12055).</summary>
+    public const string WaitsSentence =
+        "Performance Insights is off on this instance. Waits by statement are not collected until it is turned on "
+        + "for the instance (the RDS or Aurora instance setting, which needs no IAM change). Nothing was read this cycle: "
+        + "this is NOT 'there were no waits'.";
+
+    public PerformanceInsightsOffException(string sentence, Exception? innerException)
+        : base(sentence, innerException)
+    {
+    }
+
     /// <summary>
     /// Whether <paramref name="ex"/> is the answer Performance Insights gives for an instance that has it off: its own
-    /// <c>NotAuthorizedException</c> type, with a message that is none of the IAM refusal shapes. Keyed on the type first, as
-    /// <see cref="RdsCpuIngestor.WithCapacityFallbackAsync{T}"/> is, so a throttle, an <c>InternalServiceErrorException</c> or any
-    /// other fault is never read as this state, and an IAM refusal stays a PERMISSIONS outcome.
+    /// <c>NotAuthorizedException</c> type with a message that is none of the IAM refusal shapes. Keyed on the type first, as
+    /// <see cref="RdsCpuIngestor.WithCapacityFallbackAsync{T}"/> is, so a throttle or other fault is never read as this state and an IAM refusal
+    /// stays a PERMISSIONS outcome.
     /// </summary>
     public static bool IsOffAnswer(Exception ex)
     {

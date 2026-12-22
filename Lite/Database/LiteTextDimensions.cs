@@ -13,18 +13,13 @@ using System.Linq;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// The text columns Lite keeps ONCE in a dimension table instead of inline on every collected row (#9241). Query text and plan XML
-/// were about 90 percent of the hot store: DuckDB does not dedup a string across rows (dictionary compression works inside one
-/// segment, and a string of 4,096 bytes or more leaves its whole segment uncompressed), and a collector writes the same cached text
-/// again on every cycle. Mirrors Darling's <c>PayloadDimensions</c> (#1767), including the key.
-///
-/// <para><b>The key is a content digest, <c>unhex(sha256(text))</c>, a 32-byte BLOB computed in DuckDB.</b> Not <c>query_hash</c>,
-/// <c>query_plan_hash</c>, <c>plan_handle</c> or Query Store's <c>query_id</c>: those are shape hashes, or ids Query Store reuses
-/// after a reset, so one key can stand for different text. Not DuckDB's <c>hash()</c> or <c>md5_number</c> either: those are not
-/// collision-safe for a key that stands in for the content.</para>
-///
-/// <para><b>Zero rewrite.</b> The digest columns are added with <c>ADD COLUMN</c> and a row stored before them keeps its inline
-/// text, so every reader coalesces the inline column with the dimension (the <c>vh_</c> views). The inline column is never dropped.</para>
+/// Text columns kept once in a dimension table instead of inline on every row (#9241): DuckDB does not dedup strings across rows,
+/// and repeated query text and plan XML filled most of the hot store. Mirrors Darling's <c>PayloadDimensions</c> (#1767).
+/// <para><b>The key is <c>unhex(sha256(text))</c>, a 32-byte BLOB computed in DuckDB.</b> Not <c>query_hash</c>,
+/// <c>query_plan_hash</c>, <c>plan_handle</c> or Query Store <c>query_id</c> (shape hashes or reused ids), and not <c>hash()</c>
+/// or <c>md5_number</c> (not collision-safe).</para>
+/// <para>Older rows keep inline text, so every reader coalesces it with the dimension (the <c>vh_</c> views).
+/// The inline column is never dropped.</para>
 /// </summary>
 internal static class LiteTextDimensions
 {
@@ -69,8 +64,8 @@ CREATE TABLE IF NOT EXISTS query_text_dim (
 
     /// <summary>
     /// The digest columns as <c>AddMissingColumnsAsync</c> entries. Kept apart from <c>DuckDbInitializer.AddedColumns</c>, which
-    /// follows the payload order shared with Darling's store: these columns exist in Lite only. They run on every start, a fresh
-    /// file included, because the generated table statements do not carry them.
+    /// follows the payload order shared with Darling's store, because these columns exist in Lite only. They run on every start,
+    /// a fresh file included, because the generated table statements do not carry them.
     /// </summary>
     internal static IEnumerable<(int Version, string Table, string Column, string Type)> DigestColumns(int version) =>
         All.Select(d => (version, d.Table, d.DigestColumn, "BLOB")).Distinct();
@@ -79,9 +74,9 @@ CREATE TABLE IF NOT EXISTS query_text_dim (
     internal static string DigestSql(string textExpression) => $"unhex(sha256({textExpression}))";
 
     /// <summary>
-    /// The <c>vh_&lt;table&gt;</c> view: the hot table with every diverted text column resolved through its dimension, and the digest
-    /// columns left out, so the columns' names, types and order equal the table's before the digest columns existed. A row with
-    /// inline text keeps it, which is every row stored before the digest columns, and a NULL text with no digest stays NULL.
+    /// The <c>vh_&lt;table&gt;</c> view: the hot table with every diverted text column resolved through its dimension and the
+    /// digest columns left out, so names, types and order equal the table's. A row with inline text keeps it, and a NULL text
+    /// with no digest stays NULL.
     /// </summary>
     internal static string CreateViewSql(string table)
     {

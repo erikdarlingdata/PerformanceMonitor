@@ -16,12 +16,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One point on a Performance-Trends chart — the viewer copy of Lite's <c>QueryTrendPoint</c>
-/// (LocalDataService.QueryStats.cs). <see cref="Value"/> is the per-second rate the chart plots
-/// (elapsed ms/sec for the duration trends, executions/sec for the execution-count trend);
-/// <see cref="ExecutionCount"/> carries the executions/sec rate the duration trends also compute
-/// (unused by the execution-count trend). CollectionTime is naive UTC — the chart plots it as X
-/// unconverted and draws it in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (#4766).
+/// One point on a Performance Trends chart (Lite's <c>QueryTrendPoint</c>). CollectionTime is naive UTC, drawn in
+/// <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (#4766).
 /// </summary>
 public sealed class QueryTrendPoint
 {
@@ -30,19 +26,14 @@ public sealed class QueryTrendPoint
     public long ExecutionCount { get; set; }
 }
 
-/// <summary>
-/// One routed Performance-Trends series and what it actually covers (#3653): the points, the tier they were
-/// read from, and the coverage description — the MCP trio's <c>DurationTrendResult</c> shape (#3590), so the
-/// chart can SAY what it served the way the tool's payload does (<c>source</c>, <c>effective_start</c>,
-/// <c>window_truncated</c>) rather than plotting four days under an axis that says seven.
-/// </summary>
-/// <param name="Points">The plotted points, oldest first; a NULL-rate row is not among them (see the reader).</param>
-/// <param name="Tier">The tier <see cref="DurationTrendRouting.ResolveTier"/> picked: raw (bucketed, #4234) or the hourly rollup.</param>
-/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back — <see cref="DurationTrendRouting.DescribeCoverage"/>.</param>
-/// <param name="Truncated">True when the series' head sits more than <see cref="DurationTrendRouting.TruncationSlack"/> after the requested start: the tier did not hold the window's head.</param>
-/// <param name="BucketMinutes">The width the raw tier gathered its points at (#4234), or 0 when every point is one collection (every bucket held one, or the tier is hourly).</param>
-/// <param name="StartOlderThanTier">True when the series is truncated AND the requested start is older than the tier that answered keeps (#7416 item 21): the only case the chart may say the earlier part aged out.</param>
-/// <param name="TierKeepsDays">How many days the answering tier keeps, or null when it keeps everything (<see cref="DurationTrendRouting.TierKeepsDays"/>).</param>
+/// <summary>One routed Performance Trends series and what it covers (#3653).</summary>
+/// <param name="Points">The plotted points, oldest first. A NULL-rate row is not among them.</param>
+/// <param name="Tier">The tier <see cref="DurationTrendRouting.ResolveTier"/> picked.</param>
+/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back.</param>
+/// <param name="Truncated">The head is more than <see cref="DurationTrendRouting.TruncationSlack"/> after the requested start.</param>
+/// <param name="BucketMinutes">The raw tier's bucket width (#4234), or 0 when every point is one collection.</param>
+/// <param name="StartOlderThanTier">Truncated and older than the tier keeps (#7416): only then may the chart say it aged out.</param>
+/// <param name="TierKeepsDays">Days the tier keeps, or null for everything (<see cref="DurationTrendRouting.TierKeepsDays"/>).</param>
 public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTier Tier, DateTime EffectiveStartUtc, bool Truncated, int BucketMinutes = 0,
     bool StartOlderThanTier = false, int? TierKeepsDays = null)
 {
@@ -54,24 +45,15 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 }
 
 /// <summary>
-/// The Query Store duration trend and what it actually covers (#3653): the points, the #2736 route that
-/// produced them, and the coverage facts get_query_store_duration_trend publishes beside its points — so the
-/// chart can say what it served the way the tool's payload does. Not a <see cref="QueryTrendSeries"/>, and the
-/// difference is the point: that record's tier is <see cref="RetentionTier"/> (raw or hourly, one relation per
-/// read) because its ladder picks ONE tier; this trend's route is a materialization WATERMARK — the corrected
-/// hourly serves the window below <see cref="QueryStoreTrendRouting.QueryStoreTrendRoute.RawStartUtc"/> and
-/// the raw arms serve from it — so "which tier" is not a question it can answer with one enum value, and
-/// forcing it into one (Hourly for a rollup+raw read) would have the chart lie in the payload's own vocabulary.
+/// The Query Store duration trend and its coverage (#3653). Not a <see cref="QueryTrendSeries"/> because it reads
+/// rollup below a materialization watermark and raw above, which one <see cref="RetentionTier"/> cannot describe (#2736).
 /// </summary>
-/// <param name="Points">The plotted points, oldest first; the window's first united point (NULL rate, #3541 A12) is not among them.</param>
-/// <param name="Route">The #2736 route the read took: raw-only, or the rollup below <c>RawStartUtc</c> and raw from it.</param>
-/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back — <see cref="DurationTrendRouting.DescribeCoverage"/>, the MCP payload's <c>effective_start</c>.</param>
+/// <param name="Points">The plotted points, oldest first. The first united point (NULL rate, #3541) is not among them.</param>
+/// <param name="Route">The route the read took: raw-only, or rollup below <c>RawStartUtc</c> and raw from it.</param>
+/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back.</param>
 /// <param name="UnservedBeforeUtc">
-/// The rollup's materialized floor when it sits ABOVE the requested start — <see cref="QueryStoreTrendRouting.UnservedBefore"/>,
-/// the payload's <c>routing.unserved_before</c> — or null when the route reached the window's start. This, not the
-/// sibling series' <c>Truncated</c>, is what the chart discloses on: a floor above the start is a MEASURED fact
-/// that the head was not served (missing, not zero; <c>--backfill-rollups</c> reaches it), where a late first
-/// point on a route that DID reach the start is a quiet server, which is data and not a defect in the axis.
+/// The rollup's floor when above the requested start (<see cref="QueryStoreTrendRouting.UnservedBefore"/>), else null.
+/// The chart discloses on this, not <c>Truncated</c>, as a late first point can just mean a quiet server.
 /// </param>
 public sealed record QueryStoreTrendSeries(
     List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc)
@@ -115,51 +97,23 @@ public sealed partial class ViewerDataService
        routing.unserved_before since #2736) rides its own series type, QueryStoreTrendSeries. */
 
     /// <summary>
-    /// Query-stats duration trend: elapsed ms/sec + executions/sec per BUCKET —
-    /// <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> over <c>query_stats</c> with the viewer's $4
-    /// database filter (#4234; #3653 A11 before it). Until #4234 this read was the per-collection builder's
-    /// output (the builder's <c>QueryDurationTrendRawSql</c>, since deleted), and a 7-day chart could hold as
-    /// many rows as the window had collections — the issue's measured number for the sibling wait/perfmon
-    /// charts this same fix applied to. The per-collection CTE and its three-state interval (the collection's
-    /// STORED <c>sample_interval_seconds</c>, MAX over its rows, 0 → NULL so a restart pass is unrated, NULL →
-    /// the LAG over <c>collection_time</c> for a pre-V128 collection that never recorded one) are unchanged —
-    /// only the aggregation into buckets is new; the builder's remarks state the rate rule once. The reader
-    /// (<c>ReadBucketedDurationTrendAsync</c>) stamps a bucket at its own <c>first_collection_time</c>, not
-    /// <c>bucket_start</c>, when every bucket the call returned held exactly one collection — the PR #4304
-    /// pattern <see cref="ViewerDataService.WaitTrendsSql"/> established. A static readonly rather than a const
-    /// because the Storage side is a builder (one text with and one without the filter), as for the hourly
-    /// twin below.
+    /// Query-stats duration trend per bucket (<see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/>, #4234), with the
+    /// $4 database filter. The reader stamps a bucket at its own first collection when every bucket held one.
     /// </summary>
     public static readonly string QueryDurationTrendSql =
         DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: true);
 
     /// <summary>
-    /// The hourly-tier twin of <see cref="QueryDurationTrendSql"/> (#3653): the SAME text the MCP reader's
-    /// <c>DarlingTrendReader.QueryDurationTrendHourlySql</c> runs, built by
-    /// <see cref="DurationTrendRouting.QueryDurationTrendHourlySql"/> with the viewer's $4 database filter
-    /// (the rollup groups by <c>database_name</c>, so the #1319 filter survives the routing). Chosen per read
-    /// by <see cref="DurationTrendRouting.ResolveTier"/>; the bucket-width denominator means it has no
-    /// unrated first point. See the builder for the trade it states.
+    /// The hourly-tier twin of <see cref="QueryDurationTrendSql"/> (#3653), with the $4 filter, which the rollup keeps by
+    /// grouping on <c>database_name</c> (#1319).
     /// </summary>
     public static readonly string QueryDurationTrendHourlySql =
         DurationTrendRouting.QueryDurationTrendHourlySql(withDatabaseFilter: true);
 
     /// <summary>
-    /// Procedure-stats duration trend: elapsed ms/sec + executions/sec per BUCKET —
-    /// <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> over <c>procedure_stats</c> with the
-    /// viewer's $4 database filter (#4234). Until #4234 this read was the per-collection builder's output
-    /// (the builder's <c>ProcedureDurationTrendRawSql</c>, itself an alias since #3653, since deleted); see
-    /// <see cref="QueryDurationTrendSql"/> for why the read is bucketed now and what stays the same.
-    ///
-    /// <para>#3540 (V128): the interval is the collection's STORED one where the rows have it — <c>MAX</c>
-    /// over the collection's rows, because a plan first seen in an otherwise steady pass (a TOP (150)
-    /// readmission) carries 0 beside its siblings' real interval and contributes 0 to the sums; MAX is 0
-    /// only when EVERY row was unknowable (a restart), and that 0 becomes NULL through <c>NULLIF</c> so the
-    /// rates are NULL and the reader drops the point rather than rendering 0.00 ms/sec. NULL (a pre-V128
-    /// collection that never recorded one) falls back to the LAG over collection_time this read always
-    /// used, so history renders exactly as it did. No <c>ELSE 0</c>: the first row of a pre-V128 series is
-    /// absent rather than a fabricated 0.0, the same correction V127 made for the wait trends. The rule is
-    /// stated once, on the builder; <see cref="QueryDurationTrendSql"/> reads it the same way.</para>
+    /// Procedure-stats twin of <see cref="QueryDurationTrendSql"/> (#4234). The interval is the collection's <c>MAX</c>
+    /// because a plan readmitted in a steady pass carries 0 beside its siblings' real interval (#3540). A pre-V128
+    /// collection uses the LAG, and its first row is absent, not 0.0.
     /// </summary>
     public static readonly string ProcedureDurationTrendSql =
         DurationTrendRouting.BuildBucketedRawTrendSql("procedure_stats", withDatabaseFilter: true);
@@ -171,47 +125,10 @@ public sealed partial class ViewerDataService
         DurationTrendRouting.ProcedureDurationTrendHourlySql(withDatabaseFilter: true);
 
     /// <summary>
-    /// Query Store duration trend: each interval's work, placed at the time that work RAN.
-    ///
-    /// <para>#1841 tier 2 corrected this, and the fix is a different shape from the other four Query
-    /// Store reads. The three trends above sum per-cycle DELTA columns; Query Store has none, so its
-    /// cumulative per-interval snapshots — re-fetched every cycle while the interval stays open — used to
-    /// make an interval that reached 40 executions charge 10, then 25, then 40 to three successive
-    /// points. Tier 1 deliberately left that in, because dedup ALONE makes this chart worse: it keeps ONE
-    /// row per interval at the collection where the interval closed, and Query Store's default
-    /// INTERVAL_LENGTH_MINUTES is 60 against a 5-minute cadence, so twelve snapshots collapse onto one
-    /// collection_time and a 1-hour window renders a SINGLE point valued 0.</para>
-    ///
-    /// <para>What unlocks it is the x-axis, not the dedup: <c>interval_start_time_utc</c> is the
-    /// interval's own start boundary, converted to UTC AT COLLECTION, so it shares the clock with
-    /// collection_time. (The premise this was blocked on — that the interval clock is server-LOCAL — was
-    /// wrong on both halves: Query Store's interval start_time and first_execution_time are both
-    /// <c>datetimeoffset</c>, and the collector already normalized them through
-    /// <c>DateTimeOffset.UtcDateTime</c> before storing.) Deduped and placed at its start, each interval
-    /// contributes its true total exactly once at the hour it ran, and the series resolution becomes
-    /// Query Store's OWN interval length — the honest resolution of this source.</para>
-    ///
-    /// <para><b>The legacy boundary.</b> Rows collected before tier 2 carry no interval start and none can
-    /// be reconstructed, so they keep the pre-tier-2 treatment exactly: un-deduped, at collection_time,
-    /// still overstating. The arms split on <c>interval_start_time_utc IS NULL</c>, which partitions the
-    /// rows with no overlap and no gap. Mirrors Lite's GetQueryStoreDurationTrendAsync.</para>
-    /// <para><b>#2736: this is now the FALLBACK, not the read.</b> The rank-over-raw below costs the whole
-    /// slab regardless of the window; on stores with a materialized
-    /// <c>query_store_stats_corrected_hourly</c> the read routes through
-    /// <see cref="QueryStoreDurationTrendRollupSql"/> and this shape runs only where it is affordable
-    /// (no rollup: plain PostgreSQL, or nothing materialized yet). Its ±slab stays untouched on purpose —
-    /// see <see cref="QueryStoreTrendRouting"/>.</para>
-    /// <para><b>The rate is over the interval's own length (#4765).</b> An interval that stored its end
-    /// (<c>interval_end_time_utc</c>) is rated over end minus start. It used to be the seconds since the
-    /// previous STORED interval, and Query Store stores no row for an interval with no executions, so an
-    /// interval that followed a quiet one divided by the gap plus its own length and read too low. Only a row
-    /// that stored no end (collected before the column) keeps that gap, the way <c>sample_interval_seconds</c>
-    /// falls back to the gap for a pre-V128 collection (#3540). The three other copies of this expression
-    /// (the table twin, the MCP reader, the rollup route's raw class) are pinned identical to this one.</para>
-    /// <para>The first placed interval in the window carries NULL rates, not 0 (#3653; #3642 on the MCP copy),
-    /// unless it stored its end: a gap has nothing to difference against for the first point, so the rate of a
-    /// row with no end is unknowable and the reader skips it. The rollup route's builder has applied the same
-    /// rule to its first raw bucket since #3642.</para>
+    /// Query Store duration trend: Query Store re-fetches cumulative per-interval snapshots, so each interval is deduped to
+    /// its last and placed at <c>interval_start_time_utc</c> (#1841). Rows with no interval start stay at collection_time
+    /// and overstate. The rate is over the interval's own stored end (#4765), as a quiet interval has no row. The first
+    /// placed interval with no end has a NULL rate (#3653). Fallback for stores with no corrected hourly (#2736).
     /// </summary>
     public const string QueryStoreDurationTrendSql = """
         WITH placed AS
@@ -325,62 +242,18 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The rollup-routed Query Store duration trend (#2736): the materialized window portion served from
-    /// <c>query_store_stats_corrected_hourly</c> as a rollup scan, the unmaterialized tail from the raw arms
-    /// with tail-tight bounds instead of the fixed ±slab. Built by
-    /// <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> — the SAME builder the MCP reader's twin
-    /// uses, so the browser and the desktop viewer cannot disagree about the same hour; this copy carries
-    /// the #1319 database filter as $5 (the corrected hourly groups by database_name, so the filter
-    /// survives the routing). Chosen per read by <see cref="QueryStoreTrendRouting.ResolveAsync"/>; a store
-    /// without the rollup (plain PostgreSQL, or nothing materialized yet) keeps
-    /// <see cref="QueryStoreDurationTrendSql"/> byte for byte.
-    /// $1 server_id, $2/$3 window, $4 the raw boundary (naive UTC), $5 database filter.
+    /// The rollup-routed Query Store duration trend (#2736), from <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> so
+    /// browser and viewer agree. $1 server_id, $2/$3 window, $4 raw boundary (naive UTC), $5 database filter (#1319).
     /// </summary>
     public static readonly string QueryStoreDurationTrendRollupSql =
         QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: true);
 
     /// <summary>
-    /// The table-routed twin of <see cref="QueryStoreDurationTrendSql"/> (#4310 site 3): reads
-    /// <c>query_store_interval_wide</c> directly instead of the raw arms' interval dedupe — the table already
-    /// holds the latest snapshot per interval, every outcome (<see cref="QueryStoreIntervalWide.UpsertSql"/>'s
-    /// running-maximum guard) — so this drops arm 1's identity subquery/ROW_NUMBER entirely and reads arm 2
-    /// (the legacy rows with no <c>interval_start_time_utc</c>) off the SAME base table, exactly as
-    /// <see cref="ViewerDataService.QueryStoreTopTablePrefix"/> does for the grid's top read.
-    /// <para><b>Arm 2's own dedup is NOT a no-op here, unlike arm 1's raw text.</b> A legacy row's identity
-    /// (<see cref="QueryStoreIntervalWide.IdentityColumns"/>) carries no <c>collection_time</c>, so a legacy
-    /// interval re-fetched across several cycles — the collector's ordinary behaviour for an open interval
-    /// before tier 2 assigned intervals their own identity, or any interval whose catalog join missed — keeps
-    /// only its LATEST snapshot in the table, the same running-maximum guard arm 1 relies on; this arm places
-    /// every snapshot at its OWN collection_time and needs every one of them, not the running maximum. This is
-    /// why <see cref="QueryStoreIntervalWide.ReadsTableAsync"/>'s clause 6 (this read passes LegacyRows.Refuse) refuses the table outright when the
-    /// window holds any legacy row, rather than trusting this arm to read them un-deduped the way raw's own
-    /// arm 2 does.</para>
-    /// $1 server_id, $2 the gate's own clamp (<see cref="QueryStoreIntervalWide.ClampedStart"/>), $3/$4 window
-    /// end (naive UTC; $3 binds arm 1's placement filter, $4 binds arm 2's collection-time filter — both are
-    /// the caller's unclamped <c>endUtc</c>), $5 database filter.
-    /// <para><b>The <c>first_execution_time</c> floor (#4605), on arm 2.</b> Neither the unique key (it leads
-    /// with <c>server_id</c>) nor <c>idx_query_store_interval_wide_first_exec</c> serves <c>collection_time</c> or
-    /// <c>interval_start_time_utc</c>, so both arms walked all of the server's rows. <c>first_execution_time</c>
-    /// is a key column of that unique key, so <c>first_execution_time &gt;= $2 - </c>
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> filters its entries before the heap, and it drops no
-    /// row: every stored row has
-    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, and
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is that bound plus an hour (the argument is in
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>'s summary). Arm 2 keeps that floor.</para>
-    /// <para><b>Arm 1's range comes from the window itself (#5523).</b> Its rows are placed by
-    /// <c>interval_start_time_utc</c> in [$2, $3), and <c>first_execution_time</c> lies inside the interval (the monitored
-    /// server's clock for both), so <c>first_execution_time &gt;= $2 - </c><see cref="QueryStoreIntervalWide.IntervalStartSlackSql"/>
-    /// and <c>first_execution_time &lt;= $3 + </c><see cref="QueryStoreIntervalWide.IntervalStartFirstExecMarginSql"/>
-    /// (an interval spans at most a day, plus the hour of slack) hold for every row it returns. The floor is safe because
-    /// <c>first_execution_time</c> is an end time inside the interval: Microsoft's documentation of
-    /// <c>sys.query_store_runtime_stats.first_execution_time</c> says "First execution time for the query plan within the
-    /// aggregation interval. This is the end time of the query execution." The collector-derived
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> floor ran 26 hours below $2, so the
-    /// <c>(server_id, first_execution_time)</c> scan read a day of the server's rows more than the window holds. Arm 2 is
-    /// placed by <c>collection_time</c> in [$2, $4], so it takes the upper twin of the other table reads,
-    /// <c>first_execution_time &lt;= $4 + </c><see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>. A static
-    /// readonly rather than a const because the interval literal is derived from that TimeSpan; <c>$$"""</c> keeps
-    /// <c>$1</c> literal.</para>
+    /// The table-routed twin of <see cref="QueryStoreDurationTrendSql"/> (#4310) over <c>query_store_interval_wide</c>.
+    /// The table keeps only the latest legacy snapshot per interval, so <see cref="QueryStoreIntervalWide.ReadsTableAsync"/>
+    /// refuses it when the window holds a legacy row. $1 server_id, $2 clamped start, $3/$4 unclamped end, $5 database.
+    /// The <c>first_execution_time</c> bounds let the unique key filter rows without dropping any (#4605, #5523,
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>).
     /// </summary>
     public static readonly string QueryStoreDurationTrendTableSql = $$"""
         WITH placed AS
@@ -469,19 +342,11 @@ public sealed partial class ViewerDataService
         ORDER BY point_time
         """;
 
-    /// <summary>Execution-count trend: executions/sec per BUCKET from query_stats (#4234) — the executions
-    /// column of <see cref="QueryDurationTrendSql"/>'s bucketing pattern on its own, so it reads the interval
-    /// the same way (#3653 A11): the collection's stored <c>sample_interval_seconds</c>, 0 → NULL (unrated,
-    /// left out of the bucket's numerator and denominator), and the LAG over <c>collection_time</c> only for a
-    /// pre-V128 collection. Kept as its own text rather than reading the duration statement's second column (as
-    /// the hourly route does) because the raw tier's elapsed sum is a cost this chart does not need paid. Has
-    /// no shared builder (unlike its duration siblings) since it is the only raw trend that projects one rate;
-    /// <c>first_collection_time</c> and <c>collection_count</c> are stated here rather than factored out for a
-    /// builder of one caller. A static readonly rather than a const: the interpolated <see cref="TrendBucketSql.OriginSql"/>
-    /// reference is not a compile-time constant. $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5
-    /// the bucket width in minutes. The database filter sits inside the aggregates (#5414 M1), as in
-    /// <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/>: a collection the chosen database had no rows in
-    /// still counts its seconds, so the rate is the true per-second rate over the bucket.</summary>
+    /// <summary>
+    /// Execution-count trend, executions/sec per bucket from query_stats (#4234, #3653). Its own text so it skips the elapsed
+    /// sum. The database filter sits inside the aggregates so a collection with no rows for it still counts its seconds
+    /// (#5414). $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 bucket minutes.
+    /// </summary>
     public static readonly string ExecutionCountTrendSql = $"""
         WITH {DurationTrendRouting.QueryExecutionCollectionsCte()},
         rated AS
@@ -506,12 +371,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Query-stats duration trend over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], routed by
-    /// <see cref="DurationTrendRouting.ResolveTier"/> (#3653): raw <c>query_stats</c> for a window raw can
-    /// serve, <c>query_stats_hourly</c> otherwise. <paramref name="nowUtc"/> is the WALL CLOCK the age rule
-    /// measures against — never the window's end (a two-hour window from ten days ago is not "recent"
-    /// relative to now, whatever it is relative to its own end) — and defaults to the real clock; a test
-    /// passes a fixed instant to pin the boundary.
+    /// Query-stats duration trend, routed raw or hourly by <see cref="DurationTrendRouting.ResolveTier"/> (#3653).
+    /// <paramref name="nowUtc"/> is the wall clock for the age rule, not the window end. Tests pass a fixed instant.
     /// </summary>
     public Task<QueryTrendSeries> GetQueryDurationTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
@@ -522,15 +383,9 @@ public sealed partial class ViewerDataService
             coverIdleHours: false, executionRatePoints: null, cancellationToken);
 
     /// <summary>
-    /// The query-stats duration trend and the execution-count trend from ONE statement (#8549): the duration
-    /// statement's <c>executions_per_second</c> column (ordinal 2 on both tiers) is the Executions chart's value, so
-    /// the Performance Trends tab draws both charts from one read of the window's <c>query_stats</c> rows (or of the
-    /// hourly rollup) where <see cref="GetQueryDurationTrendAsync"/> beside <see cref="GetExecutionCountTrendAsync"/>
-    /// reads them twice. The execution series is the one <see cref="GetExecutionCountTrendAsync"/> returns for the
-    /// same arguments: the raw statements share the per-collection CTE, the bucket expression, the window-level
-    /// database match, <c>first_collection_time</c> and <c>collection_count</c>, and the hourly route is the same
-    /// text, so each point sits at its duration point's instant with the rate as a double (not the truncated
-    /// <see cref="QueryTrendPoint.ExecutionCount"/>) and the series carries the duration series' tier and coverage.
+    /// The duration and execution-count trends from one statement, reading the window once (#8549). The execution series
+    /// equals <see cref="GetExecutionCountTrendAsync"/>'s, but its rate is a double, not the truncated
+    /// <see cref="QueryTrendPoint.ExecutionCount"/>.
     /// </summary>
     public async Task<(QueryTrendSeries Duration, QueryTrendSeries Executions)> GetQueryDurationAndExecutionCountTrendsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
@@ -555,16 +410,8 @@ public sealed partial class ViewerDataService
             coverIdleHours: true, executionRatePoints: null, cancellationToken);
 
     /// <summary>
-    /// The hourly-tier statement a routed trend runs (#3653 A6, #8821). The tier is decided over the LEGACY pair's
-    /// coverage (the deeper of the two on any upgraded store), and the FROM-clause item is then
-    /// <see cref="RollupCoverage.StitchedRelationSql"/>: either "collect.&lt;legacy&gt; AS f" unchanged (byte-equal to
-    /// <paramref name="hourlySql"/>, which stays the MCP reader's pinned constant that a store without successors
-    /// still runs), or the successor view or the stitched form of both. The legacy view is frozen at the upgrade,
-    /// so a read that names it alone has nothing past that date. Every chart that reads this tier goes through here, so
-    /// the Executions chart cannot read a different relation than the Query Duration chart beside it.
-    /// #10226: where the interval hourly alone serves the window and the io hourly reaches it (<see cref="RollupCoverage.IoServedHourlyFor"/>), the
-    /// FROM-clause item is the io hourly, the relation <see cref="DarlingTrendReader"/>'s trend reads walk, so a chart beside the MCP trend reads the same rows.
-    /// The io hourly's text is never byte-equal to the legacy's, so it is always the builder's statement.
+    /// The hourly statement of a routed trend (#3653, #8821), over <see cref="RollupCoverage.StitchedRelationSql"/> because
+    /// the legacy view is frozen at the upgrade, or the io hourly where it reaches the window (#10226).
     /// </summary>
     private static string HourlyTrendSqlFor(RollupCoverage coverage, string hourlyView, string hourlySql, DateTime startUtc, bool coverIdleHours)
     {
@@ -582,21 +429,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The shared body of the two routed reads (#3653): probe what the store has and has materialized (the
-    /// viewer's cached <see cref="GetRollupAvailabilityAsync"/>), resolve the tier, run that tier's SQL, and
-    /// describe what came back. One method so the query and procedure trends cannot drift in how they route,
-    /// read, or describe coverage — the MCP reader's <c>ReadRoutedDurationTrendAsync</c> arrangement.
-    /// <paramref name="coverIdleHours"/> (#5449, the procedure grain) adds the hours a collector run fell in with no
-    /// raw row as zero work (<see cref="DurationTrendRouting"/>'s idle hours): the procedure collector stores no row for an hour in
-    /// which no procedure worked.
-    /// <paramref name="hourlyAvailable"/> picks the GRAIN's own availability flag off the probe: a store with
-    /// the query rollup but not the procedure one (a failed ensure sweep, #1664's failure isolation) must
-    /// route the procedure trend to raw, whatever the query grain is doing.
-    /// <para>#4234: the RAW arm is now BUCKETED (<see cref="ReadBucketedDurationTrendAsync"/>) — the hourly
-    /// arm needs no further bucketing, because a window routed to it is already bounded to one row per hour.
-    /// </para>
-    /// <para>#8549: <paramref name="executionRatePoints"/>, when given, receives the statement's
-    /// <c>executions_per_second</c> column as a series of its own, one point per served point, on either tier.</para>
+    /// Shared body of the routed query and procedure trends (#3653). <paramref name="coverIdleHours"/> adds idle collector
+    /// hours as zero, since the procedure collector stores no row for them (#5449). <paramref name="hourlyAvailable"/> is the
+    /// grain's own flag, as one rollup can be missing (#1664). <paramref name="executionRatePoints"/> receives the rate (#8549).
     /// </summary>
     private async Task<QueryTrendSeries> ReadRoutedDurationTrendAsync(
         string rawSql, string hourlySql, string hourlyView, string dailyView, Func<RollupAvailability, bool> hourlyAvailable,
@@ -633,41 +468,16 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #4310 site 3's own minimum window (ruling issuecomment-5836972848 item 5's pattern, restated per-site as
-    /// <see cref="PerformanceMonitor.Darling.Service.Mcp.DarlingDataReader.QueryStoreTopMinWindow"/> already
-    /// does): below this window the table's own gate round trips (a second connection, a transaction, the
-    /// coverage/floor probes) cost more than they save, so the read stays raw regardless of coverage. Does NOT
-    /// share <see cref="QueryStoreIntervalWide.GridWideMinWindow"/> (the grid's 12h) — this site's query shape
-    /// measured differently. 48 hours (NULL-free 15-day seed at a field store's
-    /// rate, end-to-end through <see cref="GetQueryStoreDurationTrendAsync"/>, gate-routed, 1 cold + 5 warm):
-    /// at 24h the table lost (279 ms raw vs. 370 ms table); at 48h the table won (median of 5,
-    /// raw 423.0 ms vs. table 361.4 ms); at 72h the table also won (raw 515.0 ms vs. table 380.5 ms). Raw vs.
-    /// table point equality was exact at 48h (46 of 46 points) on the NULL-free seed. 48h is the lower of the
-    /// two measured wins, so it is the threshold — the exact crossover between 24h and 48h was not bisected.
+    /// Minimum window for the table read (#4310): below it the gate's round trips cost more than they save. Separate from
+    /// <see cref="QueryStoreIntervalWide.GridWideMinWindow"/> because this query shape measures differently.
     /// </summary>
     public static readonly TimeSpan QueryStoreDurationTrendMinWindow = TimeSpan.FromHours(48);
 
     /// <summary>
-    /// Query Store duration trend over the window — routed through the corrected rollup where the store has
-    /// one (#2736; see <see cref="QueryStoreDurationTrendRollupSql"/>). The raw-only read is kept unchanged
-    /// as the fallback for stores without a materialized rollup, where it is affordable.
-    /// <para>#3653: returns the series WITH its route and coverage (<see cref="QueryStoreTrendSeries"/>) rather
-    /// than bare points, so the chart can disclose what it served. Before this the read already knew the
-    /// rollup's floor (<see cref="QueryStoreTrendRouting.QueryStoreTrendRoute.RollupFloorUtc"/>, resolved for
-    /// the seam) and threw it away, and a seven-day chart on a store whose rollup was never backfilled plotted
-    /// the days it had under an axis that said seven — the sibling charts' #3666 defect, on the one chart that
-    /// PR left out because its routing is a watermark and not the tier ladder. The MCP tool has disclosed
-    /// this floor as <c>routing.unserved_before</c> since #2736; the chart now reads the same rule.</para>
-    /// <para>#4310 site 3: below <see cref="QueryStoreDurationTrendMinWindow"/> the read stays exactly
-    /// as it was (the rollup route above, or raw). At or above it, and only when the store's schema is V145 or
-    /// later, <see cref="QueryStoreIntervalWide.ReadsTableAsync"/> gets ONE chance to route the RAW arm (never
-    /// the rollup route, which stays untouched — this is #2736's own fallback path, the pattern site 3 mirrors
-    /// off the grid's top read) through <see cref="QueryStoreDurationTrendTableSql"/> instead; any fault or a
-    /// "no" leaves <paramref name="startUtc"/>/<paramref name="endUtc"/> on the raw read unchanged, exactly as
-    /// before this table existed. <paramref name="literalEndUtc"/> is the gate's clause-4 input, mirroring the
-    /// grid's own parameter: null for an open end (the WPF preset means "through now"), or a concrete instant
-    /// for a custom range. The window check comes first, before the schema probe or the gate's own round
-    /// trips, so a short window costs no extra store round trips.</para>
+    /// Query Store duration trend via the corrected rollup where present (#2736), returning the route and coverage so the
+    /// chart discloses an unbackfilled floor (#3653). At or above <see cref="QueryStoreDurationTrendMinWindow"/> on schema
+    /// V145+, the raw arm may read <see cref="QueryStoreDurationTrendTableSql"/> (#4310). <paramref name="literalEndUtc"/> is
+    /// null for an open end.
     /// </summary>
     public async Task<QueryStoreTrendSeries> GetQueryStoreDurationTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
@@ -703,12 +513,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #4310 site 3's gate and table read, on ONE connection in ONE read-only REPEATABLE READ transaction —
-    /// the SAME arrangement <see cref="TryGetQueryStoreTopQueriesFromTableAsync"/> uses for the grid, so the
-    /// gate's decision and the read it authorizes see one snapshot. Returns null (never an empty list) when the
-    /// gate says raw, so the caller can tell "read raw instead" from "the table legitimately has nothing"; any
-    /// fault opening the connection, starting the transaction, running the gate, or reading the table also
-    /// returns null (except cancellation, which propagates).
+    /// The gate and table read on one REPEATABLE READ transaction so both see one snapshot (#4310). Null means "read raw",
+    /// including on any fault but cancellation. Null is not an empty list.
     /// </summary>
     private async Task<List<QueryTrendPoint>?> TryReadQueryStoreDurationTrendFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
@@ -807,22 +613,16 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Shared reader for the three duration trends (same column shape: collection_time,
-    /// value/sec, executions/sec). Value = column 1; ExecutionCount = column 2 truncated to long
-    /// (Lite's <c>(long)ToDouble(…)</c>).
+    /// Shared reader for the three duration trends (same column shape: collection_time, value/sec, executions/sec).
+    /// Value is column 1, and ExecutionCount is column 2 truncated to long (Lite's <c>(long)ToDouble(…)</c>).
     /// </summary>
     private Task<List<QueryTrendPoint>> ReadDurationTrendAsync(
         string sql, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
         => ReadTrendPointsAsync(sql, serverId, startUtc, endUtc, databaseNames, valueOrdinal: 1, executionsOrdinal: 2, executionRatePoints: null, cancellationToken);
 
     /// <summary>
-    /// The one loop every trend read here goes through. <paramref name="valueOrdinal"/> is the column plotted
-    /// as <see cref="QueryTrendPoint.Value"/>; <paramref name="executionsOrdinal"/> the column carried as
-    /// <see cref="QueryTrendPoint.ExecutionCount"/>, or null for a series that has none. The execution-count
-    /// trend's hourly route reads the SAME rollup statement the duration trend does and plots its second
-    /// column, which is why the ordinal is a parameter rather than a fourth SQL text.
-    /// <paramref name="executionRatePoints"/> (#8549), when given, receives that column as a series of its own:
-    /// one point per kept row, at the row's instant, with the rate as a double.
+    /// The loop for every trend read here. The ordinals are parameters because the execution-count hourly route plots the
+    /// duration statement's second column. <paramref name="executionRatePoints"/> receives that column too (#8549).
     /// </summary>
     private async Task<List<QueryTrendPoint>> ReadTrendPointsAsync(
         string sql, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames,
@@ -872,21 +672,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #4234: the RAW tier's bucketed reader for the three delta-based trends — the PR #4304 pattern
-    /// <see cref="GetWaitStatsTrendsByTypesAsync"/> established, ported from "one series per wait type" to
-    /// "one series per call". Computes the auto bucket width for the window against
-    /// <see cref="TrendBudget.Chart"/>'s per-series point budget, runs <paramref name="sql"/> (a
-    /// <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> statement, or <see cref="ExecutionCountTrendSql"/>,
-    /// which follows the same shape by hand), and buffers every row so it can decide ONE timestamp rule for the
-    /// whole series: a bucket is stamped at its own <c>first_collection_time</c> — its one physical collection's
-    /// raw time — only when EVERY bucket this call returned held exactly one collection (<paramref name="collectionCountOrdinal"/>
-    /// == 1 throughout); a single merged bucket anywhere keeps <c>bucket_start</c> for every point, so the chart
-    /// never mixes on-grid and off-grid timestamps in one series. A NULL value is a bucket with nothing rated
-    /// (#3541 A12 at the bucket level) and is skipped, matching <see cref="ReadTrendPointsAsync"/>.
-    /// <paramref name="executionRatePoints"/> (#8549), when given, receives the <paramref name="executionsOrdinal"/>
-    /// column as a series of its own: one point per kept bucket, stamped by the same rule, with the rate as a double.
-    /// A bucket's two rates share one denominator (its rated seconds), so they are NULL together and the two series
-    /// keep the same buckets.
+    /// Bucketed reader for the delta-based trends (#4234). A bucket is stamped at its first collection only when every bucket
+    /// held exactly one, else all keep <c>bucket_start</c>, so a series never mixes grids. NULL buckets are skipped (#3541).
     /// </summary>
     private async Task<(List<QueryTrendPoint> Points, int BucketMinutes, DateTime? FirstServedUtc)> ReadBucketedDurationTrendAsync(
         string sql, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames,
@@ -950,14 +737,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Execution-count trend over the window (single value column; no ExecutionCount), routed like its
-    /// duration sibling (#3653): raw <see cref="ExecutionCountTrendSql"/> (BUCKETED, #4234) for a window raw
-    /// can serve; for an older window the SAME hourly statement the duration trend runs (the
-    /// <see cref="QueryDurationTrendHourlySql"/> text over the same stitched relation, #8821), plotting its
-    /// <c>executions_per_second</c> column — the two charts are one read's two columns drawn apart, and on the
-    /// hourly tier they literally are. This is the read for a caller that wants the execution series alone; the
-    /// Performance Trends tab draws both charts and takes the pair from
-    /// <see cref="GetQueryDurationAndExecutionCountTrendsAsync"/> (#8549), which returns this same series.
+    /// Execution-count trend alone, routed like <see cref="GetQueryDurationTrendAsync"/> (#3653, #4234, #8821). The
+    /// Performance Trends tab uses <see cref="GetQueryDurationAndExecutionCountTrendsAsync"/> instead.
     /// </summary>
     public async Task<QueryTrendSeries> GetExecutionCountTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,

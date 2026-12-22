@@ -9,6 +9,7 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -28,13 +29,21 @@ public enum LocalDatabaseState
 
     /// <summary>Lite stopped reopening the database. Nothing can be stored until Lite is restarted.</summary>
     Failed,
+
+    /// <summary>
+    /// The database file is damaged: shorter than DuckDB says it is, or reads fail with "Reached the end of the file" (#12042).
+    /// Nothing is stored and Lite does not reopen it, because a reopen replays the write-ahead log and fails on the damage. Close
+    /// Lite and restore or move the file aside.
+    /// </summary>
+    Damaged,
 }
 
 /// <summary>
 /// The local database's state and the times that go with it, plus the line the status bar and Collection Health
 /// show for it.
 /// </summary>
-public readonly record struct LocalDatabaseHealth(LocalDatabaseState State, DateTime? FailedAtUtc, DateTime? ReopenedAtUtc)
+public readonly record struct LocalDatabaseHealth(
+    LocalDatabaseState State, DateTime? FailedAtUtc, DateTime? ReopenedAtUtc, string? DamagedPath = null)
 {
     /// <summary>True while collection and alerting cannot store or read anything.</summary>
     public bool CollectionStopped => State != LocalDatabaseState.Healthy;
@@ -46,6 +55,8 @@ public readonly record struct LocalDatabaseHealth(LocalDatabaseState State, Date
             $"Lite's local database failed at {LocalTime(FailedAtUtc)}. Collection and alerts are stopped while Lite reopens it.",
         LocalDatabaseState.Failed =>
             $"Lite's local database failed at {LocalTime(FailedAtUtc)} and Lite stopped reopening it. Collection and alerts are stopped until Lite is restarted.",
+        LocalDatabaseState.Damaged =>
+            $"Lite's local database file is damaged: {DamagedPath}. Collection and alerts are stopped. Close Lite, then restore the file from a backup or move it aside so Lite can start a new one.",
         _ when ReopenedAtUtc is not null =>
             $"Lite reopened its local database at {LocalTime(ReopenedAtUtc)} after a fatal error.",
         _ => null,
@@ -68,9 +79,8 @@ public partial class DuckDbInitializer
     internal const int MaxReopenAttempts = 3;
 
     /// <summary>
-    /// How many fatal errors one run of Lite reopens its database after. A database that reopens and then hits a
-    /// fatal error again, time after time, will not be fixed by another reopen: after this many, the next fatal error
-    /// leaves it failed until Lite is restarted.
+    /// How many fatal errors one run of Lite reopens its database after. After this many, the next fatal error leaves it failed
+    /// until Lite restarts, since a database that keeps hitting fatal errors is not fixed by another reopen.
     /// </summary>
     internal const int MaxReopenCycles = 5;
 
@@ -84,9 +94,9 @@ public partial class DuckDbInitializer
     internal TimeSpan ReopenGateRetryDelay { get; set; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// How long a reopen attempt waits for running collections before it logs a Warning, and again after each further
-    /// wait this long. The collection gate's drain timeout: an archive reset gives up after that long, but a reopen
-    /// keeps waiting. Not const, so a test can shorten it.
+    /// How long a reopen attempt waits for running collections before it logs a Warning, and again after each further wait this
+    /// long. It is the collection gate's drain timeout, but a reopen keeps waiting where an archive reset gives up. Not const, so a
+    /// test can shorten it.
     /// </summary>
     internal TimeSpan ReopenGateWarningInterval { get; set; } = CollectionResetGate.DrainTimeout;
 
@@ -151,10 +161,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// True when the exception, or one it wraps, is DuckDB's FATAL error. A fatal error invalidates the whole
-    /// database instance: every later statement on every connection to the file fails with "database has been
-    /// invalidated" until all of them are closed and the file is opened again. DuckDB.NET reports it as
-    /// <see cref="DuckDBErrorType.Fatal"/>, so the type is checked and the message is not.
+    /// True when the exception, or one it wraps, is DuckDB's FATAL error. It invalidates the whole database instance: every later
+    /// statement on every connection fails with "database has been invalidated" until all are closed and the file is opened again.
+    /// The type is checked (<see cref="DuckDBErrorType.Fatal"/>), not the message.
     /// </summary>
     internal static bool IsDatabaseInvalidated(Exception? exception)
     {
@@ -182,19 +191,233 @@ public partial class DuckDbInitializer
         return false;
     }
 
+    /// <summary>The text DuckDB puts in a read error when the file is shorter than the block it was asked for.</summary>
+    internal const string ReachedEndOfFileText = "Reached the end of the file";
+
     /// <summary>
-    /// Called where a database operation failed. Any error other than DuckDB's FATAL error is ignored. A fatal error
-    /// marks the database as reopening and starts one reopen in the background, unless a reopen is already running
-    /// or the database has already failed. After <see cref="MaxReopenCycles"/> reopens in this run of Lite, a fatal
-    /// error marks it failed instead.
-    ///
-    /// <para>Takes no database lock, so a caller that holds the read lock may call it: the reopen runs on its own
-    /// thread and waits for every caller to let go of the database (see <see cref="ReopenAfterFatalErrorAsync"/>).</para>
+    /// The size of the store file's header: three 4096-byte blocks ahead of the data blocks. A whole store is this plus
+    /// <c>total_blocks * block_size</c> from <c>pragma_database_size()</c> (#12042).
+    /// </summary>
+    internal const long StoreHeaderBytes = 12288;
+
+    /// <summary>
+    /// #12042: true when the exception, or one it wraps, is a DuckDB error that names the store file and says "Reached the end of
+    /// the file", as every read and write fails after a CHECKPOINT cut the file short (#12041). DuckDB quotes the file as it was
+    /// opened, so the file name is matched, not the full path. The write-ahead log matches too, since a damaged log is a damaged store.
+    /// </summary>
+    internal static bool IsDamagedStore(Exception? exception, string databasePath)
+    {
+        var fileName = Path.GetFileName(databasePath);
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is DuckDBException
+                && current.Message.Contains(ReachedEndOfFileText, StringComparison.Ordinal)
+                && current.Message.Contains(fileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (IsDamagedStore(inner, databasePath))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /* Test seam (#12042): the file whose length the check compares with DuckDB's reported size. A store held open by DuckDB cannot be cut, so
+       a test points this at a cut copy. Null in the shipped app. */
+    internal string? StoreFileForLengthCheckForTests { get; set; }
+
+    /// <summary>Raised once, from the thread that found the damage, when the store is first marked <see cref="LocalDatabaseState.Damaged"/>.</summary>
+    internal event Action<LocalDatabaseHealth>? StoreDamaged;
+
+    [ThreadStatic]
+    private static bool t_inFirstChance;
+
+    /// <summary>
+    /// #12042: the process's first-chance exception hook. Every UI, MCP and collector read goes through a DuckDB connection with no
+    /// shared catch, so a failed read is seen here. Only a DuckDB exception is looked at further.
+    /// </summary>
+    internal void OnFirstChanceException(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+    {
+        if (e.Exception is not DuckDBException || t_inFirstChance)
+        {
+            return;
+        }
+
+        /* Logging the damage can throw and catch inside the logger, which raises this event again. */
+        t_inFirstChance = true;
+        try
+        {
+            ReportDamagedStore(e.Exception);
+        }
+        catch (Exception)
+        {
+            /* A hook that throws would replace the exception being thrown. */
+        }
+        finally
+        {
+            t_inFirstChance = false;
+        }
+    }
+
+    /* Test seam (#12042): runs in the length check between the length read and the second size read, where a checkpoint of DuckDB's own can truncate the file. */
+    internal Action? AfterStoreLengthReadForTests { get; set; }
+
+    private int _lengthCheckQueued;
+
+    /// <summary>Test seam (#12042): the length check the last damaged-store error queued, so a test can await it.</summary>
+    internal Task? QueuedLengthCheckForTests { get; private set; }
+
+    /// <summary>
+    /// #12042: true when <paramref name="exception"/> is <see cref="IsDamagedStore"/>, and then queues one length check on a pool
+    /// thread. The error text alone never marks the store damaged: another file named like the store (an import folder's, the
+    /// legacy migration's old-path store) fails the same way, and the hook can run on a thread that holds the store lock, where the
+    /// read lock would throw. Only a file shorter than DuckDB reports marks it. At most one check is in flight.
+    /// </summary>
+    internal bool ReportDamagedStore(Exception exception)
+    {
+        if (!IsDamagedStore(exception, _databasePath))
+        {
+            return false;
+        }
+
+        if (Interlocked.CompareExchange(ref _lengthCheckQueued, 1, 0) == 0)
+        {
+            QueuedLengthCheckForTests = Task.Run(() =>
+            {
+                try
+                {
+                    CheckStoreLengthAfterCheckpoint();
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogDebug(ex, "The store length check queued by a damaged-store error failed");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _lengthCheckQueued, 0);
+                }
+            });
+        }
+
+        return true;
+    }
+
+    /// <summary>How long the length check waits for the store write lock before it skips (#12042). A test shortens it.</summary>
+    internal TimeSpan LengthCheckLockWait { get; set; } = HousekeepingReadLockWait;
+
+    /// <summary>
+    /// #12042: a store file shorter than <c>total_blocks * block_size</c> plus <see cref="StoreHeaderBytes"/> is damaged.
+    /// Returns true when found short. Skips when the write lock is busy.
+    /// <para>It reads size, length, size, and the file is short only when shorter than both sizes, because a read-level
+    /// writer's WAL-threshold checkpoint can truncate between reads. The write lock keeps a growing file from looking
+    /// short (a block counts before it is written). The lock does not nest, so a holder passes
+    /// <paramref name="writeLockHeld"/>.</para>
+    /// </summary>
+    internal bool CheckStoreLengthAfterCheckpoint(bool writeLockHeld = false)
+    {
+        if (_disposed || LocalDatabaseHealth.State != LocalDatabaseState.Healthy)
+        {
+            return false;
+        }
+
+        IDisposable? writeLock = null;
+        if (!writeLockHeld)
+        {
+            try
+            {
+                writeLock = AcquireWriteLock(LengthCheckLockWait);
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+
+        using var heldWriteLock = writeLock;
+
+        long expectedBefore;
+        long length;
+        long expectedAfter;
+        using (var connection = CreateConnection())
+        {
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT (total_blocks * block_size)::BIGINT FROM pragma_database_size()";
+            expectedBefore = StoreHeaderBytes + Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+            length = new FileInfo(StoreFileForLengthCheckForTests ?? _databasePath).Length;
+            AfterStoreLengthReadForTests?.Invoke();
+            expectedAfter = StoreHeaderBytes + Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+
+        var expected = Math.Min(expectedBefore, expectedAfter);
+        if (length >= expected)
+        {
+            return false;
+        }
+
+        MarkDamaged(expected);
+        return true;
+    }
+
+    private void MarkDamaged(long expectedLength)
+    {
+        LocalDatabaseHealth health;
+
+        lock (_healthGate)
+        {
+            if (_disposed || _health.State != LocalDatabaseState.Healthy)
+            {
+                return;
+            }
+
+            _health = _health with { State = LocalDatabaseState.Damaged, FailedAtUtc = DateTime.UtcNow, DamagedPath = _databasePath };
+            health = _health;
+        }
+
+        long? length = null;
+        try
+        {
+            length = new FileInfo(_databasePath).Length;
+        }
+        catch (IOException)
+        {
+            /* The length is part of the line, not the state. */
+        }
+
+        _logger?.LogError(
+            "Lite's local database file {Path} is damaged. The file is {Length} bytes and DuckDB reports {Expected} bytes. Collection and alerting are stopped and Lite does "
+            + "not reopen the file, because a reopen fails on the damage. Close Lite, then restore the file from a backup or move it aside",
+            _databasePath, length, expectedLength);
+
+        StoreDamaged?.Invoke(health);
+    }
+
+    /// <summary>
+    /// Called where a database operation failed. A FATAL error, whatever its text, marks the database reopening and
+    /// starts one background reopen, or marks it failed after <see cref="MaxReopenCycles"/>. A damaged-store error
+    /// (<see cref="IsDamagedStore"/>) queues a length check. Takes no lock, so a read-lock holder may call it.
     /// </summary>
     public void ReportFailure(Exception exception)
     {
+        /* #12596: the fatal type is looked at before the text. A fatal error can carry the damaged-store text (a failed read
+           inside a checkpoint), and the length check runs SQL, which fails on an invalidated database, so it would leave the
+           store marked healthy. A file that is short fails again after the reopen, with an error that is not fatal. */
         if (!IsDatabaseInvalidated(exception))
         {
+            /* #12042: a damaged store is its own state, never a reopen. */
+            ReportDamagedStore(exception);
             return;
         }
 
@@ -237,35 +460,16 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Closes every connection to the database file and opens it again, with the same steps as a start. Never the
-    /// reset path: the file and its rows stay as they are.
-    ///
-    /// <para><b>What makes an attempt work.</b> No connection to the invalidated database may be open when the
-    /// attempt opens the file: DuckDB.NET would hand the attempt that same invalidated instance, and its first
-    /// statement would fail. Three rules give that guarantee. The write lock alone does not, because collections take
-    /// no lock.</para>
-    ///
-    /// <para>1. Collections hold their connections across their reads from the monitored server, so they take no
-    /// database lock. Instead, each one registers with <see cref="CollectionResetGate"/>: the scheduled sweep, the
-    /// sweep when a server tab opens, and the tab's refresh. An attempt takes that gate first. The gate waits until
-    /// every registered collection has finished, which is the point right after a sweep's last collector, and it keeps
-    /// a new one from starting until the attempt ends. The size-triggered reset takes the same gate before it deletes
-    /// the file.</para>
-    ///
-    /// <para>2. Every other connection to the file is opened under <see cref="s_dbLock"/>, the Query Store backfill's
-    /// included. The attempt runs <see cref="InitializeAsync"/>, whose write lock waits for those connections to
-    /// close and keeps new ones out until the open, the index rebuild included, is done.</para>
-    ///
-    /// <para>3. While the database is not healthy, collections, the backfill and the collection loop's housekeeping
-    /// skip (<c>RemoteCollectorService.LocalDatabaseIsDown</c>). So between attempts nothing new opens a connection to
-    /// the invalidated database. A collection that was already running ends at its first failed write, and a
-    /// per-database loop ends at once instead of reading every remaining database.</para>
-    ///
-    /// <para>With no collection running (no servers, every server offline, collection paused), the gate is free at
-    /// once and the attempt runs right after its wait. A wait for the gate is not an attempt and does not count
-    /// toward <see cref="MaxReopenAttempts"/>. An attempt that fails anyway counts. After
-    /// <see cref="MaxReopenAttempts"/> failed attempts the state is <see cref="LocalDatabaseState.Failed"/>, and
-    /// nothing starts another reopen.</para>
+    /// Closes every connection to the file and reopens it with the startup steps. Never the reset path: rows stay.
+    /// <para>No connection to the invalidated database may be open at open time, or DuckDB.NET returns the same
+    /// invalidated instance. The write lock alone does not ensure that, because collections take no lock:</para>
+    /// <para>1. Collections register with <see cref="CollectionResetGate"/>. An attempt takes the gate, waits for
+    /// them and keeps new ones out until it ends. The size-triggered reset takes the same gate.</para>
+    /// <para>2. Every other connection opens under <see cref="s_dbLock"/>, which <see cref="InitializeAsync"/>'s
+    /// write lock waits on.</para>
+    /// <para>3. While unhealthy, collections, backfill and housekeeping skip, so nothing opens between attempts.</para>
+    /// <para>A gate wait is not an attempt. After <see cref="MaxReopenAttempts"/> failures the state is
+    /// <see cref="LocalDatabaseState.Failed"/>.</para>
     /// </summary>
     private async Task ReopenAfterFatalErrorAsync()
     {
@@ -323,13 +527,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Waits until no registered collection is running and returns the collection gate, held, so none starts until
-    /// the caller disposes it. Returns null once this initializer is disposed. Checks the count before taking the
-    /// gate, so it can notice the dispose while a collection runs, rather than wait out the gate's own drain
-    /// timeout. Logs an Information line when it has to wait. The wait has no time limit, since an attempt while a
-    /// collection holds its connection would fail. So a collection that does not end (a remote read with a long
-    /// command timeout) keeps the database down, and a Warning with the count of running collections says so after
-    /// each <see cref="ReopenGateWarningInterval"/>.
+    /// Returns the collection gate, held, once no registered collection runs, or null once disposed (the count is checked
+    /// first so a dispose is noticed). The wait has no limit, since an attempt against a held connection would fail. It
+    /// warns every <see cref="ReopenGateWarningInterval"/>.
     /// </summary>
     private async Task<IDisposable?> WaitForCollectionsToFinishAsync()
     {
@@ -368,9 +568,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Marks the database healthy after a reopen, unless this initializer was disposed meanwhile. Checked under the
-    /// same gate <see cref="Dispose"/> sets the flag under, so either the dispose comes first and this returns false,
-    /// or it comes after and closes the new sentinel itself.
+    /// Marks the database healthy after a reopen, unless this initializer was disposed meanwhile. Checked under the gate
+    /// <see cref="Dispose"/> sets the flag under, so either the dispose comes first and this returns false, or it comes after and
+    /// closes the new sentinel itself.
     /// </summary>
     private bool MarkReopened()
     {

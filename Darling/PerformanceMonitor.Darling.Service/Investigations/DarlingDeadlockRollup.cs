@@ -20,25 +20,19 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// #6005 (#5632 Phase C, D12 and D13), Darling's side of the deadlock work, in three parts that share one in-process state:
+/// Darling's side of the deadlock work (#6005), three parts sharing in-process state.
 ///
-/// <para><b>Rollup.</b> The alert pass hands every sweep's deadlock rows to <see cref="RecordAsync"/>. Each graph yields its
-/// <see cref="DeadlockSignature"/>; the day's count per (server, signature) is added to
-/// <c>config.investigation_signature_days</c>. The window is re-read every sweep, so a row is counted once, by its collection
-/// instant: only rows collected after the last one counted for that server are added. The first sweep of a process counts only
-/// rows collected after the process started, so a restart never counts a window twice (a deadlock collected while the service
-/// was down is not counted: the cost of not keeping a second store of cursors).</para>
+/// <para>Rollup: <see cref="RecordAsync"/> adds each sweep's deadlocks to <c>config.investigation_signature_days</c> per (server,
+/// <see cref="DeadlockSignature"/>). Only rows collected after the last one counted are added, and a process's first sweep
+/// counts only rows collected after it started, so deadlocks collected while the service was down are not counted.</para>
 ///
-/// <para><b>Gate.</b> <see cref="AllowsAgentRequestAsync"/> is the agent gate the dispatcher asks before it opens or joins a
-/// request. For any metric but "Deadlocks Detected" it answers true. For deadlocks it answers true when a signature was new in
-/// the rollup, or one's last-24-hour count exceeds 3 times its 7-day daily average (<see cref="DeadlockAgentGate"/>), with
-/// both counts read from the day rows. Only the agent request depends on it: the page is written and sent by the caller
-/// whatever it answers.</para>
+/// <para>Gate: <see cref="AllowsAgentRequestAsync"/> allows any metric but "Deadlocks Detected". Deadlocks pass for a new
+/// signature or a 24-hour count over 3 times the 7-day daily average (<see cref="DeadlockAgentGate"/>). Only the agent
+/// request depends on it, never the page.</para>
 ///
-/// <para><b>Digest.</b> What the gate did not admit stays pending in memory, and once per 4-hour clock bucket
-/// <see cref="RunDigestAsync"/> journals one <c>deadlock_digest</c> event per server with what is pending (signature hashes and
-/// counts, no object names or text), attached to the server's newest blocking-family request, which gives the event its route.
-/// A server with no such request keeps its pending counts for the next bucket. Pending counts do not survive a restart.</para>
+/// <para>Digest: unadmitted items stay pending in memory. <see cref="RunDigestAsync"/> journals one <c>deadlock_digest</c> per
+/// server each 4-hour bucket (hashes and counts, no names or text) on the newest blocking-family request. With none, counts
+/// wait for the next bucket. Pending counts do not survive a restart.</para>
 /// </summary>
 public sealed class DarlingDeadlockRollup : IDeadlockRollup
 {
@@ -139,9 +133,9 @@ public sealed class DarlingDeadlockRollup : IDeadlockRollup
     }
 
     /// <summary>
-    /// Tells the gate which signatures are new for a server (not in the 30-day store), for a counter that is not
-    /// <see cref="RecordAsync"/>: the PostgreSQL deadlock count (#7082) writes <c>pg:</c> signatures into the same store, and
-    /// without this a first-ever pair would look like a repeat to <see cref="AllowsAgentRequestAsync"/> and lose its request.
+    /// Tells the gate which signatures are new for a server (not in the 30-day store), for a counter that is not <see cref="RecordAsync"/>:
+    /// the PostgreSQL deadlock count (#7082) writes <c>pg:</c> signatures into the same store, and without this a first-ever pair would
+    /// look like a repeat to <see cref="AllowsAgentRequestAsync"/> and lose its request.
     /// </summary>
     public void NoteNewSignatures(string serverKey, IReadOnlyCollection<string> fresh)
     {

@@ -86,10 +86,8 @@ public static class SlackPersonMessageStates
 }
 
 /// <summary>
-/// #7659: one person's message (V254 <c>config.investigation_person_messages</c>): an audit row, not a journal event. Its natural key is the
-/// channel and ts; <see cref="ThreadRequestId"/> is the thread's first request; <see cref="RequestId"/> the chat request it joined or opened,
-/// null while it waits; <see cref="Text"/> the message with every mention of the bot removed, at most <see cref="SlackChatRules.TextLimit"/>
-/// characters.
+/// #7659: one person's message (V254 <c>config.investigation_person_messages</c>), an audit row and not a journal event.
+/// The natural key is the channel and ts. <see cref="Text"/> has every bot mention removed.
 /// </summary>
 public sealed record SlackPersonMessage(string ChannelId, string Ts, string ThreadTs, Guid ThreadRequestId, long? PersonId, string Identity, string Text,
     string State = SlackPersonMessageStates.Waiting, Guid? RequestId = null, DateTime? ReceivedAtUtc = null);
@@ -534,12 +532,10 @@ FOR UPDATE";
     }
 
     /// <summary>
-    /// Opens a chat request (<see cref="ISlackChatStore.OpenChatRequestAsync"/>), under the route's advisory lock so two opens on one route count
-    /// in turn: the thread cap and <paramref name="routeMaxPerHour"/> first, then the messages taken while they still wait (none taken of those handed
-    /// over: <see cref="SlackChatOpenOutcome.NothingWaiting"/>, nothing opens), then the copy of the parent with <c>trigger_kind</c> chat and the
-    /// thread link, the parent's alert rows, the askers whose messages were taken, one <c>opened</c> row and one <c>person_message</c> row per message taken.
-    /// <paramref name="loadRoutes"/> gives the live routes, so the stamp is the lowest of the parent's stamp, the level the routes give the parent's
-    /// metrics (a metric whose route is gone reads 0, fail closed, as the gate reads it), and the lowest asker level.
+    /// Opens a chat request (<see cref="ISlackChatStore.OpenChatRequestAsync"/>) under the route's advisory lock, so two opens
+    /// on one route count in turn. The stamp is the lowest of the parent's stamp, the level the live routes
+    /// (<paramref name="loadRoutes"/>) give its metrics (a deleted route reads 0, fail closed, as the gate reads it), and the
+    /// lowest asker level.
     /// </summary>
     public async Task<SlackChatOpenResult> OpenChatRequestAsync(SlackChatThread thread, Guid parentRequestId, IReadOnlyList<SlackAsker> askers,
         IReadOnlyList<SlackPersonMessage> messages, int routeMaxPerHour, DateTime nowUtc,
@@ -823,11 +819,9 @@ FOR UPDATE";
     }
 
     /// <summary>
-    /// An agent's message to the thread (<c>post_investigation_message</c>): while <paramref name="claimId"/> is the live claim of
-    /// <paramref name="requestId"/> (the row held <c>FOR UPDATE</c>), journals <see cref="AgentMessage"/> as <c>agent:&lt;agentId&gt;</c> with the
-    /// text bounded to <see cref="SlackChatRules.TextLimit"/>, under the request's agent journal cap (<see cref="InvestigationRules.MaxAgentJournalRows"/>).
-    /// The row is the owner's alone (the journal's trigger refuses it from any other login), so the whole post runs on <see cref="AgentActionSource"/>,
-    /// as the agent action rows do: the tool's own data source is the mcp login.
+    /// An agent's message to the thread (<c>post_investigation_message</c>) while <paramref name="claimId"/> is the live claim
+    /// of <paramref name="requestId"/>. The journal's trigger refuses the row from any login but the owner, so the post runs
+    /// on <see cref="AgentActionSource"/>, not the tool's mcp login.
     /// </summary>
     public async Task<AgentMessageResult> PostAgentMessageAsync(Guid requestId, Guid claimId, string agentId, string text, CancellationToken cancellationToken)
     {

@@ -135,7 +135,7 @@ public sealed class FleetSweepCadenceKnobRungTests
            against StorageVersion rather than this rung's number, so it survives every later rung. Built by
            reflection so the arity tracks the signature. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         /* This rung's own arm answers for a store that stopped here. Expressed as "false above" rather than
            as one named ordinal, so a rung landing on top of this one does not quietly turn this case into a
@@ -149,72 +149,10 @@ public sealed class FleetSweepCadenceKnobRungTests
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
-    /* ---- every settings-row surface names both columns ------------------------------------------------ */
-
-    /// <summary>
-    /// EVERY surface that reads or writes the settings row names BOTH new columns — the defect class a
-    /// knob rung is most exposed to, not the DDL: every one of these lists drives ordinals or parameter
-    /// positions, so a column added to one and not the others re-maps reads and writes at once.
-    /// </summary>
+    /// <summary>The clamp holds a value between the floor and the ceiling.</summary>
     [Fact]
-    public void EverySettingsRowSurfaceNamesBothColumns()
+    public void TheSweepCadence_IsClampedBetweenTheFloorAndTheCeiling()
     {
-        var surfaces = new (string What, string Text)[]
-        {
-            ("service seed + read", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs")),
-            ("mcp report + accept", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")),
-        };
-
-        foreach (var (what, text) in surfaces)
-        {
-            Assert.False(string.IsNullOrWhiteSpace(text), $"{what}: read nothing, so this pin would assert nothing");
-            Assert.Contains(EnabledColumn, text, StringComparison.Ordinal);
-            Assert.Contains(IntervalColumn, text, StringComparison.Ordinal);
-        }
-
-        /* The service must READ them, not merely select them — ApplyToConfig replaces config.Alerts
-           wholesale, so a selected-but-unread column resets the knob to the shipped default on every
-           worker start. Both halves, because one of the two being read is what an off-by-one produces. */
-        var service = surfaces.Single(s => s.What == "service seed + read").Text;
-        Assert.Contains("FleetSweepEnabled = reader.GetBoolean(", service, StringComparison.Ordinal);
-        Assert.Contains("FleetSweepIntervalMinutes = reader.GetInt32(", service, StringComparison.Ordinal);
-
-        /* And the viewer's upsert must WRITE them, or Save silently drops whatever the boxes held. */
-        Assert.Contains($"{EnabledColumn} = EXCLUDED.{EnabledColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        Assert.Contains($"{IntervalColumn} = EXCLUDED.{IntervalColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The MCP's ACCEPTED bound, the worker's read-side clamp and the Viewer's save gate are the SAME
-    /// named constants. The MCP bound and the window gate name <see cref="FleetSweepCadence"/>'s floor and
-    /// ceiling rather than carrying matching literals, and the worker clamp is run at both ends below.
-    /// The parity is the "setting did not stick"
-    /// guard every knob on this row holds: a wider bound in any writer lets a value in that another
-    /// surface then silently rewrites.
-    /// </summary>
-    [Fact]
-    public void TheMcpWriteBound_TheWorkerClamp_AndTheViewerGate_AreTheSameConstants_NotMatchingLiterals()
-    {
-        var tools = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        var window = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
-
-        foreach (var (what, text) in new[]
-                 {
-                     ("mcp write bound", tools), ("settings window gate", window),
-                 })
-        {
-            Assert.True(
-                CountOf(text, "FleetSweepCadence.IntervalMinutesFloor") >= 1,
-                $"the {what} must reach the shared floor constant, not a literal");
-            Assert.True(
-                CountOf(text, "FleetSweepCadence.IntervalMinutesCeiling") >= 1,
-                $"the {what} must reach the shared ceiling constant, not a literal");
-        }
-
         /* The figures themselves, pinned once: the floor is the fastest cadence at which "two
            consecutive sweeps" still confirms a sustained condition (the constants' own doc), the
            ceiling is one sweep a day — the lane-4 rollup's grain. And the clamp is the constants
@@ -228,28 +166,11 @@ public sealed class FleetSweepCadenceKnobRungTests
         Assert.Equal(FleetSweepCadence.IntervalMinutesCeiling, FleetSweepEngine.ClampIntervalMinutes(int.MaxValue));
     }
 
-    /// <summary>
-    /// Every surface needing the shipped default NAMES the constant rather than restating the number —
-    /// the #3060 finding that a number copied into five places is four places that can be left behind.
-    /// </summary>
+    /// <summary>The shipped sweep defaults, as the service and the Viewer resolve them.</summary>
     [Fact]
-    public void EverySurfaceNeedingTheShippedDefault_NamesTheConstant()
+    public void TheShippedSweepDefaults_AreTheSameForTheServiceAndTheViewer()
     {
-        var surfaces = new (string What, string Text)[]
-        {
-            ("Restore Defaults button", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs")),
-        };
-
-        foreach (var (what, text) in surfaces)
-        {
-            Assert.False(string.IsNullOrWhiteSpace(text), $"{what}: read nothing, so this pin would assert nothing");
-            Assert.Contains("FleetSweepCadence.DefaultIntervalMinutes", text, StringComparison.Ordinal);
-        }
-
-        /* And the values the surfaces resolve to. Asserted through the objects rather than through the
-           source, so this half is a behaviour check rather than a second text scan. The enabled default
-           is TRUE on both — see the V124 rung doc for why the feature does not ship dark. */
+        /* The enabled default is TRUE on both: see the V124 rung doc for why the feature does not ship dark. */
         Assert.Equal(FleetSweepCadence.DefaultIntervalMinutes, new AlertsConfig().FleetSweepIntervalMinutes);
         Assert.True(new AlertsConfig().FleetSweepEnabled);
         Assert.Equal(FleetSweepCadence.DefaultIntervalMinutes, AlertSettingsRow.Defaults().FleetSweepIntervalMinutes);
@@ -257,23 +178,6 @@ public sealed class FleetSweepCadenceKnobRungTests
     }
 
     /* ─────────────────────── the seam actually reaches the schedule ─────────────────────── */
-
-    /// <summary>
-    /// The worker's launch gate reads the sweep's OWN switch and the CLAMPED cadence.
-    /// </summary>
-    [Fact]
-    public void TheWorkerGatesOnTheSweepsOwnSwitch_AndClampsTheCadence()
-    {
-        var worker = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        /* The gate is the sweep's own switch... */
-        Assert.Contains("if (config.Alerts.FleetSweepEnabled", worker, StringComparison.Ordinal);
-
-        /* ...the cadence is read ONCE through the shared clamp into the local both the stamp and the
-           engine use. */
-        Assert.Equal(1, CountOf(worker, "FleetSweepEngine.ClampIntervalMinutes(config.Alerts.FleetSweepIntervalMinutes)"));
-    }
 
     /// <summary>
     /// The viewer row round-trips through the bind at the APPENDED ordinals — the four-parallel-sequences

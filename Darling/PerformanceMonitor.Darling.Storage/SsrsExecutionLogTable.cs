@@ -11,28 +11,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V363 (#1119): <c>collect.ssrs_execution_log</c>, one row per report server execution, written by <see cref="SsrsExecutionLogCollector"/>,
-/// and the Report Failure alert's two settings on <c>config.config_alert_settings</c>.
-///
-/// <para><b>The table</b> is generated from the definition's payload columns by <see cref="PgSchemaGenerator"/>, so a store upgraded by this
-/// rung and a fresh store (V1 creates every catalog table) share one column order. <c>CREATE TABLE IF NOT EXISTS</c> makes it a no-op on a
-/// fresh store. It is a plain table on every store (<see cref="SsrsExecutionLogCollector.StaysPlainTable"/>), so the hypertable grid does not
-/// move. The retention purge is a time-sliced DELETE through the <c>(server_id, collection_time)</c> index.</para>
-///
-/// <para><b>Two more indexes serve the two reads that run every pass.</b> The alert's read takes the failed executions of one server after a
-/// collection time (<see cref="FailedIndexName"/>, <c>(server_id, collection_time) WHERE status &lt;&gt; 'rsSuccess'</c>), so a server whose
-/// executions nearly all succeed reads only the failures instead of every row of the lookback. The collector's watermark read takes the newest
-/// <c>time_end</c> of one catalog of one server, bounded to the last 6 hours, then the last 7 days, then not at all
-/// (<see cref="CatalogEndIndexName"/>, <c>(server_id, database_name, time_end) INCLUDE (collection_time)</c>), so a catalog that stored nothing
-/// in a week ends in the index's catalog prefix and not in the server's 90 days of rows. Both are built on the empty table of a store this rung
-/// creates and on a store whose V1 created the table, where it holds no rows either (the collector is off by default).</para>
-///
-/// <para><b>The settings</b>: the switch <c>report_failure_enabled</c> (<c>boolean NOT NULL DEFAULT FALSE</c>, so an existing store keeps the
-/// alert off, like the other alerts that can fire on upgrade) and the lookback <c>report_failure_lookback_minutes</c> (default 60). Catalog-only
-/// adds, idempotent, no backfill (the DEFAULTs fill the singleton row). The switch is the viewer probe's sentinel.</para>
-///
-/// <para><b>Rolling back.</b> A new table, two indexes and two new columns. An older build never reads or writes them and has no Report Failure
-/// alert, so rolling back past this rung loses the alert and nothing else, and needs no README line beyond the one in docs/darling/admin.md.</para>
+/// V363 (#1119): <c>collect.ssrs_execution_log</c> and the Report Failure alert's settings. The table is generated so upgraded
+/// and fresh stores share a column order. The indexes serve the alert's failed-rows read and the collector's watermark read.
+/// The alert defaults off. Rolling back past this rung loses only that alert.
 /// </summary>
 public static class SsrsExecutionLogTable
 {

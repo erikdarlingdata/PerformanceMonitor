@@ -14,56 +14,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-database size for a PostgreSQL target, hourly — the SERIES the object-growth question needs and the
-/// engine has no source for (#3691, design §6 "collector follow-ups").
+/// Per-database size for a PostgreSQL target, hourly (#3691), since size questions are rates. The SQL Server twin is
+/// <c>database_size_stats</c>.
 ///
-/// <para><b>Why a series and not a snapshot.</b> Every size question an operator asks is a rate: "how fast is
-/// this database growing", "when does it cross the volume", "did the growth start with the deploy". A number
-/// read at question time answers none of them; a row an hour, kept for a year, answers all three from one
-/// table. The SQL Server side has had this since V1 (<c>database_size_stats</c>); the PostgreSQL side had
-/// nothing — <c>pg_table_bloat_stats</c> sizes RELATIONS, per database, for the bloat question, and the
-/// instance total was never stored anywhere.</para>
+/// <para>Templates are collected, with <c>is_template</c> stored. Aurora reports the database's size, not the shared
+/// volume's.</para>
 ///
-/// <para><b>One read of the shared catalog, every database, templates included.</b> <c>pg_database</c> is a
-/// shared catalog, so one connection sees every database and this collector needs no per-database fan-out
-/// — the <see cref="PgWraparoundStatsCollector"/> shape exactly. Templates are collected rather than skipped:
-/// they are tiny, <c>is_template</c> is stored so a consumer can set them aside, and a collector that
-/// decides what is interesting is a collector whose absence a consumer cannot tell from a zero. Aurora
-/// reports a per-database size through <c>pg_database_size()</c> like any PostgreSQL even though its storage
-/// volume is shared; the figure is the database's, not the volume's.</para>
+/// <para>A database this role may not size is NULL, never 0: <c>pg_database_size()</c> raises without <c>CONNECT</c> or
+/// <c>pg_read_all_stats</c> and one raise fails the whole read, so the query tests both first.</para>
 ///
-/// <para><b>A database this role may not size is NULL, never 0.</b> <c>pg_database_size()</c> raises unless
-/// the caller has <c>CONNECT</c> on the database or the privileges of <c>pg_read_all_stats</c>, and one
-/// raise fails the whole read. The query asks both questions FIRST (<c>has_database_privilege</c> and
-/// <c>pg_has_role … 'USAGE'</c>, the two tests <c>dbsize.c</c> makes) and sizes only the databases that
-/// pass, so a managed target's vendor-owned database — the one a monitoring role is routinely not granted
-/// — lands as a row with <c>size_bytes NULL</c> instead of taking the whole collection down. A 0 there
-/// would read as an empty database; NULL reads as "not measured", which is the truth.</para>
+/// <para><c>total_bytes</c> is NULL when any database's size is, or the partial sum would trend as shrinkage.</para>
 ///
-/// <para><b><c>total_bytes</c> is the instance total, denormalized onto every row — and NULL when any
-/// database's size is.</b> Denormalized so the instance series is one read with no GROUP BY, the shape
-/// <c>pg_session_states.total_sessions</c> established. NULL rather than a partial sum because a sum over
-/// the databases this role CAN size is not the instance total, and a consumer that trends it would see the
-/// vendor database's growth as the operator's databases shrinking. The per-database <c>size_bytes</c> stay
-/// populated on that row; only the total declines to guess.</para>
-///
-/// <para><b>Cadence and cost.</b> Hourly: a database's size moves in checkpoint- and autovacuum-sized steps,
-/// not continuously, and a trend a year long does not need minutes. A year of retention (the ladder's
-/// existing 365-day tier — <c>job_history</c> and the PostgreSQL configuration snapshots live there)
-/// because "how has this grown since last year" is the question the series is for. The row cost is
-/// trivial: ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
-/// beside the per-minute families.</para>
-///
-/// <para><b>Named <c>pg_database_size_stats</c>, not <c>pg_database_size</c>.</b> The bare name is PostgreSQL's
-/// own function, and this product already calls that function by name in its store self-metrics and its
-/// viewer's server-status read; a store TABLE spelled identically would make every text search for the
-/// function find the table and every unqualified <c>FROM</c> read as the other, and the viewer coverage
-/// ratchet — a substring scan over the reader layer — would count the function call as a reader of the
-/// table. <c>_stats</c> is the SQL Server twin's suffix (<c>database_size_stats</c>) and the family's
-/// (<c>pg_wraparound_stats</c>, <c>pg_database_stats</c>).</para>
-///
-/// <para>Read by nothing yet. The consumer lanes — object growth, the disk-free composition — are #3691's
-/// later slices; this collector's job is to have a year of rows waiting when they land.</para>
+/// <para>Not named <c>pg_database_size</c>, which is the PostgreSQL function.</para>
 /// </summary>
 public sealed class PgDatabaseSizeStatsCollector : PostgresCollectorDefinitionBase<PgDatabaseSizeStatsCollector.Row>
 {
@@ -73,15 +35,11 @@ public sealed class PgDatabaseSizeStatsCollector : PostgresCollectorDefinitionBa
     {
     }
 
-    /// <param name="DatabaseName">The database's name, <c>pg_database.datname</c>.</param>
-    /// <param name="SizeBytes"><c>pg_database_size(oid)</c> in BYTES, or NULL where this role lacks both
-    /// <c>CONNECT</c> on the database and <c>pg_read_all_stats</c> — "not measured", never 0.</param>
-    /// <param name="TotalBytes">The instance total in BYTES, the same figure on every row of one collection;
-    /// NULL when any database's <see cref="SizeBytes"/> is NULL, because a partial sum is not a total.
-    /// Filled by <see cref="ReadAsync"/> after every row is read, not by the query.</param>
+    /// <param name="DatabaseName"><c>pg_database.datname</c>.</param>
+    /// <param name="SizeBytes"><c>pg_database_size(oid)</c>, or NULL where this role may not size it. Never 0.</param>
+    /// <param name="TotalBytes">The instance total, NULL when any <see cref="SizeBytes"/> is. Filled by <see cref="ReadAsync"/>.</param>
     /// <param name="IsTemplate"><c>pg_database.datistemplate</c>, so a consumer can set templates aside.</param>
-    /// <param name="AllowsConnections"><c>pg_database.datallowconn</c>, the same flag
-    /// <see cref="PgWraparoundStatsCollector"/> stores for the same reason.</param>
+    /// <param name="AllowsConnections"><c>pg_database.datallowconn</c>, as in <see cref="PgWraparoundStatsCollector"/>.</param>
     public readonly record struct Row(
         string DatabaseName,
         long? SizeBytes,
@@ -155,10 +113,9 @@ ORDER BY d.datname";
     }
 
     /// <summary>
-    /// Stamps the instance total onto every row: the sum of every <see cref="Row.SizeBytes"/> when all of
-    /// them are measured, NULL on every row when any one is not. Static and public so the "partial sum is
-    /// not a total" rule is assertable without a reader or a connection — it is the one decision this
-    /// collector makes that the query does not. Public rather than internal so the Darling rung test can drive the real writer with rows the real rule shaped.
+    /// Stamps the instance total onto every row: the sum of every <see cref="Row.SizeBytes"/> when all are
+    /// measured, NULL on every row when any is not. Public so the Darling rung test can drive the real writer
+    /// with rows this rule shaped.
     /// </summary>
     public static List<Row> WithInstanceTotal(List<Row> rows)
     {

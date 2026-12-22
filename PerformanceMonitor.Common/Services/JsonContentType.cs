@@ -11,21 +11,18 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one Content-Type test every embedded HTTP surface applies to a request that carries a body: Darling's
-/// web dashboard write routes, Darling's MCP host and Lite's MCP host. Authored once here, in the library both
-/// apps already reference, so the two MCP hosts cannot drift apart on what counts as JSON.
+/// The one Content-Type test every embedded HTTP surface applies to a request that carries a body: Darling's web
+/// write routes and both MCP hosts. Authored once so the hosts cannot drift on what counts as JSON.
 ///
-/// <para>PURE (a string in, a bool out, no HTTP types) so it unit-tests without a server and this library keeps no
-/// ASP.NET Core dependency. A request with a body must carry <c>application/json</c> (a charset parameter is fine);
-/// <c>text/plain</c>, <c>application/x-www-form-urlencoded</c>, <c>multipart/form-data</c> or no Content-Type at all
-/// is answered 415 before a handler runs.</para>
+/// <para>PURE (a string in, a bool out), so it unit-tests without a server. A request with a body must carry
+/// <c>application/json</c> (a charset parameter is fine). Anything else, or no Content-Type, is answered 415 before a
+/// handler runs.</para>
 /// </summary>
 public static class JsonContentType
 {
     /// <summary>
-    /// Whether <paramref name="contentType"/> is <c>application/json</c>: a trailing <c>; charset=...</c> parameter
-    /// is ignored and the match is case-insensitive. A null, empty or any other media type (including
-    /// <c>application/problem+json</c>) is not JSON here.
+    /// Whether <paramref name="contentType"/> is <c>application/json</c>, ignoring a trailing <c>; charset=...</c> and
+    /// case. Null, empty or any other media type (including <c>application/problem+json</c>) is not JSON here.
     /// </summary>
     public static bool IsJson(string? contentType)
     {

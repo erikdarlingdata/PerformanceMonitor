@@ -14,22 +14,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The application name each background pass and each collector puts on its STORE connection (#9416), under the service's
-/// own prefix. During an incident the store's <c>pg_stat_activity</c>, its lock waits and any log line that carries the
-/// application name (<c>%a</c>) say which step is running, instead of one name for all of the service's work.
+/// The application name each background pass and collector puts on its store connection (#9416), so <c>pg_stat_activity</c>,
+/// lock waits and <c>%a</c> log lines say which step is running. Every name starts with <see cref="ServicePrefix"/>, which keeps the
+/// <c>PerformanceMonitorDarling</c> prefix the remediation guards match.
 ///
-/// <para>Every name starts with <see cref="ServicePrefix"/>, which itself starts with
-/// <c>PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNamePrefix</c> and with the
-/// <c>PerformanceMonitorDarling</c> prefix the remediation guards match, so every reader that recognises the service's own
-/// sessions by prefix still does.</para>
-///
-/// <para><b>Why a name per use and not a pool per name.</b> Npgsql keys a pool by connection string, so one pool per
-/// name would put a pool of up to <c>Maximum Pool Size</c> connections behind each of about thirty steps, against the store's
-/// <c>max_connections</c>. <see cref="OpenConnectionAsync(NpgsqlDataSource, string, CancellationToken)"/> instead leases from
-/// the one service pool and sets the name on the leased connection. Npgsql resets a pooled connection when it is returned
-/// (<c>DISCARD ALL</c>, sent with the next use), and a reset puts <c>application_name</c> back to the value the connection
-/// started with, so the next user of that connection never inherits this step's name. An idle pooled connection can keep its
-/// last step's name until it is next leased; its <c>state</c> column says it is idle.</para>
+/// <para>The name is set per lease, not per pool: Npgsql keys a pool by connection string, so a pool per name would
+/// multiply connections against the store's <c>max_connections</c>. A pooled connection reset (<c>DISCARD ALL</c>) restores
+/// the starting <c>application_name</c>, so no later user inherits a step's name. An idle pooled connection can show its last
+/// step's name until it is leased again.</para>
 /// </summary>
 public static class StoreSessionNames
 {
@@ -41,11 +33,7 @@ public static class StoreSessionNames
 
     private const string Slash = ServicePrefix + "/";
 
-    /// <summary>
-    /// Deadline for the <c>set_config</c> that names a leased connection. It is one trivial statement on a connection that has just
-    /// been opened, so a few seconds is plenty, and a store too slow to answer it should fail the open and not hold the caller for
-    /// Npgsql's 30 second default.
-    /// </summary>
+    /// <summary>Deadline for the <c>set_config</c> that names a leased connection, so a slow store fails the open and not Npgsql's 30 second default.</summary>
     public const int SetNameTimeoutSeconds = 5;
 
     // Hourly store-maintenance tick steps (DarlingWorker.Passes.cs and DarlingWorker.Housekeeping.cs).
@@ -59,6 +47,8 @@ public static class StoreSessionNames
     public const string StoreConverge = Slash + "store-converge";
     public const string RoleProvisioning = Slash + "role-provisioning";
     public const string PgIoHourly = Slash + "pg-io-hourly";
+    public const string PgFingerprintHourly = Slash + "pg-fingerprint-hourly";
+    public const string PgTextStamp = Slash + "pg-text-stamp";
     public const string OverviewBaselines = Slash + "overview-baselines";
     public const string ModuleMap = Slash + "module-map";
     public const string PlanRegression = Slash + "plan-regression";
@@ -167,10 +157,9 @@ public static class StoreSessionNames
     }
 
     /// <summary>
-    /// Leases a connection from <paramref name="source"/> and names it <paramref name="applicationName"/> for this use. A
-    /// source whose own application name is not the service's (an operator's connection string that names its own, which
-    /// <see cref="DarlingStoreConnection.WithApplicationName"/> keeps) is left as it is, and so is a server that does not
-    /// report <c>application_name</c>.
+    /// Leases a connection from <paramref name="source"/> and names it <paramref name="applicationName"/>. A source with its own
+    /// application name (<see cref="DarlingStoreConnection.WithApplicationName"/> keeps it) or a server that does not report
+    /// <c>application_name</c> is left as it is.
     /// </summary>
     public static async ValueTask<NpgsqlConnection> OpenConnectionAsync(
         this NpgsqlDataSource source, string applicationName, CancellationToken cancellationToken)
@@ -196,9 +185,8 @@ public static class StoreSessionNames
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NpgsqlConnection, string> s_named = new();
 
     /// <summary>
-    /// The name <paramref name="connection"/> was last given through <see cref="NameAsync"/>, or null when it was never named. The
-    /// shared reopen (<c>TimescaleSupport.ReopenBrokenConnectionAsync</c>) reads it to name the connection again after a reopen, so its
-    /// callers (the convergence steps, the retention pass, the overview baselines, the daily copy) need not each pass the name (#11529).
+    /// The name <paramref name="connection"/> was last given through <see cref="NameAsync"/>, or null. The shared reopen
+    /// (<c>TimescaleSupport.ReopenBrokenConnectionAsync</c>) uses it to name the connection again (#11529).
     /// </summary>
     public static string? NameOf(NpgsqlConnection connection)
     {

@@ -65,6 +65,312 @@ public sealed class WebTileTruthsTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Fact]
+    public void TheServerPageHeaderPlaceholder_HoldsWhatTheEnginesRealBandDraws()
+    {
+        // #12394: the placeholder drew six tiles, and a PostgreSQL band has seven standard ones (Uptime too), so the panel grid moved down when the card arrived.
+        // It then held a reason line for every server, but only a card that needs attention draws one, so a Healthy server's page moved up. Each case compares the
+        // held head with the head fillServerHead draws for a card: the tile count of the engine's band, and a reason line only where the card has a reason.
+        var p = Run().GetProperty("pending");
+        Assert.True(p.GetProperty("held").GetBoolean());
+        foreach (var name in new[] { "sqlserverHealthy", "sqlserverRanked", "postgresHealthy", "postgresRanked", "unknownHealthy" })
+        {
+            var c = p.GetProperty(name);
+            Assert.Equal(c.GetProperty("real").GetProperty("tiles").GetInt32(), c.GetProperty("held").GetProperty("tiles").GetInt32());
+            Assert.Equal(c.GetProperty("real").GetProperty("reasonLines").GetInt32(), c.GetProperty("held").GetProperty("reasonLines").GetInt32());
+        }
+        Assert.Equal(0, p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("reasonLines").GetInt32());
+        Assert.Equal(1, p.GetProperty("sqlserverRanked").GetProperty("held").GetProperty("reasonLines").GetInt32());
+        Assert.Equal(0, p.GetProperty("sqlserverDefault").GetProperty("reasonLines").GetInt32());
+        Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
+    }
+
+    private static JsonElement HeaderHeight()
+    {
+        var x = Run().GetProperty("headerHeight");
+        Assert.False(x.TryGetProperty("error", out var error), "the header-height cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageHeader_HoldsTheBandsLastHeightUntilTheCardDrawsTheBand()
+    {
+        // #12486: a tile whose detail wraps (Protection, Restart pending) makes the real band taller than its tile count, so the slot holds the height the server's
+        // last band drew, and the real band's draw releases it.
+        var hold = HeaderHeight().GetProperty("hold");
+        Assert.Equal("141px", hold.GetProperty("held").GetString());
+        Assert.Equal("", hold.GetProperty("unseen").GetString());
+        Assert.Equal("", hold.GetProperty("drawn").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageHeader_DropsTheHeldHeightWhenTheFleetReadNamesNoCard_AndKeepsTheHeightOfABandItDrew()
+    {
+        // #12486: renderServer holds the remembered height while its fleet read is out. A read that names no card for the route ends the wait: the slot's minimum goes
+        // and the height is forgotten, so the next visit holds none. A slot that already drew its band is not the placeholder, so it keeps its height.
+        var x = HeaderHeight().GetProperty("noCard");
+        Assert.Equal("141px", x.GetProperty("whileOut").GetString());
+        Assert.Equal("", x.GetProperty("afterAnswer").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("remembered").ValueKind);
+        Assert.Equal(300, x.GetProperty("drawnKept").GetInt32());
+    }
+
+    [Fact]
+    public void TheServerPageHeader_KeepsTheStoredHeightWhenTheFleetReadFails_OrHoldsNoCards()
+    {
+        // #12486: a fleet read that failed, or a roll-up with no cards yet, says nothing about the server. The wait for the header tiles ends and the slot's minimum goes,
+        // and the stored height stays, so the next visit holds the band's place again.
+        var failedReads = HeaderHeight().GetProperty("failedReads");
+        foreach (var name in new[] { "srv-failed", "srv-empty-rollup" })
+        {
+            var x = failedReads.GetProperty(name);
+            Assert.Equal("141px", x.GetProperty("whileOut").GetString());
+            Assert.Equal("", x.GetProperty("afterAnswer").GetString());
+            Assert.Equal(JsonValueKind.Number, x.GetProperty("remembered").ValueKind);
+            Assert.Equal(141, x.GetProperty("remembered").GetInt32());
+        }
+    }
+
+    [Fact]
+    public void TheServerPageHeader_DoesNotRememberTheBandsHeight_WhileATileIsOpen()
+    {
+        // #12486: an open tile's list is not in the band the next load draws, so the height measured while one is open is not stored. The page then holds a band that
+        // is too tall, and the panels below it jump up when the card draws. Closing the tile lets the next measure through.
+        var t = HeaderHeight().GetProperty("tileOpen");
+        Assert.True(t.GetProperty("clamped").GetInt32() > 0, "the long Protection detail is clamped, so the tile can be opened");
+        Assert.Equal(120, t.GetProperty("whileOpen").GetInt32());
+        Assert.Equal(300, t.GetProperty("afterClose").GetInt32());
+    }
+
+    private static JsonElement NoteSlot()
+    {
+        var x = Run().GetProperty("noteSlot");
+        Assert.False(x.TryGetProperty("error", out var error), "the tab-note-slot cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesTheNoteLine_ForAServerRememberedAsPostgres_BeforeTheCardArrives()
+    {
+        // #12568: the PostgreSQL Activity and I/O tabs carry a note and the SQL Server ones do not, so the rule over both registries reserves no line for them.
+        // A server this browser remembers as PostgreSQL reserves the line from the PostgreSQL registry alone, so the slot holds the bar and the note from the first frame.
+        var x = NoteSlot();
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgIo").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesNoLine_ForAPostgresTabWithNoNote_AndKeepsTheRuleForOtherServers()
+    {
+        // #12568: a PostgreSQL tab with no note reserves no line. A server remembered as SQL Server and one not remembered keep the rule that reserves a line only for a tab
+        // with a note in both registries.
+        var x = NoteSlot();
+        Assert.Equal("subtabs-slot", x.GetProperty("pgOverview").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("sqlActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("sqlQueries").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("unknownActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("unknownQueries").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesNoLine_ForARememberedPostgresServerOnATabOnlyTheSqlServerRegistryHas()
+    {
+        // #12568: a tab id only the SQL Server registry has opens on the PostgreSQL Overview, which has no note, so the line the SQL Server tab carries is not reserved.
+        Assert.Equal("subtabs-slot", NoteSlot().GetProperty("pgQueries").GetString());
+    }
+
+    private static JsonElement NoteHeight(string section = "noteHeight")
+    {
+        var x = Run().GetProperty(section);
+        Assert.False(x.TryGetProperty("error", out var error), "the tab-note-height cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReservesTheHeightTheNoteLastDrew_OnARevisit_AndOneLineOnAFirstVisit()
+    {
+        // #12588: a note that wraps is taller than the one line the slot reserves, so the panels move down when the card draws it. The revisit reserves the height the note
+        // last drew for the tab and engine. A first visit, and a PostgreSQL tab with only the other engine's height remembered, keep the one line.
+        var x = NoteHeight();
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("firstVisit").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("firstVisit").GetProperty("held").ValueKind);
+        // Once the note is drawn its own content sets the height, so a resize that rewraps it leaves no gap under it.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("drawn").GetProperty("held").ValueKind);
+        Assert.Equal(96, x.GetProperty("drawn").GetProperty("stored").GetInt32());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("revisit").GetProperty("className").GetString());
+        Assert.Equal("96px", x.GetProperty("revisit").GetProperty("held").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("otherEngine").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("otherEngine").GetProperty("held").ValueKind);
+
+        // The page's own write: the card of a server remembered as PostgreSQL draws the note, and its measured height is stored under that engine and tab, not held on the slot.
+        var written = x.GetProperty("written");
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("before").GetProperty("held").ValueKind);
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("after").GetProperty("held").ValueKind);
+        Assert.Equal(84, written.GetProperty("stored").GetInt32());
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("otherEngine").ValueKind);
+    }
+
+    [Fact]
+    public void TheServerPageTabSlot_ReplacesTheRememberedNoteHeight_WhenTheNoteDrawsADifferentHeight_AndForgetsItWhenNoNoteDraws()
+    {
+        // #12588: the height of the note that drew replaces the remembered one for the next visit. A measure that is not a height (no layout) leaves it,
+        // and a tab that drew no note forgets it, so the next visit reserves one line again.
+        var x = NoteHeight();
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("changed").GetProperty("held").ValueKind);
+        Assert.Equal(48, x.GetProperty("changed").GetProperty("stored").GetInt32());
+        Assert.Equal("48px", x.GetProperty("revisitChanged").GetProperty("held").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("notAHeight").GetProperty("held").ValueKind);
+        Assert.Equal(48, x.GetProperty("notAHeight").GetProperty("stored").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("noNote").GetProperty("stored").ValueKind);
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("revisitNoNote").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("revisitNoNote").GetProperty("held").ValueKind);
+
+        // A server remembered as PostgreSQL whose card names SQL Server draws a tab with no note: the reserve held for the first frame is given up, the variable and the class.
+        var flipped = x.GetProperty("flipped");
+        Assert.Equal("subtabs-slot with-note", flipped.GetProperty("before").GetProperty("className").GetString());
+        Assert.Equal("84px", flipped.GetProperty("before").GetProperty("held").GetString());
+        Assert.Equal("subtabs-slot", flipped.GetProperty("after").GetProperty("className").GetString());
+        Assert.Equal(JsonValueKind.Null, flipped.GetProperty("after").GetProperty("held").ValueKind);
+    }
+
+    [Fact]
+    public void TheRememberedNoteHeight_RoundTripsThroughTheBrowserStore_GarbageIsNeverStoredOrRead_AndTheStoreIsBounded()
+    {
+        // #12588: the height is stored by engine and tab id in whole pixels. A key or value this code would not write is never stored, a stored one that is not readable
+        // as a height (older shape, wrong types, out of range, not JSON) reads as nothing remembered, and the store drops its oldest entry past the cap.
+        var x = NoteHeight("noteStore");
+        var round = x.GetProperty("roundTrip");
+        Assert.Equal(96, round.GetProperty("waits").GetInt32());
+        Assert.Equal(48, round.GetProperty("queries").GetInt32());
+        foreach (var name in new[] { "notAHeight", "otherEngine", "longId", "upperCase", "forgotten" })
+        {
+            Assert.Equal(JsonValueKind.Null, round.GetProperty(name).ValueKind);
+        }
+        Assert.Equal(1, round.GetProperty("forgottenStored").GetInt32());
+
+        var variants = x.GetProperty("fallbacks").EnumerateObject().ToList();
+        Assert.NotEmpty(variants);
+        foreach (var v in variants)
+        {
+            Assert.True(v.Value.ValueKind == JsonValueKind.Null, v.Name + " reads as nothing remembered");
+        }
+
+        var capped = x.GetProperty("capped");
+        Assert.Equal(100, capped.GetProperty("stored").GetInt32());
+        Assert.Equal(JsonValueKind.Null, capped.GetProperty("oldest").ValueKind);
+        Assert.Equal(JsonValueKind.Number, capped.GetProperty("newest").ValueKind);
+    }
+
+    private static JsonElement HeadHeight()
+    {
+        var x = Run().GetProperty("headHeight");
+        Assert.False(x.TryGetProperty("error", out var error), "the page-head cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageHead_HoldsTheHeightItLastDrewAtThisPageWidth_UntilTheCardArrives_AndHoldsNothingAtAnotherWidth()
+    {
+        // #12734: at a narrow page width the badges and the database button arrive with the card and wrap the range control onto a second line, which grows the head and moves
+        // every panel below it. The head holds the height it last drew for the server at the same page width (two lines narrow, one line wide) from the first frame of a revisit,
+        // and the card releases it. A first visit holds nothing, the band's own remembered height is a separate one, and a height stored with no width holds nothing.
+        var x = HeadHeight();
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("narrowFirst").GetProperty("held").ValueKind);
+        Assert.Equal("141px", x.GetProperty("narrowRevisit").GetProperty("band").GetString());
+        Assert.Equal("58px", x.GetProperty("narrowRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("narrowRevisit").GetProperty("after").GetString());
+        Assert.Equal(141, x.GetProperty("bandAfter").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("wideFirst").GetProperty("held").ValueKind);
+        Assert.Equal("27px", x.GetProperty("wideRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("wideRevisit").GetProperty("after").GetString());
+
+        // A revisit at a wider page than the one the head was drawn at holds nothing, and the head its card drew replaces the stored pair, so the next visit at that width holds it.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("widerRevisit").GetProperty("held").ValueKind);
+        Assert.Equal("27px", x.GetProperty("widerNext").GetProperty("held").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("bareRevisit").GetProperty("held").ValueKind);
+
+        // The head is narrower by a classic vertical scrollbar when the card lands than at the first frame of a reload, while the viewport's width is the same: the revisit holds
+        // the height, and holds it too when the page already scrolls at the first frame.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("scrollFirst").GetProperty("held").ValueKind);
+        Assert.Equal("58px", x.GetProperty("scrollRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("scrollRevisit").GetProperty("after").GetString());
+        Assert.Equal("58px", x.GetProperty("scrollAlreadyScrolling").GetProperty("held").GetString());
+
+        // The stored pair keeps its width through the browser store: read again, it gives the height at that width and nothing at another.
+        Assert.Equal(58, x.GetProperty("reloadedPair").GetProperty("sameWidth").GetInt32());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("reloadedPair").GetProperty("otherWidth").ValueKind);
+    }
+
+    [Fact]
+    public void TheServerPageHead_GivesUpTheHeldHeight_WhenTheReadNamesNoCard_KeepsTheStoredPairWhenTheReadFails_AndStoresNoMeasureThatIsNotAHeight()
+    {
+        // #12734: a fleet read that names no card for the route ends the wait, so the held minimum goes and the height is forgotten. A read that fails releases the hold too, but says
+        // nothing about the server, so the stored pair stays. A measure that is not a height (zero, none) or a page width that is not a width leaves the pair the store holds.
+        var x = HeadHeight();
+        Assert.Equal("58px", x.GetProperty("goneVisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("goneVisit").GetProperty("after").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("goneRevisit").GetProperty("held").ValueKind);
+
+        Assert.Equal("58px", x.GetProperty("failedVisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("failedVisit").GetProperty("after").GetString());
+        Assert.Equal(58, x.GetProperty("failedStored").GetInt32());
+        Assert.Equal("58px", x.GetProperty("failedRevisit").GetProperty("held").GetString());
+
+        var noLayout = x.GetProperty("noLayout");
+        Assert.Equal(JsonValueKind.Null, noLayout.GetProperty("afterZeroFirst").ValueKind);
+        Assert.Equal(58, noLayout.GetProperty("stored").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterZero").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterNoMeasure").GetInt32());
+        Assert.Equal(58, noLayout.GetProperty("afterNoWidth").GetInt32());
+    }
+
+    [Fact]
+    public void TheServerPageHead_HoldsNothing_ForARevisitInTheSessionThatAlreadyHasTheCard_AndAReloadedTabStillHolds()
+    {
+        // #12734: a revisit inside the session paints the head from the card the page remembers and fetches nothing, so no answer would release a held minimum.
+        // The head holds nothing there, while a reloaded tab (a page that remembers no card) holds the height the session stored.
+        var x = HeadHeight();
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("sessionFirst").GetProperty("held").ValueKind);
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("sessionRevisit").GetProperty("held").ValueKind);
+        Assert.Equal("58px", x.GetProperty("sessionReload").GetProperty("held").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageHead_RemembersNoMeasure_WhileTheDatabasesPopoverIsOpen_AndRemembersOneOnceItIsClosed()
+    {
+        // #12734: the Databases popover is part of the head, so a head measured while it is open is taller than the head itself. The poll that answers while the reader
+        // keeps it open stores nothing, the next visit holds the height drawn before, and the first answer after it closes stores the head again.
+        var x = HeadHeight().GetProperty("popover");
+        Assert.Equal("true", x.GetProperty("opened").GetString());
+        Assert.Equal("true", x.GetProperty("keptOpen").GetString());
+        Assert.Equal("58px", x.GetProperty("whileOpen").GetProperty("held").GetString());
+        Assert.Equal("false", x.GetProperty("closed").GetString());
+        Assert.Equal("27px", x.GetProperty("afterClose").GetProperty("held").GetString());
+    }
+
+    [Fact]
+    public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
+    {
+        // #12486: the height is stored per server name hash in whole pixels. A value that is not a height is never stored, a stored one that is not readable as a
+        // height (older shape, wrong types, out of range, not JSON) reads as nothing remembered, and a server seen again moves to the newest end of the eviction order.
+        var x = HeaderHeight();
+        var round = x.GetProperty("roundTrip");
+        Assert.Equal(141, round.GetProperty("a").GetInt32());
+        Assert.Equal(120, round.GetProperty("b").GetInt32());
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("unseen").ValueKind);
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("notAHeight").ValueKind);
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("forgotten").ValueKind);
+        Assert.Equal(1, round.GetProperty("forgottenStored").GetInt32());
+        Assert.Equal(new[] { 120, 141 }, x.GetProperty("order").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+
+        var variants = x.GetProperty("fallbacks").EnumerateObject().ToList();
+        Assert.NotEmpty(variants);
+        foreach (var v in variants)
+        {
+            Assert.True(v.Value.ValueKind == JsonValueKind.Null, v.Name + " reads as nothing remembered");
+        }
+    }
+
+    [Fact]
     public void TheProtectionTile_SaysItemsAndDatabases_NotABareCount()
     {
         var chip = Run().GetProperty("protectionChip").GetString()!;

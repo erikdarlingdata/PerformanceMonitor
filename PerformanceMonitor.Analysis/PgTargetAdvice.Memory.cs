@@ -12,21 +12,17 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the memory-composition family (design §4b; filled by lane 32 of #3691; since lane 47 the overcommit card
-/// has three shapes — graded at the window's peak backend count with the configured permission as its own sentence,
-/// graded on the configured permission because no backend count was sampled, and the fact-less static). Value-stated from the facts —
-/// each knob's value as read (<c>shared_buffers</c>, <c>max_connections</c>, <c>work_mem</c>,
-/// <c>max_parallel_workers_per_gather</c>, <c>maintenance_work_mem</c> / <c>autovacuum_work_mem</c>,
-/// <c>autovacuum_max_workers</c>, <c>wal_buffers</c>), each term's product, the sum, and the host's
-/// <c>memory_total_bytes</c> it is measured against (the window's minimum, with the Serverless range when the instance
-/// scaled); the reclaimable share when the pressure fact fired — with the counter-objective named on every
-/// recommendation (a smaller <c>work_mem</c> spills sorts to disk; fewer connections queue the application; a smaller
-/// <c>shared_buffers</c> loses cache hits to the OS). The advice says that <c>work_mem</c> is per sort/hash node, not per
-/// connection, so the product is a CEILING the workload may never approach — which is why the card is advisory at 0.4
-/// until a workload co-fire lifts it (D5) — and that raising <c>work_mem</c> globally is the classic overcommit path.
-/// Never touches <c>fsync</c> / <c>synchronous_commit</c> / <c>full_page_writes</c> (posture is the posture family's
-/// alone). No DDL (D8). The static shape claims no figure.
+/// Advice for the memory-composition family (#3691). The overcommit card has three shapes: graded at the window's peak
+/// backend count with the configured permission as its own sentence, graded on the configured permission when no
+/// backend count was sampled, and the fact-less static.
 /// </summary>
+/// <remarks>
+/// Value-stated from each knob's value as read, each term's product, the sum, and the host's <c>memory_total_bytes</c>
+/// (the window's minimum, with the Serverless range when the instance scaled). Every recommendation names its
+/// counter-objective. <c>work_mem</c> is per sort/hash node, not per connection, so the product is a CEILING the
+/// workload may never approach, which is why the card is advisory at 0.4 until a workload co-fire lifts it. Never
+/// touches <c>fsync</c> / <c>synchronous_commit</c> / <c>full_page_writes</c> (the posture family's alone). No DDL.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_memoryOvercommitStatic = new(
@@ -60,7 +56,7 @@ public static partial class PgTargetAdvice
         Headline: "The host's reclaimable memory is measurably short (Aurora)",
         Investigation:
             "The OS's reclaimable share, (memory_free_bytes + memory_cached_bytes) / memory_total_bytes from " +
-            "pg_cpu_utilization's row (AWS Performance Insights os.memory.*, collected for Aurora targets only), read " +
+            "pg_cpu_utilization's row (AWS Performance Insights os.memory.*, collected for Aurora and Amazon RDS targets), read " +
             "minute by minute over the window and graded at its worst SUSTAINED point: the lowest share the host held for " +
             "three consecutive one-minute samples, so a single dip while a maintenance job ran never pages. The 10 % / 3 % " +
             "bars are measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bar sits in the measured empty interval (threshold_lineage = 1). On Aurora the storage tier makes the OS page cache matter less than on stock PostgreSQL, but this fact is " +
@@ -72,7 +68,6 @@ public static partial class PgTargetAdvice
             "maintenance running with many autovacuum workers at once. A larger instance class or a higher minimum " +
             "Serverless capacity buys memory at cost and leaves the allocation that needs it in place.");
 
-    /* filled by lane 32 */
     private static partial AdviceBlock? ComposeMemory(string key, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         switch (key)
@@ -251,6 +246,20 @@ public static partial class PgTargetAdvice
             var sumClause = pressure.Metadata.TryGetValue(PgTargetScorer.MemoryWorstCaseBytesKey, out var worst)
                 ? $" The configured worst case from pg_server_config sums to {KnobBytes(worst)} (every term is on this fact's metadata), and there is no host memory to compare it against, so no composition verdict is given."
                 : string.Empty;
+            /* #12299: an Azure server with a stored resource id has a source, Azure Monitor, and the window holds no row from it. */
+            if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryReasonAzureNoRowsKey) > 0)
+            {
+                return s_hostMemoryPressureStatic with
+                {
+                    Headline = "Host memory is unavailable for this window: Azure Monitor gave no rows",
+                    Investigation = "This Azure flexible server has an Azure resource id stored, so its memory is read from Azure Monitor (memory_percent) into " +
+                        "pg_cpu_utilization, and the window holds no row. No pressure reading is made: a missing reading is unknown, never no pressure. " +
+                        "The read may not have run yet, or Azure Monitor returned no points (the service identity may lack the Monitoring Reader role on the server)." + sumClause,
+                    Remediation = "get_collection_health shows whether the pg_cpu_utilization collector ran for this server, and get_collection_log has the precondition text " +
+                        "if the role or the resource id is wrong.",
+                };
+            }
+
             return s_hostMemoryPressureStatic with
             {
                 Headline = noSource
@@ -258,8 +267,9 @@ public static partial class PgTargetAdvice
                     : "Host memory columns are sparse in this window: no pressure reading, no composition check",
                 Investigation = noSource
                     ? "pg_cpu_utilization has no row for this server in the window. The host's memory reaches the store only through AWS " +
-                      "Performance Insights (Aurora), and core PostgreSQL exposes no OS memory counter in any version, so on a stock target " +
-                      "this family is structurally unavailable, stated as such rather than read as \"no pressure\" or measured against a " +
+                      "Performance Insights (Aurora) or, on a self-hosted target, through the optional system_stats extension into pg_host_stats " +
+                      "(CREATE EXTENSION system_stats, and GRANT monitor_system_stats to the monitoring login; get_pg_host_stats says which is missing). Core PostgreSQL exposes no OS memory " +
+                      "counter in any version, so on a stock target without either source this family is structurally unavailable, stated as such rather than read as \"no pressure\" or measured against a " +
                       "guessed total (the V136 rule)." + sumClause
                     : $"pg_cpu_utilization has {Num(samples)} rows for this server in the window but only {Num(withMemory)} carry memory_total_bytes: " +
                       "fewer than half. Rows written before V136 have the memory columns NULL, and a Performance Insights endpoint that does not " +
@@ -279,6 +289,26 @@ public static partial class PgTargetAdvice
         var sustained = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemorySustainedMinReclaimableShareKey, out var s) ? s : (double?)null;
         var sustain = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemorySustainSamplesKey, PgTargetScorer.HostMemoryPressureSustainSamples);
         var active = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemoryPeakActiveShareKey, out var a) ? a : (double?)null;
+        /* #12299: Azure Monitor reports memory_percent, percent in use, and no bytes: the shares are the rest of the percent and no byte total is
+           stated, because none was measured. */
+        if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryPercentSourceKey) >= 1.0)
+        {
+            var pctFired = pressure.BaseSeverity > 0;
+            var pctSustained = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemorySustainedMinReclaimableShareKey, out var ps) ? ps : (double?)null;
+            var pctSustain = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemorySustainSamplesKey, PgTargetScorer.HostMemoryPressureSustainSamples);
+            return s_hostMemoryPressureStatic with
+            {
+                Headline = pctFired
+                    ? $"The host's free memory fell to {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))} of total and stayed under {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} for {Num(pctSustain)} consecutive samples"
+                    : $"The host's free memory reached a low of {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))} of total, not sustained under the {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} line",
+                Investigation = "100 - memory_percent from pg_cpu_utilization, read from Azure Monitor (memory_percent is the share of the flexible server's memory in use, one average per minute). " +
+                    $"Minimum {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))}, mean {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMeanReclaimableShareKey))} across {Num(samples)} rows." +
+                    (pctSustained is { } pss ? $" The worst share held for {Num(pctSustain)} consecutive samples was {Share(pss)}: the graded figure." : $" No run of {Num(pctSustain)} consecutive samples exists, so nothing is graded.") +
+                    " Azure reports a percent and no byte figure, so no memory total is stated and the configured-memory composition check is not made for this server. " +
+                    "The bars were measured on Aurora and are applied here without a measurement of their own. Memory in use on PostgreSQL includes shared_buffers and the OS cache the engine keeps warm, so a high percent alone is not a fault.",
+            };
+        }
+
         var totalMin = pressure.Metadata.GetValueOrDefault(PgTargetScorer.MemoryTotalMinBytesKey);
         var totalMax = pressure.Metadata.GetValueOrDefault(PgTargetScorer.MemoryTotalMaxBytesKey, totalMin);
         var fired = pressure.BaseSeverity > 0;
@@ -289,6 +319,7 @@ public static partial class PgTargetAdvice
             : $" No run of {Num(sustain)} consecutive memory-carrying samples exists in the window, so nothing is graded: a single sample is not pressure.";
         var activeClause = active is { } act ? $" memory_active_bytes peaked at {Share(act)} of total." : string.Empty;
         var rangeClause = totalMax > totalMin ? $" (the instance scaled between {KnobBytes(totalMin)} and {KnobBytes(totalMax)})" : $" ({KnobBytes(totalMin)} total)";
+        var hostSourced = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostSourceKey) >= 1.0;
         var overcommitClause = overcommitFired
             ? " CONFIG_PG_MEMORY_OVERCOMMIT fired in the same window: the configured worst case exceeds this host, and the arithmetic predicted the shortage, the terms to shrink are named on that card."
             : " CONFIG_PG_MEMORY_OVERCOMMIT did not fire: the configured worst case fits this host, so the memory is going to something the configuration did not budget.";
@@ -299,12 +330,14 @@ public static partial class PgTargetAdvice
                 ? $"The host's reclaimable memory fell to {Share(min)} of total and stayed under {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} for {Num(sustain)} consecutive samples"
                 : $"The host's reclaimable memory reached a low of {Share(min)} of total, not sustained under the {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} line",
             Investigation =
-                $"(memory_free_bytes + memory_cached_bytes) / memory_total_bytes from pg_cpu_utilization{rangeClause}: minimum {Share(min)}, mean {Share(mean)} across {Num(withMemory)} of {Num(samples)} samples." +
+                $"(memory_free_bytes + memory_{(hostSourced ? "cache" : "cached")}_bytes) / memory_total_bytes from {(hostSourced ? "pg_host_stats" : "pg_cpu_utilization")}{rangeClause}: minimum {Share(min)}, mean {Share(mean)} across {Num(withMemory)} of {Num(samples)} samples." +
                 sustainedClause + activeClause +
                 (fired
                     ? $" The {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} / {Share(PgTargetScorer.HostMemoryReclaimableCriticalShare)} bars and the {Num(sustain)}-sample sustain are measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bars sit in the measured empty interval (threshold_lineage = 1)."
                     : " Under the warning line this fact is context: stated so the composition card can read it, and it roots nothing.")
-                + " On Aurora the storage tier makes the OS page cache matter less than on stock, but this is the INSTANCE's memory, what shared_buffers and every work_mem allocation come out of."
+                + (hostSourced
+                    ? " The host's memory comes from the system_stats extension (a self-hosted target); the bars above were measured on Aurora and are applied here without a measurement of their own (#12100)."
+                    : " On Aurora the storage tier makes the OS page cache matter less than on stock, but this is the INSTANCE's memory, what shared_buffers and every work_mem allocation come out of.")
                 + overcommitClause,
         };
     }

@@ -22,12 +22,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read-latency MCP surface (#4442 scope 2) — the tool measuring its OWN read speed, so "which of our
-/// reads is really slow, and how often does it time out" is a query over stored history instead of a guess
-/// from the last slow-query log line. Reads the hourly histogram <see cref="ReadLatencyAccumulator"/> flushes
-/// into <c>collect.read_latency</c>: per (surface, route), the summed count/total/max and the element-wise
-/// summed bucket histogram over the window, from which <see cref="ReadLatencyPercentiles"/> answers
-/// p50/p95/p99 as bucket UPPER-BOUND estimates. Store-scoped by nature, so it takes no <c>server_name</c>.
+/// The read-latency MCP surface (#4442): the tool measuring its own read speed from the hourly histogram <see cref="ReadLatencyAccumulator"/>
+/// flushes into <c>collect.read_latency</c>, per (surface, route). <see cref="ReadLatencyPercentiles"/> answers p50/p95/p99 as bucket upper-bound
+/// estimates. Store-scoped, so it takes no <c>server_name</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpReadLatencyTools
@@ -36,10 +33,9 @@ public sealed class DarlingMcpReadLatencyTools
     public const int DefaultLimit = 25;
 
     /// <summary>
-    /// The caveat every row of this surface carries: percentiles here are the SMALLEST bucket upper bound
-    /// whose cumulative count reaches the target, never an interpolation — the same honesty
-    /// <see cref="ReadLatencyPercentiles.FromBuckets"/> documents. A percentile flagged <c>"≥ &lt;bound&gt;"</c>
-    /// means the true value is only proven to exceed the last finite bucket, with no bound above it to report.
+    /// The caveat every row carries: a percentile is the smallest bucket upper bound whose cumulative count reaches the target, never an
+    /// interpolation (<see cref="ReadLatencyPercentiles.FromBuckets"/>). A <c>"≥ &lt;bound&gt;"</c> flag means the value is only proven to exceed
+    /// the last finite bucket.
     /// </summary>
     internal const string BucketEstimateNote =
         "p50/p95/p99 are bucket UPPER-BOUND estimates from a fixed log-scale histogram, never an interpolation"
@@ -112,19 +108,32 @@ public sealed class DarlingMcpReadLatencyTools
         + "so a fix can be re-timed after a new build without comparing by hand. Each hourly bucket records the start instant of the service process "
         + "that wrote it, and a bucket counts as after when that process started at or after split_at, so the hour a new build started is divided "
         + "exactly, because a restart inside an hour writes its own bucket. Every answer lists process_starts: the distinct service start instants in the window, newest first, at most 20, each one a build or restart "
-        + "that wrote buckets. Copy one of those values into split_at to judge the build that started then; a start taken from a log line or a clock is seconds off and "
+        + "that wrote buckets, and the running service's own start even before its first hourly flush has written one. Copy one of those values into split_at to judge the build that started then; a start taken from a log line or a clock is seconds off and "
         + "would put that build's own buckets before the split. "
         + "Buckets stored before the start was recorded have no start: they are placed by their hour, as after when the hour begins at or after split_at, "
         + "so the hour that holds split_at counts as before, and ambiguous_count says how many reads that is (they may belong to either side). "
         + "An unparsable split_at, one before the window starts or one in the future is refused, never moved. The split covers the same window, surface and route filters, "
         + "and rows, as the rest of the answer. A row with no read on a side shows count 0 and null median_ms for it.")]
-    public static async Task<string> GetReadLatency(
+    public static Task<string> GetReadLatency(
         NpgsqlDataSource postgres,
         [Description("Hours of history to summarize. Default 24; max 168 (7 days).")] int hours = DefaultHours,
         [Description("Optional: scope to one surface (web, compose, or mcp).")] string? surface = null,
         [Description("Optional: scope to one route (read/panel name).")] string? route = null,
         [Description("Maximum rows to return. Default 25; max 1000.")] int limit = DefaultLimit,
         [Description("Optional: an ISO-8601 UTC instant (a service start) to split each row's count, median and max into before and after. Inside the window, not in the future.")] string? split_at = null,
+        ReadAdmission? admission = null,
+        CancellationToken cancellationToken = default)
+        => GetReadLatencyCore(postgres, ReadLatencyAccumulator.ProcessStartedAtUtc, hours, surface, route, limit, split_at, admission, cancellationToken);
+
+    /// <summary>The read behind <see cref="GetReadLatency"/>, with the running process's start passed in so a test can name it (#11971).</summary>
+    internal static async Task<string> GetReadLatencyCore(
+        NpgsqlDataSource postgres,
+        DateTime runningProcessStartUtc,
+        int hours = DefaultHours,
+        string? surface = null,
+        string? route = null,
+        int limit = DefaultLimit,
+        string? split_at = null,
         ReadAdmission? admission = null,
         CancellationToken cancellationToken = default)
     {
@@ -151,7 +160,7 @@ public sealed class DarlingMcpReadLatencyTools
         try
         {
             var rows = await DarlingReadLatencyReader.GetSummaryAsync(postgres, since, surface, route, splitAtUtc, cancellationToken);
-            var processStarts = (await DarlingReadLatencyReader.GetProcessStartsAsync(postgres, since, cancellationToken)).Select(FormatInstant).ToArray();
+            var processStarts = (await DarlingReadLatencyReader.GetProcessStartsAsync(postgres, since, runningProcessStartUtc, cancellationToken)).Select(FormatInstant).ToArray();
             if (rows.Count == 0)
             {
                 var emptyMessage = $"No read recorded {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}" +
@@ -358,10 +367,9 @@ public sealed class DarlingMcpReadLatencyTools
     }
 
     /// <summary>
-    /// Serializes the page: the first <paramref name="limit"/> rows, further cut to fit <paramref name="budgetBytes"/>.
-    /// Rows are taken greedily in order using each row's own bytes plus a comma, then the REAL final response is
-    /// serialized and, while it is over budget with more than one row, the last row is dropped and it is
-    /// serialized again — the envelope's own digits and the true/false spelling depend on the final page.
+    /// Serializes the page: the first <paramref name="limit"/> rows, cut to fit <paramref name="budgetBytes"/>. Rows are taken greedily by their
+    /// own bytes, then the real response is serialized and, while over budget with more than one row, the last row is dropped and it is serialized
+    /// again, because the envelope's digits and the true/false spelling depend on the final page.
     /// </summary>
     internal static string BuildResponse(int hours, string? surface, string? route, IReadOnlyList<object> shaped, int limit, int budgetBytes, object? admission = null, DateTime? splitAt = null, IReadOnlyList<string>? processStarts = null)
     {

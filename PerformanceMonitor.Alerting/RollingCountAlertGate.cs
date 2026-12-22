@@ -9,53 +9,31 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Edge-trigger gate for the alert engine's rolling-window count alerts —
-/// blocking and deadlocks (#1091).
-///
-/// Those counts are rolling 1-hour totals: a single blocked-process report or deadlock
-/// keeps the count at/above the threshold for the whole hour it lingers in the window. A
-/// plain level check (<c>count &gt;= threshold</c>) therefore re-fires the SAME event every
-/// cooldown until it ages out — the bug reported in #1091, where two deadlocks produced an
-/// alert every five minutes for an hour.
-///
-/// This gate is edge-triggered instead. It fires only when the current count has climbed
-/// above the watermark recorded at the last fired alert (a genuinely new event). The
-/// watermark:
+/// Edge-trigger gate for the rolling 1-hour blocking and deadlock counts (#1091): one event would otherwise re-fire every cooldown.
+/// It fires only when the count climbs above the watermark of the last fired alert. The watermark:
 /// <list type="bullet">
-/// <item>decays down to the current count as older events age out of the window, so a later
-///   rise is still recognised as new;</item>
-/// <item>resets to zero when the count falls below the threshold (the window emptied), so the
-///   next event re-alerts; and</item>
-/// <item>advances ONLY when an alert actually fires — never while the cooldown or a
-///   suppression is gating the notification — so an event that arrives during the cooldown is
-///   reported on the next eligible check instead of being silently swallowed.</item>
+/// <item>decays to the current count as events age out,</item>
+/// <item>resets to zero below the threshold, and</item>
+/// <item>advances ONLY when an alert fires, so an event during a cooldown or suppression is reported at the next eligible check.</item>
 /// </list>
-///
-/// Pure function: no clock, no I/O. The caller resolves <paramref name="cooldownElapsed"/>
-/// and <paramref name="suppressed"/> and persists <see cref="Decision.Watermark"/>.
-///
-/// Moved verbatim from Lite's <c>PerformanceMonitorLite.Services</c> in Phase-5 slice D so the
-/// shared <see cref="AlertEngine"/> and Lite's loop run the SAME gate; Lite call sites alias
-/// this type.
+/// Pure: the caller resolves <paramref name="cooldownElapsed"/> and <paramref name="suppressed"/> and persists
+/// <see cref="Decision.Watermark"/>.
+/// Lite and the shared <see cref="AlertEngine"/> run this same gate.
 /// </summary>
 public static class RollingCountAlertGate
 {
     /// <param name="Fire">True when the caller should raise the alert this cycle (tray/email).</param>
-    /// <param name="Active">
-    /// True while the count is at/above the threshold. Drives the "Cleared" notification on the
-    /// active→inactive transition; independent of whether a notification fired this cycle.
-    /// </param>
+    /// <param name="Active">True while the count is at/above the threshold. Drives the "Cleared" notification,
+    /// independent of whether a notification fired this cycle.</param>
     /// <param name="Watermark">The watermark to persist for the next evaluation.</param>
     public readonly record struct Decision(bool Fire, bool Active, int Watermark);
 
-    /// <summary>
-    /// Evaluates the edge-trigger gate for one alert check.
-    /// </summary>
+    /// <summary>Evaluates the edge-trigger gate for one alert check.</summary>
     /// <param name="currentCount">Current rolling-window count (raw or database-filtered).</param>
-    /// <param name="threshold">Alert threshold; the alert is "active" at or above this count.</param>
+    /// <param name="threshold">The alert is active at or above this count.</param>
     /// <param name="watermark">Watermark persisted from the previous evaluation (0 if none).</param>
     /// <param name="cooldownElapsed">True if the cooldown since the last fired alert has elapsed.</param>
-    /// <param name="suppressed">True if popups/emails are suppressed for this server (acknowledged/silenced).</param>
+    /// <param name="suppressed">True if popups/emails are suppressed for this server.</param>
     public static Decision Evaluate(
         int currentCount,
         int threshold,

@@ -18,10 +18,7 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// Reads a brief's sources from the monitoring store (#5632 Phase A): the request, the first and the latest three of its
-/// alerts with their stored text and context, the latest findings for the server (24 hours, collapsed, the request's own
-/// story first), earlier reports for the same server and family, approved unexpired notes, the environment profile, and
-/// the monitoring-side changes of the last seven days, and how often each linked metric fired at the first alert's time of day (#6000). Every command carries <see cref="CommandTimeoutSeconds"/>.
+/// Reads a brief's sources from the monitoring store (#5632, #6000). Every command carries <see cref="CommandTimeoutSeconds"/>.
 /// </summary>
 public sealed class PgInvestigationBriefSourceReader : IInvestigationBriefSourceReader
 {

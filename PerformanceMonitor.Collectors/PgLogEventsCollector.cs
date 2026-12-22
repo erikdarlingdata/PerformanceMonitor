@@ -9,52 +9,22 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Classified PostgreSQL server-log events, read out of the log on the self-hosted route (#3601): errors,
-/// connections, lock waits, temp-file spills with their bytes (#3602), autovacuum runs with their cost
-/// (#3603), and the recognised-only checkpoint family, into <c>collect.pg_log_events</c>.
-///
-/// <para><b>The gap this closes.</b> The log is the engine's primary event record and Darling read exactly
-/// two shapes out of it. A burst of <c>FATAL</c> connection failures, a statement cancelled by its client,
-/// a lock wait past <c>deadlock_timeout</c> — each lands in the log and nowhere else, and each was
-/// invisible between two samples of a cumulative counter. The SQL Server DBA's "check the error log" had
-/// no answer here; <c>get_pg_log_events</c> is that answer.</para>
-///
-/// <para><b>Same tail, same gate, same refusals as the two readers before it.</b> The query opens with
-/// <see cref="PgServerLogTail.TailCteSql"/> — the same file, the same 4 MB, the same
-/// <c>logging_collector</c> gate and marker row (#3410), the same <c>log_directory</c> resolution — and the
-/// zone check is <see cref="PgDeadlockLogParser.IsZeroOffsetLogZone"/> through the assembler (#2993). An
-/// operator who has made deadlock capture work on a target has made this work too; the readiness facets
-/// are the same three (readable, verbose enough, English).</para>
-///
-/// <para><b>What this collector deliberately does differently: the BODY crosses the wire.</b> The plan and
-/// deadlock readers run their block regex server-side so only matched blocks return. This one returns
-/// <c>tail.body</c> whole and classifies in C#, because the classifier IS the thing being shared — a
-/// server-side pre-filter would be a second spelling of every family's recogniser, in SQL, kept in step by
-/// hand, which is the defect this pipeline exists to end. The cost is up to 4 MB per cycle per target on
-/// the monitoring connection, at the deadlock cadence; the target-side READ cost is unchanged, because
-/// the deadlock collector already pulls the same 4 MB through <c>pg_read_file</c> every five minutes and
-/// this is the same call. A busy target's operator lowers the cadence per server as for deadlocks.</para>
-///
-/// <para><b>What the target has to have on for each family to carry anything.</b> <c>error</c> needs only
-/// <c>log_min_messages</c> at WARNING or lower (the default); <c>connection</c> needs
-/// <c>log_connections</c> / <c>log_disconnections</c>; <c>lock_wait</c> needs <c>log_lock_waits</c>;
-/// <c>temp_file</c> needs <c>log_temp_files</c>; <c>autovacuum</c> needs <c>log_autovacuum_min_duration</c> (and, for its
-/// analyze runs on PostgreSQL 19 and later, <c>log_autoanalyze_min_duration</c>, since 19 logs vacuum and analyze
-/// runs under separate settings);
-/// <c>checkpoint</c> needs <c>log_checkpoints</c> (on by default since 15). This collector does NOT audit
-/// those settings — #3607 is that audit, running against <c>pg_server_config</c>'s snapshot — so an
-/// all-off target here reads as quiet, and the read's empty branch names the settings.</para>
-///
-/// <para><b>SQL normalization is not optional and not here.</b> The SQL PostgreSQL writes into a DETAIL or a
-/// CONTEXT passes through <see cref="PgLogTextRedactor"/> inside <see cref="PgLogEvent.From"/>, the only
-/// constructor path, and the prose around it is stored as PostgreSQL wrote it (#3944). The <c>STATEMENT</c>
-/// companion — the user's SQL with its literals — is never stored at all, only fingerprinted.</para>
+/// Classified PostgreSQL server-log events read from the log on the self-hosted route (#3601), into <c>collect.pg_log_events</c>.
+/// <para>The query opens with <see cref="PgServerLogTail.TailCteSql"/> (#3410), zone-checked (#2993). The body is classified in C#,
+/// as a server-side pre-filter would hand-sync every family's recogniser in SQL.</para>
+/// <para>Needs: <c>error</c> <c>log_min_messages</c> WARNING or lower (LOG for <c>could not fork</c>, #12187), <c>connection</c>
+/// <c>log_connections</c> or <c>log_disconnections</c>, <c>lock_wait</c> <c>log_lock_waits</c>, <c>temp_file</c> <c>log_temp_files</c>,
+/// <c>autovacuum</c> <c>log_autovacuum_min_duration</c> (<c>log_autoanalyze_min_duration</c> too for analyze runs on 19+),
+/// <c>checkpoint</c> <c>log_checkpoints</c>. They are not audited here (#3607), so an all-off target reads as quiet.</para>
+/// <para>DETAIL and CONTEXT SQL passes through <see cref="PgLogTextRedactor"/> (#3944).
+/// <c>STATEMENT</c> is never stored, only fingerprinted.</para>
 /// </summary>
 public sealed class PgLogEventsCollector : PostgresCollectorDefinitionBase<PgLogEvent>
 {
@@ -187,18 +157,18 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public override string TargetTable => "pg_log_events";
 
     /// <summary>
-    /// Every PostgreSQL target, for the reason its two siblings give: gating on the engine would report
-    /// the log as a PERMANENT gap on Aurora and RDS, which is false — those targets reach the same table
-    /// through the RDS log API (<c>RdsLogEventIngestor</c>). The route is chosen at dispatch.
+    /// Every PostgreSQL target except Azure. Gating on the engine would report a permanent gap on Aurora and RDS, which fill the same table
+    /// through the RDS log API (<c>RdsLogEventIngestor</c>). On Azure, <c>logging_collector</c> is off and <c>pg_read_file</c> is closed
+    /// (#12297), so false is reported as not_collected.
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => true;
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
     /// <summary>Server-wide: one log holds every database's events.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
     /// <summary>
-    /// The tail query, or a refusal when the host has no log-hash key (#4004): refused HERE, before the query runs, so a
-    /// service whose key file could not be used never pulls 4 MB of log it could only hash without a key.
+    /// The tail query, or a refusal when the host has no log-hash key (#4004), raised before the query runs so a service
+    /// without a usable key file never pulls log it could only hash without one.
     /// </summary>
     /// <exception cref="InvalidOperationException">The context carries no <see cref="CollectorContext.LogHashKey"/>;
     /// the message is <see cref="PgLogHashKey.UnavailableMessage"/>, which the run records.</exception>
@@ -228,8 +198,15 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             : PgServerLogTail.ResumeStateKey;
     }
 
-    /// <summary>Each route keeps a resume marker under its own key (#4699).</summary>
-    public override IReadOnlyList<string> StateKeys => PgServerLogTail.ResumeStateKeys;
+    /// <summary>
+    /// The state key holding the identity hash of the last slow-statement row the previous self-hosted read saw (#12049), so
+    /// the read that re-covers the resume overlap leaves those rows out of the cap's ranking and count. One key for all three
+    /// routes: a route change finds no matching hash and leaves nothing out.
+    /// </summary>
+    public const string SlowStatementCoveredStateKey = "log_slow_covered";
+
+    /// <summary>Each route keeps a resume marker under its own key (#4699), and the slow-statement boundary rides beside them (#12049).</summary>
+    public override IReadOnlyList<string> StateKeys { get; } = PgServerLogTail.ResumeStateKeys.Append(SlowStatementCoveredStateKey).ToArray();
 
     private static PgLogHashKey RequireKey(CollectorContext context) =>
         context.LogHashKey ?? throw new InvalidOperationException(PgLogHashKey.UnavailableMessage);
@@ -341,7 +318,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                     context.Measure(JsonRecordsDiscardedMeasurement, jsonRecordsDiscarded);
                 }
 
-                rows.AddRange(classifier.Classify(jsonKept));
+                rows.AddRange(classifier.Classify(jsonKept, context.PgMonitoringLogin));
                 continue;
             }
 
@@ -370,7 +347,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                     context.Measure(CsvRecordsDiscardedMeasurement, recordsDiscarded);
                 }
 
-                rows.AddRange(classifier.Classify(kept));
+                rows.AddRange(classifier.Classify(kept, context.PgMonitoringLogin));
                 continue;
             }
 
@@ -392,38 +369,65 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             var zones = await PgLogNamedZone.ResolveBodyAsync(
                 body, logTimezoneIsUtc, logTimezoneSetting, context.PgLogZoneResolver, cancellationToken);
 
-            rows.AddRange(classifier.Classify(body, logTimezoneIsUtc, logLinePrefix, zones, out var stderrForeignZoneLines));
+            /* #12075: the target's log_error_verbosity, read with the format probe, decides whether a message's
+               SQLSTATE front is the server's. #12078: a read whose entries are in the other format reports it, so the
+               host asks for the setting again; the setting still decides how these entries are read. */
+            var stderrEntries = PgLogEntryAssembler.Assemble(
+                body, logTimezoneIsUtc, logLinePrefix, zones, context.PgLogErrorVerbosity, out var stderrForeignZoneLines);
+
+            if (PgLogEntryAssembler.SawTheOtherFormat(stderrEntries, context.PgLogErrorVerbosity))
+            {
+                context.PgLogErrorVerbosityReread = true;
+            }
+
+            rows.AddRange(classifier.Classify(stderrEntries, context.PgMonitoringLogin));
             PgServerLogTail.MeasureForeignZoneLines(context, stderrForeignZoneLines);
+        }
+
+        /* #12049: one cycle stores at most PgSlowStatementCap.MaxRowsPerCycle slow-statement rows, the slowest, and says how many it left
+           out on this run's collection-log row, where get_pg_log_events reads it back. */
+        /* The self-hosted tail re-reads the last PgServerLogTail.ResumeOverlapBytes of the previous read, so the slow rows the previous
+           read already stored or counted as dropped are in this one again. Take them out before the cap ranks and counts, and stage
+           this read's last slow row for the next. A read with no slow row leaves the staged one in place. */
+        PgSlowStatementCap.DropCovered(
+            rows, context.State.TryGetValue(SlowStatementCoveredStateKey, out var coveredThrough) ? coveredThrough : null);
+        var lastSlowHash = PgSlowStatementCap.LastSlowHash(rows);
+        if (lastSlowHash is not null)
+        {
+            context.PendingState[SlowStatementCoveredStateKey] = lastSlowHash;
+        }
+
+        var slowDropped = PgSlowStatementCap.Apply(rows);
+        if (slowDropped > 0)
+        {
+            context.Measure(PgLogEventsCollector.SlowStatementsDroppedMeasurement, slowDropped);
         }
 
         return rows;
     }
 
     /// <summary>
-    /// The count a consumer records on its collection-log row when the csvlog parser discarded a record
-    /// (a resync fragment or a bad shape) (#4053 part a1b): reported only when &gt; 0, following
-    /// <see cref="PgPlanCaptureCollector.ForgedCaptureMeasurement"/>'s exact pattern.
+    /// Recorded on the collection-log row when the csvlog parser discarded a record (a resync fragment or a bad shape)
+    /// (#4053), only when &gt; 0, like <see cref="PgPlanCaptureCollector.ForgedCaptureMeasurement"/>.
     /// </summary>
     public const string CsvRecordsDiscardedMeasurement = "csv_records_discarded";
 
     /// <summary>
-    /// The count a consumer records on its collection-log row when the jsonlog parser discarded a record
-    /// (malformed JSON, including a cut head, or a missing/unusable shape) (#4053 part a2): reported only
-    /// when &gt; 0, following <see cref="CsvRecordsDiscardedMeasurement"/>'s exact pattern.
+    /// Recorded on the collection-log row when the jsonlog parser discarded a record (malformed JSON, including a cut head, or
+    /// an unusable shape) (#4053), only when &gt; 0, like <see cref="CsvRecordsDiscardedMeasurement"/>.
     /// </summary>
     public const string JsonRecordsDiscardedMeasurement = "json_records_discarded";
 
     /// <summary>
-    /// Filters <paramref name="entries"/> the same way <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/>
-    /// filters stderr lines (#4053 part a1b): under a UTC <c>log_timezone</c> a record in another zone is not the
-    /// server's own and is dropped and counted in <paramref name="foreignZoneLines"/>; otherwise a foreign zone
-    /// throws <see cref="PgLogTimezoneUnsupportedException"/> and abandons the whole batch, the same #2993 trade the
-    /// stderr assembler makes.
-    ///
-    /// <para>Public (#4053 part c1) so <c>RdsLogEventIngestor</c>, in the Darling assembly, can share it instead of
-    /// keeping its own byte-identical copy — the AWS-log transport applies the exact same rule to the exact same
-    /// <see cref="PgLogEntry"/> shape, just without a <c>CollectorContext</c> of its own to route the measurement
-    /// through until after its caller returns.</para>
+    /// The count a run records on its collection-log row when <see cref="PgSlowStatementCap"/> left slow-statement rows out of the cycle
+    /// (#12049), reported only when &gt; 0. <c>get_pg_log_events</c> sums it back over the window (<c>DarlingPgSlowStatementReader.CappedCyclesSql</c>).
+    /// </summary>
+    public const string SlowStatementsDroppedMeasurement = "slow_statements_dropped";
+
+    /// <summary>
+    /// Applies the zone rule of <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/> (#4053): under a UTC <c>log_timezone</c>
+    /// a record in another zone is dropped and counted in <paramref name="foreignZoneLines"/>. Otherwise a foreign zone throws
+    /// <see cref="PgLogTimezoneUnsupportedException"/> and abandons the batch (#2993). Public so <c>RdsLogEventIngestor</c> shares it.
     /// </summary>
     public static List<PgLogEntry> FilterForeignZoneEntries(List<PgLogEntry> entries, bool logTimezoneIsUtc, out int foreignZoneLines)
     {

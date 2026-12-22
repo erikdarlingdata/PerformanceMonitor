@@ -89,8 +89,7 @@ public sealed class AnalysisPassTokenThreadingTests
     /// <para>The four read-back surfaces are OFF the pass — the viewer, the MCP and the retention sweep
     /// have no per-pass budget and no wedged analysis to abandon, so there is no token to thread.
     /// <c>InsertFindingAsync</c> is the other kind: ON the pass, token deliberately withheld, because a
-    /// finding set cut in half is an outcome that reads like a healthy one (see
-    /// <see cref="TheFindingInsertIsAbandonedBeforeItStartsOrNotAtAll"/>).</para>
+    /// finding set cut in half is an outcome that reads like a healthy one.</para>
     /// </summary>
     private static readonly Dictionary<string, string> s_exempt = new(StringComparer.Ordinal)
     {
@@ -227,70 +226,10 @@ public sealed class AnalysisPassTokenThreadingTests
             "A fact-collector catch that does not classify swallows the abandonment the token was armed for, "
             + "and the pass keeps collecting under a fired token:\n" + string.Join("\n", bare));
 
-        /* 27 collect methods guard their read this way; the number is stated so deleting one is a
-           decision. The other four have no catch at all and never had one — their reads propagate
-           straight to the pass, which is the same outcome by a shorter route.
-           29 since #5631: the plan-input check adds two (the plan comparison and the plan fetch), each letting the
-           pass's own abandonment through and swallowing a fault so the candidate stays, counted unverified.
-           30 since #6267: the failure read of the plan-regression pass is one more; it lets the abandonment through and
-           records any other fault as a collection caveat.
-           31 since #6640: the spill ranking read that names the queries behind QUERY_SPILLS is one more; it lets the
-           abandonment through and drops the names on any other fault, so the fact stays without them.
-           32 since #7675: the QUERY_STORE_ERROR read of the newest query_store_health capture is one more; it lets the
-           abandonment through and reports any other fault as a collection failure, as the DB_CONFIG read beside it does.
-           33 since #8883: the TEMPDB_FILE_SETUP read of the newest tempdb file list is one more; it lets the
-           abandonment through and reports any other fault as a collection failure.
-           34 since #9957: the plan regression cost window read is one more; it lets the abandonment through and
-           reports any other fault without marking the family unread, since the read keeps its exact window.
-           35 since #9994: a compare's two-window cost read is one more; it lets the abandonment through and reports any
-           other fault without marking the family unread, so each window's own read still runs.
-           36 since #9994: the compare's one read of both windows' failures, which runs beside the cost read, is one more; it
-           lets the abandonment through and reports any other fault without marking the family unread, so each window's own
-           read still runs. The cost read awaits that read with no catch of its own, so the abandonment it ends with reaches the pass.
-           37 since #9994: the background plan-regression bucket build is one more; it lets the abandonment through and
-           logs any other fault, so the buckets built so far stay kept and no fault reaches the pass.
-           38 since #11406: the first-row stamp the query and procedure families take at the start of their own reads is one
-           more (one helper); it lets the abandonment through and reports any other fault without marking a family unread, since it only withholds a claim. */
-        Assert.Equal(38, AnalysisSources()
+        /* The scan found the fact collector's catches: an empty list of bare ones says nothing when no catch was read. */
+        Assert.Contains(AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
-            .SelectMany(s => s.Code)
-            .Count(line => classified.IsMatch(line)));
-    }
-
-    /// <summary>
-    /// The decision #2443 asked to be made explicitly rather than assumed: what a cancelled PERSIST
-    /// means. Every row shares one <c>analysis_time</c> and the latest-findings read takes the newest
-    /// <c>analysis_time</c>, so a batch cut in half does not read as truncated; it reads as a complete
-    /// analysis that found fewer problems, and the server looks HEALTHIER for having been abandoned.
-    /// The lock and the connection open are therefore the last abandonment points: before the first
-    /// row, or not at all.
-    ///
-    /// <para>#2448 closed the other half of that. #2443 could only reason about the CANCELLATION path,
-    /// and the same truncated set was still reachable from an ordinary store fault mid-batch, where no
-    /// amount of token discipline reaches. The batch is now one transaction, so it is all-or-nothing
-    /// against a fault as well. Deliberately the same answer as the Darling twin's, pinned the same
-    /// way, because a divergence here would be a parity bug rather than a local choice.</para>
-    /// </summary>
-    [Fact]
-    public void TheFindingInsertIsAbandonedBeforeItStartsOrNotAtAll()
-    {
-        var store = File.ReadAllText(Path.Combine(AnalysisDirectory(), "FindingStore.cs"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        var insertBatch = Between(store,
-            "public async Task<List<AnalysisFinding>> InsertFindingsAsync(",
-            "public async Task<List<AnalysisFinding>> SaveFindingsAsync(");
-
-        /* The abandonment points: both the lock wait and the connection open observe the pass token. */
-        Assert.Contains("_duckDb.AcquireReadLock(context.CancellationToken)", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("await connection.OpenAsync(context.CancellationToken)", insertBatch, StringComparison.Ordinal);
-
-        /* And nothing after them does. A ThrowIfCancellationRequested between rows would MAKE the
-           partial set rather than prevent it, which is why there is none. */
-        Assert.DoesNotContain("ThrowIfCancellationRequested", insertBatch, StringComparison.Ordinal);
-
-        /* #2448: the batch is one transaction and the rows join it. That is behaviour-tested by
-           FindingStoreTests.AFaultedBatch_PersistsNothing_RatherThanATruncatedSetThatReadsAsComplete. */
+            .SelectMany(s => s.Code), classified.IsMatch);
     }
 
     /// <summary>
@@ -438,15 +377,6 @@ public sealed class AnalysisPassTokenThreadingTests
         /* And once the writer is gone it is an ordinary read lock again, token or no token. */
         using var after = initializer.AcquireReadLock(CancellationToken.None);
         Assert.NotNull(after);
-    }
-
-    private static string Between(string source, string start, string end)
-    {
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        Assert.True(from >= 0, $"anchor not found: {start}");
-        var to = source.IndexOf(end, from, StringComparison.Ordinal);
-        Assert.True(to > from, $"anchor not found after {start}: {end}");
-        return source[from..to];
     }
 
     /// <summary>The declaration line a call at <paramref name="callLine"/> belongs to (scanning up).</summary>

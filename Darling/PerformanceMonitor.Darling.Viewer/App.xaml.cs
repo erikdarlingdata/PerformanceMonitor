@@ -17,15 +17,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Darling viewer — a Postgres client of the central store. MainWindow owns data startup:
-/// it loads the viewer's sliver of darling.json (<see cref="ViewerSettings"/>) and connects
-/// on first render. App startup applies the operator's saved color theme (Dark / Light / CoolBreeze)
-/// through <see cref="ThemeManager"/> so copied Lite XAML resolves its theme keys; the Settings window's
-/// theme selector live-previews and persists the choice to <see cref="ViewerAppSettings"/>, and
-/// <see cref="ThemeManager.CurrentTheme"/> drives whether <c>ChartStyle</c> draws dark or light chrome.
-/// Single-instance enforcement uses the shared <see cref="SingleInstanceCoordinator"/> (as Lite /
-/// Dashboard) so a second launch surfaces the existing window instead of opening a duplicate viewer,
-/// and a newer Velopack build launched over an older one takes over.
+/// The Darling viewer, a Postgres client of the central store. MainWindow owns data startup: it loads the viewer's sliver
+/// of darling.json (<see cref="ViewerSettings"/>) and connects on first render. App startup applies the saved color theme
+/// through <see cref="ThemeManager"/> so copied Lite XAML resolves its theme keys, and <see cref="ThemeManager.CurrentTheme"/>
+/// drives whether <c>ChartStyle</c> draws dark or light chrome. The shared <see cref="SingleInstanceCoordinator"/> surfaces
+/// the existing window on a second launch, and a newer Velopack build launched over an older one takes over.
 /// </summary>
 public partial class App : Application
 {
@@ -178,10 +174,9 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Invoked on <see cref="SingleInstanceSignal"/>'s background thread when a second launch asks us to
-    /// surface the window. Marshals to the UI thread and brings the existing window to the front via WPF's
-    /// own path — the shared <see cref="MainWindow.SurfaceWindow"/> the tray Restore also uses, so a
-    /// tray-hidden window is un-hidden consistently.
+    /// Invoked on <see cref="SingleInstanceSignal"/>'s background thread when a second launch asks to surface the window.
+    /// Marshals to the UI thread and uses <see cref="MainWindow.SurfaceWindow"/>, which the tray Restore also uses, so a
+    /// tray-hidden window is un-hidden the same way.
     /// </summary>
     private void OnSurfaceWindowRequested()
     {
@@ -232,11 +227,13 @@ public partial class App : Application
         if (exception != null && IsTrayToolTipCrash(exception))
         {
             ViewerLogger.Warn("AppDomain", "Suppressed Hardcodet TrayToolTip crash (issue #422)");
-            ViewerLogger.Flush();
+            ViewerLogger.FlushBeforeExit();
             return;
         }
 
         ViewerLogger.Error("App", "Unhandled domain exception", exception);
+        /* The process ends after this handler, so no timer flush follows (#12590). */
+        ViewerLogger.FlushBeforeExit();
     }
 
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
@@ -249,9 +246,8 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Detects the Hardcodet TrayToolTip race-condition crash (issue #422): an ArgumentException from
-    /// Popup.CreateWindow ("root Visual of a VisualTarget cannot have a parent") surfacing on the
-    /// TaskbarIcon tooltip path. Matches Lite's detector so both front ends suppress identically.
+    /// Detects the Hardcodet TrayToolTip race crash (#422): an ArgumentException from Popup.CreateWindow ("root Visual of a
+    /// VisualTarget cannot have a parent") on the TaskbarIcon tooltip path. Matches Lite's detector.
     /// </summary>
     private static bool IsTrayToolTipCrash(Exception ex)
     {

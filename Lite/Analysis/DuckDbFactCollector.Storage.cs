@@ -15,21 +15,19 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// Collects total database data size from file_io_stats.
-    /// Sums the latest size_mb across the database files seen within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see>
-    /// of the window's end (#3896) — a file not seen in that span belongs to a database that no longer exists.
+    /// Collects total database data size from file_io_stats: the latest size_mb across files seen within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
     /// A file counts at its size in the newest of three snapshots of the lookback that holds it: the newest, the one
-    /// just before it, and the oldest (#9049). Two differences from a read of every row in the lookback are accepted,
-    /// the same two as Darling's: a file seen only in snapshots strictly between the oldest and the one just before
-    /// the newest is not counted, and a dropped file last seen between those two counts at the oldest snapshot's
-    /// size, not at its last one. The total has no scoring weight, and #3896 treats such a file as not a database anyway.
+    /// just before it, and the oldest (#9049). Same two accepted differences as Darling's: a file seen only strictly
+    /// between the oldest and the second-newest snapshot is not counted, and a dropped file last seen between them
+    /// counts at the oldest snapshot's size. The total has no scoring weight.
     /// </summary>
     private async Task CollectDatabaseSizeFactAsync(AnalysisContext context, List<Fact> facts)
     {
         try
         {
             /* #7256: Reads the hot table alone when the file_io_stats archive holds nothing at or after the lookback start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("file_io_stats", "collection_time", context.LatestValueStartFor(FileIoStatsCollector.Instance.Name), context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.FileIoStats, context.LatestValueStartFor(FileIoStatsCollector.Instance.Name), context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -119,7 +117,7 @@ WHERE rn = 1";
         try
         {
             /* #7256: Reads the hot table alone when the file_io_stats archive holds nothing at or after the window start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("file_io_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.FileIoStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -221,7 +219,7 @@ AND   (delta_reads > 0 OR delta_writes > 0)";
         try
         {
             /* #7256: Reads the hot table alone when the tempdb_stats archive holds nothing at or after the window start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("tempdb_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.TempdbStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -368,20 +366,17 @@ AND   collection_time <= $3";
     }
 
     /// <summary>
-    /// Collects the percent-autogrowth-on-large-files config fact (WS3): data/log files set
-    /// to grow in PERCENTAGE steps that are also large (>= 10 GB), where a single growth is a
-    /// huge, stalling allocation. Reads the latest snapshot per file from database_size_stats
-    /// within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896),
-    /// excludes system databases, and emits ONE aggregate FILE_AUTOGROWTH_PERCENT fact carrying
-    /// the offending-file/database counts (the per-file detail + copy-paste fix is attached
-    /// later by the drill-down collector).
+    /// Collects the FILE_AUTOGROWTH_PERCENT fact: data/log files set to percentage growth that are also large (>= 10 GB).
+    /// Reads the latest snapshot per file from database_size_stats within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896),
+    /// excludes system databases, and emits one aggregate fact. The drill-down collector attaches per-file detail.
     /// </summary>
     private async Task CollectFileAutogrowthFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         try
         {
             /* #7256: Reads the hot table alone when the database_size_stats archive holds nothing at or after the lookback start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("database_size_stats", "collection_time", context.LatestValueStartFor(DatabaseSizeStatsCollector.Instance.Name), context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.DatabaseSizeStats, context.LatestValueStartFor(DatabaseSizeStatsCollector.Instance.Name), context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -447,10 +442,9 @@ AND   database_name NOT IN ('master', 'msdb', 'model', 'tempdb')
     }
 
     /// <summary>
-    /// #8883: the TEMPDB_FILE_SETUP fact, built from tempdb's files in the newest database_size_stats collection and the newest
-    /// visible online scheduler count. One fact whose value is the number of file-setup checks the server fails; none when it fails
-    /// none, and none for a server with no tempdb rows (an Azure SQL Database). Advisory: it adds no alert. The checks are
-    /// <see cref="TempDbFileSetup"/>, shared with Darling.
+    /// #8883: the TEMPDB_FILE_SETUP fact from tempdb's files in the newest database_size_stats collection and the newest
+    /// online scheduler count. Value is the number of failed checks (<see cref="TempDbFileSetup"/>, shared with Darling).
+    /// Absent when none fail or the server has no tempdb rows (Azure SQL Database). Advisory: no alert.
     /// </summary>
     private async Task CollectTempDbFileSetupFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -480,7 +474,7 @@ AND   database_name NOT IN ('master', 'msdb', 'model', 'tempdb')
         try
         {
             /* #7256: Reads the hot table alone when the database_size_stats archive holds nothing at or after the lookback start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("database_size_stats", "collection_time", context.LatestValueStartFor(DatabaseSizeStatsCollector.Instance.Name), context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.DatabaseSizeStats, context.LatestValueStartFor(DatabaseSizeStatsCollector.Instance.Name), context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);

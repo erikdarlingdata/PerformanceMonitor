@@ -20,86 +20,24 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The pre-dispatch guard that REFUSES a tool call carrying an argument the tool does not declare
-/// (#3870), on both SKUs, from one implementation.
-///
-/// <para><b>What was wrong.</b> The MCP SDK binds a call's <c>arguments</c> object to the tool method's
-/// parameters by NAME, and a key that matches no parameter is simply not bound — <c>JsonSerializer</c>
-/// semantics, no diagnostic, no trace. So <c>get_collection_log {"hours":1,"status_filter":"failure"}</c>
-/// returned two hundred rows, every one SUCCESS, at the twenty-four-hour default: <c>status_filter</c> does
-/// not exist and <c>hours</c> is spelled <c>hours_back</c>, so BOTH knobs the caller set were dropped and
-/// the tool answered a question nobody asked. <b>For a surface whose callers are language models that is the
-/// worst failure shape there is</b> — the caller believes it asked something narrower than it did and reads
-/// the answer under that belief, with no tell anywhere in the payload. The codebase already holds the
-/// principle one level down, on <c>limit</c>: "rejects out of range rather than silently clamping, so a
-/// caller asking for 5000 is told no instead of quietly given 1000." A wrong VALUE was refused and a wrong
-/// NAME was swallowed, and the misspelled name is by far the likelier mistake from an LLM.
-///
-/// <para><b>Why here and not in the tools.</b> The SDK owns deserialization, so there is nothing to fix
-/// inside a tool body — by the time a method runs, the unknown key is already gone. The choke point is a
-/// validation pass over the RAW argument keys against the tool's own declared input schema, BEFORE dispatch:
-/// a call-tool filter, registered once per host, covering every registered tool with no per-tool change —
-/// the same seam and the same "registered once; covers every tool" argument as
-/// <c>GcfCallToolFilter</c>. Two hosts register it; one implementation decides it, so the two SKUs cannot
-/// drift into refusing differently, and a tool added tomorrow is covered the day it is registered.</para>
-///
-/// <para><b>What it refuses, and what it deliberately does not.</b> Only a key that is NOT a property of the
-/// tool's advertised schema. An OMITTED optional parameter is not an unknown key and never was — the unknown-key
-/// check reads the keys that arrived, so optionality and null handling are untouched. (An omitted REQUIRED
-/// parameter is a separate arm, <c>RefuseMissingRequired</c>, which names it; see below.)
-/// A declared parameter that some code path ignores is likewise not unknown: the schema is the contract, not
-/// the reachability of a branch. Protocol metadata (<c>_meta</c>, the progress token) travels in
-/// <c>CallToolRequestParams</c> SIBLINGS of <c>Arguments</c>, not inside it, so this reads only the
-/// tool-arguments object and cannot refuse a client's protocol furniture; the <c>_</c>-prefix carve-out the
-/// issue floated is unnecessary for that reason, and absent a measured need plain strict is better.</para>
-///
-/// <para><b>Case.</b> The binder matches parameter names EXACTLY, letter case included: a key that differs from
-/// a real parameter by case alone is not bound, and the tool runs at that parameter's default. Measured on
-/// ModelContextProtocol 2.2.0, on both registration paths: <c>{"HOURS_BACK": 2}</c> ran at the default 24 hours,
-/// and the SDK JSON options' <c>PropertyNameCaseInsensitive</c> does not govern argument names. #3873 assumed the
-/// opposite and matched names ignoring case, so from then until this change a miscased key was dropped with no
-/// word, which is the very failure this guard exists to stop. The guard now matches exactly too, so it refuses
-/// what the binder would drop and accepts what the binder binds. What the message adds is the near-miss: when a
-/// rejected key differs from a real parameter only by case, or is within one small edit of one (the misspelling
-/// case this exists for), the sentence names the candidate, because "did you mean hours_back" is the whole
-/// remedy for the call that motivated the issue.</para>
-///
-/// <para><b>Values.</b> The same pass also reads the VALUE of each argument against its parameter. The binder reads
-/// a value into the parameter's declared type and throws on one that type cannot hold, so <c>hours_back: 0.5</c>
-/// (or <c>1.0</c>, <c>"0.5"</c>, <c>true</c>, a number past <see cref="int.MaxValue"/>, a null for an <c>int</c>, a
-/// number sent to a string, a string sent to a boolean, an integer array with a fraction in it) threw inside the SDK
-/// before the tool ran, and the caller got a bare "An error occurred invoking ..." with no word on which argument
-/// was wrong or why. Such a call is now refused with a message that names the argument, says what it takes (a whole
-/// number of hours, for <c>hours_back</c>), quotes the value sent and lists the accepted parameters. The guard reads
-/// every argument once before the binder reads it again, so a caller-sized list is read twice.</para>
-///
-/// <para>The advertised schema cannot make that decision: it says <c>"integer"</c> for an <c>int</c>, a <c>long</c>, a
-/// <c>short</c> and a <c>byte</c> alike, and does not say which parameters take a null. So <c>McpSchemaCompat</c>
-/// records each tool's parameter types as it creates the tool (<see cref="McpToolParameterTypes"/>), this reads them
-/// from the request's services, and <see cref="McpArgumentValueCheck"/> refuses exactly the values
-/// <c>System.Text.Json</c> throws on when it reads them into that type, so it cannot refuse a call the binder would
-/// have read. The record keeps each parameter's nullability only for the tests' cross-check: the refusal never reads
-/// it, because it asks the binder whether it can read the value. A tool with no record, or a call made without the
-/// services, falls back to the schema alone: a parameter advertised as an integer refuses what no integer type can
-/// read (a fraction, a word, a boolean, a whole number past <see cref="long"/>), and passes the rest, null
-/// included.</para>
-///
-/// <para><b>The shape.</b> <see cref="McpHelpers.Refusal"/>, the house's one refusal envelope
-/// (<c>status</c> = <c>invalid</c>, <c>hints.parameter</c> = the offending key): the request as given cannot
-/// be served, which is exactly what that word means (#3739). The message names the unknown key AND lists the
-/// tool's accepted parameters, so a model can correct itself in one turn instead of asking what it may
-/// send.</para>
+/// The pre-dispatch guard that refuses a tool call carrying an undeclared argument (#3870), shared by both SKUs. The MCP SDK drops an
+/// unmatched key silently, so a caller reads a broader answer believing it asked a narrower one. A call-tool filter checks the raw keys
+/// against the advertised input schema.
+/// <para>Omitted parameters are not unknown keys (required ones are <c>RefuseMissingRequired</c>), and <c>_meta</c> travels outside
+/// <c>Arguments</c>. The binder matches names exactly (measured on ModelContextProtocol 2.2.0), so the guard does too and suggests the
+/// near match.</para>
+/// <para>Values are checked too, because a value the binder cannot hold gets a bare SDK error naming no argument. The schema cannot say
+/// the integer type or nullability, so <c>McpSchemaCompat</c> records parameter types (<see cref="McpToolParameterTypes"/>) and
+/// <see cref="McpArgumentValueCheck"/> refuses what <c>System.Text.Json</c> throws on. Without a record, only values no integer type
+/// reads are refused.</para>
+/// <para>The refusal is <see cref="McpHelpers.Refusal"/> (#3739) and lists the accepted parameters.</para>
 /// </summary>
 public static class McpUnknownArgumentGuard
 {
     /// <summary>
-    /// The filter: validate the raw argument keys, and only then run the tool. A filter is
-    /// <c>next =&gt; handler</c>, so refusing means never calling <paramref name="next"/> — the read does not
-    /// happen, which is the point (a call with a dropped knob must not reach the database and come back
-    /// looking authoritative).
-    ///
-    /// <para>Registered per host beside the GCF filter. Order does not matter between the two: this one
-    /// short-circuits before dispatch, that one re-encodes a result after it.</para>
+    /// The filter: validate the raw argument keys, and only then run the tool. Refusing means never calling
+    /// <paramref name="next"/>, so a call with a dropped knob does not reach the database and come back looking authoritative.
+    /// Registered per host beside the GCF filter. Order between the two does not matter.
     /// </summary>
     public static McpRequestFilter<CallToolRequestParams, CallToolResult> Instance =>
         next => async (request, cancellationToken) =>
@@ -108,10 +46,8 @@ public static class McpUnknownArgumentGuard
             ?? await next(request, cancellationToken);
 
     /// <summary>
-    /// The parameter types the host recorded, from the request's services. Null when they do not resolve: a transport
-    /// that hands the filter no services, or a host that created its tools some other way. The guard then judges by
-    /// the schema alone, which passes a null for an integer parameter and leaves the SDK's bare error, so it still
-    /// runs but with less to go on. That is said once in the log, not on every call.
+    /// The parameter types the host recorded, from the request's services. Null when they do not resolve (a transport with no services,
+    /// or tools created some other way). The guard then judges by the schema alone, and says so once in the log.
     /// </summary>
     private static McpToolParameterTypes? RecordOf(RequestContext<CallToolRequestParams> request)
     {
@@ -143,15 +79,11 @@ public static class McpUnknownArgumentGuard
             + "service collection the transport serves from.");
     }
 
-    /// <summary>
-    /// The refusal, or null when the call is clean. Split from <see cref="Instance"/> so the decision is
-    /// testable without a running server: a test hands it the params and the tool and reads the envelope.
-    /// </summary>
-    /// <param name="parameters">The call's parameters; only <see cref="CallToolRequestParams.Arguments"/> is read.</param>
-    /// <param name="tool">The tool being called, for its advertised input schema. Null (a name the server does not know) is left to the SDK, which owns that error.</param>
-    /// <param name="types">The declared parameter types the host recorded as it registered its tools, or null. With
-    /// them, each argument is checked against the CLR type of its parameter; without them, or for a tool they do not
-    /// cover, an integer parameter is checked against the schema alone.</param>
+    /// <summary>The refusal, or null when the call is clean. Split from <see cref="Instance"/> so a test can call it.</summary>
+    /// <param name="parameters">The call's parameters. Only <see cref="CallToolRequestParams.Arguments"/> is read.</param>
+    /// <param name="tool">The tool being called, for its input schema. Null (unknown name) is left to the SDK.</param>
+    /// <param name="types">The parameter types the host recorded, or null. Without them, integer parameters are checked by schema
+    /// alone.</param>
     public static CallToolResult? Refuse(
         CallToolRequestParams? parameters, McpServerTool? tool, McpToolParameterTypes? types = null)
     {
@@ -227,15 +159,8 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// The parameters a tool accepts, with each one's schema, read from the schema it ADVERTISES
-    /// (<c>ProtocolTool.InputSchema</c>) rather than from reflection over the method. The advertised schema is
-    /// what the caller was told, it is what the binder was built from, and it already excludes the DI-injected
-    /// service parameters that no caller may send — so quoting it back is both the honest list and the correct
-    /// one.
-    ///
-    /// <para>Ordinal, because the binder matches names exactly, per the type doc. Returns false only when the
-    /// schema is not a readable object — an object with no <c>properties</c> is a readable schema for a tool
-    /// that accepts nothing, and returns an empty set rather than a failure.</para>
+    /// The parameters a tool accepts, read from <c>ProtocolTool.InputSchema</c> (what the caller was told, without DI parameters).
+    /// Ordinal, as the binder matches. False only when the schema is not a readable object, and no <c>properties</c> means accepts nothing.
     /// </summary>
     private static bool TryReadParameters(McpServerTool tool, out Dictionary<string, JsonElement> parameterSchemas)
     {
@@ -260,10 +185,10 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// #6455: the refusal for a call that left out a required argument, or null. The binder throws on a missing required
-    /// argument before the tool runs and the SDK answers "An error occurred invoking ..." with no field named. This reads the tool's
-    /// advertised <c>required</c> list, and a call with no arguments at all is read too. It runs after <see cref="Refuse"/>, so an
-    /// unknown key or a value the tool cannot read is named first.
+    /// #6455: the refusal for a call that left out a required argument, or null. The binder throws on a missing required argument
+    /// before the tool runs and the SDK answers "An error occurred invoking ..." naming no field. This reads the advertised
+    /// <c>required</c> list, and a call with no arguments at all too. It runs after <see cref="Refuse"/>, so an unknown key or an
+    /// unreadable value is named first.
     /// </summary>
     public static CallToolResult? RefuseMissingRequired(CallToolRequestParams? parameters, McpServerTool? tool)
     {
@@ -323,10 +248,8 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// Whether a parameter is advertised as an integer. The schema says <c>"integer"</c> for every integer type
-    /// (<c>int</c>, <c>int?</c>, <c>long</c>, <c>short</c>, <c>byte</c>) alike, so this cannot tell them apart. It is the
-    /// fallback for a tool whose parameter types were not recorded (<see cref="McpToolParameterTypes"/>), and the value
-    /// check below is built to be right for every integer type.
+    /// Whether a parameter is advertised as an integer. The schema says <c>"integer"</c> for every integer type alike. This is the
+    /// fallback for a tool whose parameter types were not recorded (<see cref="McpToolParameterTypes"/>).
     /// </summary>
     private static bool IsIntegerParameter(JsonElement parameterSchema)
     {
@@ -358,15 +281,8 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// Whether the binder could read <paramref name="value"/> into an integer parameter: an integer literal
-    /// within <see cref="long"/>, or a string that holds one (the SDK reads numbers from strings). Null passes,
-    /// because a nullable parameter takes it and the schema does not say which parameters are nullable.
-    ///
-    /// <para>This is the schema-only path, so it errs only toward passing. A value it passes that the binder still
-    /// cannot read (above <see cref="int.MaxValue"/> for an <c>int</c>, or null for a parameter that is not nullable)
-    /// gets the SDK's own error. A value it refuses is one that no integer type reads, and a whole number past
-    /// <see cref="long"/> is the one it cannot tell from a <c>ulong</c> parameter's valid range, which is why a tool
-    /// with recorded types never comes here.</para>
+    /// Whether the binder could read <paramref name="value"/> as an integer: a literal within <see cref="long"/> or a string holding one.
+    /// Null passes since the schema does not say which are nullable. This schema-only path errs toward passing.
     /// </summary>
     private static bool BinderReadsAsInteger(JsonElement value) => value.ValueKind switch
     {
@@ -377,10 +293,9 @@ public static class McpUnknownArgumentGuard
     };
 
     /// <summary>
-    /// "too large" or "too small" when <paramref name="value"/> is an integer literal that
-    /// <see cref="BinderReadsAsInteger"/> refused, so it is past <see cref="long"/>; otherwise null. Decided by the
-    /// value's own text: a JSON number with no '.', 'e' or 'E', or a string of digits with an optional sign. Failing
-    /// to read as a long is not enough on its own, because 0.5 fails that too.
+    /// "too large" or "too small" when <paramref name="value"/> is an integer literal that <see cref="BinderReadsAsInteger"/> refused,
+    /// so it is past <see cref="long"/>, otherwise null. Decided by the value's text (a JSON number with no '.', 'e' or 'E', or a string
+    /// of digits with an optional sign), because failing to read as a long also happens for 0.5.
     /// </summary>
     private static string? OutOfRangeWord(JsonElement value)
     {
@@ -406,10 +321,9 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// Builds the refusal for arguments whose values their parameters cannot take. One sentence per argument, naming
-    /// the argument, what it takes (a whole number of hours, for <c>hours_back</c>; true or false; text) and the value
-    /// that was sent, then the accepted parameters, as the unknown-argument refusal lists them.
-    /// <c>hints.parameter</c> is the first argument, the knob the caller must change.
+    /// Builds the refusal for arguments whose values their parameters cannot take. One sentence per argument names it, what it takes
+    /// (a whole number of hours for <c>hours_back</c>, true or false, text) and the value sent, then the accepted parameters.
+    /// <c>hints.parameter</c> is the first argument.
     /// </summary>
     private static CallToolResult ValueEnvelope(
         string toolName, List<(string Key, string Sentence)> problems, HashSet<string> accepted)
@@ -502,11 +416,9 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// The accepted parameter within one edit of a rejected key, or null. Deliberately narrow: an edit
-    /// distance of one catches the real agent typo (a dropped or doubled character, a transposition, a
-    /// single wrong letter) and a shared prefix catches the truncation that motivated the issue
-    /// (<c>hours</c> for <c>hours_back</c>), while a wider net would confidently propose a parameter the
-    /// caller never meant. When nothing is close the message simply lists what is accepted.
+    /// The accepted parameter within one edit of a rejected key, or null. An edit distance of one catches the real agent typo and a
+    /// shared prefix catches the truncation behind the issue (<c>hours</c> for <c>hours_back</c>). A wider net would propose a parameter
+    /// the caller never meant. When nothing is close the message lists what is accepted.
     /// </summary>
     private static string? NearestMatch(string key, HashSet<string> accepted)
     {
@@ -537,9 +449,8 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// Whether two names differ by at most one insertion, deletion, substitution, or adjacent transposition.
-    /// A hand-rolled bounded check rather than a full edit-distance matrix: the only question asked is
-    /// "within one", the inputs are parameter names, and this runs once per rejected key on a refusal path.
+    /// Whether two names differ by at most one insertion, deletion, substitution, or adjacent transposition. A bounded check is enough:
+    /// the only question is "within one", on parameter names, on a refusal path.
     /// </summary>
     private static bool WithinOneEdit(string left, string right)
     {
@@ -611,10 +522,8 @@ public static class McpUnknownArgumentGuard
     }
 
     /// <summary>
-    /// The tool the request names, from the server's own registered collection — the same list
-    /// <c>tools/list</c> is built from, so the schema the guard validates against is byte-for-byte the schema
-    /// the caller was shown. Null when the server does not know the name; the SDK owns that error and this
-    /// guard stays out of it.
+    /// The tool the request names, from the server's registered collection (the list <c>tools/list</c> is built from), so the schema the
+    /// guard checks is the one the caller was shown. Null when the server does not know the name: the SDK owns that error.
     /// </summary>
     private static McpServerTool? FindTool(RequestContext<CallToolRequestParams> request)
     {

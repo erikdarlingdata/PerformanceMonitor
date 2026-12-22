@@ -15,11 +15,11 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #8470: the <c>top_cpu_queries</c> and <c>bad_actor_query</c> drill-down reads are written once, as
-/// <c>PerformanceMonitor.Common.DrillDownSql.TopCpuQueries</c> and <c>DrillDownSql.BadActorDetail</c>, and both
-/// collectors run that text. Darling's <see cref="PgDrillDownCollector.TopCpuQueriesSql"/> and
-/// <see cref="PgDrillDownCollector.BadActorDetailSql"/> are that constant under the names the drill-down tests
-/// use; Lite's <c>CollectTopCpuQueries</c> and <c>CollectBadActorDetail</c> assign it to their command, which its
+/// #8470: the <c>bad_actor_query</c> drill-down read is written once, as
+/// <c>PerformanceMonitor.Common.DrillDownSql.BadActorDetail</c>, and Darling runs it with the "C" collation on its text pick
+/// (#11246 and #11897 gave each app its own top CPU read, which print the same rows and text). Darling's
+/// <see cref="PgDrillDownCollector.BadActorDetailSql"/> is that constant under the name the drill-down tests
+/// use; Lite's <c>CollectBadActorDetail</c> assigns it to its command, which its
 /// half of <c>DrillDownDopProvenanceParityTests</c> resolves. The rules the text carries, the #3648 per-plan
 /// <c>max_dop</c> provenance and the #8317 <c>$5</c> database filter, are pinned here on the one text.
 /// </summary>
@@ -27,7 +27,6 @@ public sealed class DrillDownSqlTests
 {
     private static string CommonText(string name) => name switch
     {
-        "TopCpuQueries" => DrillDownSql.TopCpuQueries,
         "BadActorDetail" => DrillDownSql.BadActorDetail,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "not a DrillDownSql constant"),
     };
@@ -35,13 +34,11 @@ public sealed class DrillDownSqlTests
     [Fact]
     public void Darling_RunsTheCommonText_UnderItsOwnNames()
     {
-        Assert.Equal(PgDrillDownCollector.TopCpuQueriesSql, CommonText("TopCpuQueries"));
         /* #11735: the one change Darling makes to the bad actor text is the "C" collation on its text pick, which DuckDB has no name for. */
         Assert.Equal(PgDrillDownCollector.BadActorDetailSql.Replace(" END COLLATE \"C\")", " END)", StringComparison.Ordinal), CommonText("BadActorDetail"));
     }
 
     [Theory]
-    [InlineData("TopCpuQueries")]
     [InlineData("BadActorDetail")]
     public void TheCommonText_CarriesThePerPlanProvenanceShape_NotTheHashFoldedMaximum(string name)
     {
@@ -66,17 +63,11 @@ public sealed class DrillDownSqlTests
     }
 
     [Fact]
-    public void TheBadActorText_NarrowsToTheFindingsDatabase_AndTheTopCpuTextBindsOnlyServerAndWindow()
+    public void TheBadActorText_NarrowsToTheFindingsDatabase()
     {
         /* #8317: $4 is the hash and $5 the finding's database; an empty $5 keeps every database the hash ran in. */
         var badActor = CommonText("BadActorDetail");
         Assert.Contains("AND   query_hash = $4", badActor, StringComparison.Ordinal);
         Assert.Contains("AND   ($5 = '' OR database_name = $5)", badActor, StringComparison.Ordinal);
-
-        /* The ranked read binds $1 server, $2 and $3 window, and both readers add exactly those three. */
-        var topCpu = CommonText("TopCpuQueries");
-        Assert.Matches(@"WHERE server_id = \$1 AND collection_time >=? \$2 AND collection_time <= \$3", topCpu);
-        Assert.DoesNotContain("$4", topCpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("$5", topCpu, StringComparison.Ordinal);
     }
 }

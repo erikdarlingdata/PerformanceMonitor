@@ -187,13 +187,10 @@ LIMIT 5";
             finding.DrillDown!["top_blocking_chains"] = items;
     }
 
-    // SpidFilter keeps the drill-down, fact collector, and viewer fetch in lockstep on the apex
-    // (a missing blocker maps to spid 0 — see PgBlockingPairRowQuery). The pair-rows come back WITHOUT statement
-    // text (#5361): up to 5,000 rows of whole text, 131 times the bytes of the 500-character cut this read carried
-    // before #5320, to print the levels of three chains. The reconstruction picks the rows, and
-    // PgBlockingPairRowQuery.BprChainLevelTextSql / DmvChainLevelTextSql then read the whole text of only the
-    // levels shown, by event key; the drill-down payload judges it and cuts it in C# (#5320). The shared reader
-    // mapping is unaffected (same column order, empty text in the two text columns).
+    // SpidFilter keeps the drill-down, fact collector and viewer fetch in lockstep on the apex (a missing blocker maps to spid 0, see
+    // PgBlockingPairRowQuery). Pair-rows come back WITHOUT statement text (#5361): up to 5,000 rows of whole text is 131 times the
+    // bytes of a 500-character cut. BprChainLevelTextSql / DmvChainLevelTextSql read the whole text of only the levels shown, and the
+    // payload cuts it in C# (#5320).
     public const string ReconstructedChainsSql = $@"{ReconstructedChainsHead}
 ORDER BY event_time DESC
 LIMIT 5000";
@@ -219,9 +216,8 @@ AND   collection_time >= $4
 {PgBlockingPairRowQuery.NotMonitorOnlyPairFilter}";
 
     /// <summary>
-    /// Reconstructs blocking chains (same logic as the collector) and surfaces the top 3
-    /// by magnitude — apex, depth, victim count, and the level-by-level structure that the
-    /// flat top_blocking_chains list cannot show.
+    /// Reconstructs blocking chains (same logic as the collector) and surfaces the top 3 by magnitude with their level-by-level
+    /// structure, which the flat top_blocking_chains list cannot show.
     /// </summary>
     private async Task CollectReconstructedBlockingChains(AnalysisFinding finding, AnalysisContext context)
     {

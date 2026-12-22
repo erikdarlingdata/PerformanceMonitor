@@ -18,9 +18,9 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11264: the CHECKPOINT after a collection round holds the store's checkpoint lock, and every store writer waits behind it. A hold of
+/// #11264: the CHECKPOINT after a collection round holds the store's write lock (#12041), and every store read and write waits behind it. A hold of
 /// <see cref="RemoteCollectorService.CheckpointHoldLogThreshold"/> or longer writes one line with the hold and the lock wait, so a field log
-/// says how long a writer could have waited. The clock is a scripted <see cref="TimeProvider"/> that hands out the instants the test chose,
+/// says how long a reader or writer could have waited. The clock is a scripted <see cref="TimeProvider"/> that hands out the instants the test chose,
 /// so no assertion reads a measured time and the outcome does not depend on how fast the machine is.
 ///
 /// <para>Collection <c>app-logger-statics</c>: the assertions drain the process-wide log buffer.</para>
@@ -74,8 +74,26 @@ public sealed class PostCollectionCheckpointHoldLogTests : IDisposable
 
         var line = Assert.Single(await RunCheckpointAsync(lockWaitMs: 40, holdMs: threshold));
 
-        Assert.Contains($"checkpoint lock for {threshold} ms after waiting 40 ms", line);
-        Assert.Contains("Store writers wait for the hold, reads do not", line);
+        Assert.Contains($"write lock for {threshold} ms after waiting 40 ms", line);
+        Assert.Contains("Store reads and writes wait for the hold", line);
+    }
+
+    [Fact]
+    public async Task ALockWaitPastASecond_LogsTheLineWithTheHoldersItQueuedBehind_WhateverTheHold()
+    {
+        /* A read hold registered five minutes ago sorts ahead of any hold another test class has open. */
+        var fiveMinutes = 5 * 60 * TimeProvider.System.TimestampFrequency;
+        var holder = StoreLockHolders.Register("ReadForTest", "FakeReader.cs", write: false, TimeProvider.System.GetTimestamp() - fiveMinutes);
+        try
+        {
+            var line = Assert.Single(await RunCheckpointAsync(lockWaitMs: 1500, holdMs: 10));
+
+            Assert.Contains(StoreLockHolders.Name("ReadForTest", "FakeReader.cs"), line);
+        }
+        finally
+        {
+            StoreLockHolders.Unregister(holder);
+        }
     }
 
     [Fact]

@@ -94,11 +94,10 @@ public sealed record QueryTagSightingRow(
     DateTimeOffset LastSeen);
 
 /// <summary>
-/// Reads and writes of the query tag rules (#5982, wave 2 of #5971) over <c>config.query_tag_rules</c>, plus the reads the
-/// rule tools need beside them: the tags (to refuse a rule for an unknown tag), the registered servers, the hand assignments, the
-/// sightings and the version row. The matching and the validation live in <c>PerformanceMonitor.Common.QueryTags</c>; this class
-/// only moves rows. A rule write changes no map row: the statement trigger of V192 bumps <c>rules_version</c> and the next
-/// collector pass rebuilds the map.
+/// Reads and writes of the query tag rules (#5982) over <c>config.query_tag_rules</c>, plus the reads the rule tools need: the tags,
+/// the registered servers, the hand assignments, the sightings and the version row. Matching and validation live in
+/// <c>PerformanceMonitor.Common.QueryTags</c>. A rule write changes no map row: the statement trigger of V192 bumps
+/// <c>rules_version</c> and the next collector pass rebuilds the map.
 /// </summary>
 public sealed class QueryTagRuleStore
 {
@@ -127,10 +126,11 @@ public sealed class QueryTagRuleStore
         QueryTagRuleField.Object => "object",
         QueryTagRuleField.Text => "text",
         QueryTagRuleField.TextTag => "text_tag",
+        QueryTagRuleField.Comment => "comment",
         _ => throw new ArgumentOutOfRangeException(nameof(field)),
     };
 
-    /// <summary>The field a stored (or tool-supplied) name means; false for a name that is none of the seven.</summary>
+    /// <summary>The field a stored (or tool-supplied) name means; false for a name that is none of the eight.</summary>
     public static bool TryParseField(string? name, out QueryTagRuleField field)
     {
         switch ((name ?? string.Empty).Trim().ToLowerInvariant())
@@ -142,6 +142,7 @@ public sealed class QueryTagRuleStore
             case "object": field = QueryTagRuleField.Object; return true;
             case "text": field = QueryTagRuleField.Text; return true;
             case "text_tag": field = QueryTagRuleField.TextTag; return true;
+            case "comment": field = QueryTagRuleField.Comment; return true;
             default: field = default; return false;
         }
     }
@@ -180,11 +181,10 @@ public sealed class QueryTagRuleStore
     }
 
     /// <summary>
-    /// A partial edit of one rule, under a lock and writing only the fields it names (#5982 review). The shape is the server-tag
-    /// store's: <see cref="RuleLockKey"/> is held for the transaction, the rule is read under it, <paramref name="check"/> (the
-    /// validation) runs on that fresh read, and the <c>SET</c> list holds only the named fields whose value differs. Two edits to one
-    /// rule, one naming <c>enabled</c> and one naming <c>pattern</c>, therefore both survive: neither writes back a value it read.
-    /// <paramref name="check"/> returns a refusal to stop with nothing written, or null to go on.
+    /// A partial edit of one rule under a lock, writing only the fields it names (#5982). <see cref="RuleLockKey"/> is held for the
+    /// transaction, <paramref name="check"/> (the validation) runs on the rule read under it, and the <c>SET</c> list holds only the
+    /// named fields whose value differs, so two edits naming different fields both survive. <paramref name="check"/> returns a refusal
+    /// to stop with nothing written, or null to go on.
     /// </summary>
     public async Task<QueryTagRuleUpdateResult<TRefusal>> UpdateRuleAsync<TRefusal>(
         long id, QueryTagRuleEdit edit, Func<QueryTagRuleRow, Task<TRefusal?>> check, CancellationToken ct = default)
@@ -320,6 +320,41 @@ public sealed class QueryTagRuleStore
         return found;
     }
 
+    /// <summary>The registry's engine kind of one server (null when it has none or is not registered), for the PostgreSQL arm of the rule test (#12363).</summary>
+    public async Task<string?> ReadEngineKindAsync(int serverId, CancellationToken ct = default)
+    {
+        await using var command = Command("SELECT engine_kind FROM servers WHERE server_id = $1");
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        var value = await command.ExecuteScalarAsync(ct);
+        return value as string;
+    }
+
+    /// <summary>
+    /// The session identities of one PostgreSQL server's stored active-session samples since <paramref name="since"/>, with how many
+    /// samples each holds: what a rule on a PostgreSQL target is tested against (#12363). The grouping is the rollup's.
+    /// </summary>
+    public async Task<IReadOnlyList<(PgSessionIdentity Identity, long Samples)>> ReadPgSessionIdentitiesAsync(
+        int serverId, DateTime sinceUtc, DateTime untilUtc, CancellationToken ct = default)
+    {
+        var rows = new List<(PgSessionIdentity, long)>();
+        await using var command = Command(QueryTagRollupSql.PgSessionSamplesSql);
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = [serverId] });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(untilUtc, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add((new PgSessionIdentity(
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                PgQueryComment.FromJson(reader.IsDBNull(7) ? null : reader.GetString(7))), reader.GetInt64(5)));
+        }
+
+        return rows;
+    }
+
     /// <summary>The hand assignments, as the resolver takes them. A row the resolver cannot use (a malformed key) is skipped.</summary>
     public async Task<IReadOnlyList<QueryTagHandAssignment>> ReadAssignmentsAsync(CancellationToken ct = default)
     {
@@ -359,15 +394,16 @@ public sealed class QueryTagRuleStore
     /// </summary>
     public async Task<IReadOnlyList<QueryTagSightingRow>> ReadSightingsAsync(int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct = default)
     {
-        /* A page that is full is the page the table holds. A short page may have lost places to stamps that have no sighting row (a key
-           moved out and not yet pruned), so it is read again with those dropped before the cut, which costs a probe per stamp in the window. */
-        var page = await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsSql, serverId, since, maxRows, ct);
-        return page.Count >= maxRows ? page : await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsOrphanFreeSql, serverId, since, maxRows, ct);
+        /* A read that picked maxRows sightings holds the newest keys. A shorter pick may have lost places to stamps that have no sighting row
+           (a key moved out and not yet pruned), so it is read again with those dropped before the cut, which costs a probe per stamp in the window. */
+        var (page, picked) = await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsSql, serverId, since, maxRows, ct);
+        return picked >= maxRows ? page : (await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsOrphanFreeSql, serverId, since, maxRows, ct)).Rows;
     }
 
-    private async Task<List<QueryTagSightingRow>> ReadSightingsPageAsync(string sql, int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct)
+    private async Task<(List<QueryTagSightingRow> Rows, long Picked)> ReadSightingsPageAsync(string sql, int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct)
     {
         var rows = new List<QueryTagSightingRow>();
+        var picked = 0L;
         /* A sighting was last seen at the later of its own stamp and its stamp row (QueryTagSightingStamps), so the read takes both. */
         await using var command = Command(sql);
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = since.UtcDateTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
@@ -382,9 +418,10 @@ public sealed class QueryTagRuleStore
                 reader.GetString(2),
                 Text(reader, 3), Text(reader, 4), Text(reader, 5), Text(reader, 6), Text(reader, 7), Text(reader, 8),
                 new DateTimeOffset(reader.GetDateTime(9).ToUniversalTime())));
+            picked = reader.GetInt64(10);
         }
 
-        return rows;
+        return (rows, picked);
     }
 
     private NpgsqlCommand Command(string sql)

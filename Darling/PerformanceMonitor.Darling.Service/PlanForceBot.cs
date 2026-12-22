@@ -17,35 +17,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The auto force-plan bot's orchestration (#2138 phase 1): runs after each scheduled analysis pass,
-/// re-judges the pass's force-plan targets through the SAME policy gate agents inspect on the MCP
-/// surfaces (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>,
-/// both halves, wrapped by <see cref="ForcePlanBotPolicy.Blockers"/> and feeding
-/// <see cref="ForcePlanBotPolicy.Evaluate"/>), and journals every decision to
-/// <c>collect.plan_force_actions</c> with the evidence that produced it.
+/// The auto force-plan bot (#2138 phase 1): after each scheduled analysis pass it re-judges the force-plan targets through the policy
+/// gate the MCP surfaces show (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>,
+/// <see cref="ForcePlanBotPolicy.Evaluate"/>) and journals every decision to <c>collect.plan_force_actions</c>. Current forcing state is
+/// read once per pass in one statement (#3652, #3654).
 ///
-/// <para><b>The state half is read here, once per pass (#3654).</b> The gate's second half needs what
-/// the store knows about each target's forcing and automatic-plan-correction state NOW — the same
-/// <c>query_store_stats</c> / <c>plan_correction</c> read the MCP tools make (#3652), batched into one
-/// statement for the pass's whole candidate list through the store seam — and the bot judges each
-/// target with it. Without it the bot's gate was the two #2138 blockers only, and on the five live
-/// targets #3652 cross-referenced it would have judged all five unblocked.</para>
+/// <para>Phase 1 cannot write to a monitored server: it holds no <see cref="IPlanForceExecutor"/> and none ships
+/// (<c>PlanForceNoWritePathTests</c>). The write path is #2731.</para>
 ///
-/// <para><b>Phase 1 cannot write to a monitored server, structurally.</b> This class holds no
-/// <see cref="IPlanForceExecutor"/> — no field, no constructor parameter, no factory — and no
-/// implementation of that interface ships in this build (see the interface's remarks and
-/// <c>PlanForceNoWritePathTests</c>). So the bot's whole output is journal rows: would-force,
-/// blocked-with-named-reasons, and — if an operator opens all three gates on a build that has no
-/// write path — a force decision journaled as WITHHELD. The write path, the self-review's execution
-/// arm and their tests are #2731.</para>
-///
-/// <para>Shipped state is off anyway: globally OFF, and when enabled, DRY RUN. Dry run is not a
-/// separate code path — it is the same policy, cooldowns and budget with the executor absent — so the
-/// shadow-mode journal rows ARE the decisions a live bot would have executed (Erik's dogfood plan on
-/// the issue: score the would-force ledger before any write path is armed).</para>
-///
-/// <para>Failure-isolated at every seam: a journal fault logs and moves on — the bot must never take
-/// an analysis pass or a sweep down with it.</para>
+/// <para>Off by default, and dry run when enabled: the same policy, cooldowns and budget, so would-force rows are what a live bot would
+/// do. A journal fault is logged and never takes down a pass or sweep.</para>
 /// </summary>
 public sealed class PlanForceBot
 {
@@ -83,10 +64,10 @@ public sealed class PlanForceBot
     public bool Enabled => _settings.Enabled;
 
     /// <summary>
-    /// One post-analysis bot pass for one server: evaluate the pass's force-plan targets and journal
-    /// the verdicts. <paramref name="currentConfig"/> is the server's CURRENT registry view (the
-    /// reload-swapped <c>ServerLoopState.Config</c>, not the connect-time snapshot on the runtime),
-    /// so revoking the per-server opt-in takes effect on the next pass, not the next reconnect.
+    /// One post-analysis bot pass for one server: evaluate the pass's force-plan targets and journal the verdicts.
+    /// <paramref name="currentConfig"/> is the server's current registry view (the reload-swapped
+    /// <c>ServerLoopState.Config</c>, not the connect-time snapshot), so revoking the per-server opt-in takes effect on the
+    /// next pass.
     /// </summary>
     public async Task RunAfterAnalysisAsync(
         ServerRuntime runtime,
@@ -230,12 +211,9 @@ public sealed class PlanForceBot
     }
 
     /// <summary>
-    /// The pass's candidate list: PLAN_REGRESSION targets in finding order, one per (database, query)
-    /// across findings (a query regressed in two findings is one decision), cut at
-    /// <see cref="MaxTargetsPerPass"/>. Materialized up front (rather than judged as it is walked, as it
-    /// was before #3654) so the state read can be ONE statement over the whole list; the order and the
-    /// cap are exactly what the walk produced, so the worst-regression-first assumption the cap rests on
-    /// is unchanged.
+    /// The pass's candidate list: PLAN_REGRESSION targets in finding order, one per (database, query) across findings,
+    /// cut at <see cref="MaxTargetsPerPass"/>. Materialized up front (#3654) so the state read is one statement over the
+    /// whole list. The worst-regression-first assumption the cap rests on holds.
     /// </summary>
     private static List<ForcePlanTarget> CollectCandidates(IReadOnlyList<AnalysisFinding> findings)
     {
@@ -270,15 +248,9 @@ public sealed class PlanForceBot
     }
 
     /// <summary>
-    /// Every gate the operator controls is open — and this build still has no write path, so the
-    /// decision is journaled as WITHHELD rather than executed.
-    ///
-    /// <para>Journaling it (rather than quietly downgrading it to would_force) is the point: an
-    /// operator who has opened all three gates believes the bot is live, and the trail has to say
-    /// out loud that it is not. The row spends the same per-server daily budget and per-query
-    /// cooldown a live force would, so the shadow ledger stays a faithful rehearsal; it does NOT
-    /// count as a failed force (nothing failed), and it can never surface as an outstanding force
-    /// owed a self-review, because no plan was pinned.</para>
+    /// All operator gates are open but this build has no write path, so the decision is journaled as WITHHELD, not would_force: an
+    /// operator who thinks the bot is live learns it is not. It spends the daily budget and per-query cooldown a live force would, is not
+    /// a failed force, and owes no self-review.
     /// </summary>
     private async Task JournalWithheldForceAsync(
         ServerRuntime runtime, ForcePlanTarget target, DateTime nowUtc, CancellationToken ct)

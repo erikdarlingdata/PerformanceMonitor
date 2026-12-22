@@ -12,18 +12,10 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Shared pieces of the blocked-process-report pair-row query used to reconstruct blocking chains, so
-/// Lite's three consumers — the drill-down collector, the BLOCKING_CHAIN fact collector, and the viewer's
-/// data-service fetch — agree on the apex AND on the column order the shared <see cref="Read"/> depends on.
-///
-/// <para><see cref="SpidFilter"/> is the behavioral fix: Lite maps a missing blocker to spid 0 (a phantom
-/// root); without filtering it out, the fact/drill-down/viewer would each invent a SPID-0 apex. This brings
-/// Lite in line with Dashboard's long-standing <c>blocking_spid IS NOT NULL</c>.</para>
-///
-/// <para><see cref="LeadingColumns"/> is the single source of truth for ordinals 0-8 so the three queries
-/// can't drift and silently feed <see cref="Read"/> mismapped columns. Only the two SQL-text expressions
-/// (ordinals 9-10) stay per-site — drill-down truncates with <c>LEFT(...,500)</c>; the fact collector and
-/// the viewer fetch select the full text.</para>
+/// Shared pieces of the blocked-process-report pair-row query, so the drill-down, the BLOCKING_CHAIN fact and the viewer fetch
+/// agree on the apex and on the column order <see cref="Read"/> depends on.
+/// <see cref="SpidFilter"/> drops Lite's spid 0 for a missing blocker, which would otherwise become a phantom apex.
+/// <see cref="LeadingColumns"/> holds ordinals 0-8. Only the SQL-text expressions (9-10) stay per query.
 /// </summary>
 internal static class BlockingPairRowQuery
 {
@@ -92,9 +84,8 @@ AND blocking_spid <> 0";
     };
 
     /// <summary>
-    /// BigInteger-tolerant long conversion — DuckDB can hand wide / aggregate values back boxed as a
-    /// <see cref="BigInteger"/>, which is not <see cref="IConvertible"/>, so plain Convert.ToInt64 throws.
-    /// The single home for the idiom every Lite numeric reader uses (DuckDbFactCollector delegates here).
+    /// Long conversion that accepts the <see cref="BigInteger"/> DuckDB returns for wide or aggregate values,
+    /// which is not <see cref="IConvertible"/>, so plain Convert.ToInt64 throws.
     /// </summary>
     public static long ToInt64(object value)
     {
@@ -104,28 +95,16 @@ AND blocking_spid <> 0";
     }
 
     /// <summary>
-    /// Fetches DMV-snapshot pair-rows (the always-on blocking fallback) for the window and merges them into
-    /// <paramref name="rows"/> (BPR-preferred — see <see cref="BlockingPairRowMerge"/>). Uses the same column
-    /// fragments as the blocked-process-report queries, against v_dmv_blocking_snapshots, so <see cref="Read"/>
-    /// maps it unchanged. Takes a command factory so the caller's connection (a LockedConnection in the viewer,
-    /// a raw DuckDBConnection in the collectors) runs it on the read lock it already holds.
-    ///
-    /// <para>#2443: the token is required, not defaulted. Three callers share this fetch and two of
-    /// them are on the analysis pass; a default would have let either keep passing nothing while the
-    /// signature claimed the read was abandonable. The viewer's call is the one that legitimately has
-    /// no pass to abandon, and it says so at its own call site rather than here.</para>
-    ///
-    /// <para>#9340: <paramref name="excludeMonitorOnlyPairs"/> cuts a pair whose two sessions are both the monitor's own inside the
-    /// read, before its cap. The fact and the drill-down set it; the viewer keeps those rows.</para>
-    ///
-    /// <para>#9346: <paramref name="separateDatabases"/>, a master target's separately monitored databases, are cut inside the read too
-    /// (<see cref="SeparatelyMonitoredScope.BprFilter"/>, the list at $4 onward). It applies only with <paramref name="excludeMonitorOnlyPairs"/>;
-    /// null or empty reads as before.</para>
-    ///
-    /// <para>#7256: <paramref name="plan"/>, when the caller took one for <c>dmv_blocking_snapshots</c> before its read lock
-    /// at this window's start, reads the hot table alone for a window newer than the archive, so no Parquet file is opened.
-    /// <c>event_time</c> is a snapshot's collection time, so the plan's <c>collection_time</c> span bounds this
-    /// <c>event_time</c> window. Null reads the view, as before.</para>
+    /// Merges DMV-snapshot pair-rows (the always-on blocking fallback, v_dmv_blocking_snapshots) for the window into
+    /// <paramref name="rows"/>, BPR-preferred (<see cref="BlockingPairRowMerge"/>). The factory lets the caller use the
+    /// read lock it holds.
+    /// #2443: the token is required so a caller on the analysis pass cannot skip it. The viewer has no pass to abandon
+    /// and says so at its call site.
+    /// <paramref name="excludeMonitorOnlyPairs"/> cuts a pair of two monitor sessions before the cap (#9340).
+    /// <paramref name="separateDatabases"/> are cut there too (<see cref="SeparatelyMonitoredScope.BprFilter"/>, list
+    /// from $4), only with that flag (#9346).
+    /// A <paramref name="plan"/> for <c>dmv_blocking_snapshots</c> at the window start reads the hot table alone for a
+    /// window newer than the archive (#7256): <c>event_time</c> is the collection time. Null reads the view.
     /// </summary>
     internal static async Task AppendDmvSnapshotRowsAsync(
         Func<DuckDBCommand> createCommand, List<BlockingPairRow> rows, int serverId, DateTime start, DateTime end,
@@ -173,18 +152,12 @@ LIMIT 5000";
     private const int ChainLevelTextBatch = 200;
 
     /// <summary>
-    /// Reads the whole statement text of the pair-rows behind the chain levels a drill-down shows (#5361), by event key,
-    /// from one source: the blocked process reports (<paramref name="dmvSource"/> false, through
-    /// <see cref="StoredEventCopies"/> like every read of that table) or the DMV snapshots. Returns each key's blocked and
-    /// blocking text, NULL read as empty text as <see cref="Read"/> does; a key whose row is gone is absent. A missing
-    /// spid or ecid reads as 0 on both sides, exactly as <see cref="Read"/> maps it. When more than one row of a key is
-    /// stored, the one with the longest wait is read, which is the row the reconstruction keeps for an edge.
-    ///
-    /// <para>#7256: every DMV-source key comes from a row the window's own DMV read returned, so each is at or after the
-    /// window start. A <paramref name="plan"/> taken for <c>dmv_blocking_snapshots</c> at that start therefore covers this
-    /// read too, and it is applied to the DMV source only. The blocked-process-report source stays on the view
-    /// (<see cref="StoredEventCopies"/> needs the whole archive for first-copy semantics). The caller must pass keys of
-    /// the plan's window only.</para>
+    /// Reads whole statement text for the pair-rows behind a drill-down's chain levels (#5361), by event key, from
+    /// blocked process reports (<paramref name="dmvSource"/> false, via <see cref="StoredEventCopies"/>) or DMV
+    /// snapshots. NULL reads as empty text and a missing spid or ecid as 0, like <see cref="Read"/>. A vanished key is
+    /// absent. Of several rows for a key the longest wait is read, the one the reconstruction keeps.
+    /// #7256: a <paramref name="plan"/> applies to the DMV source only, with keys from its window. The report source
+    /// stays on the view because first-copy semantics need the whole archive.
     /// </summary>
     internal static async Task<Dictionary<PairRowKey, (string BlockedSql, string BlockingSql)>> ReadChainLevelTextAsync(
         Func<DuckDBCommand> createCommand, bool dmvSource, int serverId, IReadOnlyCollection<PairRowKey> keys,

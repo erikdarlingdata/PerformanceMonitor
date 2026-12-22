@@ -17,16 +17,12 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's <see cref="IAlertReadAdapter"/> (Phase-5 slice B): the alert loop's collected-store reads
-/// behind the shared seam, wrapping the existing <see cref="LocalDataService"/> queries verbatim —
-/// the SQL, windows, and LIMITs are unchanged; this class only adds the seam's client-side filters
-/// that previously lived inline in <c>MainWindow.AlertEngine.cs</c> (the poison-wait threshold
-/// FindAll and the long-running-query excluded-database Where). Every method keeps the loop's
-/// <c>Task.Run</c> wrap so DuckDB.NET's synchronous I/O stays off the WPF dispatcher (#1202).
+/// Lite's <see cref="IAlertReadAdapter"/>: the alert loop's collected-store reads behind the shared seam, wrapping
+/// <see cref="LocalDataService"/> queries, plus the client-side filters (poison-wait threshold, long-running-query
+/// excluded databases). Every method keeps the loop's <c>Task.Run</c> wrap so DuckDB.NET's synchronous I/O stays off
+/// the WPF dispatcher (#1202).
 /// <para>
-/// <c>serverKey</c> is Lite's deterministic storage-name hash rendered as a string (the same value
-/// the alert loop already keys its state dictionaries on) — parsed back to the DuckDB
-/// <c>server_id</c> int here.
+/// <c>serverKey</c> is Lite's storage-name hash as a string, parsed back to the DuckDB <c>server_id</c> int here.
 /// </para>
 /// </summary>
 public sealed class LiteAlertReadAdapter : IAlertReadAdapter
@@ -36,13 +32,11 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     private readonly Func<int, int>? _blockingSnapshotCadenceMinutes;
 
     /// <param name="runningJobsCadenceMinutes">
-    /// Resolves a server's EFFECTIVE running_jobs collection cadence (minutes) for the #1812
-    /// snapshot-freshness bound — MainWindow supplies the ScheduleManager lookup. Null (test
-    /// call sites) or a non-positive answer falls back to the shared
-    /// <see cref="CollectorScheduleDefaults"/> cadence.
+    /// Resolves a server's effective running_jobs cadence (minutes) for the #1812 snapshot-freshness bound. Null or a
+    /// non-positive answer falls back to the <see cref="CollectorScheduleDefaults"/> cadence.
     /// </param>
     /// <param name="blockingSnapshotCadenceMinutes">
-    /// The same resolver for the dmv_blocking_snapshot cadence, behind #1839's freshness bound.
+    /// The same resolver for the dmv_blocking_snapshot cadence (#1839).
     /// </param>
     public LiteAlertReadAdapter(
         LocalDataService dataService,
@@ -55,9 +49,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     }
 
     /// <summary>
-    /// XE blocked-process reports with the always-on DMV snapshot fallback merged in —
-    /// <see cref="LocalDataService.GetRecentBlockedProcessReportsAsync"/> already performs the
-    /// BPR-preferred merge via the shared <see cref="BlockedProcessReportMerge"/>.
+    /// XE blocked-process reports with the DMV snapshot fallback merged in by <see cref="BlockedProcessReportMerge"/>.
     /// </summary>
     public async Task<List<BlockedProcessAlertRow>> GetRecentBlockedProcessReportsAsync(
         string serverKey, int hoursBack, CancellationToken cancellationToken = default)
@@ -65,8 +57,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         var serverId = ParseServerKey(serverKey);
         /* On collection_time, unlike the grids: the alert read is a delivery cursor ("rows collected since the
            last sweep"), so a report collected late still alerts once it lands. */
-        var rows = await Task.Run(() => _dataService.GetRecentBlockedProcessReportsAsync(serverId, hoursBack, windowOnCollectionTime: true, excludeMonitorOnlyPairs: true), cancellationToken);
-        return new List<BlockedProcessAlertRow>(rows);
+        return await Task.Run(() => _dataService.GetBlockingAlertWaitsAsync(serverId, hoursBack), cancellationToken);
     }
 
     /// <summary>
@@ -97,7 +88,8 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         var serverId = ParseServerKey(serverKey);
         /* On collection_time, as the blocked-process read above: a delivery cursor, so a late-collected deadlock
            still alerts. */
-        var rows = await Task.Run(() => _dataService.GetRecentDeadlocksAsync(serverId, hoursBack, windowOnCollectionTime: true), cancellationToken);
+        /* #12630: the alert counts these rows, so the limit is a memory guard and not the grid's page. */
+        var rows = await Task.Run(() => _dataService.GetRecentDeadlocksAsync(serverId, hoursBack, windowOnCollectionTime: true, limit: 5000, graphRows: DeadlockAlertRow.AlertGraphRows), cancellationToken);
         /* #5642: the row's own collection_time (a naive-UTC store stamp) is the newest-sample instant the alert's age
            line reads. The DeadlockRow grid type carries it already; the shared DTO had no place for it. */
         foreach (var row in rows)
@@ -234,10 +226,8 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     }
 
     /// <summary>
-    /// Databases deviating from their expected (baseline/override) state — delegates to
-    /// <see cref="LocalDataService.GetDatabaseStateDeviationsAsync"/>, which also auto-seeds the
-    /// first-observation baseline. Task.Run-wrapped like the other reads to keep DuckDB's synchronous
-    /// I/O off the WPF dispatcher (#1202). Null passes through unchanged: it is "no verdict this pass" (see
+    /// Databases deviating from their expected state, via <see cref="LocalDataService.GetDatabaseStateDeviationsAsync"/>
+    /// (which also auto-seeds the first-observation baseline). Null means "no verdict this pass" (see
     /// <see cref="IAlertReadAdapter.GetDatabaseStatesAsync"/>).
     /// </summary>
     public async Task<List<DatabaseStateInfo>?> GetDatabaseStatesAsync(

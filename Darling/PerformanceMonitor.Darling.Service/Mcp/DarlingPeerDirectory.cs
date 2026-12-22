@@ -14,36 +14,17 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The declared-peer directory (#2339, tier 1): what THIS Darling store covers, and which SIBLING stores
-/// cover the rest of the fleet. Pure DISCLOSURE — a name and a human coverage sentence per peer, nothing
-/// more. There is deliberately no address, no credential and no connectivity of any kind here; a peer is
-/// something this server can NAME, never something it can read.
+/// The declared-peer directory (#2339): what THIS store covers and which SIBLING stores cover the rest of the fleet.
+/// Disclosure only: a name and a coverage sentence, no address, credential or connectivity. It lets the MCP
+/// instructions, <c>list_servers</c> and the server-resolution miss say a server may live in another store.
 ///
-/// <para><b>The problem it solves.</b> A fleet split across several boxes (one store per box — SQL Server
-/// primaries on one, their readable replicas on another, PostgreSQL on a third) gives every box an MCP
-/// server that answers over its own store only. A server monitored by a sibling resolves as not-found,
-/// which is indistinguishable from a server NOBODY monitors — so an agent asking the wrong endpoint gets
-/// "unknown server" when the true answer is "the other box has that one." Declaring the peers makes the
-/// split legible at the three places an agent forms its model of the fleet: the MCP instructions, the
-/// <c>list_servers</c> discovery read, and the server-resolution miss.</para>
+/// <para>A process-wide static published once from config at startup, because MCP tools resolve server names through
+/// <see cref="DarlingServerResolver"/> with only an <c>NpgsqlDataSource</c>. It is an IMMUTABLE snapshot behind a
+/// volatile field. <see cref="Empty"/> is the default.</para>
 ///
-/// <para><b>Ambient, not injected, and why.</b> The snapshot is published once from config at startup and
-/// read from a process-wide static. Roughly ninety MCP tool methods resolve a server name through
-/// <see cref="DarlingServerResolver"/> and take only an <c>NpgsqlDataSource</c>; threading a peer
-/// parameter through all of them (and through the web dashboard's read dispatch, which reuses the same
-/// tool methods) would touch every one of them to deliver a constant. The stored value is an IMMUTABLE
-/// snapshot behind a volatile field, so a publish is a single reference swap and every reader sees a
-/// coherent list. <see cref="Empty"/> is the default, which is byte-for-byte today's behavior — a
-/// single-store deployment that declares nothing is unaffected everywhere.</para>
-///
-/// <para><b>Matching is opt-in and deliberately dumb.</b> A peer's <c>covers</c> text is prose for a human
-/// (and for an LLM reading the instructions); it is NOT parsed. Naming the peer that owns a missed server
-/// needs a machine-checkable rule, so a peer may also declare <c>matches</c> — plain case-insensitive
-/// substrings of the server names it monitors (<c>"use1"</c>, <c>"-replica"</c>). No globbing, no regex: a
-/// pattern language here would be a config surface with its own bugs, and substrings answer the real
-/// question (which region/role prefix is this?). A peer with no <c>matches</c> is still disclosed
-/// everywhere — it just cannot be singled out on a miss, which the miss message says rather than
-/// implying the server is unmonitored.</para>
+/// <para>A peer's <c>covers</c> text is prose and is NOT parsed. To name the owner of a missed server, a peer declares
+/// <c>matches</c>: case-insensitive substrings, no globbing or regex. Without <c>matches</c> it cannot be singled out,
+/// which the miss message says instead of implying the server is unmonitored.</para>
 /// </summary>
 internal static class DarlingPeerDirectory
 {
@@ -52,9 +33,8 @@ internal static class DarlingPeerDirectory
     internal sealed record Peer(string Name, string Covers, IReadOnlyList<string> Matches)
     {
         /// <summary>
-        /// True when <paramref name="serverName"/> falls inside this peer's DECLARED coverage — a
-        /// case-insensitive substring hit on any <c>matches</c> entry. False for a peer that declared no
-        /// patterns, which is "cannot tell", never "not this peer" (the callers distinguish the two).
+        /// True when <paramref name="serverName"/> falls inside this peer's DECLARED coverage: a case-insensitive substring hit on any
+        /// <c>matches</c> entry. False for a peer that declared no patterns, which is "cannot tell", never "not this peer".
         /// </summary>
         public bool CoversServerName(string? serverName) =>
             !string.IsNullOrWhiteSpace(serverName)
@@ -62,9 +42,8 @@ internal static class DarlingPeerDirectory
     }
 
     /// <summary>
-    /// The immutable published state: this store's own coverage sentence plus the declared peers.
-    /// Handed around as one value so a caller cannot read a coverage line that disagrees with the peer
-    /// list it was published beside.
+    /// The immutable published state: this store's own coverage sentence plus the declared peers, handed around as one value so a
+    /// caller cannot read a coverage line that disagrees with its peer list.
     /// </summary>
     internal sealed record Snapshot(string ThisStoreCovers, IReadOnlyList<Peer> Peers, string StoreName = "")
     {
@@ -98,26 +77,14 @@ internal static class DarlingPeerDirectory
     }
 
     /// <summary>
-    /// Publishes the declared coverage from config, returning what was installed so the caller can render
-    /// the MCP instructions from the same value. Idempotent by design: the worker and the MCP host both load
-    /// darling.json and both publish, because either may reach its config first and neither should have to
-    /// wait on the other to make the disclosure available.
+    /// Publishes the declared coverage and returns what was installed. Idempotent: the worker and the MCP host both
+    /// publish.
     ///
-    /// <para><b>Fail-closed HERE, not at the callers (review finding on #2339).</b> The credential guard
-    /// originally lived only in <see cref="DarlingConfig.Validate"/>, which the worker runs — but the
-    /// worker's abort is a <c>return</c> from its own hosted service, not a process exit, and the MCP host
-    /// loads its own copy of the config and deliberately never calls <c>Validate</c> (its network-exposure
-    /// checks are host-local for exactly that reason). So the one path that actually broadcasts peer text to
-    /// clients was the one path the guard never covered. Validating inside <c>Publish</c> makes it
-    /// structural: the ambient snapshot can only be written through here, so a future third publish site
-    /// cannot reintroduce the hole.</para>
+    /// <para>Fail-closed HERE (#2339): <see cref="DarlingConfig.Validate"/> runs only in the worker, and the MCP host,
+    /// which broadcasts peer text to clients, never calls it. Only this method writes the snapshot.</para>
     ///
-    /// <para>A refusal publishes <see cref="Snapshot.Empty"/> — the WHOLE block, not the valid subset. A
-    /// peers block that failed validation is one the operator has not finished, and half a disclosure is
-    /// worse than none: it would state coverage that may be wrong while the log says the config is broken.
-    /// The cost is that the fleet split goes undisclosed until it is fixed, which the <c>peer_note</c>
-    /// already reports honestly ("this server cannot tell those apart"), and the caller logs the problems at
-    /// CRITICAL. Leaking a credential is not recoverable; losing disclosure for one restart is.</para>
+    /// <para>A refusal publishes <see cref="Snapshot.Empty"/>, the WHOLE block, so half a disclosure never states wrong
+    /// coverage, and the caller logs CRITICAL. A leaked credential is not recoverable, lost disclosure is.</para>
     /// </summary>
     internal static PublishResult Publish(PeersConfig? config)
     {
@@ -136,10 +103,9 @@ internal static class DarlingPeerDirectory
     internal static void Reset() => s_current = Snapshot.Empty;
 
     /// <summary>
-    /// Normalizes a config block into a snapshot: trims everything, drops entries with no name and no
-    /// coverage text (an empty JSON object in the array is a typo, not a peer), and drops blank match
-    /// patterns — an empty pattern is a substring of EVERY name, so keeping one would make a peer claim
-    /// the whole fleet.
+    /// Normalizes a config block into a snapshot: trims everything, drops entries with no name and no coverage text (an empty JSON
+    /// object is a typo, not a peer), and drops blank match patterns, because an empty pattern is a substring of EVERY name and would
+    /// make a peer claim the whole fleet.
     /// </summary>
     internal static Snapshot FromConfig(PeersConfig? config)
     {
@@ -173,9 +139,8 @@ internal static class DarlingPeerDirectory
         : $"{peer.Name}: {peer.Covers}";
 
     /// <summary>
-    /// The MCP-instructions section (#2339): what this store covers, what the siblings cover, and the
-    /// flat statement that there is no path from here to there. Returns "" for an empty snapshot, so the
-    /// single-store instructions text is unchanged.
+    /// The MCP-instructions section (#2339): what this store covers, what the siblings cover, and that there is no path from here to
+    /// there. "" for an empty snapshot.
     /// </summary>
     internal static string InstructionsSection(Snapshot snapshot)
     {
@@ -215,15 +180,9 @@ internal static class DarlingPeerDirectory
     }
 
     /// <summary>
-    /// The peer half of a server-resolution miss (#2339) — appended AFTER the existing
-    /// "Could not resolve server. Available servers:" listing, never replacing it, because that prefix is
-    /// what a caller (and several tests) keys off and the local listing is still the useful answer to a typo.
-    ///
-    /// <para>Returns "" when nothing is declared, so a single-store deployment's miss message is
-    /// byte-for-byte unchanged. The honest-empty disclosure for "no peers declared, so absence here is not
-    /// proof nobody monitors it" belongs on <c>list_servers</c> instead: that is where an agent builds its
-    /// model of the fleet ONCE, whereas a resolution miss is usually a typo and would carry the same
-    /// paragraph on every one of them.</para>
+    /// The peer half of a server-resolution miss (#2339), appended AFTER the "Could not resolve server. Available
+    /// servers:" listing, never replacing it: callers and tests key off that prefix. "" when nothing is declared
+    /// ("no peers declared" is on <c>list_servers</c>).
     /// </summary>
     internal static string ResolutionMissDisclosure(Snapshot snapshot, string? requestedName)
     {
@@ -280,14 +239,9 @@ internal static class DarlingPeerDirectory
     }
 
     /// <summary>
-    /// The disclosure appended when the registry itself is EMPTY (#2339) — <c>list_servers</c> answers that
-    /// case with prose rather than the JSON envelope, so it would otherwise be the one place the peer block
-    /// silently disappears.
-    ///
-    /// <para>That is the worst place to lose it: a store with nothing registered is a fresh or just-restarted
-    /// box, and "no servers here" plus no mention of the siblings is the strongest possible version of the
-    /// wrong conclusion this whole feature exists to prevent. Returns "" when nothing is declared, so the
-    /// single-store message is unchanged.</para>
+    /// The disclosure appended when the registry itself is EMPTY (#2339). <c>list_servers</c> answers that case with prose rather than
+    /// the JSON envelope, so the peer block would otherwise vanish where "no servers here" with no mention of the siblings gives the
+    /// wrong conclusion. "" when nothing is declared.
     /// </summary>
     internal static string EmptyRegistryDisclosure(Snapshot snapshot)
     {
@@ -316,11 +270,9 @@ internal static class DarlingPeerDirectory
     }
 
     /// <summary>
-    /// The <c>peer_fleets</c> note <c>list_servers</c> carries when nothing is declared. An empty peer
-    /// list has two very different meanings — this really is the only store, or the operator never
-    /// declared the siblings — and this server cannot tell them apart, so it says so instead of letting
-    /// an empty array read as "you are looking at the whole fleet" (the house rule that an empty result
-    /// must never be mistakable for "nothing happened").
+    /// The <c>peer_fleets</c> note <c>list_servers</c> carries when nothing is declared. An empty list means either this is the only
+    /// store or the operator never declared the siblings, and this server cannot tell which, so it says so instead of letting an empty
+    /// array read as the whole fleet.
     /// </summary>
     internal const string NoPeersDeclaredNote =
         "No peer stores are declared (darling.json's \"peers\" block is absent or empty). That means EITHER this is " +

@@ -19,27 +19,14 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V362 (#11516): plan content is stored in <c>collect.plan_content</c>, a table partitioned by day, and each plan's stamp
-/// (<c>collect.query_plan_dim_seen</c>) records the day its content sits in (<c>content_day</c>). A NULL <c>content_day</c> means the
-/// content is still in <c>collect.query_plan_dim</c>, the plain table every store holds until its plans age out of it.
-///
-/// <para><b>What the rung does.</b> Catalog only: it adds the nullable column (no default, so no row is rewritten), creates the empty
-/// partitioned parent, its unique index on (digest, day), a DEFAULT partition and the day partitions for yesterday through three days ahead (UTC),
-/// and re-emits the generated resolving view (<c>v_query_stats</c>) with the routed read as plain left joins
-/// (<see cref="PayloadDimensions.RoutedPlanContentJoins"/>). No existing table is scanned. Every stamp keeps a NULL <c>content_day</c> until a
-/// writer routes it, so every read still finds its content in <c>query_plan_dim</c>.</para>
-///
-/// <para><b>One row per (digest, day).</b> The unique index is what lets the planner remove the view's join to <c>plan_content</c> for a reader that
-/// selects no plan column, and every write into the table is safe under it: the new-plan writer, the expiry's copy-forward and the legacy
-/// drain's move insert with <c>ON CONFLICT (digest, day) DO NOTHING</c> and route the stamp to the row that is there, and the create-ahead
-/// drain of DEFAULT moves rows that are already unique into a table that starts empty.</para>
-///
-/// <para><b>The partitions.</b> Each one is named <c>plan_content_pYYYYMMDD</c> for its day, the DEFAULT one <c>plan_content_default</c>, and each
-/// carries <see cref="PartitionOptions"/> from its CREATE: a partition is written once and never updated, so vacuum visits it for
-/// visibility and freezing and never for dead rows. The parent takes no storage parameters (PostgreSQL refuses them on a partitioned table).</para>
-///
-/// <para><b>An older build</b> never names <c>plan_content</c> or a partition: it reads and writes <c>query_plan_dim</c> and its stamps, whose
-/// trigger and adopt statements leave <c>content_day</c> NULL. The rollback line is in <c>docs/darling/admin.md</c>.</para>
+/// V362 (#11516): plan content lives in <c>collect.plan_content</c>, partitioned by day, with each stamp's day in
+/// <c>collect.query_plan_dim_seen.content_day</c>. NULL means still in <c>collect.query_plan_dim</c>.
+/// <para>The rung is catalog only and adds the routed read to <c>v_query_stats</c>
+/// (<see cref="PayloadDimensions.RoutedPlanContentJoins"/>).</para>
+/// <para>The unique (digest, day) index lets the planner drop the view's join when no plan column is selected. Writers
+/// insert <c>ON CONFLICT (digest, day) DO NOTHING</c>.</para>
+/// <para>Partitions take <see cref="PartitionOptions"/> at CREATE. The partitioned parent cannot take storage parameters.</para>
+/// <para>An older build leaves <c>content_day</c> NULL. Rollback is in <c>docs/darling/admin.md</c>.</para>
 /// </summary>
 public static class PlanContentPartitions
 {
@@ -85,9 +72,8 @@ public static class PlanContentPartitions
         $"CREATE TABLE IF NOT EXISTS collect.{DefaultPartitionName} PARTITION OF {ParentTable} DEFAULT WITH ({PartitionOptions});";
 
     /// <summary>
-    /// A DO block that creates the day partitions from <paramref name="daysBack"/> days before to <paramref name="daysAhead"/> days after a
-    /// date given as an SQL expression, so the rung computes UTC today inside the transaction and a test names the day it wants.
-    /// A day that already has a partition is left alone.
+    /// A DO block that creates the day partitions from <paramref name="daysBack"/> days before to <paramref name="daysAhead"/> days after a date given as an
+    /// SQL expression. A day that already has a partition is left alone.
     /// </summary>
     public static string CreateDaysSql(string todayExpression, int daysBack, int daysAhead) =>
         $@"DO $partitions$
@@ -104,9 +90,8 @@ END
 $partitions$;";
 
     /// <summary>
-    /// The rung's text: the lock timeout every rung sets, the stamp table's column, the parent and its index, the DEFAULT and the day
-    /// partitions, then the generated resolving view re-emitted with the routed read. The payload columns are pre-added ahead of the
-    /// view, as every rung that re-emits it does (<c>MigrationLadderPins</c>).
+    /// The rung's text: the lock timeout, the stamp column, the parent and its index, the DEFAULT and day partitions, then the generated view re-emitted.
+    /// The payload columns are pre-added ahead of the view, as every rung that re-emits it does (<c>MigrationLadderPins</c>).
     /// </summary>
     public static readonly string MigrationSql = @"
 SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -163,9 +148,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     public readonly record struct CreateAheadWalk(QueryStoreIntervalPartitions.StepResult Step, Exception? Failure);
 
     /// <summary>
-    /// What one expiry pass did. <paramref name="Held"/> counts the partitions past their edge that the routed stamp GC gate kept this pass,
-    /// <paramref name="Forced"/> the ones it expired although the gate was closed, <paramref name="RetryLater"/> a DROP that hit its lock timeout,
-    /// <paramref name="Unsettled"/> the partitions whose copy-forward still moved rows after <see cref="MaxCopyRuns"/> runs (kept, not counted in <paramref name="Held"/>).
+    /// What one expiry pass did. <paramref name="Held"/> counts partitions past their edge that the routed stamp GC gate kept, <paramref name="Forced"/> the
+    /// ones expired although the gate was closed, <paramref name="RetryLater"/> a DROP that hit its lock timeout, <paramref name="Unsettled"/> the partitions
+    /// whose copy-forward still moved rows after <see cref="MaxCopyRuns"/> runs (kept, not in <paramref name="Held"/>).
     /// </summary>
     public readonly record struct ExpiryResult(int Dropped, int Held, int Forced, long CopiedRows, bool RetryLater, int Unsettled = 0);
 
@@ -250,9 +235,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     }
 
     /// <summary>
-    /// The hourly convergence step: <see cref="CreateAheadAsync"/>, then a read of whether DEFAULT still holds rows. A failure (the walk's
-    /// first failed day, or one outside the walk) is returned (not thrown), after the DEFAULT read ran, so the caller reports the reading
-    /// and then throws for the pass to count; the step result still carries the days the walk created.
+    /// The hourly convergence step: <see cref="CreateAheadAsync"/>, then a read of whether DEFAULT still holds rows. A failure is returned, not thrown, after
+    /// the DEFAULT read ran, so the caller reports the reading and then throws. The result still carries the days the walk created.
     /// </summary>
     public static async Task<CreateAheadResult> RunCreateAheadAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -286,24 +270,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     }
 
     /// <summary>
-    /// Creates every missing day partition from today less <see cref="RungDaysBack"/> through today plus <see cref="RungDaysAhead"/> (UTC),
-    /// each in its own transaction under a 5 s <c>lock_timeout</c>; a 55P03 (or a deadlock) leaves the rest for the next pass.
-    /// PostgreSQL refuses to create or attach a partition while DEFAULT holds rows in its range, so a day DEFAULT holds rows for is built as a
-    /// standalone table, DEFAULT's rows for that day are moved into it and it is attached, all in one transaction (#11516).
-    ///
-    /// <para><b>The walk.</b> The days of the window (the rung days) come first, oldest first, then the other days DEFAULT holds rows for
-    /// (a backdated collection timestamp can land in any day), oldest first, at most <see cref="DrainDaysPerPass"/> a pass. A window day
-    /// DEFAULT holds rows for is always read apart from that cap (a second bounded read of DEFAULT) and always takes the drain path, so it is
-    /// never built with the plain CREATE that PostgreSQL refuses (23514) while DEFAULT holds rows in its range, however many older days
-    /// DEFAULT holds. A failure that is not lock contention is logged and remembered, the walk goes on with the next day, and the first
-    /// failure is returned with the result: a drain day that cannot be moved never keeps the days ahead from being created, and the days
-    /// created in the pass are still counted. A lock timeout (or a deadlock) ends the walk with <c>RetryLater</c>. A stamp is never touched:
-    /// a moved row keeps its day, so the stamp's <c>content_day</c> still routes to it.</para>
-    ///
-    /// <para><b>A row that arrives after the scan (#11554).</b> A writer can commit a row for a day into DEFAULT after the DEFAULT scan and
-    /// before that day's plain CREATE, so the CREATE fails with 23514 and rolls back. The day is then built again in the same pass through
-    /// the move path, which takes DEFAULT's lock and moves the row. <paramref name="afterDefaultScan"/> is a test seam that runs once the
-    /// scan is done and before the first CREATE.</para>
+    /// Creates the missing day partitions, each in its own transaction under a short <c>lock_timeout</c>. 55P03 or a deadlock
+    /// ends the walk with <c>RetryLater</c>. PostgreSQL refuses a partition while DEFAULT holds rows in its range, so such a
+    /// day is built standalone, filled from DEFAULT and attached in one transaction (#11516).
+    /// <para>Rung days go first, oldest first, then other days DEFAULT holds (<see cref="DrainDaysPerPass"/> a pass). Rung days
+    /// are outside that cap. Other failures are logged and the walk continues.</para>
+    /// <para>A row committed into DEFAULT after the scan fails the CREATE with 23514, and the day is rebuilt by the move path
+    /// (#11554). <paramref name="afterDefaultScan"/> is a test seam.</para>
     /// </summary>
     public static async Task<CreateAheadWalk> CreateAheadAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken, Func<Task>? afterDefaultScan = null)
@@ -459,11 +432,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
         DateTime.SpecifyKind(utcNow, DateTimeKind.Unspecified).AddDays(-(retentionDays + 1 + GraceDays));
 
     /// <summary>
-    /// The copy-forward of one expired day (one statement, one transaction): every content row of <paramref name="source"/> whose digest's
-    /// stamp still routes to <paramref name="day"/> is inserted into <paramref name="target"/>'s day and its stamp re-routed there. No staleness
-    /// filter: a stamp the GC has not reached is copied, never left routing to a partition that is about to be dropped. The target holds one
-    /// row per (digest, day), so a digest whose content the target day already holds (<c>held</c>) is not inserted again
-    /// (<c>ON CONFLICT (digest, day) DO NOTHING</c>) and its stamp is re-routed to the row that is there. Returns the stamps re-routed.
+    /// The copy-forward of one expired day (one statement, one transaction): every content row of <paramref name="source"/> whose digest's stamp still routes to
+    /// <paramref name="day"/> is inserted into <paramref name="target"/>'s day and its stamp re-routed. No staleness filter, so a stamp the GC has not reached never
+    /// routes to a partition about to be dropped. Content the target day already holds is not inserted again (<c>ON CONFLICT (digest, day) DO NOTHING</c>) and the
+    /// stamp routes to the row there. Returns the stamps re-routed.
     /// </summary>
     internal static async Task<long> CopyForwardAsync(
         NpgsqlConnection connection, string source, DateOnly day, DateOnly target, CancellationToken cancellationToken)
@@ -498,25 +470,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     }
 
     /// <summary>
-    /// The gated expiry. Catalog-driven: every attached day partition (never DEFAULT) whose upper bound is at or before
-    /// <see cref="ExpiryEdge"/>, oldest first. Each is copied forward to today's day (<see cref="CopyForwardAsync"/>, run again until a run
-    /// moves 0 rows), then dropped in its own transaction under <c>SET LOCAL lock_timeout</c> (<paramref name="dropLockTimeout"/>, 5 s by default).
-    /// A lock timeout (55P03) or a deadlock stops the pass with <c>RetryLater</c>; the copy-forward stays committed and a re-run moves 0 rows.
-    /// The partitions after the one that stopped the walk are not visited, so a <c>RetryLater</c> result's <see cref="ExpiryResult.Held"/> counts
-    /// only the partitions walked before it.
-    /// A partition that still moves rows after <see cref="MaxCopyRuns"/> runs is logged, kept for the next pass and counted in
-    /// <see cref="ExpiryResult.Unsettled"/>, never in <see cref="ExpiryResult.Held"/>, which is the routed GC gate's count.
-    ///
-    /// <para><b>The gate.</b> When the routed stamp GC did not finish this pass (<paramref name="routedGcFinished"/> false: it stopped on a
-    /// full batch, or failed) every partition is kept and reported in <see cref="ExpiryResult.Held"/>, so a plan whose stamp the GC would have
-    /// deleted next is not copied for nothing. A partition whose upper bound is <see cref="HeldPassOverrideDays"/> or more days behind the edge
-    /// expires anyway. That is the two-held-pass override read from the store: the edge moves one day a day, so a partition two days behind
-    /// it was held at least two daily passes, and the count survives a service restart (an in-memory count would never reach two on a
-    /// service that restarts daily).</para>
-    ///
-    /// <para><b>Why the DROP is safe.</b> A stamp's <c>content_day</c> is only written as the insert's own day or as a copy-forward's target,
-    /// never an earlier day, so once one run has re-routed every stamp that routes to a day and a second run moves 0 rows, nothing routes
-    /// to it any more. <paramref name="beforeDrop"/> is a test seam that runs between the last copy-forward run and the DROP.</para>
+    /// The gated expiry: each attached day partition (never DEFAULT) ending at or before <see cref="ExpiryEdge"/>, oldest
+    /// first, is copied forward to today (<see cref="CopyForwardAsync"/> until 0 rows move), then dropped under
+    /// <c>SET LOCAL lock_timeout</c>. A lock timeout or deadlock stops with <c>RetryLater</c>. One still moving after
+    /// <see cref="MaxCopyRuns"/> runs is kept as <see cref="ExpiryResult.Unsettled"/>.
+    /// <para><b>Gate.</b> If the routed stamp GC did not finish, keep all (<see cref="ExpiryResult.Held"/>), except partitions
+    /// <see cref="HeldPassOverrideDays"/> or more days past the edge (durable across restarts).</para>
+    /// <para><b>Why DROP is safe.</b> <c>content_day</c> is only ever the insert day or a copy-forward target, never earlier,
+    /// so once a second run moves 0 rows nothing routes to the day. <paramref name="beforeDrop"/> is a test seam.</para>
     /// </summary>
     public static async Task<ExpiryResult> ExpireAsync(
         NpgsqlConnection connection,
@@ -643,11 +604,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     public static readonly DanglingStampSweepGate SweepGate = new();
 
     /// <summary>
-    /// The dangling-stamp sweep: deletes the stamps with a non-NULL <c>content_day</c> whose day has no attached day partition and whose
-    /// (digest, content_day) has no row in <c>collect.plan_content</c>, so the next sighting writes the content again. The content re-check
-    /// runs in the same DELETE through the parent (DEFAULT included) and only for a stamp whose day has no attached partition, so a settled
-    /// store probes nothing; a stamp routing to an attached day is kept whether or not its row is there. Keyset batches of
-    /// <paramref name="batchRows"/> by digest. Returns the stamps deleted.
+    /// The dangling-stamp sweep: deletes stamps with a non-NULL <c>content_day</c> whose day has no attached day partition and whose (digest, content_day)
+    /// has no row in <c>collect.plan_content</c>, so the next sighting writes the content again. The re-check runs in the same DELETE through the parent
+    /// (DEFAULT included) and only for a stamp whose day has no attached partition. Keyset batches of <paramref name="batchRows"/> by digest. Returns the
+    /// stamps deleted.
     /// </summary>
     public static async Task<int> SweepDanglingStampsAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken, int batchRows = DanglingBatchRows)
@@ -709,9 +669,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
 }
 
 /// <summary>
-/// What the plan content lifecycle steps last saw, for the self-alerts (#11516). The create-ahead step and the retention pass write here
-/// and the hourly store self-metrics tick reads. DEFAULT and the held count are standing readings (read as often as the tick runs); the
-/// sweep's deleted count is an event, taken once.
+/// What the plan content lifecycle steps last saw, for the self-alerts (#11516). The create-ahead step and the retention pass write here and the hourly
+/// store self-metrics tick reads. DEFAULT and the held count are standing readings, the sweep's deleted count is an event taken once.
 /// </summary>
 public static class PlanContentLifecycleReadings
 {
@@ -726,7 +685,16 @@ public static class PlanContentLifecycleReadings
     public static void NoteExpiryHeld(int held) => Volatile.Write(ref _expiryHeld, held);
 
     /// <summary>Records how many dangling stamps a sweep deleted.</summary>
-    public static void NoteDanglingDeleted(int deleted) => Interlocked.Exchange(ref _danglingDeleted, deleted);
+    public static void NoteDanglingDeleted(int deleted)
+    {
+        /* #12628: a count nobody has been told about yet is added to, not overwritten by the next sweep. */
+        int current;
+        do
+        {
+            current = Volatile.Read(ref _danglingDeleted);
+        }
+        while (Interlocked.CompareExchange(ref _danglingDeleted, current > 0 ? current + deleted : deleted, current) != current);
+    }
 
     /// <summary>Whether DEFAULT held rows after the last create-ahead step; null before one ran.</summary>
     public static bool? DefaultHoldsRows => Volatile.Read(ref _defaultHoldsRows) switch { 0 => false, 1 => true, _ => null };
@@ -735,7 +703,22 @@ public static class PlanContentLifecycleReadings
     public static int? ExpiryHeld => Volatile.Read(ref _expiryHeld) is var held and >= 0 ? held : null;
 
     /// <summary>The stamps the last sweep deleted, once; null when no sweep ran since the last take.</summary>
-    public static int? TakeDanglingDeleted() => Interlocked.Exchange(ref _danglingDeleted, -1) is var deleted and >= 0 ? deleted : null;
+    public static int? DanglingDeleted => Volatile.Read(ref _danglingDeleted) is var deleted and >= 0 ? deleted : null;
+
+    /// <summary>#12628: uses up <paramref name="announced"/> stamps of the count, once their alert got out.</summary>
+    public static void ConsumeDanglingDeleted(int announced)
+    {
+        int current;
+        do
+        {
+            current = Volatile.Read(ref _danglingDeleted);
+            if (current < announced)
+            {
+                return;
+            }
+        }
+        while (Interlocked.CompareExchange(ref _danglingDeleted, current == announced ? -1 : current - announced, current) != current);
+    }
 
     /// <summary>Forgets every reading (tests).</summary>
     public static void Reset()

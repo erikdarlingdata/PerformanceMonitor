@@ -12,26 +12,12 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The attributed-CPU denominator for the top-queries/procedures MCP reads (#2320, split from #2235) —
-    /// how much of the instance's actually-consumed CPU the returned ranking explains. Pre-#2290 the reads
-    /// explained ~10% of the box and nothing said so; a caller chased the visible 10% assuming it was
-    /// everything. And the number catches impossible claims at a glance: an external comparison died the
-    /// moment someone divided its worker_time sum by the box's available CPU-seconds and got 137%. Both
-    /// SKUs' tools hand the caller numerator, denominator, and ratio instead of leaving the division to be
-    /// re-derived — ONE computation here, so the two cannot disagree.
-    ///
-    /// <para>The denominator is measured, not theoretical: the SQL process's average CPU% over the window
-    /// (the cpu_utilization series both stores already collect) × core count (server_properties) × window
-    /// seconds. When a piece is missing — no CPU samples, no properties snapshot, or the series covers too
-    /// little of the window — the ratio is OMITTED, never invented (#2320's explicit degrade rule).</para>
-    ///
-    /// <para><b>The core count is what the server is given.</b> On an Azure SQL Database the stored <c>cpu_count</c> is the
-    /// number of schedulers the database can see (a 1-vCore serverless database read 2), not the CPU it is given, and a
-    /// denominator built from it is wrong by the ratio of the two. There the count is the <c>vcore_count</c> parsed from the
-    /// service objective, and a DTU-model objective or an elastic pool, which name no vCores, has none: the ratio is omitted
-    /// with <see cref="CoreCountNotApplicableNote"/> instead of being computed from the scheduler count.
-    /// <see cref="ServerHardwareScope.OwnCpuCount"/> holds that rule; the overload that takes the engine edition applies it, so
-    /// a caller holding a <c>server_properties</c> row cannot forget it.</para>
+    /// The CPU denominator for the top-queries/procedures MCP reads (#2320): one computation for both SKUs' tools, which return
+    /// numerator, denominator and ratio. The denominator is measured (average SQL CPU% times core count times window seconds),
+    /// and the ratio is OMITTED, never invented, when a piece is missing or CPU samples cover too little of the window.
+    /// <para>On Azure SQL Database <c>cpu_count</c> counts visible schedulers, not the CPU given, so <c>vcore_count</c> is used.
+    /// DTU objectives and elastic pools name no vCores: ratio omitted with <see cref="CoreCountNotApplicableNote"/>.
+    /// <see cref="ServerHardwareScope.OwnCpuCount"/> holds the rule, applied by the engine-edition overload.</para>
     /// </summary>
     public static class CpuAttribution
     {
@@ -62,10 +48,9 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// A null <see cref="AttributedCpuRatio"/> always comes with a <see cref="Note"/> saying why.
-        /// <see cref="SqlCpuSecondsInWindow"/> is usually null alongside it (the denominator could not be
-        /// measured) — EXCEPT the measured-zero case, where the zero is reported and only the ratio is
-        /// omitted, so the caller sees WHY dividing was refused. When the ratio is present the note is
-        /// null unless the ratio is low or impossible.
+        /// <see cref="SqlCpuSecondsInWindow"/> is usually null alongside it, EXCEPT the measured-zero case, where the zero is
+        /// reported and only the ratio is omitted. When the ratio is present the note is null unless the ratio is low or
+        /// impossible.
         /// </summary>
         public sealed record Result(
             double RankedCpuSeconds,
@@ -74,11 +59,10 @@ namespace PerformanceMonitor.Common
             string? Note);
 
         /// <summary>
-        /// <paramref name="rankedCpuSeconds"/> is the summed windowed CPU of the rows the tool RETURNS
-        /// (post top-N, post filters) — the ratio answers "what does the caller-visible ranking explain",
-        /// not "what does the whole table hold". The sample aggregate (count / first / last /
-        /// <paramref name="avgSqlCpuPercent"/>) comes from the store's cpu_utilization series windowed on
-        /// the SAME collection_time bounds as the ranking, so numerator and denominator share gaps.
+        /// <paramref name="rankedCpuSeconds"/> is the summed windowed CPU of the rows the tool RETURNS (post top-N, post
+        /// filters): the ratio answers "what does the caller-visible ranking explain". The sample aggregate (count / first /
+        /// last / <paramref name="avgSqlCpuPercent"/>) comes from the cpu_utilization series windowed on the SAME
+        /// collection_time bounds as the ranking, so numerator and denominator share gaps.
         /// </summary>
         public static Result Compute(
             double rankedCpuSeconds,
@@ -93,12 +77,9 @@ namespace PerformanceMonitor.Common
                 avgSqlCpuPercent, cpuCount, CoreCountUnavailableNote);
 
         /// <summary>
-        /// The computation for a caller that holds the server's <c>server_properties</c> columns: the same as the
-        /// overload above, with the core count resolved through <see cref="ServerHardwareScope.OwnCpuCount"/>. Off an
-        /// Azure SQL Database (or with no row, <paramref name="engineEdition"/> null) that is <paramref name="cpuCount"/>
-        /// unchanged. On one it is <paramref name="vcoreCount"/>, or no count at all for a DTU-model objective or an elastic pool, and
-        /// then the ratio is omitted with <see cref="CoreCountNotApplicableNote"/> rather than computed from the
-        /// stored scheduler count. Both SKUs' top-queries and top-procedures tools call this one.
+        /// The overload above with the core count resolved by <see cref="ServerHardwareScope.OwnCpuCount"/>: <paramref name="cpuCount"/>
+        /// off Azure SQL Database (or with a null <paramref name="engineEdition"/>), else <paramref name="vcoreCount"/>, and no ratio
+        /// (<see cref="CoreCountNotApplicableNote"/>) when there is none.
         /// </summary>
         public static Result Compute(
             double rankedCpuSeconds,

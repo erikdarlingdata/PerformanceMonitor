@@ -16,11 +16,9 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store-only repro script behind get_query_repro_script (#5233): the same pure
-/// <see cref="ReproScriptBuilder.BuildReproScript"/> call the Darling Viewer's "Copy Repro Script" makes
-/// (<c>ViewerServerTab.BuildReproScriptForRow</c>), fed from the stored query text and plan. Nothing here
-/// connects to the monitored server and nothing executes. Like the Viewer, it never passes
-/// <c>isAzureSqlDb</c>, so the script is the SQL Server form.
+/// The store-only repro script behind get_query_repro_script (#5233): the same pure <see cref="ReproScriptBuilder.BuildReproScript"/> call the Darling Viewer's
+/// "Copy Repro Script" makes (<c>ViewerServerTab.BuildReproScriptForRow</c>), fed from the stored query text and plan. Nothing connects to the
+/// monitored server. Like the Viewer it never passes <c>isAzureSqlDb</c>, so the script is the SQL Server form.
 /// </summary>
 internal static class DarlingReproScript
 {

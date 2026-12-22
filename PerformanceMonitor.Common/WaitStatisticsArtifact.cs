@@ -11,16 +11,11 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one shared test for an isolated single-sample artifact in a <c>SQLServer:Wait Statistics</c> gauge
-/// counter (#4476). Field evidence from a production fleet (3 days, 43 servers): 141 rows of
-/// <c>Waits started per second</c> exceeded 10,000,000 (max 274,700,202) against a typical median of 76-504,
-/// each one ISOLATED — one server, one sample, with normal neighbours on both sides (318 → 214,396,451 →
-/// 1,021; 612 → 90,893,408 → 1,021; 40 → 32,713,827 → 878; 816 → 127,703,309 → 267). Every counter carries
-/// <c>cntr_type</c> 65792 (a gauge) on every affected server — the collector stores exactly what the DMV
-/// reported, so this is not a collector typing bug. The spike magnitude matches the counter's CUMULATIVE
-/// count since the instance started (~250/s over ~10 days is ~2x10^8), so the DMV intermittently hands back
-/// the lifetime cumulative count in a rate-family instance for one sample. The stored row is never rewritten;
-/// this predicate exists for the READ path to recognise and set the point aside, visibly.
+/// The shared test for an isolated single-sample artifact in a <c>SQLServer:Wait Statistics</c> gauge counter (#4476).
+/// Spikes in <c>Waits started per second</c> are isolated (one server, one sample, normal neighbours on both sides) and
+/// carry <c>cntr_type</c> 65792 (a gauge), so the collector stores what the DMV reported. The magnitude matches the
+/// counter's cumulative count since instance start, so the DMV intermittently returns the lifetime count for one sample.
+/// The stored row is never rewritten. The read path uses this predicate to set the point aside visibly.
 /// </summary>
 public static class WaitStatisticsArtifact
 {
@@ -42,14 +37,11 @@ public static class WaitStatisticsArtifact
     public const long NeighborRatio = 1_000;
 
     /// <summary>
-    /// True when <paramref name="value"/> is an isolated single-sample artifact in a Wait Statistics gauge
-    /// series: both neighbours are present (a first or last point in a window is never judged — it has only
-    /// one neighbour, or none), the row's object is Wait Statistics (matched by <see cref="ObjectNameSuffix"/>,
-    /// tolerating the SQLServer:/named-instance prefix), the row's stored type is a gauge (<see
-    /// cref="PerfmonCounterKind.Gauge"/> — a rate row's own cumulative count is not itself evidence of this
-    /// artifact; the field evidence is specifically a gauge instance carrying a cumulative-shaped number),
-    /// <paramref name="value"/> is at least <see cref="MinValue"/>, and it exceeds <see cref="NeighborRatio"/>
-    /// times the LARGER of the two neighbours.
+    /// True when <paramref name="value"/> is an isolated single-sample artifact in a Wait Statistics gauge series: both
+    /// neighbours are present (a first or last point is never judged), the object matches <see cref="ObjectNameSuffix"/>,
+    /// the stored type is a gauge (<see cref="PerfmonCounterKind.Gauge"/>, since the evidence is a gauge instance with a
+    /// cumulative-shaped number), <paramref name="value"/> is at least <see cref="MinValue"/>, and it exceeds
+    /// <see cref="NeighborRatio"/> times the larger neighbour.
     /// </summary>
     public static bool IsIsolatedSingleSampleArtifact(
         string? objectName, PerfmonCounterKind kind, long? previousValue, long value, long? nextValue)
@@ -79,20 +71,15 @@ public static class WaitStatisticsArtifact
     }
 
     /// <summary>
-    /// The SQL twin of <see cref="IsIsolatedSingleSampleArtifact"/> (#4476), for the raw INSTANCE rows a trend
-    /// read sums per collection BEFORE the artifact can be told apart from a real value — both perfmon trend
-    /// reads (the Viewer's <c>PerfmonTrendsSql</c> and the MCP's <c>PerfmonTrendBucketedSql</c>) SUM every
-    /// instance of a counter name into one point in SQL, so a C#-side check on the summed <c>PerfmonTrendPoint</c>
-    /// never sees the one spiking instance. The expression is built from THIS type's own constants — never a
-    /// second literal 1,000,000 or 1,000 typed into a SQL string — so the SQL and C# rules cannot drift apart;
-    /// the two gauge type ids come from <see cref="PerfmonCounterTypes.GaugeTypes"/>, the same set
-    /// <see cref="PerfmonCounterKind.Gauge"/> classifies.
-    /// <para>Every parameter is a bare column or window-function reference the caller supplies as text (never a
-    /// user value), because a lag/lead window differs by partition between the two callers (the MCP single-counter
-    /// read partitions by <c>object_name, instance_name</c> alone since <c>counter_name</c> is already a query
-    /// parameter; a caller reading several counters at once must add <c>counter_name</c> to the partition too).
-    /// The <see cref="ObjectNameSuffix"/> match is an exact suffix (Postgres <c>right(...) = '...'</c>), the same
-    /// tolerance for a named-instance prefix the C# side's <c>EndsWith</c> gives.</para>
+    /// The SQL twin of <see cref="IsIsolatedSingleSampleArtifact"/> (#4476), for raw instance rows that a trend read sums
+    /// per collection before the artifact can be told apart. Both perfmon trend reads (the Viewer's <c>PerfmonTrendsSql</c>
+    /// and the MCP's <c>PerfmonTrendBucketedSql</c>) sum every instance of a counter into one point in SQL, so a C# check on
+    /// the sum never sees the spiking instance. The expression is built from this type's constants and
+    /// <see cref="PerfmonCounterTypes.GaugeTypes"/>, so the SQL and C# rules cannot drift.
+    /// <para>Every parameter is a bare column or window-function reference supplied as text, never a user value. The
+    /// lag/lead partition differs by caller: the MCP single-counter read partitions by <c>object_name, instance_name</c>
+    /// because <c>counter_name</c> is a query parameter, and a caller reading several counters adds <c>counter_name</c>.
+    /// The <see cref="ObjectNameSuffix"/> match is an exact suffix (<c>right(...) = '...'</c>), like the C# <c>EndsWith</c>.</para>
     /// </summary>
     public static string ArtifactPredicateSql(string cntrTypeColumn, string objectNameColumn, string previousValueColumn, string valueColumn, string nextValueColumn) =>
         $"""
@@ -106,24 +93,18 @@ public static class WaitStatisticsArtifact
         """;
 
     /// <summary>
-    /// The bare <see cref="ObjectNameSuffix"/> match (#4476 cost review): a caller that must SPLIT its rows by
-    /// object before deciding whether to open a lag/lead window at all — the lag/lead window in
-    /// <see cref="ArtifactPredicateSql"/>'s caller forces a per-partition sort over every row it scans, so a
-    /// caller with non-Wait-Statistics rows in the same read (both perfmon trend reads: most counters never
-    /// carry this object) opens the window ONLY on the rows this predicate lets through, in a UNION ALL arm
-    /// with a plain <c>false AS is_artifact</c> for the rest — measured 3x faster (800 ms to 2.3 s for 12
-    /// counters over 7 days) than windowing every row, because the sort no longer touches rows that could
-    /// never be an artifact and the planner keeps an index scan instead of a parallel seq scan. Same suffix
-    /// constant as <see cref="ArtifactPredicateSql"/>, so the two conditions cannot drift apart.
+    /// The bare <see cref="ObjectNameSuffix"/> match (#4476). A lag/lead window forces a per-partition sort over every row,
+    /// so a caller with non-Wait-Statistics rows in the same read (both perfmon trend reads) opens the window only on
+    /// the rows this predicate passes, in a UNION ALL arm with a plain <c>false AS is_artifact</c> for the rest. That
+    /// is faster because the sort skips rows that cannot be artifacts and the planner keeps an index scan.
+    /// Same suffix constant as <see cref="ArtifactPredicateSql"/>.
     /// </summary>
     public static string ObjectNameSuffixMatchSql(string objectNameColumn) =>
         $"{objectNameColumn} IS NOT NULL AND right({objectNameColumn}, {ObjectNameSuffix.Length}) = '{ObjectNameSuffix}'";
 
     /// <summary>
-    /// The Viewer chart title / <c>get_perfmon_trend</c> notes-line sentence for a nonzero set-aside count
-    /// (#4476) — null when nothing was set aside, so a caller never appends an empty clause. Singular/plural
-    /// spelled out rather than left to a format string, matching the rest of the chart's caption idiom
-    /// (<c>ShowTrendCoverageTitle</c>).
+    /// The Viewer chart title and <c>get_perfmon_trend</c> notes-line sentence for a nonzero set-aside count (#4476),
+    /// or null when nothing was set aside. Singular and plural are spelled out, like <c>ShowTrendCoverageTitle</c>.
     /// </summary>
     public static string? ChartCaption(long artifactsSetAside) => artifactsSetAside switch
     {

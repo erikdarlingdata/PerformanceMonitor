@@ -15,70 +15,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether this PostgreSQL target could capture execution plans at all, and if not, exactly which step is
-/// missing (#2564, the shippable first slice of #2538).
+/// Whether this PostgreSQL target could capture execution plans, and if not which step is missing (#2564), so the read
+/// surface can say so instead of returning empty.
 ///
-/// <para><b>The failure this fixes is SILENCE.</b> A PostgreSQL target has no plans today, and someone
-/// evaluating us against DBM on Aurora cannot tell whether the product does not support plans, their server
-/// is not configured for them, or something is broken. Those need three different actions and we say nothing.
-/// This collector does not capture a plan; it records whether capture is POSSIBLE, so the read surface can
-/// answer the question instead of returning an honest-looking empty.</para>
+/// <para><c>auto_explain</c> is the mechanism on Aurora and RDS, fixed by a custom cluster parameter group and a writer
+/// reboot. <c>log_min_duration = -1</c> means loaded but capturing nothing, with a different remedy, so it is a
+/// separate row. Readiness only: plans go to the server log (#2566/#2567).</para>
 ///
-/// <para><b>Why <c>auto_explain</c> and not something else.</b> #2538 has not settled the capture mechanism,
-/// and this deliberately does not settle it either — it records facts that are true regardless. But
-/// <c>auto_explain</c> is the one that matters on Aurora and RDS, it is detectable read-only with no
-/// configuration change, and the remedy is specific enough to act on: it goes in a custom CLUSTER parameter
-/// group and needs a writer reboot. That is advice, not a shrug.</para>
+/// <para>The <c>message_locale</c> facet (#3061) reports <c>lc_messages</c>, because log reads match English text. Under
+/// a German locale <c>ERROR:</c> becomes <c>FEHLER:</c>, so the deadlock block pattern loses the report whole, and
+/// <c>ShareLock-Sperre</c> has a hyphen the edge pattern's <c>[A-Za-z ]+</c> excludes. Zero rows is healthy for
+/// <c>pg_deadlocks</c>, so a blinded parser looks like no deadlocks (#3030). <c>auto_explain</c> logs at LOG with
+/// SQLSTATE <c>00000</c>, so there is no error code to key on. The <c>get_pg_deadlocks</c> empty advice and the WPF
+/// panel point here.</para>
 ///
-/// <para><b>The trap this exists to report.</b> <c>auto_explain.log_min_duration = -1</c> means the library is
-/// loaded and capturing NOTHING. From the outside that is indistinguishable from not-loaded — same absence of
-/// plans — but the remedy is completely different: one is a parameter-group change plus a reboot, the other
-/// is a single setting. Reporting them as one state would send half the readers to the wrong fix, so the two
-/// are separate rows.</para>
+/// <para>Reads only core catalogs, so it runs on every target including standbys, whose parameters can differ.</para>
 ///
-/// <para><b>What it must NOT claim.</b> That the library is loaded is not the same fact as plans being
-/// captured, and neither is the same as us being able to READ them — auto_explain writes to the server log,
-/// which is a separate problem (#2566/#2567). This records readiness only, and the column names say so.</para>
-///
-/// <para><b>Why a message locale is a readiness facet (#3061).</b> Reading a captured plan is still
-/// #2566/#2567's and this claims nothing about it — but one PRECONDITION for reading is a configuration
-/// state on the target, which is exactly what this collector reports. Every log read this product performs
-/// matches PostgreSQL's ENGLISH message text, and <c>lc_messages</c> decides whether the target writes any.
-/// The <c>message_locale</c> facet reports that setting so an empty read becomes a NAMED unmet precondition
-/// rather than a silent zero.</para>
-///
-/// <para><b>Measured, not inferred</b> — PostgreSQL 17.11 with <c>lc_messages = 'de_DE.UTF-8'</c>, a real
-/// deadlock provoked and read back out of the server log. The line is
-/// <c>FEHLER:  Verklemmung (Deadlock) entdeckt</c>: the severity label AND the message body. <c>HINT:</c>
-/// becomes <c>TIPP:</c> and <c>CONTEXT:</c> becomes <c>ZUSAMMENHANG:</c>, while <c>DETAIL:</c> comes
-/// through UNCHANGED — so a translated catalogue does not mean every label differs, and nothing here should
-/// rest on that. It does not help the parser: the block pattern needs the <c>ERROR:</c> line and the
-/// <c>DETAIL:</c> line together, so the surviving half matches and the report is still lost whole. Against
-/// one log holding a German report and an English one, <c>PgDeadlockLogParser.Extract</c> returned ONE —
-/// the English — and a caller cannot tell a partial answer from a complete one. The mode also renders
-/// <c>ShareLock-Sperre</c>, whose hyphen the edge pattern's <c>[A-Za-z ]+</c> group excludes.</para>
-///
-/// <para><b>It is the deadlock read, not the plan read, that makes this urgent.</b> Zero rows is the healthy
-/// resting state for <c>pg_deadlocks</c>, so a locale-blinded parser and a server that simply did not
-/// deadlock produce identical output and nothing else distinguishes them — the #3030 failure shape from a
-/// new cause. Plan capture is worse-placed for a fallback but less dangerous for being noticed:
-/// <c>auto_explain</c> writes at LOG level with SQLSTATE <c>00000</c>, so there is no error code to key on
-/// even under <c>csvlog</c>, but nobody mistakes a missing plan for a healthy answer. Both the
-/// <c>get_pg_deadlocks</c> empty-result advice and the WPF deadlock panel already point HERE for whether
-/// the log can be read at all; before this facet, neither could see the one precondition that is
-/// invisible.</para>
-///
-/// <para>Core catalog surfaces only (<c>pg_settings</c>, <c>pg_available_extensions</c>), both readable by any
-/// role, so this runs on every PostgreSQL target including standbys — a replica's parameter group can differ
-/// from its writer's, and that difference is exactly the kind of thing nobody notices.</para>
-///
-/// <para><b>What SQL cannot answer here.</b> Whether an UNLOADED <c>auto_explain</c> is available on the
-/// server is not visible to any read-only query: it is a preload-only module with no <c>CREATE EXTENSION</c>,
-/// so it is absent from <c>pg_available_extensions</c> on every server including the ones running it. The
-/// <c>extension_available</c> facet therefore reports availability it can PROVE — catalogued, or already
-/// loaded — and says plainly that a negative is inconclusive rather than asserting a platform limitation it
-/// has not established. The authoritative answer on Aurora/RDS lives in the cluster parameter group's allowed
-/// values, which is an AWS API surface rather than a SQL one.</para>
+/// <para>An unloaded <c>auto_explain</c> is invisible to read-only queries (preload-only, no <c>CREATE EXTENSION</c>),
+/// so <c>extension_available</c> negative is inconclusive. On Aurora/RDS the parameter group's allowed values (AWS
+/// API) are authoritative.</para>
 /// </summary>
 public sealed class PgPlanCaptureReadinessCollector : PostgresCollectorDefinitionBase<PgPlanCaptureReadinessCollector.Row>
 {
@@ -88,10 +43,9 @@ public sealed class PgPlanCaptureReadinessCollector : PostgresCollectorDefinitio
     {
     }
 
-    /// <param name="Facet">Which fact this row carries — see the query's own comments.</param>
+    /// <param name="Facet">Which fact this row carries.</param>
     /// <param name="IsSatisfied">Whether that fact is in the state plan capture needs.</param>
-    /// <param name="Observed">What the server actually answered, verbatim, so a reader can see the value
-    /// rather than trust our interpretation of it.</param>
+    /// <param name="Observed">What the server actually answered, verbatim.</param>
     /// <param name="Detail">The operator-facing consequence and remedy for this facet.</param>
     public readonly record struct Row(
         string Facet,
@@ -156,6 +110,7 @@ WITH settings AS (
        derive it and asserted the opposite of the other four. */ @"
     SELECT
         current_setting('shared_preload_libraries', true)                        AS preload,
+        current_setting('session_preload_libraries', true)                       AS session_preload,
         current_setting('auto_explain.log_min_duration', true)                   AS threshold,
         current_setting('auto_explain.log_format', true)                         AS log_format,
         current_setting('log_line_prefix', true)                                 AS line_prefix,
@@ -182,20 +137,40 @@ WITH settings AS (
         current_setting('lc_messages', true)                                     AS message_locale,
         " + /* #8912: whether this target is Aurora, spliced by BuildQuery from the target facts the host probed at attach
            (the same IsAurora every Aurora gate reads), never read from the server here. */ @"
-        {{IS_AURORA}}::boolean                                                   AS is_aurora
+        {{IS_AURORA}}::boolean                                                   AS is_aurora,
+        " + /* #12102: the three things a self-hosted log read needs that no other facet judges. {{IS_SELF_HOSTED}} is spliced by
+           BuildQuery (neither Aurora nor RDS). logging_collector is read MISSING_OK like every setting here. The grant is asked
+           with has_function_privilege, callable by any role, against the exact signature the shared tail calls, and
+           coalesces a NULL to false, the direction that never presents a precondition this cannot prove as met. */ @"
+        {{IS_SELF_HOSTED}}::boolean                                              AS self_hosted,
+        {{IS_AZURE}}::boolean                                                    AS is_azure,
+        current_setting('logging_collector', true)                               AS logging_collector,
+        coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'EXECUTE'), false) AS read_file_granted,
+        coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE'), false) AS current_logfile_granted,
+        pg_catalog.quote_ident(current_user)                                     AS login_name
 ),
 probe AS (
     SELECT
         s.preload,
+        s.session_preload,
         s.threshold,
         s.log_format,
         s.line_prefix,
         s.message_locale,
         s.is_aurora,
+        s.self_hosted,
+        s.is_azure,
+        s.logging_collector,
+        s.log_dest,
+        s.read_file_granted,
+        s.current_logfile_granted,
+        s.login_name,
         " + /* BOUNDARY-AWARE, not a substring. shared_preload_libraries is a comma-separated list, and a plain
            substring test reports true for any library whose name merely CONTAINS this one (measured: both
            my_auto_explain_shim and auto_explain_extra false-positive that way). */ @"
-        coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'                 AS loaded,
+        coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'                 AS shared_loaded,
+        coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'
+            OR coalesce(s.session_preload, '') ~ '(^|,)\s*(\$libdir/)?auto_explain\s*(,|$)' AS loaded,
         EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions WHERE name = 'auto_explain') AS catalogued,
         (SELECT max(default_version) FROM pg_catalog.pg_available_extensions WHERE name = 'auto_explain') AS catalog_version,
         " + /* DERIVED ONCE, for the reason library_loaded is: the shipped #2605 bug was one fact derived in
@@ -268,19 +243,33 @@ probe AS (
         'csvlog' = ANY (d.dest)                                                  AS csv_listed,
         'jsonlog' = ANY (d.dest) AND NOT 'csvlog' = ANY (d.dest)
             AND NOT 'stderr' = ANY (d.dest)                                      AS jsonlog_only,
-        'csvlog' = ANY (d.dest)
-            AND coalesce(nullif(s.version_num, '')::int, 0) >= 140000           AS csv_has_query_id
+        'csvlog' = ANY (d.dest) AND d.pg14_or_later                              AS csv_has_query_id,
+        " + /* #12048: the version rule, derived once beside the destination list. A csvlog record has a query_id column from
+           PostgreSQL 14, and an unreadable version reads as older, the direction that never presents a precondition this cannot
+           prove as met. csv_has_query_id and the Aurora arms of plan_attribution both read it. */ @"
+        d.pg14_or_later,
+        " + /* #12102: the destination test the self-hosted readers need, derived once beside the list. syslog and eventlog write
+           somewhere SQL cannot read, so only stderr, csvlog or jsonlog counts. */ @"
+        d.dest && ARRAY['stderr', 'csvlog', 'jsonlog']                           AS dest_readable,
+        coalesce(s.logging_collector, '') = 'on'                                 AS collector_on
     FROM settings AS s
     CROSS JOIN LATERAL (
-        SELECT string_to_array(lower(replace(coalesce(s.log_dest, ''), ' ', '')), ',') AS dest
+        SELECT string_to_array(lower(replace(coalesce(s.log_dest, ''), ' ', '')), ',') AS dest,
+               coalesce(nullif(s.version_num, '')::int, 0) >= 140000 AS pg14_or_later
     ) AS d
 )
 SELECT
     'library_loaded'::text                                                        AS facet,
     p.loaded                                                                      AS is_satisfied,
-    coalesce(p.preload, '(unreadable)')                                           AS observed,
-    'auto_explain must be listed in shared_preload_libraries. On Aurora/RDS this is a custom CLUSTER '
-        || 'parameter group plus a WRITER REBOOT - it cannot be turned on with SET or ALTER SYSTEM.'::text AS detail
+    CASE WHEN p.loaded AND NOT p.shared_loaded THEN 'session_preload_libraries=' || p.session_preload
+         ELSE coalesce(p.preload, '(unreadable)') END                             AS observed,
+    CASE WHEN p.loaded AND NOT p.shared_loaded
+         THEN 'auto_explain is loaded through session_preload_libraries, which loads it in each new session with no restart. '
+              || 'This is the value the monitoring login''s own session has. If it was set with ALTER ROLE or ALTER DATABASE, '
+              || 'other logins or databases can have a different one, and their statements write no plan without it.'
+         ELSE 'auto_explain must be listed in shared_preload_libraries. On Aurora/RDS this is a custom CLUSTER '
+              || 'parameter group plus a WRITER REBOOT - it cannot be turned on with SET or ALTER SYSTEM.'
+    END::text                                                                     AS detail
 FROM probe AS p
 
 UNION ALL
@@ -388,7 +377,7 @@ SELECT
        NOT gated on loaded: log_line_prefix is a real core GUC that always exists and always means what it
        says, and it is worth knowing this is wrong BEFORE the library goes on, because fixing it afterwards
        means every plan captured in between is stored without its query id or not at all. */ @"
-    CASE WHEN p.csv_listed THEN p.csv_has_query_id WHEN p.jsonlog_only THEN false ELSE p.prefix_qid_after_pid END,
+    CASE WHEN p.csv_listed THEN p.csv_has_query_id WHEN p.jsonlog_only THEN false ELSE p.prefix_qid_after_pid AND p.pg14_or_later END,
     coalesce(p.line_prefix, '(unreadable)'),
     CASE
         " + /* #7292: a target with csvlog listed is not judged by the prefix: the plan reader takes the csv route
@@ -397,12 +386,16 @@ SELECT
             THEN 'log_destination lists csvlog, so the plan reader reads the csvlog and takes the query '
                  || 'id from the record''s own query_id column; log_line_prefix plays no part. Nothing to change in '
                  || 'log_line_prefix for this.'
-        WHEN p.csv_listed
+        " + /* #12048: Aurora cannot put %Q in log_line_prefix, so before PostgreSQL 14 no setting meets this and the only step is an upgrade. */ @"
+        WHEN p.csv_listed AND p.is_aurora
             THEN 'log_destination lists csvlog, but this PostgreSQL is older than 14 and its csvlog '
                  || 'record has no query_id column, so a captured plan cannot be joined to its statement. '
-                 || 'The plan reader reads the csvlog whenever it is listed, so a log_line_prefix with %Q does not '
-                 || 'help while csvlog stays in log_destination. Take csvlog out of log_destination so the server logs '
-                 || 'to stderr, with %Q directly after [%p] in log_line_prefix, or upgrade to PostgreSQL 14 or later.'
+                 || 'No parameter group setting adds one on Aurora, so the step is an upgrade to PostgreSQL 14 or later.'
+        " + /* #12641: %Q and the csvlog query_id column both arrived in PostgreSQL 14. */ @"
+        WHEN NOT p.pg14_or_later AND NOT p.is_aurora
+            THEN 'This PostgreSQL is older than 14, or its version could not be read. %Q in log_line_prefix and the '
+                 || 'csvlog query_id column both arrived in PostgreSQL 14, so no setting here joins a captured plan to '
+                 || 'its statement. The step is an upgrade to PostgreSQL 14 or later.'
         WHEN p.jsonlog_only
             THEN 'log_destination has jsonlog and no csvlog or stderr. The plan readers read stderr or csvlog and '
                  || 'never jsonlog, so no plan is stored from this target at all. Add csvlog to log_destination '
@@ -412,13 +405,22 @@ SELECT
         WHEN p.prefix_qid_after_pid
             THEN 'log_line_prefix carries %Q directly after [%p], as the last thing in the prefix and followed by one space, so each captured plan is stamped with the '
                  || 'query id that joins it to pg_stat_statements.'
-        " + /* #8912: on Aurora the prefix cannot be fixed, so the arms below that tell the operator to change log_line_prefix
-           describe a change the parameter group refuses. The row stays unmet (no plan is stored), and the detail says it is an engine limit. */ @"
+        " + /* #8912, #12048: on Aurora the prefix cannot be fixed, so the arms below that tell the operator to change log_line_prefix
+           describe a change the parameter group refuses. The row stays unmet (no plan is stored). From PostgreSQL 14, log_destination
+           is a dynamic parameter that can list csvlog, so the remedy is that setting and the row is not an engine limit. Before 14 (or with an
+           unreadable version) no setting meets it and the detail opens with the engine-limit prefix. */ @"
+        WHEN p.is_aurora AND p.pg14_or_later
+            THEN 'Set log_destination to csvlog in the DB cluster parameter group. Aurora does not let %Q into log_line_prefix, '
+                 || 'so the stderr plan reader stores no plan from this target. log_destination is a dynamic parameter and needs no restart. '
+                 || 'The plan reader then reads the csvlog and takes the query id from its query_id column. '
+                 || 'Aurora keeps writing the stderr log as well, so the log files take about twice the space on the instance. '
+                 || 'Nothing to change in log_line_prefix.'
         WHEN p.is_aurora
             THEN '" + AuroraPlanAttributionLimitPrefix + @"The parameter group does not let you put %Q in log_line_prefix: '
                  || 'the parameter is either not modifiable or accepts only fixed values, and none of them carries %Q. '
                  || 'Without it a plan in the log has no query id to join on, and the stderr plan reader stores no plan at all from a prefix like this one. '
                  || 'The plan rows it does store keep no process id and no log time, so there is no other way to join a plan to its statement. '
+                 || 'PostgreSQL 14 or later can list csvlog in log_destination, whose records carry the query id. '
                  || 'Nothing to change in log_line_prefix.'
         WHEN strpos(coalesce(p.line_prefix, ''), '%Q') > 0
             THEN 'log_line_prefix carries %Q, but not directly after [%p] as the last thing in the prefix, '
@@ -517,30 +519,90 @@ SELECT
              || '''%m [%a] [%p] ''): the readers pass only the [local] that %r and %h write there. Change log_line_prefix to include [%p]; it is a dynamic parameter and '
              || 'needs a reload, not a restart. A target whose log_destination lists csvlog, or lists jsonlog without stderr, does not depend on it.'
     END
-FROM probe AS p";
+FROM probe AS p
+
+UNION ALL
+
+SELECT
+    'log_capture'::text,
+    " + /* #12102: ONE row for the self-hosted log read, naming every missing piece with its own fix line. The three pieces are
+       independent (a collector that is on with a syslog destination, a readable destination with no grant), so the detail
+       lists each one that fails rather than the first, and the operator fixes them in one pass. NOT gated on auto_explain
+       being loaded, for message_locale's reason: the deadlock and log-event reads depend on all three with no auto_explain in
+       the picture. No row at all on Aurora or RDS, where the log arrives through the provider's API and none of the three
+       applies. logging_collector is restart-only; log_destination takes a reload; the grant takes neither. */ @"
+    NOT p.is_azure AND p.collector_on AND p.dest_readable AND p.read_file_granted,
+    'logging_collector=' || coalesce(p.logging_collector, '(unreadable)')
+        || '; log_destination=' || coalesce(nullif(p.log_dest, ''), '(unreadable)')
+        || '; pg_read_file EXECUTE=' || CASE WHEN p.read_file_granted THEN 'granted' ELSE 'missing' END
+        || '; pg_current_logfile EXECUTE=' || CASE WHEN p.current_logfile_granted THEN 'granted' ELSE 'missing' END,
+    CASE
+        " + /* #12641: the reason PgPlanCaptureCollector.AppliesTo gives. No setting or grant changes it, so there is no step to name. */ @"
+        WHEN p.is_azure
+            THEN '" + AzureLogCaptureLimitPrefix + @"Azure keeps logging_collector off and owns pg_read_file, so the server log '
+                 || 'cannot be read from SQL (it ships only through diagnostic settings or the server logs download), and no '
+                 || 'grant changes that. No plan is captured from this target.'
+        WHEN p.collector_on AND p.dest_readable AND p.read_file_granted
+            THEN 'logging_collector is on, log_destination lists stderr, csvlog or jsonlog, and the monitoring login can execute '
+                 || 'pg_read_file(text, bigint, bigint). That is a precondition being met, not a claim that anything was read.'
+                 || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
+        ELSE 'This self-hosted target cannot have its server log read, so the deadlock, plan and log-event reads have nothing to take. Missing: '
+             || concat_ws(' ',
+                  CASE WHEN NOT p.collector_on
+                       THEN '(1) logging_collector is off, so the server writes no log file. Run ALTER SYSTEM SET logging_collector = on; '
+                            || 'then restart PostgreSQL. The setting needs a restart, not a reload.' END,
+                  CASE WHEN NOT p.dest_readable
+                       THEN '(2) log_destination has none of stderr, csvlog or jsonlog. syslog and eventlog write where SQL cannot read. '
+                            || 'Run ALTER SYSTEM SET log_destination = ''stderr''; then SELECT pg_reload_conf(). A reload is enough.' END,
+                  CASE WHEN NOT p.read_file_granted
+                       THEN '(3) the monitoring login cannot execute pg_read_file(text, bigint, bigint), which pg_monitor does not carry. '
+                            || 'Run GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO ' || p.login_name || '.' END)
+             || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
+    END
+FROM probe AS p
+WHERE p.self_hosted OR p.is_azure";
 
     public override string Name => "pg_plan_capture_readiness";
 
     public override string TargetTable => "pg_plan_capture_readiness";
 
     /// <summary>
-    /// Every PostgreSQL target, standbys included. A replica can carry a different parameter group from its
-    /// writer, and gating this to writers would hide precisely that divergence — which is the sort of thing
-    /// nobody notices until they wonder why plans appear for one node and not another.
+    /// Every PostgreSQL target, standbys included: a replica can carry a different parameter group from its writer, and
+    /// gating to writers would hide that divergence.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// #8912: how the <c>plan_attribution</c> detail opens on an Aurora target, where <c>log_line_prefix</c> cannot carry <c>%Q</c>. It is the
-    /// one spelling the SQL above and every reader of the stored row share, so a reader can tell an engine limit from a setting the operator can
-    /// change without parsing the sentence after it.
+    /// #8912: how the <c>plan_attribution</c> detail opens on an Aurora target before PostgreSQL 14 (or an unreadable
+    /// version), where <c>log_line_prefix</c> cannot carry <c>%Q</c>. From PostgreSQL 14 the detail names the
+    /// <c>log_destination</c> setting instead (#12048). The SQL and every reader of the stored row share this spelling to
+    /// tell an engine limit from a changeable setting.
     /// </summary>
     public const string AuroraPlanAttributionLimitPrefix = "Engine limit on Aurora PostgreSQL, not a setting you can change. ";
+
+    /// <summary>#12641: how the <c>log_capture</c> detail opens on Azure Database for PostgreSQL, where the server log is out of SQL's reach.</summary>
+    public const string AzureLogCaptureLimitPrefix = "Engine limit on Azure Database for PostgreSQL, not a setting you can change. ";
+
+    /// <summary>
+    /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail
+    /// picks the file by modification time without it, which is wrong for a <c>log_filename</c> pattern that does not sort
+    /// by time, so it never turns the facet unsatisfied. It names the login and the GRANT.
+    /// </summary>
+    public const string CurrentLogFileAdvisorySql =
+        "'Advisory: the monitoring login cannot execute pg_current_logfile(text), which pg_monitor carries, so the log read picks the file by '"
+        + " || 'modification time instead of the file the server says it is writing. That is wrong for a log_filename pattern that does not sort by time. '"
+        + " || 'Run GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_logfile(text) TO ' || p.login_name || '.'";
 
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return new(QueryText.Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal));
+        /* #12102: the log_capture facet is judged for a self-hosted target only. */
+        var selfHosted = !context.Target.IsAurora && !context.Target.IsAwsRds && !context.Target.IsAzurePostgres;
+        return new(QueryText
+            .Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{IS_SELF_HOSTED}}", selfHosted ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{IS_AZURE}}", context.Target.IsAzurePostgres ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{CURRENT_LOGFILE_ADVISORY}}", CurrentLogFileAdvisorySql, StringComparison.Ordinal));
     }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]

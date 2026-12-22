@@ -15,21 +15,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-table autovacuum state — whether autovacuum is keeping up, table by table.
-/// <para>Dead tuples on their own are not a finding. Every PostgreSQL table has some, and the number
-/// that matters is not the count but the count <i>relative to the threshold that triggers a vacuum</i>:
-/// autovacuum fires at <c>autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor * reltuples</c>,
-/// so 500,000 dead tuples is routine on a 50-million-row table and a five-alarm fire on a 10,000-row
-/// one. This collector computes that threshold per table and stores it alongside the counts, which is
-/// what turns a number nobody can act on into a ratio anybody can.</para>
-/// <para>The threshold has to be computed per table rather than read from the GUCs, because
-/// <c>ALTER TABLE ... SET (autovacuum_vacuum_scale_factor = ...)</c> is common on exactly the big hot
-/// tables where the global default is wrong. Reading the GUC alone would report a threshold the server
-/// is not using — worse than reporting none, because it looks authoritative.</para>
-/// <para>Runs once per database: <c>pg_stat_user_tables</c> shows only the connected database's tables,
-/// with no cross-database equivalent. This is the first PostgreSQL collector on the per-database
-/// fan-out path, and on PostgreSQL that path means one connection per database per cycle — which is why
-/// the cadence is hourly rather than per-minute.</para>
+/// Per-table autovacuum state: whether autovacuum is keeping up, table by table.
+/// <para>Dead tuples alone are not a finding. What matters is the count relative to the threshold that triggers a vacuum,
+/// <c>autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor * reltuples</c>, so the same count is routine on a large
+/// table and an emergency on a small one. This collector computes that threshold per table and stores it with the counts.</para>
+/// <para>The threshold is computed per table rather than read from the GUCs, because
+/// <c>ALTER TABLE ... SET (autovacuum_vacuum_scale_factor = ...)</c> is common on the big hot tables. The GUC alone would
+/// report a threshold the server is not using.</para>
+/// <para>Runs once per database: <c>pg_stat_user_tables</c> shows only the connected database's tables. On PostgreSQL that
+/// is one connection per database per cycle, which is why the cadence is hourly.</para>
 /// </summary>
 public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase<PgAutovacuumStatsCollector.Row>
 {
@@ -58,7 +52,10 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
         long VacuumCount,
         long AutovacuumCount,
         long AnalyzeCount,
-        long AutoanalyzeCount);
+        long AutoanalyzeCount,
+        bool IsPartitionedParent = false,
+        long? ParentReltuples = null,
+        long? PartitionLiveTuples = null);
 
     /* Version gating:
          PG13+ : autovacuum_vacuum_insert_threshold / _scale_factor and n_ins_since_vacuum — the
@@ -73,6 +70,8 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
        re-implementing the option syntax; pg_options_to_table is the server's own parser and needs no
        special grant.
 
+       Temporary tables (relpersistence 't') are left out: autovacuum never processes them.
+
        reltuples is -1, not 0, on a table that has never been analyzed (PG14+ distinguishes "empty"
        from "unknown"). GREATEST(...,0) keeps that from producing a NEGATIVE threshold, which would
        make a never-analyzed table look permanently overdue.
@@ -86,17 +85,47 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
         var supportsInsertThreshold = postgresMajorVersion >= 13;
 
         var insertsSinceVacuum = supportsInsertThreshold ? "t.n_ins_since_vacuum::bigint" : "-1::bigint";
-        var insertThreshold = supportsInsertThreshold
-            ? @"(coalesce(
+        /* -1 turns insert vacuums off, so no scale part is added to it. PostgreSQL 18 applies the scale part to the
+           share of pages that are not all-frozen (relallfrozen, new in 18). */
+        var unfrozenShare = postgresMajorVersion >= 18
+            ? " * (CASE WHEN c.relpages > 0 THEN 1 - LEAST(c.relallfrozen, c.relpages)::float8 / c.relpages ELSE 1 END)"
+            : string.Empty;
+        const string insertBase = @"coalesce(
                    (SELECT option_value FROM pg_options_to_table(c.reloptions)
                     WHERE option_name = 'autovacuum_vacuum_insert_threshold')::bigint,
-                   current_setting('autovacuum_vacuum_insert_threshold')::bigint)
-                + coalesce(
-                   (SELECT option_value FROM pg_options_to_table(c.reloptions)
-                    WHERE option_name = 'autovacuum_vacuum_insert_scale_factor')::float8,
-                   current_setting('autovacuum_vacuum_insert_scale_factor')::float8)
-                  * GREATEST(c.reltuples, 0))::bigint"
+                   current_setting('autovacuum_vacuum_insert_threshold')::bigint)";
+        var insertThreshold = supportsInsertThreshold
+            ? $@"(CASE WHEN {insertBase} < 0 THEN -1
+                 ELSE {insertBase}
+                    + coalesce(
+                       (SELECT option_value FROM pg_options_to_table(c.reloptions)
+                        WHERE option_name = 'autovacuum_vacuum_insert_scale_factor')::float8,
+                       current_setting('autovacuum_vacuum_insert_scale_factor')::float8)
+                      * GREATEST(c.reltuples, 0){unfrozenShare}
+                 END)::bigint"
             : "-1::bigint";
+
+        var uncappedVacuumThreshold = @"coalesce(
+        (SELECT option_value FROM pg_options_to_table(c.reloptions)
+         WHERE option_name = 'autovacuum_vacuum_threshold')::bigint,
+        current_setting('autovacuum_vacuum_threshold')::bigint)
+     + coalesce(
+        (SELECT option_value FROM pg_options_to_table(c.reloptions)
+         WHERE option_name = 'autovacuum_vacuum_scale_factor')::float8,
+        current_setting('autovacuum_vacuum_scale_factor')::float8)
+       * GREATEST(c.reltuples, 0)";
+
+        /* PostgreSQL 18 caps the dead-tuple trigger. The table option wins over the setting, -1 means no cap, and
+           LEAST ignores the NULL that the CASE gives for it. */
+        const string maxThreshold = @"coalesce(
+                (SELECT option_value FROM pg_options_to_table(c.reloptions)
+                 WHERE option_name = 'autovacuum_vacuum_max_threshold')::bigint,
+                current_setting('autovacuum_vacuum_max_threshold')::bigint)";
+        var vacuumThreshold = postgresMajorVersion >= 18
+            ? $@"LEAST(
+        {uncappedVacuumThreshold},
+        CASE WHEN {maxThreshold} >= 0 THEN {maxThreshold} END)"
+            : uncappedVacuumThreshold;
 
         /* Only tables with pending work. A table with no dead tuples, no modifications since its last
            analyze, and no inserts since its last vacuum has had no writes since maintenance last ran:
@@ -124,6 +153,45 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
            prefix of the words) - so every value the catalog can hold casts, and every spelling of "off"
            reads as off. */
         var insertActivityClause = supportsInsertThreshold ? "OR t.n_ins_since_vacuum > 0" : string.Empty;
+        /* #12135: a partitioned parent (relkind 'p') is never analyzed by autovacuum, so its own statistics stay at the
+           last manual ANALYZE while the planner reads them for queries on the parent. pg_stat_user_tables lists a parent
+           only from PG14 (pg_stat_all_tables WHERE relkind IN ('r','t','m','p')) and PG14 is also the first major where a
+           manual ANALYZE of a parent stamps last_analyze (analyze.c reports it for RELKIND_PARTITIONED_TABLE), so below 14
+           no row is stored and the fact stays silent. A parent has no dead tuples, modifications or inserts of its own
+           and those columns are stored neutral (0, thresholds -1) so the sums over live tuples and bytes that other
+           readers take never count a partition twice. The parent-only columns carry what the arm scores:
+           parent_reltuples is the estimate its last ANALYZE left (-1 = never analyzed), partition_live_tuples is the sum
+           of the leaf partitions' n_live_tup now, and analyze_threshold is the line autovacuum would use if it analyzed
+           the parent (GUC threshold + scale factor * the parent's reltuples; partitioned tables take no autovacuum
+           reloptions). Root parents only: a sub-partitioned child is analyzed through its root. */
+        var parentUnion = postgresMajorVersion >= 14
+            ? @"UNION ALL
+SELECT
+    n.nspname::text, c.relname::text,
+    0::bigint, 0::bigint, 0::bigint, 0::bigint, -1::bigint, -1::bigint,
+    (current_setting('autovacuum_analyze_threshold')::bigint
+     + current_setting('autovacuum_analyze_scale_factor')::float8 * GREATEST(c.reltuples, 0))::bigint,
+    false,
+    0::bigint,
+    NULL::timestamp, NULL::timestamp,
+    (pg_stat_get_last_analyze_time(c.oid) AT TIME ZONE 'UTC'),
+    (pg_stat_get_last_autoanalyze_time(c.oid) AT TIME ZONE 'UTC'),
+    0::bigint, 0::bigint,
+    pg_stat_get_analyze_count(c.oid)::bigint,
+    pg_stat_get_autoanalyze_count(c.oid)::bigint,
+    true,
+    c.reltuples::bigint,
+    (SELECT coalesce(sum(pg_stat_get_live_tuples(pt.relid)), 0)::bigint
+     FROM pg_partition_tree(c.oid) AS pt WHERE pt.isleaf)
+FROM pg_class AS c
+JOIN pg_namespace AS n
+  ON n.oid = c.relnamespace
+WHERE c.relkind = 'p'
+  AND NOT c.relispartition
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg\_%'"
+            : string.Empty;
+
         return $@"
 SELECT
     t.schemaname                                                     AS schema_name,
@@ -132,15 +200,7 @@ SELECT
     t.n_dead_tup::bigint                                             AS dead_tuples,
     t.n_mod_since_analyze::bigint                                    AS mods_since_analyze,
     {insertsSinceVacuum}                                             AS inserts_since_vacuum,
-    (coalesce(
-        (SELECT option_value FROM pg_options_to_table(c.reloptions)
-         WHERE option_name = 'autovacuum_vacuum_threshold')::bigint,
-        current_setting('autovacuum_vacuum_threshold')::bigint)
-     + coalesce(
-        (SELECT option_value FROM pg_options_to_table(c.reloptions)
-         WHERE option_name = 'autovacuum_vacuum_scale_factor')::float8,
-        current_setting('autovacuum_vacuum_scale_factor')::float8)
-       * GREATEST(c.reltuples, 0))::bigint                           AS vacuum_threshold,
+    ({vacuumThreshold})::bigint                                       AS vacuum_threshold,
     {insertThreshold}                                                AS insert_vacuum_threshold,
     (coalesce(
         (SELECT option_value FROM pg_options_to_table(c.reloptions)
@@ -162,18 +222,24 @@ SELECT
     t.vacuum_count::bigint                                           AS vacuum_count,
     t.autovacuum_count::bigint                                       AS autovacuum_count,
     t.analyze_count::bigint                                          AS analyze_count,
-    t.autoanalyze_count::bigint                                      AS autoanalyze_count
+    t.autoanalyze_count::bigint                                      AS autoanalyze_count,
+    false                                                            AS is_partitioned_parent,
+    NULL::bigint                                                     AS parent_reltuples,
+    NULL::bigint                                                     AS partition_live_tuples
 FROM pg_stat_user_tables AS t
 JOIN pg_class AS c
   ON c.oid = t.relid
-WHERE (
+WHERE c.relkind <> 'p'
+  AND c.relpersistence <> 't'
+  AND (
         t.n_dead_tup > 0
      OR t.n_mod_since_analyze > 0
      {insertActivityClause}
      OR coalesce((SELECT NOT option_value::boolean FROM pg_options_to_table(c.reloptions)
                   WHERE option_name = 'autovacuum_enabled'), false)
       )
-ORDER BY t.n_dead_tup DESC";
+{parentUnion}
+ORDER BY dead_tuples DESC";
     }
 
     public override string Name => "pg_autovacuum_stats";
@@ -181,16 +247,11 @@ ORDER BY t.n_dead_tup DESC";
     public override string TargetTable => "pg_autovacuum_stats";
 
     /// <summary>
-    /// Writers only. This is not a permissions or availability gate — the view is perfectly readable on a
-    /// standby — it is that on a standby every counter it reports is ZERO.
-    /// <para>Measured on Aurora PostgreSQL 17.7, same cluster, same database, same 15 tables: the writer
-    /// reported 13,654,458 dead tuples and 150,790,506 live tuples, while the reader reported 0 for
-    /// n_dead_tup, n_mod_since_analyze, n_ins_since_vacuum AND n_live_tup. These are the writer's stats
-    /// collector's numbers and they are not replicated.</para>
-    /// <para>Left ungated, a reader target would produce zero rows, the activity filter would read that as
-    /// "no table has pending work", and the tool would report perfect autovacuum health for a cluster
-    /// 13 million dead tuples behind. A confidently wrong healthy answer is worse than no answer, which is
-    /// why this gates rather than collecting and hoping the consumer notices.</para>
+    /// Writers only. The view is readable on a standby, but every counter it reports there is ZERO: they are the writer's stats
+    /// collector's numbers and are not replicated. Measured on Aurora PostgreSQL 17.7: the reader reported 0 for n_dead_tup,
+    /// n_mod_since_analyze, n_ins_since_vacuum and n_live_tup where the writer reported millions.
+    /// <para>Left ungated, a reader target would produce zero rows, the activity filter would read that as "no table has pending
+    /// work", and the tool would report perfect autovacuum health. A confidently wrong healthy answer is worse than none.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 
@@ -218,6 +279,7 @@ ORDER BY t.n_dead_tup DESC";
         new CollectorColumn("inserts_since_vacuum", CollectorColumnType.BigInt),
         /* The whole point of the collector: the count is meaningless without the line it has to cross. */
         new CollectorColumn("vacuum_threshold", CollectorColumnType.BigInt),
+        /* -1 = no insert trigger: turned off for the server or the table, or the server predates PG13. */
         new CollectorColumn("insert_vacuum_threshold", CollectorColumnType.BigInt),
         new CollectorColumn("analyze_threshold", CollectorColumnType.BigInt),
         new CollectorColumn("autovacuum_disabled", CollectorColumnType.Boolean),
@@ -230,6 +292,10 @@ ORDER BY t.n_dead_tup DESC";
         new CollectorColumn("autovacuum_count", CollectorColumnType.BigInt),
         new CollectorColumn("analyze_count", CollectorColumnType.BigInt),
         new CollectorColumn("autoanalyze_count", CollectorColumnType.BigInt),
+        /* #12135: V381. NULL on a row written before the rung. */
+        new CollectorColumn("is_partitioned_parent", CollectorColumnType.Boolean),
+        new CollectorColumn("parent_reltuples", CollectorColumnType.BigInt),
+        new CollectorColumn("partition_live_tuples", CollectorColumnType.BigInt),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -257,7 +323,10 @@ ORDER BY t.n_dead_tup DESC";
                 VacuumCount: reader.IsDBNull(15) ? 0 : reader.GetInt64(15),
                 AutovacuumCount: reader.IsDBNull(16) ? 0 : reader.GetInt64(16),
                 AnalyzeCount: reader.IsDBNull(17) ? 0 : reader.GetInt64(17),
-                AutoanalyzeCount: reader.IsDBNull(18) ? 0 : reader.GetInt64(18)));
+                AutoanalyzeCount: reader.IsDBNull(18) ? 0 : reader.GetInt64(18),
+                IsPartitionedParent: !reader.IsDBNull(19) && reader.GetBoolean(19),
+                ParentReltuples: reader.IsDBNull(20) ? null : reader.GetInt64(20),
+                PartitionLiveTuples: reader.IsDBNull(21) ? null : reader.GetInt64(21)));
         }
 
         return rows;
@@ -289,6 +358,9 @@ ORDER BY t.n_dead_tup DESC";
             .Value(row.VacuumCount)
             .Value(row.AutovacuumCount)
             .Value(row.AnalyzeCount)
-            .Value(row.AutoanalyzeCount);
+            .Value(row.AutoanalyzeCount)
+            .Value(row.IsPartitionedParent)
+            .Value(row.ParentReltuples)
+            .Value(row.PartitionLiveTuples);
     }
 }

@@ -42,14 +42,10 @@ public partial class MainWindow : Window
     private readonly FailureStreakLog<int> _agSweepFailures = new();
 
     /// <summary>
-    /// Seeds <see cref="_engineEditions"/> with every server's stored edition in one read. MainWindow_Loaded awaits it
-    /// right after the database is initialized and before it starts anything that reads the scope: the background
-    /// service (its scheduled analysis), the alert engine (a sweep returns early while it is null), the MCP server,
-    /// the server list and the overview timer. So no sweep can run before a seed that is read within the limit.
-    ///
-    /// <para>Because all of that waits for it, it waits at most <see cref="KnownEngineEditions.StartupSeedLimit"/> for
-    /// the read, and it never throws. A read that fails or runs past the limit is logged, and until a late result
-    /// lands, each server has only its live edition, as before (<see cref="KnownEngineEditions.SeedFromStoreAsync"/>).</para>
+    /// Seeds <see cref="_engineEditions"/> with every server's stored edition. MainWindow_Loaded awaits it after the
+    /// database is initialized and before it starts anything that reads the scope, so no sweep runs before the seed.
+    /// <para>It waits at most <see cref="KnownEngineEditions.StartupSeedLimit"/> and never throws. A failed or late read is
+    /// logged and each server has only its live edition until it lands (<see cref="KnownEngineEditions.SeedFromStoreAsync"/>).</para>
     /// </summary>
     private async Task SeedKnownEngineEditionsAsync()
     {
@@ -68,14 +64,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase-5 forwarding: one alert sweep for one overview summary. The evaluation —
-    /// thresholds, edge triggers, cooldowns, mutes, watermark persistence, resolution
-    /// transitions — runs in the shared <see cref="AlertEngine"/> (the same code the headless
-    /// Darling service runs); Lite-specific delivery (tray toasts, the #1141/#1236 per-event
-    /// split, the one-combined-history-row send) lives behind <see cref="LiteAlertDeliverer"/>,
-    /// and this method keeps only what never left the app: the suppression input
-    /// (<see cref="AlertStateService.ShouldShowAlerts"/>) and the #754/#749 server-tab badge
-    /// writes fed by the engine's sweep result.
+    /// One alert sweep for one overview summary. Evaluation runs in the shared <see cref="AlertEngine"/> (as in Darling),
+    /// delivery behind <see cref="LiteAlertDeliverer"/>. This method keeps the suppression input
+    /// (<see cref="AlertStateService.IsDeliverySilenced"/>) and the #754/#749 server-tab badge writes.
     /// </summary>
     private async Task CheckPerformanceAlerts(ServerSummaryItem summary)
     {
@@ -99,9 +90,9 @@ public partial class MainWindow : Window
         bool prevBadgeLowDisk = badgeServer != null && _badgeLowDisk.TryGetValue(badgeServer.Id, out var _pBadgeLd) && _pBadgeLd;
         bool prevBadgeFailedJob = badgeServer != null && _badgeFailedJob.TryGetValue(badgeServer.Id, out var _pBadgeFj) && _pBadgeFj;
 
-        /* Skip popup/email alerts if user has acknowledged or silenced this server — suppression
-           is an INPUT to the shared engine (evaluate-but-don't-deliver, gates don't advance). */
-        bool suppressPopups = !_alertStateService.ShouldShowAlerts(key);
+        /* A silenced server is evaluated and nothing is delivered — suppression is an INPUT to the shared engine
+           (evaluate-but-don't-deliver, gates don't advance). */
+        bool suppressPopups = _alertStateService.IsDeliverySilenced(badgeServer);
 
         /* #1696 Availability Group health, evaluated alongside the engine sweep rather than inside it: AG
            conditions are judged off the COLLECTED ag_* snapshots, not the engine's live per-server snapshot
@@ -250,30 +241,14 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Delivers a connection-edge alert — email + webhook + the <c>config_alert_log</c> row — for one server
-    /// (#1506). Called from <see cref="CheckConnectionsAndNotify"/>'s existing edge-triggered transitions,
-    /// which keep showing their tray balloon; this is purely ADDITIVE, and closes the gap where Lite was the
-    /// only app of the three that could not tell you your server had gone down unless you were watching the
-    /// tray (the Dashboard emails on the same edge, and Darling's <c>DarlingSelfAlertEvaluator</c> emails and
-    /// webhooks it).
-    ///
-    /// <para>The metric names — "Server Unreachable" / "Server Restored" — are the ones the shared severity
-    /// map and <see cref="PerformanceMonitor.Common.AlertMetricClassifier"/> already understand, so the alert
-    /// renders CRITICAL-red / RESOLVED-green and the history grid classifies the restore as a resolution
-    /// without any new naming.</para>
-    ///
-    /// <para><b>Fires once per edge.</b> The caller's <c>_previousConnectionStates</c> dictionary is the edge
-    /// trigger: a server that stays offline is offline→offline and does not re-enter this method, so an
-    /// 8-hour outage produces ONE "Server Unreachable", not one per poll. There is deliberately no cooldown
-    /// re-fire here — an edge is a single event. The only ways back in for a standing outage are the opt-in
-    /// re-fire (#1659) and, since #4795, the retry of a "Server Unreachable" that no channel delivered. The method
-    /// returns the send's task so the caller can record what the channels did without waiting on them.</para>
-    ///
-    /// <para>Suppression matches Lite's other alerts: a mute rule flags the row muted and skips the channels
-    /// (<see cref="EmailAlertService.TrySendAlertEmailAsync"/>'s own contract — the history row is still
-    /// written), and a silenced server delivers nothing at all, the same "Silence All Alerts covers the
-    /// connection edge too" rule the Dashboard applies. Never throws: the send is fire-and-forget (SMTP/HTTP
-    /// off a UI-timer tick) and <c>TrySendAlertEmailAsync</c> absorbs its own failures.</para>
+    /// Delivers a connection-edge alert (email, webhook and the <c>config_alert_log</c> row) for one server (#1506), in
+    /// addition to the tray balloon.
+    /// <para>Metric names "Server Unreachable" / "Server Restored" are the ones the shared severity map and
+    /// <see cref="PerformanceMonitor.Common.AlertMetricClassifier"/> understand.</para>
+    /// <para>Fires once per edge (<c>_previousConnectionStates</c>), with no cooldown re-fire. A standing outage comes back
+    /// only through the opt-in re-fire (#1659) or the retry of an undelivered "Server Unreachable" (#4795). Returns the
+    /// send's task so the caller can record the outcome without waiting.</para>
+    /// <para>A mute rule flags the row muted and skips the channels, and a silenced server sends none. Never throws.</para>
     /// </summary>
     private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendConnectionAlert(
         ServerConnection server, string metricName, string currentValue, string detailText)
@@ -287,10 +262,9 @@ public partial class MainWindow : Window
             var serverId = RemoteCollectorService.GetDeterministicHashCode(
                 RemoteCollectorService.GetServerNameForStorage(server));
 
-            /* A silenced/acknowledged server suppresses the new channels, exactly as it suppresses the sweep's
-               (ShouldShowAlerts is the engine's Suppressed input). The tray balloon in the caller is left
-               alone — it never consulted this, and this change must not regress it. */
-            if (!_alertStateService.ShouldShowAlerts(serverId.ToString()))
+            /* A silenced server suppresses the channels, as it suppresses the sweep's. The tray balloon in the caller is
+               left alone: it never consults the silence. */
+            if (_alertStateService.IsDeliverySilenced(server))
             {
                 return Task.FromResult<PerformanceMonitor.Notifications.AlertDelivery?>(null);
             }
@@ -350,14 +324,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Records what a "Server Unreachable" send reported (#4795), off the connection loop: the loop never waits on
-    /// SMTP or a webhook. When every channel failed the alert is due again after the failed-send delay (a minute,
-    /// doubling, never more than the alert cooldown) while the server stays down, with re-fire off or on; any other
-    /// answer clears it. The step runs on the UI thread, after the loop has stored this poll's state, and does
-    /// nothing if the server came back while the send was in flight: the outage it would retry is over.
-    /// The loop marked the server in <c>_connectionAlertSends</c> before it handed the send over, so no tick offers
-    /// the retry while the send runs; this step lifts the mark once the answer is recorded (or the step gave up),
-    /// in a <c>finally</c>, so no exit leaves the server held back.
+    /// Records what a "Server Unreachable" send reported (#4795), off the connection loop, which never waits on SMTP or a
+    /// webhook. If every channel failed, the alert is due again after the failed-send delay while the server stays down.
+    /// Runs on the UI thread after the loop stored this poll's state, and does nothing if the server came back. The loop's
+    /// <c>_connectionAlertSends</c> mark is lifted in a <c>finally</c>, so no exit leaves the server held back.
     /// </summary>
     private async Task NoteConnectionAlertSentAsync(string serverId, Task<PerformanceMonitor.Notifications.AlertDelivery?> send)
     {
@@ -389,24 +359,16 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Resolves a server's EFFECTIVE cadence (minutes) for one collector, feeding the read adapter's
-    /// snapshot-freshness bounds (#1812 running_jobs, #1839 dmv_blocking_snapshot). The adapter keys
-    /// servers by the deterministic int hash while ScheduleManager keys by the connection GUID, so this
-    /// resolves through <see cref="ScheduleManager.GetFrequencyForStorageServer"/> — the hash-match
-    /// <see cref="FetchFailedJobsForAlertAsync"/> also does, and the one #3896's analysis lookback shares.
-    /// Returns 0 — "no answer, use the shipped default" — for an unknown server or an unscheduled collector.
+    /// A server's effective cadence (minutes) for one collector, for the read adapter's freshness bounds (#1812, #1839).
+    /// The adapter keys servers by the int hash and ScheduleManager by GUID. 0 means use the shipped default.
     /// </summary>
     private int ResolveCollectorCadenceForAlerts(int serverId, string collectorName) =>
         _scheduleManager.GetFrequencyForStorageServer(_serverManager, serverId, collectorName) ?? 0;
 
     /// <summary>
-    /// The engine's live-msdb failed-jobs fetcher. Failure outcomes aren't part of the collected
-    /// running_jobs snapshot, so this queries the monitored server directly at alert-check time via
-    /// the collector's connection path (async SqlClient, already off the UI thread; MFA
-    /// serialization / throttle / retry handled inside). The pre-forwarding gate moved here intact:
-    /// only online, non-Azure-SQL-DB servers whose login has msdb access are queried — Azure SQL DB
-    /// has no SQL Agent; a login without msdb can't read sysjobhistory — every other case degrades
-    /// to an empty list (per the engine's fetcher contract), which also keeps the #749 badge dark.
+    /// The engine's live-msdb failed-jobs fetcher, queried at alert-check time because failure outcomes are not collected.
+    /// Only online, non-Azure-SQL-DB servers whose login has msdb access are queried. Every other case returns an empty
+    /// list, which also keeps the #749 badge dark.
     /// </summary>
     private async Task<List<FailedJobInfo>> FetchFailedJobsForAlertAsync(
         string serverKey, int lookbackMinutes, CancellationToken cancellationToken)
@@ -427,12 +389,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The engine's #3497 Agent-job name resolver for the Long-Running Query card — the live-msdb seam
-    /// beside <see cref="FetchFailedJobsForAlertAsync"/>, with its exact gate: only online,
-    /// non-Azure-SQL-DB servers whose login has msdb access are queried (Azure SQL DB has no SQL Agent;
-    /// a login without msdb can't read sysjobs), and every other case answers an EMPTY map, which the
-    /// card renders as the unresolved form — annotation, never suppression: the card already fired, and
-    /// this read can only ever add the job's name to it.
+    /// The engine's #3497 Agent-job name resolver for the Long-Running Query card, with the same gate as
+    /// <see cref="FetchFailedJobsForAlertAsync"/>. Every other case answers an empty map (the unresolved card form): this
+    /// only annotates, never suppresses.
     /// </summary>
     private async Task<IReadOnlyDictionary<AgentJobStepKey, AgentJobStepNames>> FetchAgentJobStepNamesForAlertAsync(
         string serverKey, IReadOnlyList<AgentJobStepKey> keys, CancellationToken cancellationToken)
@@ -484,17 +443,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Evaluates the four Availability Group conditions for one server from its latest collected snapshots
-    /// and delivers whatever fired (#1696) — Lite's half of AG alert parity with Darling.
-    ///
-    /// <para>Each grain is freshness-gated on its OWN snapshot time, because the two AG collectors carry
-    /// independent schedule entries: a disabled or failing database-grain collector must not have the replica
-    /// grain's healthy timestamp vouch for its stale rows and keep re-firing "AG Sync Fell Behind" off
-    /// days-old lag readings. A missing or stale snapshot is NO SIGNAL — neither fire nor clear — which is
-    /// also the normal state on a server that simply has no Availability Groups (zero rows collected).</para>
-    ///
-    /// <para>Never throws: this runs unawaited off a UI-timer tick, so a DuckDB read failure logs and returns
-    /// rather than surfacing as an unobserved task exception.</para>
+    /// Evaluates the four Availability Group conditions for one server from its latest snapshots and delivers what fired
+    /// (#1696).
+    /// <para>Each grain is freshness-gated on its own snapshot time, so a failing database-grain collector cannot keep
+    /// re-firing off stale lag readings. A missing or stale snapshot is no signal, neither fire nor clear.</para>
+    /// <para>Never throws: it runs unawaited off a UI-timer tick.</para>
     /// </summary>
     private async Task EvaluateAvailabilityGroupAlertsAsync(int serverId, string serverName, bool suppressed)
     {
@@ -529,6 +482,8 @@ public partial class MainWindow : Window
             var (replicaTimeUtc, replicas) = await data.GetLatestAgReplicaStatesAsync(serverId);
             if (IsFresh(replicaTimeUtc))
             {
+                /* #12592: a replica that reconnected while Lite was closed is found in the history first. */
+                await _agAlertEvaluator.SeedReplicasAsync(serverId, replicas, sweepGeneration: generation);
                 alerts.AddRange(_agAlertEvaluator.EvaluateReplicas(
                     serverId,
                     replicas,
@@ -554,29 +509,80 @@ public partial class MainWindow : Window
                     sweepGeneration: generation));
             }
 
-            if (alerts.Count == 0 || suppressed)
+            /* #12342: the distributed availability group link grains, each gated on its own snapshot time. A server with no
+               distributed group has no rows, so these are two empty reads. They share the AG sweep, its notify_ag_health gate and its send. */
+            var dagAlerts = new List<AgAlert>();
+            var (linkTimeUtc, links) = await data.GetLatestDagLinkStatesAsync(serverId);
+            if (IsFresh(linkTimeUtc))
             {
+                dagAlerts.AddRange(_dagAlertEvaluator.EvaluateLinks(
+                    serverId,
+                    links,
+                    App.AgDisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(App.AgDisconnectRefireMinutes) : null,
+                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
+                    linkTimeUtc));
+            }
+
+            var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
+            if (IsFresh(dagDatabaseTimeUtc))
+            {
+                dagAlerts.AddRange(_dagAlertEvaluator.EvaluateLag(
+                    serverId,
+                    dagDatabases,
+                    App.AgLagAlertSeconds,
+                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
+                    dagDatabaseTimeUtc));
+            }
+
+            if (suppressed)
+            {
+                /* #12638: nothing is delivered. A failover and a recovery are past events, so they go to history as muted
+                   rows. A standing condition is put back and announced when the silence ends. */
+                foreach (var alert in alerts)
+                {
+                    if (alert.IsResolution || alert.MetricName == PerformanceMonitor.Common.AgAlertPolicy.FailoverMetric)
+                    {
+                        await SendAgAlert(serverId, serverName, alert, silenced: true);
+                    }
+
+                    _agAlertEvaluator.NoteSuppressed(alert);
+                }
+
+                foreach (var alert in dagAlerts)
+                {
+                    if (alert.IsResolution)
+                    {
+                        await SendAgAlert(serverId, serverName, alert, silenced: true);
+                    }
+
+                    _dagAlertEvaluator.NoteSuppressed(alert);
+                }
+
                 _agSweepFailures.Succeeded(serverId);
                 return;
+            }
+
+            foreach (var alert in dagAlerts)
+            {
+                /* #12342: NoteSent opens the re-fire window on delivery, so a link alert the suppressed branch above skipped
+                   is decided again once the silence ends. */
+                var delivery = await SendAgAlert(serverId, serverName, alert);
+                _dagAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }
 
             foreach (var alert in alerts)
             {
                 var delivery = await SendAgAlert(serverId, serverName, alert);
 
-                /* #2426: the re-fire window opens on DELIVERY, which is what the suppressed return above
-                   makes necessary — an acknowledged or silenced server still evaluates every sweep and
-                   sends nothing, and windows consumed by alerts nobody received would turn the re-fire back
-                   into the silence it exists to end. #4795: an alert whose every channel failed is not a
-                   delivery either: NoteSent leaves its window closed, puts its marker back and holds it until
-                   the failed-send delay is up. */
+                /* #2426: the re-fire window opens on DELIVERY. #4795: an alert whose every channel failed is not a delivery
+                   either: NoteSent leaves its window closed, puts its marker back and holds it until the failed-send delay is up. */
                 _agAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }
 
             _agSweepFailures.Succeeded(serverId);
 
             bool IsFresh(DateTime? snapshotUtc) =>
-                snapshotUtc.HasValue && now - snapshotUtc.Value < TimeSpan.FromMinutes(30);
+                snapshotUtc.HasValue && now - snapshotUtc.Value < DagAlertEvaluator.SnapshotFreshness;
         }
         catch (Exception ex)
         {
@@ -595,17 +601,16 @@ public partial class MainWindow : Window
     private readonly HashSet<int> _agSweepsRunning = new();
 
     /// <summary>
-    /// Delivers one AG alert through the SAME path every other Lite alert uses — mute check, then
-    /// <see cref="EmailAlertService.TrySendAlertEmailAsync"/>, which writes the one combined
-    /// <c>config_alert_log</c> row and fans out to email + webhook. Metric names come from the shared
-    /// <see cref="PerformanceMonitor.Common.AgAlertPolicy"/> consts, so a webhook keyed on "AG Failover"
-    /// matches whether the alert came from Lite or from Darling.
+    /// Delivers one AG alert through the same path as every other Lite alert (mute check, then
+    /// <see cref="EmailAlertService.TrySendAlertEmailAsync"/>). Metric names come from
+    /// <see cref="PerformanceMonitor.Common.AgAlertPolicy"/>, so a webhook matches Lite and Darling.
     /// </summary>
-    private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendAgAlert(int serverId, string serverName, AgAlert alert)
+    private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendAgAlert(
+        int serverId, string serverName, AgAlert alert, bool silenced = false)
     {
         try
         {
-            bool isMuted = _muteRuleService.IsAlertMuted(new AlertMuteContext
+            bool isMuted = silenced || _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
                 MetricName = alert.MetricName

@@ -11,6 +11,7 @@ attention_events,collected,yes,
 attention_events_legacy_copy,internal,no,progress of the one-time copy of the swapped-out table
 blocked_process_baseline,derived,derived,rollup view
 blocked_process_reports,collected,yes,
+capacity_forecast,internal,no,the daily capacity forecast per server and resource
 collection_health_hourly,derived,derived,rollup view
 collection_log,internal,no,collector run log
 collection_log_daily,derived,derived,per-day run and error counts of collection_log for the Daily Summary
@@ -24,6 +25,8 @@ column_stats_state,internal,no,column statistics progress
 cpu_scheduler_stats,collected,yes,
 cpu_utilization_hourly,derived,derived,hourly SQL Server CPU rollup kept 396 days (30 day chunks hold data up to 426 days)
 cpu_utilization_stats,collected,yes,
+dag_link_db_states,collected,yes,
+dag_link_states,collected,yes,
 darling_schema_version,internal,no,store migration versions
 database_config,collected,yes,
 database_protection,collected,yes,
@@ -77,17 +80,27 @@ overview_baseline_entries,derived,derived,stored Overview baselines per server a
 perfmon_interval_baseline,derived,derived,rollup view
 perfmon_stats,collected,yes,
 pg_autovacuum_stats,collected,yes,
+pg_autovacuum_workers,collected,yes,
 pg_blocking_edges,collected,yes,
 pg_buffer_usage,collected,yes,
 pg_column_stats,collected,yes,
+pg_connection_stats,collected,yes,
 pg_cpu_utilization,collected,yes,
 pg_cpu_utilization_hourly,derived,derived,hourly PostgreSQL CPU rollup kept 396 days (30 day chunks hold data up to 426 days)
+pg_cron_job_runs,collected,yes,
 pg_database_size_stats,collected,yes,
 pg_database_stats,collected,yes,
 pg_deadlocks,collected,yes,
+pg_disk_usage,collected,yes,
 pg_extension_availability,collected,yes,
+pg_function_stats,collected,yes,
+pg_host_stats,collected,yes,
 pg_index_bloat,collected,yes,
+pg_index_gaps,collected,yes,
 pg_index_usage_stats,collected,yes,
+pg_instance_cluster,collected,yes,
+pg_instance_events,collected,yes,
+pg_instance_metrics,collected,yes,
 pg_io_stats,collected,yes,
 pg_io_stats_hourly,derived,derived,hourly rollup of pg_io_stats
 pg_io_stats_hourly_state,internal,no,rollup progress
@@ -97,16 +110,25 @@ pg_log_events,collected,yes,
 pg_plan_capture,collected,yes,
 pg_plan_capture_readiness,collected,yes,
 pg_predicate_stats,collected,yes,
+pg_progress,collected,yes,
 pg_replication_slot_stats,collected,yes,
 pg_replication_stats,collected,yes,
+pg_sequence_capacity,collected,yes,
 pg_server_config,collected,yes,
 pg_session_states,collected,yes,
+pg_slru_stats,collected,yes,
+pg_standby_stats,collected,yes,
+pg_statement_fingerprint_hourly,derived,derived,hourly rollup of pg_statement_stats by statement fingerprint
+pg_statement_fingerprint_hourly_state,internal,no,rollup progress
 pg_statement_stats,collected,yes,
 pg_statement_text,collected,yes,statement text for pg_statement_stats
+pg_subscription_stats,collected,yes,
 pg_table_bloat_stats,collected,yes,
+pg_wait_insights,collected,yes,
 pg_wait_sampling,collected,yes,
 pg_wait_stats,collected,yes,
 pg_wraparound_stats,collected,yes,
+pg_wraparound_tables,collected,yes,
 pg_write_stats,collected,yes,
 pg_xmin_horizon,collected,yes,
 plan_cache_stats,collected,yes,
@@ -170,6 +192,9 @@ query_store_clutter_day_built,internal,no,which Query Store clutter days are bui
 query_store_clutter_hour_built,internal,no,which hours are built
 query_store_clutter_plan_daily,derived,derived,daily first and last sighting of each Query Store plan
 query_store_clutter_plan_hourly,derived,derived,hourly first and last sighting of each Query Store plan
+query_store_comparison_daily,derived,derived,per-day Query Store statement comparison rollup
+query_store_comparison_daily_built,internal,no,which comparison days are built
+query_store_comparison_daily_failures,internal,no,failed comparison day builds
 query_store_comparison_hourly,derived,derived,per-hour Query Store statement comparison rollup
 query_store_compose_fleet,derived,derived,fleet rollup of the compose stamp
 query_store_compose_stamp,derived,derived,rollup of the Query Store interval rows by stamp

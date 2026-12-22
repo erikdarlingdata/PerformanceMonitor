@@ -558,12 +558,19 @@ public sealed class PlanRegressionInputsLiveTests
         }
     }
 
+    /// <summary>
+    /// #10262, #11408: query 398 holds a hashed statement and a statement with a NULL hash, each with a cheap plan and a dearer one, and the two
+    /// statements are one query with a NULL hash. It has one pair, the cheapest plan against the newest: the hashed statement's cheap plan (0xR1)
+    /// and the NULL-hash statement's newest plan (0xX2), a pair that crosses the two statements. Its other two plans form no pair of their own.
+    /// When the two plans of the pair were compiled for different values over the same statistics, the change of input explains the cost and
+    /// the whole query is left out of the fact and the drill-down. When they were compiled for the same value, the query is reported once, by
+    /// that pair, with a NULL hash on the offender and one row in the drill-down.
+    /// </summary>
     [Theory]
-    [InlineData("hashed")]
-    [InlineData("null")]
-    [InlineData("neither")]
-    public async Task AChangeOfInputOnEitherStatement_OfAQueryWithANullHashStatement_LeavesTheWholeQueryOut_AgainstDevPostgres(
-        string changeOfInput)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AQueryWithAHashedAndANullHashStatement_IsOnePair_LeftOutWhenTheValuesDiffer_AndReportedOnceWhenTheyMatch_AgainstDevPostgres(
+        bool valuesDiffer)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -590,12 +597,10 @@ public sealed class PlanRegressionInputsLiveTests
             const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
             const long Mixed = 398;
             const long Control = 300;
-            /* #10262: query 398 holds a statement the read cannot tell apart (a NULL hash, as a day built before the store held the
-               hash) and a hashed one, each with its own plan pair. The dearer pair (0xX1/0xX2) is a change of input unless the case is
-               "neither", and the other (0xR1/0xR2) a real regression. */
-            var changedHash = changeOfInput == "null" ? NoQueryHash : "0xQHMIX";
-            var realHash = changeOfInput == "null" ? "0xQHMIX" : NoQueryHash;
-            var changedInputs = changeOfInput == "neither" ? "(7)" : "(1)";
+            /* The pair is 0xR1 (hashed, 200,000 us a call, the cheapest) against 0xX2 (NULL hash, 9,000,000 us a call, run last). The other two
+               plans, 0xX1 (400,000 us) and 0xR2 (5,000,000 us, run 10 minutes before 0xX2), are neither the cheapest nor the newest. All four are
+               compiled for (7) over the same statistics, and 0xX2 for (1) when the values differ. */
+            var newestInputs = valuesDiffer ? "(1)" : "(7)";
 
             await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
             {
@@ -606,14 +611,16 @@ public sealed class PlanRegressionInputsLiveTests
                 await InsertStatsAsync(connection, ReplicaServerId, Control, 5002, "0xC2", 600_000, periodEnd, periodStart, periodEnd, false, ct);
                 await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
 
-                await InsertPlanAsync(connection, 5023, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertPlanAsync(connection, 5024, PlanFor(Text, changedInputs, StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertPlanAsync(connection, 5021, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertPlanAsync(connection, 5022, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5023, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: changedHash);
-                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5024, "0xX2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: changedHash);
-                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5021, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: realHash);
-                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5022, "0xR2", 5_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: realHash);
+                foreach (var plan in new long[] { 5021, 5022, 5023 })
+                {
+                    await InsertPlanAsync(connection, plan, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                }
+
+                await InsertPlanAsync(connection, 5024, PlanFor(Text, newestInputs, StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5021, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5023, "0xX1", 400_000, periodStart.AddDays(-4), periodStart, periodEnd, false, ct, queryHash: NoQueryHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5022, "0xR2", 5_000_000, periodEnd.AddMinutes(-10), periodStart, periodEnd, false, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5024, "0xX2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: NoQueryHash);
                 await InsertTextAsync(connection, ReplicaServerId, Mixed, Text, periodEnd, ct);
             }
 
@@ -623,37 +630,32 @@ public sealed class PlanRegressionInputsLiveTests
                 .Single(f => f.Key == "PLAN_REGRESSION");
 
             var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
-            if (changeOfInput == "neither")
+            var mixedRows = async () =>
             {
-                /* Both statements stay. The NULL-hash offender names every statement of the query, so the drill-down lists both. */
+                await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+                Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
+                return JsonSerializer.SerializeToElement(listed).EnumerateArray()
+                    .Where(r => r.GetProperty("query_id").GetInt64() == Mixed)
+                    .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                    .ToList();
+            };
+
+            if (valuesDiffer)
+            {
+                /* The verdict on the pair covers the whole query: no row of it is kept, and the control is the one offender. */
+                Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+                Assert.Equal([$"{Control}|0xQH{Control}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+                Assert.Empty(await mixedRows());
+            }
+            else
+            {
+                /* The query is one offender with no statement hash, and the drill-down lists the one pair, never the two plans of each statement. */
                 Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
                 Assert.Equal(
-                    [$"{Mixed}|0xQHMIX", $"{Mixed}|", $"{Control}|0xQH{Control}"],
+                    [$"{Mixed}|", $"{Control}|0xQH{Control}"],
                     pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderByDescending(k => k, StringComparer.Ordinal));
-                await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
-                Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var both), "the drill-down returned no regressed_queries");
-                Assert.Equal(
-                    ["0xR1|0xR2", "0xX1|0xX2"],
-                    JsonSerializer.SerializeToElement(both).EnumerateArray()
-                        .Where(r => r.GetProperty("query_id").GetInt64() == Mixed)
-                        .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
-                        .Order(StringComparer.Ordinal));
-                bodySucceeded = true;
-                return;
+                Assert.Equal(["0xR1|0xX2"], await mixedRows());
             }
-
-            /* The verdict on either statement covers the whole query, as the (database, query_id) key did: no row of it is kept. */
-            Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
-            Assert.Equal([$"{Control}|0xQH{Control}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
-
-            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
-            Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
-            var mixedRows = JsonSerializer.SerializeToElement(listed).EnumerateArray()
-                .Where(r => r.GetProperty("query_id").GetInt64() == Mixed)
-                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
-                .ToList();
-            Assert.DoesNotContain("0xX1|0xX2", mixedRows);
-            Assert.Empty(mixedRows);
 
             bodySucceeded = true;
         }
@@ -664,32 +666,17 @@ public sealed class PlanRegressionInputsLiveTests
     }
 
     /// <summary>
-    /// #10262: 99 recompiling queries outrank everything, so query 397's hashed statement (0xQHMIX, a real regression) is the 100th
-    /// candidate and its NULL-hash statement, whose two plans were compiled for different values, is the 101st and falls to the fact's cut.
-    /// The input check never judges the NULL-hash pair, so the fact names 397 by its hashed statement only, and the drill-down lists
-    /// that statement's plans and not the unjudged NULL-hash pair, on the raw, the interval table and the daily route.
+    /// #10262, #11408: 98 recompiling queries and one real regression outrank query 397, so it is the 100th candidate, the last one inside the
+    /// fact's cut. It holds a hashed statement and a NULL-hash statement, which are one query with one pair: the hashed statement's cheapest plan
+    /// (0xR1) against the NULL-hash statement's newest (0xX2), compiled for different values over the same statistics. The input check judges
+    /// that pair, finds a change of input, and leaves 397 out whole, on the raw, the interval table and the daily route. A route that loses the
+    /// NULL-hash rows never forms the pair and reports 397 by its hashed statement.
     /// </summary>
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown_AgainstDevPostgres(bool intervalTable, bool daily) =>
-        TheCutCaseAsync(intervalTable, daily, nullPairAtTheCut: false);
-
-    /// <summary>
-    /// #10262: the same query 397 with 97 recompiling queries and one real regression above it, so its hashed statement is the 99th
-    /// candidate and its NULL-hash pair the 100th, inside the fact's cut. The input check judges the NULL-hash pair, finds a change of input,
-    /// and leaves 397 out whole, on the raw, the interval table and the daily route. A route that loses the NULL-hash rows never forms the
-    /// pair and reports 397 by its hashed statement, which the case below the cut cannot tell from a cut.
-    /// </summary>
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public Task ANullHashStatementInsideTheCut_OfAQueryWhoseHashedStatementIsARealRegression_LeavesTheWholeQueryOut_AgainstDevPostgres(bool intervalTable, bool daily) =>
-        TheCutCaseAsync(intervalTable, daily, nullPairAtTheCut: true);
-
-    private static async Task TheCutCaseAsync(bool intervalTable, bool daily, bool nullPairAtTheCut)
+    public async Task AQueryWithANullHashStatementAtTheCut_IsJudgedAsOneQuery_AndLeftOutWhole_AgainstDevPostgres(bool intervalTable, bool daily)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -716,34 +703,32 @@ public sealed class PlanRegressionInputsLiveTests
             const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
             const long Cut = 397;
             const long Control = 300;
-            var fillers = nullPairAtTheCut ? 97 : 99;
+            const int Fillers = 98;
 
             await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
             {
-                for (long q = 600; q < 600 + fillers; q++)
+                for (long q = 600; q < 600 + Fillers; q++)
                 {
                     await InsertStatsAsync(connection, ReplicaServerId, q, 1000 + q * 10, "0xBEST" + q, 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
                     await InsertStatsAsync(connection, ReplicaServerId, q, 1001 + q * 10, "0xLATE" + q, 20_000_000 + q, periodEnd, periodStart, periodEnd, intervalTable, ct);
                     await InsertTextAsync(connection, ReplicaServerId, q, "SELECT 1 OPTION (RECOMPILE)", periodEnd, ct);
                 }
 
-                if (nullPairAtTheCut)
-                {
-                    /* A real regression that outranks the fillers, so the fact still has an offender once 397 is left out. */
-                    await InsertPlanAsync(connection, 5035, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
-                    await InsertPlanAsync(connection, 5036, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
-                    await InsertStatsAsync(connection, ReplicaServerId, Control, 5035, "0xC1", 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
-                    await InsertStatsAsync(connection, ReplicaServerId, Control, 5036, "0xC2", 30_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct);
-                    await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
-                }
+                /* A real regression that outranks the fillers, so the fact still has an offender once 397 is left out. */
+                await InsertPlanAsync(connection, 5035, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5036, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5035, "0xC1", 1_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5036, "0xC2", 30_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct);
+                await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
 
-                await InsertPlanAsync(connection, 5031, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
-                await InsertPlanAsync(connection, 5032, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                /* The pair is 0xR1 (the cheapest, 200,000 us a call) against 0xX2 (run last, 10 minutes after 0xR2): neither ranking rests on a tie. */
+                await InsertPlanAsync(connection, 5031, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5032, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertPlanAsync(connection, 5033, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertPlanAsync(connection, 5034, PlanFor(Text, "(1)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
                 await InsertStatsAsync(connection, ReplicaServerId, Cut, 5031, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHMIX");
-                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5032, "0xR2", 9_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHMIX");
-                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5033, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, intervalTable, ct, queryHash: NoQueryHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5033, "0xX1", 400_000, periodStart.AddDays(-4), periodStart, periodEnd, intervalTable, ct, queryHash: NoQueryHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5032, "0xR2", 9_000_000, periodEnd.AddMinutes(-10), periodStart, periodEnd, intervalTable, ct, queryHash: "0xQHMIX");
                 await InsertStatsAsync(connection, ReplicaServerId, Cut, 5034, "0xX2", 5_000_000, periodEnd, periodStart, periodEnd, intervalTable, ct, queryHash: NoQueryHash);
                 await InsertTextAsync(connection, ReplicaServerId, Cut, Text, periodEnd, ct);
                 if (intervalTable)
@@ -772,12 +757,9 @@ public sealed class PlanRegressionInputsLiveTests
             Assert.Equal(intervalTable, pass.PlanRegressionReadsIntervalTable);
             Assert.Equal(daily, pass.PlanRegressionWindowStart is not null);
 
-            /* Inside the cut the fillers and the whole of 397 are left out, and the control is the one offender. Below it 397 is named by
-               its hashed statement only. */
-            Assert.Equal(nullPairAtTheCut ? fillers + 1 : fillers, fact.Metadata["cross_input_excluded_count"]);
-            Assert.Equal(
-                nullPairAtTheCut ? new[] { $"{Control}|0xQH{Control}" } : new[] { $"{Cut}|0xQHMIX" },
-                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+            /* The fillers and the whole of 397 are left out, and the control is the one offender. */
+            Assert.Equal(Fillers + 1, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal([$"{Control}|0xQH{Control}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
 
             var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
             await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
@@ -786,7 +768,7 @@ public sealed class PlanRegressionInputsLiveTests
                 .Where(r => r.GetProperty("query_id").GetInt64() == Cut)
                 .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
                 .ToList();
-            Assert.Equal(nullPairAtTheCut ? Array.Empty<string>() : new[] { "0xR1|0xR2" }, cutRows);
+            Assert.Empty(cutRows);
 
             bodySucceeded = true;
         }

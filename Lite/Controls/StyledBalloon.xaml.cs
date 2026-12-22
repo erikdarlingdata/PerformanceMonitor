@@ -14,11 +14,7 @@ using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitorLite.Controls;
 
-/// <summary>
-/// A themed, button-less tray balloon for resolved/cleared (and other informational) notifications.
-/// Shares <see cref="SnoozeBalloon"/>'s card chrome (background/border/severity icon) so a "Cleared"
-/// or "Resolved" toast looks like the snoozable condition cards rather than a plain Windows balloon.
-/// </summary>
+/// <summary>A themed, button-less tray balloon for cleared and other informational notifications, sharing <see cref="SnoozeBalloon"/>'s card chrome.</summary>
 public partial class StyledBalloon : UserControl
 {
     public StyledBalloon(string title, string message, ToastSeverity severity)

@@ -14,14 +14,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared renderer for the System Events tab's SYSTEM-component counter charts (the Corruption + Contention
-/// 2x2 grids). The ScottPlot chart BODIES were byte-identical between Lite's
-/// <c>ServerTab.SystemHealthCharts.cs</c> and Darling's <c>ViewerServerTab.SystemHealthCharts.cs</c> apart
-/// from the display-time projection, so they live here once. Each app constructs one with its own projection
-/// (Lite adds its settable UTC offset; Darling uses <c>ViewerTimeHelper.ForDisplay</c>) and passes each chart
-/// + hover; the store-specific data read and the chart-field / hover wiring stay per-app. INTERNAL because it
-/// takes the internal <see cref="ChartHoverHelper"/> (both apps see it via Ui's InternalsVisibleTo). (The
-/// deprecated Full Dashboard keeps its own copies.)
+/// Shared renderer for the System Events tab's SYSTEM-component counter charts (the Corruption and Contention 2x2 grids).
+/// Lite and Darling construct one with their own display-time projection, and keep the data read and hover wiring.
+/// Internal because it takes the internal <see cref="ChartHoverHelper"/>.
 /// </summary>
 internal sealed class SystemHealthChartRenderer
 {
@@ -34,12 +29,10 @@ internal sealed class SystemHealthChartRenderer
     /// <param name="chartHelper">The app's chart clear/legend helper.</param>
     /// <param name="project">Turns a stored UTC sample time into the app's plotted X.</param>
     /// <param name="displayZone">
-    /// Set by an app whose chart X is the UTC instant (#4766): every sample is then plotted at its own UTC time
-    /// (<paramref name="project"/> is not applied) and the bottom axis prints whole wall-clock times of the zone
-    /// (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>). Omitted, the renderer plots <paramref name="project"/>'s
-    /// value and draws the axis exactly as it always has.
+    /// Set by an app whose chart X is the UTC instant (#4766): samples plot at their own UTC time (<paramref name="project"/>
+    /// is not applied) and the bottom axis prints wall-clock times of the zone (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>).
     /// </param>
-    internal SystemHealthChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone = null)
+    internal SystemHealthChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone)
     {
         _chartHelper = chartHelper;
         _project = project;
@@ -50,10 +43,8 @@ internal sealed class SystemHealthChartRenderer
     private double PlotX(DateTime sampleUtc) => _displayZone is null ? _project(sampleUtc).ToOADate() : sampleUtc.ToOADate();
 
     /// <summary>
-    /// One single-series counter chart (Bad Pages / Dump Requests / Access Violations / Write AV /
-    /// Non-Yielding Tasks / Latch Warnings): a scatter of the selected counter over event time, Y floored at
-    /// 0, no legend. Empty window shows the centered "No data" text. <paramref name="selector"/>
-    /// null-coalesces to 0 so a snapshot missing the attribute plots a zero, never a gap.
+    /// One single-series counter chart: a scatter of the selected counter over event time, Y floored at 0, no legend.
+    /// An empty window shows "No data". A null <paramref name="selector"/> result plots 0, never a gap.
     /// </summary>
     internal void RenderCounterChart(
         ScottPlot.WPF.WpfPlot chart, ChartHoverHelper? hover, List<SystemHealthRecord> data,
@@ -97,9 +88,8 @@ internal sealed class SystemHealthChartRenderer
     internal const int SickSpinlockSeriesLimit = 5;
 
     /// <summary>
-    /// Sick Spinlocks by Type: one series per <c>SickSpinlockType</c> for the <see cref="SickSpinlockSeriesLimit"/> types with the most
-    /// backoffs in the window, busiest first, plotting the spinlock backoffs over event time, with a bottom legend (backoffs, or 1 when
-    /// absent). The Y label says how many types there were when some were left out.
+    /// Sick Spinlocks by Type: one series per <c>SickSpinlockType</c> for the <see cref="SickSpinlockSeriesLimit"/> types with the
+    /// most backoffs, busiest first, with a bottom legend. The Y label says how many types there were when some were left out.
     /// </summary>
     internal void RenderSickSpinlocksChart(
         ScottPlot.WPF.WpfPlot chart, ChartHoverHelper? hover, List<SystemHealthRecord> data, double xMin, double xMax)
@@ -168,9 +158,8 @@ internal sealed class SystemHealthChartRenderer
     }
 
     /// <summary>
-    /// #8187: the spinlock types in <paramref name="data"/> ranked by their total backoffs in the window (a record with no count plots
-    /// as 1, and counts as 1 here), busiest first and ties by name, cut to <paramref name="limit"/>; and how many types there were, so
-    /// the chart can say when it left some out. Records with no type are not a type.
+    /// #8187: the spinlock types ranked by total backoffs (a record with no count plots as 1 and counts as 1), busiest first,
+    /// ties by name, cut to <paramref name="limit"/>, with the total type count. Records with no type are not a type.
     /// </summary>
     internal static (List<string> Top, int Total) TopSickSpinlockTypes(IEnumerable<SystemHealthRecord> data, int limit)
     {

@@ -23,25 +23,12 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The FinOps top-level aggregate tab — a COPY of Lite's cross-server FinOps tab
-/// (<c>Controls/FinOpsTab.xaml.cs</c>), reads rewired to <see cref="ViewerDataService"/> Postgres. It restores
-/// Lite's original shape: a top-level tab in the viewer shell (beside Overview / Recommendations / Alerts) with
-/// its OWN server selector (independent of the sidebar, mirroring the Recommendations tab), NOT the earlier
-/// per-server inner tab. All eleven sub-tabs are ported (Utilization, Database Resources, Storage Growth,
-/// Locking &amp; Contention, Database Sizes, Optimization, High Impact, Application Connections, Server
-/// Inventory, plus Index Analysis and Recommendations); Lite's two originally live-target sub-tabs (Index
-/// Analysis / Recommendations) are reproduced MONITOR-SIDE over the collected store — Index Analysis (#1387)
-/// reruns sp_IndexCleanup via the Common analyzer, and Recommendations runs its ~10 cost checks over collected
-/// views — so neither touches a live target. The per-server sub-tabs scope to the selector's SELECTED server
-/// (<c>_server.ServerId</c>); Server Inventory stays cross-server (it lists every registered server) and now
-/// lives ONCE at the aggregate level instead of being duplicated inside every server's tab. FinOps COST
-/// attribution is sourced from the registry (<c>servers.monthly_cost_usd</c> → <c>_server.MonthlyCostUsd</c>,
-/// carried on the selected <see cref="DarlingServer"/>; 0 hides the cost affordances); the health score is
-/// kept. This partial holds the sub-tab dispatch, the filter-manager wiring, and the simple grid loaders;
-/// Locking lives in <c>FinOpsTab.Locking.cs</c>, the Storage Growth drill in <c>FinOpsTab.ObjectHeatmap.cs</c>,
-/// Index Analysis in <c>FinOpsTab.IndexAnalysis.cs</c>, and Recommendations in
-/// <c>FinOpsTab.Recommendations.cs</c>; the shell (server selector, filter plumbing, copy/export) lives in
-/// <c>FinOpsTab.xaml.cs</c>.
+/// The FinOps top-level aggregate tab, a copy of Lite's cross-server FinOps tab with reads rewired to
+/// <see cref="ViewerDataService"/>. It has its own server selector, independent of the sidebar. The per-server sub-tabs
+/// scope to the selected server (<c>_server.ServerId</c>), Server Inventory stays cross-server, and cost attribution
+/// comes from <c>servers.monthly_cost_usd</c> (0 hides the cost affordances). Index Analysis (#1387) and
+/// Recommendations run over the collected store, not a live target. This partial holds the sub-tab dispatch, the
+/// filter-manager wiring and the simple grid loaders.
 /// </summary>
 public partial class FinOpsTab
 {
@@ -80,8 +67,7 @@ public partial class FinOpsTab
 
     /// <summary>
     /// Registers the FinOps grids' column-filter managers into the shared <c>_filterManagers</c> map
-    /// (defined in <c>ViewerServerTab.Filters.cs</c>). Called from the constructor after InitializeComponent,
-    /// alongside the other Initialize* hooks, so the named grids exist.
+    /// (<c>ViewerServerTab.Filters.cs</c>). Called from the constructor after InitializeComponent.
     /// </summary>
     private void InitializeFinOpsTab()
     {
@@ -121,10 +107,8 @@ public partial class FinOpsTab
     }
 
     /// <summary>
-    /// A FinOps sub-tab switch reloads through this control's overlap-guarded
-    /// <see cref="RefreshActiveSubTabAsync"/> (mirrors the per-server tab's Queries/File I/O sub-tab handlers).
-    /// Gated on <see cref="FrameworkElement.IsLoaded"/> and the sub-TabControl's own selection so build-time and
-    /// bubbled child selections are ignored.
+    /// A sub-tab switch reloads through the overlap-guarded <see cref="RefreshActiveSubTabAsync"/>. Build-time and
+    /// bubbled child selections are ignored (<see cref="FrameworkElement.IsLoaded"/> and the sub-TabControl's own selection).
     /// </summary>
     private async void FinOpsSubTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -529,10 +513,8 @@ public partial class FinOpsTab
     }
 
     /// <summary>
-    /// One line per database, legend labels carrying each database's LATEST %-of-database (the two
-    /// numbers the proposal asked for on one chart rather than two stacked plots). Hidden entirely
-    /// when there are no points — an ADR-less server gets no dead chart. Series colours rotate the
-    /// shared chart palette by series index so a redraw is stable.
+    /// One line per database, legend labels carrying each database's latest %-of-database. Hidden when there are no
+    /// points. Series colours rotate the shared chart palette by series index so a redraw is stable.
     /// </summary>
     private readonly ChartRenderHelper _chartHelper = new();
 
@@ -787,12 +769,9 @@ public partial class FinOpsTab
     }
 
     /// <summary>
-    /// "View Plan" for the FinOps High Impact + Expensive Queries grids: opens the stored
-    /// <c>query_stats.query_plan_xml</c> the row already carries (Darling captures statement-level plans —
-    /// CapturePlans defaults on) by raising <see cref="PlanRequested"/>, which the shell routes into the
-    /// standalone Plan Viewer surface (this aggregate tab has no per-server plan host) — NO live SQL. Lite's
-    /// "Get Actual Plan" (live execution) has no viewer equivalent and stays omitted everywhere, consistent
-    /// with every other viewer grid.
+    /// "View Plan" for the High Impact and Expensive Queries grids: opens the stored <c>query_stats.query_plan_xml</c>
+    /// the row carries by raising <see cref="PlanRequested"/>, which the shell routes to the standalone Plan Viewer
+    /// (this tab has no per-server plan host). No live SQL.
     /// </summary>
     private void FinOpsViewPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -814,13 +793,10 @@ public partial class FinOpsTab
     }
 
     /// <summary>
-    /// "Get Actual Plan" for the FinOps High Impact grid (Dashboard parity) — RE-EXECUTES the row's query on the
-    /// target (via the service's <c>execute_actual_plan</c> command) and routes the captured actual plan into the
-    /// shell's Plan Viewer. Identifier-only: the service resolves the text from <c>query_stats</c> by (query_hash,
-    /// database). ONLY High Impact rows carry a query_hash — the Expensive Queries grid groups by text, so its
-    /// rows have no store key and the menu item stays disabled there (gated on <c>CanGetActualPlan</c>). The
-    /// shared consent + data-modification flag + read-only guard + permission handling live in
-    /// <see cref="ViewerActualPlanFlow"/>; the row's stored plan drives the modification detection.
+    /// "Get Actual Plan" for the High Impact grid: re-executes the row's query on the target (service command
+    /// <c>execute_actual_plan</c>) and routes the actual plan to the Plan Viewer. Only High Impact rows carry a
+    /// query_hash (the Expensive Queries grid groups by text), so the item stays disabled elsewhere (<c>CanGetActualPlan</c>).
+    /// Consent, the data-modification flag and the read-only guard live in <see cref="ViewerActualPlanFlow"/>.
     /// </summary>
     private async void FinOpsGetActualPlan_Click(object sender, RoutedEventArgs e)
     {

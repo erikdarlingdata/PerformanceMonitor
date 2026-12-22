@@ -57,21 +57,20 @@ public enum ClientTimeoutsKind
 }
 
 /// <summary>
-/// What the response budget keeps of a <c>get_client_timeouts</c> reply (#9593, #9884): how many sampled events and how many matched calls it lists, and
-/// the length a matched call's statement is cut to (null when no statement is cut). <see cref="ClientTimeoutsRead.FitToBudget"/> chooses it,
-/// <see cref="ClientTimeoutsRead.Payload"/> writes it.
+/// What the response budget keeps of a <c>get_client_timeouts</c> reply (#9593, #9884): how many sampled events and
+/// matched calls it lists, and the length a matched call's statement is cut to (null when none is cut).
+/// <see cref="ClientTimeoutsRead.FitToBudget"/> chooses it and <see cref="ClientTimeoutsRead.Payload"/> writes it.
 /// </summary>
 public readonly record struct ClientTimeoutsFit(int SampledEvents, int MatchedCalls, int? MatchedCallTextLength = null);
 
 /// <summary>
-/// The <c>get_client_timeouts</c> read (#5640), written once for Lite and Darling: the same freshness and span rule the alert uses
-/// (<see cref="AttentionEvaluator.ReadSpan"/>, which is <see cref="AttentionEvaluator.Read"/>'s rule over the whole range), the same
-/// shared SQL (<see cref="AttentionWindowSql"/>), and one payload shape, so the two stores cannot answer differently. Each SKU keeps
-/// only what is its own: the resolver, the engine and precondition envelopes, and the serializer.
+/// The <c>get_client_timeouts</c> read (#5640), shared by Lite and Darling: the same freshness and span rule as the alert
+/// (<see cref="AttentionEvaluator.ReadSpan"/>), the same SQL (<see cref="AttentionWindowSql"/>) and one payload shape.
+/// Each SKU keeps only the resolver, the engine and precondition envelopes, and the serializer.
 ///
-/// <para><b>The count is exact; samples are not the total.</b> <c>count</c> and <c>rate_per_minute</c> come from the collector's
-/// event_counter rows. The top lists and the sampled events come from a ring buffer that keeps at most 1,000 events and can miss
-/// some, so they say what the timeouts looked like and never how many there were.</para>
+/// <para><b>The count is exact. Samples are not the total.</b> <c>count</c> and <c>rate_per_minute</c> come from the collector's
+/// event_counter rows. The top lists and sampled events come from a ring buffer that keeps at most 1,000 events and can miss
+/// some.</para>
 /// </summary>
 public static class ClientTimeoutsRead
 {
@@ -95,12 +94,11 @@ public static class ClientTimeoutsRead
     }
 
     /// <summary>
-    /// The exclusive floor and inclusive ceiling the top lists and the sampled events are read with (#5640): the SAME cut
-    /// <see cref="AttentionEvaluator.ReadSpan"/> makes of the counts and the sample groups (<see cref="AttentionEvaluator.RowSpan"/>), so
-    /// <c>top_*</c> and <c>sampled_events</c> cover exactly the rows <c>sampled_events_in_range</c> counts, never the base run's samples from
-    /// before the span or anything past the newest run's skew. Null when there is no span (fewer than two runs); the answer is then
-    /// <see cref="ClientTimeoutsKind.NotObserved"/> and the detail reads are skipped. The boundary is rounded DOWN to a microsecond:
-    /// both stores keep microseconds, so <c>collection_time &gt; floor</c> then agrees with the evaluator's tick comparison for every stored row.
+    /// The exclusive floor and inclusive ceiling the top lists and sampled events are read with (#5640): the same cut
+    /// <see cref="AttentionEvaluator.RowSpan"/> makes of the counts, so <c>top_*</c> and <c>sampled_events</c> cover exactly the
+    /// rows <c>sampled_events_in_range</c> counts. Null when there is no span (fewer than two runs), and the answer is then
+    /// <see cref="ClientTimeoutsKind.NotObserved"/>. The boundary is rounded DOWN to a microsecond: both stores keep
+    /// microseconds, so <c>collection_time &gt; floor</c> agrees with the evaluator's tick comparison for every stored row.
     /// </summary>
     public static (DateTime Floor, DateTime Ceiling)? DetailSpan(IEnumerable<DateTime> runTimes)
     {
@@ -115,9 +113,10 @@ public static class ClientTimeoutsRead
     }
 
     /// <summary>
-    /// #10212: true when the collector's newest successful run in the window is inside the freshness rule <see cref="AttentionEvaluator.ReadSpan"/> applies,
-    /// so a window that is <see cref="ClientTimeoutsKind.NotObserved"/> only because it holds fewer than two runs can still be answered from the newest
-    /// run's own outcome. A stale newest run is false: a collector that stopped is not a healthy run with nothing to report.
+    /// #10212: true when the collector's newest successful run in the window is inside the freshness rule
+    /// <see cref="AttentionEvaluator.ReadSpan"/> applies, so a window that is <see cref="ClientTimeoutsKind.NotObserved"/>
+    /// only for holding fewer than two runs can still be answered from the newest run. A stale newest run is false: a
+    /// collector that stopped is not a healthy run with nothing to report.
     /// </summary>
     public static bool NewestRunIsFresh(AttentionWindow window, DateTime windowEnd)
     {
@@ -153,12 +152,11 @@ public static class ClientTimeoutsRead
     public static int MatchedCallsReturned(AttentionWindow window, int limit) => Math.Min(window.MatchedCalls.Count, limit);
 
     /// <summary>
-    /// #9593, #9884: the reply that fits <see cref="McpResponseBudget.DefaultBytes"/>, for both SKUs. <paramref name="reply"/> is the SKU's whole
-    /// answer (its envelope and window notice around <see cref="Payload"/>) carrying what <see cref="ClientTimeoutsFit"/> keeps, so the envelope counts
-    /// against the budget. Sampled events are listed newest collected_at first and matched calls newest first, so what is left off the end is the oldest.
-    /// The sampled events go first. When the reply is still over the budget with none of them, the oldest matched calls are left off whole, down to one.
-    /// When that one call alone is over the budget, its statement is cut to the longest head that fits. <c>count</c>, the rates and the top lists are
-    /// never cut. The statement text a matched call carries is <paramref name="statementTextLength"/> characters at most, so that is the longest head.
+    /// #9593, #9884: the reply that fits <see cref="McpResponseBudget.DefaultBytes"/>, for both SKUs. <paramref name="reply"/>
+    /// is the SKU's whole answer carrying what <see cref="ClientTimeoutsFit"/> keeps, so the envelope counts against the budget.
+    /// Sampled events go first, oldest off the end. When still over budget with none of them, the oldest matched calls go whole,
+    /// down to one. When that one alone is over, its statement is cut to the longest head that fits (at most
+    /// <paramref name="statementTextLength"/> characters). <c>count</c>, the rates and the top lists are never cut.
     /// </summary>
     public static string FitToBudget(
         int eventsReturned, int matchedCallsReturned, int statementTextLength, Func<ClientTimeoutsFit, string> reply, int budgetBytes = McpResponseBudget.DefaultBytes)
@@ -181,10 +179,10 @@ public static class ClientTimeoutsRead
     }
 
     /// <summary>
-    /// The sentence <c>budget_note</c> carries when the response budget left sampled events or matched calls out (#9593, #9884), null when it left none out.
-    /// It names the block that held the reply over the budget and the remedy that shortens it, a smaller <c>limit</c>, which cuts <c>sampled_events</c> and
-    /// <c>matched_calls</c> together. Paging with <c>as_of</c> is advised only while a sampled event is listed to page from: it moves back to the oldest
-    /// returned collected_at, and it cannot shrink a reply whose matched calls are the same ones.
+    /// The sentence <c>budget_note</c> carries when the budget left sampled events or matched calls out (#9593, #9884), null
+    /// when it left none out. It names the block that held the reply over budget and the remedy, a smaller <c>limit</c>, which
+    /// cuts <c>sampled_events</c> and <c>matched_calls</c> together. Paging with <c>as_of</c> is advised only while a sampled
+    /// event is listed to page from, since it cannot shrink a reply whose matched calls are the same ones.
     /// </summary>
     private static string? BudgetNote(int eventsReturned, int eventsKept, int callsReturned, int callsKept, int? callTextLength)
     {
@@ -197,38 +195,41 @@ public static class ClientTimeoutsRead
 
         const string SmallerLimit = "Pass a smaller limit, which shortens matched_calls and sampled_events together. ";
 
+        /* The budget can leave every sampled event out (minimum: 0), so the read can be one event (#12519). */
+        var eventNoun = eventsReturned == 1 ? "sampled event" : "sampled events";
+
         /* The sampled events go first, so a cut matched call means none is listed: its sentence stands in for the as_of paging advice. */
         if (callsCut)
         {
             var leftOut = callsReturned - callsKept;
             var detail = FormattableString.Invariant($"matched_calls held the reply over the budget: ")
                 + (leftOut > 0
-                    ? FormattableString.Invariant($"only {callsKept:#,0} of the {callsReturned:#,0} matched calls fit (newest first) and {leftOut:#,0} were left out whole (matched_calls_left_out_for_budget)")
+                    ? FormattableString.Invariant($"only {callsKept:#,0} of the {callsReturned:#,0} matched calls fit (newest first) and {leftOut:#,0} {CountText.WasOrWere(leftOut)} left out whole (matched_calls_left_out_for_budget)")
                     : "its one matched call does not fit whole")
                 + (callTextLength is { } head
                     ? FormattableString.Invariant($", and the call listed has its statement cut to its first {head:#,0} characters (matched_calls_statement_cut_to)")
                     : "")
                 + ". " + SmallerLimit + "count, the rates and the top lists are whole.";
             return eventsCut
-                ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", "sampled events", detail)
+                ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun, detail)
                 : "TRUNCATED: " + detail;
         }
 
         /* Moving as_of back reads the oldest returned collected_at again and then older runs, so it needs a listed event to start from. */
         return eventsKept == 0
-            ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", "sampled events",
+            ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun,
                 "matched_calls and the blocks that stay whole leave no room for a sampled event, so none is listed to page from. " + SmallerLimit +
                 "count, the rates, the top lists and matched_calls are whole.")
-            : McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", "sampled events",
+            : McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun,
                 "Move as_of back to the oldest returned collected_at, with hours_back wide enough to reach the older events, to read them (that collector run is read again whole, so no event is skipped), or pass a smaller limit. " +
                 "If every listed event has the same collected_at, that one run alone fills the reply and its older events cannot be paged this way. " +
                 "count, the rates, the top lists and matched_calls are whole.");
     }
 
     /// <summary>
-    /// The data answer's fields, in the order they are serialized (<paramref name="statementTextLength"/> cuts each sample text).
-    /// <paramref name="fit"/> (#9593, #9884) is what the response budget keeps of the <paramref name="limit"/>-cut sampled events and matched calls, the
-    /// newest first, and of a matched call's statement: <see cref="FitToBudget"/> chooses it, and null keeps everything the limit allows.
+    /// The data answer's fields, in serialized order (<paramref name="statementTextLength"/> cuts each sample text).
+    /// <paramref name="fit"/> (#9593, #9884) is what the response budget keeps of the <paramref name="limit"/>-cut sampled
+    /// events and matched calls, chosen by <see cref="FitToBudget"/>. Null keeps everything the limit allows.
     /// </summary>
     public static object Payload(
         AttentionReading reading,
@@ -331,9 +332,9 @@ public static class ClientTimeoutsRead
     }
 
     /// <summary>
-    /// The cancels the Client Timeouts alert leaves out, SSMS IntelliSense's own (#6552) and the VS Code mssql extension's metadata
-    /// connections (#6856): how many sampled events in the range came from them, and the count and rate the alert judges without them.
-    /// The judged count is the exact count times the share of sampled events that are not left out, the same proportion <see cref="AttentionEvaluator.Evaluate"/> applies, so it is an estimate whenever
+    /// The cancels the Client Timeouts alert leaves out (#6552, #6856): how many sampled events in the range came from them,
+    /// and the count and rate the alert judges without them. The judged count is the exact count times the share of sampled
+    /// events not left out, as <see cref="AttentionEvaluator.Evaluate"/> applies, so it is an estimate whenever
     /// <c>sampled_events</c> is above zero. <c>count</c> and <c>rate_per_minute</c> stay the exact event_counter figures.
     /// </summary>
     private static object Excluded(AttentionReading reading, double rate)

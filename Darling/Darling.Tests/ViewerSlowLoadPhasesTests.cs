@@ -17,6 +17,7 @@ using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -597,7 +598,7 @@ public sealed class ViewerSlowLoadPhasesTests
         RunThemed(async () =>
         {
             var tab = new FinOpsTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(ClosedStore(port)), serverStore: null);
             var window = new Window { Content = tab, Width = 1600, Height = 900 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -1192,5 +1193,193 @@ public sealed class ViewerSlowLoadPhasesTests
 
         Assert.Contains($"Queries > {subTab} took ", line, StringComparison.Ordinal);
         Assert.Contains(", 4 rows", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11493: the Queries sub-tab reads for a load whose grid read is <paramref name="grid"/> and whose comparison read counts its starts.
+    /// Every other read of the sub-tab goes to the store a port nothing listens on, so it fails at once.</summary>
+    private static ViewerServerTab.QueriesSubTabReads ComparisonOverlapReads(int subTabIndex, Func<Task> grid, Func<Task> comparison) => subTabIndex switch
+    {
+        3 => new ViewerServerTab.QueriesSubTabReads
+        {
+            TopQueriesGrid = async (_, _) =>
+            {
+                await grid();
+                return new ViewerRoutedRead<ViewerQueryStatsRow>(new List<ViewerQueryStatsRow> { new() }, "raw", null);
+            },
+            QueryStatsComparison = async (_, _, _, _) =>
+            {
+                await comparison();
+                return new List<QueryStatsComparisonItem>();
+            },
+        },
+        4 => new ViewerServerTab.QueriesSubTabReads
+        {
+            TopProceduresGrid = async (_, _) =>
+            {
+                await grid();
+                return new ViewerRoutedRead<ViewerProcedureStatsRow>(new List<ViewerProcedureStatsRow> { new() }, "raw", null);
+            },
+            ProcStatsComparison = async (_, _, _, _) =>
+            {
+                await comparison();
+                return new List<ProcedureStatsComparisonItem>();
+            },
+        },
+        _ => new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStoreGrid = async (_, _) =>
+            {
+                await grid();
+                return (new List<ViewerQueryStoreRow> { new() }, (QueryStoreIntervalWide.WideReadPlan?)null);
+            },
+            QueryStoreComparison = async (_, _, _, _) =>
+            {
+                await comparison();
+                return new List<QueryStatsComparisonItem>();
+            },
+        },
+    };
+
+    /// <summary>#11493: loads a Queries grid sub-tab with Compare on <paramref name="compareIndex"/>, runs <paramref name="whileLoading"/> while the load is
+    /// in flight, and returns the status lines the load wrote.</summary>
+    private static List<string> LoadQueriesGridWithCompare(int subTabIndex, int compareIndex, ViewerServerTab.QueriesSubTabReads reads, Func<Task> whileLoading,
+        Action<ViewerServerTab>? afterLoad = null)
+    {
+        var statuses = new List<string>();
+        RunThemed(async () =>
+        {
+            var tab = new ViewerServerTab(new ViewerDataService(FailsAtOnceStore()), new DarlingServer(1, "queries-compare", "queries-compare", true, null))
+            {
+                FirstOpenSlowThresholdMs = OutOfReachMs,
+            };
+            tab.StatusChanged += statuses.Add;
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTabIndex;
+                tab.SetCompareSelectionWithoutReload(compareIndex);
+                tab.QueriesReadsOverride = reads;
+                tab.SlowLoadSink = _ => { };
+                var load = tab.LoadInnerTabAsync(InnerTabIndexOf(tab, "Queries"), new ViewerLoadTimer(OutOfReachMs));
+                await whileLoading();
+                await load;
+                afterLoad?.Invoke(tab);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        return statuses;
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void QueriesGridLoad_WithACompareChoice_StartsTheComparisonRead_WhileTheGridReadIsStillHeld(int subTabIndex)
+    {
+        /* #11493: the comparison read used to start only once the grid and slicer reads were in, so a held grid read held the comparison back too. */
+        var gridHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var comparisonStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedWhileGridHeld = false;
+
+        LoadQueriesGridWithCompare(subTabIndex, 1, ComparisonOverlapReads(subTabIndex,
+            () => gridHeld.Task,
+            () =>
+            {
+                comparisonStarted.TrySetResult();
+                return Task.CompletedTask;
+            }), async () =>
+        {
+            /* The delay is only the bound a failing run waits, the old code never starts the read while the grid is held. */
+            startedWhileGridHeld = await Task.WhenAny(comparisonStarted.Task, Task.Delay(TimeSpan.FromSeconds(10))) == comparisonStarted.Task;
+            gridHeld.TrySetResult();
+        });
+
+        Assert.True(startedWhileGridHeld);
+    }
+
+    [Theory]
+    [InlineData(3, "QueryStatsGrid", "QueryStatsComparisonGrid")]
+    [InlineData(4, "ProcedureStatsGrid", "ProcStatsComparisonGrid")]
+    public void QueriesGridLoad_WhenTheComparisonReadTimesOut_SaysSo_AndTheGridKeepsItsRows(int subTabIndex, string gridName, string comparisonGridName)
+    {
+        /* #11952: a comparison read that ran past its limit ended as "The comparison did not load." with the empty comparison grid in front of the
+           rows the grid read had answered. It now says it timed out and how to ask again, and leaves comparison mode so the rows show. */
+        var reads = ComparisonOverlapReads(subTabIndex, () => Task.CompletedTask, () => Task.CompletedTask);
+        Func<DateTime, DateTime, DateTime, DateTime, Task<List<QueryStatsComparisonItem>>> timedOutItems =
+            (_, _, _, _) => Task.FromException<List<QueryStatsComparisonItem>>(new TimeoutException("the comparison ran long"));
+        Func<DateTime, DateTime, DateTime, DateTime, Task<List<ProcedureStatsComparisonItem>>> timedOutProcs =
+            (_, _, _, _) => Task.FromException<List<ProcedureStatsComparisonItem>>(new TimeoutException("the comparison ran long"));
+        /* The Query Store sub-tab is not driven here: its load stops at its slicer read, which this store fails at once, before it applies a comparison. */
+        reads = subTabIndex == 4
+            ? new ViewerServerTab.QueriesSubTabReads { TopProceduresGrid = reads.TopProceduresGrid, ProcStatsComparison = timedOutProcs }
+            : new ViewerServerTab.QueriesSubTabReads { TopQueriesGrid = reads.TopQueriesGrid, QueryStatsComparison = timedOutItems };
+
+        Visibility? gridVisibility = null;
+        Visibility? comparisonVisibility = null;
+        var statuses = LoadQueriesGridWithCompare(subTabIndex, 1, reads, () => Task.CompletedTask, tab =>
+        {
+            gridVisibility = ((DataGrid)tab.FindName(gridName)).Visibility;
+            comparisonVisibility = ((DataGrid)tab.FindName(comparisonGridName)).Visibility;
+        });
+
+        var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        Assert.Contains(statuses, s => s.Contains($"The comparison timed out after {seconds} s, pick it again to retry.", StringComparison.Ordinal));
+        Assert.DoesNotContain(statuses, s => s.Contains("did not load", StringComparison.Ordinal) && s.Contains("comparison", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(Visibility.Visible, gridVisibility);
+        Assert.Equal(Visibility.Collapsed, comparisonVisibility);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void QueriesGridLoad_WithCompareOnNone_StartsNoComparisonRead(int subTabIndex)
+    {
+        var comparisonReads = 0;
+
+        LoadQueriesGridWithCompare(subTabIndex, 0, ComparisonOverlapReads(subTabIndex,
+            () => Task.CompletedTask,
+            () =>
+            {
+                comparisonReads++;
+                return Task.CompletedTask;
+            }), () => Task.CompletedTask);
+
+        Assert.Equal(0, comparisonReads);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void QueriesGridLoad_WhenTheGridReadFaults_ReportsTheGridsOwnError_WithoutWaitingForTheComparisonRead(int subTabIndex)
+    {
+        /* #11493: the comparison read is started beside the grid's, and the grid's own error is still the one the user sees, at once, with the
+           comparison read left held: nothing waits for it. */
+        var comparisonHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var comparisonStarted = false;
+
+        var statuses = LoadQueriesGridWithCompare(subTabIndex, 1, ComparisonOverlapReads(subTabIndex,
+            () => Task.FromException(new InvalidOperationException("grid read failed")),
+            () =>
+            {
+                comparisonStarted = true;
+                return comparisonHeld.Task;
+            }), () => Task.CompletedTask);
+
+        try
+        {
+            Assert.True(comparisonStarted);
+            Assert.Contains(statuses, s => s.StartsWith("The grid did not load", StringComparison.Ordinal));
+        }
+        finally
+        {
+            comparisonHeld.TrySetException(new InvalidOperationException("comparison read failed after the grid's"));
+        }
     }
 }

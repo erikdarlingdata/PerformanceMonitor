@@ -271,6 +271,23 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_wait_trend: {
+    table: {
+      rowsKey: "points",
+      emptyText: "No samples of this wait in this window.",
+      columns: [
+        { key: "collection_time", label: "Time", format: "time" },
+        { key: "estimated_wait_ms_per_second", label: "Wait ms/s", format: "num1" },
+      ],
+    },
+    line: {
+      rowsKey: "points",
+      xKey: "collection_time",
+      format: "num1",
+      emptyText: "No samples of this wait in this window.",
+      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/s" }],
+    },
+  },
   get_wait_trend: {
     table: {
       rowsKey: "trend",
@@ -305,6 +322,27 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_top_functions: {
+    table: {
+      rowsKey: "functions",
+      emptyText: "No function activity in this window.",
+      noteKey: "truncation_note",
+      columns: [
+        { key: "database", label: "Database", name: true },
+        { key: "schema", label: "Schema" },
+        { key: "function", label: "Function" },
+        { key: "identity_arguments", label: "Arguments" },
+        { key: "language", label: "Language" },
+        { key: "calls", label: "Calls", format: "int" },
+        { key: "self_ms", label: "Self Time", format: "ms" },
+        { key: "self_share_pct", label: "Self Share %", format: "num1" },
+        { key: "total_ms", label: "Total Time", format: "ms" },
+        { key: "avg_self_ms", label: "Avg Self", format: "ms" },
+        { key: "avg_total_ms", label: "Avg Total", format: "ms" },
+        { key: "last_seen", label: "Last Seen", format: "time" },
+      ],
+    },
+  },
   get_pg_wraparound_risk: {
     table: {
       rowsKey: "databases",
@@ -316,6 +354,23 @@ export const READ_FIELDS = {
         { key: "xids_remaining", label: "XIDs Left", format: "int" },
         { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
         { key: "pct_toward_emergency_vacuum", label: "% to Emergency Vacuum", format: "num1" },
+      ],
+    },
+  },
+  /* #12133: the relations that hold each database's freeze floor, from the newest capture. */
+  get_pg_wraparound_tables: {
+    table: {
+      rowsKey: "relations",
+      emptyText: "No relation was captured in this window.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "schema", label: "Schema" },
+        { key: "relation", label: "Relation" },
+        { key: "kind", label: "Kind" },
+        { key: "owner_table", label: "TOAST Of" },
+        { key: "worst_age", label: "Worst Age", format: "int" },
+        { key: "counter", label: "Counter" },
+        { key: "is_temp", label: "Temporary", format: "bool" },
       ],
     },
   },
@@ -348,6 +403,19 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_connections: {
+    table: {
+      rowsKey: "groups",
+      emptyText: "No connections were captured in this window.",
+      columns: [
+        { key: "name", label: "Group", wrap: true },
+        { key: "connections", label: "Connections", format: "int" },
+        { key: "new_connections", label: "New", format: "int" },
+        { key: "long_idle_connections", label: "Idle 10 min+", format: "int" },
+        { key: "peak_connections", label: "Peak", format: "int" },
+      ],
+    },
+  },
   get_pg_session_states: {
     table: {
       rowsKey: "sessions",
@@ -374,6 +442,122 @@ export const READ_FIELDS = {
         { key: "wal_status", label: "WAL Status" },
         { key: "retained_wal_gb", label: "Retained WAL GB", format: "num2" },
         { key: "severity", label: "Severity" },
+      ],
+    },
+  },
+  /* #12103: the pg_cron jobs, failing first. */
+  get_pg_cron_jobs: {
+    table: {
+      rowsKey: "jobs",
+      emptyText: "No pg_cron job or finished run in this window.",
+      columns: [
+        { key: "job_name", label: "Job" },
+        { key: "cron_database", label: "Database" },
+        { key: "schedule", label: "Schedule" },
+        { key: "runs", label: "Runs", format: "int" },
+        { key: "failures", label: "Failures", format: "int" },
+      ],
+    },
+  },
+  /* #12096, #12097: the stored snapshots behind the archiving and disk figures. */
+  get_pg_autovacuum_workers: {
+    table: {
+      rowsKey: "active",
+      emptyText: "No autovacuum worker is running in the newest sample.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "relation", label: "Relation" },
+        { key: "operation", label: "Operation" },
+        { key: "phase", label: "Phase" },
+        { key: "percent_scanned", label: "% Scanned", format: "num1" },
+        { key: "index_vacuum_count", label: "Index Passes" },
+        { key: "running_seconds", label: "Running Seconds" },
+        { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+      ],
+    },
+  },
+  get_pg_progress: {
+    table: {
+      rowsKey: "operations",
+      emptyText: "No index build, ANALYZE, CLUSTER, base backup or COPY was seen in this window.",
+      columns: [
+        { key: "operation", label: "Operation" },
+        { key: "command", label: "Command" },
+        { key: "relation", label: "Relation" },
+        { key: "database", label: "Database" },
+        { key: "phase", label: "Phase" },
+        { key: "running", label: "Running", format: "bool" },
+        { key: "percent", label: "Percent of Phase", format: "num1" },
+        { key: "done", label: "Done", format: "int" },
+        { key: "total", label: "Total", format: "int" },
+        { key: "unit", label: "Unit" },
+        { key: "unmoved_seconds", label: "Not Moved For (s)", format: "int" },
+        { key: "waiting_on_pid", label: "Waiting On PID", format: "id" },
+        { key: "pid", label: "PID", format: "id" },
+        { key: "started_seen_at", label: "First Seen", format: "time" },
+        { key: "last_seen_at", label: "Last Seen", format: "time" },
+        { key: "last_moved_at", label: "Last Moved", format: "time" },
+      ],
+    },
+  },
+  get_pg_disk_usage: {
+    table: {
+      rowsKey: "snapshots",
+      emptyText: "No disk usage snapshot in this window.",
+      columns: [
+        { key: "captured_at", label: "Captured" },
+        { key: "failed_count", label: "Archive Failures" },
+        { key: "archive_ready_files", label: "Files Waiting" },
+        { key: "wal_dir_bytes", label: "pg_wal Bytes" },
+        { key: "temp_dir_bytes", label: "Temp Bytes" },
+        { key: "log_dir_bytes", label: "Log Dir Bytes" },
+      ],
+    },
+  },
+  get_pg_capacity_forecast: {
+    table: {
+      rowsKey: "disk.volumes",
+      emptyText: "No volume has a forecast.",
+      columns: [
+        { key: "name", label: "Volume" },
+        { key: "date", label: "Runs Out" },
+        { key: "days_left", label: "Days Left", format: "num1" },
+        { key: "used", label: "Used", format: "bytes" },
+        { key: "limit", label: "Limit", format: "bytes" },
+        { key: "growth_per_day", label: "Growth per Day", format: "bytes" },
+        { key: "sentence", label: "What It Says" },
+      ],
+    },
+  },
+  /* #12052: the fullest sequences first, the columns the Activity tab panel draws. */
+  get_pg_sequence_capacity: {
+    table: {
+      rowsKey: "sequences",
+      emptyText: "No sequence is at or above the percent used filter.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "sequence", label: "Sequence" },
+        { key: "owner_table", label: "Owner Table" },
+        { key: "owner_column", label: "Owner Column" },
+        { key: "percent_used", label: "% Used", format: "num2" },
+        { key: "band", label: "Band" },
+        { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
+      ],
+    },
+  },
+  /* #12101: the logical replication subscribers, stalled ones first. */
+  get_pg_subscriptions: {
+    table: {
+      rowsKey: "subscriptions",
+      emptyText: "No logical replication subscription on this server.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "subscription", label: "Subscription" },
+        { key: "state", label: "State" },
+        { key: "lag_seconds", label: "Lag (s)", format: "num1" },
+        { key: "apply_errors_in_window", label: "Apply Errors" },
+        { key: "sync_errors_in_window", label: "Sync Errors" },
+        { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors" },
       ],
     },
   },
@@ -687,7 +871,7 @@ export const READ_FIELDS = {
   get_pg_cpu_utilization: {
     table: {
       rowsKey: "samples",
-      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora targets only.",
+      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora and Amazon RDS targets.",
       columns: [
         { key: "sample_time", label: "Time", format: "time" },
         { key: "cpu_percent", label: "CPU %", format: "num1" },
@@ -700,7 +884,7 @@ export const READ_FIELDS = {
       xKey: "sample_time",
       format: "pct",
       unit: "%",
-      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora targets only.",
+      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora and Amazon RDS targets.",
       series: [
         { key: "cpu_percent", label: "CPU %" },
         { key: "acu_utilization_percent", label: "ACU %" },

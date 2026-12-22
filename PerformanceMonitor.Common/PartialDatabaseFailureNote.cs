@@ -12,25 +12,20 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The collection-log note a per-database cycle writes when SOME of its databases failed and the rest
-/// succeeded (#2623), and the reader that turns it back into counts (#4748).
-///
+/// The collection-log note a per-database cycle writes when SOME of its databases failed and the rest succeeded (#2623),
+/// and the reader that turns it back into counts (#4748).
 /// <para>
-/// The writer (<c>EnumeratedCollectorDriver.BuildPartialFailureNote</c>) and the reader
-/// (<see cref="TryParse"/>) sit in one class, and share the words the reader looks for, so that rewording
-/// the note cannot leave the health band reading a sentence nobody writes any more. That cycle still
-/// records SUCCESS - tolerating one unreachable database must not cost the other twenty-nine - so the
-/// note is the only place the loss is recorded, and <see cref="CollectorHealthClassifier.Classify"/>
-/// bands on it.
+/// The writer (<c>EnumeratedCollectorDriver.BuildPartialFailureNote</c>) and the reader (<see cref="TryParse"/>) share the
+/// words the reader looks for, so rewording cannot leave the health band reading a sentence nobody writes. The cycle still
+/// records SUCCESS (one unreachable database must not cost the rest), so the note is the only record of the loss, and
+/// <see cref="CollectorHealthClassifier.Classify"/> bands on it.
 /// </para>
 /// </summary>
 public static class PartialDatabaseFailureNote
 {
-    /// <summary>The words that follow the counts, without the space that separates them. The reader searches
-    /// for them, so they are the one part of the sentence the writer and the reader must agree on. Public so
-    /// the health reads that pick the note out of the collection log in SQL build their <c>LIKE</c> pattern
-    /// from this constant instead of copying the sentence: those reads are <c>const</c> strings that
-    /// interpolate it, so a reworded note changes the writer, the reader and the SQL together.</summary>
+    /// <summary>The words that follow the counts, without the separating space. The reader searches for them, so the writer and
+    /// reader must agree on them. Public so the SQL health reads that pick the note out of the collection log build their
+    /// <c>LIKE</c> pattern from it: those are <c>const</c> strings that interpolate it.</summary>
     public const string Marker = "database(s) failed and were skipped";
 
     private const string OfSeparator = " of ";
@@ -45,10 +40,9 @@ public static class PartialDatabaseFailureNote
         + "first error: {3}";
 
     /// <summary>
-    /// Reads the failed and attempted database counts out of a collection-log note. The note may be one part
-    /// of a longer text (a cycle can also carry a probe-failure note or a measurement note), so the sentence
-    /// is searched for rather than expected at the start. Returns false, with both counts zero, for a null or
-    /// blank note and for any note that does not carry the sentence.
+    /// Reads the failed and attempted database counts out of a collection-log note. The note may be one part of a longer text
+    /// (a probe-failure or measurement note), so the sentence is searched for. Returns false, with both counts zero, for a
+    /// null or blank note or one without the sentence.
     /// </summary>
     public static bool TryParse(string? note, out int failed, out int total)
     {

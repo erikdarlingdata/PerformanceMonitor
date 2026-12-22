@@ -22,11 +22,10 @@ internal static partial class AlertNotebookEndpoint
     internal const int AnalysisFindingTemplateVersion = 1;
 
     /// <summary>Analysis-finding alert: header, status, a summary of the pre-fetched
-    /// <see cref="AnalysisFinding"/> (<see cref="PrefetchAnalysisFindingAsync"/> already matched the metric's
-    /// hash suffix against the server's recent findings), plus a <c>get_analysis_findings</c> evidence read
-    /// bound to the same server/window. A finding that has aged out of the window, been superseded, or whose
-    /// hash could not be parsed (<see cref="AuthoredContext.FindingMissing"/>) degrades to a note, per #2710's
-    /// degrade rule: never an exception, and never a silent empty notebook.</summary>
+    /// <see cref="AnalysisFinding"/> (<see cref="PrefetchAnalysisFindingAsync"/> matched the metric's hash suffix against recent
+    /// findings), and a <c>get_analysis_findings</c> evidence read for the same server and window. A finding that aged out, was
+    /// superseded, or whose hash did not parse (<see cref="AuthoredContext.FindingMissing"/>) degrades to a note (#2710), never an
+    /// exception or a silent empty notebook.</summary>
     private static JsonArray BuildAnalysisFindingCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)
@@ -50,13 +49,10 @@ internal static partial class AlertNotebookEndpoint
         return cells;
     }
 
-    /// <summary>The finding's own fields (spec: "category, severity, story path, first/last seen,
-    /// occurrences, whichever fields exist"), built entirely from the pre-fetched
-    /// <see cref="AnalysisFinding"/> — no store read in the builder. <c>analysis_findings</c> carries the
-    /// analysis-time timestamp and the finding's own time range, not a separately-tracked first/last-seen
-    /// pair or an occurrence count (those are computed by <see cref="DarlingMcpTools.GetAnalysisFindings"/>'s
-    /// grouping over the read window, which the evidence read cell below covers), so this cell states what
-    /// the fetched row itself carries.</summary>
+    /// <summary>The finding's own fields, built from the pre-fetched <see cref="AnalysisFinding"/> with no store read.
+    /// <c>analysis_findings</c> carries the analysis-time timestamp and the finding's time range, not a first/last-seen pair or
+    /// occurrence count (<see cref="DarlingMcpTools.GetAnalysisFindings"/> computes those over the read window, which the evidence
+    /// read cell covers), so this cell states only what the fetched row carries.</summary>
     private static JsonObject AnalysisFindingSummaryCell(AnalysisFinding finding) => new()
     {
         ["type"] = "markdown",
@@ -103,10 +99,9 @@ internal static partial class AlertNotebookEndpoint
     }
 
     /// <summary>
-    /// Text from the monitored server as a markdown code block: the notebook renders a fenced block verbatim, so a link, bold
-    /// or heading written in the text stays as typed. The fence is one backtick longer than the longest run of backticks in the
-    /// text (three at least), so the text cannot close it. An <paramref name="info"/> of "text" makes the page wrap the block
-    /// as prose in the body font instead of scrolling it sideways in monospace; the text is still shown as typed.
+    /// Text from the monitored server as a markdown code block, which the notebook renders verbatim so a link, bold or heading in the
+    /// text stays as typed. The fence is one backtick longer than the longest backtick run in the text (three at least), so the text
+    /// cannot close it. An <paramref name="info"/> of "text" wraps the block as prose in the body font instead of scrolling sideways.
     /// </summary>
     private static string LiteralBlock(string text, string info = "")
     {

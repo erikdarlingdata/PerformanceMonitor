@@ -429,8 +429,9 @@ public sealed class PgTargetStageBudgetLiveTests
         Assert.Equal(detectors.Select(PgAnomalyDetector.DetectorName), unread.DetectorsLeftOutForTime);
         Assert.Equal(detectors.Length, unread.DetectorsLeftOutForTime.Count);
 
-        /* The growth detector is the last of the fourteen. Its baseline read of the database size table is held by a
-           lock, the thirteen before it finish, and the deadline fires while it waits. The compute it was waiting for
+        /* The growth detector is the fourteenth of the fifteen. Its baseline read of the database size table is held by a
+           lock, the thirteen before it finish, and the deadline fires while it waits. The maintenance-shape detector after it (#12132)
+           is not started once the deadline has fired, so it is named too. The compute it was waiting for
            goes on (#9972), so the test waits for it once the lock is gone. */
         using var deadline = new CancellationTokenSource();
         var cut = Pass(windowEnd, ct);
@@ -449,7 +450,7 @@ public sealed class PgTargetStageBudgetLiveTests
             await Task.WhenAll(detector.Baselines.KeptComputes.Running()).WaitAsync(Limit, ct);
         }
 
-        Assert.Equal(new[] { "database_growth" }, cut.DetectorsLeftOutForTime);
+        Assert.Equal(new[] { "database_growth", "maintenance_shape" }, cut.DetectorsLeftOutForTime);
         Assert.DoesNotContain("Database-growth anomaly detection failed", logger.Joined, StringComparison.Ordinal);
         Assert.Contains("not an all-clear", StageTimeBudget.Describe(new StageTimeCuts(cut.DetectorsLeftOutForTime, null, [], null))!, StringComparison.Ordinal);
     }
@@ -645,7 +646,7 @@ VALUES ($1, $2, $3, $4, 'appdb', $5, NULL, FALSE, TRUE)", connection);
     /// An on-demand pass starts its detectors beside the families (#9966). With a family held on its store read, every
     /// detector reads to its end before the deadline, so none is named when the deadline then fires for both stages at
     /// once with the family stage still reading. With the detectors after the families they would start past their
-    /// deadline and all fourteen would be named. With no deadline the pass holds the same facts in the same order
+    /// deadline and all fifteen would be named. With no deadline the pass holds the same facts in the same order
     /// whether the detectors run after the families (the scheduled pass) or beside them.
     /// </summary>
     [Fact]

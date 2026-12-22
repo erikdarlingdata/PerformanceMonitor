@@ -36,68 +36,19 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Optional hosted service exposing Darling's full MCP tool surface over Streamable HTTP — the analysis
-/// class (6 tools) plus the plan-analysis tools and the ~60 STORED data-read tools (resource metrics,
-/// query performance, blocking/deadlocks, sessions, config history + current-config snapshots, index/object,
-/// latch/spinlock/memory-grant/plan-cache/scheduler/jobs, windowed trends, the system_health parse-on-read
-/// family, and the fleet-triage alerts + health-overview reads)
-/// — the same names Lite and the Dashboard expose, all reading Darling's Postgres store (no live
-/// monitored-server hit except <c>analyze_server</c>'s plan fetch). Same transport/hosting model as
-/// Lite's <c>McpHostService</c> (ModelContextProtocol.AspNetCore, Kestrel, stateless HTTP,
-/// Gemini-compatible tool registration for #1074); both reasons for HTTP-over-stdio (the server outlives
-/// any one client and serves concurrent clients) apply MORE to a 24/7 headless service.
-///
-/// <para><b>Network exposure — off by default, secure by default (darling-network-endpoints, D3):</b>
-/// with no <c>mcp.network</c> listen the server binds loopback only, and it needs a bearer token there too: with none
-/// configured it does not start, unless <c>mcp.allowTokenlessLoopback</c> is on, which serves local clients with no token
-/// and keeps the write and investigation tools off. A token the operator configured
-/// (<c>mcp.network.encryptedToken</c> / <c>token</c>) gates the loopback-only listener too, whatever the bind mode
-/// (<see cref="ResolveLoopbackOnlyToken"/>). An opt-in <c>mcp.network</c> block
-/// (MANAGED MODE ONLY) binds the specified LAN interface (plus both loopback families) behind two
-/// middlewares installed in the pipeline before the JSON-only POST check, any MCP handler or the handshake: an in-app CIDR check on
-/// <c>RemoteIpAddress</c> (loopback always allowed, Round-4 #2) and an unconditional constant-time bearer
-/// token (NO loopback exemption — the loopback guard). The effective bind is decided by the pure
-/// <see cref="ResolveMcpBind"/>; the caller maps its reason to a severity — LogCritical on a missing
-/// precondition (token / valid allowFrom CIDR) and LogWarning in BYO mode — and degrades to loopback-only
-/// either way. A token that is configured but blank or cannot be decrypted is a different case: it stops the start. Fail-closed, enforced HERE (the MCP host), NEVER in the all-fatal
-/// <see cref="DarlingConfig.Validate"/> (the worker's abort would not stop this host). The scoped, idempotent
-/// firewall rule is created by the ELEVATED installer (#1771 — this account cannot); here it is only CHECKED
-/// and reported (defense-in-depth; the token + CIDR are the boundary, not the firewall).</para>
-///
-/// <para><b>TLS on the network listener: opt-in (#5288).</b> With an <c>mcp.network.tls</c> block (a PKCS#12
-/// bundle or a PEM pair, the shapes <c>web.network.tls</c> takes) the LAN listener serves HTTPS, intermediates
-/// included. With no block it serves plain HTTP exactly as before, and the bearer token is readable on the
-/// segment (<see cref="DarlingListenerTls.Resolve"/> warns about that at every start; a TLS-terminating reverse
-/// proxy in front of the endpoint is the other answer). The two loopback listeners stay plain HTTP either way,
-/// because the certificate names the LAN address and that surface never leaves the machine; on a wildcard listen
-/// there is ONE listener and it serves HTTPS to loopback too. A certificate that cannot be used (unreadable,
-/// invalid, expired, not yet valid) degrades to loopback-only with a Critical line, never to plain HTTP on the
-/// LAN. Unlike a token that cannot be used (which stops the start in every mode), a refused certificate leaves the
-/// token resolved, so the loopback-only server it degrades to keeps the bearer-token gate (and has no CIDR check: only the
-/// loopback binds exist). The certificate's expiry reaches the worker's alert sweep through
-/// <see cref="McpTlsCertificateState"/>. Like the rest of <c>mcp.network</c>, the block is read once at start
-/// and a change takes a service restart.</para>
-///
-/// <para>Gated by darling.json's <c>mcp.enabled</c> (default OFF — a headless service should not open a
-/// port unless the operator asks); when disabled or when the config cannot load (the worker already logs
-/// that as critical), this service stands down without affecting collection. Registered always in
-/// Program.cs and self-gating here, because config loading/validation is the worker's job and Program.cs
-/// stays config-free.</para>
-///
-/// <para>The MCP surface gets its OWN <see cref="NpgsqlDataSource"/> over the store, connecting as the
-/// dedicated least-privilege <c>mcp</c> role (D3-role) on a managed store and on the compose distribution's own
-/// store; on any other store as <c>postgres.mcpConnectionString</c>, or as the owner with a startup warning when
-/// that is unset (<see cref="DarlingStoreLogins"/>, #3914). As mcp it is NOT the superuser owner, so a token-holder (or a
-/// future/buggy tool) reaches only the viewer read surface plus the <c>analysis_findings</c> /
-/// <c>analysis_muted</c> INSERT and DELETE the mute tools persist, never the <c>config_command</c> service-credential
-/// pivot or the carved secret columns. It also gets its own <see cref="DarlingAnalysisService"/>. Store
-/// migration + role provisioning are the WORKER's job; the <c>mcp</c>-role credential is written AFTER
-/// migration (later than the owner's), so the first-boot poll budget tolerates the delay. The plan fetcher
-/// resolves a finding's serverId to a live connection string from the worker-published registry
-/// (<see cref="MonitoredServerRegistryState"/>, #2298 — darling.json only before the worker's first
-/// publish; DPAPI resolution lazy per fetch; any resolution/connection failure degrades the fetch to null
-/// inside <see cref="PgPlanFetcher"/>). On a brand-new store, tool calls before the first migration/connect
-/// simply return their error/miss envelopes.</para>
+/// Optional hosted service exposing Darling's MCP tools over Streamable HTTP (stateless, Gemini-compatible tool registration, #1074).
+/// Only <c>analyze_server</c>'s plan fetch touches a monitored server.
+/// <para>Off by default (<c>mcp.enabled</c>), and self-gating because Program.cs stays config-free. With no <c>mcp.network</c> listen it
+/// binds loopback only and needs a bearer token (<see cref="ResolveLoopbackOnlyToken"/>). A bind failure degrades to loopback-only.
+/// A blank or undecryptable token stops the start here, as a <see cref="DarlingConfig.Validate"/> abort would not stop this host.
+/// The firewall rule belongs to the installer (#1771).</para>
+/// <para>Network TLS is opt-in (#5288), and without it the bearer token is readable on the segment
+/// (<see cref="DarlingListenerTls.Resolve"/> warns). A wildcard listen has one listener, which serves HTTPS to loopback too. An unusable
+/// certificate degrades to loopback-only, never to plain HTTP on the LAN. Expiry reaches the alert sweep through
+/// <see cref="McpTlsCertificateState"/>.</para>
+/// <para>MCP uses its own <see cref="NpgsqlDataSource"/> as the least-privilege <c>mcp</c> role (<see cref="DarlingStoreLogins"/>, #3914).
+/// The worker writes that credential after migration, so the first-boot poll tolerates the delay. Plan-fetch serverIds come from
+/// <see cref="MonitoredServerRegistryState"/> (#2298).</para>
 /// </summary>
 public sealed class DarlingMcpHostService : BackgroundService
 {
@@ -177,12 +128,10 @@ public sealed class DarlingMcpHostService : BackgroundService
        BaselineCache above. */
     private readonly McpTlsCertificateState _mcpTlsCertState;
 
-    /// <summary>The TLS certificate the current network listener presents (#5288): the leaf AND the intermediates
-    /// that travel with it, held for the listener's lifetime. Disposal is not bookkeeping: on Windows the private
-    /// key is loaded with <c>MachineKeySet</c> and no <c>PersistKeySet</c>, so disposing is what REMOVES the key
-    /// material from the machine key store, and a rebind or a failed start that leaked it would accumulate a key
-    /// per attempt. Adopted the moment <see cref="DarlingListenerTls.Resolve"/> returns, so every later bail path
-    /// releases it; released by <see cref="ReleaseServerCertificate"/>.</summary>
+    /// <summary>The TLS certificate the current network listener presents (#5288): the leaf and its intermediates, held for the listener's lifetime.
+    /// On Windows the private key is loaded with <c>MachineKeySet</c> and no <c>PersistKeySet</c>, so disposing is what REMOVES the key from the
+    /// machine key store, and a leak would accumulate a key per attempt. Adopted the moment <see cref="DarlingListenerTls.Resolve"/> returns, so every
+    /// later bail path releases it via <see cref="ReleaseServerCertificate"/>.</summary>
     private DarlingWebTls.LoadedCertificate? _serverCertificate;
 
     public DarlingMcpHostService(ILogger<DarlingMcpHostService> logger, McpRuntimeState state, MonitoredServerRegistryState registryState, BaselineCache? baselineCache = null, ReadLatencyAccumulator? readLatency = null, SlowReadLog? slowReads = null, ReadAdmission? readAdmission = null, McpTlsCertificateState? mcpTlsCertState = null, StoreOwnerSource? ownerSource = null, PseudonymKeySource? pseudonymKeys = null, IServiceProvider? processServices = null)
@@ -223,12 +172,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The supervisor loop (#1560): the viewer's Settings toggle writes config_service.mcp_enabled /
-    /// mcp_port, the worker's reload beacon publishes the live values to <see cref="McpRuntimeState"/>,
-    /// and this loop starts / stops / rebinds the inner web app to match — no service restart. Until the
-    /// worker's first publish the FILE values apply (byte-for-byte the old behavior, and the only signal
-    /// available when the store is unreachable). The mcp.network exposure block stays file-defined and
-    /// restart-only by design; the store toggle still stops an exposed server instantly (a kill switch).
+    /// Supervisor loop (#1560): starts, stops or rebinds the inner web app as the Settings toggle (<see cref="McpRuntimeState"/>)
+    /// changes. Until the worker's first publish the FILE values apply. The mcp.network block is restart-only.
     /// </summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -368,11 +313,9 @@ public sealed class DarlingMcpHostService : BackgroundService
         }
     }
 
-    /// <summary>Stops and disposes the running app + its data source. Safe to call when nothing is running.
-    /// <para>It used to also remove the firewall rule here, mirroring the start-side reconcile. That write
-    /// could never succeed from this account (#1771) and the rule is now install-managed, so a stop leaves it
-    /// alone: it is scoped to a port nothing is listening on, an admin removes it with --configure-firewall or
-    /// uninstall-darling.ps1, and the start-side check reports it as stale until then.</para></summary>
+    /// <summary>Stops and disposes the running app and its data source. Safe to call when nothing is running.
+    /// <para>A stop leaves the firewall rule alone: this account cannot write it (#1771) and it is install-managed, so it is scoped to a port
+    /// nothing listens on, an admin removes it with --configure-firewall or uninstall-darling.ps1, and the start-side check reports it as stale.</para></summary>
     private async Task StopServerAsync(CancellationToken cancellationToken)
     {
         if (_app is null)
@@ -416,9 +359,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// One supervisor tick's personal-token work (#8737), awaited. True only when the service is stopping (cancellation, or the snapshot
-    /// disposed with the process): the supervisor loop then ends. Any other failure, an <see cref="ObjectDisposedException"/> from a data
-    /// source the worker replaced included, is logged and the next tick tries again, so it never ends MCP supervision.
+    /// One supervisor tick's personal-token work (#8737). True only when the service is stopping, which ends the loop. Any other failure,
+    /// including an <see cref="ObjectDisposedException"/> from a replaced data source, is logged and retried next tick.
     /// </summary>
     internal async Task<bool> PersonalTokenTickStopsAsync(CancellationToken stoppingToken)
     {
@@ -440,9 +382,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// Starts serving (#8737): a listener that serves personal tokens reloads the snapshot first, so a start, and a restart after the
-    /// listener was toggled off, never serves the copy from before (a token revoked meanwhile would pass until the next tick). A reload that
-    /// fails leaves the snapshot unavailable, which refuses every personal token.
+    /// Starts serving (#8737). A listener serving personal tokens reloads the snapshot first, so a token revoked meanwhile cannot pass. A
+    /// failed reload leaves the snapshot unavailable, which refuses every personal token.
     /// </summary>
     internal async Task StartListenerAsync(WebApplication app, bool servesPersonalTokens, CancellationToken cancellationToken)
     {
@@ -455,17 +396,15 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The personal MCP tokens (#8737) a start serves, from <c>darling.json</c>: null when the feature is off or cannot be served, and always
-    /// null on a front door, which holds no store. <see cref="DarlingPersonalTokenSettings.Resolve"/> already logged its warnings once at the
-    /// worker's start, so it is called here without a logger.
+    /// The personal MCP tokens (#8737) from <c>darling.json</c>: null when off or unservable, and always null on a front door (no store).
+    /// Warnings were logged at the worker's start, so <see cref="DarlingPersonalTokenSettings.Resolve"/> gets no logger here.
     /// </summary>
     internal static PersonalTokenSettings? PersonalTokensFor(DarlingConfig config) =>
         config.IsFrontDoor ? null : DarlingPersonalTokenSettings.Resolve(config, null);
 
     /// <summary>
-    /// The supervisor's personal-token work for one tick (#8737): reload the snapshot over the owner connection, then write the last-used
-    /// times. Each runs whatever the other did: a failed flush is logged (at Warning at most every five minutes) and its ids stay pending for
-    /// the next tick. Cancellation and a disposed snapshot (the process is stopping) propagate to the caller, which treats them as a stop.
+    /// One tick of personal-token work (#8737): reload the snapshot, then write last-used times. Each runs whatever the other did.
+    /// A failed flush logs and its ids stay pending. Cancellation and a disposed snapshot propagate as a stop.
     /// </summary>
     internal async Task RefreshPersonalTokensAsync(CancellationToken cancellationToken)
     {
@@ -541,11 +480,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// Disposes the served certificate, forgets it, and withdraws its published expiry facts (#5288). Best-effort,
-    /// so a throw from releasing a key cannot stop the rest of a stop or a failed-start cleanup. Safe to call when
-    /// there is no certificate. <paramref name="failedStart"/> keeps the published verdict when it is a refusal or an
-    /// expired certificate (<see cref="ListenerTlsCertificateState.ClearUnlessRefusal"/>); a stop clears it whatever
-    /// it is.
+    /// Disposes the served certificate and withdraws its published expiry facts (#5288). Best-effort so a throw cannot stop the rest of
+    /// the cleanup. <paramref name="failedStart"/> keeps a refusal or expired verdict (<see cref="ListenerTlsCertificateState.ClearUnlessRefusal"/>).
     /// </summary>
     private void ReleaseServerCertificate(bool failedStart = false)
     {
@@ -562,15 +498,9 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// One start ATTEMPT of the inner MCP web app at <paramref name="toggle"/>'s port (#1560): the whole
-    /// pre-supervisor startup body, with two changes — the port comes from the live control-plane value
-    /// rather than the file, and every bail path returns false so the supervisor can retry with backoff
-    /// instead of standing down for the process lifetime. The bind/network/token decisions still come from
-    /// the FILE-loaded config (network exposure is deliberately restart-only); returns true when the app
-    /// is started and listening.
-    /// <para>#2389: the toggle carries the enable/port PROVENANCE, not just the port, so the start line names
-    /// the plane each half of the bind came from — the operator greps that line and stops reading, so it has
-    /// to admit when it is starting on file values the control plane may be about to contradict.</para>
+    /// One start ATTEMPT of the inner web app at <paramref name="toggle"/>'s port (#1560). Every bail path returns false so the
+    /// supervisor retries with backoff. Bind, network and token decisions come from the FILE config. #2389: the start line names the
+    /// plane each toggle half came from.
     /// </summary>
     private async Task<bool> TryStartServerAsync(
         DarlingConfig config, DarlingHostBinding.EndpointToggle toggle, CancellationToken stoppingToken)
@@ -1070,7 +1000,8 @@ public sealed class DarlingMcpHostService : BackgroundService
                 frontDoor,
                 config.Mcp.AllowAgentMuteRules,
                 /* #9577: the hold on tool calls while the worker migrates. */
-                McpStoreReadyFilter.StoreReadyFor(frontDoor is not null, _processServices?.GetService<CollectorRuntimeState>(), StoreHealthWarmGate.Shared));
+                McpStoreReadyFilter.StoreReadyFor(frontDoor is not null, _processServices?.GetService<CollectorRuntimeState>(), StoreHealthWarmGate.Shared),
+                investigationEvents: config.Mcp.AllowEvents);
 
             _app = builder.Build();
 
@@ -1184,10 +1115,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The MCP host's web application builder: production environment (so a stray ASPNETCORE_ENVIRONMENT adds no
-    /// developer exception page ahead of the gates), and forwarded-header handling pinned off before any service is
-    /// registered (#5288, <see cref="PinForwardedHeadersOff"/>). The start path and the tests that drive the host's
-    /// pipeline both build through this.
+    /// The host's web application builder: production environment (so a stray ASPNETCORE_ENVIRONMENT adds no developer exception page
+    /// ahead of the gates) and forwarded headers pinned off (#5288, <see cref="PinForwardedHeadersOff"/>). Tests build through this too.
     /// </summary>
     internal static WebApplicationBuilder CreateHostBuilder()
     {
@@ -1202,10 +1131,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The start's log lines for the write tools, one decision for the start and the tests. <c>mcp.allowWrites</c> on with a usable token:
-    /// one Warning that every request must present the token, naming the server admin tools (built from
-    /// <see cref="DarlingMcpWritePolicy.ServerAdminTools"/>, so one added to the set is named without an edit here) and whether they are on.
-    /// On with no usable token: a Critical line. Off: one Information line saying what to set.
+    /// The start's log lines for the write tools: Warning naming <see cref="DarlingMcpWritePolicy.ServerAdminTools"/> when on with a
+    /// usable token, Critical with no usable token, one Information line when off.
     /// </summary>
     internal static void LogWritesGate(
         ILogger logger, McpConfig mcp, DarlingMcpWritePolicy.Effective writes, string? writeTokenProblem)
@@ -1261,11 +1188,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The start's log lines for the investigation tools (#5632 Phase A, ruling R2), one decision for the start and the
-    /// tests. Both <c>mcp.allowInvestigations</c> and <c>mcp.allowWrites</c> on: exactly one Critical line,
-    /// <see cref="DarlingMcpWritePolicy.InvestigationConflictLine"/>, and the tools stay off. Investigations on with no
-    /// usable token: a Critical line naming the token. Served: one Warning that every request must present the token.
-    /// Investigations off: nothing.
+    /// The start's log lines for the investigation tools (#5632): Critical with <c>mcp.allowWrites</c> also on
+    /// (<see cref="DarlingMcpWritePolicy.InvestigationConflictLine"/>) or with no usable token, Warning when served, else nothing.
     /// </summary>
     internal static void LogInvestigationsGate(
         ILogger logger, McpConfig mcp, DarlingMcpWritePolicy.Effective served, string? tokenProblem)
@@ -1298,12 +1222,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// What the start line says the investigations arm serves (#8611), built from the policy's own sets so it cannot drift from the gate: every
-    /// state-changing investigation tool by name (<see cref="DarlingMcpWritePolicy.InvestigationTools"/>), which write investigation state, then
-    /// the Level 2 agent action tools the arm offers (<see cref="DarlingMcpWritePolicy.AgentActionTools"/> through <c>served.Offers</c>) as a
-    /// counted family, not 16 names, which are write tools called with an agent_action. The four mute rule tools are among those action tools:
-    /// while <paramref name="agentMuteRules"/> (<c>mcp.allowAgentMuteRules</c>) is on the arm also serves them without an agent_action, which
-    /// the line says in a clause.
+    /// What the start line says the investigations arm serves (#8611), built from the policy's own sets. While
+    /// <paramref name="agentMuteRules"/> is on, the line also names the mute rule tools.
     /// </summary>
     internal static string DescribeInvestigationArmTools(DarlingMcpWritePolicy.Effective served, bool agentMuteRules = true)
     {
@@ -1321,16 +1241,9 @@ public sealed class DarlingMcpHostService : BackgroundService
         => !networkMode && (bearerToken.Length > 0 || tokens is { HasNamed: true });
 
     /// <summary>
-    /// Pins forwarded-header handling OFF on a host's builder (#5288), so the peer address the gates judge is always the
-    /// connection's own and never one a request header names. The framework registers its forwarded-headers
-    /// middleware and options setup while <c>WebApplication.CreateBuilder</c> runs, and turns them on from the
-    /// <c>ForwardedHeaders_Enabled</c> configuration value (the <c>ASPNETCORE_FORWARDEDHEADERS_ENABLED</c> environment
-    /// variable sets it), which neither host ever asks for: the service environment is not this code's to trust. This
-    /// post-configures the options after that setup, to <c>ForwardedHeaders.None</c>, so the middleware reads no
-    /// header whatever the switch says. Both hosts call it on the line after their <c>CreateBuilder</c>, and the gate
-    /// tests call it on their own builders, so a test exercises the production line.
+    /// What the start line says the investigations arm serves (#8611), built from the policy's own sets. While
+    /// <paramref name="agentMuteRules"/> is on, the line also names the mute rule tools.
     /// </summary>
-    /// <param name="services">The builder's service collection.</param>
     internal static void PinForwardedHeadersOff(IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -1340,25 +1253,10 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The Kestrel listener layout for one start (#5288), extracted from <c>TryStartServerAsync</c> so a live-HTTP
-    /// test binds the SAME listeners production does instead of a hand-copied set that could drift. In network mode
-    /// the network listener binds <paramref name="primaryBind"/> and, when <paramref name="certificate"/> is not
-    /// null, is the ONE listener that serves HTTPS; both loopback families are added beside it as PLAIN HTTP unless
-    /// the listen is itself loopback or a wildcard (<see cref="ShouldAddLoopbackListeners"/>), which would collide
-    /// on the port. In loopback-only mode there is one plain server on both families.
-    ///
-    /// <para><b>Why loopback stays plain HTTP.</b> The certificate names the LAN address the operator exposes; it
-    /// almost never also names <c>localhost</c>, so serving TLS there would hand every local client a name-mismatch
-    /// failure on the one surface that never leaves the machine, and nothing is lost: loopback traffic is not on the
-    /// segment this protects. When the listen IS a wildcard there is a single listener and it is HTTPS for
-    /// everyone, loopback included, because the operator asked for all interfaces. A client that speaks plain HTTP
-    /// to the TLS listener fails at the handshake: one port cannot speak both schemes, and a second HTTP port to
-    /// redirect from would re-open, on a new port, the cleartext surface this exists to close.</para>
-    ///
-    /// <para>There is exactly ONE HTTPS call in this file, on the network listener, handing Kestrel the leaf and its
-    /// intermediates through the body both hosts share (<see cref="DarlingListenerTls.ConfigureHttps"/>). The
-    /// caller owns the certificate and disposes it after the listener stops.</para>
+    /// Pins forwarded-header handling OFF (#5288), so the peer address the gates judge is never one a request header names. The
+    /// framework enables it from <c>ASPNETCORE_FORWARDEDHEADERS_ENABLED</c>, which this code does not trust.
     /// </summary>
+    /// <param name="services">The builder's service collection.</param>
     internal static void ConfigureListeners(
         KestrelServerOptions options,
         bool networkMode,
@@ -1406,18 +1304,11 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The start line for the LAN-exposed listener (#2389, #5288 review F11), as text so a test can render it. It
-    /// names the SCHEME the listener actually speaks, because an operator reading it is deciding whether the token
-    /// they are about to paste crosses the wire in the clear, and it names loopback as plain HTTP only when it is:
-    /// with TLS on and a wildcard listen there is ONE listener, HTTPS for loopback too, and saying otherwise would
-    /// send a local client to the wrong scheme (<see cref="DarlingListenerTls.DescribeLoopbackListener"/>). With no
-    /// TLS the text is exactly the line this host has always logged. PURE; text only, no listener decision moves here.
+    /// The Kestrel listener layout for one start (#5288), shared with a live-HTTP test. In network mode the network listener is the one
+    /// HTTPS listener when <paramref name="certificate"/> is set, with plain-HTTP loopback beside it unless the listen
+    /// is loopback or a wildcard, which would collide on the port (<see cref="ShouldAddLoopbackListeners"/>). A
+    /// redirect port would reopen cleartext. The caller disposes the certificate after the listener stops.
     /// </summary>
-    /// <param name="tlsServed">Whether the network listener was handed a certificate.</param>
-    /// <param name="primaryBind">The address the network listener binds.</param>
-    /// <param name="port">The port both listeners serve.</param>
-    /// <param name="allowedCidr">The in-app allowFrom list.</param>
-    /// <param name="origin">Which plane supplied the enabled/port halves (<c>DescribeToggleOrigin</c>).</param>
     internal static string DescribeNetworkStart(
         bool tlsServed, IPAddress primaryBind, int port, CidrAllowList allowedCidr, string origin)
     {
@@ -1435,12 +1326,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// #4726: registers the analysis service TRANSIENT, so every MCP call gets its own instance, the way the worker
-    /// builds one per pass. A single shared instance answers a second, overlapping analyze_server call with an empty
-    /// list (its busy check) and the tool then reads the FIRST call's running state, so the second server got
-    /// "No significant findings" for a server it never analyzed. The ONE shared <paramref name="baselineCache"/> is
-    /// still handed to every instance (#3941), so baselines are not recomputed per call. Extracted so a test resolves
-    /// the service from the production registration instead of a hand-copied one that could drift from it.
+    /// Registers the analysis service TRANSIENT (#4726): a shared instance answers an overlapping analyze_server call with an empty
+    /// list. The one <paramref name="baselineCache"/> goes to every instance (#3941).
     /// </summary>
     internal static void RegisterAnalysisService(
         IServiceCollection services,
@@ -1462,10 +1349,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// Registers the services the MCP tool methods take as parameters (#5950): the data source, the registry state, the
-    /// trimmed Postgres config, the analyzer config, the shared host-profile cache, the per-call analysis service and
-    /// the host's logger. Extracted from the start path so a test resolves every tool service parameter from the
-    /// SAME registration production uses, instead of searching this file's text for it.
+    /// Registers the services the MCP tool methods take as parameters (#5950). Extracted so a test resolves every tool service
+    /// parameter from the SAME registration production uses.
     /// </summary>
     internal static void RegisterToolServices(
         IServiceCollection services,
@@ -1550,20 +1435,12 @@ public sealed class DarlingMcpHostService : BackgroundService
     private const string LegacyRoleKey = "(legacy)";
 
     /// <summary>
-    /// Registers the MCP server, its stateless HTTP transport, every tool class, and the two call-tool
-    /// filters — the same registration <c>TryStartServerAsync</c> used to build inline. Extracted (#4128)
-    /// so a live-HTTP test builds the SAME server (including <c>/core</c>'s <c>ConfigureSessionOptions</c>
-    /// narrowing and its tools/list) against a test-constructed <see cref="IServiceCollection"/>, instead of
-    /// a hand-copied second registration that could silently drift from production. The production call
-    /// site passes exactly this <paramref name="declaredPeers"/> snapshot — see <c>TryStartServerAsync</c>.
-    /// Every line below is identical to before the extraction; only the receiver (<c>builder.Services</c>
-    /// there vs. the parameter here) changes.
-    /// <para><paramref name="databaseNameLookupDeadline"/> (#10556) is the <c>database_name</c> lookup's deadline, for the filter and for each of
-    /// the lookup's statements. The service never passes it, so a real host gives the lookup <see cref="McpDatabaseNameFilter.LookupDeadline"/>.
-    /// A test that checks the resolved spelling on a box running other jobs passes a longer one, so a lookup slowed by the box is waited out
-    /// instead of expiring and letting the call run as given. Lite's host has the same hook (#9375).</para>
+    /// Registers the MCP server, its stateless HTTP transport, every tool class and the two call-tool filters. Extracted (#4128) so a
+    /// live-HTTP test builds the SAME server.
+    /// <para><paramref name="databaseNameLookupDeadline"/> (#10556) is the <c>database_name</c> lookup's deadline. The service never
+    /// passes it, so a real host uses <see cref="McpDatabaseNameFilter.LookupDeadline"/>. Lite has the same hook (#9375).</para>
     /// </summary>
-    internal static void ConfigureMcpServices(IServiceCollection services, DarlingPeerDirectory.Snapshot declaredPeers, ReadLatencyAccumulator? readLatency = null, ILogger? readLatencyLogger = null, SlowReadLog? slowReads = null, DarlingMcpWritePolicy.Effective writes = default, DarlingMcpAddServersPolicy? addServers = null, ReadAdmission? readAdmission = null, string? publicBaseUrl = null, DarlingMcpTokenSet? tokens = null, DarlingFrontDoorRouter? frontDoor = null, bool agentMuteRules = true, Func<bool>? storeReady = null, TimeSpan? databaseNameLookupDeadline = null)
+    internal static void ConfigureMcpServices(IServiceCollection services, DarlingPeerDirectory.Snapshot declaredPeers, ReadLatencyAccumulator? readLatency = null, ILogger? readLatencyLogger = null, SlowReadLog? slowReads = null, DarlingMcpWritePolicy.Effective writes = default, DarlingMcpAddServersPolicy? addServers = null, ReadAdmission? readAdmission = null, string? publicBaseUrl = null, DarlingMcpTokenSet? tokens = null, DarlingFrontDoorRouter? frontDoor = null, bool agentMuteRules = true, Func<bool>? storeReady = null, TimeSpan? databaseNameLookupDeadline = null, bool investigationEvents = false)
     {
         /* #6542: with named tokens served, the policy a tool sees is the one its request's token is served (the bearer gate stored
            the caller on the request), not the start-wide union. Without them it is the start's policy, a singleton, as before. */
@@ -1607,6 +1484,13 @@ public sealed class DarlingMcpHostService : BackgroundService
         /* #5793: the filter names a client that sent no client info by its User-Agent product token, read through the
            accessor. AddHttpContextAccessor is idempotent, so a host that already registers it is unchanged. */
         services.AddHttpContextAccessor();
+
+        /* #9259: the MCP Events extension, one event type (a new investigation request), poll delivery. Off unless mcp.allowEvents is on, and
+           then only for a caller the investigation tools are served to: a front door serves none (it forwards, and holds no journal). */
+        if (investigationEvents && frontDoor is null)
+        {
+            DarlingMcpInvestigationEvents.Register(services, sp => (perRequest && sp is not null ? PolicyOf(sp) : writes).Investigations);
+        }
 
         /* #9563: the same accessor, plus a context a running task pins (DarlingMcpTaskContext), so a task is served as its caller. Replace
            keeps the one registration the framework's request factory and every reader resolve. */
@@ -1921,11 +1805,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// Registers the data detail setting (#7023): a named token's own <c>dataDetail</c> can narrow <paramref name="serviceLevel"/>, so the
-    /// setting is resolved per request from the matched caller (the bearer gate stored it). The call filter and every tool that takes the
-    /// setting read the caller's level, never a level fixed at start. A request with no matched caller (the legacy token, the start without
-    /// named tokens) gets the service's level, as before. A front door passes its own caller's level in <see cref="DarlingMcpTokenSet.DataDetailHeader"/>,
-    /// and the store serves the stricter of that and the level above (a missing or unrecognized header narrows nothing).
+    /// Registers the data detail setting (#7023), resolved per request. A named token's own <c>dataDetail</c>, or a front door's
+    /// <see cref="DarlingMcpTokenSet.DataDetailHeader"/>, can narrow <paramref name="serviceLevel"/> and never widen it.
     /// </summary>
     internal static void RegisterDataDetail(IServiceCollection services, McpDataDetail serviceLevel) =>
         services.AddTransient(sp =>
@@ -1936,9 +1817,8 @@ public sealed class DarlingMcpHostService : BackgroundService
         });
 
     /// <summary>
-    /// The <c>mcp.dataDetail</c> level this listener serves (#5632). An unrecognized value runs as
-    /// <see cref="McpDataDetail.MetadataOnly"/> and logs one Warning naming it; a recognized level other than the default
-    /// logs one Information line, so the operator can see from the log which level is in force.
+    /// The <c>mcp.dataDetail</c> level this listener serves (#5632). An unrecognized value runs as <see cref="McpDataDetail.MetadataOnly"/>
+    /// with one Warning. A recognized non-default level logs one Information line.
     /// </summary>
     internal static McpDataDetail ResolveDataDetail(string? configured, ILogger logger)
     {
@@ -1959,31 +1839,17 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The bare DNS name <c>mcp.network.hostName</c> stands for, or null when none is set or the value is not one
-    /// (#5288). The ONE place the raw value is normalized in this file, so the two things that read it cannot
-    /// disagree about which name the operator meant: the Host guard's admitted name (<see cref="ResolveAllowedHostName"/>,
-    /// network mode only) and the certificate's name check, which compares the same name against the certificate's
-    /// dNSName entries. PURE and silent: the Warning for a value that is set but refused belongs to
-    /// <see cref="ResolveAllowedHostName"/> and is written once, so reading the name for the certificate does not
-    /// log it a second time.
+    /// The bare DNS name <c>mcp.network.hostName</c> stands for, or null (#5288). The ONE place the raw value is normalized, so the
+    /// Host guard and the certificate name check cannot disagree. PURE and silent: <see cref="ResolveAllowedHostName"/> warns once.
     /// </summary>
     internal static string? NormalizedHostName(string? configuredHostName)
         => McpNetworkConfig.NormalizeHostName(configuredHostName);
 
     /// <summary>
-    /// The ONE extra Host the guard admits beside the names it always admits (#5288): the normalized
-    /// <c>mcp.network.hostName</c>, or null for none. NETWORK mode only (review F2): in loopback-only mode, and in
-    /// every mode that degraded to it (a refused certificate), it returns null even for a
-    /// valid name, because the name exists for the network listener's clients and a loopback-only listener has no use for it. This
-    /// deliberately differs from the web host (#4220), which admits <c>web.publicBaseUrl</c>'s host in both
-    /// modes: MCP has no link builder, and its loopback surface needs a token once one is enabled.
-    ///
-    /// <para>A value that is SET but is not a bare DNS name (<see cref="McpNetworkConfig.NormalizeHostName"/>
-    /// returns null for it while the raw value is not blank) logs ONE Warning and admits nothing: fail closed,
-    /// never an error and never a reason to degrade the listener. The warning is about the config value, so it is
-    /// written in every mode. An unset (blank) value is silent. PURE but for that one log line; it takes the
-    /// logger so a test can read the line, and <paramref name="networkMode"/> must be the FINAL mode, after every
-    /// degrade, because that is the whole rule.</para>
+    /// The ONE extra Host the guard admits beside its always-admitted names (#5288): the normalized <c>mcp.network.hostName</c>, or
+    /// null. NETWORK mode only. The web host admits <c>web.publicBaseUrl</c>'s host in both modes (#4220), because MCP has no link
+    /// builder. A SET value that is not a bare DNS name logs ONE Warning and admits nothing. <paramref name="networkMode"/> must be
+    /// the FINAL mode, after every degrade.
     /// </summary>
     internal static string? ResolveAllowedHostName(string? configuredHostName, bool networkMode, ILogger logger)
     {
@@ -2007,23 +1873,16 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The listen address the Host guard admits beside the loopback names (#5288): the parsed
-    /// <c>mcp.network.listen</c> while the server is network-exposed, and null on a loopback-only server, which then
-    /// admits loopback names only. That includes a start that network mode degraded out of (a refused certificate): the address was parsed before the degrade and is still in hand, but nothing listens on it
-    /// any more, so a request that names it is not one this server was meant to answer. PURE;
-    /// <paramref name="networkMode"/> must be the FINAL mode, after every degrade, because that is the whole rule.
-    /// Both hosts hand <c>ConfigurePipeline</c> this answer, and the gate tests build their pipelines through it for
-    /// the reason they build through <see cref="ResolveAllowedHostName"/>.
+    /// The listen address the Host guard admits beside the loopback names (#5288): <c>mcp.network.listen</c> while network-exposed,
+    /// else null. <paramref name="networkMode"/> must be the FINAL mode, after every degrade. PURE.
     /// </summary>
     internal static IPAddress? ResolveHostGuardListenIp(bool networkMode, IPAddress? networkListenIp)
         => networkMode ? networkListenIp : null;
 
-    /// <summary>The answer of <see cref="ResolveLoopbackOnlyToken"/>: the token the loopback-only listener's bearer gate
-    /// compares against (empty only when none is configured and <c>mcp.allowTokenlessLoopback</c> is on, which leaves
-    /// the listener open to local clients), whether the start must stop, and whether it stops because no token is
-    /// configured at all, and why a resolved token is under the length floor
-    /// (<see cref="DarlingHostBinding.DescribeTokenProblem"/>; null when it clears it). A token under the floor still
-    /// gates every request; the write and investigation tools stay off with it (<see cref="DarlingMcpWritePolicy.ResolveForStart"/>).</summary>
+    /// <summary>The answer of <see cref="ResolveLoopbackOnlyToken"/>: the bearer token to compare against (empty only when none is
+    /// configured and <c>mcp.allowTokenlessLoopback</c> is on), whether the start must stop, whether it stops for want of any token, and
+    /// why a resolved token is under the length floor (<see cref="DarlingHostBinding.DescribeTokenProblem"/>, else null). A short token
+    /// still gates every request, and the write and investigation tools stay off with it (<see cref="DarlingMcpWritePolicy.ResolveForStart"/>).</summary>
     internal readonly record struct LoopbackTokenResolution(bool Refuse, string Token, bool MissingToken = false, string? TokenProblem = null);
 
     /// <summary>The line a start logs when its token is under the length floor and neither the write nor the
@@ -2047,17 +1906,11 @@ public sealed class DarlingMcpHostService : BackgroundService
         + "mcp.network.encryptedToken or mcp.network.token to require one.";
 
     /// <summary>
-    /// The bearer token for a loopback-only start (no <c>mcp.network.listen</c>, or one the bind ladder refused). A
-    /// token the operator configured gates the loopback listener whatever the bind mode: every client presents it,
-    /// exactly as on a network-exposed start. No token configured refuses the start (<c>MissingToken</c>), and logs
-    /// <see cref="MissingTokenMessage"/> when <paramref name="reportMissingToken"/> is set, unless
-    /// <paramref name="allowTokenlessLoopback"/> is on: then it is <c>(false, "")</c>, the listener serves local clients
-    /// without a token, and the start logs <see cref="TokenlessLoopbackMessage"/>. A configured token that resolves to
-    /// nothing or cannot be decrypted returns <c>Refuse</c> with one Critical line shaped like the network-mode token
-    /// lines, because serving the listener open would drop the credential the operator asked every client to present.
-    /// The caller owns what a refusal does (it fails the start). A token under the length floor is returned with its
-    /// <c>TokenProblem</c>, and <see cref="ShortTokenLine"/> is logged when <paramref name="reportTokenProblem"/> is set.
-    /// Reads the configured values only, never logs the token.
+    /// The bearer token for a loopback-only start. No token refuses the start (<see cref="MissingTokenMessage"/> if
+    /// <paramref name="reportMissingToken"/>), unless <paramref name="allowTokenlessLoopback"/>, which gives <c>(false, "")</c> and logs
+    /// <see cref="TokenlessLoopbackMessage"/>. A blank or undecryptable configured token refuses, as serving open would drop the credential
+    /// clients were asked to present. A short one logs <see cref="ShortTokenLine"/> if <paramref name="reportTokenProblem"/>.
+    /// Never logs the token.
     /// </summary>
     internal static LoopbackTokenResolution ResolveLoopbackOnlyToken(
         McpNetworkConfig? network, bool allowTokenlessLoopback, ILogger logger, bool reportMissingToken = true,
@@ -2117,41 +1970,20 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The end of the log line the Host guard writes for a refused name (#5288): it names the settings that decide the
-    /// names the guard admits, the way the web dashboard's line names <c>web.publicBaseUrl</c>'s host. The listen
-    /// address and <c>mcp.network.hostName</c> are admitted in network mode only, so the line says "when LAN-exposed"
-    /// of both. Internal so the live-pipeline test and the diagnostics bundle's alias test build their line from this
-    /// text instead of a copy of it.
+    /// The end of the Host guard's refusal log line (#5288), naming the settings that decide the admitted names. The listen address and
+    /// <c>mcp.network.hostName</c> are admitted in network mode only. Internal so tests build their line from this text.
     /// </summary>
     internal const string HostRefusalAdmits =
         " (a loopback name/IP, mcp.network.listen when LAN-exposed, or mcp.network.hostName when LAN-exposed)";
 
     /// <summary>
-    /// Everything AFTER <c>builder.Build()</c>: the Host-allowlist/DNS-rebinding guard (both modes), the
-    /// network-mode CIDR check, the bearer token (network mode, and a loopback-only server that kept it, see
-    /// <paramref name="requireTokenWhenLoopbackOnly"/>), the JSON-only POST check, then <c>MapMcp()</c> and <c>MapMcp("/core")</c>.
-    /// Extracted (#4128) so a live-HTTP test can build the SAME pipeline against a <c>TestServer</c> instead
-    /// of a second, hand-copied one that could silently drift from production. The production call site
-    /// passes exactly these values, in exactly this order — see <c>TryStartServerAsync</c>. Instance method,
-    /// not static: the gates read <c>_logger</c>, exactly as before the extraction — only the receiver
-    /// (this vs. a test-constructed instance) changes.
-    ///
-    /// <para><paramref name="allowedHostName"/> (#5288) is the ONE extra Host the guard admits beside the names it
-    /// always admits: the already-normalized <c>mcp.network.hostName</c>, or null for none. The pipeline admits
-    /// whatever it is given, so the caller owns the rule: <see cref="ResolveAllowedHostName"/> returns null in
-    /// loopback-only and degraded modes (review F2), and a test builds this pipeline through it for the same
-    /// reason it builds it through this method. Optional, so a caller with no name is unchanged.</para>
-    ///
-    /// <para><paramref name="requireTokenWhenLoopbackOnly"/> (#5288) keeps the bearer-token gate on a loopback-only
-    /// server, with no CIDR check beside it. The host passes true when network mode was configured and its token
-    /// resolved, and the start then fell back to loopback-only (a refused TLS certificate): the operator's config
-    /// said every client presents the token, so a lapsed certificate does not leave the local listener open. It is
-    /// also true for a loopback-only start with a configured token (<see cref="ResolveLoopbackOnlyToken"/>). A
-    /// loopback-only server with no token configured (<c>mcp.allowTokenlessLoopback</c>, reads only) passes false. Optional, so every
-    /// other caller is unchanged.</para>
-    ///
-    /// <para><paramref name="utcNow"/> is the clock the bearer gate's per-source wait reads (null is the
-    /// system clock). A test passes a settable one so the wait can be crossed without sleeping.</para>
+    /// Everything after <c>builder.Build()</c>: Host-allowlist/DNS-rebinding guard, network-mode CIDR check, bearer token, JSON-only POST
+    /// check, then <c>MapMcp()</c> and <c>MapMcp("/core")</c>. Shared with a live-HTTP test (#4128).
+    /// <para><paramref name="allowedHostName"/> (#5288) is the extra Host the guard admits, already normalized, or null.</para>
+    /// <para><paramref name="requireTokenWhenLoopbackOnly"/> (#5288) keeps the bearer gate, without the CIDR check, on a loopback-only
+    /// server:
+    /// a fallback from a refused certificate, or a start with a configured token.</para>
+    /// <para><paramref name="utcNow"/> is the clock for the bearer gate's per-source wait (null is the system clock).</para>
     /// </summary>
     internal void ConfigurePipeline(
         WebApplication app,
@@ -2510,11 +2342,10 @@ public sealed class DarlingMcpHostService : BackgroundService
         NetworkAndLoopback,
     }
 
-    /// <summary>WHY the bind resolved as it did — the caller maps this to a severity (Round-4 #7):
-    /// <see cref="LoopbackByDefault"/>/<see cref="NetworkExposed"/> are non-degrade (no critical log),
-    /// <see cref="TokenMissing"/>/<see cref="AllowFromInvalid"/> are fail-closed degrades (LogCritical),
-    /// and <see cref="DedicatedLoginRequired"/> is an own store (outside a container) asked to listen on the network without a login of its
-    /// own (LogCritical, #9894).</summary>
+    /// <summary>WHY the bind resolved as it did, mapped to a severity by the caller. <see cref="LoopbackByDefault"/> and
+    /// <see cref="NetworkExposed"/> are non-degrade (no critical log), <see cref="TokenMissing"/> and <see cref="AllowFromInvalid"/> are
+    /// fail-closed degrades (LogCritical), and <see cref="DedicatedLoginRequired"/> is an own store (outside a container) asked to listen on
+    /// the network without a login of its own (LogCritical, #9894).</summary>
     internal enum McpBindReason
     {
         /// <summary>No network block, or a loopback/absent listen — the byte-for-byte-today loopback server.</summary>
@@ -2551,11 +2382,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     internal readonly record struct McpBindDecision(McpBindMode Mode, McpBindReason Reason);
 
     /// <summary>
-    /// The effective MCP bind — a thin adapter over the shared <see cref="DarlingHostBinding.ResolveBind"/>
-    /// ladder (darling-network-endpoints anti-drift): projects the MCP network block onto the surface-agnostic
-    /// inputs and maps the shared decision back to the nested (Mode, Reason) the MCP host + its tests use. The
-    /// LADDER itself (exposed classifier, managed gate, listen/token/allowFrom validation, family match) now
-    /// lives ONCE in <see cref="DarlingHostBinding"/>; this method's contract is byte-for-byte what it was.
+    /// The effective MCP bind, a thin adapter over the shared <see cref="DarlingHostBinding.ResolveBind"/> ladder: projects the MCP
+    /// network block onto its inputs and maps the decision back to the (Mode, Reason) the MCP host and its tests use.
     /// </summary>
     internal static McpBindDecision ResolveMcpBind(McpConfig mcp, bool managed, bool? inContainer = null, bool dedicatedLogin = false)
     {
@@ -2577,13 +2405,9 @@ public sealed class DarlingMcpHostService : BackgroundService
 
     /// <summary>
     /// The effective MCP bind for a config's store (#9894): <see cref="ResolveMcpBind(McpConfig, bool, bool?, bool)"/> with the store's
-    /// mode and, for a store the service does not manage, whether <c>postgres.mcpConnectionString</c> names a login other than the owner's
-    /// (<see cref="DarlingStoreLogins.HasDedicatedLogin"/>), and a login whose owner string names no user refused as
-    /// <see cref="McpBindReason.OwnerUserUnknown"/>. Every caller that has the store's config calls this one. The host start applies the same
-    /// name rules (<see cref="DarlingHostBinding.ResolveBindWithLoginProbeAsync"/>), so the answer it gives and the answer a wizard or a report
-    /// gives for the same file differ only by the probe: the host also refuses a login the probe finds privileged or cannot check, which this
-    /// overload never connects to learn. A front door (<paramref name="frontDoor"/>, #9985) holds no store, so the login rule does not apply
-    /// to it: it is met, as in the host start.
+    /// mode and whether <c>postgres.mcpConnectionString</c> names a login other than the owner's. The host start
+    /// (<see cref="DarlingHostBinding.ResolveBindWithLoginProbeAsync"/>) also refuses a login the probe finds privileged or cannot
+    /// check, which this overload never connects to learn. A front door (<paramref name="frontDoor"/>, #9985) holds no store.
     /// </summary>
     internal static McpBindDecision ResolveMcpBind(McpConfig mcp, PostgresConfig postgres, bool? inContainer = null, bool frontDoor = false)
     {
@@ -2596,30 +2420,22 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// Whether to ALSO bind the two loopback families beside the network listener (D3-e). Skipped when the
-    /// listen value is itself a loopback address (already covered) or a wildcard (<c>0.0.0.0</c> covers IPv4
-    /// loopback, <c>::</c> the IPv6) — binding an explicit loopback on the same port then would collide
-    /// (WSAEADDRINUSE). For a specific LAN IP the loopback binds are added so a local client resolving
-    /// "localhost" still reaches the server (which, in network mode, now also requires the token).
+    /// Whether to ALSO bind the two loopback families beside the network listener. Skipped for a loopback or wildcard listen, where an
+    /// explicit loopback bind collides (WSAEADDRINUSE).
     /// </summary>
     internal static bool ShouldAddLoopbackListeners(IPAddress listenIp)
         => DarlingHostBinding.ShouldAddLoopbackListeners(listenIp);
 
     /// <summary>
-    /// PURE in-app CIDR check (D3-c, Round-4 #2): is <paramref name="remoteIp"/> allowed? Loopback
-    /// (<c>127.0.0.0/8</c> or <c>::1</c>, incl. an IPv4-mapped-IPv6 form) is ALWAYS allowed — it is not in
-    /// <paramref name="allowedCidr"/>, so otherwise the loopback bind's local clients would get 403. Everything
-    /// else must fall inside ANY entry of the CIDR list (#5288). A null remote (unverifiable origin) fails closed.
+    /// PURE in-app CIDR check (#5288). Loopback (IPv4-mapped included) is ALWAYS allowed, since it is not in
+    /// <paramref name="allowedCidr"/>. Everything else must fall inside ANY entry. A null remote fails closed.
     /// </summary>
     internal static bool IsRemoteAddressAllowed(IPAddress? remoteIp, CidrAllowList allowedCidr)
         => DarlingHostBinding.IsRemoteAddressAllowed(remoteIp, allowedCidr);
 
     /// <summary>
-    /// PURE bearer-token check (D3-b): true only when <paramref name="authorizationHeaderValue"/> carries a
-    /// <c>Bearer</c> token that matches <paramref name="expectedToken"/>. The compare is constant-time over
-    /// SHA-256 digests, so it leaks neither the token nor its length; empty/missing/mismatch all return false,
-    /// and an empty <paramref name="expectedToken"/> never authorizes. Has NO notion of the remote address —
-    /// so there is structurally no loopback exemption (the loopback guard).
+    /// PURE bearer-token check: true only for a <c>Bearer</c> token matching <paramref name="expectedToken"/>, compared constant-time
+    /// over SHA-256 digests. An empty expected token never authorizes. There is no loopback exemption.
     /// </summary>
     internal static bool IsBearerTokenAuthorized(string? authorizationHeaderValue, string expectedToken)
     {
@@ -2660,15 +2476,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// PURE: why a bearer check refused, in the operator's terms — three states, not two (#2479).
-    ///
-    /// <para><see cref="ExtractBearerToken"/> answers null for BOTH "no header" and "a header that is not a
-    /// well-formed Bearer", so a refusal line built on it alone tells an operator nothing was presented
-    /// while their client is sending <c>Authorization: Basic …</c> every second. Those are different
-    /// faults with different fixes — one client has no token configured, the other has it configured
-    /// wrong — and telling them apart is the reason this line exists.</para>
-    ///
-    /// <para>Says nothing about the token's value, and cannot: it reads only the header's SHAPE.</para>
+    /// PURE: why a bearer check refused (#2479). <see cref="ExtractBearerToken"/> answers null for both "no header" and "a header that
+    /// is not a well-formed Bearer", and the two faults need different fixes. Reads only the header's SHAPE.
     /// </summary>
     internal static string DescribeBearerRefusal(string? authorizationHeaderValue)
     {
@@ -2687,12 +2496,8 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// PURE severity map for a <see cref="ResolveMcpBind"/> reason (Round-4 #7): the fail-closed degrades
-    /// (<see cref="McpBindReason.ListenInvalid"/>/<see cref="McpBindReason.TokenMissing"/>/
-    /// <see cref="McpBindReason.AllowFromInvalid"/>/<see cref="McpBindReason.DedicatedLoginRequired"/>/<see cref="McpBindReason.OwnerUserUnknown"/>) are
-    /// <see cref="LogLevel.Critical"/>, and the non-degrade reasons (<see cref="McpBindReason.NetworkExposed"/>/<see cref="McpBindReason.LoopbackByDefault"/>)
-    /// are silent (null). <see cref="LogBindReason"/> drives its emit level off this, so the level and the
-    /// message can never diverge.
+    /// PURE severity map for a <see cref="ResolveMcpBind"/> reason: the fail-closed degrades are <see cref="LogLevel.Critical"/>,
+    /// NetworkExposed and LoopbackByDefault are silent (null). <see cref="LogBindReason"/> emits off this.
     /// </summary>
     internal static LogLevel? MapBindReasonSeverity(McpBindReason reason)
         => DarlingHostBinding.MapBindReasonSeverity((DarlingHostBinding.BindReason)(int)reason);
@@ -2788,12 +2593,8 @@ public sealed class DarlingMcpHostService : BackgroundService
             McpFirewallRuleName(port), port, exposed, cidr, _lastFirewallRule, _lastFirewallVerdict, _logger, cancellationToken);
 
     /// <summary>
-    /// Managed mode's first-boot race, handled: the dedicated <c>mcp</c>-role credential appears only after
-    /// the worker's initdb + migration + role provisioning finish (LATER than the owner credential), so poll
-    /// up to ~5 minutes (60 × 5s) instead of racing it, then stand down with a pointer at the worker log —
-    /// fail-closed (MCP just does not start; it self-heals on the next restart once the credential exists).
-    /// The 5-minute budget tolerates a cold first boot (unpack + initdb + start + migrate + provision) that
-    /// can exceed the owner credential's shorter window (Round-4 #8).
+    /// Managed mode's first-boot race: the <c>mcp</c>-role credential appears only after the worker's initdb, migration and role
+    /// provisioning. Polls up to ~5 minutes, then stands down with a pointer at the worker log and self-heals on the next restart.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task<string?> WaitForManagedConnectionStringAsync(PostgresConfig config, CancellationToken stoppingToken)

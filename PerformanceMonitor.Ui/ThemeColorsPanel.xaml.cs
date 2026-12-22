@@ -18,27 +18,9 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The Colors section of the Settings window (#3577, arm B): the twelve adjustable palette colors of the
-/// theme currently applied, each with a swatch, its hex, a picker and the measured WCAG contrast ratio
-/// against the surface it renders on; Apply, Reset to default and Open file underneath.
-///
-/// <para><b>It edits the CURRENT theme.</b> The theme combo beside it live-previews a theme through
-/// <see cref="ThemeManager.Apply"/>, and this control follows <see cref="ThemeManager.ThemeChanged"/>, so
-/// picking Cool Breeze in the combo turns these into Cool Breeze's rows. Overrides are stored per theme
-/// (the base palettes differ), so that is the only sensible thing for the rows to mean.</para>
-///
-/// <para><b>Nothing is applied until Apply.</b> Typing a hex or moving a slider updates the row's swatch
-/// and every readout that depends on it — a new page background re-measures every text and status row —
-/// but the app keeps its current colors until the button, because each Apply is a regeneration of the
-/// theme dictionary and the operator should choose when that happens. Apply writes the file and
-/// re-applies live; Reset removes this theme's block and re-applies; Open file hands the JSON to the
-/// shell's editor, and <see cref="ThemeManager.WatchOverridesFile"/> applies whatever is saved there.</para>
-///
-/// <para><b>The readout warns and never refuses.</b> A ratio under 4.5:1 is shown in amber (3–4.5) or red
-/// (under 3) with a one-line note beneath the rows, and Apply still works. The operator asked for the
-/// ability to maintain their own colors; an app that overrules them on a threshold it measured is not
-/// giving them that. A value that is not a color at all is the one thing Apply declines, because there is
-/// nothing to apply.</para>
+/// The Settings window's Colors section (#3577): the current theme's adjustable colors with contrast ratios. Overrides are per theme.
+/// <para>Nothing applies until Apply, because each Apply regenerates the theme dictionary. Open file edits are applied by
+/// <see cref="ThemeManager.WatchOverridesFile"/>. A low contrast ratio only warns: just a value that is not a color is declined.</para>
 /// </summary>
 public partial class ThemeColorsPanel : UserControl
 {

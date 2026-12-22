@@ -15,11 +15,10 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The values the Daily Summary range statement binds beyond <c>$1</c> to <c>$8</c>. <see cref="RawFloor"/> is <c>$9</c> (#11482), the day the raw tail
-/// starts at (NULL when the rollup holds nothing for the server, so the statement falls back to the window start), and <see cref="ReadBoundary"/> is
-/// <c>$10</c>, the stored-count read boundary. <see cref="WaitRunLo"/> and <see cref="WaitRunHi"/> are <c>$11</c> and <c>$12</c> (#11722), the longest run
-/// of whole days <c>collect.wait_stats_daily</c> holds in the window as <c>[lo, hi)</c>, and <see cref="QueryRunLo"/> and <see cref="QueryRunHi"/> are
-/// <c>$13</c> and <c>$14</c>, the same for the stitched daily query stats rollups. A run that is empty reads as <c>lo = hi =</c> the window start.
+/// The values the Daily Summary range statement binds beyond <c>$1</c> to <c>$8</c>: <c>$9</c> <see cref="RawFloor"/> (#11482, NULL when
+/// the rollup holds nothing for the server), <c>$10</c> <see cref="ReadBoundary"/>, <c>$11</c> and <c>$12</c> the longest run of whole days
+/// <c>collect.wait_stats_daily</c> holds in the window as <c>[lo, hi)</c> (#11722), <c>$13</c> and <c>$14</c> the same for the stitched
+/// daily query stats rollups. An empty run reads as <c>lo = hi =</c> the window start.
 /// </summary>
 public readonly record struct DailySummaryRangeBounds(
     DateTime? RawFloor,
@@ -30,13 +29,12 @@ public readonly record struct DailySummaryRangeBounds(
     DateTime? QueryRunHi = null);
 
 /// <summary>
-/// The Daily Summary range statement with its bound floor, boundary and runs, and the one-row read that gives the values (#11482, #11722). See
-/// <see cref="DailySummarySql.RangeReadFor"/> for why the values are bound.
-///
-/// <para><b>How a caller binds.</b> After <see cref="CollectionLogDaily.BeginReadAsync"/> and <see cref="CollectionLogDaily.ReadRunAsync"/>, a caller runs
-/// <see cref="ReadBoundsAsync"/> on the same connection and transaction with the statement text it is about to run (the master-scoped form of <see cref="Sql"/>
-/// carries the same parameters) and the window it binds as <c>$2</c> and <c>$3</c>, then <see cref="CollectionLogDaily.BindRun"/> and <see cref="Bind"/> in
-/// that order. Both calls decide from the statement text, so the raw tier and the routes that name none of <c>$9</c> to <c>$14</c> bind nothing and read nothing.</para>
+/// The Daily Summary range statement with its bound floor, boundary and runs, and the one-row read that gives the values (#11482,
+/// #11722). See <see cref="DailySummarySql.RangeReadFor"/> for why the values are bound.
+/// <para>A caller runs <see cref="ReadBoundsAsync"/> after <see cref="CollectionLogDaily.BeginReadAsync"/> and
+/// <see cref="CollectionLogDaily.ReadRunAsync"/> on the same connection and transaction, then <see cref="CollectionLogDaily.BindRun"/> and
+/// <see cref="Bind"/> in that order. Both decide from the statement text, so a route that names none of <c>$9</c> to <c>$14</c> binds
+/// and reads nothing.</para>
 /// </summary>
 public sealed record DailySummaryRangeRead(string Sql, string? BoundsSql)
 {
@@ -71,9 +69,8 @@ public sealed record DailySummaryRangeRead(string Sql, string? BoundsSql)
     }
 
     /// <summary>
-    /// Reads the values for <paramref name="serverId"/> over <c>[startUtc, endUtc)</c>, the window the caller binds as <c>$2</c> and <c>$3</c>, on
-    /// <paramref name="connection"/> and <paramref name="transaction"/>, the transaction the statement runs in, so the floor and the runs see the statement's
-    /// snapshot and the boundary the statement's <c>now()</c>. Returns an empty value, with no read, when <paramref name="sql"/> names none of them.
+    /// Reads the values for <paramref name="serverId"/> over <c>[startUtc, endUtc)</c> on the statement's <paramref name="transaction"/>, so
+    /// the floor and the runs see its snapshot and <c>now()</c>. Returns an empty value, with no read, when <paramref name="sql"/> names none.
     /// </summary>
     public async Task<DailySummaryRangeBounds> ReadBoundsAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -97,9 +94,8 @@ public sealed record DailySummaryRangeRead(string Sql, string? BoundsSql)
     }
 
     /// <summary>
-    /// Binds <c>$9</c> to the highest of <c>$9</c> to <c>$14</c> that <paramref name="sql"/> names, after <c>$8</c>, so the statement's parameters stay numbered
-    /// without a gap. Binds nothing when <paramref name="sql"/> names none, so the statement's parameters stay exactly as many as it reads. A run the text names
-    /// and <paramref name="bounds"/> does not hold is refused: a NULL end would read no row at all.
+    /// Binds <c>$9</c> up to the highest of <c>$9</c> to <c>$14</c> that <paramref name="sql"/> names, so the numbering has no gap. A run the
+    /// text names and <paramref name="bounds"/> does not hold is refused, because a NULL end would read no row at all.
     /// </summary>
     public static void Bind(NpgsqlParameterCollection parameters, string sql, DailySummaryRangeBounds bounds)
     {

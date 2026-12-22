@@ -25,34 +25,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service-flags write (#6393): <c>update_service_flags</c> sets plan capture, Query Store backfill, the Query Store text budget,
-/// the concurrent server sweeps and the Query Store fetch top N on the single <c>config.config_service</c> row, the five flags the
-/// Viewer's Settings window saves through <c>ViewerDataService.UpdateServiceFlagsAsync</c>, (#8978) the two trigram text index
-/// options, and (#9638) the three darling.json seeds that the Viewer's Settings window also saves: the plan content retention days, the
-/// compose statement timeout and the plan XML compression mode. Served under <c>mcp.allowWrites</c> and never offered to an investigation agent
+/// #6393: <c>update_service_flags</c> writes the single <c>config.config_service</c> row the Viewer's Settings window
+/// saves. Served under <c>mcp.allowWrites</c>, never to an investigation agent
 /// (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
-///
-/// <para><b>The trigram index options are tri-state.</b> <c>query_text_trigram_index_enabled</c> and
-/// <c>query_store_text_trigram_index_enabled</c> are NULL until written, and NULL means darling.json's
-/// <c>queryTextTrigramIndexEnabled</c> / <c>queryStoreTextTrigramIndexEnabled</c> governs. A value written here wins over the file, and
-/// <c>reset_to_file</c> clears it back to NULL. The index pass reads the resolved value at every pass, so a change needs no restart.</para>
-///
-/// <para><b>The three #9638 values.</b> The retention days are read from the held config at each daily or manual purge, so the
-/// next purge honours a change. The compression mode is a live provider on the plan writer, so the next plan written uses it:
-/// plans already stored keep the format they were written in, and every plan reader takes text first and gzip second per row, so
-/// a change never strands an old plan. The statement timeout lives on the database roles, so it needs the service to re-apply it
-/// (it does, on the next sweep, where it provisioned the roles) and a role's new value reaches that role's next session. The
-/// answer says so when the timeout changed.</para>
-///
-/// <para><b>What is deliberately not settable.</b> The MCP on/off flag and port, the web on/off flag and port, and <c>paused</c>. The
-/// tool has no argument for them and the <c>mcp</c> role's column grant covers none of them: turning MCP off from MCP would lock the
-/// admin out of the only channel that could turn it back on, a port change would drop the connection the call arrived on, and
-/// pausing is already a queued command (<c>pause_collection</c>).</para>
-///
-/// <para><b>One validation.</b> The three numeric ranges are <see cref="ServiceFlagLimits"/>, the same class the Settings window
-/// asks, so the two callers refuse the same values. A refusal names the argument and the range and writes nothing. The write is one
-/// <c>UPDATE</c> with <c>COALESCE(argument, stored value)</c> per column, so an omitted argument keeps what is stored, and the
-/// <c>config_service</c> self-bump trigger moves <c>config_version</c> so the running service reloads on its next sweep.</para>
+/// <para>The trigram index options (#8978) are tri-state: NULL means darling.json governs, <c>reset_to_file</c> clears to
+/// NULL.</para>
+/// <para>Plan-content retention, plan XML compression mode and compose statement timeout (#9638): stored plans keep their
+/// format (readers take text first, gzip second). The timeout lives on the database roles, re-applied next sweep.</para>
+/// <para>MCP and web on/off and ports, and <c>paused</c>, are not settable: it would lock the admin out, drop the call's
+/// own connection, or duplicate <c>pause_collection</c>.</para>
+/// <para>Ranges are <see cref="ServiceFlagLimits"/>, shared with Settings. One <c>UPDATE</c> with <c>COALESCE</c> per
+/// column, and the <c>config_service</c> trigger moves <c>config_version</c> so the service reloads.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServiceFlagTools
@@ -63,11 +46,8 @@ public sealed class DarlingMcpServiceFlagTools
     /// <summary>The number of values <see cref="Flags"/> reads from each half of the RETURNING list.</summary>
     private const int FlagCount = 10;
 
-    /// <summary>The old and the new value of each of the ten flags, in one statement: the CTE reads the row the UPDATE then changes.
-    /// $1 capture_plans, $2 query_store_backfill_enabled, $3 query_store_text_budget_mb, $4 max_concurrent_sweeps,
-    /// $5 query_store_fetch_top_n, $6 query_text_trigram_index_enabled, $7 query_store_text_trigram_index_enabled; a NULL parameter
-    /// keeps the stored value. $8 and $9 (#8978) clear the two trigram index options to NULL, so darling.json governs them again.
-    /// $10 plan_content_retention_days, $11 compose_statement_timeout_seconds, $12 plan_xml_compression (#9638), a NULL parameter keeps the stored value.
+    /// <summary>The old and new value of each flag in one statement: the CTE reads the row the UPDATE then changes.
+    /// A NULL parameter keeps the stored value. $8 and $9 (#8978) clear the two trigram options to NULL.
     /// Zero rows when the store has not seeded the row.</summary>
     internal const string UpdateSql = @"
 WITH old AS (

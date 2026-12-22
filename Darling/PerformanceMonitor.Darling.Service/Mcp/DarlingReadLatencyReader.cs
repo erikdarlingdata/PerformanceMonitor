@@ -16,38 +16,17 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read for <c>get_read_latency</c> (#4442 scope 2) — "what's really slow", answered from the hourly
-/// histograms <see cref="ReadLatencyAccumulator"/> flushes into <c>collect.read_latency</c>, the same
-/// <c>collector_cost</c> shape <see cref="DarlingCollectorCostReader"/> reads, applied to <c>/api/read/*</c>
-/// and composed-panel reads instead of collector runs.
-///
-/// <para>Two separate aggregations, deliberately not one pass over an exploded row set: <c>totals</c> sums
-/// <c>run_count</c>/<c>total_ms</c>/<c>max_ms</c>/the timeout count straight off <c>collect.read_latency</c>,
-/// and <c>buckets</c> separately explodes <c>bucket_counts</c> with <c>unnest(...) WITH ORDINALITY</c> to sum
-/// it ELEMENT-WISE (grouped by ordinal position, then re-collected with <c>array_agg(... ORDER BY ord)</c>).
-/// Summing <c>run_count</c> off the exploded rows would multiply every row by its own bucket-array length —
-/// the reason this is two joined CTEs and not one <c>GROUP BY</c> over <c>unnest</c>'s output.
-/// <see cref="ReadLatencyPercentiles.FromBuckets"/> then answers p50/p95/p99 from the SUMMED histogram — never
-/// per-hour, because a percentile computed once per hour and averaged is not the window's percentile.
-/// <c>bucket_counts</c> is a fixed-length array for every row (<see cref="ReadLatencyAccumulator.BucketUpperBoundsMs"/>'s
-/// contract), so the element-wise sum is always summing arrays of the same length regardless of which release
-/// wrote which row.</para>
-///
-/// <para>Timeouts are counted separately (<c>run_count</c> summed WHERE <c>outcome = 'timeout'</c>, the exact
-/// lowercase spelling <see cref="ReadLatencyAccumulator.FlushAsync"/> writes) rather than folded into the
-/// outcome-blind row: a route's overall latency and its timeout rate are two different questions. The bucket
-/// histogram itself is summed across every outcome of a read that ran (ok, timeout, error, limit alike) because a timed-out
-/// or errored read still took real wall-clock time and belongs in the same "how long did this route take"
-/// picture — <c>get_read_latency</c>'s note says so.</para>
-///
-/// <para>#5506 part 3: the rows that are not a read running are kept OUT of <c>run_count</c>, the histogram,
-/// <c>total_ms</c>, <c>max_ms</c>, <c>max_in_flight</c> and <c>wait_total_ms</c> (<see cref="NonRunOutcomes"/>):
-/// <c>queue_wait</c> (one per read that waited for a long-read slot, its elapsed being that wait), <c>busy</c> (a
-/// refused read), <c>cache_hit</c> (an answer from memory) and <c>cancelled</c> (a caller that left). They are counted
-/// on their own instead: <c>queued</c> and <c>queue_wait_ms</c> are the queue_wait rows' run count and summed
-/// elapsed, <c>queue_wait_p95_ms</c> comes from their own summed histogram, <c>rejected</c> is the busy rows' run count
-/// and <c>cache_hits</c> the cache_hit rows'. A cache miss is a read that ran, so it is never stored as its own row.
-/// A (surface, route, band) that only has such rows still returns, with a run count of zero.</para>
+/// The read for <c>get_read_latency</c> (#4442): the hourly histograms <see cref="ReadLatencyAccumulator"/> flushes into
+/// <c>collect.read_latency</c>, for <c>/api/read/*</c> and composed-panel reads.
+/// <para>Totals and histogram buckets aggregate separately, because summing <c>run_count</c> over unnested buckets would
+/// multiply it by the array length. Percentiles come from the summed histogram, as an average of hourly percentiles is not
+/// the window's percentile.</para>
+/// <para>Timeouts (<c>outcome = 'timeout'</c>) are counted separately. The histogram sums every outcome of a read that ran
+/// (ok, timeout, error, limit).</para>
+/// <para>#5506: rows that are not a read running (<see cref="NonRunOutcomes"/>: <c>queue_wait</c> for a long-read slot,
+/// refused <c>busy</c>, <c>cache_hit</c>, <c>cancelled</c>) stay out of the run counts, histogram, times and in-flight figures.
+/// queue_wait, busy and cache_hit rows count in the queued, rejected and cache_hits figures, queue waits with their own histogram. A cache miss is
+/// a read that ran, with no row of its own. A (surface, route, band) with only such rows still returns, with a run count of zero.</para>
 /// </summary>
 internal static class DarlingReadLatencyReader
 {
@@ -103,12 +82,13 @@ internal static class DarlingReadLatencyReader
     public const int MaxProcessStarts = 20;
 
     /// <summary>The distinct service process start instants that wrote a bucket in the window, newest first, at most
-    /// <see cref="MaxProcessStarts"/> (#9434). A caller cannot learn the instant to pass as <c>split_at</c> from a log line, because a
-    /// process start is taken a few seconds before or after any instant the caller can see, so the answer lists the exact stored values.
-    /// Buckets stored before V315 have no start and are left out. The window is the whole store window, not the surface or route
-    /// filter: a start is a fact about the service, and a build that never read one route is still a build to split on.</summary>
+    /// <see cref="MaxProcessStarts"/> (#9434). A caller cannot learn the <c>split_at</c> instant from a log line, because a process start is taken
+    /// a few seconds before or after any instant the caller sees, so the answer lists the exact stored values. Buckets with no start (stored before V315)
+    /// are left out. The window is the whole store window, not the surface or route filter, since a start is a fact about the service.
+    /// The running process's own start (<paramref name="runningProcessStartUtc"/>) is listed too when inside the window, because it writes its first bucket
+    /// only at the next hourly flush (#11971). A stored row holding the same instant to the millisecond is listed once.</summary>
     public static async Task<List<DateTime>> GetProcessStartsAsync(
-        NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, DateTime sinceUtc, DateTime runningProcessStartUtc, CancellationToken cancellationToken = default)
     {
         var starts = new List<DateTime>();
         await using var command = postgres.CreateCommand(
@@ -119,6 +99,17 @@ internal static class DarlingReadLatencyReader
         while (await reader.ReadAsync(cancellationToken))
         {
             starts.Add(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc));
+        }
+
+        var running = DateTime.SpecifyKind(runningProcessStartUtc, DateTimeKind.Utc);
+        if (running >= sinceUtc && !starts.Contains(running))
+        {
+            starts.Add(running);
+            starts.Sort((x, y) => y.CompareTo(x));
+            if (starts.Count > MaxProcessStarts)
+            {
+                starts.RemoveRange(MaxProcessStarts, starts.Count - MaxProcessStarts);
+            }
         }
 
         return starts;

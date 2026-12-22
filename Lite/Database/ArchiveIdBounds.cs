@@ -21,15 +21,11 @@ namespace PerformanceMonitorLite.Database;
 internal readonly record struct IdRange(long Min, long Max);
 
 /// <summary>
-/// The <c>collection_id</c> range of every row group of an archive file, read from the Parquet footer alone (#11672), and the pick of the
-/// files that can hold a given set of ids. A row with id x lies in a row group whose range holds x, so a file with no row group whose range
-/// holds any id of a set has no row of the set. A row group without statistics, a file whose footer could not be read, and a file that
-/// reports no row group can hold any id, so they keep their file: the pick never drops a file it cannot rule out.
-/// <para>
-/// The ranges are read once per file stamp (path, length and last write) and kept for the process, so a file rewritten under the same path
-/// is read again. They are read on a connection and under a read lock of their own, before any long hold of a read opens, as the archive
-/// file listing is taken before the holds.
-/// </para>
+/// The <c>collection_id</c> range of each row group of an archive file, from the Parquet footer alone (#11672), and the
+/// pick of files that can hold given ids. A row group without statistics, an unreadable footer and a file with no row
+/// group can hold any id, so they are kept.
+/// <para>Read once per file stamp (path, length, last write), on their own connection and read lock, before a read's long
+/// hold. <see cref="WarmAsync"/> reads them ahead of the first compare (#12229).</para>
 /// </summary>
 internal static class ArchiveIdBounds
 {
@@ -58,14 +54,15 @@ internal static class ArchiveIdBounds
     }
 
     /// <summary>
-    /// Reads the footer ranges of every file in <paramref name="files"/> that has none kept for its stamp, on one connection under one
-    /// read lock, and keeps them. A footer that cannot be read is logged and leaves its file with no ranges, which the pick keeps. Call it
-    /// holding no store lock. Only a cancellation ends the call with an exception.
+    /// Reads the footer ranges of every file in <paramref name="files"/> with none kept for its stamp, on one connection under one
+    /// read lock. A footer that cannot be read is logged and leaves its file with no ranges, which the pick keeps. Call it holding no
+    /// store lock. Only a cancellation throws. Returns how many footers it read (#12229), 0 when every file had its ranges.
     /// </summary>
-    internal static async Task ReadMissingAsync(DuckDbInitializer duckDb, IReadOnlyList<ArchiveFileStamp> files, CancellationToken cancellationToken)
+    internal static async Task<int> ReadMissingAsync(DuckDbInitializer duckDb, IReadOnlyList<ArchiveFileStamp> files, CancellationToken cancellationToken)
     {
         var missing = files.Where(f => !IsKept(f)).ToList();
-        if (missing.Count == 0) return;
+        if (missing.Count == 0) return 0;
+        var read = 0;
         try
         {
             using var readLock = duckDb.AcquireReadLock(cancellationToken);
@@ -77,6 +74,7 @@ internal static class ArchiveIdBounds
                 try
                 {
                     Keep(file, await ReadFooterAsync(connection, file.Path, cancellationToken));
+                    read++;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -88,6 +86,65 @@ internal static class ArchiveIdBounds
         {
             AppLogger.Warn("ArchiveIdBounds", $"Could not read the archive footers ({ex.GetType().Name}: {ex.Message}); the files are read whole");
         }
+
+        return read;
+    }
+
+    /// <summary>
+    /// #12229: reads footer ranges of <paramref name="table"/>'s archive files for a read from <paramref name="floorUtc"/>
+    /// (<see cref="DuckDbInitializer.ArchiveFilesPickedAt"/>). One file at a time on a private in-memory connection, under one
+    /// <paramref name="limiter"/> slot (shared archive limiter by default) and the store read lock for that file only, so a
+    /// writer waits for one footer at most. An unreadable footer is logged and skipped, a cancellation ends quietly.
+    /// Call it holding no store lock. Returns footers read.
+    /// </summary>
+    internal static async Task<int> WarmAsync(
+        DuckDbInitializer duckDb, string table, DateTime floorUtc, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null)
+    {
+        var missing = (duckDb.ArchiveFilesPickedAt(table, floorUtc) ?? []).Where(f => !IsKept(f)).ToList();
+        if (missing.Count == 0) return 0;
+        var read = 0;
+        try
+        {
+            using var connection = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+            await connection.OpenAsync(cancellationToken);
+            foreach (var file in missing)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken);
+                    /* The slot first, then the store's read lock, as every archive read takes them. The lock is thread-affine, so the delegate
+                       is synchronous: it blocks its pool thread until the footer is read and releases the lock on that same thread. The hold
+                       ends before the yield below so a waiting writer gets in. */
+                    var readIt = await Task.Run(
+                        () =>
+                        {
+                            using var readLock = duckDb.AcquireReadLock(cancellationToken);
+                            if (IsKept(file)) return false;
+                            Keep(file, ReadFooterAsync(connection, file.Path, cancellationToken).GetAwaiter().GetResult());
+                            return true;
+                        },
+                        cancellationToken);
+                    if (readIt) read++;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    AppLogger.Warn("ArchiveIdBounds", $"Could not read the footer of {file.Name} ({ex.GetType().Name}: {ex.Message}); the file is read whole");
+                }
+
+                await Task.Yield();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            /* A stop or a fired token: the compare reads the footers it needs itself. */
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("ArchiveIdBounds", $"Could not read the archive footers ({ex.GetType().Name}: {ex.Message}); the files are read whole");
+        }
+
+        return read;
     }
 
     /// <summary>The ranges of <paramref name="path"/>'s row groups, in row group order: <c>parquet_metadata</c> reads the footer, no data page.</summary>
@@ -114,9 +171,8 @@ internal static class ArchiveIdBounds
             : null;
 
     /// <summary>
-    /// The files of <paramref name="files"/> that can hold a row whose id is in <paramref name="sortedIds"/> (ascending, distinct), in
-    /// their order: those with a row group whose range holds an id, those with a row group of no statistics, and those with no ranges kept.
-    /// No ids keep no file.
+    /// The files of <paramref name="files"/> that can hold a row whose id is in <paramref name="sortedIds"/> (ascending, distinct),
+    /// in their order: those with a row group whose range holds an id, with a row group of no statistics, or with no ranges kept.
     /// </summary>
     internal static List<ArchiveFileStamp> FilesHoldingAny(IReadOnlyList<ArchiveFileStamp> files, IReadOnlyList<long> sortedIds) =>
         FilesHoldingAny(files, sortedIds, KeptGroups);

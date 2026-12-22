@@ -23,30 +23,15 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's record of each upgrade run (#9432): one row in <c>collect.upgrade_runs</c> per run id, so a service start that
-/// looks wrong can be read next to the upgrade that came before it.
-///
-/// <para><b>The upgrade script never opens a connection.</b> <c>upgrade-darling.ps1</c> has no PostgreSQL driver and the store
-/// can be down in the middle of an upgrade. It writes <see cref="FileName"/> beside the install instead: at the start of the run
-/// with state <c>in_progress</c>, again at the end with the result (<c>succeeded</c> or <c>failed</c>), and a later
-/// <c>-MarkVerified</c> run sets <c>verified</c>. Each write replaces the whole file through a temp file and a move. The file
-/// holds no secret.</para>
-///
-/// <para><b>The service records the file</b> (<see cref="UpgradeRunPickup"/>) at its start after the migrations and again on the
-/// five-minute store-side pass. The upgrade restarts the service before the script ends, so the end state and the verified state
-/// are only ever seen by a pass. One row per run id: <c>in_progress</c>, the result and <c>verified</c> land on the same row.</para>
-///
-/// <para><b>A rollback is a run of its own</b> (#9821). <c>upgrade-darling.sh --rollback</c> writes a file with a new run id into the
-/// folder of the build it puts back, with the states and fields of an upgrade: <c>target_build</c> is the build that is back and
-/// <c>rollback_folder</c> is the folder that holds the build it replaced. It is a second row, and the newest row names the build that runs.</para>
-///
-/// <para><b>A rollback closes the run it steps back from</b> (#9940). The build the rollback replaces goes to another folder with its
-/// <see cref="UpgradeRunPickup.FileName"/>, so no pass reads that file again. The rollback's file names that run (<c>stepped_back_run_id</c>) and
-/// what its file last said (<c>stepped_back_state</c>, <c>stepped_back_ended_utc</c>, <c>stepped_back_exit_code</c>). The build that stores the
-/// rollback's row closes the named row when it is still <c>in_progress</c>: with <c>succeeded</c> or <c>failed</c> and the file's end time, or
-/// with <see cref="SteppedBack"/> and the rollback's start time when the file never said how the run ended. A row in any other state stays as it is.
-/// An upgrade's file does the same for the run whose file it found in the install folder (#10057): an upgrade less than 5 minutes after a rollback,
-/// or after an earlier upgrade, moves that folder before any pass read how the run ended. The fields and the close are the same.</para>
+/// The store's record of each upgrade run (#9432): one row in <c>collect.upgrade_runs</c> per run id.
+/// <para>The upgrade script has no PostgreSQL driver and the store can be down, so it writes <see cref="FileName"/> beside the
+/// install, through a temp file and a move, with no secret. The service records it (<see cref="UpgradeRunPickup"/>) at start
+/// after the migrations and on the five-minute pass.</para>
+/// <para>A rollback is a run of its own (#9821): <c>target_build</c> is the restored build, <c>rollback_folder</c> holds the
+/// replaced one, and the newest row names the running build.</para>
+/// <para>A rollback closes the run it steps back from, whose file no pass reads again (#9940): the build that stores its row
+/// closes the named row if still <c>in_progress</c>, with the file's outcome or <see cref="SteppedBack"/>. An upgrade's file
+/// does the same for the run whose file it found in the install folder (#10057).</para>
 /// </summary>
 public static class UpgradeRuns
 {
@@ -98,14 +83,11 @@ CREATE TABLE IF NOT EXISTS collect.upgrade_runs
 CREATE INDEX IF NOT EXISTS idx_upgrade_runs_started
     ON collect.upgrade_runs(started_at);";
 
-    /// <summary>One row per run id: a second pickup of the same run updates the row, it never adds one. <c>recorded_at</c> keeps the
-    /// first time the service saw the run. A row never steps back: the update runs only when the file's state is at least as far along
-    /// as the stored one (in_progress, then succeeded or failed, then verified), so an older copy of the run's file, put back from a
-    /// rollback backup, cannot move a failed or verified row to in_progress. A file that matches the stored row in every column the update
-    /// sets writes nothing, so <c>updated_at</c> is the time the row last changed and a finished run's file that waits for its removal does
-    /// not rewrite the row on each pass (#9852). The statement returns one word that keeps the three apart: <see cref="Written"/> for an
-    /// insert or an update, <see cref="Unchanged"/> for a file that is current and equal to the row, <see cref="Stale"/> for a file behind
-    /// the row. The skipped update returns no row of its own, so the word comes from reading the stored state as the statement began.</summary>
+    /// <summary>One row per run id, <c>recorded_at</c> keeps the first sight. The update runs only when the file's state is at least
+    /// as far along as the stored one (in_progress, then succeeded or failed, then verified), so a stale file from a rollback backup
+    /// cannot move a failed or verified row back. A file equal to the row writes nothing (#9852).
+    /// Returns <see cref="Written"/>, <see cref="Unchanged"/> or <see cref="Stale"/>: a skipped update returns no row, so the word
+    /// comes from the state read as the statement began.</summary>
     public const string UpsertSql = @"
 WITH written AS
 (
@@ -150,9 +132,9 @@ END";
     public const string Stale = "stale";
 
     /// <summary>
-    /// Closes the run a rollback stepped back from (#9940): only a row still <c>in_progress</c> matches, so a row that already has its end, and a
-    /// second pass over the same rollback file, write nothing. $1 the run id, $2 the state, $3 the end (never before the row's start), $4 the exit
-    /// code and null to keep the row's, $5 the time of the write.
+    /// Closes the run a rollback stepped back from (#9940): only a row still <c>in_progress</c> matches, so a closed row and
+    /// a second pass over the same rollback file write nothing. $1 the run id, $2 the state, $3 the end (never before the
+    /// row's start), $4 the exit code and null to keep the row's, $5 the time of the write.
     /// </summary>
     public const string CloseSteppedBackSql = @"
 UPDATE collect.upgrade_runs
@@ -164,10 +146,10 @@ WHERE run_id = $1
 AND   state = 'in_progress'";
 
     /// <summary>
-    /// What the row of a stepped-back run is closed with (#9940). The run's own file is the better witness: when it said <see cref="Succeeded"/> or
-    /// <see cref="Failed"/>, the row gets that state, the file's end time and its exit code. A file that said anything else, or that the rollback could
-    /// not read, gives <see cref="SteppedBack"/> with the rollback's start as the end and no exit code, because that start is the first moment the run
-    /// is known to be over. A final state with no end time in the file takes the rollback's start too.
+    /// What the row of a stepped-back run is closed with (#9940). When the run's own file said <see cref="Succeeded"/> or
+    /// <see cref="Failed"/>, the row gets that state, the file's end time and exit code. Anything else, or an unreadable
+    /// file, gives <see cref="SteppedBack"/> with the rollback's start as the end and no exit code, because that start is
+    /// the first moment the run is known to be over. A final state with no end time takes the rollback's start too.
     /// </summary>
     public static (string State, DateTime EndedUtc, int? ExitCode) SteppedBackClose(UpgradeRunSteppedBack steppedBack, DateTime rollbackStartedUtc)
     {
@@ -188,9 +170,9 @@ DELETE FROM collect.upgrade_runs WHERE started_at < $1";
     public const string Superseded = "superseded";
 
     /// <summary>
-    /// How long a run stored as <see cref="InProgress"/> keeps reading as in progress after the service starts on its target build (#9902). The upgrade restarts the service before the
-    /// script ends, so the script's last write is recorded by a store-side pass that follows the new build's start: three five-minute passes cover it. A run with a newer run needs no wait,
-    /// because the older script is no longer the one running.
+    /// How long a run stored as <see cref="InProgress"/> keeps reading as in progress after the service starts on its target
+    /// build (#9902). The upgrade restarts the service before the script ends, so the script's last write arrives on a
+    /// store-side pass after the new build's start: three five-minute passes cover it. A run with a newer run needs no wait.
     /// </summary>
     public static readonly TimeSpan MidUpgradeGrace = TimeSpan.FromMinutes(15);
 
@@ -201,10 +183,9 @@ DELETE FROM collect.upgrade_runs WHERE started_at < $1";
     public const string ExistsSql = "SELECT to_regclass('collect.upgrade_runs') IS NOT NULL";
 
     /// <summary>
-    /// The runs, newest first, each with the two facts the derived state needs (#9902), read over every start and every run the store holds and not over one page of starts.
-    /// The first is when the service first started on the run's target build after the run began (null when it has not). Only a run the store holds as <c>in_progress</c> gets the
-    /// two, because no other state is derived. A build string is cut at its <c>+</c> (the commit suffix the Windows script's file version can carry and
-    /// <c>service_starts.product_version</c> never does) before the two are compared. $1 the most runs.
+    /// The runs, newest first, with the facts <see cref="DerivedState"/> needs (#9902). Only a stored <c>in_progress</c> run gets
+    /// its first service start on the target build. Build strings are cut at <c>+</c>, a commit suffix
+    /// <c>service_starts.product_version</c> never carries. $1 the most runs.
     /// </summary>
     public const string SelectReadSql = @"
 SELECT r.run_id, r.state, r.target_build, r.started_at, r.ended_at,
@@ -219,15 +200,13 @@ ORDER BY r.started_at DESC, r.run_id
 LIMIT $1;";
 
     /// <summary>
-    /// The state a read reports for a run (#9902), judged at <paramref name="nowUtc"/>. The stored row keeps what the file said, so a run whose last write never landed (the script stopped,
-    /// the host restarted in the middle of the run) stays <see cref="InProgress"/> there. With a newer run, the read reports it as <see cref="EndedWithoutResult"/> when the service started on
-    /// the run's target build after the run began (the stronger statement, because a start on the target build shows the run reached its build) and as <see cref="Superseded"/> otherwise,
-    /// with no wait, because a newer run means the older script is no longer the one running. With no newer run, the run keeps reading <see cref="InProgress"/> until the first start on its
-    /// target build is <see cref="MidUpgradeGrace"/> old, because the script's last write can still be on its way, and reads <see cref="EndedWithoutResult"/> from then on. A run with no start
-    /// on its target build and no newer run is still in progress. Every other stored state is reported as it is.
+    /// The state a read reports for a run (#9902). A run whose last write never landed stays <see cref="InProgress"/> in the row.
+    /// With a newer run it reads <see cref="EndedWithoutResult"/> if the service started on its target build, else
+    /// <see cref="Superseded"/>. With none it reads <see cref="InProgress"/> until that first start is
+    /// <see cref="MidUpgradeGrace"/> old (the script's last write may still arrive), then <see cref="EndedWithoutResult"/>.
     /// </summary>
     /// <param name="recordedState">The state the store holds.</param>
-    /// <param name="firstStartOnTargetUtc">When the service first started on the run's target build after the run began, or null when it has not.</param>
+    /// <param name="firstStartOnTargetUtc">When the service first started on the run's target build after the run began, or null.</param>
     /// <param name="newerRunExists">Whether a run began after this one.</param>
     /// <param name="nowUtc">The instant the read is judged at.</param>
     public static string DerivedState(string recordedState, DateTime? firstStartOnTargetUtc, bool newerRunExists, DateTime nowUtc)
@@ -356,9 +335,8 @@ public enum UpgradeRunPickupOutcome
 public readonly record struct UpgradeRunPickupResult(UpgradeRunPickupOutcome Outcome, Guid? RunId, string? State);
 
 /// <summary>
-/// Reads the upgrade run file and records it (#9432). One instance per service, because it remembers which problems it has already
-/// warned about (a file that does not parse is warned about once per distinct content, not on every pass) and which run and state it
-/// last said it recorded (#9841).
+/// Reads the upgrade run file and records it (#9432). One instance per service, because it remembers which unparseable
+/// content it already warned about (once per distinct content) and which run and state it last said it recorded (#9841).
 /// </summary>
 public sealed class UpgradeRunPickup
 {
@@ -461,9 +439,8 @@ public sealed class UpgradeRunPickup
     }
 
     /// <summary>
-    /// Logs that a pickup recorded its run, once for each run id and state (#9841). A pass that records the same run in the same state
-    /// again, as it does every five minutes while a succeeded run's file waits to be verified, logs nothing. A new run id or a new state
-    /// logs again. Only a pickup that recorded the file logs: the other outcomes carry their own warnings.
+    /// Logs that a pickup recorded its run, once for each run id and state (#9841), so the five-minute pass over a succeeded
+    /// run's file waiting to be verified stays quiet. Other outcomes carry their own warnings.
     /// </summary>
     public void LogRecordedOnce(UpgradeRunPickupResult result)
     {
@@ -596,9 +573,8 @@ public sealed class UpgradeRunPickup
     }
 
     /// <summary>
-    /// Closes the row of the run a rollback stepped back from (#9940), and logs it when a row changed. It runs on every pickup of the rollback's file,
-    /// after the rollback's own row is stored, so a close that a store failure stopped is tried again at the next pass. Once the row is closed the
-    /// statement matches nothing.
+    /// Closes the row of the run a rollback stepped back from (#9940), and logs it when a row changed. It runs on every pickup
+    /// of the rollback's file after the rollback's own row is stored, so a close a store failure stopped is retried.
     /// </summary>
     private async Task CloseSteppedBackAsync(
         NpgsqlConnection connection, UpgradeRunFile rollback, UpgradeRunSteppedBack steppedBack, DateTime nowUtc, CancellationToken cancellationToken)

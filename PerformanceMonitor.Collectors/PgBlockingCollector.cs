@@ -14,42 +14,19 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Who is blocked, by whom, on what — the condition people actually call about.
+/// Who is blocked, by whom, on what.
 ///
-/// <para><b>This is a SAMPLE, and that has to be said out loud.</b> SQL Server has a blocked-process report:
-/// the engine itself materialises a record when blocking exceeds a threshold, so a 6-second block leaves
-/// evidence in a ring buffer whether or not anyone was looking. PostgreSQL has no equivalent — nothing is
-/// recorded unless something asks. So this captures the state at the moment it runs, and
-/// <b>blocking shorter than the cadence is invisible</b>. A reader who mistakes this for a
-/// blocked-process-report equivalent will conclude "no blocking happened" from "no blocking was sampled".</para>
+/// <para>This is a SAMPLE, unlike SQL Server's blocked-process report: <b>blocking shorter than the cadence is invisible</b>, so "none
+/// sampled" is not "none happened".</para>
 ///
-/// <para><b>Cost control: <c>pg_blocking_pids()</c> is not free.</b> It takes ShareLock on the lock manager
-/// partitions per call, so calling it for every row on a 5,000-connection instance is exactly the monitoring
-/// query that becomes the incident. It is evaluated only where <c>wait_event_type = 'Lock'</c> — the only
-/// population that can have blockers — as a CASE in the select list rather than a WHERE filter, so one query
-/// returns the whole picture and the expensive call is still bounded to the actually-blocked set.</para>
+/// <para><c>pg_blocking_pids()</c> takes ShareLock on the lock manager partitions, so it is called only where
+/// <c>wait_event_type = 'Lock'</c>, as a CASE in the select list so one query returns everything.</para>
 ///
-/// <para><b>An edge list, not a rendered tree.</b> <c>pg_blocking_pids()</c> returns an array; it is unnested
-/// to one row per (blocked, blocker) pair. Rendering a chain here would bake in one view of it, and every
-/// interesting question — root blocker, chain depth, fan-out — is cheap over edges and expensive to recover
-/// from a string. The reader assembles the tree, the same division of labour as the other PostgreSQL reads
-/// computing ratios this layer deliberately does not.</para>
+/// <para>Output is one row per (blocked, blocker) edge, with both sides' state (idle in transaction differs from a long query).</para>
 ///
-/// <para><b>Both sides of every edge carry their own state.</b> A chain rooted in <c>idle in transaction</c> is
-/// a different problem from one rooted in a long-running query, and the pid alone does not say which — the
-/// remedy is "fix the application" versus "tune the query". Capturing only pids is the most common gap in
-/// homegrown PostgreSQL blocking monitoring: you get a number, go looking, and by then it is gone.</para>
+/// <para>Runs on standbys too, unlike <see cref="PgAutovacuumStatsCollector"/>: recovery conflicts are real blocking there.</para>
 ///
-/// <para>Runs on ANY PostgreSQL target INCLUDING standbys, deliberately unlike
-/// <see cref="PgAutovacuumStatsCollector"/>. That collector gates off replicas because
-/// <c>pg_stat_user_tables</c> reports zeros there; <c>pg_stat_activity</c> reports the standby's own backends,
-/// and recovery conflicts are real blocking that only happens on a standby.</para>
-///
-/// <para><b>Permissions degrade quietly.</b> <c>pg_monitor</c> is required to see other backends'
-/// <c>query</c> text; without it PostgreSQL substitutes <c>&lt;insufficient privilege&gt;</c> for backends the
-/// login does not own. That is not an error and will not fail the collection — it produces a capture with
-/// pids and no queries, which is nearly useless. The text is stored as returned so the condition is visible
-/// in the data rather than hidden.</para>
+/// <para>Without <c>pg_monitor</c>, other logins' <c>query</c> text reads <c>&lt;insufficient privilege&gt;</c>, stored as returned.</para>
 /// </summary>
 public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBlockingCollector.Row>
 {
@@ -85,7 +62,12 @@ public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBloc
         long BlockingQueryDurationMs,
         int BlockedPidCount,
         bool BlockingIsIdleInTransaction,
-        bool QueryTextMayBeTruncated);
+        bool QueryTextMayBeTruncated,
+        string? BlockedLockType = null,
+        string? BlockedLockMode = null,
+        long? BlockedLockRelationOid = null,
+        string? BlockedLockRelationName = null,
+        long? BlockedWaitMs = null);
 
     /* The synthetic backend identity is worth explaining because it looks like noise. A pid is reused: on a
        busy instance the same number can be two different backends within one retention window, so a history
@@ -103,15 +85,13 @@ public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBloc
        Durations are computed server-side in milliseconds rather than shipping timestamps, which sidesteps the
        timestamptz-render trap entirely — there is no timestamp column here to get wrong. */
     /// <summary>
-    /// The same shared filter <c>PgStatementText</c> applies to a monitored target's statement text (#4348):
-    /// <see cref="PgSensitiveStatementFilter.SensitiveStatementPattern"/> withholds a statement whose text can
-    /// carry a credential, replacing it with <see cref="PgSensitiveStatementFilter.PlaceholderText"/> before it
-    /// ever leaves the target, via <see cref="PgSensitiveStatementFilter.SqlPredicate"/>. Every other column
-    /// (pid, state, durations) is unaffected.
+    /// The shared filter <c>PgStatementText</c> applies to a monitored target's statement text (#4348):
+    /// <see cref="PgSensitiveStatementFilter.SqlPredicate"/> withholds a statement whose text can carry a credential, replacing
+    /// it with <see cref="PgSensitiveStatementFilter.PlaceholderText"/> before it leaves the target. Other columns are unaffected.
     /// </summary>
     private static string SensitiveTextCase(string column) => PgSensitiveStatementFilter.SqlPredicate(column);
 
-    private static readonly string QueryText = @"
+    private static readonly string QueryTemplate = @"
 WITH activity AS
 (
     SELECT
@@ -151,6 +131,27 @@ fan_out AS
     SELECT blocking_pid, count(*)::int AS blocked_pid_count
     FROM edges
     GROUP BY blocking_pid
+),
+" + /* #12276: the lock each blocked backend is waiting for, its one ungranted pg_locks row. pg_locks is read ONCE here and
+   joined by pid, never as a per-edge subquery, and only when an edge exists (the one-time EXISTS), so a healthy instance pays
+   nothing for it. A backend waits for one lock at a time, so one row is the rule. When several are ungranted (a parallel
+   leader's workers do not share its pid, so this is not their case, but the view allows it) DISTINCT ON keeps the same row
+   every run: a relation lock before one with no relation (transactionid, virtualxid), then by lock type, mode, database and
+   relation. */ @"
+waiting_locks AS
+(
+    SELECT DISTINCT ON (l.pid)
+        l.pid,
+        l.locktype::text                                        AS lock_type,
+        l.mode::text                                            AS lock_mode,
+        l.database                                              AS lock_database,
+        l.relation                                              AS lock_relation,
+        /*wait_start*/                                          AS wait_start
+    FROM pg_catalog.pg_locks AS l
+    WHERE EXISTS (SELECT 1 FROM edges)
+    AND   NOT l.granted
+    AND   l.pid IN (SELECT e.blocked_pid FROM edges AS e)
+    ORDER BY l.pid, (l.relation IS NULL), l.locktype, l.mode, l.database, l.relation
 )
 SELECT
     e.blocked_backend_id,
@@ -163,7 +164,7 @@ SELECT
     coalesce(blocked.datname, blocker.datname)                  AS database_name,
     blocked.usename                                             AS blocked_username,
     blocked.application_name                                    AS blocked_application_name,
-    blocked.client_addr::text                                   AS blocked_client_addr,
+    host(blocked.client_addr)                                   AS blocked_client_addr,
     blocked.state                                               AS blocked_state,
     blocked.wait_event_type                                     AS blocked_wait_event_type,
     blocked.wait_event                                          AS blocked_wait_event,
@@ -172,7 +173,7 @@ SELECT
     coalesce(blocked.query_duration_ms, -1)                     AS blocked_query_duration_ms,
     blocker.usename                                             AS blocking_username,
     blocker.application_name                                    AS blocking_application_name,
-    blocker.client_addr::text                                   AS blocking_client_addr,
+    host(blocker.client_addr)                                   AS blocking_client_addr,
     blocker.state                                               AS blocking_state,
     blocker.wait_event_type                                     AS blocking_wait_event_type,
     blocker.wait_event                                          AS blocking_wait_event,
@@ -205,7 +206,19 @@ SELECT
             >= pg_size_bytes(current_setting('track_activity_query_size'))
      OR octet_length(coalesce(blocker.query, ''))
             >= pg_size_bytes(current_setting('track_activity_query_size'))
-    )                                                           AS query_text_may_be_truncated
+    )                                                           AS query_text_may_be_truncated,
+    wl.lock_type                                                AS blocked_lock_type,
+    wl.lock_mode                                                AS blocked_lock_mode,
+    wl.lock_relation::bigint                                    AS blocked_lock_relation_oid,
+    " + /* The name only when the lock's database is the one this connection is in, because pg_class is that database's
+       catalog: another database's oid can match a local table by accident, and naming it would be wrong. The oid stays
+       either way, as PgLockStatsCollector stores it. */ @"
+    c.relname::text                                             AS blocked_lock_relation_name,
+    " + /* #12692: how long the lock wait has lasted. NULL with no wait start; 0 if the target's clock stepped back. */ @"
+    CASE
+        WHEN wl.wait_start IS NOT NULL
+        THEN greatest(0, (extract(epoch FROM (clock_timestamp() - wl.wait_start)) * 1000)::bigint)
+    END                                                         AS blocked_wait_ms
 FROM edges AS e
 JOIN activity AS blocked
   ON  blocked.pid = e.blocked_pid
@@ -213,7 +226,20 @@ LEFT JOIN activity AS blocker
   ON  blocker.pid = e.blocking_pid
 JOIN fan_out AS f
   ON  f.blocking_pid = e.blocking_pid
+LEFT JOIN waiting_locks AS wl
+  ON  wl.pid = e.blocked_pid
+LEFT JOIN pg_catalog.pg_class AS c
+  ON  c.oid = wl.lock_relation
+  AND wl.lock_database = (SELECT d.oid FROM pg_catalog.pg_database AS d WHERE d.datname = current_database())
 ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
+
+    /// <summary>
+    /// #12692: <c>pg_locks.waitstart</c> is PostgreSQL 14 and later, so an earlier major never names it. Major 0 (not probed) reads as the newest.
+    /// </summary>
+    internal static string BuildQueryText(int postgresMajorVersion) => QueryTemplate.Replace(
+        "/*wait_start*/",
+        postgresMajorVersion is 0 or >= 14 ? "l.waitstart" : "NULL::timestamptz",
+        System.StringComparison.Ordinal);
 
     public override string Name => "pg_blocking";
 
@@ -225,7 +251,7 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.PostgresMajorVersion));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -258,6 +284,15 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
         new CollectorColumn("blocked_pid_count", CollectorColumnType.Integer),
         new CollectorColumn("blocking_is_idle_in_transaction", CollectorColumnType.Boolean),
         new CollectorColumn("query_text_may_be_truncated", CollectorColumnType.Boolean),
+        /* #12276 (V391): the lock the blocked backend waits for. NULL when it had no ungranted pg_locks row at the read, and on
+           rows stored before the rung. The oid is BIGINT for the reason PgLockStatsCollector gives. */
+        new CollectorColumn("blocked_lock_type", CollectorColumnType.Varchar),
+        new CollectorColumn("blocked_lock_mode", CollectorColumnType.Varchar),
+        new CollectorColumn("blocked_lock_relation_oid", CollectorColumnType.BigInt),
+        new CollectorColumn("blocked_lock_relation_name", CollectorColumnType.Varchar),
+        /* #12692 (V396): milliseconds the blocked backend has waited for its lock. NULL before PostgreSQL 14, when waitstart was not set
+           yet, and on rows stored before the rung: readers then use blocked_query_duration_ms. */
+        new CollectorColumn("blocked_wait_ms", CollectorColumnType.BigInt),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -292,7 +327,12 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
                 BlockingQueryDurationMs: reader.IsDBNull(22) ? -1 : reader.GetInt64(22),
                 BlockedPidCount: reader.IsDBNull(23) ? 1 : reader.GetInt32(23),
                 BlockingIsIdleInTransaction: !reader.IsDBNull(24) && reader.GetBoolean(24),
-                QueryTextMayBeTruncated: !reader.IsDBNull(25) && reader.GetBoolean(25)));
+                QueryTextMayBeTruncated: !reader.IsDBNull(25) && reader.GetBoolean(25),
+                BlockedLockType: Text(reader, 26),
+                BlockedLockMode: Text(reader, 27),
+                BlockedLockRelationOid: reader.IsDBNull(28) ? null : reader.GetInt64(28),
+                BlockedLockRelationName: Text(reader, 29),
+                BlockedWaitMs: reader.IsDBNull(30) ? null : reader.GetInt64(30)));
         }
 
         /* Zero rows is the overwhelmingly common case and the healthy one. It must never read as a failure —
@@ -332,6 +372,11 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
             .Value(row.BlockingQueryDurationMs)
             .Value(row.BlockedPidCount)
             .Value(row.BlockingIsIdleInTransaction)
-            .Value(row.QueryTextMayBeTruncated);
+            .Value(row.QueryTextMayBeTruncated)
+            .Value(row.BlockedLockType)
+            .Value(row.BlockedLockMode)
+            .Value(row.BlockedLockRelationOid)
+            .Value(row.BlockedLockRelationName)
+            .Value(row.BlockedWaitMs);
     }
 }

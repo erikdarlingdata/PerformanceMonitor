@@ -15,20 +15,18 @@ using Microsoft.Extensions.Logging;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>One key file the service keeps beside its other credentials: its name on this platform, the most its bytes
-/// may run to on the Windows read, and how its text becomes the key.</summary>
+/// <summary>One key file the service keeps beside its other credentials.</summary>
 /// <typeparam name="TKey">The key as the caller holds it.</typeparam>
 /// <param name="FileName">The file's name in the credentials directory.</param>
-/// <param name="MaxBytes">The most the file may hold: a larger file is refused before it is read, and the read itself is
-/// bounded to it plus one byte.</param>
-/// <param name="Parse">Turns the file's text (base64, after the DPAPI layer is removed on Windows) into the key.</param>
-/// <param name="TakesDiscardRecord">Whether this key is the one the directory check discards when it finds the directory
-/// open (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>), so its load takes that record.</param>
-/// <param name="CheckOwner">Whether, on Unix, the file must be owned by the user the service runs as and have one name only
-/// (#5366): for a key that cannot be generated again.</param>
-/// <param name="CheckDirectoryAccess">Whether, on Windows, an existing directory is refused for a first write when
-/// accounts beyond SYSTEM, Administrators and the service account can write to it or change what is in it (#5366).</param>
-/// <param name="UniqueTemporary">Whether the file is written through a temporary file with a name of its own each time
+/// <param name="MaxBytes">A larger file is refused before it is read, and the read is bounded to this plus one byte.</param>
+/// <param name="Parse">Turns the file's text (base64, DPAPI layer removed on Windows) into the key.</param>
+/// <param name="TakesDiscardRecord">Whether the directory check discards this key when it finds the directory open
+/// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>), so its load takes that record.</param>
+/// <param name="CheckOwner">Unix: the file must be owned by the service user and have one name only (#5366), for a key that
+/// cannot be generated again.</param>
+/// <param name="CheckDirectoryAccess">Windows: refuse a first write into an existing directory that accounts beyond SYSTEM,
+/// Administrators and the service account can write to or change (#5366).</param>
+/// <param name="UniqueTemporary">Write through a uniquely named temporary file
 /// (<see cref="DarlingServiceKeyFile.UniqueTemporaryInfix"/>), so two writers never share one (#5366).</param>
 internal sealed record ServiceKeyFileSpec<TKey>(
     string FileName, int MaxBytes, ServiceKeyParser<TKey> Parse, bool TakesDiscardRecord = false,
@@ -66,38 +64,27 @@ internal enum ServiceKeyFileState
     DirectoryRefused,
 }
 
-/// <summary>What <see cref="DarlingServiceKeyFile"/> found or did. A class-free record: its <see cref="Key"/> is the
-/// caller's type, which prints as its own <c>ToString</c> says.</summary>
+/// <summary>What <see cref="DarlingServiceKeyFile"/> found or did. <see cref="Key"/> prints as its type's <c>ToString</c> says.</summary>
 /// <param name="State">What happened.</param>
-/// <param name="Key">The key; null unless <see cref="ServiceKeyFileState.Loaded"/> or
-/// <see cref="ServiceKeyFileState.Generated"/>.</param>
+/// <param name="Key">Null unless <see cref="ServiceKeyFileState.Loaded"/> or <see cref="ServiceKeyFileState.Generated"/>.</param>
 /// <param name="Path">The key file's path.</param>
-/// <param name="Reason">Why the file or directory cannot be used, written for the operator; null otherwise.</param>
+/// <param name="Reason">Why the file or directory cannot be used, written for the operator, or null.</param>
 /// <param name="Exists">Whether any entry was at <see cref="Path"/> when this call looked.</param>
-/// <param name="Untrusted">True when the refusal is that the file or its directory failed the trust check (as opposed
-/// to unreadable or unparseable).</param>
-/// <param name="Discarded">The reason the directory check discarded the key at this path this start; see
-/// <see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>.</param>
+/// <param name="Untrusted">True when the file or its directory failed the trust check, as opposed to unreadable or unparseable.</param>
+/// <param name="Discarded">Why the directory check discarded the key at this path this start
+/// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>).</param>
 internal sealed record ServiceKeyFileResult<TKey>(
     ServiceKeyFileState State, TKey? Key, string Path, string? Reason, bool Exists, bool Untrusted, string? Discarded)
     where TKey : class;
 
 /// <summary>
-/// The loader every key file the service keeps beside its other credentials goes through (#4004, #5366): the
-/// log-hash key (<see cref="DarlingLogHashKeyFile"/>) and the password key (<see cref="DarlingPasswordKeyFile"/>).
-/// Extracted from the log-hash key's own, which it behaves as it did.
-///
-/// <para>The directory is set owner-only again first (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>),
-/// then the file must be a regular file no one else can reach
-/// (<see cref="DarlingManagedRoles.UntrustedComposeCredentialReason"/>), and on Windows is held to an allowlist: no
-/// access for anyone beyond SYSTEM, Administrators and the service account, judged and read through one handle nobody
-/// can rename, replace or write while it is open (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>). A file
-/// that fails any of that is refused, never replaced.</para>
-///
-/// <para>A key is generated, when the caller supplies a generator, only for a path that holds nothing at all. It is
-/// written owner-only from the moment it exists (0600 at creation on Unix, the hardened ACL at creation on Windows),
-/// flushed to disk, then moved into place without overwrite, so a file that appeared meanwhile is never replaced. A
-/// reason names the path, never the key.</para>
+/// The loader for every key file the service keeps beside its credentials (#4004, #5366): <see cref="DarlingLogHashKeyFile"/>
+/// and <see cref="DarlingPasswordKeyFile"/>.
+/// <para>The directory is first set owner-only. The file must be a regular file no one else can reach, and on Windows pass an allowlist
+/// (SYSTEM, Administrators, service account), judged and read through one handle nobody can rename, replace or write while open
+/// (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>). A failing file is refused, never replaced.</para>
+/// <para>A key is generated, when the caller supplies a generator, only for a path that holds nothing at all: owner-only from creation,
+/// flushed, then moved into place without overwrite. A reason names the path, never the key.</para>
 /// </summary>
 internal static class DarlingServiceKeyFile
 {
@@ -105,10 +92,9 @@ internal static class DarlingServiceKeyFile
     internal const string UniqueTemporaryInfix = ".tmp-";
 
     /// <summary>
-    /// Looks at <paramref name="spec"/>'s file in <paramref name="directory"/>. With <paramref name="generate"/> null
-    /// nothing is ever written (and a missing <paramref name="directory"/> is not created unless
-    /// <paramref name="createDirectory"/>); with one, a path that holds nothing gets a new key. Never throws for
-    /// anything the file system or the file can do; the result says what happened.
+    /// Looks at <paramref name="spec"/>'s file in <paramref name="directory"/>. With <paramref name="generate"/> null nothing is
+    /// written (and a missing directory is created only if <paramref name="createDirectory"/>). With one, an empty path gets a new key.
+    /// Never throws for anything the file system can do: the result says what happened.
     /// </summary>
     internal static ServiceKeyFileResult<TKey> Load<TKey>(
         string directory,
@@ -405,11 +391,10 @@ internal static class DarlingServiceKeyFile
     }
 
     /// <summary>
-    /// Writes a new key owner-only from the moment it exists, the way #3983 writes a compose role password: 0600 at
-    /// creation on Unix, the hardened ACL at creation on Windows (checked, then hardened once more if ordinary users can
-    /// still read it), flushed to disk (<see cref="DarlingManagedRoles.FlushToDisk"/>, so a power loss cannot leave a
-    /// zero-length key that every later start refuses), then moved into place WITHOUT overwrite, so a file that
-    /// appeared meanwhile is never replaced.
+    /// Writes a new key owner-only from creation, as #3983 does for a compose role password: 0600 on Unix, the hardened ACL on
+    /// Windows (hardened again if ordinary users can still read it). It is flushed to disk
+    /// (<see cref="DarlingManagedRoles.FlushToDisk"/>, so a power loss cannot leave a zero-length key every later start refuses),
+    /// then moved into place without overwrite.
     /// </summary>
     private static ServiceKeyFileResult<TKey> Write<TKey>(
         string path, Func<ServiceKeyGeneration<TKey>> generate, string? discarded, bool uniqueTemporary, bool checkOwner, ILogger logger, bool overwrite = false)
@@ -501,10 +486,9 @@ internal static class DarlingServiceKeyFile
     }
 
     /// <summary>
-    /// A directory where the new key's temporary file goes (#4004): File.Delete cannot remove it, so the write
-    /// failed on every start with a reason that named only the key ("it did not exist"). An empty one is removed, which
-    /// is safe (a non-recursive delete removes nothing inside, and a symbolic link is not a directory here); one with
-    /// anything in it is someone's tree, left alone, and named as the reason. Null when the path is clear.
+    /// A directory where the new key's temporary file goes (#4004): File.Delete cannot remove it, so the write failed on every start.
+    /// An empty one is removed (a non-recursive delete removes nothing inside, and a symbolic link is not a directory here). One with
+    /// anything in it is someone's tree: left alone and named as the reason. Null when the path is clear.
     /// </summary>
     private static string? ClearStaleTemporary(string temporary)
     {
@@ -525,10 +509,9 @@ internal static class DarlingServiceKeyFile
     }
 
     /// <summary>
-    /// Removes the unique temporary files an earlier write left behind (#5366), when it stopped between creating one and
-    /// moving it: each holds a whole key, and no other step looks for them. Regular files only: a directory, or a link,
-    /// with such a name is not ours and is left. A writer running at the same moment loses its file, so its move fails and
-    /// it publishes nothing. Best effort: the next write tries again.
+    /// Removes the unique temporary files an earlier write left behind (#5366) when it stopped between creating one and moving it.
+    /// Each holds a whole key and nothing else looks for them. Regular files only: a directory or link with such a name is not ours.
+    /// A concurrent writer loses its file, so its move fails and it publishes nothing. Best effort: the next write tries again.
     /// </summary>
     private static void RemoveLeftTemporaries(string path, ILogger logger)
     {

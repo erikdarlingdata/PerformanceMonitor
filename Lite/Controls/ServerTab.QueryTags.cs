@@ -19,11 +19,7 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 
 namespace PerformanceMonitorLite.Controls;
 
-/// <summary>
-/// #5993 part B: the query-tag filter in the header, the "Assign query tag..." menu item on the Queries grids and the
-/// "Resource use by tag" window. The tag column and the filter come from the #5992 readers (see <see cref="QueryTagGrid"/>);
-/// this file only wires them to the tab.
-/// </summary>
+/// <summary>#5993 part B: the query-tag filter, the "Assign query tag..." menu item and the "Resource use by tag" window.</summary>
 public partial class ServerTab
 {
     /// <summary>The tag filter choice the Queries grids read with: null (all), "Untagged" or a tag path.</summary>

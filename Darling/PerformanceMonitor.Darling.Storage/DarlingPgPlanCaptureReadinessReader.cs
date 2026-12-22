@@ -16,30 +16,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored plan-capture readiness facets (<c>pg_plan_capture_readiness</c>, #2564) — the LATEST
-/// state of each facet, not the history.
-///
-/// <para><b>Latest per facet, deliberately.</b> Every facet is a parameter-group setting that on Aurora/RDS
-/// needs a reboot to change, so the window holds the same rows repeated hourly. A raw read would return
-/// the same answer dozens of times and say nothing more than one row would. What the reader wants to know is
-/// "can this server capture plans right now, and if not, what do I do" — a current state, and the history
-/// exists so somebody can see WHEN it changed, which is a different question and a different read.</para>
-///
-/// <para><b>Ordered by facet, not by satisfaction.</b> The facets have a causal order —
-/// <c>library_loaded</c> gates <c>capture_threshold</c>, and <c>extension_available</c> explains whether
-/// either is even possible — so sorting the unsatisfied ones to the top would break the sequence a reader
-/// has to follow. <c>extension_available</c> first, then <c>library_loaded</c>, then
-/// <c>capture_threshold</c>, then <c>plan_text_setting</c>, then <c>plan_attribution</c>, then
-/// <c>message_locale</c>: could it, does it, is it capturing, in what form, can what it captures be joined
-/// to the statement it came from, and is it written in a language anything here can read.</para>
-///
-/// <para><b><c>message_locale</c> is last on purpose (#3061), not least.</b> It is the only facet that can
-/// be unmet while every other one is met — a fully configured, perfectly attributed capture whose anchor
-/// line is translated is still unreadable — so it reads as the final gate rather than a prerequisite. That
-/// placement is a presentation choice and nothing more: for the DEADLOCK read it is the only facet that
-/// applies at all, since deadlock reports need nothing enabled on the target.</para>
-///
-/// <para>Shared by the WPF tab and the MCP surface so there is one copy of this SQL, per #2530.</para>
+/// Reads the LATEST state of each stored plan-capture readiness facet (<c>pg_plan_capture_readiness</c>, #2564). The settings need
+/// a reboot on Aurora/RDS to change, so the history repeats and answers a different question (when it changed).
+/// <para>Ordered by causal chain, not by satisfaction: <c>extension_available</c>, <c>library_loaded</c>, <c>capture_threshold</c>,
+/// <c>plan_text_setting</c>, <c>plan_attribution</c>, <c>message_locale</c>.</para>
+/// <para><c>message_locale</c> is last as presentation only (#3061): it can be unmet while every other facet is met (a translated
+/// line is unreadable), yet for the DEADLOCK read it is the only facet that applies, since deadlock reports need nothing enabled.</para>
+/// <para>The WPF tab and the MCP surface share this one copy of the SQL (#2530).</para>
 /// </summary>
 public static class DarlingPgPlanCaptureReadinessReader
 {
@@ -55,18 +38,23 @@ public static class DarlingPgPlanCaptureReadinessReader
         string? Detail,
         DateTime CaptureTime)
     {
-        /// <summary>#8912: this row is the Aurora engine limit on <c>plan_attribution</c>. It is unmet, and no setting the operator can change meets it,
-        /// so a surface that counts what still needs setup leaves it out and says what it is instead.</summary>
+        /// <summary>#8912: this row is an engine limit: <c>plan_attribution</c> on Aurora before PostgreSQL 14, or <c>log_capture</c> on Azure (#12641). It is unmet, and no setting the
+        /// operator can change meets it, so a surface that counts what still needs setup leaves it out and says what it is instead. On Aurora with
+        /// PostgreSQL 14 or later the row is an ordinary unmet facet whose detail names <c>log_destination</c> (#12048).</summary>
         public bool IsEngineLimit => IsEngineLimitRow(Facet, IsSatisfied, Detail);
     }
 
-    /// <summary>#8912: whether a stored facet row is the Aurora engine limit: the <c>plan_attribution</c> facet, unmet, whose detail opens with
-    /// <see cref="PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix"/>. The collector writes that opening only on an Aurora target.</summary>
+    /// <summary>#8912: whether a stored facet row is an engine limit: <c>log_capture</c> whose detail opens with
+    /// <see cref="PgPlanCaptureReadinessCollector.AzureLogCaptureLimitPrefix"/>, or <c>plan_attribution</c>, unmet, whose detail opens with
+    /// <see cref="PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix"/>. The collector writes the second opening only on an Aurora target
+    /// before PostgreSQL 14 (or one whose version it could not read).</summary>
     public static bool IsEngineLimitRow(string? facet, bool isSatisfied, string? detail) =>
         !isSatisfied
-        && string.Equals(facet, "plan_attribution", StringComparison.Ordinal)
         && detail is not null
-        && detail.StartsWith(PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix, StringComparison.Ordinal);
+        && ((string.Equals(facet, "plan_attribution", StringComparison.Ordinal)
+             && detail.StartsWith(PgPlanCaptureReadinessCollector.AuroraPlanAttributionLimitPrefix, StringComparison.Ordinal))
+            || (string.Equals(facet, "log_capture", StringComparison.Ordinal)
+                && detail.StartsWith(PgPlanCaptureReadinessCollector.AzureLogCaptureLimitPrefix, StringComparison.Ordinal)));
 
     /* DISTINCT ON (facet) ordered by collection_time DESC gives the newest row per facet in one pass — the
        standard PostgreSQL idiom, and cheaper than a correlated MAX per facet on a hypertable.
@@ -118,6 +106,35 @@ public static class DarlingPgPlanCaptureReadinessReader
                  facet
         LIMIT $4
         """;
+
+    /// <summary>#12361: the newest estimated (<c>generic</c>) plan stored for the server, as a UTC time, or null when it has none. Over the whole
+    /// table by the server's index, not a window: the readiness tool names when an estimated plan last landed, however long ago.</summary>
+    public const string LastGenericPlanSql = "SELECT max(collection_time) FROM pg_plan_capture WHERE server_id = $1 AND plan_source = 'generic'";
+
+    public static async Task<DateTime?> GetLastGenericPlanTimeAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(LastGenericPlanSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime time ? DateTime.SpecifyKind(time, DateTimeKind.Utc) : null;
+    }
+
+    /// <summary>#12361: the server's <c>estimated_plans</c> switch (a server action, set with <c>set_server_action</c>). No row is off, as the gate reads it.</summary>
+    public const string EstimatedPlansEnabledSql = "SELECT enabled FROM config.config_server_actions WHERE server_id = $1 AND action = 'estimated_plans'";
+
+    public static async Task<bool> GetEstimatedPlansEnabledAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(EstimatedPlansEnabledSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
 
     public static async Task<List<PgPlanCaptureReadinessRow>> GetPgPlanCaptureReadinessAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,

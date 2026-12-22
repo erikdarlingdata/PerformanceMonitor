@@ -54,17 +54,18 @@ const PAGE_FOR_TOOLS = [
   /* #7402: the slots read is the Slots section, so a message on the Replication tab's own Connected Replicas panel points at that section, not at the page the reader is already on. */
   ["the Slots section of the Replication tab", ["get_pg_replication_slots"]],
   ["the Replication tab", ["get_pg_replication_stats"]],
-  ["the Vacuum tab", ["get_pg_autovacuum_health", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_xmin_horizon"]],
-  ["the Waits tab", ["get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend", "get_pg_kernel_stats"]],
+  ["the Vacuum tab", ["get_pg_autovacuum_health", "get_pg_progress", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_xmin_horizon"]],
+  ["the Waits tab", ["get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend", "get_pg_wait_load_trend", "get_pg_kernel_stats"]],
   ["the I/O tab", ["get_pg_io_stats", "get_pg_io_trend", "get_pg_buffer_usage", "get_pg_write_stats"]],
-  ["the Activity tab", ["get_pg_blocking", "get_pg_deadlocks", "get_pg_database_stats", "get_pg_database_trend", "get_pg_top_queries", "get_pg_plans", "get_pg_plan_capture_readiness", "get_pg_log_events", "get_pg_lock_stats",
+  ["the Activity tab", ["get_pg_blocking", "get_pg_capacity_forecast", "get_pg_connections", "get_pg_connection_trend", "get_pg_deadlocks", "get_pg_database_stats", "get_pg_database_trend", "get_pg_top_queries", "get_pg_top_functions", "get_pg_plans", "get_pg_plan_capture_readiness", "get_pg_log_events", "get_pg_instance_events", "get_pg_lock_stats",
     /* #7557: the Configuration Audit's advice points at these reads, and the Activity tab shows each (server-tab-reach.js). */
     "get_pg_column_stats", "get_pg_predicate_stats", "get_pg_query_duration_trend",
     /* The Logging Settings Audit and Deadlock Graphs panels are on the Activity tab too; a Vacuum tab message names the audit read. */
     "get_pg_logging_audit", "get_pg_deadlock_detail"]],
-  ["the Overview tab", ["get_pg_cpu_utilization", "get_pg_extensions"]],
+  ["the Overview tab", ["get_pg_cpu_utilization", "get_pg_extensions", "get_pg_host_stats"]],
   ["the Storage tab", ["get_pg_table_bloat", "get_pg_index_bloat", "get_pg_index_usage"]],
   ["the Configuration tab", ["get_pg_server_config", "get_pg_server_config_changes"]],
+  ["the Timeline tab", ["get_pg_server_trend", "get_pg_checkpoint_trend"]],
 ];
 const PAGE_FOR_TOOL = new Map(PAGE_FOR_TOOLS.flatMap(([page, tools]) => tools.map((t) => [t, page])));
 
@@ -80,7 +81,7 @@ export const MEASUREMENT_LABELS = [
   "plans_over_cap", "plans_reused", "plans_shared", "pool_buffers", "postmaster_epoch_changes", "raise_shaped_deadlocks_skipped", "relation_scan_skipped", "report_xml_empty", "report_xml_unparsed",
   "ring_buffer_events_hidden", "ring_buffer_events_limit", "ring_buffer_evicted", "ring_buffer_limit_below_setting",
   "ring_buffer_loss_at_least", "ring_buffer_loss_unknown", "ring_buffer_loss_window_s", "ring_buffer_memory_capped",
-  "ring_buffer_truncated", "shred_gated", "statement_scrub_ms",
+  "ring_buffer_truncated", "shred_gated", "slow_statements_dropped", "statement_scrub_ms",
   "statement_scrub_named", "statement_scrub_timeouts", "statement_scrub_unjudged", "statements_dealloc",
   "statements_epoch_changes", "summary_missing", "tempdb_autogrows_dropped", "xe_session_dropped",
 ];
@@ -605,11 +606,11 @@ export function shortEmptyLine(res, extensionLine) {
     const n = typeof h.unsatisfied_count === "number" && h.unsatisfied_count > 0 ? h.unsatisfied_count : 0;
     return (n === 1 ? "One setting that plan capture needs is" : n > 1 ? n + " settings that plan capture needs are" : "Plan capture is") +
       " not ready on this server, so no plans are captured. The Plan Capture Readiness panel lists each one with its fix." +
-      (h.engine_limited === true ? " Plans also cannot be attributed to a statement on this engine, which no setting changes." : "");
+      (h.engine_limited === true ? " Plans also cannot be attributed to a statement on this engine version, which no setting changes." : "");
   }
-  /* #8912: Aurora's parameter group cannot put %Q in log_line_prefix, so no plan is stored and none can join to a statement. */
+  /* #8912: Aurora's parameter group cannot put %Q in log_line_prefix, and before PostgreSQL 14 its csvlog has no query id, so no plan is stored and none can join to a statement. */
   if (h.reason === "plan_attribution_engine_limit") {
-    return "Plans are not captured on this server, and no setting changes that. Aurora PostgreSQL does not let log_line_prefix carry the query id the plan capture needs.";
+    return "Plans are not captured on this server, and no setting changes that. Aurora PostgreSQL does not let log_line_prefix carry the query id the plan capture needs, and before version 14 its csvlog has none either. Version 14 or later can use csvlog.";
   }
   return null;
 }

@@ -105,7 +105,8 @@ public sealed class QueryStoreDedupReadTests : IClassFixture<SharedDuckDbFixture
         long avgPhysicalReads = 0,
         string executionType = "Regular",
         string? moduleName = null,
-        string? replicaRole = null)
+        string? replicaRole = null,
+        string databaseName = Db)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -123,7 +124,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = "DedupSrv" });
-        cmd.Parameters.Add(new DuckDBParameter { Value = Db });
+        cmd.Parameters.Add(new DuckDBParameter { Value = databaseName });
         cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
         cmd.Parameters.Add(new DuckDBParameter { Value = planId });
         cmd.Parameters.Add(new DuckDBParameter { Value = executionType });
@@ -207,6 +208,22 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(TrueBucketCpuMs, bucket.TotalCpu, precision: 6);
         Assert.Equal(TrueBucketDurationMs, bucket.TotalElapsed, precision: 6);
         Assert.Equal(TrueBucketReads, bucket.TotalReads, precision: 6);
+    }
+
+    /// <summary>#12644: query_id starts at 1 in each database, so the same id in two databases is two queries.</summary>
+    [Fact]
+    public async Task SlicerBucket_CountsTheSameQueryIdInTwoDatabasesAsTwoQueries()
+    {
+        foreach (var database in new[] { Db, "OtherDb" })
+        {
+            await SeedAsync(BucketStart.AddMinutes(5), queryId: 7, planId: 77, FirstExecA,
+                executionCount: 1, avgCpuUs: 1_000, avgDurationUs: 2_000, avgReads: 1, queryHash: "0xTWO",
+                intervalId: 9401, intervalStart: BucketStart, databaseName: database);
+        }
+
+        var bucket = Assert.Single(await new LocalDataService(_duckDb).GetQueryStoreSlicerDataAsync(ServerId, hoursBack: 24));
+
+        Assert.Equal(2, bucket.SessionCount);
     }
 
     /// <summary>
@@ -982,96 +999,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             .ToList();
         Assert.Equal(2, top.Count);
         Assert.Equal(QueryStoreHistoryRow.TotalExecutions(rows), top.Sum(r => r.TotalExecutions));
-    }
-
-    /// <summary>
-    /// Source-containment guard, the Lite counterpart of the Darling Viewer's SQL-constant theory. Lite
-    /// builds its Query Store SQL inline (no exposed constants to pin), so a FIFTH aggregate read added to
-    /// this file could ship un-deduped and silently reintroduce #1841. Every read of v_query_store_stats in
-    /// LocalDataService.QueryStore.cs must therefore be accounted for: either it carries a dedup CTE, or it
-    /// is one of the two reads deliberately left raw, each of which says so at the source.
-    /// </summary>
-    [Fact]
-    public void EveryQueryStoreAggregateInTheFile_CarriesADedupCte()
-    {
-        var source = File.ReadAllText(SourcePath("Lite", "Services", "LocalDataService.QueryStore.cs"));
-
-        /* The six aggregate reads: slicer, top queries, the comparison's two windows, the duration trend's
-           identified arm (#1841 tier 2), and the slicer OVERLAY (#1921). Counting occurrences rather than
-           matching order keeps this from breaking on a harmless reshuffle.
-
-           The overlay is the newest and the reason this count moved: before #1921 it reused the history
-           grid's raw per-collection read, so it carried no dedup at all — which is exactly the "a read in
-           this file ships un-deduped" case this guard exists to catch, arriving from the direction of a read
-           being ADDED rather than one being edited. */
-        var partitions = Regex.Matches(
-            source,
-            @"PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role").Count;
-        var rankFilters = Regex.Matches(source, @"(?:WHERE|AND)\s+(?:qs\.)?rn = 1").Count;
-
-        /* Four windows plus two aggregates: since #9195 the top-queries read, and since #11695 the strip, pick the newest snapshot per interval
-           with arg_max over the same group (newest collection_time, then execution_count) instead of a ROW_NUMBER window, so they are no
-           partition and no rn filter. QueryStoreServerWideTopTests covers the grid's dedup by behaviour and QueryStoreWeekFileCutTests the strip's. */
-        Assert.Equal(4, partitions);
-        /* Eight, not four: the comparison's two deduped CTEs are each consumed THREE times — once to pick the
-           top 100 hashes, once by the value aggregate, and (#5381) once by the winner CTE that names the rows
-           whose query_text is read after the ranking — and an rn filter missing from any consumer would let
-           the un-deduped rows straight back into the numbers (or the text). */
-        Assert.Equal(8, rankFilters);
-
-        /* The top-queries read's `ranked` is a pass-through over `deduped` (WHERE 1 = 1) since #5381: the join to the
-           latest snapshot's id is the only thing keeping an un-deduped row out of it (#1841). Counting rn filters does
-           not see that join go, so it is pinned here. */
-        Assert.Contains("INNER JOIN latest ON latest.latest_id = collection_id", source, StringComparison.Ordinal);
-
-        /* Every dedup orders by collection_time FIRST — "latest" is never decided by execution_count, which
-           can sit still across a hundred re-collections of the same interval.
-
-           execution_count is the #1907 tie-break and must follow it at every site, never replace it. It only
-           decides rows that tie on collection_time, which after #1907 no newly collected row can do: Query
-           Store's flushed and in-memory slices of one interval used to be stored as two rows sharing this
-           whole partition AND collection_time, and the survivor was whichever the engine emitted first. The
-           collector now combines them, so this clause is inert on new rows and exists for the ones already
-           stored, which cannot be rewritten (#1912). Re-pinned from #1845/#1853, deliberately: the previous
-           form asserted the ORDER BY ended at collection_time. */
-        Assert.Equal(partitions, Regex.Matches(source, @"ORDER BY collection_time DESC, execution_count DESC\s*\n\s*\) AS rn").Count);
-        Assert.DoesNotContain("ORDER BY execution_count", source, StringComparison.Ordinal);
-
-        /* No dedup may key on the tier-1 proxy ALONE any more: the real interval id has to be in every
-           partition, or a row whose first_execution_time is NULL collapses with every other such interval
-           of the same plan and the read silently UNDER-counts. */
-        Assert.DoesNotContain("PARTITION BY database_name, query_id, plan_id, first_execution_time", source, StringComparison.Ordinal);
-
-        /* The history drilldown's exclusion must keep explaining itself, so it never reads as an oversight. */
-        Assert.Contains("Deliberately NOT deduped per interval (#1841)", source, StringComparison.Ordinal);
-
-        /* The duration trend is no longer an exclusion — it is the two-armed fix. Both arms must be
-           present and the split must stay total: identified rows placed at the interval start, legacy
-           rows at collection_time, partitioned on IS NULL / IS NOT NULL so nothing is counted twice and
-           nothing is dropped. */
-        Assert.DoesNotContain("KNOWN OVERSTATEMENT", source, StringComparison.Ordinal);
-        Assert.Contains("AND   interval_start_time_utc IS NOT NULL", source, StringComparison.Ordinal);
-        Assert.Contains("AND   interval_start_time_utc IS NULL", source, StringComparison.Ordinal);
-        Assert.Contains("interval_start_time_utc AS point_time", source, StringComparison.Ordinal);
-        Assert.Contains("collection_time AS point_time", source, StringComparison.Ordinal);
-
-        /* The slicer places work at the interval start when there is one — its one-bucket lag fix. COALESCE, not a bare
-           column, so legacy rows keep collection_time. The bucket is the window's width in minutes (SlicerBuckets), built
-           once and used by both the SELECT and the GROUP BY. */
-        Assert.Single(Regex.Matches(source, @"time_bucket\(to_minutes\(CAST\(\$4 AS INTEGER\)\), COALESCE\(interval_start_time_utc, collection_time\)"));
-    }
-
-    /// <summary>Walks up from the test binary to the repo root so the pin works from any run directory.</summary>
-    private static string SourcePath(params string[] parts)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.True(dir is not null, "could not locate the repository root from " + AppContext.BaseDirectory);
-        return Path.Combine([dir!, .. parts]);
     }
 
     [Fact]

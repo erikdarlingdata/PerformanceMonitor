@@ -34,10 +34,9 @@ SELECT name, host, database, username, excluded_databases
 FROM config_monitored_servers";
 
     /// <summary>
-    /// The registry's AWS role columns (#5452, store version 169), for the name set: the role ARN, whose account id is
-    /// aliased too, and the external ID, a secret. The CLI reads with the service's own store login, which reads
-    /// every column of this table (the service's config provider reads the same two). A store older than 168 has no such
-    /// columns; that read adds nothing instead of refusing the bundle.
+    /// The registry's AWS role columns (#5452, store version 169), for the name set: the role ARN, whose account id is aliased
+    /// too, and the external ID, a secret. A store older than 168 has no such columns, and the read adds nothing instead of
+    /// refusing the bundle.
     /// </summary>
     internal const string RegistryAwsSql = @"
 SELECT aws_role_arn, aws_external_id
@@ -45,9 +44,17 @@ FROM config_monitored_servers
 WHERE aws_role_arn IS NOT NULL OR aws_external_id IS NOT NULL";
 
     /// <summary>
-    /// The registry's list of databases that get Extended Events sessions (#7639, store version 247), for the name set: a list set
-    /// through the Viewer or MCP lives only in the store, like <c>excluded_databases</c>. A store older than 247 has no such column;
-    /// that read adds nothing instead of refusing the bundle.
+    /// The registry's Azure resource ids (#12299, store version 390), for the name set: an id set through the web or MCP lives only in the
+    /// store. A store older than 390 has no such column; that read adds nothing instead of refusing the bundle.
+    /// </summary>
+    internal const string RegistryAzureSql = @"
+SELECT azure_resource_id
+FROM config_monitored_servers
+WHERE azure_resource_id IS NOT NULL";
+
+    /// <summary>
+    /// The registry's list of databases that get Extended Events sessions (#7639, store version 247), for the name set. A list
+    /// set through the Viewer or MCP lives only in the store. A store older than 247 adds nothing instead of refusing the bundle.
     /// </summary>
     internal const string RegistryXeSessionDatabasesSql = @"
 SELECT xe_session_databases
@@ -55,9 +62,8 @@ FROM config_monitored_servers
 WHERE cardinality(xe_session_databases) > 0";
 
     /// <summary>
-    /// The registry's Query Store replica (#6254, store version 213), for the name set: a host (or listener name) set through the
-    /// Viewer, the web dashboard or MCP lives only in the store, so a bundle that seeded darling.json alone would show it in clear.
-    /// A store older than 211 has no such column; that read adds nothing instead of refusing the bundle.
+    /// The registry's Query Store replica (#6254, store version 213), for the name set. A host set through the Viewer, the web
+    /// dashboard or MCP lives only in the store. A store older than 211 adds nothing instead of refusing the bundle.
     /// </summary>
     internal const string RegistryReplicaSql = @"
 SELECT query_store_replica
@@ -79,9 +85,9 @@ SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_'";
 SELECT datname FROM pg_database";
 
     /// <summary>
-    /// The monitored database inventory: the distinct database names the periodic per-database state snapshot saw in
-    /// the last 24 hours. The table is chunked by collection_time and indexed on (server_id, collection_time), so a
-    /// bound of one day reads the newest chunk only; the read adds no index. A table that cannot be read is a failed name source.
+    /// The monitored database inventory: the distinct database names the per-database state snapshot saw in the last 24 hours.
+    /// The table is chunked by collection_time, so a one-day bound reads the newest chunk only. A table that cannot be read is
+    /// a failed name source.
     /// </summary>
     internal const string DatabaseInventorySql = @"
 SELECT DISTINCT database_name
@@ -97,18 +103,16 @@ WHERE collection_time >= (now() AT TIME ZONE 'UTC') - INTERVAL '24 hours'
 AND   database_name IS NOT NULL";
 
     /// <summary>
-    /// Whether the statement-history tables exist. Names match V163 as merged; the section reads
-    /// <c>not_present</c> when the tables are absent, so the verb works on a store below that schema. This is the
-    /// only read of the history tables the bundle makes itself: the statements come from
+    /// Whether the statement-history tables exist (V163). The section reads <c>not_present</c> when they are absent, so the verb
+    /// works on an older store. The statements themselves come from
     /// <see cref="DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUncut"/>.
     /// </summary>
     internal const string StatementHistoryPresentSql = @"
 SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclass('collect.store_statement_captures') IS NOT NULL";
 
     /// <summary>
-    /// How many rows the history lists: the 25 that spent the most time in the window, one row per role and statement. The
-    /// tool ranks that way, so a statement two roles ran takes two of the 25 rows, and the section can name fewer than 25
-    /// distinct statements. 25 is the cap the section has always had. The tool's default page is 20.
+    /// How many rows the history lists: the top 25 by time in the window, one row per role and statement, so a statement two
+    /// roles ran takes two rows and the section can name fewer than 25 statements. The tool's default page is 20.
     /// </summary>
     internal const int StatementHistoryTop = 25;
 
@@ -137,9 +141,8 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
     }
 
     /// <summary>
-    /// The slow-read <c>statement_summary</c> label is cut to 40 characters by the tool before the bundle sees it, and a
-    /// database name cut to a prefix matches no known name. Each read's <c>statements</c> array carries the same labels
-    /// whole, so the summary is dropped.
+    /// The slow-read <c>statement_summary</c> label is cut to 40 characters by the tool, and a database name cut to a prefix
+    /// matches no known name. Each read's <c>statements</c> array carries the same labels whole, so the summary is dropped.
     /// </summary>
     internal static JsonNode? DropStatementSummaries(JsonNode? slowReads)
     {
@@ -169,7 +172,7 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
                     foreach (var row in collectors.OfType<JsonObject>())
                     {
                         CutField(row, "last_error", "last_error_truncated", DarlingMcpDataTools.ErrorMessagePreviewLength);
-                        CutField(row, "output_finding", "output_finding_truncated", DarlingMcpDataTools.OutputFindingPreviewLength);
+                        CutField(row, "output_finding", "output_finding_truncated", DarlingMcpDataTools.OutputFindingPreviewLength, atWord: true);
                     }
                 }
             }
@@ -178,11 +181,11 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         return collection;
     }
 
-    private static void CutField(JsonObject row, string field, string flag, int length)
+    private static void CutField(JsonObject row, string field, string flag, int length, bool atWord = false)
     {
         if (row[field] is JsonValue v && v.TryGetValue<string>(out var text) && text.Length > length)
         {
-            row[field] = McpHelpers.Truncate(text, length);
+            row[field] = atWord ? McpHelpers.TruncateAtWord(text, length) : McpHelpers.Truncate(text, length);
             if (row.ContainsKey(flag))
             {
                 row[flag] = true;
@@ -394,6 +397,7 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
     internal sealed record NameSourceSql(
         string Registry = RegistryNamesSql,
         string RegistryAws = RegistryAwsSql,
+        string RegistryAzure = RegistryAzureSql,
         string RegistryReplica = RegistryReplicaSql,
         string RegistryXeSessionDatabases = RegistryXeSessionDatabasesSql,
         string Servers = CollectServersSql,
@@ -442,6 +446,14 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         }, ct, missingColumnIsEmpty: true))
         {
             failedNameSource ??= "config_monitored_servers (aws role)";
+        }
+
+        if (!await TryReadAsync(postgres, sql.RegistryAzure, reader =>
+        {
+            DiagnosticsBundle.SeedAzureResourceId(aliaser, reader.IsDBNull(0) ? null : reader.GetString(0));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (azure resource id)";
         }
 
         if (!await TryReadAsync(postgres, sql.RegistryReplica, reader =>
@@ -543,6 +555,18 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
             stored = Convert.ToInt64(await command.ExecuteScalarAsync(ct) ?? 0L, CultureInfo.InvariantCulture);
         }
 
+        /* #12180: from V376 on the maximum no longer says which rungs ran, so the bundle also names the ids this build has that the store lacks, and the ids the store has that this build lacks. */
+        var stampedIds = new List<int>();
+        await using (var idsCommand = postgres.CreateCommand("SELECT version FROM darling_schema_version"))
+        {
+            idsCommand.CommandTimeout = ServiceCommandDeadlines.CliStoreReadSeconds;
+            await using var idsReader = await idsCommand.ExecuteReaderAsync(ct);
+            while (await idsReader.ReadAsync(ct))
+            {
+                stampedIds.Add(idsReader.GetInt32(0));
+            }
+        }
+
         /* #5718: the bundle's host section stays on the stored store size (the get_store_host tool's own
            read), not the live --check-settings one: a support bundle must not wait on a slow store, and the
            live size walk is the read that measured 5.8 s mean / 30.7 s max. The section is the tool's whole
@@ -554,6 +578,8 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         {
             ["schema_version_stored"] = stored,
             ["schema_version_compiled"] = StorageVersion.SchemaVersion,
+            ["schema_versions_missing"] = new JsonArray(PgMigrations.MissingRungIds(stampedIds).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
+            ["schema_versions_unknown"] = new JsonArray(PgMigrations.UnknownRungIds(stampedIds).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
             ["host"] = host,
             ["password_key"] = await PasswordKeyInfoAsync(postgres, ct),
         };
@@ -643,17 +669,15 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
     }
 
     /// <summary>
-    /// The statement history, read through <c>get_store_query_history</c> (#5097): the answer of the tool's ranked mode, the
-    /// 25 rows that spent the most time in the window (one per role and statement), becomes the member as the tool wrote it,
-    /// with each statement's text whole (<see cref="DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUncut"/>), because
-    /// the bundle aliases the text before <see cref="CompactStatementTexts"/> cuts it. A refusal or an error the tool answers
-    /// is the member as it is, with its <c>status</c>. The existence probe stays: a store before V163 reads <c>not_present</c>
-    /// with the reason below, and never reaches the tool. Never reads the diff-state baseline table.
+    /// The statement history, read through <c>get_store_query_history</c> (#5097): the tool's ranked mode, the top 25 rows by time
+    /// in the window, becomes the member as the tool wrote it, with each statement's text whole
+    /// (<see cref="DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUncut"/>), because the bundle aliases the text before
+    /// <see cref="CompactStatementTexts"/> cuts it. A refusal or error the tool answers is the member as it is, with its
+    /// <c>status</c>. A store before V163 reads <c>not_present</c> and never reaches the tool.
     /// </summary>
     /// <remarks>
     /// The window is the bundle's <c>--hours</c>, clamped to the tool's range (1 to <see cref="DarlingMcpStoreQueryHistoryTools.MaxHours"/>).
-    /// <c>--hours</c> stops at 168 today, so the clamp is a guard for the day that range widens; when it acts, the member
-    /// carries <c>hours_back_clamped_from</c> with the value that was asked for.
+    /// When the clamp acts, the member carries <c>hours_back_clamped_from</c> with the value that was asked for.
     /// </remarks>
     internal static async Task<JsonNode?> StatementHistoryAsync(NpgsqlDataSource postgres, int hours, CancellationToken ct)
     {
@@ -682,10 +706,9 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
 
     /// <summary>
     /// Whether either member of the section, <c>cumulative</c> or <c>history</c>, is the tool's error answer. A member is nested
-    /// under the section, so the section's own status does not show it; <see cref="StoreStatementsSectionAsync"/> then gives the
-    /// section the status a section that throws gets (<c>error</c>), so the exit code and the manifest both count it as failed,
-    /// as they did when a failed read threw. A precondition or a refusal is not an error: it is how a store that cannot serve
-    /// the read yet answers, and it is not counted.
+    /// under the section, so the section's own status does not show it. <see cref="StoreStatementsSectionAsync"/> then gives the
+    /// section status <c>error</c>, so the exit code and the manifest count it as failed. A precondition or a refusal is not an
+    /// error and is not counted.
     /// </summary>
     internal static bool MemberFailed(JsonNode? section) =>
         section is JsonObject o

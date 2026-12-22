@@ -900,6 +900,7 @@ public sealed class ServerEpochTests
         statsReset is DateTime resetTime ? resetTime : new DateTime(2026, 9, 19, 3, 59, 0, DateTimeKind.Utc),
         DBNull.Value,
         DBNull.Value,  /* #7731: database_name */
+        DBNull.Value, DBNull.Value, DBNull.Value,  /* #12054: jit_functions, jit_time_ms, stddev_exec_time_ms */
     };
 
     /// <summary>Reaches the protected restart-seed hook, to stage the host-restart case.</summary>

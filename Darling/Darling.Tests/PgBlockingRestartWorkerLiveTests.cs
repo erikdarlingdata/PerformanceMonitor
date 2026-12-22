@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,7 +43,9 @@ public sealed class PgBlockingRestartWorkerLiveTests
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
     private static readonly string Key = ServerId.ToString(CultureInfo.InvariantCulture);
 
-    private static async Task PlantRootsAsync(NpgsqlConnection connection, long collectionId, int roots, int firstRoot, CancellationToken ct)
+    private static async Task PlantRootsAsync(
+        NpgsqlConnection connection, long collectionId, int roots, int firstRoot, CancellationToken ct, long waitMs = 60_000,
+        long? lockWaitMs = null)
     {
         /* Each root has one victim that has waited a minute, over every wait bar, so a fire pages. */
         for (var root = firstRoot; root < firstRoot + roots; root++)
@@ -52,9 +55,9 @@ public sealed class PgBlockingRestartWorkerLiveTests
                 INSERT INTO collect.pg_blocking_edges
                     (collection_id, collection_time, server_id, server_name, blocked_pid, blocking_pid,
                      blocking_backend_id, database_name, blocked_query, blocking_query,
-                     query_text_may_be_truncated, blocking_is_idle_in_transaction, blocked_query_duration_ms)
+                     query_text_may_be_truncated, blocking_is_idle_in_transaction, blocked_query_duration_ms, blocked_wait_ms)
                 VALUES
-                    ($1, $2, $3, $4, $5, $6, $7, 'appdb', 'select victim', 'update root set x = 1', false, false, 60000)
+                    ($1, $2, $3, $4, $5, $6, $7, 'appdb', 'select victim', 'update root set x = 1', false, false, $8, $9)
                 """;
             command.Parameters.AddWithValue(collectionId * 10 + root);
             command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-2), DateTimeKind.Unspecified));
@@ -63,6 +66,8 @@ public sealed class PgBlockingRestartWorkerLiveTests
             command.Parameters.AddWithValue(52_000 + root);
             command.Parameters.AddWithValue(51_000 + root);
             command.Parameters.AddWithValue((long)(900_000 + root));
+            command.Parameters.AddWithValue(waitMs);
+            command.Parameters.Add(new NpgsqlParameter { Value = (object?)lockWaitMs ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
             await command.ExecuteNonQueryAsync(ct);
         }
     }
@@ -205,8 +210,8 @@ public sealed class PgBlockingRestartWorkerLiveTests
             Assert.Equal(3, await state.LoadEdgeTriggerWatermarkAsync(Key, Metric));
 
             /* The seed is done and the gate still works: a fourth root is a rise past the saved 3, so it is the pass that
-               moves the watermark to 4. */
-            await PlantRootsAsync(plant, 2, 1, 3, ct);
+               moves the watermark to 4. Its wait is shorter, so it started after the ones the first page covered. */
+            await PlantRootsAsync(plant, 2, 1, 3, ct, waitMs: 30_000);
             await secondPass();
             Assert.Equal(4, await state.LoadEdgeTriggerWatermarkAsync(Key, Metric));
 
@@ -227,6 +232,139 @@ public sealed class PgBlockingRestartWorkerLiveTests
                 await using var drop = owner.CreateCommand($"DROP OWNED BY {roleName}; DROP ROLE IF EXISTS {roleName};");
                 await drop.ExecuteNonQueryAsync(CancellationToken.None);
             });
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// #12630: a long block pages once on the PostgreSQL path too. Short blocks that bring the count to the bar page nothing
+    /// across restarts, which load both covered-wait marks, and a new 20 second wait pages.
+    /// </summary>
+    [Fact]
+    public async Task ALongBlockPagesOnce_ShortBlocksBesideItPageNothing_AndANewTwentySecondWaitPages()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the PostgreSQL blocking restart worker test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        await using var owner = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+        {
+            SearchPath = "collect,config,public",
+        }.ConnectionString);
+        try
+        {
+            await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await PgMigrations.MigrateAsync(connection, ct);
+            }
+
+            await using var plant = new NpgsqlConnection(scratch.ConnectionString);
+            await plant.OpenAsync(ct);
+
+            /* Each pass is a new process with its webhook cooldown run out, so only the rule can hold a page back. */
+            async Task<int> PagesOfANewLifeAsync()
+            {
+                using var endpoint = new CapturingWebhookEndpoint();
+                WebhookAlertService? webhooks = null;
+                var (pass, _) = StartLife(owner, endpoint.Url, ct, w => webhooks = w);
+                var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                typeof(WebhookAlertService).GetField("_cooldown", flags)!.SetValue(webhooks, new IncidentCooldown("webhook:", null));
+                typeof(WebhookAlertService).GetField("_repeatBudget", flags)!.SetValue(webhooks, new RepeatDeliveryBudget());
+                await pass();
+                return endpoint.Bodies.Count;
+            }
+
+            await PlantRootsAsync(plant, 1, 1, 0, ct);
+            Assert.Equal(1, await PagesOfANewLifeAsync());
+
+            await PlantRootsAsync(plant, 2, 2, 1, ct, waitMs: 2_000);
+            Assert.Equal(0, await PagesOfANewLifeAsync());
+
+            await PlantRootsAsync(plant, 3, 1, 3, ct, waitMs: 20_000);
+            Assert.Equal(1, await PagesOfANewLifeAsync());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// #12692: the page rule takes a wait's length and start from <c>blocked_wait_ms</c>, not from the query duration. Three long queries blocked for
+    /// one second page nothing. After a page, a query that ran for an hour and was blocked late pages: its wait started after the ones covered.
+    /// A row with no measured wait keeps the query duration, in the chain read and in the tree read.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ThePageRule_TimesAWaitFromTheLockWait_NotFromTheQuery(bool shortBlocks)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the PostgreSQL blocking restart worker test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        await using var owner = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+        {
+            SearchPath = "collect,config,public",
+        }.ConnectionString);
+        try
+        {
+            await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await PgMigrations.MigrateAsync(connection, ct);
+            }
+
+            await using var plant = new NpgsqlConnection(scratch.ConnectionString);
+            await plant.OpenAsync(ct);
+
+            async Task<int> PagesOfANewLifeAsync()
+            {
+                using var endpoint = new CapturingWebhookEndpoint();
+                WebhookAlertService? webhooks = null;
+                var (pass, _) = StartLife(owner, endpoint.Url, ct, w => webhooks = w);
+                var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                typeof(WebhookAlertService).GetField("_cooldown", flags)!.SetValue(webhooks, new IncidentCooldown("webhook:", null));
+                typeof(WebhookAlertService).GetField("_repeatBudget", flags)!.SetValue(webhooks, new RepeatDeliveryBudget());
+                await pass();
+                return endpoint.Bodies.Count;
+            }
+
+            if (shortBlocks)
+            {
+                await PlantRootsAsync(plant, 1, 3, 0, ct, waitMs: 600_000, lockWaitMs: 1_000);
+                Assert.Equal(0, await PagesOfANewLifeAsync());
+            }
+            else
+            {
+                /* The first root has no measured wait, so its query duration is its wait. */
+                await PlantRootsAsync(plant, 1, 1, 0, ct, waitMs: 600_000);
+                Assert.Equal(1, await PagesOfANewLifeAsync());
+
+                await PlantRootsAsync(plant, 2, 1, 1, ct, waitMs: 3_600_000, lockWaitMs: 90_000);
+                Assert.Equal(1, await PagesOfANewLifeAsync());
+
+                var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+                var chains = await DarlingPgBlockingReader.GetPgBlockingChainsAsync(owner, ServerId, now.AddHours(-1), now, 20, ct);
+                Assert.Equal(new long[] { 90_000, 600_000 }, chains.Select(c => c.WorstVictimWaitMs).Order());
+
+                var tree = await DarlingPgBlockingReader.GetPgBlockingTreeAsync(owner, ServerId, now, ct);
+                Assert.Equal(90_000, Assert.Single(tree.Tree.Roots).Children[0].WaitAgeMs);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
             await scratch.DisposeAsync();
         }

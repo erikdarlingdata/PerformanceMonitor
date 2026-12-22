@@ -31,22 +31,11 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Investigations;
 
 /// <summary>
-/// The evidence capture of Lite's investigations (#6010, the DuckDB twin of Darling's #6001 and #6002): right after a request
-/// opens, a pass freezes the sections an agent would read first from Lite's already collected rows. <b>It opens no connection
-/// to a monitored server</b>: it reads only Lite's own DuckDB, so Lite stays advise-only. Sections are rows in
-/// <c>investigation_evidence</c>: High CPU brings <c>top_statements</c>, <c>active_requests</c>, <c>query_store</c>, <c>jobs</c>
-/// and <c>waits</c>; <c>Deadlocks Detected</c> brings <c>deadlocks</c>; <c>Blocking Detected</c> and <c>Blocking Wait Time</c>
-/// bring <c>blocking_chains</c> and <c>head_blocker</c>; the <c>query_performance</c> family brings <c>regression_targets</c>.
-///
-/// <para>A section is <c>ready</c> when the collector that feeds it has COMPLETED a run at or after the window end (read from
-/// <c>collection_log</c>; a run that found nothing is still a run). It is then FROZEN: the store never rewrites it. Until that
-/// run it is <c>pending</c>, and after its grace (<see cref="GraceFor"/>) it is <c>not_collected</c>. The store journals
-/// <c>evidence_ready</c> once per request. Slow collectors, the section cap, and the per-section deadline follow Darling's
-/// rules, so the two products freeze the same evidence.</para>
-///
-/// <para>The reads are DuckDB's: Darling's SQL ported over Lite's <c>v_</c> views. The pure shaping (the section cap, deadlock
-/// parties, blocking chains and head blockers, report XML fitting) is Darling's code, copied, because Darling's capture lives
-/// in a project Lite cannot reference.</para>
+/// Lite's investigation evidence capture (#6010, twin of Darling's #6001 and #6002): freezes sections from already collected rows when a
+/// request opens. <b>It opens no connection to a monitored server</b>, so Lite stays advise-only. A section is <c>ready</c> and frozen once
+/// its collector has COMPLETED a run at or after the window end (an empty run counts). Until then it is <c>pending</c>,
+/// and past <see cref="GraceFor"/> <c>not_collected</c>. Darling's rules apply so both freeze the same evidence. The
+/// pure shaping is copied because Lite cannot reference that project.
 /// </summary>
 public sealed class LiteInvestigationEvidenceCapture
 {
@@ -288,17 +277,25 @@ WITH deduped AS (
 ), plan_hashes AS (
     -- One row per (plan_id, hash) (#10260, Darling's read): Query Store reuses a plan_id after a clear, a restore or a database recreate renumbers its ids, so one plan_id can name two
     -- plans, each with its own cost. hashes_of_plan_id counts the hashes the plan_id carries in the query (a NULL hash names no plan), for the pick of a plan_id below.
-    -- #10262: the statement's query_hash is in the grain too, so the two statements a renumbered query_id can hold are two queries. A NULL query_hash is a key of its own.
-    -- hashes_of_plan_id is not per statement: a stored plan is one per plan_id, so an id both statements hold is shared.
-    SELECT database_name, query_id, query_hash, plan_id, query_plan_hash,
+    -- #10262: the two statements a renumbered query_id can hold are never two plans of one query, and #11408: a plan key (query, plan_id, plan hash) is one row,
+    -- whose hash is the one its rows carry and NULL when they carry two or more or a NULL one, so one statement whose hash moves is one query. hash_groups keys such a
+    -- query by (database, query_id) alone. hashes_of_plan_id is not per statement: a stored plan is one per plan_id, so an id both statements hold is shared.
+    SELECT database_name, query_id, plan_id, query_plan_hash,
+           CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
            SUM(execution_count) AS executions,
            CAST(SUM(avg_cpu_time_us * execution_count) AS DOUBLE) / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
            COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions,
            COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, plan_id) AS hashes_of_plan_id
     FROM deduped
-    GROUP BY database_name, query_id, query_hash, plan_id, query_plan_hash
+    GROUP BY database_name, query_id, plan_id, query_plan_hash
     HAVING SUM(execution_count) > 0
+), moving AS (
+    -- #11408: the queries whose statement hash moves, as the fact's `moving` reads them. This read keys a query by (database, query_id), with no replica.
+    SELECT DISTINCT database_name AS mv_database_name, query_id AS mv_query_id
+    FROM plan_hashes
+    WHERE query_hash IS NULL
+      AND query_plan_hash IS NOT NULL
 ), hash_groups AS (
     -- The fact's plan_dedup grain: one group per (database, query, hash) over its plan_ids. A group is eligible to be compared when it has a hash and at least 25 executions, the
     -- fact's floor, so a one-execution group, and a group of rows with no hash, never take the newest or the cheapest rank: the target is the pair the PLAN_REGRESSION detector
@@ -306,15 +303,18 @@ WITH deduped AS (
     -- which say whether the query ran at all.
     -- plan_id is the group's pick: an id that carries one hash in the query comes first, so an id another hash group also holds is picked only when the group has no other, then the
     -- newest row (a NULL time is the oldest), then the larger id.
-    SELECT database_name, query_id, query_hash, query_plan_hash,
-           SUM(executions) AS executions,
-           SUM(cpu_per_exec_us * executions) / NULLIF(SUM(executions), 0) AS cpu_per_exec_us,
-           MAX(last_execution_time) AS last_execution_time,
-           SUM(window_executions) AS window_executions,
-           arg_max(plan_id, (hashes_of_plan_id <= 1, COALESCE(last_execution_time, '-infinity'), plan_id)) AS plan_id,
-           (query_plan_hash IS NOT NULL AND SUM(executions) >= 25) AS eligible
-    FROM plan_hashes
-    GROUP BY database_name, query_id, query_hash, query_plan_hash
+    SELECT h.database_name, h.query_id, CASE WHEN m.mv_query_id IS NULL THEN h.query_hash END AS query_hash, h.query_plan_hash,
+           SUM(h.executions) AS executions,
+           SUM(h.cpu_per_exec_us * h.executions) / NULLIF(SUM(h.executions), 0) AS cpu_per_exec_us,
+           MAX(h.last_execution_time) AS last_execution_time,
+           SUM(h.window_executions) AS window_executions,
+           arg_max(h.plan_id, (h.hashes_of_plan_id <= 1, COALESCE(h.last_execution_time, '-infinity'), h.plan_id)) AS plan_id,
+           (h.query_plan_hash IS NOT NULL AND SUM(h.executions) >= 25) AS eligible
+    FROM plan_hashes AS h
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = h.database_name
+      AND m.mv_query_id = h.query_id
+    GROUP BY h.database_name, h.query_id, CASE WHEN m.mv_query_id IS NULL THEN h.query_hash END, h.query_plan_hash
 ), ranked AS (
     SELECT h.*,
            ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
@@ -383,8 +383,7 @@ ORDER BY collection_time DESC";
     /// <param name="requests">The request store over the same database (it should share <paramref name="utcNow"/>).</param>
     /// <param name="logger">Where a failure is logged.</param>
     /// <param name="utcNow">The one clock the grace is judged by.</param>
-    /// <param name="collectorIntervalMinutes">A collector's configured interval in minutes on one server, (collector name, server id);
-    /// the code defaults without it.</param>
+    /// <param name="collectorIntervalMinutes">A collector's configured interval in minutes on one server, (collector name, server id), or the code defaults.</param>
     /// <param name="sectionDeadline">How long one section's reads may take (default <see cref="RequestDeadline"/>).</param>
     public LiteInvestigationEvidenceCapture(
         DuckDbInitializer duckDb, DuckDbInvestigationStore requests, ILogger? logger = null, Func<DateTime>? utcNow = null,
@@ -550,10 +549,9 @@ ORDER BY collection_time DESC";
     }
 
     /// <summary>
-    /// The same read for statements over archived views (#7256). Which of <paramref name="windows"/> can read the hot table
-    /// alone is decided before the read lock is taken, and <paramref name="read"/> passes each statement's text through
-    /// <see cref="ArchiveReadPlan.Apply"/> with the lock held. A table whose view stays (the archive holds rows in the window,
-    /// or its span is unknown) reads exactly as before.
+    /// The same read for statements over archived views (#7256). Which of <paramref name="windows"/> can read the hot table alone is decided before
+    /// the read lock is taken, and <paramref name="read"/> passes each statement's text through <see cref="ArchiveReadPlan.Apply"/> with the lock held.
+    /// A table whose view stays (the archive holds rows in the window, or its span is unknown) reads the view.
     /// </summary>
     private async Task<T> WithConnectionAsync<T>(
         Func<DuckDBConnection, ArchiveReadPlan, Task<T>> read, ArchiveWindow[] windows, CancellationToken cancellationToken)
@@ -986,9 +984,9 @@ ORDER BY collection_time DESC";
     }.ToJsonString();
 
     /// <summary>
-    /// #4348 (#6002 review): each row through <see cref="DerivedStoreScrub.Json"/> BEFORE it is fitted, so the bytes the cap
-    /// measures are the bytes stored (the store runs the same scrub at the write, and finds these rows clean). A row the filter
-    /// cannot read is kept as <c>{"withheld": true}</c>, so the rows stay aligned with any report XML beside them.
+    /// #4348: each row goes through <see cref="DerivedStoreScrub.Json"/> BEFORE it is fitted, so the bytes the cap measures are the bytes stored
+    /// (the store runs the same scrub at the write and finds these rows clean). A row the filter cannot read is kept as <c>{"withheld": true}</c>,
+    /// so the rows stay aligned with any report XML beside them.
     /// </summary>
     internal static List<JsonObject> ScrubRows(List<JsonObject> rows, CancellationToken cancellationToken = default) =>
         rows.ConvertAll(row =>
@@ -1004,10 +1002,9 @@ ORDER BY collection_time DESC";
         });
 
     /// <summary>
-    /// The sections <paramref name="request"/> gets (#6002), each with the alert time its window is built around: the sections of
-    /// every linked metric in <see cref="SectionsByKey"/> (at that metric's first linked alert; the opening metric at the
-    /// request's first alert) and of its family (at the first alert). A section two keys bring (the two blocking metrics) is
-    /// listed once, at the earlier alert. High CPU's sections come first, in their written order.
+    /// The sections <paramref name="request"/> gets (#6002), each with the alert time its window is built around: the sections of every linked metric in
+    /// <see cref="SectionsByKey"/> (at that metric's first linked alert, the opening metric at the request's first alert) and of its family (at the first alert).
+    /// A section two keys bring (the two blocking metrics) is listed once, at the earlier alert. High CPU's sections come first, in their written order.
     /// </summary>
     internal static IReadOnlyList<(string Section, DateTime Anchor)> SectionsOf(LiteEvidenceCandidate request)
     {
@@ -1071,12 +1068,9 @@ ORDER BY collection_time DESC";
     }
 
     /// <summary>
-    /// The section's content as JSON held to <see cref="MaxSectionBytes"/>: <c>window_start</c>, <c>window_end</c>, the rows and,
-    /// when rows had to go, <c>rows_dropped</c>. Rows come off the tail (the lowest-ranked) until it fits. A section with no rows
-    /// is a true "nothing found": an empty list. <paramref name="databasesDropped"/> (the <c>query_store</c> section's count of
-    /// databases the cap left out) is written as <c>databases_dropped</c>, 0 included, when the section has one.
-    /// <paramref name="collectorsNotRun"/> (a section frozen past its grace with one of its collectors never run) is written as
-    /// <c>collectors_not_run</c> when it is not empty (#10519).
+    /// The section JSON held to <see cref="MaxSectionBytes"/>, dropping lowest-ranked tail rows (<c>rows_dropped</c>). An empty list is a
+    /// true "nothing found". <paramref name="databasesDropped"/> is written even when 0,
+    /// <paramref name="collectorsNotRun"/> only when not empty (#10519).
     /// </summary>
     internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
     {
@@ -1161,15 +1155,12 @@ ORDER BY collection_time DESC";
     }
 
     /// <summary>
-    /// The <c>blocking_chains</c> content (#6002): the rows are placed first, by <see cref="Fit"/> with no report XML, and each kept
-    /// row's report XML then takes what is left of <see cref="MaxSectionBytes"/>, in row order (longest wait first). A report that
-    /// does not fit whole is cut at the cap and its row says <c>report_xml_truncated: true</c>; once the cap is spent, or when what is
-    /// left is shorter than <see cref="MinReportXmlChars"/>, the report is cut to nothing and says so. A report is never left out
-    /// silently and never cut at a fixed length. A cut report no
-    /// longer parses as XML, so under <c>maskLiterals</c> or <c>metadataOnly</c> the masker withholds it whole.
-    /// <para>#6002 review: every row with a report first takes its floor, <c>report_xml: ""</c> and <c>report_xml_truncated:
-    /// true</c>, so a report placed earlier can never leave a later row's flag over the cap (the store refuses the whole write
-    /// then). When the floors themselves do not fit, rows come off the tail, counted in <c>rows_dropped</c>.</para>
+    /// <c>blocking_chains</c> content (#6002): report XML fills what <see cref="Fit"/> leaves of <see cref="MaxSectionBytes"/>, longest
+    /// wait first.
+    /// A report that does not fit is cut, down to nothing, and flagged <c>report_xml_truncated</c>, never silently. A cut report does not
+    /// parse, so <c>maskLiterals</c> and <c>metadataOnly</c> withhold it whole. Every row with a report reserves its
+    /// flag first, so an earlier report cannot push a later
+    /// flag over the cap (the store refuses the write). If the reservations do not fit, tail rows are dropped.
     /// </summary>
     internal static string FitReportXml(DateTime from, DateTime to, List<JsonObject> rows, IReadOnlyList<string?> reportXml)
     {
@@ -1225,11 +1216,11 @@ ORDER BY collection_time DESC";
     /// <summary>
     /// The fewest characters a cut <c>report_xml</c> keeps (#8090): an opening element's worth, the figure Darling's capture applies.
     /// When the longest prefix that fits under <see cref="MaxSectionBytes"/> is shorter, <see cref="FitReportXml"/> stores <c>""</c>
-    /// with <c>report_xml_truncated: true</c>, the shape a report with no room at all already takes, rather than a fragment nothing can parse.
+    /// with <c>report_xml_truncated: true</c> rather than a fragment nothing can parse.
     /// </summary>
     internal const int MinReportXmlChars = 64;
 
-    /// <summary>XML kept as written (<c>&lt;</c>, not its <c><</c> escape), as the jsonb column prints it, so the cap counts
+    /// <summary>XML kept as written (<c>&lt;</c>, not its <c>\u003C</c> escape), as the jsonb column prints it, so the cap counts
     /// what is stored.</summary>
     private static readonly JsonSerializerOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -1300,8 +1291,7 @@ ORDER BY collection_time DESC";
     /// <c>client_timeouts</c> (#6553), the twin of Darling's section: the count of the window's event_counter rows (exact), and the
     /// <c>top_client_apps</c>, <c>top_hosts</c>, <c>top_databases</c> and <c>top_statements</c> (a sample text each, cut to
     /// <see cref="ClientTimeoutStatementMaxChars"/>, field <c>sql_text</c> so the statement-class masking covers it) from the shared
-    /// <see cref="AttentionWindowSql"/> statements over <c>v_attention_events</c>. One row; a window with no count and no sampled
-    /// event is a true negative: an empty list.
+    /// <see cref="AttentionWindowSql"/> statements over <c>v_attention_events</c>. One row. A window with no count and no sampled event is a true negative: an empty list.
     /// </summary>
     private Task<List<JsonObject>> ReadClientTimeoutsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
         WithConnectionAsync(async (connection, plan) =>
@@ -1349,9 +1339,9 @@ ORDER BY collection_time DESC";
         }, [new ArchiveWindow("attention_events", "collection_time", from)], cancellationToken);
 
     /// <summary>
-    /// <c>tempdb</c> (#10352), the DuckDB twin of Darling's section: freezes the tempdb capacity/log timeline from
-    /// <c>tempdb_stats</c>, distinct historical log holders in the window (gated by #9247), and active tempdb-using
-    /// queries from <c>query_snapshots</c>. One summary row; an empty list when none of the three reads found any rows.
+    /// <c>tempdb</c> (#10352), the DuckDB twin of Darling's section: freezes the tempdb capacity/log timeline from <c>tempdb_stats</c>,
+    /// distinct historical log holders in the window (gated by #9247), and active tempdb-using queries from <c>query_snapshots</c>.
+    /// One summary row, or an empty list when none of the three reads found rows.
     /// </summary>
     private Task<List<JsonObject>> ReadTempDbAsync(
         int serverId, DateTime from, DateTime to, CancellationToken cancellationToken, IReadOnlyList<string>? collectorsNotRun = null) =>
@@ -1507,10 +1497,9 @@ LIMIT 10";
     };
 
     /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c> if the
-    /// envelope would otherwise exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or
-    /// <c>timeline_dropped</c> (#10367). <paramref name="collectorsNotRun"/> is the list <see cref="Fit"/> writes as
-    /// <c>collectors_not_run</c> around this row: the fit check counts that key's bytes too, so <see cref="Fit"/> never has
-    /// to drop the only row for them (#10519).</summary>
+    /// envelope would exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or <c>timeline_dropped</c> (#10367).
+    /// <paramref name="collectorsNotRun"/> is the list <see cref="Fit"/> writes as <c>collectors_not_run</c> around this row: the fit check counts
+    /// that key's bytes too, so <see cref="Fit"/> never has to drop the only row for them (#10519).</summary>
     internal static JsonObject FitTempDbRow(
         DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries,
         IReadOnlyList<string>? collectorsNotRun = null)

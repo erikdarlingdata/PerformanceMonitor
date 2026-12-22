@@ -18,66 +18,27 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's delta calculator: the shared <see cref="CollectorDeltaCalculator"/> core (baseline /
-/// counter-reset / gap-policy semantics live there, identical across SKUs) plus the Postgres
-/// seeding that lets the first collection after a service restart produce accurate deltas instead
-/// of returning 0 for everything — the twin of Lite's DuckDB-seeding DeltaCalculator, with the
-/// seed queries, delta-group names, and key formats mirrored verbatim so the two hosts can never
-/// restore different baselines. Seeds EVERY delta family the service monitors, keys and pass
-/// window both (#3540 A4), so the restart contract in <see cref="CollectorDeltaCalculator"/>'s
-/// remarks holds here; the two PostgreSQL families exist on this host only.
+/// The shared <see cref="CollectorDeltaCalculator"/> core plus Postgres seeding, so the first collection after a
+/// restart yields deltas, not 0. Twin of Lite's DuckDB-seeding DeltaCalculator: seed queries, delta-group names and
+/// key formats match. Seeds every delta family the service monitors (#3540). The two PostgreSQL families are here only.
 /// </summary>
 public sealed class DarlingDeltaCalculator : CollectorDeltaCalculator
 {
-    /* The seed queries are verbatim from Lite's DeltaCalculator — deliberately written in the
-       PG-shared dialect (the (server_id, collection_time) row-value latest-row form, DISTINCT ON for
-       the latest-row-per-key form, and the reused $1 positional placeholder, all of which run on
-       either engine as-is). Pinned by DarlingDeltaSeederTests, mirrored in Lite by
-       LiteDeltaSeederTests, and read from both hosts' sources by Lite.Tests'
-       DeltaFamilySeedingCensusTests, which proves every family has a seeder on each host.
-
-       $1 is CollectorDeltaCalculator.SeedCutoff(), and it is bound on BOTH the outer read and the
-       inner MAX() — either one left unbounded scans every chunk of the hypertable. That is what
-       #1772 was: on a 276 GB field store the unbounded form could not finish inside the 30-second
-       command timeout, so restart continuity silently degraded to first-cycle-zero deltas every
-       time the service came up. The bound is free rather than a trade, because the delta gap policy
-       throws away anything older than it anyway — see CollectorDeltaCalculator.SeedLookback.
-
-       Two shapes, chosen per family by how the collector WRITES (#3540 A4):
-
-       - Latest collection per server (the original four, latch_stats, spinlock_stats,
-         resource_governor_stats): these
-         collectors write every key they read on every pass, so the newest collection holds every
-         key's current counter and the row-value probe is the cheapest exact read.
-       - Latest row per key (procedure_stats, query_stats, pg_wait_stats, pg_statement_stats): these
-         collectors do NOT write every key every pass — procedure_stats and query_stats are TOP (n)
-         reads that churn, and the two PostgreSQL collectors skip idle rows at the write — so the newest
-         collection is missing keys whose counters are nevertheless unchanged, and a key seeded from
-         nothing takes the first-sighting path. DISTINCT ON (server_id, key) ... ORDER BY
-         collection_time DESC over the
-         cutoff window returns each key's newest row instead. Its bound is the single
-         collection_time >= $1 on its only table read: there is no inner aggregate to bind a second
-         time. On the hypertable that bound is what keeps the read to the window's chunk(s) through
-         the (server_id, collection_time) index — the same chunk exclusion the #1772 pin proves for
-         the row-value shape — and the window's rows are the whole working set: one sort over the window
-         (fifteen minutes, or the gap policy's hour for query_stats and the two PostgreSQL families, #7156 and #7252) of one family, which on the dogfood fleet's largest family is tens of thousands of
-         rows, not a hypertable. A key seeded from an older row inside the window carries that row's
-         timestamp, so its first delta spans a longer interval than the in-memory cache would have
-         measured; the value is exact (the counter was idle in between, which is why no newer row
-         exists) and the gap policy still bounds the span.
-
-       query_stats joined the per-key shape with Darling V128 / Lite v61 (#3540). Its delta key is
-       sql_handle:statement_start_offset:statement_end_offset:plan_handle, and until V128 the store
-       persisted neither offset, so no row could reproduce the key the collector presents and only the
-       family's PASS WINDOW could be seeded (the #2235 series-age rescue's input). The offsets are
-       stored now, raw (-1 = "to the end of the batch", byte offsets into the nvarchar batch text) and
-       the seed rebuilds the key from them with the collector's own interpolation. Two rules, both in
-       the seeder rather than the SQL: a row whose offsets are NULL — every row written before V128 —
-       seeds NO key, because a key built from a fabricated 0/-1 would be one nothing ever presents and
-       the baseline under it would sit unread until it aged out; and EVERY row, NULL offsets or not,
-       still feeds the pass window, so the first restart after the upgrade (when the whole window is
-       pre-V128 rows) keeps the rescue armed exactly as #3614 left it. One read serves both, which is
-       why the offset filter is not in the WHERE. */
+    // Seed queries are verbatim from Lite's DeltaCalculator, in a dialect both engines run. Pinned by
+    // DarlingDeltaSeederTests and LiteDeltaSeederTests. Every monitored delta family needs a seed (#3540).
+    //
+    // $1 is CollectorDeltaCalculator.SeedCutoff(), bound on both the outer read and the inner MAX(). Either unbounded
+    // scans every hypertable chunk and can time out (#1772). The delta gap policy discards older rows anyway.
+    //
+    // Two shapes, by how the collector writes (#3540):
+    // - Latest collection per server (wait_stats and other families that write every key each pass).
+    // - Latest row per key (procedure_stats, query_stats, pg_wait_stats, pg_statement_stats), which skip idle or
+    //   churned keys: DISTINCT ON (server_id, key) ... ORDER BY collection_time DESC within the cutoff (#7156, #7252).
+    //   An older seed row gives a longer first interval, still bounded by the gap policy.
+    //
+    // query_stats keys on sql_handle:statement_start_offset:statement_end_offset:plan_handle, offsets stored since
+    // Darling V128 / Lite v61 (#3540), -1 meaning end of batch. A row with NULL offsets seeds no key but still feeds
+    // the pass window (#3614), so the offset filter is not in the WHERE.
 
     public const string WaitStatsSeedSql = @"
 SELECT server_id, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, collection_time
@@ -107,11 +68,8 @@ AND   (server_id, collection_time) IN (
     SELECT server_id, MAX(collection_time) FROM perfmon_stats WHERE collection_time >= $1 GROUP BY server_id
 )";
 
-    /* This one also SELECTs collection_time, which the other three always did. Without it the
-       memory-grant baselines seeded with a null timestamp, which disarms the gap policy for exactly
-       the two counters where a stale baseline shows as a fabricated spike (grant timeouts and forced
-       grants are monotonic). Inside the bounded window the row is fresh anyway; carrying the
-       timestamp is what makes that a guarantee instead of an assumption. */
+    // This one also SELECTs collection_time. Without it the memory-grant baselines seeded with a null timestamp, which disarms the
+    // gap policy for the two monotonic counters where a stale baseline shows as a fabricated spike (grant timeouts, forced grants).
     public const string MemoryGrantStatsSeedSql = @"
 SELECT server_id, pool_id, resource_semaphore_id, timeout_error_count, forced_grant_count, collection_time
 FROM memory_grant_stats
@@ -174,11 +132,10 @@ FROM (
 ) AS recent
 ORDER BY server_id, delta_key, collection_time DESC";
 
-    /* QueryStatsCollector keys on the dm_exec_query_stats row identity — sql_handle, both statement
-       offsets, plan_handle — and its TOP (n) churns like procedure_stats', so: latest row per that
-       identity. DISTINCT ON treats NULL offsets as one group, which is harmless: those are pre-V128 rows
-       the seeder reads for the pass window only (see the header). The eight counters are the ones the
-       collector's eight CalculateDeltaWithSeriesAge calls difference. */
+    // QueryStatsCollector keys on the dm_exec_query_stats row identity (sql_handle, both statement offsets, plan_handle) and its
+    // TOP (n) churns like procedure_stats', so: latest row per that identity. DISTINCT ON treats NULL offsets as one group, which
+    // is harmless because those pre-V128 rows feed the pass window only. The eight counters are the ones the collector's
+    // CalculateDeltaWithSeriesAge calls difference.
     public const string QueryStatsSeedSql = @"
 SELECT DISTINCT ON (server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle)
        server_id, sql_handle, statement_start_offset, statement_end_offset, plan_handle,
@@ -198,12 +155,10 @@ FROM pg_wait_stats
 WHERE collection_time >= $1
 ORDER BY server_id, wait_event_id, collection_time DESC";
 
-    /* PgStatementStatsCollector keys on the full pg_stat_statements identity
-       (queryid, database_id, user_id, toplevel) and skips idle rows at the write, so: latest row per
-       that identity. database_id is the datid OID the collector writes today (#3540 A11c names the
-       DROP/CREATE reuse trap in that choice); the seed reproduces the key as written, it does not
-       redesign it. total_exec_time_ms is a double in the store and the collector deltas it as a
-       truncated long — the reader below truncates the same way. */
+    // PgStatementStatsCollector keys on the pg_stat_statements identity (queryid, database_id, user_id, toplevel) and skips idle
+    // rows at the write, so: latest row per that identity. database_id is the datid OID the collector writes (#3540 A11c names the
+    // DROP/CREATE reuse trap). total_exec_time_ms is a double in the store and the collector deltas it as a truncated long, so the
+    // reader truncates the same way.
     public const string PgStatementStatsSeedSql = @"
 SELECT DISTINCT ON (server_id, queryid, database_id, user_id, toplevel)
        server_id, queryid, database_id, user_id, toplevel,
@@ -241,17 +196,9 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
     internal static readonly string[] PgStatementStatsGroups = { "pg_statement_stats_calls", "pg_statement_stats_time", "pg_statement_stats_rows" };
 
     /// <summary>
-    /// Seeds the delta cache from the Postgres store so that the first collection after a service
-    /// restart can produce accurate deltas instead of returning 0 for everything. A seed failure
-    /// logs a warning and the service proceeds with first-cycle-zero deltas — restart continuity
-    /// must never block collection.
-    ///
-    /// <para>Each family seeds under its own guard. Before #3540 one connection-level try wrapped four
-    /// reads in series, so the first family to throw cost every later family its continuity, silently;
-    /// at twelve reads that posture is worse, and a family whose read is slow on one store is exactly
-    /// the case where the other eleven still have their rows to give. A family that fails logs a warning
-    /// naming itself and the seed moves on. Every command carries the bootstrap deadline: these run
-    /// once, awaited, ahead of the collection loop, and the startup deadline census pins each one.</para>
+    /// Seeds the delta cache from the store. A failure logs a warning and collection proceeds with first-cycle-zero
+    /// deltas. Each family seeds under its own guard (#3540), so one failure does not cost the others. Every command
+    /// carries the bootstrap deadline, pinned by a test.
     /// </summary>
     public async Task SeedFromStoreAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -259,8 +206,8 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
         {
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.DeltaCalculator, cancellationToken);
 
-            /* One cutoff for the fifteen-minute reads, so they describe the same instant. query_stats and the two PostgreSQL
-               families read the gap policy's hour instead (#7156, #7252): they write only keys that moved. */
+            /* One cutoff for the SeedLookback reads, so they describe the same instant. query_stats, procedure_stats and the two PostgreSQL
+               families read the gap policy's hour instead (#7156, #7252, #12625): they write only keys that moved. */
             var cutoff = SeedCutoff();
 
             await SeedFamilyAsync("wait_stats", () => SeedWaitStatsAsync(connection, cutoff, logger, cancellationToken), logger);
@@ -269,7 +216,7 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
             await SeedFamilyAsync("memory_grant_stats", () => SeedMemoryGrantStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("latch_stats", () => SeedLatchStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("spinlock_stats", () => SeedSpinlockStatsAsync(connection, cutoff, logger, cancellationToken), logger);
-            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, cutoff, logger, cancellationToken), logger);
+            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, GapPolicySeedCutoff(), logger, cancellationToken), logger);
             await SeedFamilyAsync("query_stats", () => SeedQueryStatsAsync(connection, QueryStatsSeedCutoff(), logger, cancellationToken), logger);
             await SeedFamilyAsync("resource_governor_stats", () => SeedResourceGovernorStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("pg_wait_stats", () => SeedPgWaitStatsAsync(connection, GapPolicySeedCutoff(), logger, cancellationToken), logger);

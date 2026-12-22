@@ -31,11 +31,8 @@ public sealed partial class McpAlertTools
     internal const string PoisonWaitThresholdMsNote =
         "no longer used: the alert grades accumulated wait over a ten-minute window, and this value is stored and reported but not consulted";
 
-    /// <summary>The <c>analysis.uncorroborated_route_note</c> text (#3712). Darling's twin states the precedence
-    /// between the knob's TWO homes there (the settings-row column since V137, over darling.json) and publishes
-    /// which one decided under a provenance key beside the route; Lite has ONE home, its settings file, so this
-    /// note says where it is edited and there is no source key to publish (<c>McpAlertSettingsKeyTests</c> holds
-    /// that omission as a decision).</summary>
+    /// <summary>The <c>analysis.uncorroborated_route_note</c> text (#3712). Lite has one home for the knob, its settings file,
+    /// so there is no source key to publish (<c>McpAlertSettingsKeyTests</c> holds that omission).</summary>
     internal const string UncorroboratedRouteNote =
         "'digest' (default) keeps a lone uncorroborated finding off email, the webhooks and the tray, it is still "
         + "recorded (Alerts tab status Digest) and shown in Recommendations with a not-paged marker; 'page' restores delivery of "
@@ -43,11 +40,8 @@ public sealed partial class McpAlertTools
         + "Settings → Alerts ('Only notify on corroborated findings') or as analysis_uncorroborated_route in the settings file.";
 
     /// <summary>
-    /// Lite's <see cref="CpuAlertMode"/> in Darling's wire vocabulary (#1911). Deliberately NOT
-    /// <c>App.AlertCpuMode.ToString()</c>: that emits the C# enum names <c>Total</c>/<c>SqlOnly</c>, which no
-    /// Darling client accepts, and it would silently start emitting a third spelling the day someone renames
-    /// the enum. The mapping is the same shape as Darling's own <c>MapCpuModeToStore</c>, which is the
-    /// authority this mirrors.
+    /// Lite's <see cref="CpuAlertMode"/> in Darling's wire vocabulary (#1911). Not <c>App.AlertCpuMode.ToString()</c>:
+    /// that emits the C# enum names, which no Darling client accepts. Mirrors Darling's <c>MapCpuModeToStore</c>.
     /// </summary>
     internal static string CpuModeFor(CpuAlertMode mode) =>
         mode == CpuAlertMode.SqlOnly ? CpuModeSql : CpuModeTotal;
@@ -607,7 +601,10 @@ public sealed partial class McpAlertTools
         "specific route, 0 is off and stops the lookup, 1 investigates, within agent_max_per_hour and agent_max_per_day); it " +
         "never changes a destination. agent_requests_last_hour and agent_requests_last_day count the requests the route " +
         "opened, and are null (agent_use_read false) when they could not be read. A route with agent_level 1 is changed only in " +
-        "Settings: the two write tools refuse it.")]
+        "Settings: the two write tools refuse it. match_status on an exact-metric route says whether its metric can ever match: in_taxonomy " +
+        "(a family or a dynamic prefix carries it), seen_in_history (no family names it, but a retained alert carried it, and last_seen_utc is the " +
+        "newest such alert) or no_alert_carries (neither: the route matches nothing today). A family, prefix, wildcard or analysis route has a null " +
+        "match_status. match_status_read false means the one alert history read failed, so those routes have no status.")]
     public static async Task<string> GetNotificationRoutes(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -620,7 +617,8 @@ public sealed partial class McpAlertTools
                 CreateRouteStore(dataService, serverManager),
                 serverManager.GetAllServers(),
                 await dataService.GetServerTagsAsync(),
-                investigationStore);
+                investigationStore,
+                dataService.GetAlertMetricLastSeenAsync);
         }
         catch (Exception ex)
         {
@@ -639,10 +637,27 @@ public sealed partial class McpAlertTools
         DuckDbNotificationRouteStore store,
         IReadOnlyCollection<ServerConnection> servers,
         IReadOnlyCollection<ServerTag> tags,
-        IInvestigationRequestStore requests)
+        IInvestigationRequestStore requests,
+        Func<IReadOnlyCollection<string>, Task<IReadOnlyDictionary<string, DateTime>>>? readLastSeen = null)
     {
         var routes = await store.ListAsync();
         var agentUse = await ReadAgentUseAsync(requests);
+
+        /* #12401: the alert history is read ONCE for every exact metric no family names, and only when a route has one. A read that
+           fails (or a caller with none) leaves those routes without a status and match_status_read false. Lite has no custom alert rules. */
+        var unknown = NotificationRouteKinds.UnknownExactMetrics(routes.Select(r => r.MetricMatch), lite: true);
+        IReadOnlyDictionary<string, DateTime>? lastSeen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        if (unknown.Count > 0)
+        {
+            try
+            {
+                lastSeen = readLastSeen is null ? null : await readLastSeen(unknown);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                lastSeen = null;
+            }
+        }
 
         var serverNames = ServerNames(servers);
         var tagNames = tags.ToDictionary(t => t.Id, t => t.Name);
@@ -664,7 +679,9 @@ public sealed partial class McpAlertTools
             resolution_within_a_scope = new[] { "exact metric", "family", "* (scoped routes only)" },
             route_count = routes.Count,
             enabled_route_count = routes.Count(r => r.Enabled),
-            routes = routes.Select(r => RoutePayload(r, serverNames, tagNames, agentUse)),
+            routes = routes.Select(r => RoutePayload(r, serverNames, tagNames, agentUse, NotificationRouteKinds.MatchStatus(r.MetricMatch, null, lite: true, lastSeen))),
+            /* #12401: false when the one alert history read behind match_status could not be read. */
+            match_status_read = lastSeen is not null,
             /* #5820: false when the investigation request counts could not be read (the store's read failed); agent_requests_* are
                then null. */
             agent_use_read = agentUse is not null,
@@ -687,7 +704,8 @@ public sealed partial class McpAlertTools
 
     internal static object RoutePayload(
         NotificationRoute r, IReadOnlyDictionary<int, string> serverNames, IReadOnlyDictionary<int, string> tagNames,
-        IReadOnlyDictionary<int, (int LastHour, int LastDay)>? agentUse = null)
+        IReadOnlyDictionary<int, (int LastHour, int LastDay)>? agentUse = null,
+        (string? Status, DateTime? LastSeenUtc) matchStatus = default)
     {
         /* Channel names, in Darling's order. A channel saved but unreadable (off) is still configured. */
         var channels = new List<string>();
@@ -710,6 +728,9 @@ public sealed partial class McpAlertTools
             metric_match = r.MetricMatch,
             match_kind = NotificationRouteKinds.MatchKind(r.MetricMatch),
             family = NotificationRouteKinds.FamilyOf(r.MetricMatch),
+            /* #12401: for an exact-metric route only (null for a family, prefix, wildcard or analysis route and on a write's echo). */
+            match_status = matchStatus.Status,
+            last_seen_utc = McpHelpers.FormatUtcInstant(matchStatus.LastSeenUtc),
             configured_channels = channels,
             smtp_recipients = r.SmtpRecipients,
             enabled = r.Enabled,

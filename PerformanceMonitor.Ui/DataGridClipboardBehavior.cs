@@ -13,9 +13,8 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Attached behavior that fixes DataGrid clipboard copy when column headers
-/// use StackPanel (e.g. filter button + text). Without this, copied headers
-/// show "System.Windows.Controls.StackPanel" instead of the column name.
+/// Fixes DataGrid clipboard copy when column headers are elements (a panel with a filter button and text, or a TextBlock):
+/// without it copied headers read "System.Windows.Controls.StackPanel" instead of the column name.
 /// </summary>
 public static class DataGridClipboardBehavior
 {
@@ -38,24 +37,27 @@ public static class DataGridClipboardBehavior
     }
 
     /// <summary>
-    /// Extracts the display text from a DataGrid column header.
-    /// Handles StackPanel headers (filter button + TextBlock) by returning the TextBlock text.
+    /// Extracts the display text from a DataGrid column header: the text of a TextBlock or panel
+    /// header (see <see cref="ElementHeaderText"/>), else the header's ToString.
     /// </summary>
-    public static string GetHeaderText(DataGridColumn column)
-    {
-        if (column.Header is StackPanel sp)
-        {
-            var tb = sp.Children.OfType<TextBlock>().FirstOrDefault();
-            if (tb != null) return tb.Text;
-        }
-        return column.Header?.ToString() ?? "";
-    }
+    public static string GetHeaderText(DataGridColumn column) =>
+        ElementHeaderText(column.Header) ?? column.Header?.ToString() ?? "";
 
     /// <summary>
-    /// Event handler that can be wired directly to DataGrid.CopyingRowClipboardContent. It fixes the header
-    /// row (see the class summary) and, on every data row, passes text cells through
-    /// <see cref="SpreadsheetText.NeutralizeClipboardCell"/>: tabs and line breaks inside a cell become one space,
-    /// and a cell that starts with a formula character is pasted into a spreadsheet as text. Cells that are not strings (numbers, dates) are left as they are.
+    /// A TextBlock header's own text, or the first TextBlock of a panel header (StackPanel, DockPanel); null for any other header.
+    /// Both header readers use it so they cannot drift apart (#12259).
+    /// </summary>
+    private static string? ElementHeaderText(object? header) => header switch
+    {
+        TextBlock textBlock => textBlock.Text,
+        Panel panel => panel.Children.OfType<TextBlock>().FirstOrDefault()?.Text,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Wire to DataGrid.CopyingRowClipboardContent. Fixes the header row (see the class summary) and passes data-row text cells
+    /// through <see cref="SpreadsheetText.NeutralizeClipboardCell"/>: tabs and line breaks become one space and a cell starting
+    /// with a formula character pastes into a spreadsheet as text. Non-string cells are left as they are.
     /// </summary>
     public static void FixHeaderCopy(object? sender, DataGridRowClipboardEventArgs e)
     {
@@ -76,13 +78,9 @@ public static class DataGridClipboardBehavior
                 continue;
             }
 
-            if (cell.Column?.Header is StackPanel sp)
+            if (ElementHeaderText(cell.Column?.Header) is { } headerText)
             {
-                var tb = sp.Children.OfType<TextBlock>().FirstOrDefault();
-                if (tb != null)
-                {
-                    e.ClipboardRowContent[i] = new DataGridClipboardCellContent(cell.Item, cell.Column, tb.Text);
-                }
+                e.ClipboardRowContent[i] = new DataGridClipboardCellContent(cell.Item, cell.Column, headerText);
             }
         }
     }

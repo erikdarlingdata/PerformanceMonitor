@@ -17,9 +17,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #7643: what the server says about one user database, for the work planner. <see cref="AgGroupId"/>, <see cref="AgName"/> and
-/// <see cref="IsPrimaryReplica"/> are null for a database outside an availability group. <see cref="RecoveryForkGuid"/> changes when
-/// the database is restored or recovers onto a new fork, so a changed value means the stored history no longer describes it.
+/// #7643: what the server says about one user database. The AG fields are null outside an availability group.
+/// <see cref="RecoveryForkGuid"/> changes on a restore or recovery onto a new fork, so the stored history does not
+/// describe it.
 /// </summary>
 public sealed record SchemaDatabaseProbe(
     string Name, int DatabaseId, string StateDesc, bool IsReadOnly, bool IsInStandby, int? SourceDatabaseId, bool HasAccess,
@@ -29,10 +29,10 @@ public sealed record SchemaDatabaseProbe(
 public static class SchemaServerProbe
 {
     /// <summary>
-    /// On premises, one batch: every user database (id above 4, below the resource-database range), with its state, snapshot source,
-    /// access, recovery fork and availability group. The group join is the local replica's row, as in <see cref="QueryStoreCollector"/>.
-    /// A database of a distributed availability group has a local row in its own group and one in the distributed group, so the batch
-    /// returns both with <c>ag_is_distributed</c> and <see cref="ReadAsync"/> keeps one row per database (<see cref="OneRowPerDatabase"/>).
+    /// On premises, one batch: every user database (id above 4, below the resource-database range) with its state, snapshot
+    /// source, access, recovery fork and availability group. The group join is the local replica's row, as in
+    /// <see cref="QueryStoreCollector"/>. A distributed availability group database has a row in its own group and one in the
+    /// distributed group, so <see cref="ReadAsync"/> keeps one per database (<see cref="OneRowPerDatabase"/>).
     /// </summary>
     public static string BuildSql() => @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;

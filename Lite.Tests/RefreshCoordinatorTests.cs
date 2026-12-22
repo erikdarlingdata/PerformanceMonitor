@@ -346,10 +346,11 @@ public sealed class RefreshCoordinatorTests
     }
 
     [Fact]
-    public async Task AFailedRead_StillRunsTheRequestThatArrivedDuringIt()
+    public async Task ASupersededPassThatThrowsNotACancellation_ReportsNoFault_AndTheReplayRuns()
     {
+        /* #11933: a superseded pass interrupts its store read, and the store raises its own exception type for that. */
         var h = new Harness();
-        h.Fail = p => p.Tab == "Broken" ? new InvalidOperationException("boom") : null;
+        h.Fail = p => p.Tab == "Broken" ? new InvalidOperationException("INTERRUPT Error: Interrupted!") : null;
         h.SelectedTab = "Broken";
 
         var run = h.Coordinator.RequestAsync(RefreshScope.VisibleTab);
@@ -362,7 +363,7 @@ public sealed class RefreshCoordinatorTests
         h.Release(1);
         await Completes(run);
 
-        Assert.Single(h.Faults);
+        Assert.Empty(h.Faults);
         Assert.Equal(new[] { "VisibleTab:Fine:4h" }, h.Paints);
         Assert.False(h.Coordinator.IsRunning);
     }

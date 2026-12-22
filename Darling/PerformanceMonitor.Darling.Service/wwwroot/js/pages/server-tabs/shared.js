@@ -7,7 +7,7 @@
  */
 
 import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
-import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, VIZ } from "../../panels.js";
+import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -20,6 +20,10 @@ import { comparePick, compareControl, compareCard, COMPARE_TOP } from "../top-co
 import { withheldDisplayText } from "../../mute-context.js";
 
 /* ─────────────────────────── shared cell renderers ─────────────────────────── */
+
+/* #12273: the Query ID cell as a link to the per-query page, and the columns of a grid with it applied. Defined in pg-query-link.js so
+   analysis-findings.js, which this file imports, can use it too. */
+export { pgQueryIdLink, withPgQueryLinks } from "../pg-query-link.js";
 
 /** Query-text cell: a truncated one-liner that expands to the full statement (mono) — the B2 disclosure. */
 export function codeDisclosure(rawText) {
@@ -55,9 +59,10 @@ export function listCell(values) {
    "unfiltered" or "process-rows"): together they draw the database-scope chip while the page's database filter is active
    (#5245, dbScopeChip in util.js). A panel with no read of its own passes none and draws no chip. `control` (#5226) is a node
    drawn under the title, before the body: the ranking selector of the Top Queries card. */
-export function panelShell(title, subtitle, span = 2, read = null, dbScope = null, control = null, sourceKey = null, viz = null) {
-  /* #11848: `viz` ("line", "table", "stat" or "bandlist") holds the height the panel will draw while it loads (panels.js loadingBodyClass). */
-  const body = el("div", { class: loadingBodyClass({ viz }) }, [loadingStrip()]);
+export function panelShell(title, subtitle, span = 2, read = null, dbScope = null, control = null, sourceKey = null, viz = null, noteKind = null) {
+  /* #11848: `viz` ("line", "table", "stat" or "bandlist") holds the height the panel will draw while it loads (panels.js loadingBodyClass).
+     #11930: `noteKind` on a line also holds the line of the note drawn under the chart, and "grid" holds the height of a ranked grid (app.css). */
+  const body = el("div", { class: loadingBodyClass({ viz, noteKind }) }, [loadingStrip()]);
   /* #5701: `data-panel` (the read) and `data-title` are the hooks the web UI smoke check finds a panel by. */
   const panel = el("div", { class: "panel card" + (span === 2 ? " span-2" : ""), "data-panel": read || title, "data-title": title }, [
     el("h3", {}, [title, subtitle ? el("span", { class: "panel-sub", text: " " + subtitle }) : null, sourceSpan({ sourceKey }), dbScopeChip(read, dbScope)]),
@@ -135,7 +140,7 @@ export function fanout(read, params, specs, intro = null) {
       throw new Error("fanout(" + spec.title + "): a data panel must explain its own empty state.");
     }
   }
-  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, null, s.sourceKey, s.viz));
+  const shells = specs.map((s) => panelShell(s.title, s.subtitle, s.span ?? 2, read, s.dbScope, s.control || null, s.sourceKey, s.loadingViz || s.viz, s.noteKind));
   const keys = specs.map((s) => panelMemoryKey(read, params, s));
   specs.forEach((s, i) => {
     if (s.hideWhenNoRows && !panelHadRows.get(keys[i])) shells[i].panel.style.display = "none";
@@ -161,6 +166,8 @@ export function fanout(read, params, specs, intro = null) {
     specs.forEach((spec, i) => {
       const body = shells[i].body;
       if (hidesPanel(spec, res, shells[i], keys[i])) return;
+      /* #11930: a spec with `holdHeight` keeps its reserved height when it ends empty or failed, so the panels below do not move up. */
+      if (res.kind === "error" || res.kind === "empty") body.className = holdBodyClass(spec);
       if (res.kind === "error") return mount(body, readErrorStrip(res.message));
       if (res.kind === "empty") {
         /* #7724: an offline server's read that holds collection says what was collected through, and each panel prints that sentence
@@ -187,7 +194,8 @@ export function fanout(read, params, specs, intro = null) {
            opts.atTimeItem; Active Queries when it names none. */
         /* #7593: `dropWhenNote` names the series and columns the note says are not shown, so the legend and the grid agree with the sentence above them. */
         const drawn = typeof note === "string" && note.trim() && Array.isArray(spec.dropWhenNote) ? withoutKeys(spec, spec.dropWhenNote) : spec;
-        const rendered = VIZ[spec.viz](res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
+        /* #12770: `rowsFrom` builds the rows from a nested answer, under the spec's own rowsKey. */
+        const rendered = VIZ[spec.viz](spec.rowsFrom ? { [spec.rowsKey]: spec.rowsFrom(res.data) } : res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
 
         applyDataSubtitle(shells[i].panel, res.data, spec);
         markPartialSubtitle(shells[i].panel, res.data, spec);
@@ -195,6 +203,8 @@ export function fanout(read, params, specs, intro = null) {
         applySourceSubtitle(shells[i].panel, res.data, spec);
         /* #7660: a note the page composes from the answer and draws under the panel's picture (the Skipped Cycles sentence). */
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
+        if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
+        else if (loadingClass(spec) === "loading-grid") body.className = filledBodyClass(spec);
         mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
@@ -848,6 +858,8 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     captionKey: opts.captionKey,
     /* #8927: the chart kind chartNote takes ("summed", "level"): what a point covers, and the trailing-hours sentence when the answer's `source` is "hourly". */
     noteKind: opts.noteKind,
+    /* #11930: the empty line keeps the chart's reserved height (panels.js holdBodyClass). */
+    holdHeight: opts.holdHeight === true,
     /* #5644 W16: the page's one sentence replaces the read's own empty message. */
     emptyWins: opts.emptyWins === true,
     /* #5244: the answer's field naming the collector that answered (get_blocking_trend's `source`); absent on every other line. */
@@ -1374,8 +1386,9 @@ export const FINDING_COLUMNS = [
 ];
 
 /** The Analysis Findings grid of the Overview, its rows merged to one per sentence (#7582; the Recommendations tab merges the same way). */
-export function findingsPanel(server, ctx, emptyText) {
-  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, ctx.label, emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence });
+export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
+  /* #12569: `loadingViz` "grid" is for the SQL Server Overview, whose findings fill the scroll area of a ranked grid, so it holds that height while it loads. */
+  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, ctx.label, emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
 }
 
 /* #2484: the raw log's columns. The duration SPLIT is the reason this table earns its place beside the
@@ -1524,6 +1537,19 @@ export const PG_SLOT_STATS = [
   { key: "total_retained_wal_gb", label: "Retained WAL (GB)", format: "num2" },
   { key: "worst_slot", label: "Worst slot", format: "text", small: true },
   PG_SEVERITY_TILE,
+];
+
+/* #12099: the standby's own view of itself, from get_pg_standby_stats. The read answers with ONE object, so the tiles reach into its nested standby, window and conflict_cancels objects with dotted keys. */
+export const PG_STANDBY_STATS = [
+  { key: "standby.receiver_status", label: "WAL receiver", format: "text", small: true },
+  { key: "standby.replay_pause_state", label: "Replay", format: "text", small: true },
+  { key: "standby.replay_lag_bytes", label: "Replay lag", format: "bytes" },
+  { key: "standby.replay_lag_seconds", label: "Last replay age (s)", format: "num1" },
+  { key: "standby.worst_replay_lag_bytes", label: "Worst lag in window", format: "bytes" },
+  { key: "conflict_cancels.total", label: "Queries cancelled", format: "int" },
+  { key: "window.samples_receiver_not_streaming", label: "Samples not streaming", format: "int" },
+  { key: "window.samples_replay_paused", label: "Samples replay paused", format: "int" },
+  { key: "standby.captured_at", label: "Sampled", format: "time", small: true },
 ];
 
 export const PG_AUTOVACUUM_STATS = [

@@ -217,6 +217,52 @@ public sealed class LiteMcpServerClockTests : IClassFixture<SharedDuckDbFixture>
         Assert.Null(StampOf(indexes["ix_never_read"], "last_user_access"));
     }
 
+    /// <summary>
+    /// #11913: a stamp this server de-skews to UTC (the de-skewed last_user_access) or stores from an XE timestamp (the blocked
+    /// report's event_time) is UTC, so it ends in Z beside the page bounds that already do. The value is the instant it was before.
+    /// </summary>
+    [Theory]
+    [InlineData("get_index_usage", "indexes", "last_user_access")]
+    [InlineData("get_blocked_process_reports", "reports", "event_time")]
+    public async Task UtcStamps_OfTheDeSkewedReads_EndInZ(string tool, string arrayName, string field)
+    {
+        await SeedServerClockAsync(_easternId, EasternName, -240, EasternZone);
+        await SeedIndexAsync(_easternId, EasternName, "ix_zoned", At(2026, 3, 8, 3, 30));
+        await SeedBlockedReportAsync(_easternId, EasternName, blockedSpid: 61, StampsAt(3, BlockingStampFields.Length));
+
+        var json = tool == "get_index_usage"
+            ? await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, EasternName, database_name: "AppDb")
+            : await McpBlockingTools.GetBlockedProcessReports(_dataService, _serverManager, EasternName);
+
+        var row = RowsOf(json, arrayName).Single();
+        var text = row.GetProperty(field).GetString();
+        Assert.EndsWith("Z", text, StringComparison.Ordinal);
+        Assert.Equal(DateTimeKind.Utc, DateTime.Parse(text!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).Kind);
+    }
+
+    /// <summary>
+    /// #11913: oldest_plan_create_time is the monitored server's own clock (the DMV's creation_time), so it stays zone-less and the reply
+    /// carries the same time_basis note get_cpu_utilization does.
+    /// </summary>
+    [Fact]
+    public async Task PlanCacheBloat_ServerClockStamp_SaysItIsServerLocalAndStaysWithoutAZone()
+    {
+        await ExecuteAsync(@"INSERT INTO plan_cache_stats
+            (collection_id, collection_time, server_id, server_name, cacheobjtype, objtype,
+             total_plans, total_size_mb, single_use_plans, single_use_size_mb,
+             multi_use_plans, multi_use_size_mb, avg_use_count, avg_size_kb, oldest_plan_create_time)
+            VALUES ($1, $2, $3, $4, 'Compiled Plan', 'Adhoc', 100, 50, 10, 5, 90, 45, 1.5, 64, $5)",
+            -_nextId++, _snapshot, _easternId, EasternName, At(2026, 3, 8, 1, 30));
+
+        using var doc = JsonDocument.Parse(await McpPlanCacheSchedulerTools.GetPlanCacheBloat(_dataService, _serverManager, EasternName));
+        var root = doc.RootElement;
+
+        Assert.Equal("server_local", root.GetProperty("time_basis").GetString());
+        Assert.StartsWith("oldest_plan_create_time is the monitored server's local clock", root.GetProperty("time_basis_note").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Z", root.GetProperty("summary").GetProperty("oldest_plan_create_time").GetString()!, StringComparison.Ordinal);
+        Assert.EndsWith("Z", root.GetProperty("captured_at").GetString(), StringComparison.Ordinal);
+    }
+
     // ── get_pvs_stats ──
 
     private static readonly string[] PvsStampFields =

@@ -191,6 +191,34 @@ Add a second statement for Performance Insights:
 }
 ```
 
+Aurora waits by statement (`pg_wait_insights`, #12055) call `DescribeDimensionKeys`, a separate Performance Insights action, so the Performance Insights statement carries both actions on an Aurora target:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["pi:GetResourceMetrics", "pi:DescribeDimensionKeys"],
+  "Resource": "arn:aws:pi:<region>:<account-id>:metrics/rds/*"
+}
+```
+
+Without `pi:DescribeDimensionKeys` the collector records PERMISSIONS naming that action, nothing else is affected, and `get_pg_wait_sampling` keeps answering from the service's sampler. With Performance Insights off on the instance, `pg_wait_insights` records `EXTENSION_MISSING` like `pg_cpu_utilization`. It runs every 5 minutes (288 `DescribeDimensionKeys` calls a day per Aurora target), asks for the 25 busiest statements of the window and keeps 14 days.
+
+Add a third statement for the Aurora and RDS instance collectors (`pg_instance_events`, `pg_instance_metrics` and `pg_instance_cluster`, #12056). `cloudwatch:GetMetricData` and `rds:DescribeEvents` take no resource ARN, so one `*` resource covers the three:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": [
+    "rds:DescribeEvents",
+    "rds:DescribePendingMaintenanceActions",
+    "cloudwatch:GetMetricData"
+  ],
+  "Resource": "*"
+}
+```
+
+Cost: `pg_instance_metrics` runs every 5 minutes (288 runs a day) and asks CloudWatch for a fixed list of metrics in one `GetMetricData` call. An instance is asked 5 metrics a run (1,440 a day). An Aurora cluster endpoint is asked 7 (2,016 a day) plus 5 more for each cluster member (#12119), so a 2-member cluster is 17 a run and 4,896 a day, and the 16-member maximum is 87 a run and 25,056 a day. CloudWatch bills `GetMetricData` per metric requested, so the monitored-target count, the cluster size and the 5 minute schedule set that line on the AWS bill. Each member's series appears as its own source in `get_pg_instance_events` `instance_signals` and in the Viewer's instance signals grid, so a single hot reader is not averaged away. See [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) for the current rate.
+
 `DescribeDBClusters` resolves an Aurora cluster to its current writer instance; the log actions list and
 read the log file itself. `DescribeDBInstances` looks up the instance's `DbiResourceId`, the identifier that
 Performance Insights uses. `pi:GetResourceMetrics` reads the CPU and host-memory series from Performance
@@ -441,7 +469,7 @@ Postgres store ready (schema v<N>, <M> migration(s) applied)
 The target was probed as PostgreSQL:
 
 ```
-Connected to PostgreSQL target 'aurora-orders-writer': major 17 (server_version_num 170007), writer, Aurora: True, pg_wait_sampling: n/a (engine_cumulative tier), pg_stat_statements: extension 1.10 — PostgreSQL 17.7 ...
+Connected to PostgreSQL target 'aurora-orders-writer': major 17 (server_version_num 170007), writer, Aurora: True, pg_wait_sampling: n/a (engine_cumulative tier, service_sampled by statement), pg_stat_statements: extension 1.10 — PostgreSQL 17.7 ...
 ```
 
 If this line says `writer` for something you believe is a reader, or `Aurora: False` for an Aurora
@@ -534,9 +562,10 @@ All 29, from `CollectorScheduleDefaults` — the shared table both SKUs schedule
 The three extension-backed hourly ones (`pg_kernel_stats`, `pg_predicate_stats`, `pg_plan_capture`) are
 hourly for the fleet's sake rather than the data's: on a managed target they can only ever record a
 non-fatal skip, and a five-minute cadence would be hundreds of skip rows per target per day saying the
-same thing. `pg_wait_sampling` left that group in #3604: it is gated off Aurora (which cannot load the
-module) and takes the service-sampler arm everywhere else, so it records that skip nowhere, and its
-five-minute cadence is the sampler arm's duty cycle (30 s of every 300). Their counters lose nothing at the longer interval — with one exception the
+same thing. `pg_wait_sampling` left that group in #3604: it runs on every PostgreSQL target, Aurora
+included (#12055), and takes the service-sampler arm wherever the extension is absent or cannot load
+(Aurora cannot load it), so it records that skip nowhere, and its five-minute cadence is the sampler
+arm's duty cycle (30 s of every 300). Their counters lose nothing at the longer interval — with one exception the
 schedule's own remarks spell out: `pg_plan_capture`'s self-hosted route is a fixed 4 MB log tail with
 no resume marker, so a server logging faster than that window covers silently loses plans between reads,
 and a self-hosted operator lowers the cadence per server rather than relying on the default.
@@ -602,7 +631,7 @@ them; more than 30 `get_pg_*` tools in all, registered by the same service:
 | `get_pg_lock_stats` | contended lock modes and relations over time, sampled from `pg_locks` |
 | `get_pg_deadlocks` | deadlocks parsed from the server log, one row per distinct deadlock |
 | `get_pg_deadlock_detail` | one deadlock in full: the complete wait graph and every participant's SQL, normalized |
-| `get_pg_log_events` | the server log, classified: errors (WARNING and worse), connections, lock waits, spills with their exact bytes per file (#3602), autovacuum / autoanalyze runs with their duration, pages, tuples, buffers and WAL (#3603), plus checkpoints recognised for later structure — messages as PostgreSQL wrote them with any SQL in them normalized, filtered by `family` and `min_severity`, the page saying what bounded it. The "check the error log" read (#3601) |
+| `get_pg_log_events` | the server log, classified: errors (WARNING and worse, plus the LOG-level `could not fork` line, #12187), connections, lock waits, spills with their exact bytes per file (#3602), autovacuum / autoanalyze runs with their duration, pages, tuples, buffers and WAL (#3603), plus checkpoints recognised for later structure — messages as PostgreSQL wrote them with any SQL in them normalized, filtered by `family` and `min_severity`, the page saying what bounded it. The "check the error log" read (#3601) |
 | `get_pg_database_stats` | temp-file spills, cache hit ratio, deadlocks, commit/rollback split, and the window's peak connected backends per database (`peak_numbackends`, a level — `null` on a pre-V133 history, not 0) |
 | `get_pg_database_trend` | one database's spills, hit ratio, deadlocks and rollback share over time, in buckets sized to the window, each with its worst interval |
 | `get_pg_index_usage` | which indexes nothing scans — **and whether each one can actually be dropped** |

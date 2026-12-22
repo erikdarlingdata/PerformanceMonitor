@@ -20,9 +20,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Practice tab of the Investigations window (#5918): the judged cases (reported requests somebody gave feedback on), a
-/// button that starts a practice request for the selected one, and the advisory score per agent. Hosted by
-/// <see cref="InvestigationsWindow"/>, which hands it the data service, the signed-in login and whether the seat is read-only.
+/// The Practice tab of the Investigations window (#5918): the judged cases, a button that starts a practice request for
+/// the selected one, and the advisory score per agent. Hosted by <see cref="InvestigationsWindow"/>.
 /// </summary>
 public partial class InvestigationPracticePanel : UserControl
 {

@@ -36,7 +36,7 @@ OUT_JSON = ROOT / "docs" / "codemap.json"
 OUT_MD = ROOT / "docs" / "CODEMAP.md"
 OUT_HTML = ROOT / "docs" / "codemap.html"
 
-STORE_MIGRATIONS = "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs"
+STORE_MIGRATIONS = "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs"
 STORE_DIR = "Darling/PerformanceMonitor.Darling.Storage"
 MCP_PRODUCTS = (("Darling", "Darling/"), ("Lite", "Lite/"))
 MCP_ATTRIBUTE = re.compile(r'^\s*\[McpServerTool\(\s*Name\s*=\s*"([^"]+)"')

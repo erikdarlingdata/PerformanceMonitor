@@ -16,11 +16,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #11356: one on-demand analysis call's record of each fact family and each anomaly detector: whether it started, when it
-/// started counted from the start of the call, and how long it took, or that the budget's deadline stopped it. The families
-/// run a few at a time and the clock starts with the call, so a family the reply leaves out may have been slow or may never
-/// have had a slot, and nothing recorded which. The call registers every read it will run (so one that never starts is still
-/// named), then marks each start and end. Reads run side by side, so the record is kept under a lock.
+/// #11356: one on-demand analysis call's record of each fact family and anomaly detector: whether it started, its start offset
+/// from the start of the call, and how long it took or that the budget's deadline stopped it. Families run a few at a time and
+/// the clock starts with the call, so a family missing from the reply may have been slow or never had a slot. The call
+/// registers every read up front (so one that never starts is still named), then marks each start and end. Reads run side by
+/// side, so the record is kept under a lock.
 /// </summary>
 public sealed class ReadTimeline
 {
@@ -35,6 +35,9 @@ public sealed class ReadTimeline
     /// history gate, the coverage stamp, the latest-value bounds). A call whose families start late shows which of them held it.
     /// </summary>
     public const string PrefixStage = "before the families";
+
+    /// <summary>#12014: the stage word of the reads an on-demand pass starts at its start and uses after the families (the mute rules, the prior weeks' findings).</summary>
+    public const string BesideStage = "beside the families";
 
     private readonly long _callStart;
     private readonly object _gate = new();
@@ -129,11 +132,10 @@ public sealed class ReadTimeline
     }
 
     /// <summary>
-    /// The one line a call logs when a stage ran past its budget, or null when neither did. A stage ran past its budget when its
-    /// deadline fired and a read in it never started, the deadline stopped one, or a read ended after the budget. A read that
-    /// never started while the stage's deadline had not fired was held back by something else (a fault in another read, a caller
-    /// that cancelled), which is not the budget. It names every family and every detector, in the order they were listed, with
-    /// its start offset and elapsed time in whole milliseconds.
+    /// The one line a call logs when a stage ran past its budget, or null when neither did. A stage is over when its deadline fired
+    /// and a read in it never started or was stopped, or a read ended after the budget. A read that never started while the
+    /// deadline had not fired was held back by something else (a fault in another read, a cancelling caller), which is not the
+    /// budget. Names every family and detector in listed order with start offset and elapsed whole milliseconds.
     /// </summary>
     public string? DescribeOverBudget(
         TimeSpan? familyBudget, TimeSpan? detectorBudget, int familyWidth, bool familyDeadlineFired, bool detectorDeadlineFired)
@@ -144,9 +146,11 @@ public sealed class ReadTimeline
         if (!familiesOver && !detectorsOver)
             return null;
 
-        var parts = new List<string>(3);
+        var parts = new List<string>(4);
         if (timings.Any(t => t.Stage == PrefixStage))
             parts.Add($"before the families: {Join(timings, PrefixStage)}");
+        if (timings.Any(t => t.Stage == BesideStage))
+            parts.Add($"{BesideStage}: {Join(timings, BesideStage)}");
         if (familiesOver)
             parts.Add(string.Create(CultureInfo.InvariantCulture,
                 $"family reads ran past {Ms(familyBudget)} ms ({familyWidth} at a time): {Join(timings, FamilyStage)}"));
@@ -224,11 +228,10 @@ public sealed record ReadTiming(
     string Stage, string Name, bool Started, long? StartOffsetMs, long? ElapsedMs, bool StoppedAtDeadline, IReadOnlyList<RouteNote>? Routes = null);
 
 /// <summary>
-/// #11356: the route one read of a family took. <see cref="Read"/> names which read of the family it was (null when the family has one),
-/// <see cref="Route"/> is <see cref="ReadRoute.Rollup"/> or <see cref="ReadRoute.Raw"/>, <see cref="RawReason"/> says why a read that could
-/// have used a rollup took raw (one of <see cref="ReadRoute"/>'s reason words, null when it took the rollup), <see cref="CheckMs"/> is the time
-/// the route decision took (the coverage check, or the count guard with its probes) and <see cref="GuardMs"/> is the count guard statement's own
-/// time when the route has one.
+/// #11356: the route one read of a family took. <see cref="Read"/> names the read (null when the family has one),
+/// <see cref="Route"/> is <see cref="ReadRoute.Rollup"/> or <see cref="ReadRoute.Raw"/>, <see cref="RawReason"/> says why a read
+/// that could have used a rollup took raw (null for rollup), <see cref="CheckMs"/> is the route decision's time and
+/// <see cref="GuardMs"/> the count guard statement's time when the route has one.
 /// </summary>
 public sealed record RouteNote(string? Read, string Route, string? RawReason, long CheckMs, long? GuardMs = null)
 {

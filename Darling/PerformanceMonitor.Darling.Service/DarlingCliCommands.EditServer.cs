@@ -117,11 +117,8 @@ public static partial class DarlingCliCommands
     /// name. The printed command names a server whose name starts that way by its id (<see cref="StoreConfigProvider.ServerWord"/>).</summary>
     internal static bool ReadsAsAnOption(string word) => word.StartsWith("--", StringComparison.Ordinal);
 
-    /// <summary>
-    /// Parses the arguments after <c>--edit-server</c>: the server name first, then <c>--set field=value</c> (or <c>--set=field=value</c>)
-    /// one or more times and an optional <c>--config &lt;path&gt;</c>. A password field, a field that is not settable, a field named
-    /// twice and a value its kind cannot read are each refused, and no refusal repeats a value. Pure, so the grammar is testable.
-    /// </summary>
+    /// <summary>Parses the arguments after <c>--edit-server</c>: the server name, then <c>--set field=value</c> (or <c>--set=field=value</c>)
+    /// one or more times and an optional <c>--config &lt;path&gt;</c>. No refusal repeats a value. Pure, so the grammar is testable.</summary>
     internal static bool TryParseEditServerArgs(string[] rest, out EditServerRequest? request, out string? errorMessage)
     {
         request = null;
@@ -263,11 +260,8 @@ public static partial class DarlingCliCommands
     private static string EditServerNameOfKey(string editKey) =>
         EditServerFields.FirstOrDefault(f => string.Equals(f.EditKey, editKey, StringComparison.Ordinal))?.Name ?? editKey;
 
-    /// <summary>
-    /// Turns an edit_server answer into the verb's lines and exit code: 0 for <c>updated</c> and <c>unchanged</c>, 1 for every answer
-    /// that wrote nothing. <c>StorageName</c> is the saved server's storage name, which finds it again after a rename.
-    /// Only the answer's own fields are printed, never the request, so a typed password is not in a line.
-    /// </summary>
+    /// <summary>Turns an edit_server answer into the verb's lines and exit code: 0 for <c>updated</c> and <c>unchanged</c>, else 1.
+    /// <c>StorageName</c> finds the server after a rename. Only the answer's fields are printed, so a typed password is never in a line.</summary>
     internal static (IReadOnlyList<string> Lines, int ExitCode, string? StorageName) FormatEditServerOutcome(string answerJson)
     {
         JsonObject? answer;
@@ -339,12 +333,9 @@ public static partial class DarlingCliCommands
             return $"{StoreConfigProvider.DriftValue(DisplayName)} (id {ServerId.ToString(CultureInfo.InvariantCulture)}) at {where}, {login}";
         }
 
-        /// <summary>Where the edit connects once <paramref name="changes"/> (an edit_server request) is applied: every host a
-        /// typed password is sent to for the connection test, with the port, authentication, login, encryption mode and
-        /// certificate trust it is sent under. The test opens a SQL Server's Query Store replica with the same login and
-        /// password (<see cref="DarlingServerConnector.ProbeQueryStoreReplicaAsync"/>), so a replica the row holds or the change
-        /// sets is named as a second host. Each value is in quotes with the characters that do not print escaped, so a host or
-        /// a login cannot add words to the line.</summary>
+        /// <summary>Where the edit connects once <paramref name="changes"/> is applied: every host the typed password is sent to
+        /// (including a Query Store replica, <see cref="DarlingServerConnector.ProbeQueryStoreReplicaAsync"/>), with port, authentication, login, encryption and trust.
+        /// Values are quoted and escaped so a host or login cannot add words to the line.</summary>
         internal string DescribeAfter(JsonObject changes)
         {
             string? Changed(string key) => changes[key] is JsonValue v ? (v.TryGetValue<string>(out var s) ? s : v.ToJsonString()) : null;
@@ -364,14 +355,9 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Finds the one server <paramref name="name"/> names (#9693), by the rule <c>edit_server</c> uses
-    /// (<see cref="DarlingMcpServerAdminTools.ResolveForEdit"/>): its exact display name, its exact storage name or
-    /// <c>id:&lt;server id&gt;</c>, capitals aside, and never a part of a name. A write verb that can ask for a password must not
-    /// guess, so a name that more than one server answers to in any of those ways is refused with every one of them listed (its
-    /// id, its name and its storage name), and the refusal says the id form names exactly one. A server that matches in two ways
-    /// is one match. A name that matches nothing and a part of a name each answer with the sentence to print and no target.
-    /// </summary>
+    /// <summary>Finds the one server <paramref name="name"/> names (#9693) by the <see cref="DarlingMcpServerAdminTools.ResolveForEdit"/> rule:
+    /// exact display name, storage name or <c>id:&lt;server id&gt;</c>, never part of a name. A write verb that can ask for a password must not guess,
+    /// so an ambiguous name is refused with every match listed. No match answers with the sentence to print and no target.</summary>
     internal static (EditServerTarget? Target, string? Refusal) ResolveEditServerTarget(
         IReadOnlyList<PerformanceMonitor.Darling.Storage.RegisteredServer> servers, string name)
     {
@@ -401,24 +387,15 @@ public static partial class DarlingCliCommands
         return (new EditServerTarget(only.ServerId, only.ServerName, only.DisplayName ?? only.ServerName, "", 0, "", null, ""), null);
     }
 
-    /// <summary>
-    /// The verb's body over its two writes, so a test drives it without a store. <paramref name="edit"/> takes an edit_server
-    /// request and returns its answer; <paramref name="setEnabled"/> takes the server's id and the enabled state and returns the
-    /// enable_server or disable_server answer, so the enabled step reaches the row found at the start and never a name looked up
-    /// again. When the edit answers that it needs the server's password, <paramref name="announce"/> first prints where the
-    /// password will be sent (the host, port, authentication and login the edit sets), then the password is read with
-    /// <paramref name="readPassword"/> and the same request is sent once more with it. Both sends carry the target's
-    /// <c>modified_at</c> as <c>expected_modified_at</c>, so a server that changed while the password was typed is refused before
-    /// the password is used. A server that changed during the connection test is refused by the write, after the password was
-    /// sent: <paramref name="passwordWasSent"/> tells the two apart, and without it the line says only that nothing was saved.
-    /// When no password comes back, <paramref name="passwordRefusal"/> gives the reader's reason and that reason is the one
-    /// line printed. A typed <c>env:</c> or <c>file:</c> reference and a password that cannot be stored are refused before the
-    /// second send (<see cref="LoginPasswordRefusal"/>, the rule <c>--set-login-password</c> applies), and so is a password
-    /// longer than SQL Server takes for a SQL Server target (<see cref="SqlServerPasswordRefusal"/>).
-    /// The enabled state is applied only after the edit, if there is one, has succeeded. An enabled step that fails keeps the
-    /// edit's lines and says the settings were saved. Every line returned has the characters that do not print escaped
-    /// (<see cref="StoreConfigProvider.DriftText"/>), whatever a store answer, a server's name or a driver's message holds.
-    /// </summary>
+    /// <summary>The verb's body over its two writes, so a test drives it without a store. <paramref name="edit"/> takes an edit_server request and returns its
+    /// answer. <paramref name="setEnabled"/> takes the server id and enabled state, so the enabled step reaches the row found at the start.
+    /// When the edit asks for the server's password, <paramref name="announce"/> prints where it will be sent, <paramref name="readPassword"/> reads it,
+    /// and the request is sent again with it. Both sends carry the target's <c>modified_at</c> as <c>expected_modified_at</c>.
+    /// A change during the connection test is refused after the password was sent, and <paramref name="passwordWasSent"/> tells the two cases apart.
+    /// <paramref name="passwordRefusal"/> is the reader's reason when no password comes back. A typed <c>env:</c> or <c>file:</c> reference and an
+    /// unstorable password are refused before the second send (<see cref="LoginPasswordRefusal"/>), as is one too long for SQL Server (<see cref="SqlServerPasswordRefusal"/>).
+    /// The enabled state is applied only after a successful edit. If it fails, the edit's lines stay and say the settings were saved.
+    /// Every line has non-printing characters escaped (<see cref="StoreConfigProvider.DriftText"/>).</summary>
     internal static async Task<(IReadOnlyList<string> Lines, int ExitCode)> RunEditServerAsync(
         EditServerRequest request,
         Func<string, Task<string>> edit,
@@ -554,11 +531,8 @@ public static partial class DarlingCliCommands
         return (lines, 0);
     }
 
-    /// <summary>
-    /// The answer for an edit send that threw. A send that carried the typed password answers with one fixed sentence and the
-    /// exception's type and never its message: a driver or store message can repeat the password, and taking the password out of
-    /// a message would show which of its words was the password. A send without a password keeps the message.
-    /// </summary>
+    /// <summary>The answer for an edit send that threw. A send that carried the typed password answers with a fixed sentence and the exception type,
+    /// never its message, because a driver or store message can repeat the password. A send without one keeps the message.</summary>
     internal static string EditServerSendFailure(string changesJson, Exception failure)
     {
         bool carriesPassword;
@@ -646,14 +620,10 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// <c>--edit-server &lt;name&gt; --set &lt;field&gt;=&lt;value&gt; ... [--config &lt;path&gt;]</c> (#9693). Runs as the store owner, like
-    /// <c>--add-server</c>, and seals a typed password with the key the service keeps. It does not stop or signal the service: the
-    /// store bumps its config version on the write, and the running service reloads the registry on its next config poll.
-    /// The server is found once, by its exact name, and printed with the store and the configuration file before anything is
-    /// sent. The password is read as bytes (<see cref="ReadLoginPassword"/>), the password key is chosen again after it is typed and
-    /// checked again in the write's transaction, and the write goes by the server's id with the row's <c>modified_at</c> as the expected value.
-    /// </summary>
+    /// <summary><c>--edit-server &lt;name&gt; --set &lt;field&gt;=&lt;value&gt; ... [--config &lt;path&gt;]</c> (#9693). Runs as the store owner, like <c>--add-server</c>,
+    /// and seals a typed password with the service's key. It does not signal the service: the running service reloads the registry on its next config poll.
+    /// The password key is chosen again after the password is typed and checked again in the write's transaction.
+    /// The write goes by server id with <c>modified_at</c> as the expected value.</summary>
     public static async Task<int> EditServerAsync(
         string[] rest, Stream input, TextWriter output, TextWriter error, CancellationToken cancellationToken,
         Func<string, string?>? readPassword = null)

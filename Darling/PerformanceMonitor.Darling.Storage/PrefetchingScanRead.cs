@@ -14,13 +14,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// A short read-only transaction for the missing_index link read's older-plan search (#11191, <see cref="DarlingHeadroomReader.CeilingsOlderPlansSql"/>).
-/// That statement reads every row of the missed hashes in the raw query_stats chunks to find the rows that hold a plan. In an uncompressed
-/// chunk a plain index scan on (server, hash, time) visits one heap page for each index row, one read after another, which on a cold cache
-/// is the whole cost. With index scans off the planner reads those chunks with a bitmap heap scan, which sorts the heap pages and prefetches
-/// them. The parallel costs and minimum scan sizes are set to 0 so the compressed chunks' batches are read by parallel workers, whose reads
-/// overlap. <c>max_parallel_workers_per_gather</c> is left at the store's own setting. The statement text is not changed, so its answer cannot
-/// change. <c>SET LOCAL</c> ends with the transaction, so a caller that disposes it leaves no setting on the pooled connection.
+/// A short read-only transaction for the missing_index older-plan search (#11191, <see cref="DarlingHeadroomReader.CeilingsOlderPlansSql"/>).
+/// In an uncompressed chunk an index scan on (server, hash, time) reads one heap page per index row, which on a cold cache
+/// is the whole cost. With index scans off the planner uses a bitmap heap scan, which sorts and prefetches the pages. The
+/// parallel costs and minimum scan sizes are 0 so the compressed chunks' batches are read by parallel workers.
+/// <c>SET LOCAL</c> ends with the transaction, so no setting stays on the pooled connection.
 /// </summary>
 internal static class PrefetchingScanRead
 {

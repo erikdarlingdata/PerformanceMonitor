@@ -12,8 +12,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// The one place the get_finops reply rounds a number (#7467). The store returns <c>numeric</c> values with up to twenty
-/// decimal places and a zero as <c>0.00000000000000000000</c>; the reply rounds percentages to 0.1, ratios to 3 places and
-/// megabytes to 2, and prints no trailing zeros, so a zero is <c>0</c>.
+/// decimal places, so percentages round to 0.1, ratios to 3 places and megabytes to 2, with no trailing zeros.
 /// </summary>
 internal static class FinOpsWireFigures
 {

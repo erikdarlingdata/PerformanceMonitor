@@ -753,7 +753,16 @@ public sealed class DarlingStoreTableHealthCacheTests
         Assert.Equal(overCapSeconds, held.RootElement.GetProperty("tables_age_seconds").GetInt64());
         var note = held.RootElement.GetProperty("tables_stale_note").GetString()!;
         Assert.Contains(overCapSeconds.ToString("N0", System.Globalization.CultureInfo.InvariantCulture), note);
+        /* #11929: the note says the refresh is running and that a later call gets the fresh figures. */
+        Assert.Contains("running behind this call", note);
+        Assert.Contains("a later call gets the fresh figures", note);
         Assert.Equal(5, held.RootElement.GetProperty("store_tables").GetInt32());
+
+        /* #11929: the call has ended and the refresh is still open, so a second call joins it (no second read) and answers held again. */
+        using var joined = await Tool(store, source, section: "tables");
+        Assert.Equal(2, store.Reads.Tables);
+        Assert.Equal(Start, joined.RootElement.GetProperty("tables_as_of").GetDateTime());
+        Assert.Contains("tables_stale_note", joined.RootElement.EnumerateObject().Select(p => p.Name));
 
         release.SetResult();
         await store.Cache.WhenIdleAsync();
@@ -846,7 +855,8 @@ public sealed class DarlingStoreTableHealthCacheTests
         using var reply = await call.WaitAsync(TimeSpan.FromSeconds(60));
 
         Assert.Equal(1, delay.Started);
-        Assert.Equal(DarlingStoreTableHealthCache.DefaultStaleWaitBudget, delay.Budget);
+        /* #11929: a first call after a quiet spell waits two seconds in all, the speed budget of a first call. */
+        Assert.Equal(TimeSpan.FromSeconds(2), delay.Budget);
         Assert.Equal((2, 2, 2), store.Reads);
         Assert.Equal(2, Volatile.Read(ref store.AutovacuumSettings));
         foreach (var part in new[] { "tables", "indexes", "partition_index_coverage", "autovacuum_settings" })

@@ -625,24 +625,32 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
                 .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString()));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AChangeOfInputOnEitherStatement_OfAQueryWithANullHashStatement_LeavesTheWholeQueryOut(
-        bool theNullHashStatementIsTheChangeOfInput)
+    /// <summary>
+    /// Query ManifestsB's four plans: a hashed statement (0xQHMIX) and a statement with a NULL hash, each with a cheap plan and a dearer one. The two statements are
+    /// one query with a NULL hash (#10262, #11408), and it has one pair, the cheapest plan against the newest: the hashed statement's cheap plan (85, 100,000 us a
+    /// call) and the NULL-hash statement's newest plan (88, 2,000,000 us, run last). Its other two plans, 87 (400,000 us) and 86 (1,500,000 us, run 10 minutes before 88),
+    /// are neither the cheapest nor the newest, so neither ranking rests on a tie.
+    /// </summary>
+    private async Task SeedAHashedAndANullHashStatementAsync(FixturePlanSource source, string newestInput)
     {
-        /* #10262: query ManifestsB holds a statement the read cannot tell apart (a NULL hash) and a hashed one, each with its own
-           plan pair. One pair is a change of input (the dearer), the other a real regression. The verdict on either covers the
-           whole query, as the (database, query_id) key did, so no row of ManifestsB reaches the fact or the drill-down. */
-        var changedHash = theNullHashStatementIsTheChangeOfInput ? NoQueryHash : "0xQHMIX";
-        var realHash = theNullHashStatementIsTheChangeOfInput ? "0xQHMIX" : NoQueryHash;
+        await SeedPlanAsync(ManifestsB, 85, "0xCHEAP85", PlainText, cpuUs: 100_000, firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), queryHash: "0xQHMIX");
+        await SeedPlanAsync(ManifestsB, 87, "0xCHEAP87", PlainText, cpuUs: 400_000, firstIntervalId: 3, lastExec: PeriodStart.AddDays(-4), queryHash: NoQueryHash);
+        await SeedPlanAsync(ManifestsB, 86, "0xCOSTLY86", PlainText, cpuUs: 1_500_000, firstIntervalId: 11, lastExec: PeriodEnd.AddMinutes(-10), queryHash: "0xQHMIX");
+        await SeedPlanAsync(ManifestsB, 88, "0xCOSTLY88", PlainText, cpuUs: 2_000_000, firstIntervalId: 13, lastExec: PeriodEnd, queryHash: NoQueryHash);
+        foreach (var plan in new long[] { 85, 86, 87 }) source.Add(plan, "7");
+        source.Add(88, newestInput);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AQueryWithAHashedAndANullHashStatement_IsOnePair_LeftOutWhenTheValuesDiffer_AndReportedOnceWhenTheyMatch(bool valuesDiffer)
+    {
+        /* #10262, #11408: when the two plans of the pair were compiled for different values, the change of input explains the cost and the whole query is left
+           out of the fact and the drill-down. When they were compiled for the same value, the query is reported once, by that pair, with a NULL hash on the
+           offender and one row in the drill-down. */
         var source = new FixturePlanSource();
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: changedHash);
-        source.Add(85, "7");
-        source.Add(86, "1");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: realHash);
-        source.Add(87, "7");
-        source.Add(88, "7");
+        await SeedAHashedAndANullHashStatementAsync(source, valuesDiffer ? "1" : "7");
         await SeedRegressionAsync(RealRegression, PlainText, factor: 3);
         source.Add(CheapPlanId(RealRegression), "7");
         source.Add(CostlyPlanId(RealRegression), "7");
@@ -650,61 +658,34 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         var pass = NewContext();
         var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
             .Single(f => f.Key == "PLAN_REGRESSION");
-
-        Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
-        Assert.Equal(
-            [$"{RealRegression}|0xQH{RealRegression}"],
-            pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
         var rows = (await DrillDownRowsAsync(pass))
             .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
             .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
             .ToList();
-        Assert.DoesNotContain("0xCHEAP85|0xCOSTLY86", rows);
-        Assert.Empty(rows);
-    }
 
-    [Fact]
-    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown()
-    {
-        /* #10262: 49 recompiling queries outrank everything, so query ManifestsB's hashed statement (0xQHMIX, a real regression) is the
-           last candidate the cost read keeps (PlanRegressionCostCap, 50) and its NULL-hash statement, whose two plans were compiled for
-           different values, is the first it cuts. The input check never judges the NULL-hash pair, so the fact names ManifestsB by its
-           hashed statement only, and the drill-down lists that statement's plans and not the unjudged NULL-hash pair. */
-        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 1;
-        var source = new FixturePlanSource();
-        for (long q = 1000; q < 1000 + Fillers; q++)
+        if (valuesDiffer)
         {
-            await SeedRegressionAsync(q, RecompileText, factor: q);
+            Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal([$"{RealRegression}|0xQH{RealRegression}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+            Assert.Empty(rows);
         }
-
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
-        source.Add(85, "7");
-        source.Add(86, "7");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
-        source.Add(87, "7");
-        source.Add(88, "1");
-
-        var pass = NewContext();
-        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
-            .Single(f => f.Key == "PLAN_REGRESSION");
-
-        Assert.Equal(Fillers, fact.Metadata["cross_input_excluded_count"]);
-        Assert.Equal([$"{ManifestsB}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
-        var rows = (await DrillDownRowsAsync(pass))
-            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
-            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
-        Assert.Equal(["0xCHEAP85|0xCOSTLY86"], rows);
+        else
+        {
+            Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(
+                [$"{ManifestsB}|", $"{RealRegression}|0xQH{RealRegression}"],
+                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderBy(k => k, StringComparer.Ordinal));
+            Assert.Equal(["0xCHEAP85|0xCOSTLY88"], rows);
+        }
     }
 
     [Fact]
-    public async Task ANullHashStatementInsideTheCut_OfAQueryWhoseHashedStatementIsARealRegression_LeavesTheWholeQueryOut()
+    public async Task AQueryWithANullHashStatementAtTheCut_IsJudgedAsOneQuery_AndLeftOutWhole()
     {
-        /* #10262: the same query ManifestsB with 47 recompiling queries and one real regression (RealRegression) above it, so its hashed
-           statement (0xQHMIX, a real regression) is the 49th candidate and its NULL-hash statement, whose two plans were compiled for
-           different values, the 50th, inside the cost read's cap (PlanRegressionCostCap, 50). The input check judges the NULL-hash pair,
-           finds a change of input and leaves ManifestsB out whole, so the fact names the real regression above it alone and the drill-down
-           lists no row of ManifestsB. */
-        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 3;
+        /* #10262, #11408: 48 recompiling queries and one real regression outrank query ManifestsB, so it is the 50th candidate, the last one the cost read keeps
+           (PlanRegressionCostCap, 50). Its hashed and NULL-hash statements are one query with one pair, compiled for different values over one text, so the input
+           check judges that pair, finds a change of input and leaves ManifestsB out whole. */
+        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 2;
         var source = new FixturePlanSource();
         for (long q = 1000; q < 1000 + Fillers; q++)
         {
@@ -714,12 +695,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         await SeedRegressionAsync(RealRegression, PlainText, factor: 40);
         source.Add(CheapPlanId(RealRegression), "7");
         source.Add(CostlyPlanId(RealRegression), "7");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
-        source.Add(85, "7");
-        source.Add(86, "7");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
-        source.Add(87, "7");
-        source.Add(88, "1");
+        await SeedAHashedAndANullHashStatementAsync(source, newestInput: "1");
 
         var pass = NewContext();
         var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
@@ -727,10 +703,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
 
         Assert.Equal(Fillers + 1, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal([$"{RealRegression}|0xQH{RealRegression}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
-        var rows = (await DrillDownRowsAsync(pass))
-            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
-            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
-        Assert.Empty(rows);
+        Assert.DoesNotContain(await DrillDownRowsAsync(pass), r => r.GetProperty("query_id").GetInt64() == ManifestsB);
     }
 
     /// <summary>A query hash <see cref="SeedPlanAsync"/> writes as NULL, as a statement the read cannot tell apart.</summary>

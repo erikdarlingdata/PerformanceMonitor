@@ -13,35 +13,13 @@ using System.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The closed taxonomy of alert FAMILIES (#3598) — the user-facing grain a notification route matches on —
-/// and the census that assigns every metric name the product delivers to exactly one of them.
-///
-/// <para><b>Why this exists as data rather than convention.</b> The four audiences were always there: a
-/// "Compression Job Stuck" is about the monitor, a "Collector Cost Digest" is prose nobody should be paged
-/// by, a "Failed Agent Job" is a job owner's problem and a "Deadlocks Detected" is the reason the channel
-/// exists. Nothing in code said so — the send path consulted the metric name for its severity colour and for
-/// nothing else — so a reader triaging one channel re-derived the audience on every post. Writing the
-/// taxonomy down is design point 1 of the issue: the routing key is the metric name (already in hand at every
-/// call site), and a family is a named set of metric names. Membership is pinned by a census test in
-/// <c>Darling.Tests</c> that walks every metric constant the engines declare and every severity arm
-/// <see cref="AlertSeverity.ForMetric"/> carries, so a new alert cannot ship without an author deciding
-/// which audience it belongs to.</para>
-///
-/// <para><b>The fall-through is <see cref="Performance"/>, deliberately.</b> A name this census does not
-/// know — a metric added after it, or a spelling the census missed — resolves to the pages family, which is
-/// the family whose destination is the parent <c>config_notification</c> row's own channel set: the place
-/// every alert went before routes existed. So an unclassified alert lands exactly where it landed yesterday,
-/// never in a report channel someone stopped watching. The two dynamic name shapes are classified by prefix
-/// for the same reason: <c>Custom:&lt;id&gt;</c> rules and <c>Analysis: &lt;category&gt; [&lt;hash&gt;]</c>
-/// findings are user-authored predicates and engine findings over a monitored server's performance data,
-/// both of which carry a severity and a remedy, so they are pages and not reports.</para>
-///
-/// <para><b>Recoveries pair with their firing</b> (design point 4). The shared engine's condition-cleared
-/// notices ("Blocking Cleared", "CPU Resolved") never reach a channel — <c>AlertResolution</c> is a
-/// history row and a log line by design — so the only recoveries a route can see are the ones the
-/// self-alert evaluator FIRES as alerts under their own names: "Server Restored" and "AG Replica
-/// Reconnected". <see cref="Canonical"/> maps each to the firing it clears so an exact-metric route on the
-/// firing catches its recovery too, and a channel that saw the fire sees the clear.</para>
+/// The closed set of alert FAMILIES (#3598), the grain a notification route matches on, assigning every delivered metric
+/// name to one. A census test in <c>Darling.Tests</c> forces each new alert to be classified.
+/// <para>An unknown name falls through to <see cref="Performance"/>, whose destination is the parent
+/// <c>config_notification</c> row's channels, never a report channel. <c>Custom:</c> and <c>Analysis:</c> names are
+/// classified by prefix as pages.</para>
+/// <para>Only the recoveries in <see cref="RecoveryPairs"/> are delivered as alerts.
+/// <see cref="Canonical"/> maps each to its firing, so a route on the firing catches the recovery too.</para>
 /// </summary>
 public static class AlertFamily
 {
@@ -137,6 +115,19 @@ public static class AlertFamily
         ["PostgreSQL Wraparound Risk"] = Performance,
         ["PostgreSQL Vacuum Horizon Blocked"] = Performance,
         ["PostgreSQL Replication Slot Retention"] = Performance,
+        ["PostgreSQL Sequence Exhaustion"] = Performance,
+        ["PostgreSQL WAL Archiving Failing"] = Performance,
+        /* #12274: connections near the ceiling and a transaction left open are both capacity and health of the server, the Performance room. */
+        ["PostgreSQL Connection Saturation"] = Performance,
+        ["PostgreSQL Idle In Transaction"] = Performance,
+        /* #12274: a standby that is behind or gone is the replication slot alert's neighbour, the same room. */
+        ["PostgreSQL Replication Lag"] = Performance,
+        /* #12274: a PostgreSQL volume low on free space is the PostgreSQL twin of "Volume Free Space", the same room. */
+        ["PostgreSQL Low Storage"] = Performance,
+
+        /* ---- agent-jobs: the PostgreSQL scheduler's twin of "Failed Agent Job" ---- */
+        /* #12103: a pg_cron job that failed is for whoever owns the job, as a failed Agent job is. */
+        ["PostgreSQL pg_cron Job Failed"] = AgentJobs,
 
         /* ---- performance: the Availability Group family (#991) ---- */
         ["AG Failover"] = Performance,
@@ -144,6 +135,10 @@ public static class AlertFamily
         ["AG Replica Reconnected"] = Performance,
         ["AG Sync Fell Behind"] = Performance,
         ["AG Database Suspended"] = Performance,
+        /* #12342: the distributed availability group link alerts ride the AG family. */
+        ["Distributed AG Link Disconnected"] = Performance,
+        ["Distributed AG Link Not Healthy"] = Performance,
+        ["Distributed AG Lag"] = Performance,
 
         /* ---- performance: connection loss. About the TARGET being unreachable, which the on-call for that
            server wants paged for, even though the observer is the monitor. ---- */
@@ -227,12 +222,9 @@ public static class AlertFamily
     };
 
     /// <summary>
-    /// The recoveries the product DELIVERS as alerts, each paired with the firing it clears. Only these two
-    /// reach a channel under a name other than their firing's; every other recovery is a history row
-    /// (<c>AlertResolution</c>, never routed). An exact-metric route on the firing catches the recovery.
-    /// <para>The VALUE side is the incident's name, which is also the whole grain the pair is keyed on
-    /// everywhere the lifecycle is named: the PagerDuty dedup key reads the value for the firing edge
-    /// too (the firing's own name must equal the closing edge's, or the pair is two incidents again).</para>
+    /// The recoveries delivered as alerts, each paired with the firing it clears. Every other recovery is a history row,
+    /// never routed. The VALUE is the incident name, which the PagerDuty dedup key also uses for the firing edge, so it
+    /// must equal the firing's own name.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> RecoveryPairs = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -411,15 +403,10 @@ public static class AlertFamily
     }
 
     /// <summary>
-    /// A SQL boolean expression over <paramref name="column"/> that is true exactly when <see cref="Of"/> answers
-    /// <paramref name="family"/> for the stored metric name (#6074), so the alert history read filters by family in
-    /// the database, ahead of its row cap, rather than trimming a page after the cap. Spelled with the census
-    /// as quoted LITERALS because the census is compiled-in code, never caller input, and so the one fragment
-    /// serves both stores (PostgreSQL and DuckDB both have <c>starts_with</c>). A census entry decides first, then
-    /// a prefix rule, then the fall-through, the order <see cref="Of"/> reads: the fall-through family
-    /// (<see cref="Performance"/>) takes every name the census and the prefixes do not know. A recovery name
-    /// (<c>Server Restored</c>) is in its firing's family. <paramref name="family"/> must be a value
-    /// <see cref="NormalizeFamily"/> returned; any other value yields a predicate that matches nothing.
+    /// A SQL boolean over <paramref name="column"/> that is true exactly when <see cref="Of"/> answers
+    /// <paramref name="family"/>, so history filters ahead of its row cap (#6074). It works on PostgreSQL and DuckDB. The
+    /// quoted literals are safe because they are compiled in, never caller input. <paramref name="family"/> must come
+    /// from <see cref="NormalizeFamily"/>, else the predicate matches nothing.
     /// </summary>
     public static string SqlFamilyPredicate(string column, string family)
     {

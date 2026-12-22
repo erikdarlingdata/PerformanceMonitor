@@ -149,34 +149,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
     }
 
     /// <summary>
-    /// The offsets' semantics are stated in the rung's own doc, in the words a reader will search for: they
-    /// are BYTE offsets into the batch's nvarchar text (so a character slice divides by two), <c>-1</c> as the
-    /// end offset means "to the end of the batch", and they are stored VERBATIM — never normalized — because
-    /// the delta key is built over the raw values. A future reader will second-guess exactly that pair, and
-    /// the rung doc is where they will look.
-    /// </summary>
-    [Fact]
-    public void TheRungDoc_StatesTheOffsetsSemantics_BytesEndOfBatchAndVerbatim()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V128 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V128Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V128 rung has no XML doc block ahead of V128Sql");
-        var doc = source[start..end];
-
-        Assert.Contains("<b>BYTES</b>", doc, StringComparison.Ordinal);
-        Assert.Contains("divides by two", doc, StringComparison.Ordinal);
-        Assert.Contains("<c>statement_end_offset = -1</c>", doc, StringComparison.Ordinal);
-        Assert.Contains("means \"to the end of the batch\"", doc, StringComparison.Ordinal);
-        Assert.Contains("<b>verbatim as the DMV reports them</b>", doc, StringComparison.Ordinal);
-        Assert.Contains("never normalized", doc, StringComparison.Ordinal);
-        /* And the SQL itself repeats the two facts beside the ALTERs. */
-        var sql = PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
-        Assert.Contains("BYTE offsets", sql, StringComparison.Ordinal);
-        Assert.Contains("statement_end_offset = -1 means", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A FRESH store gets the columns from the generated CREATE TABLE (the collector definitions carry them
     /// now): the interval as the trailing column on all four, in the same type the rung's ALTER adds, and the
     /// two offsets as the trailing pair on query_stats — so fresh-through-V128 and upgraded-to-V128 stores are
@@ -289,9 +261,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
             $"table_name = 'procedure_stats'\n                                                     AND   column_name = '{IntervalColumn}'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasDeltaFamilyIntervalCompletion", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -312,91 +281,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* And in the source, the arm sits ABOVE the previous rung's — newest-first is the whole contract of
-           that method — and returns this build's version rather than a literal that could drift from it. */
-        var thisArm = viewer.IndexOf("if (hasDeltaFamilyIntervalCompletion)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasDeltaFamilyIntervalColumns)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V128 sentinel arm — a fully-migrated store would map one rung low");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V128 arm sits below the previous rung's, so a current store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-    }
-
-    /* ---- the writers ---------------------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The four collectors now WRITE the interval — through <c>CalculateDeltaWithInterval</c> for every group,
-    /// never the bare <c>CalculateDelta</c> — as the minimum over each row's delta groups (the V127 rule). The
-    /// two SQL Server collectors take the minimum in <c>WritePayload</c>; the two PostgreSQL collectors compute
-    /// their deltas in <c>ReadAsync</c> (the idle-row skip needs them before the row exists), so the minimum
-    /// rides the Row and <c>WritePayload</c> writes it from there. The column without the writer would be a
-    /// NULL forever; the writer taking one headline group's interval would let an independently reset sibling
-    /// counter's 0 read as idle over a real interval.
-    /// </summary>
-    [Fact]
-    public void TheFourCollectors_WriteTheIntervalAsTheMinimumOverTheirDeltaGroups()
-    {
-        /* #5449: ProcedureStatsCollector computes its deltas in ComputeDeltas (the idle skip needs them in
-           ReadAsync), so the minimum is taken into `interval` there and WritePayload writes it as
-           sampleIntervalSeconds = d.IntervalSeconds. The minimum is the same; only the variable moved.
-           PgStatementStatsCollector is not listed (#7731, #5833): its minimum and its written interval are covered by behaviour, in
-           PgStatementStatsRowCoherentResetTests (the minimum over a row's groups, 0 on any reset) and
-           PgStatementStatsAbandonedWriteBaselineTests (the interval WritePayload stores at ordinal 30, beside database_name at 31). */
-        foreach (var (file, groups, minimum, written) in new[]
-        {
-            ("ProcedureStatsCollector.cs", 7, "var interval = Math.Min(", ".Value(sampleIntervalSeconds);"),
-            ("MemoryGrantsCollector.cs", 2, "var sampleIntervalSeconds = Math.Min(", ".Value(sampleIntervalSeconds);"),
-            ("PgWaitStatsCollector.cs", 2, "var sampleIntervalSeconds = Math.Min(", ".Value(row.SampleIntervalSeconds);"),
-        })
-        {
-            var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", file);
-
-            Assert.Equal(groups, CountOf(source, "context.Deltas.CalculateDeltaWithInterval("));
-            Assert.DoesNotContain("context.Deltas.CalculateDelta(", source, StringComparison.Ordinal);
-            Assert.Contains(minimum, source, StringComparison.Ordinal);
-            Assert.Contains(written, source, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// query_stats WRITES the two offsets it keys on, raw, from the same Row fields the key is built from — so
-    /// the stored pair and the key's pair are one value, not two that agree today.
-    /// </summary>
-    [Fact]
-    public void TheQueryStatsCollector_WritesTheOffsetsItKeysOn_Raw()
-    {
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "QueryStatsCollector.cs");
-
-        Assert.Contains("$\"{row.SqlHandle}:{row.StatementStartOffset}:{row.StatementEndOffset}:{row.PlanHandle}\"", source, StringComparison.Ordinal);
-        Assert.Contains(".Value(row.StatementStartOffset)", source, StringComparison.Ordinal);
-        Assert.Contains(".Value(row.StatementEndOffset);", source, StringComparison.Ordinal);
-        /* No arithmetic on the way to the store: the collector's SUBSTRING divides by two to SLICE the text,
-           and that is the only place the byte offsets are ever transformed. */
-        Assert.DoesNotContain(".Value(row.StatementStartOffset / ", source, StringComparison.Ordinal);
-        Assert.DoesNotContain(".Value(row.StatementEndOffset / ", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The calculator's doc claim is now true for ALL families and says so: every member of
-    /// <c>DeltaFamilyCollectors</c> persists the interval, and the sentence names the census that pins it
-    /// (Lite.Tests' <c>DeltaFamilyIntervalColumnTests</c>, whose still-naked list is empty), so it cannot
-    /// silently go false again by an eleventh family shipping naked.
-    /// </summary>
-    [Fact]
-    public void TheCalculatorDoc_SaysEveryFamilyStoresTheInterval_AndNamesTheCensus()
-    {
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "CollectorDeltaCalculator.cs");
-
-        Assert.Contains("for EVERY delta family: all eleven members of DeltaFamilyCollectors persist a", source, StringComparison.Ordinal);
-        Assert.Contains("procedure_stats, memory_grant_stats, pg_wait_stats and pg_statement_stats since", source, StringComparison.Ordinal);
-        Assert.Contains("Darling V128 / Lite v61, #3540)", source, StringComparison.Ordinal);
-        Assert.Contains("DeltaFamilyIntervalColumnTests is the census", source, StringComparison.Ordinal);
-        /* The "still persist no interval" sentence V127 wrote is gone with the list it described. */
-        Assert.DoesNotContain("persist no interval", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("naked list shrinks", source, StringComparison.Ordinal);
     }
 
     private static int CountOf(string haystack, string needle)

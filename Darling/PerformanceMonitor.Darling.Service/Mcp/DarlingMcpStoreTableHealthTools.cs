@@ -23,10 +23,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The health of the monitoring store's OWN tables as an MCP read (#8787): which store table carries empty space, which
-/// one autovacuum is behind on, which one would gain from a rewrite. <c>get_store_metrics</c> sizes hypertables,
-/// aggregates, the payload dimensions and jobs; this adds the plain and partitioned tables and the empty-space estimate.
-/// The read is <see cref="DarlingStoreTableHealthReader"/>, shared with the Darling Viewer.
+/// The health of the monitoring store's OWN tables (#8787): empty space, autovacuum backlog, and which table would gain from a rewrite.
+/// It adds the plain and partitioned tables and the empty-space estimate to what <c>get_store_metrics</c> sizes. The read is
+/// <see cref="DarlingStoreTableHealthReader"/>, shared with the Darling Viewer.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreTableHealthTools
@@ -49,7 +48,7 @@ public sealed class DarlingMcpStoreTableHealthTools
     /// <summary>The sentence every answer carries about the as-of fields: a part is read from the store at most once in
     /// <see cref="DarlingStoreTableHealthCache.Lifetime"/>, so the answer says when each part it returns was read.</summary>
     internal static readonly string AsOfNote = string.Create(CultureInfo.InvariantCulture,
-        $"Each part (tables, indexes, partition index coverage, autovacuum settings) is read from the store's catalogs once when the service starts and then at most once every {DarlingStoreTableHealthCache.Lifetime.TotalMinutes:0} minutes, and held in memory between reads. A call after that time gets the held part at once, with its own as_of and age_seconds, and a new read of it runs behind the call. A held part older than {DarlingStoreTableHealthCache.StaleCap.TotalMinutes:0} minutes is not answered at once: the call starts the new read of every such part together and waits at most {DarlingStoreTableHealthCache.DefaultStaleWaitBudget.TotalSeconds:0} seconds in total for them (not per part), and a part whose new read does not finish in that time answers held with a stale_note field for the part (tables_stale_note, indexes_stale_note, partition_index_coverage_stale_note, autovacuum_settings_stale_note). ")
+        $"Each part (tables, indexes, partition index coverage, autovacuum settings) is read from the store's catalogs once when the service starts and then at most once every {DarlingStoreTableHealthCache.Lifetime.TotalMinutes:0} minutes, and held in memory between reads. A call after that time gets the held part at once, with its own as_of and age_seconds, and a new read of it runs behind the call. A held part older than {DarlingStoreTableHealthCache.StaleCap.TotalMinutes:0} minutes is not answered at once: the call starts the new read of every such part together and waits at most {DarlingStoreTableHealthCache.DefaultStaleWaitBudget.TotalSeconds:0} seconds in total for them (not per part), and a part whose new read does not finish in that time answers held with a stale_note field for the part (tables_stale_note, indexes_stale_note, partition_index_coverage_stale_note, autovacuum_settings_stale_note), and that new read runs on behind the call, so a later call gets the fresh figures. ")
         + "tables_as_of, indexes_as_of, partition_index_coverage_as_of and autovacuum_settings.as_of are when the store answered that read (UTC), and the matching age_seconds is how old it is as of this response. held_for_seconds is how long a read is held before a call starts a new read behind it.";
 
     /// <summary>#11714: the note a part carries when its answer is older than <see cref="DarlingStoreTableHealthCache.StaleCap"/>, which means the
@@ -67,7 +66,7 @@ public sealed class DarlingMcpStoreTableHealthTools
                 $"No new read was started for this call because one failed less than {DarlingStoreTableHealthCache.Lifetime.TotalMinutes:0} minutes ago."),
             StaleWaitOutcome.RefreshFailed => "The new read failed.",
             _ => string.Create(CultureInfo.InvariantCulture,
-                $"The new read did not finish inside the {DarlingStoreTableHealthCache.DefaultStaleWaitBudget.TotalSeconds:0} seconds this call waits in total for all its parts, and it runs on."),
+                $"The new read did not finish inside the {DarlingStoreTableHealthCache.DefaultStaleWaitBudget.TotalSeconds:0} seconds this call waits in total for all its parts. It is running behind this call, so a later call gets the fresh figures once it ends."),
         };
         result[part + "_stale_note"] = string.Create(CultureInfo.InvariantCulture,
             $"The {part.Replace('_', ' ')} part answers with a read that is {CountText.Grouped(ageSeconds)} seconds old (see {part}_as_of), older than the {DarlingStoreTableHealthCache.StaleCap.TotalMinutes:0} minutes after which a call asks for a new read. {why} These figures may be well out of date.");
@@ -93,7 +92,7 @@ public sealed class DarlingMcpStoreTableHealthTools
         + "whether plain VACUUM can give the space back, and rewrite_candidate. Also the store's autovacuum settings and write budget. "
         + "Per index: size, scans, bloat estimate, validity; plus index coverage for partitioned parents. "
         + "<<GUIDE>> Also per table: plain, partitioned, hypertable and continuous aggregate kinds, the size split (heap, index, toast), visibility map coverage, insert, update, delete and HOT rates since the statistics were reset, last vacuum and analyze, autovacuum off, 7-day growth where store_metrics records it. Per index: scans, index-to-heap ratio, larger_than_heap and rarely_used. Reads the catalogs of the "
-        + "monitoring store once when the service starts and then at most once every 5 minutes: each part (tables, indexes, partition index coverage, autovacuum settings) is held in memory between reads, and a call after the 5 minutes gets the held part at once while a new read runs behind it (a part older than 20 minutes is read again for the call: all such parts together wait at most 5 seconds in total, and a part whose read is not done by then answers held with a *_stale_note), "
+        + "monitoring store once when the service starts and then at most once every 5 minutes: each part (tables, indexes, partition index coverage, autovacuum settings) is held in memory between reads, and a call after the 5 minutes gets the held part at once while a new read runs behind it (a part older than 20 minutes is read again for the call: all such parts together wait at most 2 seconds in total, and a part whose read is not done by then answers held with a *_stale_note while the read runs on behind the call, so a later call gets the fresh figures), "
         + "and tables_as_of, indexes_as_of, partition_index_coverage_as_of and autovacuum_settings.as_of say when the store answered it (UTC), with the matching age_seconds as of this response. "
         + "top, offset, candidates_only and section cut the held rows, so they never cause a store read. Hypertable chunks and the relations holding compressed data roll up to the hypertable "
         + "(chunk_count), a continuous aggregate to its view name, and a partitioned table's leaves to the parent (leaf_count); a "
@@ -150,13 +149,12 @@ public sealed class DarlingMcpStoreTableHealthTools
         GetStoreTableHealth(postgres, top, candidates_only, section, offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// The read with its response budget. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>. The web route passes null:
-    /// the Store Health page asks for one section at a time and draws every row it asked for. <paramref name="indexSource"/> is the store
-    /// the index reads use (the tool's own store when null): a test gives it a store whose statements trip the deadline. <paramref name="coverageSource"/> is
-    /// the same for the partition index coverage read alone (the index source when null). <paramref name="cache"/> holds the reads
-    /// (#8924); null is the process's cache for the store each part reads (<see cref="DarlingStoreTableHealthCache.For"/>), and a test
-    /// hands in one over a clock it steps and reads that count their calls. top, offset, candidates_only and section cut the held rows,
-    /// so two calls that differ only in those share one store read.
+    /// The read with its response budget. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>. The web route passes null,
+    /// because the Store Health page asks for one section at a time and draws every row. <paramref name="indexSource"/> is the store the
+    /// index reads use (the tool's own when null), and <paramref name="coverageSource"/> the same for the partition index coverage read
+    /// (the index source when null). Tests use them to trip the deadline. <paramref name="cache"/> holds the reads (#8924), and null is the
+    /// process's cache (<see cref="DarlingStoreTableHealthCache.For"/>). top, offset, candidates_only and section cut the held rows, so
+    /// calls that differ only in those share one store read.
     /// </summary>
     internal static async Task<string> GetStoreTableHealth(
         NpgsqlDataSource postgres, int top, bool candidates_only, string? section, int offset, int? responseByteBudget, CancellationToken cancellationToken,

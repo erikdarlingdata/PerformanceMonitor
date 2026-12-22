@@ -19,11 +19,9 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Reads, for one call, the stored database names of the server the call names that equal the given name ignoring letter case: the
-/// newest list's, plus the given spelling itself when the host finds it on an earlier list in its look-back. Null when there is nothing to
-/// resolve against (the server does not resolve, or the store holds no database list for it): the call then runs with the name as
-/// given and says nothing about it. An empty list means the server has a list and no such name is on it. The answer carries the
-/// time the newest list was taken, so what the filter tells the caller about that list is dated.
+/// The stored database names of the call's server that equal the given one ignoring case: the newest list's, plus the given
+/// spelling when an earlier list in the look-back has it. Null when the server does not resolve or has no database list, and
+/// the call runs with the name as given. Empty means a list exists without the name.
 /// </summary>
 /// <param name="services">The request's services.</param>
 /// <param name="serverName">The call's <c>server_name</c>, or null when it sent none.</param>
@@ -39,31 +37,20 @@ public delegate Task<McpDatabaseNameLookup?> McpDatabaseNameSource(
 public sealed record McpDatabaseNameLookup(IReadOnlyList<string> Names, DateTime? ListTakenUtc = null);
 
 /// <summary>
-/// #9065: the call-tool filter that resolves a call's <c>database_name</c> before the tool runs, by
-/// <see cref="McpDatabaseNameResolver"/>. One filter per host covers every tool that takes <c>database_name</c> and
-/// <c>server_name</c> (<see cref="McpDatabaseNameResolver.Resolves"/>), so a tool's read never sees a name it would compare
-/// case-sensitively against a differently cased stored one, and no tool resolves it for itself.
-///
-/// <para>An exact match, a blank name and a server with no database list all pass the call through untouched. A single
-/// case-insensitive match replaces the argument with the stored spelling and adds
-/// <see cref="McpDatabaseNameResolver.ResolvedField"/> to the answer, unless the tool changes state
-/// (<see cref="McpDatabaseNameResolver.ChangesState"/>): that call is refused with the stored spelling, never rewritten. Two or more
-/// refuse the call with the list. No match runs the call as given and adds <see cref="McpDatabaseNameResolver.NoteField"/>. Each of
-/// those says when the newest list was taken (<see cref="McpDatabaseNameResolver.ResolvedAsOfField"/> beside the resolved name, a
-/// sentence in the note and in both refusals), so a list that is days old is not read as the server's present state.</para>
-///
-/// <para>The lookup has its own deadline, <see cref="LookupDeadline"/>. A lookup that times out or fails is logged as a warning (the
-/// tool's name, never the caller's server or database name) and is "nothing to resolve against": the call runs as given.</para>
-///
-/// <para>The answer is edited as the tool's own JSON, so a host registers this outside its masking filters and inside any
-/// re-encoding one.</para>
+/// #9065: resolves a call's <c>database_name</c> to its stored spelling before the tool runs
+/// (<see cref="McpDatabaseNameResolver"/>), so no tool compares it case-sensitively.
+/// <para>An exact match, a blank name and no database list pass through. One case-insensitive match rewrites the argument
+/// (<see cref="McpDatabaseNameResolver.ResolvedField"/>), except that a state-changing tool
+/// (<see cref="McpDatabaseNameResolver.ChangesState"/>) is refused with the stored spelling. Two or more matches refuse with
+/// the list. No match runs and adds <see cref="McpDatabaseNameResolver.NoteField"/>. Each dates the newest list.</para>
+/// <para>A lookup timeout (<see cref="LookupDeadline"/>) or failure is logged (tool name only) and the call runs as given.</para>
+/// <para>It edits the tool's own JSON: register it outside masking filters and inside re-encoding ones.</para>
 /// </summary>
 public static class McpDatabaseNameFilter
 {
     /// <summary>
-    /// How long one call waits for its name lookup. The lookup is one to three small index reads that measure in single
-    /// milliseconds, so three seconds is hundreds of times its cost and still well under the five seconds at which an MCP read is
-    /// slow; past it the store is stalled and the call is better run as given than held.
+    /// How long one call waits for its name lookup. Well under the five seconds at which an MCP read is slow: past it the store
+    /// is stalled and the call runs with the name given.
     /// </summary>
     public static readonly TimeSpan LookupDeadline = TimeSpan.FromSeconds(3);
 

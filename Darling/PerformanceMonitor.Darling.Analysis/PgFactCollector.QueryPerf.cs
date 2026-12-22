@@ -23,19 +23,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgFactCollector
 {
-    /* #2705: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the plan's time in
-       cache (QueryStatExtremes.cs's doctrine — same semantics as max/min_cpu_ms), so a plan compiled
-       before 'max degree of parallelism' was lowered keeps reporting the old higher DOP until it is
-       evicted or recompiled. get_top_queries_by_cpu's tool description has always carried this caveat
-       for a human reader; this fact collector had no equivalent guard and fed the raw lifetime value
-       into a QUERY_HIGH_DOP finding at full confidence. current_maxdop applies the same provable-tell
-       reasoning QueryStatExtremes uses for CPU/elapsed: a max_dop reading that EXCEEDS what the
-       server's current maxdop setting can produce right now is impossible under today's configuration,
-       so it provably predates whatever change set that configuration and must not be counted. A
-       current_maxdop of 0 (unlimited) or unknown (no server_config row yet) makes no configuration
-       impossible, so the count is unchanged in both of those cases. The setting is the newest capture at
-       or before $3, the analysis window's end, so a pass over an earlier window is held to the setting
-       that window had. */
+    /* #2705: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the plan's time in cache (QueryStatExtremes.cs),
+       so a plan compiled before 'max degree of parallelism' was lowered keeps reporting the old higher DOP until evicted or
+       recompiled. current_maxdop applies QueryStatExtremes' provable-tell reasoning: a max_dop that EXCEEDS what the current setting
+       can produce predates the change and is not counted. A current_maxdop of 0 (unlimited) or unknown (no server_config row)
+       makes no reading impossible, so the count is unchanged. The setting is the newest capture at or before $3, the window's end. */
     public static string QueryStatsSql => QueryStatsStatement(hostHourly: false);
 
     /// <summary>#11356: <see cref="QueryStatsSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and every other row of the window read from raw. Same five columns.
@@ -72,9 +64,8 @@ public sealed partial class PgFactCollector
 
     /// <summary>
     /// #11356: the current max degree of parallelism the high-DOP test is held to, $1 server, $2 the window's end. The hourly rollup keeps one
-    /// <c>max_dop</c> per hour, and a test against that maximum differs from the per-row test only when the setting is above the floor: below
-    /// it no reading passes either test, and an unlimited or unknown setting caps nothing. A read for a server whose setting is above the floor
-    /// stays on raw.
+    /// <c>max_dop</c> per hour, and a test against that maximum differs from the per-row test only when the setting is above the floor, so a
+    /// read for such a server stays on raw. An unlimited or unknown setting caps nothing.
     /// </summary>
     internal const string CurrentMaxDopSql = @"
 SELECT value_in_use
@@ -130,9 +121,9 @@ FROM
 
     /// <summary>
     /// #11344: the planner setting of the query stats and bad actor reads, the same lower-only <c>parallel_tuple_cost</c> the plan regression daily read applies
-    /// (<see cref="PlanRegressionDailyReadSettingsSql"/>). Each read groups millions of snapshot rows into one row per query, and at the default 0.1
-    /// the planner prices the Gather of the workers' partial groups above the serial aggregate it saves and plans one serial scan. It is a
-    /// transaction-local <c>set_config</c>, so the read runs in the same transaction and the setting ends with it.
+    /// (<see cref="PlanRegressionDailyReadSettingsSql"/>). At the default 0.1 the planner prices the Gather of partial groups above the serial
+    /// aggregate it saves and plans one serial scan over millions of rows. It is a transaction-local <c>set_config</c>, so the read
+    /// runs in the same transaction.
     /// </summary>
     internal const string FactReadParallelSettingsSql = PlanRegressionDailyReadSettingsSql;
 
@@ -159,9 +150,8 @@ LIMIT " + FactRanked.MaxObjects + ";";
 
     /// <summary>
     /// #11406: the first row of raw <c>query_stats</c> in a span of the window. Raw query and procedure stats keep days, wait stats weeks, so a long
-    /// window reads only the retained days and the wait coverage cannot say so. One minimum, bounded to the span: chunk exclusion drops every chunk
-    /// outside it, and the planner reads the first matching row off the time index instead of scanning the span. Bound to <c>$1</c> server,
-    /// <c>$2</c> span start and <c>$3</c> span end (inclusive). Not in <c>AllSql</c>, which is one query per family method; it reads the same base tables.
+    /// window reads only the retained days and the wait coverage cannot say so. Bounded to the span so chunk exclusion drops every chunk
+    /// outside it. <c>$1</c> server, <c>$2</c> span start, <c>$3</c> span end (inclusive). Not in <c>AllSql</c>, which is one query per family method.
     /// </summary>
     public const string QueryStatsFirstRowSql = @"
 SELECT MIN(collection_time)
@@ -179,13 +169,9 @@ AND   collection_time >= $2
 AND   collection_time <= $3";
 
     /// <summary>
-    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection and
-    /// the transaction that carries the route, after the route is chosen. Families of one table choose their routes apart (one reads the rollup for the
-    /// middle of the window, another raw alone), so the stamp is per family. The stamp is the first instant the family's read covers:
-    /// where it takes a rollup middle, the earlier of the first raw row in the leading raw edge <c>[window start, middle start)</c> and the middle's
-    /// start, so a family that reads the window from the rollup from its first hour is not a clip. Where it reads raw alone, the first raw row of
-    /// the window. A window with no raw row and no middle claims nothing. The read runs under a savepoint, so a fault in it is undone and the
-    /// family's own read still runs in the snapshot: a failed stamp withholds a claim and nothing else (record: false).
+    /// Stamps <see cref="AnalysisContext.RawFirstRows"/> at the start of a family's read, on its transaction after the
+    /// route is chosen, per family: the first instant the read covers (#11406). Runs under a savepoint, so a failed stamp
+    /// only withholds the claim.
     /// </summary>
     private async Task StampRawFirstRowAsync(
         NpgsqlConnection connection, NpgsqlTransaction snapshot, AnalysisContext context, string family, string firstRowSql, DateTime? midStart)
@@ -480,11 +466,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     public const string ParameterSensitivityParallelCostsSql = "SET LOCAL parallel_setup_cost TO 0; SET LOCAL parallel_tuple_cost TO 0";
 
     /// <summary>
-    /// Detects parameter-sensitive cached plans: a single query_plan_hash whose
-    /// per-execution worker time varies wildly — one plan serving very different
-    /// parameter values. Emits one aggregate PARAMETER_SENSITIVITY fact.
-    /// Note min_*/max_* are cumulative over the plan's cached lifetime, so the
-    /// finding means "this plan, active now, has a history of widely varying cost".
+    /// Detects parameter-sensitive cached plans: a single query_plan_hash whose per-execution worker time varies wildly. Emits one
+    /// aggregate PARAMETER_SENSITIVITY fact. min_*/max_* are cumulative over the plan's cached lifetime, so the finding means
+    /// "this plan, active now, has a history of widely varying cost".
     /// </summary>
     private async Task CollectParameterSensitivityFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -492,11 +476,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            /* #8570: the statement decompresses and aggregates every query_stats row of the server's window, and the planner's
-               default parallel costs keep it serial. On a 168-hour field read, zero setup and tuple costs gave a Gather with 2
-               workers and took the warm read to under half its serial time, the same rows. The transaction holds this one
-               statement, so the two costs return to the session's own values when it ends (a role or database setting still
-               holds for every other read). */
+            /* #8570: the statement decompresses and aggregates every query_stats row of the window and the default parallel costs keep it
+               serial. On a 168-hour field read, zero setup and tuple costs gave a Gather with 2 workers and under half the warm serial time.
+               The transaction holds this one statement, so the costs return to the session's own values when it ends. */
             await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
             await using (var set = new NpgsqlCommand(ParameterSensitivityParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
                 await set.ExecuteNonQueryAsync(context.CancellationToken);
@@ -603,32 +585,27 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     internal const int PlanRegressionWindowDays = PlanRegressionDaily.WindowDays;
 
     /// <summary>
-    /// How far BELOW the comparison window the chunk-exclusion bound sits (#2387). `last_execution_time`
-    /// is the monitored server's clock and `collection_time` is the store's; a monitored server running
-    /// ahead can report an execution time later than the collection that carried it. A day absorbs any
-    /// plausible drift while still excluding all but ~15 days of a store that may hold months. One definition with the
-    /// builder's (<see cref="PlanRegressionDaily.PlanRegressionSkewMarginDays"/>), which closes a day by the same margin.
+    /// How far BELOW the comparison window the chunk-exclusion bound sits (#2387). `last_execution_time` is the monitored server's
+    /// clock and `collection_time` is the store's, so a server running ahead can report an execution time later than the collection that
+    /// carried it. A day absorbs plausible drift while excluding all but ~15 days of a store that may hold months. One definition with the
+    /// builder's (<see cref="PlanRegressionDaily.PlanRegressionSkewMarginDays"/>).
     /// </summary>
     internal const int PlanRegressionSkewMarginDays = PlanRegressionDaily.PlanRegressionSkewMarginDays;
 
     /* plan_agg is keyed by (plan_id, query_plan_hash) in every variant of the read, with replica_role and the query: one row per plan_id and hash,
-       each with its own executions and cost, and no pick of a hash for a plan_id. One plan_id can carry two hashes: Query Store renumbers its ids
-       from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two generations share a (database,
-       query_id, plan_id), and a plan can change its content under its id. Each hash is then its own plan in the compare, costed on its own
-       executions, where a plan_id's rows summed under one hash would blend a cheap plan and an expensive one into a single cost. plan_dedup sums
-       the rows that share a hash, and the latest_plan and best_plan lookups return a plan_id from the plan_agg rows of the hash they name,
-       preferring one that no other hash group of the query holds. A NULL hash is a group of its own in plan_agg (GROUP BY puts NULLs together)
-       and plan_dedup leaves it out, so it can neither be the newest nor the cheapest plan of a query. The final SELECT ends with the two hashes
-       the compare named (latest_hash, best_hash), which the plan input check reads against each stored plan's own hash. The raw and interval
-       table reads aggregate their interval rows in one level, and the
-       daily read aggregates its built days and live rows in one level. The interval table read runs with enable_sort and
-       enable_incremental_sort off (PlanRegressionTableReadSettingsSql says why); the raw and daily reads keep the server's settings. */
+       with its own executions and cost. One plan_id can carry two hashes: Query Store renumbers its ids after a clear, a restore or a drop and
+       recreate of a same-named database, so rows of two generations share a (database, query_id, plan_id), and a plan can change content under
+       its id. Each hash is its own plan in the compare, costed on its own executions, where one hash per plan_id would blend a cheap plan and an
+       expensive one. plan_dedup sums the rows that share a hash. latest_plan and best_plan return a plan_id from the plan_agg rows of the hash
+       they name, preferring one no other hash group of the query holds. A NULL hash is its own group in plan_agg and plan_dedup leaves it out,
+       so it is never the newest or cheapest plan. The final SELECT ends with the two hashes the compare named (latest_hash, best_hash), which the
+       plan input check reads against each stored plan's own hash. The raw and interval table reads aggregate in one level, and so does the daily
+       read. The interval table read runs with enable_sort and enable_incremental_sort off (PlanRegressionTableReadSettingsSql says why). */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
     /// <summary>
-    /// The raw read's head (#3953 split it off, byte-identical): the interval dedup over the server's raw Query Store
-    /// slice, then <c>plan_agg</c> over it. <see cref="PlanRegressionSuffix"/> is shared with
-    /// <see cref="PlanRegressionTableSql"/>, so the two reads cannot drift above <c>plan_agg</c>.
+    /// The raw read's head (#3953): the interval dedup over the server's raw Query Store slice, then <c>plan_agg</c> over it.
+    /// <see cref="PlanRegressionSuffix"/> is shared with <see cref="PlanRegressionTableSql"/>, so the two reads cannot drift above <c>plan_agg</c>.
     /// </summary>
     private const string PlanRegressionRawPrefix = PlanRegressionRawHead + PlanRegressionRawTail;
 
@@ -718,14 +695,16 @@ plan_agg AS
     -- and secondary workload would be indistinguishable in the output.
     -- The hash is in the grain too (#10260, the block comment above PlanRegressionSql says why): a plan_id that carries two hashes is two
     -- rows, each summed over its own intervals, and a NULL hash is a row of its own.
-    -- query_hash is in the grain (#10262): a query_id renumbered after a Query Store clear holds two statements, each its own query.
+    -- #11408: query_hash is not in the grain, so a plan key (database, query_id, plan_id, replica, plan hash) is one row. Its hash is the one
+    -- statement hash its rows carry, and NULL when they carry two or more, or a NULL one: the key is one statement whose hash moves, or an unknown
+    -- statement (the pick the daily builder uses). The suffix keys a query that has such a key by (database, query_id, replica) alone.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
         query_plan_hash,
-        query_hash,
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -739,16 +718,15 @@ plan_agg AS
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
     FROM deduped
-    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, query_hash
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
     /// <summary>
-    /// PLAN_REGRESSION over the latest-snapshot interval table (#3953): <see cref="PlanRegressionSql"/> with its
-    /// <c>deduped</c> CTE deleted and <c>plan_agg</c> reading <c>query_store_interval_latest</c>. Everything from
-    /// <c>plan_dedup</c> down is the shared <see cref="PlanRegressionSuffix"/>. Over the same snapshots it returns the
-    /// raw read's result exactly; where the table holds intervals raw has purged, it reaches the full 14-day window
-    /// the fact always described. Chosen per server and pass by <see cref="QueryStoreIntervalLatest.ReadsTableAsync"/>.
+    /// PLAN_REGRESSION over the latest-snapshot interval table (#3953): <see cref="PlanRegressionSql"/> with its <c>deduped</c> CTE deleted
+    /// and <c>plan_agg</c> reading <c>query_store_interval_latest</c>. Everything from <c>plan_dedup</c> down is the shared
+    /// <see cref="PlanRegressionSuffix"/>. Over the same snapshots it returns the raw read's result, and it reaches the full 14-day window where
+    /// raw has purged intervals. Chosen per server and pass by <see cref="QueryStoreIntervalLatest.ReadsTableAsync"/>.
     /// </summary>
     public const string PlanRegressionTableSql = PlanRegressionTablePrefix + PlanRegressionSuffix;
 
@@ -780,14 +758,14 @@ WITH ";
     -- with enable_sort and enable_incremental_sort off (PlanRegressionTableReadSettingsSql): the planner estimates the (plan key, hash) groups
     -- far above the real count, costs the hash aggregate as spilling, and takes a sorted path (Merge Append, Incremental Sort and a
     -- GroupAggregate) whose ordered plan_agg turns the two candidate lookups into merge joins; with both sorts off it hashes.
-    -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it.
+    -- #11408: the hash is a pick over the plan key's rows, as the raw twin's plan_agg takes it.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
         query_plan_hash,
-        query_hash,
+        CASE WHEN COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -811,7 +789,7 @@ WITH ";
     AND   first_execution_time >= $4
 ";
 
-    private const string PlanRegressionTableTail = @"    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, query_hash
+    private const string PlanRegressionTableTail = @"    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -834,8 +812,8 @@ WITH ";
 
     /// <summary>
     /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
-    /// of each interval, the newest, so a row stored after the window's end is read as raw's newest snapshot of that interval at or before
-    /// the end (#11347, <see cref="QueryStoreAsOfSplit"/>), and the rows stored at or before it stand as they are.
+    /// of each interval, the newest, so a row stored after the end is read as raw's newest snapshot of that interval at or before
+    /// the end (#11347, <see cref="QueryStoreAsOfSplit"/>).
     /// </summary>
     internal static readonly string PlanRegressionTableAsOfSql = PlanRegressionTableWith
         + QueryStoreAsOfSplit.LateCte("v_query_store_stats", "query_store_interval_latest", s_planRegressionLateColumns, false,
@@ -883,34 +861,23 @@ WITH ";
         + PlanRegressionDailyTail + PlanRegressionSuffix;
 
     /// <summary>
-    /// PLAN_REGRESSION over per-day totals for the closed days and the interval table for the rest (#5448):
-    /// <see cref="PlanRegressionTableSql"/> with its <c>plan_agg</c> replaced by the sum of two reads, so everything from
-    /// <c>plan_dedup</c> down is the shared <see cref="PlanRegressionSuffix"/> and cannot drift. $1 server_id, $2 M, $3 the
-    /// built days (<see cref="PlanRegressionDaily.BuiltDaysSql"/>, date[]), $4 the live floor and $5 M - 1 day, both
-    /// timestamps (see <see cref="PlanRegressionLiveFloor"/>), $6 each built day's watermark (timestamp[], aligned with $3; the
-    /// next midnight for a whole day, #5812).
-    ///
-    /// <para><b>The window edge moves in whole days.</b> This read's edge is M, the start of the day the exact edge falls
-    /// in, for both halves; the exact-bound read it replaces cut mid-day. It is the same function of the same snapshots
-    /// whenever the edge is day-aligned (the parity tests pin that), and differs by less than a day otherwise, which is
-    /// why the drill-down reads the same M (<c>AnalysisContext.PlanRegressionWindowStart</c>). A built day was built from
-    /// <c>last_execution_time</c> in the day, <c>first_execution_time</c> and <c>collection_time</c> a day below it, so the
-    /// two routes differ only for a snapshot collected more than a day before its interval's last execution.</para>
-    ///
-    /// <para><b>One snapshot for both.</b> The built days and this read are two statements, and the trigger can mark a
-    /// day late, and the builder can rebuild one, between them. The fact therefore runs both in one REPEATABLE READ READ
-    /// ONLY transaction: they see the same built set and the same totals, so a day is read from the totals only if the
-    /// totals the read sees are the ones that made it valid. The live floor stays a bound parameter ($4, worked out from
-    /// the built days the first statement returned), so the planner knows it and a hypertable drops the old chunks while
-    /// it plans, as the numbers in #5448 were measured. A late row that lands after the snapshot is not in it, and the
-    /// next builder pass rebuilds the day.</para>
+    /// PLAN_REGRESSION over per-day totals for closed days plus the interval table for the rest (#5448): everything from
+    /// <c>plan_dedup</c> down is <see cref="PlanRegressionSuffix"/>. $1 server_id, $2 M, $3 built days
+    /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>), $4 live floor (<see cref="PlanRegressionLiveFloor"/>), $5 M - 1
+    /// day, $6 each built day's watermark (#5812).
+    /// <para>The edge moves in whole days to M (<c>AnalysisContext.PlanRegressionWindowStart</c>, which the drill-down reads
+    /// too), so an edge that is not day-aligned differs from the exact-bound read by less than a day. The two routes differ
+    /// only for a snapshot collected more than a day before its interval's last execution.</para>
+    /// <para>The built-days statement and this one run in one REPEATABLE READ READ ONLY transaction, so a day is read from
+    /// totals only if the totals the read sees made it valid. $4 stays a bound parameter so a hypertable drops chunks while
+    /// planning.</para>
     /// </summary>
     internal const string PlanRegressionDailySql = PlanRegressionDailyPrefix + PlanRegressionSuffix;
 
     /// <summary>
     /// <see cref="PlanRegressionDailySql"/> reading whole valid blocks for the days they cover (#9225), and the daily rows for the others.
-    /// Everything else is the same statement, so the rows and their order are the same. $7 the days no block covers (date[]), $8 the block
-    /// starts (date[]). The read takes it only when <see cref="PlanRegressionBlock.ReadValidBlocksAsync"/> found a block it may use.
+    /// $7 the days no block covers (date[]), $8 the block starts (date[]). Used only when <see cref="PlanRegressionBlock.ReadValidBlocksAsync"/>
+    /// found a block it may use.
     /// </summary>
     internal const string PlanRegressionDailyBlocksSql = PlanRegressionDailyBlocksHead + PlanRegressionDailyTail + PlanRegressionSuffix;
 
@@ -963,9 +930,10 @@ WITH statement_split AS
         -- The hash is in the grain (#10260), as the raw twin's plan_agg has it. Each row below is one plan_id and hash per built day, block or
         -- live group, so a plan_id that carries two hashes has a row per hash and each hash sums only its own rows.
         query_plan_hash,
-        -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it, once statement_split allows it. A day or block built before the
-        -- store held the column and left unmarked by V330 carries a NULL query_hash, a key of its own.
-        CASE WHEN ss.split THEN query_hash END AS query_hash,
+        -- #11408: the hash is a pick over the plan key's rows, as the raw twin's plan_agg takes it, once statement_split allows it. A built day
+        -- or block row whose key saw two hashes, or whose day was built before the store held the column, carries a NULL query_hash, so the key's
+        -- pick is NULL and the query is keyed by (database, query_id, replica) alone below.
+        CASE WHEN ss.split AND COUNT(query_hash) = COUNT(*) AND MIN(query_hash) = MAX(query_hash) THEN MIN(query_hash) END AS query_hash,
         SUM(execs) AS execs,
         SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
@@ -1048,54 +1016,29 @@ WITH statement_split AS
         GROUP BY l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash, l.query_hash
     ) AS u
     CROSS JOIN statement_split AS ss
-    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, CASE WHEN ss.split THEN query_hash END
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, ss.split
 ),
 ";
 
     /// <summary>
-    /// The work memory for every PLAN_REGRESSION read (#5812, bound 2): the daily read's snapshot transaction and the short
-    /// transaction each exact-bound read (table or raw) runs in (M2). Set with <c>SET LOCAL</c> so it ends with that
-    /// transaction and touches no other statement on the pooled connection. The daily read groups every built day's totals
-    /// plus the live rows by plan, with every sum in double precision (#8570). It was measured at 64MB on two plants of
-    /// 123,600 plans and 15 built days, with no temp writes on either. Where each plan ran on about three of the days (about
-    /// 408,000 rows, the shape of a busy production server), the hash aggregates for <c>plan_agg</c>, <c>plan_dedup</c> and
-    /// the live half peaked at about 41MB, 33MB and 9MB; where every plan ran every day (about 1,980,000 rows), at about
-    /// 33MB, 29MB and 29MB. At the default 4MB the planner sorts them and the sorts go to disk as external merges, and at
-    /// 32MB the every-day plant still spills a sort, so 64MB is the bound, and it holds every hash under work_mem itself.
-    /// Numeric sums would need about 133MB for the same <c>plan_agg</c> and spill at this bound. A hash or sort takes memory
-    /// only as it grows, so a small server's read uses what it needs (<c>PlanRegressionDailyNoSpillRig</c> measures every
-    /// bound on one plant). The figure is per node, not per read: the daily read has six sort or hash nodes, so one read may
-    /// take up to 6 x 64MB, doubled for a hash through <c>hash_mem_multiplier</c> (768MB at its default of 2), though the
-    /// plants' largest node peaked near 41MB. Across the fleet, scheduled reads run inside each server's sweep, so the
-    /// ceiling is that times <c>MaxConcurrentSweeps</c> (4 by default, at most 16), and on-demand <c>analyze_server</c> and
-    /// <c>get_analysis_facts</c> reads that miss the candidate cache run outside the sweep gate and add to it; size
-    /// <c>MaxConcurrentSweeps</c> against the store's memory before raising this bound.
+    /// Work memory for every PLAN_REGRESSION read, via <c>SET LOCAL</c> in its transaction (#5812, #8570). The hash
+    /// aggregates spill at the default 4MB (<c>PlanRegressionDailyNoSpillRig</c>). It is per node, so one read may take
+    /// several multiples of it. Size <c>MaxConcurrentSweeps</c> (plus on-demand analysis reads outside the sweep gate)
+    /// against store memory before raising it.
     /// </summary>
     internal const string PlanRegressionWorkMemSql = "SET LOCAL work_mem = '64MB'";
 
     /// <summary>
-    /// The planner settings of the interval table read (<see cref="PlanRegressionTableSql"/> and its anchored twin), set with
-    /// <c>SET LOCAL</c> in the short exact-bound transaction that read runs in, right after <see cref="PlanRegressionWorkMemSql"/>, so they
-    /// end with it; the daily read, the raw read and the built-days and blocks reads keep the server's settings. The planner estimates the
-    /// (plan key, hash) groups of the table at the product of the per-column distinct counts over the whole table, and the server filter
-    /// does not narrow that product, so on a store with a large table the estimate is far above the real group count and the planner costs
-    /// both hash levels of <c>plan_agg</c> as spilling. It takes a sorted path instead: a Merge Append over the (server_id, database_name,
-    /// query_id, ...) indexes, an Incremental Sort of every interval row and two GroupAggregates. That sorted <c>plan_agg</c> has a known
-    /// output order, and the two candidate lookups (latest plan, best plan) become merge joins over it inside a 100-loop nested loop.
-    /// With <c>enable_incremental_sort</c> off alone the planner takes a full Sort, which is slower still, so both sorts are switched off:
-    /// <c>plan_agg</c> then hashes at both levels over the bitmap scans and the lookups are hash joins. The transaction ends right after
-    /// the read, so nothing else runs under these settings.
+    /// Planner settings for the interval table read, set after <see cref="PlanRegressionWorkMemSql"/>. The planner
+    /// overestimates the (plan key, hash) groups, costs <c>plan_agg</c> as spilling and takes a sorted merge path. Both
+    /// sort settings go off: <c>enable_incremental_sort</c> alone leaves a slower full Sort.
     /// </summary>
     internal const string PlanRegressionTableReadSettingsSql = "SET LOCAL enable_sort = off; SET LOCAL enable_incremental_sort = off";
 
     /// <summary>
-    /// The planner setting of the daily read (<see cref="PlanRegressionDailySql"/> and its block and as-of forms), set with a transaction-local
-    /// <c>set_config</c> in the snapshot transaction it runs in, so it ends with it. Lower-only: a store already tuned at or under 0.02 keeps its own value. <c>plan_agg</c> groups the built days' rows and the live rows by (plan_id, hash), about
-    /// two million rows into more than a hundred thousand groups. The planner costs a Gather of the workers' partial groups (its estimate of the
-    /// groups, times the workers, times <c>parallel_tuple_cost</c>) above what a serial hash aggregate saves over the cheap per-row sums, and at the
-    /// default 0.1 it plans the serial aggregate over a single scan. At 0.02 it plans the parallel scan with a partial aggregate in each worker. On
-    /// a plant of 123,600 plans over 15 built days the read took about 1,450 ms at the default and about 980 ms at 0.02. With no parallel workers
-    /// (<c>max_parallel_workers_per_gather</c> 0) the setting changes nothing.
+    /// Planner setting for the daily read, lower-only so a store already at or under 0.02 keeps its value. At the default
+    /// 0.1 the planner runs <c>plan_agg</c> serially instead of as a parallel partial aggregate. No effect with
+    /// <c>max_parallel_workers_per_gather</c> 0.
     /// </summary>
     internal const string PlanRegressionDailyReadSettingsSql =
         "SELECT set_config('parallel_tuple_cost', '0.02', true) WHERE current_setting('parallel_tuple_cost')::float8 > 0.02";
@@ -1107,24 +1050,17 @@ WITH statement_split AS
         DateTime.SpecifyKind(rawWindowStart.Date, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The live read's <c>first_execution_time</c> floor (#5448): one day below the first day, from
-    /// <paramref name="windowFloor"/> on, that is NOT built. A live row's day is that day or later, and one Query Store
-    /// interval spans at most a day, so its first execution is at or above the floor. With every day from the window's
-    /// start built up to some last one, the floor sits one day below the day after it, so a read still sees whatever
-    /// comes after the built days (a skewed server's future-dated rows).
-    ///
-    /// <para>This is the whole-day case of <see cref="PlanRegressionLiveFloorWithWatermarks"/> (#5812): every day in
-    /// <paramref name="builtDays"/> is taken as built whole, with no watermark. The read itself calls the watermark form,
-    /// because a built day can be partial; only tests call this one.</para>
+    /// The live read's <c>first_execution_time</c> floor: one day below the first day from <paramref name="windowFloor"/>
+    /// on that is NOT built, since a Query Store interval spans at most a day (#5448). Future-dated rows are still read.
+    /// Whole-day case of <see cref="PlanRegressionLiveFloorWithWatermarks"/>, called only by tests (#5812).
     /// </summary>
     internal static DateTime PlanRegressionLiveFloor(DateTime windowFloor, IReadOnlyCollection<DateOnly> builtDays) =>
         PlanRegressionLiveFloorWithWatermarks(windowFloor, builtDays.Select(d => new PlanRegressionDaily.BuiltDay(d, null)).ToList());
 
     /// <summary>
-    /// The live floor with partial days (#5812): the lower of one day below the first day from <paramref name="windowFloor"/>
-    /// on that is not built, and the lowest watermark of a built day before it that is partial. The builder builds through
-    /// tomorrow, so on a store that is current the first unbuilt day is the day after tomorrow and the floor is today's
-    /// watermark: the live half reads the last two or three hours of first executions, not the open days.
+    /// The live floor with partial days (#5812): the lower of one day below the first day from <paramref name="windowFloor"/> on that is
+    /// not built, and the lowest watermark of a built day before it that is partial. The builder builds through tomorrow, so on a current
+    /// store the floor is today's watermark and the live half reads the last two or three hours of first executions.
     /// </summary>
     internal static DateTime PlanRegressionLiveFloorWithWatermarks(
         DateTime windowFloor, IReadOnlyCollection<PlanRegressionDaily.BuiltDay> builtDays, TimeSpan? unbuiltReach = null)
@@ -1154,20 +1090,12 @@ WITH statement_split AS
     }
 
     /// <summary>
-    /// The live floor the daily read binds (#9225). The floor is one interval length below the first unbuilt day, where it was a whole day.
-    /// A live row's last execution is at or after that day's midnight and its first execution is at most one interval earlier
-    /// (<see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>). A whole day below read the floor day's entire partition and
-    /// threw away every row of it but the few that cross midnight (no index finds those), which is most of what a read anchored a few
-    /// hours back read. The server's interval length is looked up only when the unbuilt day sets the floor: a partial built day's
-    /// watermark that is already lower sets it exactly, and a server whose length cannot be trusted keeps the whole day.
-    ///
-    /// <para>#11408: the walk over the built days starts at the later of the window floor's day and the day of the server's oldest
-    /// row in the latest table. The latest table keeps 15 days, so on a long window the window floor is older than every row it holds,
-    /// the days from there to the oldest row are unbuilt and empty, and a walk that started at the window floor would stop on the first of
-    /// them and bind a floor below every row of every latest partition. A row's first execution is at or after its server's oldest first
-    /// execution, so no row sits below the day the walk starts at. The bound floor is at or below the first execution of every latest row whose
-    /// last-execution day is not a built day, which is what keeps the read's rows the same. With no row for the server the walk starts at the
-    /// window floor.</para>
+    /// The live floor the daily read binds: one interval length below the first unbuilt day
+    /// (<see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>). A whole day below reads an entire
+    /// partition for the few rows that cross midnight. A partial day's watermark sets the floor exactly, and an untrusted
+    /// interval length keeps the whole day (#9225). The walk over built days starts at the later of the window floor and
+    /// the server's oldest row in the latest table, which keeps 15 days: earlier days are unbuilt and empty and would bind
+    /// a floor below every row (#11408).
     /// </summary>
     internal static async Task<DateTime> ResolvePlanRegressionLiveFloorAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime windowFloor,
@@ -1235,37 +1163,55 @@ WITH statement_split AS
     internal static readonly System.Threading.AsyncLocal<Action<IReadOnlyList<DateOnly>, IReadOnlyList<DateOnly>>?> TestOnlyBlockPlan = new();
 
     /// <summary>Everything from <c>plan_dedup</c> down, shared by both PLAN_REGRESSION reads.</summary>
-    private const string PlanRegressionSuffix = @"plan_dedup AS
+    private const string PlanRegressionSuffix = @"moving AS
+(
+    -- #11408: the queries whose statement hash moves. A plan key (database, query_id, plan_id, replica, plan hash) belongs to one query in a
+    -- Query Store generation, so a key whose rows carry two or more statement hashes, or a NULL one (plan_agg's pick is NULL then), is one
+    -- statement under a moving hash, and the query is compared as one by (database, query_id, replica) alone. A query_id renumbered after a
+    -- clear, a restore or a drop and recreate of a same-named database holds two statements that share no plan key, so each stays its own
+    -- query (#10262). The columns carry their own names, so the scope filter below stays unambiguous. The plan hash is not NULL, as in plan_dedup.
+    SELECT DISTINCT
+        database_name AS mv_database_name,
+        query_id AS mv_query_id,
+        replica_role AS mv_replica_role
+    FROM plan_agg
+    WHERE query_hash IS NULL
+    AND   query_plan_hash IS NOT NULL
+),
+plan_dedup AS
 (
     -- Collapse plan_ids that share a query_plan_hash (a recompile can produce an
     -- identical plan under a new plan_id); keep only plans with enough executions.
-    -- #10262: per statement (query_hash) too. Query Store numbers its query ids from 1 again after a clear, a restore or a drop and
-    -- recreate of a same-named database, so one query_id can hold two statements in the window, and their plans are never two plans of
-    -- one query. A NULL query_hash is a key of its own (GROUP BY puts NULLs together, and every join below is NULL-safe on it), so rows
-    -- with no statement hash are still compared, with each other only.
+    -- #10262: per statement (query_hash) too, and #11408: a moving query has a NULL hash on every row, so it is one query. A NULL hash is a
+    -- key of its own only for the rows of one query (GROUP BY puts NULLs together, and every join below is NULL-safe on it). The join to the
+    -- moving set is an equality on database and query_id with the replica NULL-safe as a filter, so it hashes.
     SELECT
-        database_name,
-        query_id,
-        query_hash,
-        replica_role,
-        query_plan_hash,
-        SUM(execs) AS execs,
-        SUM(cpu_per_exec * execs) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_per_exec * execs) / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        a.database_name,
+        a.query_id,
+        CASE WHEN m.mv_query_id IS NULL THEN a.query_hash END AS query_hash,
+        a.replica_role,
+        a.query_plan_hash,
+        SUM(a.execs) AS execs,
+        SUM(a.cpu_per_exec * a.execs) / NULLIF(SUM(a.execs), 0) AS cpu_per_exec,
+        SUM(a.dur_per_exec * a.execs) / NULLIF(SUM(a.execs), 0) AS dur_per_exec,
         -- #5631: NULL when any plan_id of the hash group has no rows figure.
-        CASE WHEN COUNT(*) = COUNT(rows_per_exec)
-             THEN SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
+        CASE WHEN COUNT(*) = COUNT(a.rows_per_exec)
+             THEN SUM(a.rows_per_exec * a.execs) / NULLIF(SUM(a.execs), 0)
         END AS rows_per_exec,
-        MAX(last_exec) AS last_exec,
-        bool_or(is_forced_plan) AS is_forced_plan,
-        MAX(force_failure_count) AS force_failure_count
-    FROM plan_agg
+        MAX(a.last_exec) AS last_exec,
+        bool_or(a.is_forced_plan) AS is_forced_plan,
+        MAX(a.force_failure_count) AS force_failure_count
+    FROM plan_agg AS a
+    LEFT JOIN moving AS m
+      ON  m.mv_database_name = a.database_name
+      AND m.mv_query_id = a.query_id
+      AND m.mv_replica_role IS NOT DISTINCT FROM a.replica_role
     -- #10260: a NULL hash is not a plan to compare. A NULL group that ran 25 times could otherwise be the newest or the cheapest of the
     -- query, and the compare below needs two different hashes, so it would leave the query with no candidate.
-    WHERE query_plan_hash IS NOT NULL
+    WHERE a.query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
-    HAVING SUM(execs) >= 25
+    GROUP BY a.database_name, a.query_id, CASE WHEN m.mv_query_id IS NULL THEN a.query_hash END, a.replica_role, a.query_plan_hash
+    HAVING SUM(a.execs) >= 25
 ),
 ranked AS
 (
@@ -1372,6 +1318,9 @@ cand_plans AS
     -- reads one stored plan per id, so the two lookups below prefer a plan_id that no other hash group holds. COUNT of the hash column
     -- counts the groups that have a hash: a NULL group is not a plan to compare, so it does not make its plan_id shared. The count is over
     -- every statement of the query_id (#10262): the stored plan is one per plan_id, and a renumbered plan_id can stand for both statements.
+    -- #11408: a plan_id is one row per plan hash here, so a moving query's plan_id is never shared by its own statement hash. A candidate with a
+    -- NULL hash is exactly a moving query (a query with no moving plan key keeps a hash on every row), so the two lookups below take every
+    -- plan_agg row of its (database, query, replica) whatever hash the row carries.
     SELECT a.database_name, a.query_id, a.query_hash, a.replica_role, a.plan_id, a.query_plan_hash, a.execs, a.last_exec,
            COUNT(a.query_plan_hash) OVER (PARTITION BY a.database_name, a.query_id, a.replica_role, a.plan_id) AS plan_hashes
     FROM plan_agg AS a
@@ -1397,7 +1346,7 @@ latest_plan AS MATERIALIZED
     JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
-      AND a.query_hash IS NOT DISTINCT FROM c.query_hash
+      AND (c.query_hash IS NULL OR a.query_hash = c.query_hash)
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.latest_hash
     ORDER BY c.database_name, c.query_id, c.query_hash, c.replica_role, (a.plan_hashes > 1), a.last_exec DESC NULLS LAST, a.plan_id DESC
@@ -1410,7 +1359,7 @@ best_plan AS MATERIALIZED
     JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
-      AND a.query_hash IS NOT DISTINCT FROM c.query_hash
+      AND (c.query_hash IS NULL OR a.query_hash = c.query_hash)
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.best_hash
     ORDER BY c.database_name, c.query_id, c.query_hash, c.replica_role, (a.plan_hashes > 1), a.execs DESC, a.plan_id DESC
@@ -1464,13 +1413,9 @@ LEFT JOIN query_store_text AS x
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role NULLS LAST";
 
     /// <summary>
-    /// #11347: the caveat of an anchored read of an interval table. <paramref name="reachSql"/> ($1 server, $2 end) says whether raw holds a
-    /// snapshot in the margin before the end, and <paramref name="lateSql"/> ($1 server, $2 window start, $3 end, and $4 when
-    /// <paramref name="firstBound"/> is set) whether the table holds a row stored after the end that the read counts. Raw that does not
-    /// reach the end leaves every such row standing, so the caveat is recorded when both hold; the second read runs only then.
-    ///
-    /// <para>Best effort, like the failure read beside it: the candidates are already read, so a timeout or a transient error here
-    /// logs and records no caveat, and the fact stands. A shutdown's abandonment is not swallowed.</para>
+    /// The caveat of an anchored interval-table read (#11347): recorded when raw holds no snapshot in the margin before the
+    /// end (<paramref name="reachSql"/>) and the table holds a counted row stored after the end (<paramref name="lateSql"/>,
+    /// run only then). Best effort: a timeout or transient error logs it, a shutdown's abandonment is not swallowed.
     /// </summary>
     private async Task RecordLateSnapshotCaveatAsync(
         NpgsqlConnection connection, AnalysisContext context, string reachSql, string lateSql, DateTime windowStart, DateTime? firstBound, string read)
@@ -1514,13 +1459,10 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     }
 
     /// <summary>
-    /// Detects plan regressions: a query whose currently-active plan has per-execution
-    /// cost >= 2x the best plan that query is known to perform well with. Emits one
-    /// aggregate PLAN_REGRESSION fact. Sourced from Query Store (v_query_store_stats);
-    /// no fact when Query Store is not enabled on the monitored databases.
-    /// Windows on last_execution_time (the 14-day comparison window) because a plan regression is about
-    /// when the query last RAN, not when we happened to collect it. It ALSO carries a redundant
-    /// collection_time bound so TimescaleDB can exclude chunks — see the note in the SQL (#2387).
+    /// Detects plan regressions: a query whose currently-active plan has per-execution cost >= 2x the best plan it is known to perform well
+    /// with. Emits one aggregate PLAN_REGRESSION fact from Query Store (v_query_store_stats), none when Query Store is not enabled.
+    /// Windows on last_execution_time (the 14-day comparison window), because a regression is about when the query last RAN, with a
+    /// redundant collection_time bound so TimescaleDB can exclude chunks (#2387).
     /// </summary>
     private async Task CollectPlanRegressionFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -1569,11 +1511,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 connection, context.ServerId, collectionBound, FactCommandTimeoutSeconds, _logger, context.CancellationToken);
             context.PlanRegressionReadsIntervalTable = readsTable;
 
-            /* #5448: the closed days that are fully built, only when the table is the source. Any failure is an empty
-               set: the read below then runs PlanRegressionTableSql on its exact bounds, as it did before the daily
-               totals existed. That failure is logged in the helper and is NOT a collection caveat: the exact read is
-               whole, so nothing is missing, and if it fails too its own catch records it, once. A cancelled pass is
-               not swallowed. */
+            /* #5448: the closed days that are fully built, only when the table is the source. Any failure is an empty set and the read below
+               runs PlanRegressionTableSql on its exact bounds. The failure is logged in the helper and is NOT a collection caveat: the exact
+               read is whole, and if it fails too its own catch records it. A cancelled pass is not swallowed. */
             var rawWindowStart = AsNaive(context.TimeRangeStart.AddDays(-PlanRegressionWindowDays));
             var windowFloor = PlanRegressionWindowFloor(rawWindowStart);
             var builtDays = new List<PlanRegressionDaily.BuiltDay>();
@@ -1601,13 +1541,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     ex => AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken), context.CancellationToken);
                 if (lateFloorMargin is { } measuredMargin)
                 {
-                    /* A day's totals are built from the newest snapshot of each of its intervals. A day that closed by the
-                       window's end less the measured margin has every one of those snapshots stored before the end, because the
-                       late set holds every interval that began after the end less that margin, so the totals are what the store
-                       held at the end; a later day is read from the interval table, under the bound. A server whose interval length
-                       cannot be trusted measures PlanRegressionDaily.AsOfWholeMargin, which holds for a full-day Query Store interval,
-                       whose late snapshot can land on a day that closed a day before the end (#11416, the argument is on
-                       QueryStoreRegressionBaseline.ChooseRecentAsOf). */
+                    /* A day's totals are built from the newest snapshot of each of its intervals. A day that closed by the window's end less
+                       the measured margin has every snapshot stored before the end, so the totals are what the store held at the end. A later day
+                       is read from the interval table, under the bound. A server whose interval length cannot be trusted measures
+                       PlanRegressionDaily.AsOfWholeMargin, which holds for a full-day interval whose late snapshot can land on a day that closed
+                       a day before the end (#11416, argued on QueryStoreRegressionBaseline.ChooseRecentAsOf). */
                     var wholeBy = AsNaive(context.TimeRangeEnd) - QueryStoreRegressionBaseline.WholeMarginFor(measuredMargin);
                     builtDays = builtDays.Where(b => b.ThroughOrDayEnd <= wholeBy).ToList();
                 }
@@ -1656,11 +1594,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             var liveFloor = default(DateTime);
             if (snapshot is null)
             {
-                /* #5812 (M2): the exact-bound reads (the table read while no day is built or after a failed built-days read,
-                   and the raw read of a server without coverage) take the same work memory as the daily read, in a short
-                   transaction of their own. They group the whole 14-day window by plan, and at the default work_mem that
-                   grouping went to disk. SET LOCAL ends with this transaction, which is disposed right after the read, so
-                   the plan reads below and the next user of the pooled connection keep the server's own value. */
+                /* #5812 (M2): the exact-bound reads (the table read with no built day or after a failed built-days read, and the raw read of
+                   a server without coverage) take the daily read's work memory in a short transaction of their own, because grouping the whole
+                   14-day window by plan went to disk at the default. SET LOCAL ends with this transaction. */
                 snapshot = await connection.BeginTransactionAsync(context.CancellationToken);
                 await BoundTheReadAsync();
 
@@ -1851,18 +1787,13 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 ReportCollectionFailure(ex, context);
             }
 
-            /* #5630: drop the queries whose two plans were not compiled for the same inputs, keep the worst 20 of the
-               rest. Everything that reads the list downstream (the offenders, the regressed-queries drill-down, the
-               force-plan targets built from it) sees only the kept queries. The drill-down names a query by
-               (database, query_id) and not by replica, so a query one replica's row excludes is out for every replica
-               (an excluded query must not reach a force): a query is judged whole, every replica row of it, the first
-               time its key comes up, so the exclusion is known before any row of it is kept and the cut to 20 counts
-               only rows that stay. #10262: the key holds the statement (query_hash) too, as the offender and the
-               drill-down's statement filter do, so a verdict on one statement of a renumbered query_id leaves the
-               other statement's rows to be judged on their own. A query one of whose candidates has a NULL hash is
-               keyed by (database, query_id) alone and judged whole: the drill-down cannot tell its statements apart
-               (a NULL-hash offender keeps every row of the query in the drill-down's statement filter), so a verdict on
-               any statement of it covers every statement of it. */
+            /* #5630: drop the queries whose two plans were not compiled for the same inputs, keep the worst 20 of the rest. Everything
+               downstream (the offenders, the regressed-queries drill-down, the force-plan targets) sees only the kept queries. The drill-down
+               names a query by (database, query_id), not by replica, so a query one replica's row excludes is out for every replica (an
+               excluded query must not reach a force): a query is judged whole the first time its key comes up, so the cut to 20 counts only
+               rows that stay. #10262: the key holds the statement (query_hash) too, as the offender and the drill-down's statement filter do.
+               A query one of whose candidates has a NULL hash is keyed by (database, query_id) alone and judged whole, because the drill-down
+               keeps every row of such a query in its statement filter. */
             var wholeQueries = candidates.Where(c => c.QueryHash is null).Select(c => (c.DatabaseName, c.QueryId)).ToHashSet();
             var kept = new List<PlanRegressionCandidate>();
             var excludedKeys = new HashSet<PlanRegressionOffender>();
@@ -2087,10 +2018,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     }
 
     /// <summary>
-    /// The stored plan XML for two plan_ids of one database (#5630): the plan map reaches the plan dimension, which holds
-    /// text or gzip bytes. A plan the map or the dimension does not hold is absent from the result. The fourth column is the map's
-    /// <c>plan_hash</c> (#10260), the hash the map last stored for the plan_id, which the input check reads when the plan text carries none.
-    /// $1 server_id, $2 database_name, $3 plan_ids.
+    /// The stored plan XML for two plan_ids of one database (#5630): the plan map reaches the plan dimension, which holds text or gzip
+    /// bytes. A plan the map or dimension does not hold is absent. The fourth column is the map's <c>plan_hash</c> (#10260), which the
+    /// input check reads when the plan text carries none. $1 server_id, $2 database_name, $3 plan_ids.
     /// </summary>
     internal static readonly string PlanRegressionPlansSql = $@"
 SELECT m.plan_id, c.query_plan_xml, c.query_plan_gz, m.plan_hash
@@ -2100,15 +2030,10 @@ AND   m.database_name = $2
 AND   m.plan_id = ANY($3)";
 
     /// <summary>
-    /// Decides whether one PLAN_REGRESSION candidate is a real plan regression or only a change of input (#5630, #5631).
-    /// The shared rule (<see cref="PlanInputComparison"/>) judges in order: a statement with OPTION (RECOMPILE) is out; a
-    /// newer plan that returns 10x the rows per call or more, with the regression gone per row, is out (its cost followed its
-    /// output); neither of those reads a plan. Otherwise the two stored plans are read, and a pair compiled for different
-    /// parameter values over unchanged statistics is out, while the same values, or different values after a statistics
-    /// update, are kept. Anything that cannot be checked (a plan or the statement text is missing, unreadable or withheld, or
-    /// the read failed) keeps the candidate, as before, and counts as unverified. A pair of plans already judged in this pass
-    /// (<paramref name="planOutcomes"/>) is not read again. Only the outcome leaves
-    /// <see cref="PlanInputComparison"/>: no value is logged or stored.
+    /// Whether a PLAN_REGRESSION candidate is a real regression or only a change of input (#5630, #5631), by
+    /// <see cref="PlanInputComparison"/>. Anything unverifiable (missing, unreadable or withheld plan or text, or a failed
+    /// read) keeps the candidate. Pairs judged this pass are cached in <paramref name="planOutcomes"/>. Only the outcome
+    /// leaves <see cref="PlanInputComparison"/>: no parameter value is logged or stored.
     /// </summary>
     private async Task<PlanInputJudgement> JudgePlanRegressionInputsAsync(
         NpgsqlConnection connection, AnalysisContext context, PlanRegressionCandidate candidate, PlanReadFailures planReads,
@@ -2198,14 +2123,13 @@ AND   m.plan_id = ANY($3)";
                 : new PlanInputJudgement(planOutcome, Unverified: planOutcome == PlanInputOutcome.KeepUnverified || textUnknown);
     }
 
-    /* #11344: one row per procedure, then the counts. COUNT(DISTINCT object_name) sorted every snapshot row on object_name within each
-       chunk. COUNT(g.object_name) counts the groups with a name, as COUNT(DISTINCT) did: a NULL name makes a group of its own that adds to
-       the sums and not to the count.
+    /* #11344: one row per procedure, then the counts. COUNT(DISTINCT object_name) sorted every snapshot row on object_name within each chunk.
+       COUNT(g.object_name) counts the groups with a name as COUNT(DISTINCT) did: a NULL name makes a group of its own that adds to the sums
+       and not to the count.
        #11356: the sums take every row with a measured interval, with or without a completed execution (those rows hold none of the
-       procedures' CPU on the field store, and BAD_ACTOR counts them). The interval filter is the population procedure_stats_io_hourly
-       and the hour ledger hold, so this read and the hourly-plus-edges read below (ProcedureStatsHourlyEdgesSql) return the same
-       figures. A restart row (interval 0) carries no delta, so the sums do not move, and a procedure seen only in restart rows is no
-       longer one of distinct_procs. */
+       procedures' CPU on the field store, and BAD_ACTOR counts them). That is the population procedure_stats_io_hourly and the hour ledger
+       hold, so this read and ProcedureStatsHourlyEdgesSql return the same figures. A restart row (interval 0) carries no delta, and a
+       procedure seen only in restart rows is not in distinct_procs. */
     public const string ProcedureStatsSql = @"
 SELECT
     COUNT(g.object_name) AS distinct_procs,
@@ -2469,29 +2393,25 @@ LEFT JOIN LATERAL
 ORDER BY r.delta_worker_time DESC";
 
     /// <summary>
-    /// #11356: the two parallel-plan costs at zero for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>, the
-    /// pair <see cref="ParameterSensitivityParallelCostsSql"/> sets for the read over the same rows. They help the statement only
-    /// since its group no longer carries the plan text: a hash aggregate of the narrow keys takes workers (one per chunk's partial,
-    /// 1.07 s serial against 0.66 s with two workers on 1.2 million rows), where the text-keyed group stayed sorted and serial.
+    /// #11356: the two parallel-plan costs at zero for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>, the pair
+    /// <see cref="ParameterSensitivityParallelCostsSql"/> sets for the read over the same rows. They help only because the group no longer
+    /// carries the plan text: a hash aggregate of the narrow keys takes workers (1.07 s serial against 0.66 s with two workers on 1.2 million
+    /// rows), where the text-keyed group stayed sorted and serial.
     /// </summary>
     public const string PlanAdvisoryParallelCostsSql = ParameterSensitivityParallelCostsSql;
 
     /// <summary>
-    /// #11356: sorts off for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>. On a store whose plans are all
-    /// digests the planner estimates far more groups than the window holds and so sorts every compressed chunk to feed a
-    /// GroupAggregate. With sorts off it hashes each chunk (a partial aggregate) and finishes with one hash aggregate that stays
-    /// inside the stock hash memory limit. The statement's window, DISTINCT ON and LIMIT sorts have no other path and still run.
-    /// A larger work_mem gives the same plan with more memory per backend, so it is not used. Set for this statement only, never
-    /// for <see cref="ParameterSensitivityParallelCostsSql"/>.
+    /// Sorts off for the transaction that runs <see cref="PlanAdvisorySql"/>: on a digest-only store the planner sorts every
+    /// compressed chunk to feed a GroupAggregate, and with sorts off it hashes each chunk (#11356). Never set for
+    /// <see cref="ParameterSensitivityParallelCostsSql"/>.
     /// </summary>
     public const string PlanAdvisorySortOffSql = "SET LOCAL enable_sort TO off;";
 
     /// <summary>
-    /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by
-    /// cost with the shared ShowPlanParser/PlanAnalyzer and emits two advise-only facts —
-    /// MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable
-    /// warnings). The specifics ride in the finding drill-down (DrillDownCollector); Fact.Metadata
-    /// is numeric only. Mirrors the Lite/Dashboard fact collectors against query_stats.query_plan_xml.
+    /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by cost with the shared
+    /// ShowPlanParser/PlanAnalyzer and emits two advise-only facts, MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING
+    /// (Value = actionable warnings). The specifics ride in the finding drill-down (DrillDownCollector), and Fact.Metadata is numeric only.
+    /// Mirrors the Lite/Dashboard fact collectors against query_stats.query_plan_xml.
     /// </summary>
     private async Task CollectPlanAdvisoryFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -2507,10 +2427,9 @@ ORDER BY r.delta_worker_time DESC";
                 /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window. The transaction carries the stamp's savepoint. */
                 await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
 
-                /* #11356: the statement groups every raw query_stats row of the window on narrow keys (no plan text), which the
-                   planner hashes per chunk. Under its default parallel costs it ran that on one backend; the same two costs at
-                   zero, for this transaction only, let it give the partial aggregates workers (the parameter sensitivity read,
-                   over the same rows, has used them since #8570). The settings change the plan and not the rows
+                /* #11356: the statement groups every raw query_stats row of the window on narrow keys (no plan text), which the planner hashes
+                   per chunk. At the default parallel costs it ran on one backend. The same two costs at zero, for this transaction only, give the
+                   partial aggregates workers (the parameter sensitivity read has used them since #8570). The plan changes, not the rows
                    (PlanAdvisoryParallelPlanLiveTests). */
                 await using (var set = new NpgsqlCommand(PlanAdvisoryParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
                     await set.ExecuteNonQueryAsync(context.CancellationToken);

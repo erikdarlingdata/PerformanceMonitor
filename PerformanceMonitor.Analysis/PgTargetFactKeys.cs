@@ -13,27 +13,14 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The <see cref="Fact.Source"/> values a PostgreSQL-TARGET analysis pass emits (#3542, design decision
-/// D2) — every one <c>pg_</c>-prefixed, so that no SQL Server amplifier, tuning-class cap or
-/// <see cref="FactAdvice"/> arm can match a PostgreSQL fact by accident. A shared source name
-/// (<c>"waits"</c>, <c>"cpu"</c>, <c>"config"</c>) would let <c>PG_CPU_PERCENT</c> ride
-/// <c>CPU_SQL_PERCENT</c>'s co-fire arm, or a PostgreSQL wait fall into <c>GetWaitThresholds</c>; the
-/// prefix makes that cross-fire structurally impossible rather than merely unlikely.
-///
-/// <para><b>Why every constant's name ends in <c>Source</c>.</b> <c>FactSourceRegistryTests</c> sweeps the
-/// three fact-collector assemblies for <c>Source = "…"</c> and asserts the swept set equals
-/// <see cref="FactScorer.KnownSources"/> exactly. The sweep's own doc names the one blessed shape for a
-/// source declared as a constant rather than stamped inline — <c>WindowCoverage.FactSource = "coverage"</c>
-/// — and these follow it, so the PostgreSQL vocabulary is registered the day it is declared, BEFORE any
-/// row persists, and a lane that stamps <c>Source = PgTargetSources.ConfigSource</c> can never emit a
-/// source the registry does not list. That is the D2 argument made concrete: the source and key names are
-/// the one decision that becomes expensive to reverse the moment the first PostgreSQL finding row lands in
-/// <c>analysis_findings.root_fact_key</c> or a mute rule.</para>
-///
-/// <para><c>coverage</c> is deliberately NOT here: the coverage witness fact is engine-neutral and keeps
-/// <see cref="WindowCoverage.FactSource"/>. PostgreSQL anomaly facts keep <c>"anomaly"</c> too — their
-/// KEYS carry the <c>ANOMALY_PG_</c> prefix, and the shared anomaly scorer routes on the key.</para>
+/// The <see cref="Fact.Source"/> values a PostgreSQL-target pass emits (#3542), <c>pg_</c>-prefixed so no SQL Server amplifier,
+/// tuning-class cap or <see cref="FactAdvice"/> arm matches them.
 /// </summary>
+/// <remarks>
+/// Names end in <c>Source</c> because <c>FactSourceRegistryTests</c> sweeps <c>Source = "…"</c> against
+/// <see cref="FactScorer.KnownSources"/>.
+/// <c>coverage</c> is engine-neutral (<see cref="WindowCoverage.FactSource"/>). Anomaly facts keep <c>"anomaly"</c>.
+/// </remarks>
 public static class PgTargetSources
 {
     /// <summary>Server-setting facts (<c>CONFIG_PG_*</c>) and the point-in-time registry facts.</summary>
@@ -104,20 +91,16 @@ public static class PgTargetSources
     /// presence is read from <c>pg_extension_availability</c>, never inferred from the table (lane 28).</summary>
     public const string KernelSource = "pg_kernel";
 
-    /// <summary>Memory-composition and host-memory facts: the §4b arithmetic over <c>pg_server_config</c>
+    /// <summary>Memory-composition and host-memory facts: the arithmetic over <c>pg_server_config</c>
     /// (<c>shared_buffers</c>, <c>max_connections</c>, <c>work_mem</c>, <c>maintenance_work_mem</c>,
-    /// <c>autovacuum_max_workers</c>) against the host's <c>memory_total_bytes</c>, which rides
-    /// <c>pg_cpu_utilization</c>'s row since V136 (lane R5: six host-memory columns on the existing hypertable, the
-    /// V130 columns-on-the-row precedent — there is NO <c>pg_host_memory</c> table), and the host's free-plus-cached
-    /// share on Aurora (lane 32).</summary>
+    /// <c>autovacuum_max_workers</c>) against the host's <c>memory_total_bytes</c>, which rides <c>pg_cpu_utilization</c>'s
+    /// row since V136 (there is NO <c>pg_host_memory</c> table), and the host's free-plus-cached share on Aurora.</summary>
     public const string MemorySource = "pg_memory";
 
-    /// <summary>Object-growth facts from <c>pg_database_size_stats</c> — the hourly per-database size series (V136,
-    /// lane R5: <c>size_bytes</c> per database, NULL where the monitoring role may not size it; <c>total_bytes</c> the
-    /// instance total denormalised onto every row, NULL on every row when any database is unsized). The family reads a
-    /// TREND across a fourteen-day lookback, never a spot size — the bloat family's lesson (design v2 "object growth /
-    /// contention anomalies", the growth half; lane 38). The table is one day old at the family's birth, so every bar
-    /// is unmeasured; the family says so on every fact it emits.</summary>
+    /// <summary>Object-growth facts from <c>pg_database_size_stats</c>, the hourly per-database size series (V136).
+    /// <c>size_bytes</c> is NULL where the monitoring role may not size the database, and <c>total_bytes</c> is NULL on
+    /// every row when any database is unsized. The family reads a TREND across a fourteen-day lookback, never a spot size.
+    /// Every bar is unmeasured and the family says so on every fact it emits.</summary>
     public const string GrowthSource = "pg_growth";
 
     /// <summary>The prefix every PostgreSQL-target source carries; the shared scorer routes on it.</summary>
@@ -138,30 +121,18 @@ public static class PgTargetSources
 }
 
 /// <summary>
-/// The whole PostgreSQL-target fact vocabulary (#3542 D2 for v1; #3691 for v2), declared once and BEFORE any content lane
-/// emits a row, so every collector partial, scorer arm, advice block and graph edge references a constant
-/// and a renamed key fails to compile instead of orphaning persisted <c>root_fact_key</c> values.
-///
-/// <para>Three prefixes, and the shared code routes on them: <c>PG_</c> for measured facts,
-/// <c>CONFIG_PG_</c> for setting checks, <c>ANOMALY_PG_</c> for baseline deviations. Nothing here may
-/// collide with a SQL Server key by prefix — <c>ANOMALY_PG_CPU_SPIKE</c> does not start with
-/// <c>ANOMALY_CPU</c>, so the SQL Server tool-recommendation prefix arms and <c>IsDeviationScoredAnomalyKey</c>
-/// literals cannot claim it; the reverse is guaranteed by the <c>PG_</c> infix.</para>
-///
-/// <para>The comment beside each key names the lane that fills its collector / scorer / advice, per the
-/// validated v1 build plan. Keys the design places in v2 but which a v1 graph edge or advice block already
-/// names (<c>PG_IDLE_IN_TRANSACTION</c>, <c>PG_WAL_VOLUME_SHIFT</c>) are declared so the edge can be written
-/// against a constant and simply stay inert until the fact exists.</para>
+/// The PostgreSQL-target fact vocabulary (#3542, #3691), declared once so a renamed key fails to compile instead of orphaning
+/// persisted <c>root_fact_key</c> values.
 /// </summary>
+/// <remarks>No key may collide with a SQL Server key by prefix. A declared key lets a graph edge or advice block stay inert until its fact
+/// exists.</remarks>
 public static class PgTargetFactKeys
 {
     /* ── Plumbing (this lane): the one point-in-time registry fact the skeleton emits. ── */
 
-    /// <summary>The target's PostgreSQL major, from <c>servers.postgres_major_version</c> — the twin of
-    /// <c>SERVER_MAJOR_VERSION</c>. Value = major; metadata <c>is_aurora</c> = 0/1 from the registry kind.
-    /// Base severity 0: context only. Emitted by the plumbing skeleton so a PostgreSQL pass has at least
-    /// one fact to score before the content lanes land, and so the D6 flavour disclosure has a fact to
-    /// hang on.</summary>
+    /// <summary>The target's PostgreSQL major, from <c>servers.postgres_major_version</c>, the twin of
+    /// <c>SERVER_MAJOR_VERSION</c>. Value = major, metadata <c>is_aurora</c> = 0/1 from the registry kind. Base severity 0,
+    /// context only, so a PostgreSQL pass always has a fact to score and the flavour disclosure has a fact to hang on.</summary>
     public const string ServerMajorVersion = "PG_SERVER_MAJOR_VERSION";
 
     /* ── Lane 2 — the two knobs and their workload co-fires. ── */
@@ -175,28 +146,180 @@ public static class PgTargetFactKeys
     public const string ConfigWalCompression = "CONFIG_PG_WAL_COMPRESSION";
     public const string ConfigStatStatementsMissing = "CONFIG_PG_STAT_STATEMENTS_MISSING";
     /// <summary>pg_stat_statements evicted statements in at least <see cref="EvictionFinding.MinEvictingHours"/> of
-    /// the last <see cref="EvictionFinding.WindowHours"/> hours with no statements-epoch change in them. Presence-based:
-    /// the fact exists only when that evidence does (Value = the evicting hours), scores the 0.4 advisory base, and
-    /// is never emitted when the eviction count is unknown. <c>Metadata["max_entries"]</c> carries
-    /// <c>pg_stat_statements.max</c> when recorded.</summary>
+    /// the last <see cref="EvictionFinding.WindowHours"/> hours with no statements-epoch change in them. Presence-based
+    /// (Value = the evicting hours), scores the 0.4 advisory base, and is never emitted when the eviction count is
+    /// unknown. <c>Metadata["max_entries"]</c> carries <c>pg_stat_statements.max</c> when recorded.</summary>
     public const string ConfigStatStatementsEviction = "CONFIG_PG_STAT_STATEMENTS_EVICTION";
+    /// <summary>#12050: a database runs one statement (one fingerprint, across databases) markedly slower, by mean execution time, than the median database.
+    /// Presence-based: emitted only when the database's extra statement time per hour reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> (#12213).
+    /// Value = multiple of the median, <c>ObjectName</c> = fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.
+    /// On <see cref="PgTargetSources.QueriesSource"/>. A measured symptom with no <c>CONFIG_PG_</c> prefix (<c>audit_config</c> never projects it), not an advisory root.</summary>
+    public const string SlowerDatabase = "PG_SLOWER_DATABASE";
+    /// <summary>#12052: a sequence, or the integer key column it feeds, is in the warning band of <c>get_pg_sequence_capacity</c>.
+    /// Presence-based: emitted only when a readable, non-cycling sequence is in that band (Value = 1 warning, 2 critical), so analysis and the read agree.
+    /// No <c>CONFIG_PG_</c> prefix, so <c>audit_config</c> never projects it. <c>ObjectName</c> = the worst sequence, <c>DatabaseName</c> its database.</summary>
+    public const string SequenceHeadroom = "PG_SEQUENCE_HEADROOM";
+    /// <summary>#12099: a PostgreSQL standby has stopped replaying: its WAL receiver is not streaming, replay is paused, or WAL has been received and not replayed
+    /// for longer than <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c>. Presence-based like the sequence fact: it exists only when the newest
+    /// <c>pg_standby_stats</c> sample shows one of the three, and Value = how many of them hold (1 to 3). Not a <c>CONFIG_PG_</c> key (it is not a setting), and it
+    /// scores <see cref="PgTargetScorer.StandbyStalledSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyStalled = "PG_STANDBY_STALLED";
+    /// <summary>#12188: recovery conflicts cancelled queries on a standby inside the window. Value = the cancels summed over the kinds, read from the cumulative
+    /// <c>pg_standby_stats</c> counters through <c>DarlingPgStandbyStatsReader</c>, which drops a step across a reset. Presence-based, not a <c>CONFIG_PG_</c> key, and
+    /// it scores <see cref="PgTargetScorer.StandbyConflictsSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyConflicts = "PG_STANDBY_CONFLICTS";
+    /// <summary>#12188: <c>synchronous_standby_names</c> requires more synchronous or quorum standbys than the newest <c>pg_stat_replication</c> sample shows connected, so
+    /// commits on the primary wait. Value = how many are missing. Not a <c>CONFIG_PG_</c> key (it is a measured shortfall, not a setting check), and it scores
+    /// <see cref="PgTargetScorer.SyncStandbyMissingSeverity"/>.</summary>
+    public const string SyncStandbyMissing = "PG_SYNC_STANDBY_MISSING";
+    /// <summary>#12094: settings the newest <c>pg_server_config</c> snapshot marks <c>pending_restart</c>, where the file and the running server disagree until restart.
+    /// Presence-based, Value = how many are pending. <c>ObjectName</c> lists the settings with the value each is running now (the pending file value is not collected).
+    /// A <c>CONFIG_PG_</c> key that roots a card on a quiet server (<see cref="ConfigAdvisoryRoots"/> admits only <c>CONFIG_PG_</c> and posture keys).
+    /// <c>audit_config</c> lists one row for it, named by <see cref="ConfigPgSettingName"/>.</summary>
+    public const string PendingRestart = "CONFIG_PG_PENDING_RESTART";
+    /// <summary>#12191: PostgreSQL 17 or later reports <c>huge_pages_status</c> = <c>off</c> while <c>shared_buffers</c> reaches <see cref="PgTargetScorer.HugePagesMinSharedBuffersMb"/>.
+    /// Not emitted below 17, on Aurora (the parameter group owns it), or with huge pages in use. Value = <c>shared_buffers</c> in MB,
+    /// <c>Metadata["bytes"]</c> its exact size, <c>Metadata["huge_pages_needed"]</c> = <c>shared_memory_size_in_huge_pages</c> (PostgreSQL 15 and later).
+    /// A convention-style advisory like <see cref="ConfigSharedBuffers"/>, so it is in <see cref="ConfigAdvisoryRoots"/>.</summary>
+    public const string ConfigHugePages = "CONFIG_PG_HUGE_PAGES";
+    /// <summary>#12054: a statement spent at least <see cref="JitShareFinding.MinShare"/> of its execution plus JIT time, and <see cref="JitShareFinding.MinJitMs"/>, compiling with JIT.
+    /// A measured finding with no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list a setting row), scoring <see cref="PgTargetScorer.JitShareSeverity"/>, so it roots a card.
+    /// Value = the worst statement's JIT share (a fraction), <c>ObjectName</c> = its queryid, <c>Metadata["statements"]</c> = how many met the bars.
+    /// Never emitted from a window with no JIT figure.</summary>
+    public const string JitShare = "PG_JIT_SHARE";
+    /// <summary>#12101: a logical replication subscription is enabled with no apply worker running, or its apply or table-sync errors rose in the last day.
+    /// A measured finding with no CONFIG_PG_ prefix, scoring <see cref="PgTargetScorer.SubscriptionStalledSeverity"/>, so it roots a card.
+    /// Value = subscriptions that met a trigger, <c>ObjectName</c> = the first, <c>DatabaseName</c> its database, <c>Metadata</c> = how many have no worker and the errors that rose.
+    /// A disabled subscription with no new errors never fires.</summary>
+    public const string SubscriptionStalled = "PG_SUBSCRIPTION_STALLED";
+    /// <summary>#12131: an index is invalid (<c>pg_index.indisvalid</c> false), what a failed <c>CREATE INDEX CONCURRENTLY</c> leaves behind.
+    /// It must be invalid in the newest sample and in one at least half a collection interval older, so a running build never fires.
+    /// A measured finding scoring <see cref="PgTargetScorer.InvalidIndexSeverity"/>, the Critical band <c>get_pg_index_usage</c> ranks the same rows in.
+    /// Value = invalid indexes, <c>ObjectName</c> = the largest as <c>schema.index ON table</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the largest three,
+    /// <c>Metadata</c> = not-ready count, ready-but-invalid count and their bytes.</summary>
+    public const string InvalidIndex = "PG_INVALID_INDEX";
+    /// <summary>#12137: an index the stored <c>pg_index_gaps</c> capture marks <c>droppable</c> because another index does its job
+    /// (a duplicate, or a btree whose key columns lead a wider one). An index backing a constraint or the replica identity is never counted.
+    /// Scored by <see cref="PgTargetScorer.DuplicateIndexSeverity"/> on the index's size and its table's stored write rate, lower when it has scans.
+    /// Value = droppable indexes, <c>ObjectName</c> = the highest scoring as <c>schema.index ON table COVERED BY covering_index</c>,
+    /// <c>DatabaseName</c> its database, <c>Ranked</c> the top three, <c>Metadata</c> = the subject's sizes, scan counts and write rate.</summary>
+    public const string DuplicateIndex = "PG_DUPLICATE_INDEX";
+    /// <summary>#12137: a foreign key whose columns no valid btree or hash index leads on the referencing table, so each delete or key update on the parent scans the child. Scored by
+    /// <see cref="PgTargetScorer.FkWithoutIndexSeverity"/> on the referencing table's size, raised by the parent's stored updates and deletes and by lock waits on the referencing table.
+    /// A measured finding on the config source like <see cref="InvalidIndex"/>. Value = how many foreign keys have no index, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.table (columns) -&gt; schema.parent</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three. Never emitted when the newest capture lists none.</summary>
+    public const string FkWithoutIndex = "PG_FK_WITHOUT_INDEX";
+
+    /// <summary>#12097: <c>pg_wal</c> grew by at least <see cref="PgTargetAdvice.WalGrowthMinBytes"/> and by a share of its starting size between the oldest and newest
+    /// <c>pg_disk_usage</c> snapshot of the last day. A measured trend with no CONFIG_PG_ prefix, scoring <see cref="PgTargetScorer.WalDirectoryGrowthSeverity"/>, so it roots a card.
+    /// Value = the growth in bytes, <c>Metadata</c> = both sizes and the span. Not emitted from a snapshot the role could not read (<c>pg_ls_waldir()</c> needs <c>pg_monitor</c>)
+    /// or with fewer than two snapshots.</summary>
+    public const string WalDirectoryGrowth = "PG_WAL_DIRECTORY_GROWTH";
+    /// <summary>#12134: the newest <c>pg_replication_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_wal_senders</c> rows,
+    /// so a new standby, <c>pg_basebackup</c> or logical subscriber may find no walsender slot. A measured finding with no CONFIG_PG_ prefix, graded on the connection saturation ramp.
+    /// Value = rows / <c>max_wal_senders</c>, <c>Metadata</c> = <c>used</c>, <c>limit</c>, whether the setting is <c>pending_restart</c> and the sample's age.
+    /// Not emitted when <c>max_wal_senders</c> is 0 or absent from the config snapshot.</summary>
+    public const string WalSenderHeadroom = "PG_WAL_SENDER_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
+    /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
+    public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_database_stats</c> capture holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of the shared lock table:
+    /// non-fast-path <c>pg_locks</c> rows over <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), where MaxBackends is <c>max_connections</c> plus the autovacuum workers, the special worker processes, <c>max_worker_processes</c> and <c>max_wal_senders</c> (<c>PgCapacityHeadroomFinding.LockTableLimit</c>). When one of those terms is not in the settings snapshot the limit falls back to <c>max_locks_per_transaction</c> x (<c>max_connections</c> + <c>max_prepared_transactions</c>), the size the documentation gives, and is flagged as a lower bound.
+    /// Past it a statement fails with "out of shared memory". Same shape as <see cref="WalSenderHeadroom"/>: Value = used / limit, <c>Metadata</c> carries <c>used</c>, <c>limit</c>
+    /// and the value of <c>max_locks_per_transaction</c>. Never emitted when the count could not be made (NULL), a setting is missing, or the capture is older than the freshness bound.</summary>
+    public const string LockTableHeadroom = "PG_LOCK_TABLE_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_worker_processes</c> in background worker rows of <c>pg_stat_activity</c> (parallel workers,
+    /// logical replication workers and extension workers). Past it "could not register background process" is raised. Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string BackgroundWorkerHeadroom = "PG_BACKGROUND_WORKER_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_prepared_transactions</c> in <c>pg_prepared_xacts</c> rows. Past it PREPARE TRANSACTION fails with
+    /// "maximum number of prepared transactions reached". Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string PreparedTransactionHeadroom = "PG_PREPARED_TRANSACTION_HEADROOM";
+    /// <summary>#12134: the oldest prepared transaction of the newest capture is older than <see cref="PgTargetScorer.PreparedTransactionAgeWarningSeconds"/>. A prepared transaction
+    /// survives a restart, pins the xmin horizon and keeps its locks until a COMMIT PREPARED or ROLLBACK PREPARED. Value = its age in seconds, <c>Metadata</c> carries the count.</summary>
+    public const string PreparedTransactionAge = "PG_PREPARED_TRANSACTION_AGE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
     public const string BufferCachePressure = "PG_BUFFER_CACHE_PRESSURE";
     public const string CheckpointPressure = "PG_CHECKPOINT_PRESSURE";
-    /// <summary>The window's WAL volume against its baseline, as lane 15 of #3691 shipped it: a CONTEXT fact (base
-    /// severity 0) carrying the measured rates for the advice to state. The JUDGMENT is <see cref="AnomalyWalVolume"/>,
-    /// which folds onto <see cref="CheckpointPressure"/> and is what every co-fire reads (the checkpoint trigger
-    /// amplifier, the replication family's two WAL amplifiers); no graph edge leaves this key or the anomaly — a
-    /// base-0 fact is never in the fired set, so an edge from it can never open (the #3691 between-waves lesson,
-    /// pinned in <c>PgTargetWriteTests</c> and <c>PgTargetReplicationTests</c>).</summary>
+    /// <summary>The window's WAL volume against its baseline: a CONTEXT fact (base severity 0) carrying the measured rates for the advice.
+    /// The judgment is <see cref="AnomalyWalVolume"/>, which folds onto <see cref="CheckpointPressure"/>. No edge leaves this key or the anomaly,
+    /// because a base-0 fact is never in the fired set and an edge from it can never open.</summary>
     public const string WalVolumeShift = "PG_WAL_VOLUME_SHIFT";
+    /// <summary>#12136: backends wrote WAL themselves because <c>wal_buffers</c> filled (<c>pg_stat_wal.wal_buffers_full</c>, PostgreSQL 14+). Value = the rate
+    /// per hour over the window, <c>Metadata</c> carries the count, the WAL records written beside it, the intervals it rose in and the sync-time evidence. A
+    /// measured finding, graded by <c>PgTargetScorer.ScoreWriteFact</c>. Never emitted below 14, on a window where the counter did not rise, or with fewer than two samples.</summary>
+    public const string WalBuffersFull = "PG_WAL_BUFFERS_FULL";
+    /// <summary>#12136: a backend ran its own <c>fsync</c> because the checkpointer's request queue overflowed (<c>pg_stat_bgwriter.buffers_backend_fsync</c>, PostgreSQL
+    /// before 17). Value = the fsyncs counted over the window. Any rise grades at 1.0. Never emitted on 17+ (the column is gone) or when the counter did not rise.</summary>
+    public const string BackendFsync = "PG_BACKEND_FSYNC";
+    /// <summary>#12136: an SLRU cache (<c>pg_stat_slru</c>, PostgreSQL 13+) is missing: the share of its block accesses that had to read from disk over the window, for
+    /// Subtrans, MultiXact member and offset, Xact and CommitTs. Value = the worst read share in percent among the caches that met the block floor. <c>Metadata</c>
+    /// carries each watched cache's share, blocks and reads (<c>subtrans_read_pct</c> and its siblings, the worst is the one whose share equals the value), and the 17+ buffer settings from the
+    /// config snapshot. Never emitted on a server with no <c>pg_slru_stats</c> rows (below 13, or nothing collected yet), for a cache under the floor, or across a reset.</summary>
+    public const string SlruMiss = "PG_SLRU_MISS";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>
     public const string Tps = "PG_TPS";
     public const string HitRatio = "PG_HIT_RATIO";
     public const string DeadlockRate = "PG_DEADLOCK_RATE";
     public const string TempSpill = "PG_TEMP_SPILL";
+    /// <summary>#12130: pages that failed their checksum on a read, summed over the window's increases of <c>pg_stat_database.checksum_failures</c>
+    /// (PostgreSQL 12+, NULL when checksums are off). Value = the failures in the window, <c>DatabaseName</c> the database with the most (NULL when
+    /// that is the shared catalogs), <c>Metadata["databases_affected"]</c> how many databases had any. A counter reset or restart inside the window
+    /// is never read as failures, and a NULL counter never fires. Scores <see cref="PgTargetScorer.ChecksumFailuresBand"/>, the CRITICAL band.</summary>
+    public const string ChecksumFailures = "PG_CHECKSUM_FAILURES";
+    /// <summary>#12130: errors logged with SQLSTATE <c>XX001</c> (data_corrupted) or <c>XX002</c> (index_corrupted), the <c>corruption</c> family of <c>pg_log_events</c>.
+    /// Value = the events, <c>DatabaseName</c> the database with the most, <c>ObjectName</c> the relation file, index or file the newest message names
+    /// (null when it names none or is not in a language the lift reads), <c>Metadata["block"]</c> its block number. Needs a log that carries the SQLSTATE
+    /// (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified. Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
+    public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
+    /// <summary>#12134: parallel workers that queries were planned to launch and did not get, from the PostgreSQL 18 <c>pg_stat_database</c> counters
+    /// <c>parallel_workers_to_launch</c> and <c>parallel_workers_launched</c>. Value = the window's unlaunched share (planned minus launched, over planned).
+    /// <c>Metadata</c> = the counts, intervals taken, reset intervals left out, the window in hours and, with a config snapshot, the current <c>max_parallel_workers</c>,
+    /// <c>max_worker_processes</c> and <c>max_parallel_workers_per_gather</c>. A reset or falling counter drops that interval. Not emitted below PostgreSQL 18 or when every planned worker launched.
+    /// Scores <see cref="PgTargetScorer.ParallelWorkerStarvationShare"/> and <see cref="PgTargetScorer.ParallelWorkerStarvationMinimumUnlaunched"/>, both unmeasured.</summary>
+    public const string ParallelWorkerStarvation = "PG_PARALLEL_WORKER_STARVATION";
+    /// <summary>#12187: exhaustion errors the server logged, one fact per class from the <c>error</c> family of <c>pg_log_events</c>.
+    /// Value = events. <c>Metadata["first_seen_age_s"]</c> and <c>["last_seen_age_s"]</c> are ages at the window's end.
+    /// Matched on SQLSTATE, or on the English message for an event with none (<c>text_matched</c> counts those).
+    /// <see cref="PgLogDiskFull"/> is 53100, <see cref="PgLogForkFailed"/> the English-only LOG line <c>could not fork</c>.
+    /// <see cref="PgLogAuthBurst"/> is 28P01 and fires only when <c>Metadata["max_per_minute"]</c> reaches
+    /// <see cref="PgTargetScorer.LogAuthBurstPerMinute"/>.
+    /// <c>unavailable</c> = 1 marks an English-only match with <c>lc_messages</c> not English. Score
+    /// <see cref="PgTargetScorer.LogExhaustionBand"/>.</summary>
+    public const string PgLogDiskFull = "PG_LOG_DISK_FULL";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53200 out_of_memory.</summary>
+    public const string PgLogOutOfMemory = "PG_LOG_OUT_OF_MEMORY";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53300 too_many_connections.</summary>
+    public const string PgLogTooManyConnections = "PG_LOG_TOO_MANY_CONNECTIONS";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. The postmaster's <c>could not fork</c> LOG line.</summary>
+    public const string PgLogForkFailed = "PG_LOG_FORK_FAILED";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 28P01 invalid_password, a burst only.</summary>
+    public const string PgLogAuthBurst = "PG_LOG_AUTH_BURST";
+    /// <summary>The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>
+    /// (Aurora keeps temp files and sort spill on local storage). A spot value from the stored signal, with no rate.</summary>
+    public const string LocalStorageLow = "PG_LOCAL_STORAGE_LOW";
+
+    /// <summary>
+    /// Free space on the mount that holds the data directory of a self-hosted target, in bytes, read from the newest <c>pg_host_stats</c> row
+    /// in the window (#12100). Source <c>pg_kernel</c> (shown as "PostgreSQL host"). Aurora has no such row and gets no fact.
+    /// </summary>
+    public const string HostDiskLow = "PG_HOST_DISK_LOW";
+
+    /// <summary>
+    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume that is not low yet fills at its current growth (#12770). The value is
+    /// the days left and the object name is the volume. Source <c>pg_kernel</c>.
+    /// </summary>
+    public const string DiskFullForecast = "PG_DISK_FULL_FORECAST";
+
+    /// <summary>Days left on the TLS certificate a target last presented to the collector, from <c>config.pg_server_certificate</c> (#12189),
+    /// negative once past <c>NotAfter</c>. Source <c>pg_kernel</c> (shown as "PostgreSQL host"). A server reached without TLS gets no fact.</summary>
+    public const string TlsCertificateExpiry = "PG_TLS_CERT_EXPIRY";
+
+    /// <summary>Free space on a mount of a self-hosted target's host other than the data directory's (#12186), from the <c>disks</c> of the newest <c>pg_host_stats</c> row.
+    /// Value = free bytes of the tightest real file system mount, <c>ObjectName</c> names it and its tablespaces, <see cref="Fact.Ranked"/> the tightest low mounts.
+    /// A full pg_wal volume ends in a PANIC.</summary>
+    public const string HostMountLow = "PG_HOST_MOUNT_LOW";
 
     /* ── Lane 3 — connection saturation. ── */
 
@@ -212,22 +335,30 @@ public static class PgTargetFactKeys
     public const string AutovacuumBacklog = "PG_AUTOVACUUM_BACKLOG";
     public const string WraparoundTrend = "PG_WRAPAROUND_TREND";
     public const string XminHold = "PG_XMIN_HOLD";
+    /// <summary>A table with stale planner statistics (#12135): modifications since its last ANALYZE sit past the table's own analyze trigger line for consecutive
+    /// hourly samples, or it holds rows and has never been analyzed. Source <c>pg_vacuum</c> (the <c>pg_autovacuum_stats</c> read), no co-fire edges.</summary>
+    public const string StaleStatistics = "PG_STALE_STATISTICS";
+    /// <summary>A partitioned parent with stale planner statistics (#12135). Autovacuum never analyzes a partitioned parent, so either it has never been analyzed
+    /// while its partitions hold rows, or its partitions' live rows moved past the analyze line from its last ANALYZE estimate in consecutive hourly samples.
+    /// Source <c>pg_vacuum</c>, no co-fire edges.</summary>
+    public const string StalePartitionedStatistics = "PG_STALE_PARTITIONED_STATISTICS";
     public const string ConfigAutovacuumOff = "CONFIG_PG_AUTOVACUUM_OFF";
     /// <summary>Evidence-gated on <see cref="AutovacuumBacklog"/> (D5); NOT an advisory root.</summary>
     public const string ConfigMaintWorkMem = "CONFIG_PG_MAINT_WORK_MEM";
-    /// <summary>
-    /// A table whose <c>autovacuum_enabled</c> reloption is off AND which sits persistently past its own
-    /// trigger line (design §3.1, #3691 step 22). Source <c>pg_vacuum</c>, not <c>pg_config</c>: the value is
-    /// read per table from <c>pg_autovacuum_stats</c>, never from <c>pg_settings</c>, and the fact exists only
-    /// when the backlog does — a disabled table nobody needs vacuumed is not a finding. The workload co-fire
-    /// is therefore built into the emission, which is why its base sits in the 0.9 band rather than at D5's
-    /// 0.4 advisory base; it is NOT in <see cref="ConfigAdvisoryRoots"/> (it clears the incident line on its
-    /// own). The <c>CONFIG_PG_</c> prefix is kept because the finding IS a configuration — one an operator set
-    /// with <c>ALTER TABLE … SET (autovacuum_enabled = off)</c> — so it routes through the config prefix arms
-    /// of the shared switches; its base score comes through its SOURCE (<c>ScoreVacuumFact</c>), and the
-    /// vacuum family names it in the advice dispatcher the way it names <see cref="ConfigAutovacuumOff"/>.
-    /// </summary>
+    /// <summary>A table whose <c>autovacuum_enabled</c> reloption is off AND which sits persistently past its own trigger line (#3691).
+    /// Source <c>pg_vacuum</c>, not <c>pg_config</c>: read per table from <c>pg_autovacuum_stats</c>, and the fact exists only when the backlog does.
+    /// The workload co-fire is built into the emission, so it is NOT in <see cref="ConfigAdvisoryRoots"/>. The <c>CONFIG_PG_</c> prefix stays because an operator set it with
+    /// <c>ALTER TABLE … SET (autovacuum_enabled = off)</c>, so it routes through the config prefix arms. The vacuum advice dispatcher names it like <see cref="ConfigAutovacuumOff"/>.</summary>
     public const string ConfigAutovacuumDisabled = "CONFIG_PG_AUTOVACUUM_DISABLED";
+
+    /// <summary>#12132: every autovacuum worker slot busy across consecutive per-minute samples of <c>pg_autovacuum_workers</c> (source <c>pg_vacuum</c>).
+    /// Value = the longest such run in minutes. Samples from a login that could not see other backends are unmeasured, never counted as "no workers".</summary>
+    public const string AutovacuumWorkersSaturated = "PG_AUTOVACUUM_WORKERS_SATURATED";
+    /// <summary>
+    /// #12132: one autovacuum worker still running on one relation past the bar (source <c>pg_vacuum</c>), from the worker's
+    /// own <c>xact_start</c> and its phase. Value = hours running. An anti-wraparound run rides the same fact with its flag set.
+    /// </summary>
+    public const string AutovacuumLongRun = "PG_AUTOVACUUM_LONG_RUN";
 
     /* ── Lane 5 — wait profile. Dynamic keys under one prefix; see WaitKey. ── */
 
@@ -247,25 +378,16 @@ public static class PgTargetFactKeys
     /* ── Between-waves shared-vocabulary block (#3542, after wave A). Additions here are delimited so a lane
        landing concurrently can rebase around one block rather than a scatter. ── */
 
-    /// <summary>
-    /// The stable ALIAS an edge names when its destination is "the bad actor" — whichever
-    /// <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> fact the pass emitted. Never a fact's key: no collector stamps it, and
-    /// <see cref="BadActorKeyPrefix"/> does not match it (the alias lacks the trailing underscore), so the
-    /// queries scorer, advice and tool-recommendation arms cannot claim it by prefix. It exists because
-    /// <see cref="RelationshipGraph.AddEdge"/> takes an exact destination string and this family's keys are
-    /// dynamic (lane 7's note in <c>PgTargetRelationshipGraph.Query.cs</c>): the families whose symptom a
-    /// statement explains (<c>PG_TEMP_SPILL</c>, <c>PG_CPU_PERCENT</c>) declare their edge INTO this alias, and
-    /// <see cref="PgTargetRelationshipGraph.GetActiveEdges"/> resolves it at story-build time to the
-    /// highest-severity bad actor present, or drops the edge when none is. One alias, one resolution rule,
-    /// declared once so lanes 6 and 9 do not each invent one.
-    /// </summary>
+    /// <summary>The stable ALIAS an edge names when its destination is "the bad actor", whichever <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> fact the pass emitted.
+    /// It is never a fact's key: <see cref="BadActorKeyPrefix"/> does not match it (no trailing underscore), so the queries scorer, advice and tool-recommendation arms cannot claim it.
+    /// <see cref="RelationshipGraph.AddEdge"/> takes an exact destination string and this family's keys are dynamic, so edges from <c>PG_TEMP_SPILL</c> and <c>PG_CPU_PERCENT</c> go INTO this alias,
+    /// and <see cref="PgTargetRelationshipGraph.GetActiveEdges"/> resolves it at story-build time to the highest-severity bad actor present, or drops the edge when none is.</summary>
     public const string BadActorFamily = "PG_BAD_ACTOR";
 
-    /// <summary>The PostgreSQL 16+ second carve-out of connection slots (<c>reserved_connections</c>, for
-    /// members of <c>pg_use_reserved_connections</c>; default 0; absent before 16). Context, base 0, read at
-    /// collect time by lane 3's ceiling beside <see cref="ConfigMaxConnections"/> and
-    /// <see cref="ConfigSuperuserReserved"/>: <c>usable = max_connections − superuser_reserved_connections −
-    /// reserved_connections</c>.</summary>
+    /// <summary>The PostgreSQL 16+ second carve-out of connection slots (<c>reserved_connections</c>, for members of
+    /// <c>pg_use_reserved_connections</c>, default 0, absent before 16). Context, base 0, read at collect time beside
+    /// <see cref="ConfigMaxConnections"/> and <see cref="ConfigSuperuserReserved"/>:
+    /// <c>usable = max_connections − superuser_reserved_connections − reserved_connections</c>.</summary>
     public const string ConfigReservedConnections = "CONFIG_PG_RESERVED_CONNECTIONS";
 
     /* ── Lane 8 — durability posture (D6): posture-only, isolated from every amplifier and edge. ── */
@@ -273,6 +395,9 @@ public static class PgTargetFactKeys
     public const string PostureFsync = "PG_POSTURE_FSYNC";
     public const string PostureFullPageWrites = "PG_POSTURE_FULL_PAGE_WRITES";
     public const string PostureSynchronousCommit = "PG_POSTURE_SYNCHRONOUS_COMMIT";
+    /// <summary>#12130: <c>data_checksums = off</c> from the config snapshot. A cluster without page checksums cannot detect silent page corruption.
+    /// Advisory band, and PostgreSQL 18's <c>initdb</c> turns checksums on by default.</summary>
+    public const string PostureDataChecksums = "PG_POSTURE_DATA_CHECKSUMS";
 
     /* ── Lane 9 — baselines and anomalies. ── */
 
@@ -286,21 +411,16 @@ public static class PgTargetFactKeys
 
     /* ── Lane 24 (#3691) — stock PostgreSQL's SAMPLED wait profile, the sibling of the Aurora one above. ── */
 
-    /// <summary>The stock wait profile — the <c>pg_wait_sampling</c> ESTIMATE, rated per second the sampler was
-    /// actually watching (<c>sampled_ms</c>, V133) — against its own baseline (<c>pg_sampled_wait_ms_per_sec</c>).
-    /// Its OWN key, metric and bar, never <see cref="AnomalyWaitProfile"/>'s: a per-backend-sample count quantised
-    /// at the sampling period has a different noise distribution from a measured microsecond sum, and a bucket that
-    /// mixed the two would be the unit error #3689 §5 refused. Not a STATIC <see cref="AnomalyToFamilies"/> entry: it
-    /// folds per story onto its dominant contributor through <see cref="WaitProfileFamilies"/>, exactly as the Aurora
-    /// one does (<see cref="IsWaitProfileAnomaly"/> is what the reconciler and the scorer route on). Lane 24.</summary>
+    /// <summary>The stock wait profile: the <c>pg_wait_sampling</c> ESTIMATE rated per second sampled (<c>sampled_ms</c>, V133) against its own baseline
+    /// (<c>pg_sampled_wait_ms_per_sec</c>). It has its OWN key, metric and bar, never <see cref="AnomalyWaitProfile"/>'s, because a per-backend-sample count quantised at the
+    /// sampling period has a different noise distribution from a measured microsecond sum, and mixing them is a unit error (#3689). It folds per story onto its dominant
+    /// contributor through <see cref="WaitProfileFamilies"/>, not as a STATIC <see cref="AnomalyToFamilies"/> entry (<see cref="IsWaitProfileAnomaly"/> is what the reconciler and scorer route on).</summary>
     public const string AnomalySampledWaitProfile = "ANOMALY_PG_SAMPLED_WAIT_PROFILE";
 
-    /// <summary>Whether <paramref name="key"/> is one of the two wait-profile anomalies — the Aurora
-    /// <see cref="AnomalyWaitProfile"/> or the stock <see cref="AnomalySampledWaitProfile"/>. The two share one
-    /// SHAPE (a ratio / modified-z family with <c>contrib_Type:event</c> metadata, folding onto the dominant wait,
-    /// the extremity escape on the same statistic) and differ in instrument, metric name and bar; the shared
-    /// switches that route on the shape ask this predicate so a third profile instrument would join here and
-    /// nowhere else.</summary>
+    /// <summary>Whether <paramref name="key"/> is one of the two wait-profile anomalies, the Aurora
+    /// <see cref="AnomalyWaitProfile"/> or the stock <see cref="AnomalySampledWaitProfile"/>. They share one SHAPE (a ratio
+    /// / modified-z family with <c>contrib_Type:event</c> metadata, folding onto the dominant wait) and differ in
+    /// instrument, metric name and bar. Shared switches that route on the shape ask this predicate.</summary>
     public static bool IsWaitProfileAnomaly(string? key) =>
         key is AnomalyWaitProfile or AnomalySampledWaitProfile;
 
@@ -330,6 +450,8 @@ public static class PgTargetFactKeys
     /// <summary>A slot's <c>xmin</c> / <c>catalog_xmin</c> holding back vacuum — the replication-side twin of
     /// <see cref="XminHold"/>, kept a separate key so the two causes are never conflated. Lane 12.</summary>
     public const string SlotXmin = "PG_SLOT_XMIN";
+    /// <summary>#12755: a logical slot whose decoding spilled to disk in the window (<c>pg_stat_replication_slots</c>).</summary>
+    public const string SlotDecodingSpill = "PG_SLOT_DECODING_SPILL";
     /// <summary>Replay lag against its own baseline (<c>pg_replay_lag_bytes</c>) — z-score shape. Lane 12.</summary>
     public const string AnomalyReplicationLag = "ANOMALY_PG_REPLICATION_LAG";
 
@@ -391,16 +513,10 @@ public static class PgTargetFactKeys
     /// a skewed <c>top_value_frequency</c> in <c>pg_column_stats</c> — the PostgreSQL reading of parameter
     /// sensitivity (no plan cache to force, so the remedy is the statement's shape, never a forced plan). Lane 27.</summary>
     public const string ParameterSensitivity = "PG_PARAMETER_SENSITIVITY";
-    /// <summary>A <c>plan_json</c> Seq Scan over a large relation under a selective predicate
-    /// (<c>pg_predicate_stats</c>' evaluation count and selectivity beside it) — EVIDENCE FIRST: predicate, rows,
-    /// selectivity, estimate error, from the measured-slow plan. The index-evidence discipline the maintainer set on
-    /// 2026-09-20 (refining the earlier "never <c>CREATE INDEX</c>" line, which was a misattribution — see #3805):
-    /// the analysis STARTS from the plan and the predicate; a candidate index is CORROBORATION, never the driver, and
-    /// may be stated WITH its cost only where <c>pg_qualstats</c> named the columns; any impact figure is labelled for
-    /// what it is (one operator's estimate, never a % or a promise) and any sample count as sampled; and every
-    /// suggestion says that a new index can cause regressions elsewhere (plan changes on other statements, write
-    /// cost, storage) and must be tested. Index evidence stays an advisory band — one card per relation, questions
-    /// first, statement last — and never a defining characteristic of the engine. Lane 30.</summary>
+    /// <summary>A <c>plan_json</c> Seq Scan over a large relation under a selective predicate (<c>pg_predicate_stats</c>' evaluation count and selectivity beside it).
+    /// EVIDENCE FIRST: predicate, rows, selectivity and estimate error from the measured-slow plan (#3805). A candidate index is corroboration, never the driver,
+    /// and is stated WITH its cost only where <c>pg_qualstats</c> named the columns. An impact figure is labelled as one operator's estimate, a sample count as sampled,
+    /// and every suggestion says a new index can cause regressions elsewhere and must be tested. An advisory band: one card per relation.</summary>
     public const string SeqScanAdvisory = "PG_SEQ_SCAN_ADVISORY";
     /// <summary>A statement's mean execution ms against its own baseline (<c>pg_statement_mean_ms</c>) — z-score
     /// shape; folds onto <see cref="PlanRegression"/>, the regular fact that names the plan flip behind the
@@ -409,11 +525,10 @@ public static class PgTargetFactKeys
 
     /* Lane 28 — kernel, from pg_kernel_stats (pg_stat_kcache; availability from pg_extension_availability). */
 
-    /// <summary>User-plus-system CPU seconds per WALL second over the window — cores busy — from the reset-aware
-    /// <c>pg_kernel_stats</c> differences summed across statements: the self-hosted CPU PROXY that stands where
-    /// <see cref="CpuPercent"/> (Aurora's capacity percent) does not exist, and the second confirmer a stock
-    /// target's load storm needs to cross the page line. Rated over <c>ObservedDurationMs</c>, never the nominal
-    /// window. Lane 28.</summary>
+    /// <summary>User-plus-system CPU seconds per WALL second over the window (cores busy) from the reset-aware
+    /// <c>pg_kernel_stats</c> differences summed across statements. It is the self-hosted CPU PROXY where
+    /// <see cref="CpuPercent"/> (Aurora's capacity percent) does not exist, and the second confirmer a stock target's load
+    /// storm needs to cross the page line. Rated over <c>ObservedDurationMs</c>, never the nominal window.</summary>
     public const string CpuBurnCores = "PG_CPU_BURN_CORES";
     /// <summary>Burning versus waiting: the window's kernel CPU time against its measured wait time, so the operator
     /// learns whether the box is out of CPU or the backends are parked — the decomposition that decides whether a
@@ -427,12 +542,9 @@ public static class PgTargetFactKeys
        (memory_total_bytes, memory_free_bytes, memory_cached_bytes, memory_buffers_bytes, memory_active_bytes,
        configured_memory_bytes — lane R5; no separate table). */
 
-    /// <summary>The §4b composition check: <c>shared_buffers + max_connections × work_mem</c> (plus
-    /// <c>maintenance_work_mem × autovacuum_max_workers</c>) against the host's <c>memory_total_bytes</c> — a
-    /// configuration that CAN exceed the box, stated with the values read from the facts. A CONFIG advisory: 0.4 on
-    /// its own (it is in <see cref="ConfigAdvisoryRoots"/>), and ≥ 0.5 only when a workload co-fire —
-    /// <see cref="HostMemoryPressure"/> or <see cref="TempSpill"/> — says the arithmetic is being felt (D5; the
-    /// content lane decides which and pins it). Lane 32.</summary>
+    /// <summary>The composition check: <c>shared_buffers + max_connections × work_mem</c> (plus <c>maintenance_work_mem × autovacuum_max_workers</c>) against the host's
+    /// <c>memory_total_bytes</c>, a configuration that CAN exceed the box. A CONFIG advisory: low on its own (it is in <see cref="ConfigAdvisoryRoots"/>), and past the card line
+    /// only when a workload co-fire (<see cref="HostMemoryPressure"/> or <see cref="TempSpill"/>) says the arithmetic is being felt (D5).</summary>
     public const string ConfigMemoryOvercommit = "CONFIG_PG_MEMORY_OVERCOMMIT";
     /// <summary>The host's free-plus-cached share of total memory over the window (<c>pg_cpu_utilization</c>'s
     /// <c>memory_free_bytes + memory_cached_bytes</c> over <c>memory_total_bytes</c>, V136; Aurora only,
@@ -443,29 +555,21 @@ public static class PgTargetFactKeys
     /* Lane 34 (#3691, ruled 2026-09-20) — the bad actor graded against its OWN normal. The one root edit the lane was
        granted: this key, its AnomalyToFamilies entry below, and the deviation-scored membership in PgTargetScorer.Anomaly.cs. */
 
-    /// <summary>ONE statement's share of the window's execution time against that statement's OWN hour-of-week
-    /// share baseline (<c>pg_statement_share</c>, keyed by <c>queryid</c> through lane 33's per-key seam) — the
-    /// z-score shape on the #3653 PAIR gate (the window's peak per-collection share AND its mean must both clear the
-    /// cutoff), emitted at most ONCE per pass for the candidate statement furthest beyond its own normal, its
-    /// <c>queryid</c> on <see cref="Fact.ObjectName"/> (lane 27's string seam; a 64-bit id is not exact in a double).
-    /// Folds onto the statement's <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> card through the <see cref="BadActorFamily"/>
-    /// alias: the graph edge <c>ANOMALY_PG_BAD_ACTOR_SHARE → PG_BAD_ACTOR</c> resolves at story-build time to the
-    /// statement the anomaly names, so the two are one story when the anomaly outranks and one INCIDENT (graph
-    /// connectivity) when the card does. The card's own grade is a CONTEXT band since this lane; the deviation is
-    /// the grade (Erik's ruling, 2026-09-20: own-baseline deviation, absolute share as context). Lane 34.</summary>
+    /// <summary>ONE statement's share of the window's execution time against its OWN hour-of-week share baseline (<c>pg_statement_share</c>, keyed by <c>queryid</c>),
+    /// the z-score shape on the #3653 PAIR gate (peak per-collection share AND mean must both clear the cutoff). Emitted at most ONCE per pass, for the candidate
+    /// furthest beyond its own normal, with its <c>queryid</c> on <see cref="Fact.ObjectName"/> (a 64-bit id is not exact in a double). It folds onto the statement's
+    /// <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> card through the <see cref="BadActorFamily"/> alias: the edge <c>ANOMALY_PG_BAD_ACTOR_SHARE → PG_BAD_ACTOR</c> resolves at story-build time.
+    /// The card's own grade is a CONTEXT band, and the deviation is the grade.</summary>
     public const string AnomalyBadActorShare = "ANOMALY_PG_BAD_ACTOR_SHARE";
     /* Lane 38 — object growth, from pg_database_size_stats (V136, lane R5). Declared BY the content lane itself: the v3
        plumbing declared no stub for this family (P3), so the lane adds the vocabulary, the partials and the root arms in
        one PR — the same root edits the plumbing lanes made, with no stub in between. */
 
-    /// <summary>A database (or the instance total) whose size grew past the line across a fourteen-day lookback of
-    /// <c>pg_database_size_stats</c> — a TREND, never a spot size: the latest <c>size_bytes</c> against the earliest
-    /// sample inside the lookback, in bytes and as a fraction of where it started, with the straight-line days-to-double
-    /// the slope implies. Unsized databases (NULL <c>size_bytes</c> — the role may not size them) are excluded and
-    /// COUNTED, never read as zero growth; fewer than three samples is <c>insufficient_samples</c>, not a trend. Named
-    /// by the worst database through <see cref="Fact.ObjectName"/> / <see cref="Fact.DatabaseName"/>; the top three by
-    /// growth ride in metadata by name. Every bar measured over 14 days of the dogfood fleet, 2026-10-06 (#4404) — <c>threshold_lineage = 1</c> on
-    /// every fact. Lane 38.</summary>
+    /// <summary>A database (or the instance total) whose size grew past the line across the lookback of <c>pg_database_size_stats</c>: a TREND, never a spot size.
+    /// It compares the latest <c>size_bytes</c> with the earliest sample in the lookback, in bytes and as a fraction of the start, with the straight-line days-to-double.
+    /// Unsized databases (NULL <c>size_bytes</c>) are excluded and COUNTED, never read as zero growth. Too few samples is <c>insufficient_samples</c>, not a trend.
+    /// The worst database is named through <see cref="Fact.ObjectName"/> / <see cref="Fact.DatabaseName"/>, and the top databases by growth ride in metadata.
+    /// Every bar is measured (#4404), <c>threshold_lineage = 1</c> on every fact.</summary>
     public const string DatabaseGrowth = "PG_DATABASE_GROWTH";
     /// <summary>The instance total's growth rate against its own baseline (<c>pg_database_growth_bytes_per_day</c>:
     /// the per-collection <c>total_bytes</c> difference of <c>pg_database_size_stats</c>, rated per day) — z-score
@@ -473,11 +577,12 @@ public static class PgTargetFactKeys
     /// a database the role may not size) — the trend fact still speaks for the databases it can see. Lane 38.</summary>
     public const string AnomalyDatabaseGrowth = "ANOMALY_PG_DATABASE_GROWTH";
 
-    /* Wave 2 — declared so the name is settled; no stub, no lane in this wave. */
+    /* #12132 — the autovacuum worker profile against its own baseline. */
 
-    /// <summary>The autovacuum worker profile changing shape against its baseline
-    /// (<c>pg_autovacuum_workers</c>). Declared for wave 2; nothing emits, scores or composes it yet.</summary>
-    public const string MaintenanceShapeShift = "PG_MAINTENANCE_SHAPE_SHIFT";
+    /// <summary>The share of <c>autovacuum_max_workers</c> slots busy per readable <c>pg_autovacuum_workers</c> sample against the same hour-of-week baseline:
+    /// the z-score shape on the pair gate (peak per-sample share and mean must both clear the cutoff). Folds onto <see cref="AutovacuumWorkersSaturated"/>.
+    /// Samples with <c>readable</c> false are left out of the window and the baseline alike, never read as zero. The value carries the <c>ANOMALY_PG_</c> prefix anomalies route on.</summary>
+    public const string MaintenanceShapeShift = "ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT";
 
     /* ── Prefixes and predicates the shared switches route on. ── */
 
@@ -498,26 +603,10 @@ public static class PgTargetFactKeys
         key is not null && key.StartsWith(AnomalyPrefix, StringComparison.Ordinal);
 
     /// <summary>
-    /// The <c>pg_settings</c> name behind a <c>CONFIG_PG_*</c> fact key — what an operator types into
-    /// <c>ALTER SYSTEM</c> or searches for in a parameter group — or <c>null</c> for a key this build does not
-    /// know (the caller renders the KEY then, which is honest: an unmapped key is a vocabulary the reader can
-    /// still look up, where a guessed setting name is a wrong instruction).
-    ///
-    /// <para><b>Why here and not in the tool.</b> <c>audit_config</c>'s PostgreSQL arm (#3691 line 70, Erik's
-    /// ruling 2026-09-22) projects these facts into the recommendations shape, and a second surface reading the
-    /// same facts would have to invent the same mapping; the map lives beside the constants so it is one
-    /// declaration and a renamed key fails to compile in both places at once. Every declared <c>CONFIG_PG_*</c>
-    /// constant appears below — pinned by a reflection census, so a new key cannot be added without naming
-    /// what an operator would set.</para>
-    ///
-    /// <para><b>The three that are not one setting.</b> <c>CONFIG_PG_STAT_STATEMENTS_MISSING</c> is an
-    /// extension's absence from <c>shared_preload_libraries</c>, not a setting with a value;
-    /// <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is arithmetic OVER settings (§4b's worst case against the host);
-    /// <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> is a per-table reloption, and the TABLE rides the fact's
-    /// <see cref="Fact.ObjectName"/> rather than the name here. Each is spelled so that the reader cannot
-    /// mistake it for a <c>pg_settings</c> row it could go read — the alternative (a bare <c>autovacuum</c> for
-    /// the reloption) would send an operator to the wrong knob.</para>
+    /// The <c>pg_settings</c> name behind a <c>CONFIG_PG_*</c> fact key, or <c>null</c> for an unknown key (the caller renders the KEY,
+    /// since a guessed setting name is a wrong instruction).
     /// </summary>
+    /// <remarks>Keys that are not one setting are spelled so they cannot be mistaken for a <c>pg_settings</c> row (#3691).</remarks>
     public static string? ConfigPgSettingName(string? key) => key switch
     {
         ConfigSharedBuffers => "shared_buffers",
@@ -535,17 +624,17 @@ public static class PgTargetFactKeys
         ConfigReservedConnections => "reserved_connections",
         ConfigStatStatementsMissing => "shared_preload_libraries (pg_stat_statements)",
         ConfigStatStatementsEviction => "pg_stat_statements.max",
+        PendingRestart => "settings waiting for a restart (pending_restart)",
+        ConfigHugePages => "huge_pages_status",
         ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
     };
 
     /// <summary>
-    /// The wait fact key for a PostgreSQL wait: the type rollup when <paramref name="waitEvent"/> is null or
-    /// empty (<c>PG_WAIT_LOCK</c>), the named standout otherwise (<c>PG_WAIT_LOCK_RELATION</c>). Upper-cased
-    /// invariantly and every non-alphanumeric run collapsed to one underscore, because Aurora renamed wait
-    /// events between majors while keeping their identity, and a key that differs only in case or in a
-    /// colon would split one wait's occurrence history in two.
+    /// The wait fact key for a PostgreSQL wait: the type rollup when <paramref name="waitEvent"/> is null or empty (<c>PG_WAIT_LOCK</c>),
+    /// the named standout otherwise (<c>PG_WAIT_LOCK_RELATION</c>). Upper-cased invariantly with non-alphanumeric runs collapsed to one underscore,
+    /// because Aurora renamed wait events between majors while keeping their identity, and a key differing only in case or a colon would split one wait's history.
     /// </summary>
     public static string WaitKey(string waitType, string? waitEvent)
     {
@@ -567,18 +656,10 @@ public static class PgTargetFactKeys
         BadActorKeyPrefix + queryId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The <c>CONFIG_PG_*</c> and posture keys that root a standalone advisory card at ANY positive severity
-    /// — the PostgreSQL arm of <c>InferenceEngine.ConfigAdvisoryRootKeys</c>, consulted through
-    /// <see cref="IsConfigAdvisoryRoot"/>. Membership follows D5: a CONVENTION check (a knob at its shipped
-    /// default, an extension missing, a durability setting off) may root a card on a quiet server; an
-    /// EVIDENCE-gated check (<c>work_mem</c>, <c>maintenance_work_mem</c>) may not — it scores above zero
-    /// only when its workload co-fire exists, and then the co-fire is the root. The context facts
-    /// (<c>max_connections</c>, <c>superuser_reserved_connections</c>, <c>reserved_connections</c>) score 0 and
-    /// are not here either.
-    ///
-    /// <para>Pre-declared here rather than left for the lanes so that four parallel content lanes do not
-    /// each edit this one shared file. A lane whose design moves a key between the two classes edits this
-    /// list in its own PR and says why.</para>
+    /// The <c>CONFIG_PG_*</c> and posture keys that root a standalone advisory card at ANY positive severity, the PostgreSQL arm of
+    /// <c>InferenceEngine.ConfigAdvisoryRootKeys</c> consulted through <see cref="IsConfigAdvisoryRoot"/>. A CONVENTION check (a knob at its shipped default,
+    /// an extension missing, a durability setting off) may root a card on a quiet server. An EVIDENCE-gated check (<c>work_mem</c>, <c>maintenance_work_mem</c>)
+    /// may not, because it scores above zero only when its workload co-fire exists, and then the co-fire is the root (D5). Context facts score 0 and are not here.
     /// </summary>
     public static readonly IReadOnlyList<string> ConfigAdvisoryRoots = new[]
     {
@@ -591,10 +672,13 @@ public static class PgTargetFactKeys
         ConfigWalCompression,
         ConfigStatStatementsMissing,
         ConfigStatStatementsEviction,
+        PendingRestart,
+        ConfigHugePages,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,
         PostureSynchronousCommit,
+        PostureDataChecksums,
         /* v3 (#3691) plumbing: the §4b composition check is a CONVENTION reading of five knobs against the host —
            it may root a card on a quiet server at the 0.4 advisory base, and only a workload co-fire lifts it (D5).
            Lane 32 fills the bar; membership is routing, decided here so the lane never edits this file. */
@@ -608,35 +692,13 @@ public static class PgTargetFactKeys
         key is not null && s_configAdvisoryRoots.Contains(key);
 
     /// <summary>
-    /// The PostgreSQL arm of <c>AnomalyIncidentReconciler.AnomalyToFamilies</c>: which REGULAR fact family
-    /// an <c>ANOMALY_PG_*</c> story folds into when a same-run parent exists, in priority order. An anomaly
-    /// absent from this map stays a solo card — <see cref="AnomalyTps"/> has no regular twin (throughput is
-    /// context, not a symptom) and neither wait profile (<see cref="AnomalyWaitProfile"/>, and since lane 24 the
-    /// stock <see cref="AnomalySampledWaitProfile"/>) is a STATIC entry: each resolves per story from its
-    /// dominant contributor through <see cref="WaitProfileFamilies"/>, routed by <see cref="IsWaitProfileAnomaly"/>.
-    ///
-    /// <para>v2 (#3691): <see cref="AnomalyIoLatency"/> folds onto the read-latency fact it deviates from;
-    /// <see cref="AnomalyReplicationLag"/> onto the lag fact; <see cref="AnomalyWalVolume"/> onto
-    /// <see cref="CheckpointPressure"/>, not onto <see cref="WalVolumeShift"/> — WAL volume is the LEADING EDGE
-    /// of checkpoint pressure (design §3.11), so the incident the operator sees is the checkpoint one, with the
-    /// volume shift as its early evidence rather than a second card. Wave 3: <see cref="AnomalyBlocking"/> folds
-    /// onto <see cref="BlockingChain"/> — more sessions blocked than this hour usually sees is the statistical
-    /// reading of the chain the regular fact names. v3: <see cref="AnomalyPlanRegression"/> folds onto
-    /// <see cref="PlanRegression"/> (the deviation is the statistical reading of the plan flip the regular fact
-    /// names) and <see cref="AnomalyCpuBurn"/> onto <see cref="CpuBurnCores"/> AND <see cref="CpuDecomposition"/>
-    /// (the third between-waves batch of #3691, on lane 36's measurement): the cores fact is a base-0 context fact
-    /// by design, so a fold onto it alone could never land — the decomposition is the family's positive-base
-    /// parent, and its own compute-bound amplifier already reads the burn anomaly's verdict.</para>
-    ///
-    /// <para>Lane 34: <see cref="AnomalyBadActorShare"/> names the <see cref="BadActorFamily"/> ALIAS, not a fact's
-    /// key — the family it belongs to has dynamic keys and the map is static. Stated plainly: the reconciler's fold
-    /// looks a family up by the exact keys on a regular story's path, and no path carries the alias, so THIS entry
-    /// documents the relationship and satisfies the census; it does not itself fold. What puts the anomaly and its
-    /// statement's card into one incident is the graph — <c>PgTargetRelationshipGraph.Query.cs</c> declares the
-    /// alias edge, <c>GetActiveEdges</c> resolves it to the statement the anomaly names, and
-    /// <c>InferenceEngine.ClusterIntoIncidents</c> unions across that active edge whichever of the two rooted.
-    /// A reconciler arm resolving the alias per story from the anomaly's <c>queryid</c> (as the wait profile resolves
-    /// from its contributors) is the follow-up the lane filed; it needs the reconciler root.</para>
+    /// The PostgreSQL arm of <c>AnomalyIncidentReconciler.AnomalyToFamilies</c>: the regular family an <c>ANOMALY_PG_*</c> story folds
+    /// into, in priority order. An absent anomaly stays a solo card (<see cref="AnomalyTps"/> has no regular twin),
+    /// except wait profiles, which resolve per story (<see cref="WaitProfileFamilies"/>).
+    /// <para><see cref="AnomalyWalVolume"/> folds onto <see cref="CheckpointPressure"/> because WAL volume leads checkpoint pressure.
+    /// <see cref="AnomalyCpuBurn"/> also folds onto <see cref="CpuDecomposition"/>, as the cores fact is base-0 context (#3691).</para>
+    /// <para><see cref="AnomalyBadActorShare"/> names the <see cref="BadActorFamily"/> alias, which no story path carries. The alias edge
+    /// in <c>PgTargetRelationshipGraph.Query.cs</c> joins the anomaly to its statement's card.</para>
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string[]> AnomalyToFamilies =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -653,6 +715,8 @@ public static class PgTargetFactKeys
             [AnomalyBadActorShare] = [BadActorFamily],
             /* lane 38 (#3691): the growth-rate deviation is the statistical reading of the trend the regular fact names. */
             [AnomalyDatabaseGrowth] = [DatabaseGrowth],
+            /* #12132: the worker busy share against its own hour-of-week normal is the statistical reading of the saturation the regular fact names. */
+            [MaintenanceShapeShift] = [AutovacuumWorkersSaturated],
         };
 
     /// <summary>The metadata prefix the wait-profile detector stamps its top contributors under —
@@ -661,21 +725,9 @@ public static class PgTargetFactKeys
     internal const string WaitContributorMetadataPrefix = "contrib_";
 
     /// <summary>
-    /// The regular wait fact(s) a wait-profile anomaly story (<see cref="AnomalyWaitProfile"/>, or the sampled
-    /// <see cref="AnomalySampledWaitProfile"/> — both stamp <c>contrib_Type:event</c>) folds into, in priority order, resolved
-    /// per story from the anomaly's own metadata — the PostgreSQL arm of what
-    /// <c>AnomalyIncidentReconciler.ResolveFamilies</c> does for the literal <c>ANOMALY_WAIT_PROFILE</c>
-    /// (its dominant <c>contrib_TYPE</c> mapped through <c>WaitFamilyKey</c>). Here the dominant
-    /// (largest-ms) <c>contrib_Type:event</c> entry names BOTH keys the wait family may have emitted for that
-    /// wait: the named standout first (<c>PG_WAIT_LOCK_RELATION</c>), the type rollup second
-    /// (<c>PG_WAIT_LOCK</c>) — because the wait scorer grades one wait once (a rollup scores 0 whenever its
-    /// standout fired), so exactly one of the two can be the fired parent, and the reconciler folds into the
-    /// first candidate that has one. A contributor without an event (<c>contrib_Lock</c>) yields the rollup
-    /// alone. Ties break on the ordinal contributor name so the same metadata always resolves the same way;
-    /// empty when the story carries no contributor metadata (the anomaly then stays a solo card, as before).
-    ///
-    /// <para>v1 residue closed by the v2 plumbing (#3691): in v1 the PostgreSQL profile had no entry in either
-    /// map and every profile story stayed solo beside the very wait card it was about.</para>
+    /// The regular wait fact(s) a wait-profile anomaly story folds into, from its dominant (largest-ms) <c>contrib_Type:event</c> entry:
+    /// the named standout first, then the type rollup, as the scorer grades one wait once. No event yields the rollup alone, ties break
+    /// ordinally, and no contributor metadata gives an empty array.
     /// </summary>
     public static string[] WaitProfileFamilies(IReadOnlyDictionary<string, double>? metadata)
     {

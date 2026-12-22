@@ -20,16 +20,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6476: whose identity a command-line connection test used. <c>--test-connection</c> and <c>--add-server</c> probe in the command-line
-/// process, which runs as the person at the console. For a server that uses Windows authentication that proves only that this person can
-/// connect: the service runs as another account (<c>NT SERVICE\PerformanceMonitor Darling</c> unless it was re-homed), so a pass can still
-/// be followed by a login error in the service, and a failure here can be a pass in the service.
+/// #6476: whose identity a command-line connection test used. <c>--test-connection</c> and <c>--add-server</c> probe in the CLI
+/// process, which runs as the person at the console. For Windows authentication that proves only that this person can connect:
+/// the service runs as another account (<c>NT SERVICE\PerformanceMonitor Darling</c> unless re-homed), so a pass can still be
+/// followed by a login error in the service, and a failure here can be a pass there.
 ///
-/// <para>The service already has the path that tests as itself: the <c>test_connect</c> command the Viewer queues in
-/// <c>config.config_command</c>. This asks it the same way (queue, poll, cancel a row it never claimed, delete the credential-bearing
-/// row after a reply) when the Windows service is running. When it is not, or does not answer, the command-line test still runs as the
-/// console user and <see cref="ConsoleUserNote"/> says so plainly, with the grant that gives the service account a login. A
-/// SQL-authenticated server needs none of this: the login, not the process account, is what the server sees.</para>
+/// <para>When the Windows service is running this asks it through the <c>test_connect</c> command in <c>config.config_command</c>
+/// (queue, poll, cancel a row it never claimed, delete the credential-bearing row after a reply). When it is not, or does not
+/// answer, the test runs as the console user and <see cref="ConsoleUserNote"/> says so, with the grant that gives the service
+/// account a login. A SQL-authenticated server needs none of this.</para>
 /// </summary>
 public static class DarlingServiceConnectionTest
 {
@@ -106,9 +105,9 @@ public static class DarlingServiceConnectionTest
     }
 
     /// <summary>
-    /// Tests through the service. <paramref name="serviceState"/> is asked once: a service that is not Running is not asked at all, so the
-    /// installer's pre-flight (no service yet) does not wait on a reply that cannot come. A service that is Running but does not answer in the
-    /// budget is not asked again for the next server.
+    /// Tests through the service. <paramref name="serviceState"/> is asked once: a service that is not Running is not asked at all, so
+    /// the installer's pre-flight does not wait on a reply that cannot come. A Running service that does not answer in the budget is
+    /// not asked again for the next server.
     /// </summary>
     internal sealed class QueuedServiceConnectionTester : IServiceConnectionTester
     {
@@ -176,6 +175,15 @@ public static class DarlingServiceConnectionTest
                 await TryCancelAsync(commandId);
                 throw;
             }
+            catch (Exception ex)
+            {
+                /* #12708: the store failed during the wait. The caller still tests this server and the rest itself. */
+                var cancelled = await TryCancelAsync(commandId);
+                _unavailable = $"The store failed while this command waited for the service's answer ({ex.Message}).";
+                return new ServiceTestOutcome(null, _unavailable + (cancelled
+                    ? " The queued request was cancelled."
+                    : " The queued request could not be cancelled, so the service may be running it or may have run it."));
+            }
 
             /* Out of time. A row the service never claimed is failed so it cannot run later; a row it IS running is left to it (it clears its own
                args_json when it reports). Either way the service did not answer in time. */
@@ -184,15 +192,17 @@ public static class DarlingServiceConnectionTest
             return new ServiceTestOutcome(null, _unavailable);
         }
 
-        private async Task TryCancelAsync(long commandId)
+        /// <summary>True when this call cancelled the row while it was still pending.</summary>
+        private async Task<bool> TryCancelAsync(long commandId)
         {
             try
             {
-                await _queue.CancelPendingAsync(commandId, CancellationToken.None);
+                return await _queue.CancelPendingAsync(commandId, CancellationToken.None);
             }
             catch (Exception)
             {
                 /* best effort: the service's expiry is the backstop for a row nobody is waiting for */
+                return false;
             }
         }
 
@@ -247,6 +257,7 @@ public static class DarlingServiceConnectionTest
                 PostgresMajorVersion: TryInt(root, "postgresMajorVersion"),
                 PostgresVersionNum: TryInt(root, "postgresVersionNum"),
                 IsAurora: TryBool(root, "isAurora"),
+                IsAzurePostgres: TryBool(root, "isAzurePostgres"),
                 IsInRecovery: TryBool(root, "isInRecovery"),
                 ConnectedDatabase: TryString(root, "connectedDatabase"),
                 MachineIdentity: TryString(root, "machineIdentity"),
@@ -332,9 +343,9 @@ public static class DarlingServiceConnectionTest
     }
 
     /// <summary>
-    /// Runs one Windows-authentication target's test and returns the result plus the lines to print under it: through <paramref name="tester"/>
-    /// when there is one and it answers, otherwise through <paramref name="probeAsConsole"/> with the console-user note. A target that is not
-    /// Windows-authenticated is probed as before and gets no note. Pure over its seams, so every branch runs under test.
+    /// Runs one Windows-authentication target's test and returns the result plus the lines to print under it: through
+    /// <paramref name="tester"/> when it answers, otherwise through <paramref name="probeAsConsole"/> with the console-user note. Other
+    /// targets are probed as before with no note.
     /// </summary>
     internal static async Task<(ConnectionProbeResult Probe, string[] Notes)> TestAsync(
         MonitoredServer server,

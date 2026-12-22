@@ -27,18 +27,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>force_query_store_plan</c> and <c>unforce_query_store_plan</c> (#5632, step 7): the first tools that change a monitored SQL Server.
-/// They are the ONLY service code that touches <see cref="SqlServerRemediationExecutor"/> (<c>PlanForceNoWritePathTests</c> pins that, and
-/// that the service assembly holds none of the write statements: those live in the Remediation assembly).
-/// <para><b>Every call is gated, whatever arm the host serves.</b> <c>mcp.allowWrites</c> never bypasses it: the call needs an
-/// <c>agent_action</c>, and the four conditions of <see cref="ServerActionGate"/> (the service's <c>agent_actions_enabled</c>, a Level 3
-/// request, that server's <c>force_plan</c> switch, that server's remediation login as an <c>env:</c> or <c>file:</c> reference). A dry run
-/// passes the gate too, because it signs in with the remediation login. The tools ship off: no server has the switch on.</para>
-/// <para><b>The journal.</b> A write goes through <see cref="InvestigationRequestStore.RunAgentActionAsync"/>, the same journal the Level 2 tools
-/// write, so the Agent changes list shows it: <c>action_called</c> with the before state read on the server, then <c>action_done</c> with the
-/// state read again, or <c>action_failed</c> with the server's message. Its hooks carry the server write as they carry a store write: the
-/// write hook runs the force, and a failure inside it is journaled as <c>action_failed</c> and its transaction rolled back. A refusal that
-/// needs no write (the plan is not the query's, or is already in the asked state) is journaled once per request, verified token, tool, code and hour.</para>
+/// <c>force_query_store_plan</c> and <c>unforce_query_store_plan</c> (#5632): the first tools that change a monitored SQL Server.
+/// They are the only service code that touches <see cref="SqlServerRemediationExecutor"/> (<c>PlanForceNoWritePathTests</c> pins that).
+/// Every call is gated, a dry run too, because it signs in with the remediation login. <c>mcp.allowWrites</c> never bypasses the gate.
+/// A write goes through <see cref="InvestigationRequestStore.RunAgentActionAsync"/>, so the Agent changes list shows it.
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpPlanForceTools
@@ -160,11 +152,8 @@ public sealed partial class DarlingMcpPlanForceTools
     }
 
     /// <summary>
-    /// The gate's refusal as an answer (#6455). A dry run asks the same gate a write does, so a call with no agent_action is refused
-    /// as <c>agent_action_required</c> before the per-server switch is read. The message now says why a dry run needs the claim, so
-    /// the refusal does not read as if the tool wrongly demanded one for a call that writes nothing, and it says what the server's
-    /// switch for this action reads now (<paramref name="switchState"/>, from <see cref="ReadSwitchStateAsync"/>), so the dry run
-    /// still shows whether the real call could run.
+    /// The gate's refusal as an answer (#6455). A dry run is gated like a write, so the message says why it needs the claim and shows
+    /// the server's switch state (<paramref name="switchState"/>).
     /// </summary>
     internal static string GateRefusalAnswer(AgentActionRefusal refusal, bool dryRun, string? switchState = null) =>
         dryRun && refusal.Reason == AgentActionCodes.Required
@@ -176,9 +165,8 @@ public sealed partial class DarlingMcpPlanForceTools
             : DarlingAgentActionGate.RefusalAnswer(refusal);
 
     /// <summary>
-    /// The refusal answer for a gate refusal, reading the server's switch for the action first when a dry run was refused for want of the
-    /// claim (#6455). The read is <see cref="ServerActionSwitches.ListAsync"/>, the one the switch screens use; it needs no claim. A read
-    /// that fails leaves the note out: the refusal itself must still be answered.
+    /// The refusal answer for a gate refusal (#6455). A dry run refused for want of the claim reads the server's switch first.
+    /// A failed read leaves the note out.
     /// </summary>
     private static async Task<string> GateRefusalAnswerAsync(
         AgentActionRefusal refusal, bool dryRun, NpgsqlDataSource owner, ILogger? logger, int serverId, string serverName, string serverAction, CancellationToken ct) =>
@@ -390,10 +378,8 @@ public sealed partial class DarlingMcpPlanForceTools
     internal const string LostForceFoundForcedMessage = "The reply to the force was lost, and the plan was found forced when the server was read again.";
 
     /// <summary>
-    /// A forward force was sent and its reply was lost (#5632): the plan may be forced, and a force with no <c>action_done</c> gets no post-force
-    /// checks. Reads the plan's state again (<see cref="ReadForcedAfterLostReplyAsync"/>) and, when the plan is forced now, journals
-    /// <c>action_done</c> marked <c>recorded_late</c>, as for a force the store could not record. Best effort: a read or a write that fails, or a
-    /// plan that is not forced, leaves the call with no result row, which reads as "result unknown".
+    /// A forward force whose reply was lost (#5632): reads the plan's state again and, when it is forced now, journals
+    /// <c>action_done</c> marked <c>recorded_late</c>. Best effort: a failed read or write leaves the result unknown.
     /// </summary>
     private static async Task RecordUnknownForceTookEffectAsync(InvestigationRequestStore store, SqlServerRemediationExecutor executor, ServerActionPermit permit,
         ILogger logger, AgentAction action, int serverId, long calledId, string statement, long queryId, long planId)
@@ -412,9 +398,8 @@ public sealed partial class DarlingMcpPlanForceTools
     }
 
     /// <summary>
-    /// The read after a forward force whose reply was lost (#5632), shared by the agent's call and an approved proposal's press (#7109): the plan's
-    /// state read again with a fresh token (the call's may be the one that fired), on the executor's own connection, which is a fresh one per call.
-    /// The state when the requested plan is forced now. Null when it is not forced or the read fails, so the outcome stays unknown.
+    /// The read after a forward force whose reply was lost (#5632, #7109): the plan's state on a fresh token and connection.
+    /// Null when the plan is not forced or the read fails.
     /// </summary>
     internal static async Task<PlanForceState?> ReadForcedAfterLostReplyAsync(SqlServerRemediationExecutor executor, ServerActionPermit permit,
         ILogger logger, long queryId, long planId)
@@ -717,12 +702,9 @@ public sealed partial class DarlingMcpPlanForceTools
     internal const string BadBackendId = "bad_backend_id";
 
     /// <summary>
-    /// The PostgreSQL arm of the kill tool (#5632). The agent names the session by the <c>backend_id</c> the reads return; it is unpacked into the
-    /// pid and the start second, and the executor checks both in the SAME statement that calls <c>pg_terminate_backend</c> (the start second is
-    /// derived the way the collector derives it). The agent passes the pid as well, and it must be the one inside backend_id, so an id changed on
-    /// the way (a digit off) is refused rather than naming a neighbour. The start second is not a full guarantee: on Windows a pid can come back
-    /// within about a second. Same gate, same journal kind (<c>session_kill</c>), no undo. A login that may not signal the session is refused with
-    /// <c>not_permitted</c> before any kill is tried.
+    /// The PostgreSQL arm of the kill tool (#5632). The executor checks the pid and start second from <c>backend_id</c> in the same
+    /// statement that calls <c>pg_terminate_backend</c>. The agent's pid must match the one inside backend_id. The start second is not
+    /// a full guarantee: on Windows a pid can come back within about a second.
     /// </summary>
     private static async Task<string> RunKillPostgresAsync(NpgsqlDataSource? owner, ILogger logger, InvestigationRequestStore store,
         (int ServerId, string ServerName, string DisplayName) resolved, int? session_id, string? backend_id, string? agent_action, bool dry_run, CancellationToken ct, string? agentTokenName = null, IReadOnlySet<string>? namedAgentNames = null)
@@ -899,7 +881,7 @@ public sealed partial class DarlingMcpPlanForceTools
     };
 
     /// <summary>
-    /// The login time as the agent passes it: the ISO 8601 UTC text <c>get_blocking</c> returns (naive, so no zone means UTC). Fractions are kept
+    /// The login time as the agent passes it: the ISO 8601 UTC text <c>get_blocking</c> returns (ending in Z, and text with no zone means UTC too). Fractions are kept
     /// (the engine's <c>datetime</c> has 3.33 ms steps), and nothing is truncated to seconds.
     /// </summary>
     internal static bool TryReadLoginTime(string? text, out DateTime utc)
@@ -908,7 +890,7 @@ public sealed partial class DarlingMcpPlanForceTools
         if (string.IsNullOrWhiteSpace(text))
             return false;
         /* Exact formats, not the general parser: 01/02/2026 must not read as two different days on two hosts. These are the shapes get_blocking writes
-           ("o" on a naive UTC time, so no zone) and the same with Z or an offset. */
+           ("o" ending in Z) and the same with no zone or an offset. */
         if (!DateTime.TryParseExact(text.Trim(), LoginTimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
             return false;
         utc = DateTime.SpecifyKind(parsed, DateTimeKind.Unspecified);
@@ -928,7 +910,7 @@ public sealed partial class DarlingMcpPlanForceTools
         return Answer(status, result.Reason, result.Message, new { dry_run = dryRun, session = result.Session is null ? null : KillSessionImage(result.Session, clock) });
     }
 
-    private static string? UtcText(ServerClock clock, DateTime? local) => local is { } value ? clock.ToUtc(value).ToString("o", CultureInfo.InvariantCulture) : null;
+    private static string? UtcText(ServerClock clock, DateTime? local) => local is { } value ? McpHelpers.FormatUtcInstant(clock.ToUtc(value)) : null;
 
     /// <summary>The session's facts as the answer and the journal show them. Times are UTC, as get_blocking returns them, and the last request's end also in the server's own clock.</summary>
     internal static object? KillSessionImage(KillSessionFacts? facts, ServerClock clock) => facts is null ? null : new
@@ -981,19 +963,10 @@ public sealed partial class DarlingMcpPlanForceTools
     }
 
     /// <summary>
-    /// A person's undo of an agent's plan force or unforce (#5632, step 9), for the web route and the Viewer's <c>undo_plan_change</c> command: one
-    /// method, so both run the same code. Its signature names only Storage, Common and Npgsql types, so the callers never name the remediation assembly.
-    /// <para><b>The server state decides.</b> It reads the query's state on the remediation connection first and decides from that, not from the
-    /// journal's result: an undo of a force of plan N puts plan M (the plan forced before) back when N is still forced, or unforces N when none was
-    /// forced before; an undo of an unforce of N forces N again when no plan of the query is forced. Anything else is refused,
-    /// <c>changed_since</c> when another change was made since, <c>nothing_to_undo</c> when the server shows the change never took effect.</para>
-    /// <para><b>Show, then confirm.</b> Without <paramref name="confirm"/> it returns the exact statement and the state it read, and writes and
-    /// journals nothing. With it, and with <paramref name="shownStatement"/> equal to the statement it would run now, it writes and journals
-    /// <c>action_undone</c> under the same advisory lock the store kinds' undo takes. A confirm without the shown statement writes nothing and
-    /// answers the confirm step again, so no caller can write a statement a person was not shown.</para>
-    /// <para><b>Gate.</b> The two server-side conditions only (that server's <c>force_plan</c> switch and an <c>env:</c> or <c>file:</c> remediation login),
-    /// through <see cref="AgentChangeUndo.PlanUndoSession.AuthorizeAsync"/>; the agent-only conditions are not asked of a person. A refusal is journaled
-    /// with the person as the actor.</para>
+    /// A person's undo of an agent's plan force or unforce (#5632), shared by the web route and the Viewer's <c>undo_plan_change</c>.
+    /// The server's state decides, not the journal: anything but the expected state is refused as <c>changed_since</c> or <c>nothing_to_undo</c>.
+    /// Without <paramref name="confirm"/> it returns the statement and writes nothing. A confirm needs <paramref name="shownStatement"/>
+    /// equal to the statement it would run now. Only the two server-side gate conditions apply to a person.
     /// </summary>
     internal static async Task<PlanUndoAnswer> UndoPlanChangeAsync(AgentChangeUndo changes, NpgsqlDataSource? owner, ILogger? logger, long calledId, string login,
         bool confirm, string? shownStatement, CancellationToken ct)
@@ -1253,9 +1226,7 @@ SELECT EXISTS (SELECT 1 FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND d
     OR EXISTS (SELECT 1 FROM blocked_process_reports WHERE server_id = $1 AND database_name = $2 AND collection_time >= (now() AT TIME ZONE 'UTC') - interval '1 day')";
 
     /// <summary>
-    /// The database an Azure SQL Database kill connects to (#5632). Required; never master; not one the server entry excludes; and one the
-    /// target is known to hold: the entry's own database, or a database Darling collected a blocking row from for this server in the last day.
-    /// The kill batch then checks on the server that the connection landed there, read-write, and that the session is in it.
+    /// The database an Azure SQL Database kill connects to (#5632). Required, never master, not excluded, and known to the target.
     /// </summary>
     private static async Task<AgentActionRefusal?> AzureKillDatabaseAsync(NpgsqlDataSource postgres, int serverId, ServerRow row,
         string database, CancellationToken ct)
@@ -1313,11 +1284,9 @@ SELECT EXISTS (SELECT 1 FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND d
     internal sealed record UndoStep(bool Force, long PlanId, string? RestoredAs, string Words, string DoneWords);
 
     /// <summary>
-    /// The plan-hash check of an undo step that forces a plan (#10260): the <c>query_plan_hash</c> the before image journaled for the step's plan (the plan the call
-    /// named when the step forces it again, the plan forced then when the step puts that one back) against <paramref name="live"/>, the server's plan behind the
-    /// step's plan_id now. A different hash, or none on a plan the server holds, refuses as <see cref="PlanHashChanged"/>, and the refusal names the way out: the
-    /// plan a replaced-force change forced stays forced and is unforced by its own call, and after an unforce the plan meant is forced by its hash. An unforce step, an image journaled
-    /// without a hash, and a plan the server no longer holds (the executor's dry run refuses that one as plan_not_found) leave nothing to compare.
+    /// The plan-hash check of an undo step that forces a plan (#10260): the journaled <c>query_plan_hash</c> against <paramref name="live"/>.
+    /// A different or missing hash refuses as <see cref="PlanHashChanged"/>. An unforce step, an image with no hash, and a plan the server
+    /// no longer holds leave nothing to compare.
     /// </summary>
     internal static AgentActionRefusal? UndoPlanHashRefusal(PlanChangeFacts facts, UndoStep step, RequestedPlanState? live, string database)
     {

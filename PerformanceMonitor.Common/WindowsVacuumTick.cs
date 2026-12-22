@@ -9,12 +9,11 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The vacuum cost throttle on a PostgreSQL server that runs on Windows (#11520). The server sleeps a vacuum cost delay with a
-/// timer that wakes on the Windows tick, so a delay below one tick sleeps about one tick, 12 to 16 ms. A 2 ms delay per 200 cost
-/// units, the PostgreSQL default, then runs at a sixth to a seventh of its nominal 100,000 cost units a second. A delay of
-/// <see cref="CostDelayValue"/> with a limit of <see cref="CostLimitValue"/> is the same nominal rate. A 20 ms delay sleeps to the
-/// next tick, about 28 ms, so the pair runs at about three quarters of nominal, about five times the real rate of the default.
-/// The two values live here and nowhere else: the managed settings file writes them and every text that names the pair reads them.
+/// The vacuum cost throttle on a PostgreSQL server that runs on Windows (#11520). The server's vacuum cost delay timer wakes
+/// on the Windows tick, so a delay below one tick sleeps about one tick (12 to 16 ms), and the default 2 ms per 200 cost units
+/// runs at a sixth to a seventh of its nominal 100,000 cost units a second. A <see cref="CostDelayValue"/> delay with a
+/// <see cref="CostLimitValue"/> limit is the same nominal rate, and a 20 ms delay sleeps to the next tick (about 28 ms), so it
+/// runs at about three quarters of nominal. The values live here only.
 /// </summary>
 public static class WindowsVacuumTick
 {
@@ -42,9 +41,9 @@ public static class WindowsVacuumTick
     public const string PairText = CostDelaySetting + " = " + CostDelayValue + " and " + CostLimitSetting + " = " + CostLimitValue;
 
     /// <summary>
-    /// The case-insensitive pattern a server's <c>version()</c> text matches on Windows: up to PostgreSQL 16 it reads "compiled by
-    /// Visual C++ build", and 17 and later read "on x86_64-windows, compiled by msvc". The same pattern
-    /// <c>PgFileSettingsCapability</c> sends to a monitored target.
+    /// The case-insensitive pattern a server's <c>version()</c> text matches on Windows: PostgreSQL 16 and earlier read
+    /// "compiled by Visual C++ build", 17 and later "on x86_64-windows, compiled by msvc". Also sent by
+    /// <c>PgFileSettingsCapability</c> to a monitored target.
     /// </summary>
     public const string WindowsVersionPattern = "(windows|visual c[+][+]|msvc|mingw)";
 

@@ -15,44 +15,24 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the plan family (design §6). Value-stated from the facts — the statement's <c>query_id</c>, the mean
-/// ms before and after the step, the two <c>plan_hash</c> values and when the flip was captured, the skewed column
-/// and its <c>top_value_frequency</c>, the scanned relation and the predicate's selectivity — with the counter-objective
-/// named on every recommendation. The advice must say that <c>queryid</c> is not stable across major upgrades.
-/// PostgreSQL has no plan cache to force a plan in, so a regression's remedy is the statement's or the statistics'
-/// shape, never a forced plan; the Seq-Scan card is evidence FIRST — predicate, rows, selectivity, estimate error,
-/// relation size, scan rate — and carries a concrete index suggestion, with its cost beside it, only where the
-/// predicate columns are KNOWN from <c>pg_qualstats</c> and every gate holds (the maintainer withdrew the
-/// "never DDL" reading of D8 on 2026-09-20: the engine recommends DDL elsewhere, RCSI being the precedent; what
-/// stays forbidden is folklore — an index text guessed from a plan's redacted <c>Filter</c> alone). Filled by lane 27
-/// (regression, sensitivity, the anomaly) and lane 30 (the Seq-Scan advisory) of #3691.
-///
-/// <para><b>The Seq-Scan card's string seams.</b> <see cref="Fact.ObjectName"/> carries the top pair's relation as
-/// <c>schema.table</c> (the schema from the predicate witness; the bare <c>Relation Name</c> when there is none) and,
-/// when <c>pg_qualstats</c> named them, the predicate columns in parentheses, most selective first —
-/// <c>public.orders (customer_id, status)</c>; <see cref="SeqScanRelationAndColumns"/> splits it back. The
-/// statement ids ride as two 32-bit halves per pair (<see cref="PgTargetScorer.SeqScanQueryId"/>), exact where one
-/// double is not. Lower-ranked pairs have ids and figures but no relation name (one string seam, three pairs); the
-/// advice says so and points at <c>get_pg_plans</c>.</para>
-///
-/// <para><b>Levers, each with its counter-objective (OtterTune doctrine), none emitted as a statement.</b>
-/// <c>plan_cache_mode = force_custom_plan</c> makes a prepared statement re-plan on every execution against its
-/// actual parameters — it removes the generic-plan flip and costs planning time on every call, so it is a lever
-/// for a statement executed through a prepared path and a cost for a hot one. A larger per-column statistics
-/// target (<c>ALTER TABLE … ALTER COLUMN … SET STATISTICS</c>, described here as the knob it is and never written
-/// out — D8's spirit: the reader decides the DDL) gives the planner a longer most-common-values list, so a skewed
-/// value is estimated as skewed rather than as the average — it costs ANALYZE time and <c>pg_statistic</c> space
-/// on that column. Rewriting the statement so the skewed predicate is not the one the plan hinges on (two
-/// statements, or a literal where the value is known) trades application change. <c>ANALYZE</c> after a bulk load
-/// refreshes what the planner believes — it costs one read of the table's sample.</para>
-///
-/// <para><b>What the advice cannot say, and says it cannot.</b> The statement TEXT is not on the fact
-/// (<c>Fact.Metadata</c> is doubles-only, and lane 7 keeps the id out of the doubles for exactness) —
-/// <c>get_pg_top_queries</c> shows it. The two plan hashes travel as their leading 48 bits (12 hex characters,
-/// exact in a double), which is a prefix a reader can match against <c>get_pg_plans</c>' full hashes, not the
-/// hash itself. The plans' shapes (which node changed) are <c>get_pg_plans</c>' to show; the fact says only
-/// whether the top node changed and how the node count moved.</para>
+/// Advice for the plan family: value-stated from the facts, with the counter-objective on every recommendation, and saying that
+/// <c>queryid</c> is not stable across major upgrades. PostgreSQL has no plan cache to force a plan in, so a regression's
+/// remedy is the statement's or the statistics' shape, never a forced plan.
 /// </summary>
+/// <remarks>
+/// The Seq-Scan card is evidence FIRST and suggests an index with its cost only where <c>pg_qualstats</c> KNOWS the predicate
+/// columns and every gate holds. DDL is allowed there (maintainer ruling 2026-09-20), but never an index text guessed from a
+/// plan's redacted <c>Filter</c> (#3691). <see cref="Fact.ObjectName"/> carries the top pair's relation and predicate columns,
+/// most selective first, e.g. <c>public.orders (customer_id, status)</c> (the bare <c>Relation Name</c> with no predicate
+/// witness). <see cref="SeqScanRelationAndColumns"/> splits it. Statement ids ride as two 32-bit halves per pair
+/// (<see cref="PgTargetScorer.SeqScanQueryId"/>) because one double is not exact. Lower ranked pairs have no relation name, and
+/// the advice points at <c>get_pg_plans</c>.
+/// Levers, none emitted as a statement: <c>plan_cache_mode = force_custom_plan</c> (costs planning time on every call), a
+/// larger per-column statistics target (described only, costs ANALYZE time and <c>pg_statistic</c> space), a rewrite
+/// (an application change), or <c>ANALYZE</c> after a bulk load.
+/// <c>Fact.Metadata</c> is doubles-only: statement TEXT is in <c>get_pg_top_queries</c>, plan hashes travel as their leading
+/// 48 bits (12 hex characters, a prefix to match in <c>get_pg_plans</c>), and node shapes are <c>get_pg_plans</c>' to show.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_planRegressionStatic = new(
@@ -98,11 +78,10 @@ public static partial class PgTargetAdvice
             "No index is proposed here: the evidence is about estimates, not access paths.");
 
     /// <summary>
-    /// The composed block for a plan-family root — <c>PG_PLAN_REGRESSION</c> or <c>PG_PARAMETER_SENSITIVITY</c> — or
-    /// the family's static block when the fact set does not carry the key (the <see cref="Static"/> path, and a story
-    /// whose facts were not passed) — <c>PG_SEQ_SCAN_ADVISORY</c> included since lane 30 landed.
+    /// The composed block for a plan-family root (<c>PG_PLAN_REGRESSION</c>, <c>PG_PARAMETER_SENSITIVITY</c>,
+    /// <c>PG_SEQ_SCAN_ADVISORY</c>), or the family's static block when the fact set lacks the key (the
+    /// <see cref="Static"/> path).
     /// </summary>
-    /* filled by lane 27 (PG_PLAN_REGRESSION, PG_PARAMETER_SENSITIVITY) and lane 30 (PG_SEQ_SCAN_ADVISORY) */
     private static partial AdviceBlock? ComposePlan(string key, IReadOnlyDictionary<string, Fact> factsByKey) => key switch
     {
         PgTargetFactKeys.PlanRegression => factsByKey.TryGetValue(key, out var regression)
@@ -217,6 +196,7 @@ public static partial class PgTargetAdvice
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture, $"get_pg_plans for queryid {queryId} shows both plans and when each first appeared; get_pg_top_queries has the statement's text. ");
+        rem.Append(CompareCall(fact, queryId));
         rem.Append(CultureInfo.InvariantCulture, $"The step is {after - before:#,##0.#} ms on every call, {callsAfter:N0} calls since the flip: ");
         rem.Append("PostgreSQL has no plan cache to force the earlier plan back into, so the levers are the planner's inputs: ANALYZE the tables the plan reads (one sample read each) if statistics went stale; a larger statistics target on the column whose estimate hinged the plan (more ANALYZE time and statistics space on it); plan_cache_mode = force_custom_plan when the statement is prepared and its generic plan is the bad one (planning time on every execution); or a rewrite that takes the flipping predicate out of the hinge (an application change).");
 
@@ -295,15 +275,12 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The anomaly's block — <c>ANOMALY_PG_PLAN_REGRESSION</c>, one of TWO series since lane 39 and the block says
-    /// which. On the KEYED series (<c>series = 1</c>) the fact names a <c>queryid</c> and the prose is about that
-    /// statement's own per-call history: "queryid 7001's calls cost 200 ms against its routine 20 ms for this hour".
-    /// On the COLD FALLBACK (<c>series = 0</c> — no flipped statement on this server has a trustworthy bucket yet)
-    /// it is the server-wide mean and the limitation is the block's own sentence: it says "this server's statements
-    /// got slower per call than this hour usually sees", not "this statement did". Either way the per-statement flip
-    /// is <c>PG_PLAN_REGRESSION</c>'s and this anomaly folds onto it as the corroborator.
+    /// The block for <c>ANOMALY_PG_PLAN_REGRESSION</c>, which has two series. On the KEYED series (<c>series = 1</c>)
+    /// the prose is about that statement's own per-call history. On the COLD FALLBACK (<c>series = 0</c>, no flipped
+    /// statement has a trustworthy bucket yet) it is the server-wide mean, and the block says the server's statements got
+    /// slower, not that one statement did. The per-statement flip is <c>PG_PLAN_REGRESSION</c>'s.
     /// </summary>
-    /* filled by lane 27, keyed by lane 39 — the ANOMALY_PG_PLAN_REGRESSION arm of ComposeAnomaly delegates here
+    /* The ANOMALY_PG_PLAN_REGRESSION arm of ComposeAnomaly delegates here
        (PgTargetAdvice.Anomaly.cs), so the anomaly's prose lives with its family and the shared prefix routing never
        reaches a SQL Server composer. */
     private static partial AdviceBlock? ComposePlanRegressionAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
@@ -343,11 +320,10 @@ public static partial class PgTargetAdvice
         return block with { Investigation = inv.ToString() };
     }
 
-    /// <summary>Built per call (not <c>static readonly</c>), for the reason <c>PgTargetAdvice.Io.cs</c> states: it
-    /// composes the hedge and remediation strings declared in <c>PgTargetAdvice.Anomaly.cs</c>, and static
-    /// initialisers across partial files have no defined order. Two shapes, because the fact has two series and a
-    /// static block that claimed the keyed reading on a fallback fact (or the reverse) would be the lie the
-    /// <c>series</c> stamp exists to prevent.</summary>
+    /// <summary>Built per call, not <c>static readonly</c>: it composes strings declared in
+    /// <c>PgTargetAdvice.Anomaly.cs</c> and static initialisers across partial files have no defined order (see
+    /// <c>PgTargetAdvice.Io.cs</c>). Two shapes, because a static block claiming the keyed reading on a fallback fact
+    /// (or the reverse) is the lie the <c>series</c> stamp prevents.</summary>
     private static AdviceBlock PlanRegressionAnomalyStatic(bool keyed)
     {
         if (keyed)
@@ -392,10 +368,10 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The Seq-Scan block, value-stated from the carried pairs; the two <c>unavailable</c> shapes say which instrument
-    /// is missing. The suggestion sentence is composed ONLY when the top pair clears every gate AND the predicate
-    /// columns rode in on <see cref="Fact.ObjectName"/> — otherwise the remediation says what is missing and asks the
-    /// questions instead. Evidence first, always: the sizes, rates and shares come before any DDL.
+    /// The Seq-Scan block, value-stated from the carried pairs, and the two <c>unavailable</c> shapes say which
+    /// instrument is missing. The suggestion sentence is composed ONLY when the top pair clears every gate AND the
+    /// predicate columns rode in on <see cref="Fact.ObjectName"/>. Otherwise the remediation says what is missing.
+    /// Evidence comes before any DDL.
     /// </summary>
     private static AdviceBlock ComposeSeqScanAdvisory(Fact fact, IReadOnlyDictionary<string, Fact> factsByKey)
     {
@@ -556,6 +532,19 @@ public static partial class PgTargetAdvice
             return (name, null);
         var columns = name[(open + 2)..^1];
         return (name[..open], columns.Length == 0 ? null : columns);
+    }
+
+    /// <summary>
+    /// #12275 part 3: the next-step call for the flip, <c>compare_pg_plans</c> on the two plan hashes the fact carries (its leading 48 bits, which the
+    /// tool takes as prefixes). Empty when the fact carries no prefixes, so a flip whose hashes could not be read names no call it cannot fill in.
+    /// </summary>
+    private static string CompareCall(Fact fact, string queryId)
+    {
+        if (!fact.Metadata.TryGetValue("plan_hash_before_prefix", out var before) || !fact.Metadata.TryGetValue("plan_hash_after_prefix", out var after))
+            return string.Empty;
+        return string.Format(CultureInfo.InvariantCulture,
+            "compare_pg_plans(query_id: {0}, plan_hash_a: {1}, plan_hash_b: {2}) lines the two plans up node by node: the nodes that were added, removed or changed, and the rows and time each moved by. ",
+            queryId, ((long)before).ToString("x12", CultureInfo.InvariantCulture), ((long)after).ToString("x12", CultureInfo.InvariantCulture));
     }
 
     /// <summary>The two plan hashes' leading 48 bits, rendered back as the 12 hex characters they were read from —

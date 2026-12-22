@@ -17,43 +17,19 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The pure alert-context builders (Phase-5 slices A + B) both apps' alert engines call, plus the
-/// small pure helpers they share (<see cref="ContextToDetailText"/>, <see cref="TruncateText"/>,
-/// <see cref="GetBreachedVolumes"/>, <see cref="FormatLowDiskThreshold"/>). Moved verbatim from the
-/// line-identical private copies in Lite's and the Dashboard's <c>MainWindow.AlertEngine.cs</c> so
-/// the rendered alert detail (and the #1140 dedup fingerprints) can no longer drift between the
-/// apps — and so the headless Darling alert engine renders the same alerts from the same rows.
-/// <para>
-/// The ONE reconciled difference at extraction time: <see cref="BuildLongRunningQueryContext"/>
-/// adopts the Dashboard's version, which renders a ("Program", ProgramName) detail item Lite's
-/// copy lacked — so Lite's long-running-query alerts gain the Program field.
-/// </para>
-/// <para>
-/// Slice B lifted the last two builders — <see cref="BuildBlockingContext"/> and
-/// <see cref="BuildDeadlockContext"/> — out of Lite's async wrappers (Lite's grouped rendering is
-/// canonical per the Phase-5 review): the fetch moved behind <see cref="IAlertReadAdapter"/> and
-/// the bodies are otherwise verbatim, with Lite's fields/settings (server name, excluded
-/// databases) as parameters. The Dashboard's async blocking/deadlock builders deliberately remain
-/// app-side — its rendering diverged and convergence is a separately-planned migration.
-/// </para>
+/// The pure alert-context builders and helpers both apps' alert engines call, so rendered detail and #1140 dedup
+/// fingerprints agree. The Dashboard's async blocking and deadlock builders stay app-side (rendering diverged).
 /// </summary>
 public static class AlertContextBuilders
 {
     /// <summary>
-    /// The blocking-alert context from the store's blocked-process rows (XE + DMV-fallback merged —
-    /// see <see cref="IAlertReadAdapter.GetRecentBlockedProcessReportsAsync"/>). Body verbatim from
-    /// Lite's pre-slice-B <c>BuildBlockingContextAsync</c> minus the fetch: excluded databases drop
-    /// their rows (no-database rows always pass); samples of the same chain collapse into one group
-    /// (#1140/#1141) with true occurrence count + wait range; capped at 10 groups with a "+N more"
-    /// trailer; the first row with report XML becomes the attachment. Null when nothing renders.
+    /// The blocking-alert context from the store's blocked-process rows (see
+    /// <see cref="IAlertReadAdapter.GetRecentBlockedProcessReportsAsync"/>). Excluded databases drop their rows,
+    /// no-database rows pass. Null when nothing renders.
     /// </summary>
     /// <param name="decorateIncidents">
-    /// #2216: optional hook applied to the grouped incidents BEFORE they are rendered, so a caller that
-    /// keeps per-fingerprint history (the engine, via <see cref="IncidentOccurrenceAccumulator"/>) can
-    /// attach each incident's monotonic total. It has to run here rather than on the finished context
-    /// because the renderer projects the incidents into detail items in the same pass — decorating
-    /// afterwards would leave the rendered facts describing the undecorated values. Null for callers with
-    /// no such history, which is every path that built this context before #2216.
+    /// #2216: optional hook on the grouped incidents, applied before rendering because the renderer projects them into
+    /// detail items in the same pass (see <see cref="IncidentOccurrenceAccumulator"/>).
     /// </param>
     public static AlertContext? BuildBlockingContext(
         string serverName, IReadOnlyList<BlockedProcessAlertRow>? events, IReadOnlyList<string> excludedDatabases,
@@ -114,26 +90,33 @@ public static class AlertContextBuilders
         return context.Details.Count == 0 ? null : context;
     }
 
+    /// <summary>One mute-check event per blocked process the blocking alerts count (#12626), with the statements unjudged and whole.</summary>
+    public static IReadOnlyList<AlertMuteEvent> BlockingMuteEvents(
+        IReadOnlyList<BlockedProcessAlertRow>? events, IReadOnlyList<string> excludedDatabases) =>
+        events == null
+            ? Array.Empty<AlertMuteEvent>()
+            : BlockingWaitRows(events, excludedDatabases)
+                .Select(e => new AlertMuteEvent(e.DatabaseName, new[] { e.BlockedSqlText, e.BlockingSqlText }))
+                .ToList();
+
+    /// <summary>One mute-check event per deadlock the alert counts (#12626), its databases as the card writes them.</summary>
+    public static IReadOnlyList<AlertMuteEvent> DeadlockMuteEvents(
+        IReadOnlyList<DeadlockAlertRow>? deadlocks, IReadOnlyList<string> excludedDatabases) =>
+        deadlocks == null
+            ? Array.Empty<AlertMuteEvent>()
+            : ParseDeadlocks(FilterDeadlocks(deadlocks, excludedDatabases))
+                .Select(p => new AlertMuteEvent(
+                    p.Databases.Count > 0 ? string.Join(", ", p.Databases) : null, new[] { p.Row.VictimSqlText }))
+                .ToList();
+
     /// <summary>
-    /// The deadlock-alert context from the store's deadlock rows. Deadlocks whose processes ALL ran in
-    /// excluded databases are dropped (<see cref="IsDeadlockExcluded"/>); the first graph XML becomes
-    /// the attachment; ALL deadlocks in the window feed the #1140 involved-object fingerprint grouping.
-    /// Null when nothing survives.
-    ///
-    /// <para>#2108 reshaped what displays: each fingerprint incident is now a SELF-CONTAINED unit — its
-    /// own Database (#2109), Victim SQL, Processes, Dedup Key, Involved Objects, Occurrences — rendered
-    /// via <see cref="AlertIncidentRenderer.BuildItem"/> with the forensic fields INCLUDED, and the old
-    /// standalone "Deadlock Victim" items are kept only for deadlocks the fingerprint cannot see
-    /// (no parseable objects). Before, the victim fields and the fingerprint metadata lived in separate
-    /// items — on a multi-incident card there was no way to tell which victim belonged to which
-    /// fingerprint, and the two lists even disagreed on membership (victims = first 3 raw events,
-    /// incidents = all fingerprints).</para>
+    /// The deadlock-alert context. Deadlocks whose processes all ran in excluded databases drop
+    /// (<see cref="IsDeadlockExcluded"/>). The first graph XML is attached. Null when nothing survives.
+    /// <para>Each fingerprint incident is self-contained (#2108, #2109). Standalone "Deadlock Victim" items are only
+    /// for deadlocks with no parseable objects.</para>
     /// </summary>
     /// <param name="decorateIncidents">
-    /// #2216: see <see cref="BuildBlockingContext"/> — the same pre-render hook, for the same reason. This
-    /// builder renders each incident itself rather than through
-    /// <see cref="AlertIncidentRenderer.Apply"/> (#2108's self-contained cards), so the hook has to sit
-    /// ahead of that loop too.
+    /// #2216: see <see cref="BuildBlockingContext"/>. Applied before the per-incident render loop.
     /// </param>
     public static AlertContext? BuildDeadlockContext(
         string serverName, IReadOnlyList<DeadlockAlertRow>? deadlocks, IReadOnlyList<string> excludedDatabases,
@@ -205,18 +188,10 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// #2216: the fingerprinted incidents for a set of blocked-process rows — the SAME grouping
-    /// <see cref="BuildBlockingContext"/> renders, exposed so the alert engine can observe them on every
-    /// sweep rather than only on the sweeps that deliver an alert.
-    ///
-    /// <para>It has to be the same grouping, not a parallel implementation: the engine's occurrence state is
-    /// keyed by fingerprint, so a filter or identity rule that drifted between the counting path and the
-    /// rendering path would silently key them differently and every delivered incident would look like a
-    /// first contact. Both paths share <c>FilterBlocking</c> and <c>GroupBlocking</c> for that reason.</para>
-    ///
-    /// <para>Uncapped, unlike the rendered list. The render cap is a display budget; a fingerprint outside
-    /// the top 10 still has a live incident, and dropping it from the observation would reset its total the
-    /// next time it surfaced.</para>
+    /// #2216: the fingerprinted incidents for a set of blocked-process rows, using the same <c>FilterBlocking</c> and
+    /// <c>GroupBlocking</c> as <see cref="BuildBlockingContext"/> so the engine's fingerprint-keyed occurrence state cannot
+    /// drift from the rendering path. Uncapped: a fingerprint outside the rendered top 10 still has a live incident, and
+    /// dropping it would reset its total.
     /// </summary>
     public static IReadOnlyList<AlertIncident> BlockingIncidents(
         string serverName, IReadOnlyList<BlockedProcessAlertRow>? events, IReadOnlyList<string> excludedDatabases)
@@ -245,18 +220,8 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// #2362: the observation lists for the five remaining fingerprinted alerts, mirroring
-    /// <see cref="BlockingIncidents"/> and <see cref="DeadlockIncidents"/>.
-    ///
-    /// <para><b>Uncapped, and that is the whole point.</b> Each context builder renders a capped subset
-    /// (3 for long-running queries and anomalous jobs, 5 for the rest) because a card with fifty entries
-    /// helps nobody. The render cap is a display budget; a fingerprint outside it still has a live incident,
-    /// and observing only the displayed subset would reset the total of anything that fell out of the top N —
-    /// a subtler version of the undercount #2216 exists to fix, reintroduced by the fix for it.</para>
-    ///
-    /// <para>Each is a pure function of a list, so the same builder serves both callers: the check passes the
-    /// FULL list to observe, the context builder passes its capped <c>shown</c> to render. One grouping rule,
-    /// two inputs, no way for the two to disagree about what a fingerprint is.</para>
+    /// #2362: observation lists for fingerprinted alerts, like <see cref="BlockingIncidents"/>. Uncapped on purpose:
+    /// observing only the rendered subset would reset the total of anything outside it (#2216).
     /// </summary>
     public static IReadOnlyList<AlertIncident> LongRunningQueryIncidents(
         string serverName, IReadOnlyList<LongRunningQueryInfo>? queries)
@@ -340,13 +305,8 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// #2349: the file-growth observation list. UNCAPPED, like every other <c>*Incidents</c> builder and for
-    /// the reason #2362 established — the card renders a capped subset, and observing only what is displayed
-    /// resets the total of any file that fell out of the top N.
-    ///
-    /// <para>Fingerprinted on the FILE, not the database: a database with eight tempdb data files that all grow
-    /// together is eight files and one problem, but a log file that runs away while its data files sit still is
-    /// a different incident from its neighbours, and collapsing them on database name would merge the two.</para>
+    /// #2349: the file-growth observation list. Uncapped for the reason in #2362. Fingerprinted on the file, not the database:
+    /// a log file that runs away while its data files sit still is a different incident from its neighbours.
     /// </summary>
     public static IReadOnlyList<AlertIncident> FileGrowthIncidents(
         string serverName, IReadOnlyList<DatabaseFileGrowthInfo>? files)
@@ -365,33 +325,15 @@ public static class AlertContextBuilders
             database: f.DatabaseName);
 
     /// <summary>
-    /// The unit phrase every surface that shows the file-growth rise threshold uses (#3539 A8c). Both Settings
-    /// windows, the alert body's threshold line and the card spell the knob's unit with THIS string (the MCP tool
-    /// descriptions, which are prose, write it out as "megabytes per HOUR"), and a census test holds each of
-    /// them to it — the knob meant "per lookback" from the day it shipped because nothing held the surfaces to
-    /// one phrase.
+    /// The unit phrase every surface that shows the file-growth rise threshold uses (#3539 A8c): both Settings windows, the
+    /// alert body's threshold line and the card. A census test holds each of them to it.
     /// </summary>
     public const string FileGrowthRiseUnit = "MB/hr";
 
     /// <summary>
-    /// The rise bar, in megabytes over the lookback window, for a threshold expressed in MB per HOUR (#3539 A8c).
-    ///
-    /// <para><b>What the knob means.</b> <see cref="IAlertEngineSettings.FileGrowthRiseMb"/> is a RATE — megabytes
-    /// per hour — and <see cref="IAlertEngineSettings.FileGrowthLookbackMinutes"/> is the window that rate is
-    /// averaged over. Before this, the stored number was compared against the raw growth inside the window, so
-    /// the same 10,240 meant "10 GB in five minutes" on a store whose operator had shortened the lookback and
-    /// "10 GB in a day" on one who had lengthened it: two knobs, one of which silently rescaled the other by up
-    /// to 288×. Now 10,240 is 10 GB/hr everywhere; a 5-minute window asks for 853 MB inside it, a 24-hour
-    /// window for 240 GB, and both are the same sustained rate.</para>
-    ///
-    /// <para><b>Why the bar is scaled to the CONFIGURED window rather than the rate read off the MEASURED one.</b>
-    /// <see cref="DatabaseFileGrowthInfo.GrowthMbPerHour"/> divides by the width the samples actually span,
-    /// which on a server that started collecting five minutes ago — or just came out of a collection gap — is
-    /// five minutes: one 1 GB autogrowth in that span reads as 12 GB/hr, fires the default bar, and resolves at
-    /// the next sample when the span widens. Holding the growth to <c>rate × configured window</c> instead counts
-    /// unobserved time as no growth, the same conservative reading a single-sample window already gets ("no rise
-    /// observed", not "the whole file appeared"). It also makes the change byte-identical for every store on the
-    /// shipped 60-minute lookback: <c>rate × 60 / 60</c> is the number that was always compared.</para>
+    /// The rise bar in MB over the lookback window, for a threshold in MB per HOUR (#3539).
+    /// <para>Scales to the configured window, not the measured one: right after startup or a collection gap the measured
+    /// span is minutes, so one autogrowth would read as a huge rate and fire. Unobserved time counts as no growth.</para>
     /// </summary>
     public static double FileGrowthRiseBarMb(int riseMbPerHour, int lookbackMinutes) =>
         /* Product first, one division: the product of two ints is exact in a double for any value the knobs'
@@ -400,17 +342,10 @@ public static class AlertContextBuilders
         (double)riseMbPerHour * Math.Max(1, lookbackMinutes) / 60.0;
 
     /// <summary>
-    /// #2349: the files breaching either gate, worst first. Both gates are applied HERE rather than in the
-    /// engine so the render path, the observation path and the decision can never disagree about which files
-    /// are involved.
-    ///
-    /// <para>The rise gate compares the growth inside the window against <see cref="FileGrowthRiseBarMb"/> — the
-    /// MB-per-hour threshold scaled to the window it is averaged over (#3539 A8c), so the same rate gives the
-    /// same verdict whatever the lookback is set to.</para>
-    ///
-    /// <para>Ordered by how much of its volume the file occupies, because that is the one number that says how
-    /// close this is to becoming a <c>Volume Free Space</c> page — a 40 GB rise on a 4 TB volume is less urgent
-    /// than a 10 GB file that is now 80% of a small one.</para>
+    /// #2349: the files breaching either gate, worst first. Both gates are applied here so the render path, the observation path
+    /// and the decision agree on which files are involved. The rise gate compares window growth against
+    /// <see cref="FileGrowthRiseBarMb"/> (#3539 A8c). Ordered by share of the volume the file occupies, the number closest to a
+    /// <c>Volume Free Space</c> page.
     /// </summary>
     public static List<DatabaseFileGrowthInfo> GetBreachedFiles(
         IReadOnlyList<DatabaseFileGrowthInfo>? files, int riseMbPerHour, int volumePercent, int lookbackMinutes) =>
@@ -439,11 +374,9 @@ public static class AlertContextBuilders
         return breached;
     }
 
-    /// <summary>The RISE gate on its own: grew at least <see cref="FileGrowthRiseBarMb"/> — the MB-per-hour
-    /// threshold scaled to the configured window (#3539 A8c) — inside the lookback window. Zero disables it.
-    /// Split out of <see cref="GetBreachedFiles"/> at #3636 because the engine's once-per-observation guard
-    /// applies to THIS gate only, and it has to ask the same question the breach list asked rather than a
-    /// re-typed copy of it.</summary>
+    /// <summary>The RISE gate on its own: grew at least <see cref="FileGrowthRiseBarMb"/> (#3539 A8c) inside the lookback
+    /// window. Zero disables it. Split out of <see cref="GetBreachedFiles"/> (#3636) because the engine's once-per-observation
+    /// guard applies to this gate only.</summary>
     public static bool BreachesRiseGate(DatabaseFileGrowthInfo f, int riseMbPerHour, int lookbackMinutes) =>
         riseMbPerHour > 0 && f.GrowthMb >= FileGrowthRiseBarMb(riseMbPerHour, lookbackMinutes);
 
@@ -509,14 +442,9 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// #5644 W1/W2: THE set of blocking events a blocking alert is made of, so the alert's value and its detail
-    /// cannot disagree. Excluded databases drop their rows, the reports of one wait collapse to one row carrying
-    /// the longest wait time (<see cref="BlockingWaits"/>), and the count is XE-preferred as Lite's overview has
-    /// always been: the blocked-process-report waits when there are any, else the DMV-snapshot waits. "When there
-    /// are any" is judged on the rows BEFORE the excluded-database filter, so XE reports that exist only in
-    /// excluded databases yield an empty set rather than a fall back to DMV waits. The alert
-    /// value is this set's <c>Count</c>; the card's "Blocking chain (xN)" groups are drawn from the same list, so
-    /// the chain counts add up to the value.
+    /// #5644: the blocking events an alert is made of, so its value and detail agree. One row per wait
+    /// (<see cref="BlockingWaits"/>), XE reports preferred over DMV snapshots. XE presence is judged before the
+    /// excluded-database filter, so XE reports only in excluded databases give an empty set, not a DMV fallback.
     /// </summary>
     public static IReadOnlyList<BlockedProcessAlertRow> BlockingWaitRows(
         IReadOnlyList<BlockedProcessAlertRow>? events, IReadOnlyList<string> excludedDatabases)
@@ -671,14 +599,12 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// True when EVERY process in the deadlock graph ran in an excluded database (case-insensitive
-    /// on the graph's <c>currentdbname</c>) — a deadlock touching any non-excluded database still
-    /// alerts. Unparseable or database-less graphs are never excluded. Public because the alert
-    /// loop's count filter uses it too, not just <see cref="BuildDeadlockContext"/>.
+    /// True when every process in the deadlock graph ran in an excluded database (case-insensitive on <c>currentdbname</c>).
+    /// Unparseable or database-less graphs are never excluded. Public because the alert loop's count filter uses it too.
     /// </summary>
     public static bool IsDeadlockExcluded(DeadlockAlertRow row, IReadOnlyList<string> excludedDatabases)
     {
-        return PerformanceMonitor.Common.DeadlockGraphDatabases.AllInExcluded(row.DeadlockGraphXml, excludedDatabases);
+        return row.IsInExcluded(excludedDatabases);
     }
     public static AlertContext? BuildPoisonWaitContext(List<PoisonWaitDelta> triggeredWaits)
     {
@@ -711,18 +637,10 @@ public static class AlertContextBuilders
     public const int RunnableQueueCpuSampleLookbackMinutes = 15;
 
     /// <summary>
-    /// The Runnable Queue card's CPU item (#5641): CPU percent for the same minutes the queue average covers.
-    /// A queue of runnable tasks is a CPU symptom, so the first question on the page is whether the cores are
-    /// actually pinned. Built from the CPU samples the engine already holds on its snapshot (no read of its own):
-    /// the samples at or after <c>nowUtc - windowMinutes</c> and not after <c>nowUtc</c>, reported as an average and
-    /// a peak with the sample count. When the window holds no sample the item falls back to the snapshot's single
-    /// newest reading and says so in its heading, because a number from another minute must not read as this
-    /// window's. Returns null when there is no CPU reading at all (the card then simply has no CPU item).
-    /// <para>Round 2 of #5709: the window is clamped to <see cref="RunnableQueueCpuSampleLookbackMinutes"/> (15), the
-    /// lookback both stores read the CPU samples with, because the queue's span reaches 20 minutes at the Low-Impact
-    /// preset and up to 60 at a slower cadence while the samples never reach back that far. The heading names the
-    /// window the samples actually cover, so a longer queue span cannot claim a longer CPU window than the data
-    /// holds.</para>
+    /// The Runnable Queue card's CPU item (#5641), from samples in <c>[nowUtc - windowMinutes, nowUtc]</c>. With no
+    /// sample it falls back to the newest reading and says so in the heading. Null when there is no CPU reading.
+    /// <para>The window is clamped to <see cref="RunnableQueueCpuSampleLookbackMinutes"/>, the lookback the stores
+    /// read, so the heading never claims more than the data holds (#5709).</para>
     /// </summary>
     public static AlertDetailItem? BuildRunnableQueueCpuItem(
         IReadOnlyList<AlertCpuSample>? recentSamples,
@@ -779,11 +697,8 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// The Client Timeouts card's detail items (#5640): the reading (rate, exact count, minutes covered, and the estimate line only
-    /// when the mute proportion changed the count), then the top statements, databases and client applications. Those three lists
-    /// cover the samples inside the finding's covered span (round 2 of #5714, L6); when the span kept no samples they are the
-    /// lookback's, the headings say "in the last N minutes", and the database and application lines carry the label "Recent ..." so
-    /// the mute dialogs pre-fill nothing from an hour-old list.
+    /// The Client Timeouts card's detail items (#5640, #5714). When the covered span kept no samples, the lists are the
+    /// lookback's and database and application lines are labelled "Recent ..." so mute dialogs pre-fill nothing stale.
     /// </summary>
     public static IReadOnlyList<AlertDetailItem> BuildClientTimeoutItems(
         AttentionEvaluator.Finding finding, AttentionWindow window)
@@ -912,14 +827,9 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// The Runnable Queue card's top-request items (#5641): the heaviest requests in the newest query snapshot,
-    /// ranked by CPU time (then elapsed time) because the alert is about CPU queueing. Takes the rows an
-    /// unfiltered, threshold-zero <c>GetLongRunningQueriesAsync</c> read returned, which is exactly the surface the
-    /// High CPU card's maintenance probe reads; shows at most <see cref="RunnableQueueRequestDisplayCap"/> and
-    /// states the omission as a final item rather than cutting silently. Fields are the Long-Running Query
-    /// card's session fields, so a reader sees the same facts under both alerts. Returns an empty list when the
-    /// snapshot holds no request. <paramref name="readHitCap"/> says the read returned a full page, so the count of
-    /// omitted requests is a floor and the trailer reads "at least N more requests" ("1 more request" for one).
+    /// The Runnable Queue card's top requests (#5641), by CPU then elapsed time. Takes an unfiltered, threshold-zero
+    /// <c>GetLongRunningQueriesAsync</c> read. <paramref name="readHitCap"/> means the read filled its page, so the
+    /// omitted count is a floor ("at least N more").
     /// </summary>
     public static IReadOnlyList<AlertDetailItem> BuildRunnableQueueRequestItems(IReadOnlyList<LongRunningQueryInfo> sessions, bool readHitCap = false)
     {
@@ -972,26 +882,16 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// The Long-Running Query card's render budget: sessions shown per card. A display cap, NOT an
-    /// observation cap (#2362 keeps the fingerprint observation list uncapped) — named because two
-    /// call sites have to agree on it: <see cref="BuildLongRunningQueryContext"/> renders this many,
-    /// and the engine resolves Agent-job names (#3497) for exactly the same subset, so a name is never
-    /// fetched for a session the card will not show.
+    /// The Long-Running Query card's render budget: sessions shown per card. A display cap, not an observation cap (#2362). Two
+    /// call sites share it: <see cref="BuildLongRunningQueryContext"/> renders this many, and the engine resolves Agent-job names
+    /// (#3497) for the same subset.
     /// </summary>
     public const int LongRunningQueryDisplayCap = 3;
 
     /// <summary>
-    /// <paramref name="agentJobNames"/> is #3497's annotation input — <b>annotation, never
-    /// suppression</b>: the same sessions render, the same incidents are fingerprinted, every card
-    /// still fires; a session whose <c>program_name</c> carries the SQLAgent job-step form merely
-    /// gains one field naming the job, because "that is the maintenance job, running as scheduled,
-    /// merely long" should not have to be reconstructed from the statement shape and the hour, twelve
-    /// times a night. NULL (the default, and every pre-#3497 caller) renders the card byte-identically
-    /// to before — no resolution was attempted, so nothing is claimed. NON-null says a resolution ran:
-    /// a parsed Agent session whose key the map lacks (msdb denied, lookup failed, job deleted) renders
-    /// the UNRESOLVED form, still stating the fact the parse alone establishes and carrying the raw
-    /// job-id marker so the operator can match it against the Program field's hex by eye. The
-    /// annotation states what IS, never a verdict.
+    /// <paramref name="agentJobNames"/> (#3497) only annotates, never suppresses. Null means no job resolution was
+    /// attempted. A non-null map lacking a session's key (msdb denied, lookup failed, job deleted) renders the
+    /// unresolved form with the raw job id.
     /// </summary>
     public static AlertContext? BuildLongRunningQueryContext(
         string serverName, List<LongRunningQueryInfo> queries,
@@ -1101,25 +1001,12 @@ public static class AlertContextBuilders
     public const string LongRunningQueryExcludedByLoginLabel = "Excluded By Login";
 
     /// <summary>
-    /// The Long-Running Query card's OPT-OUT KNOB item (#3653 A5, ruling Q5): how many over-threshold sessions
-    /// the <see cref="LongRunningQueryExclusions"/> knob removed from this evaluation, split by the arm that
-    /// removed them, and the entries that did it. Appended by the engine after the session items, and only when
-    /// the knob is set — it is set by default (the seeded job-step prefix and the two NT AUTHORITY logins), so
-    /// the item is absent only for an operator who cleared both lists, to whom "Excluded Count: 0" on every
-    /// card would be a line about nothing.
-    ///
-    /// <para>Why the count is on the card at all: the knob's only effect is a page NOT arriving, and a setting
-    /// whose effect is an absence is one an operator cannot verify from the outside. The count is the knob's
-    /// receipt — "I removed 4 sessions before deciding this" — which is also how an entry that is too broad
-    /// shows itself (a count that equals the whole snapshot). The SPLIT says which default did the work: a
-    /// fleet whose login arm removes seventy sessions and whose prefix arm removes none has learned something
-    /// about its background. The counts are SESSIONS, not snapshot rows, and a session matching both arms is
-    /// counted once, under the program prefix. The entries are listed so the card is self-describing to
-    /// whoever reads it in six months without the Settings window open.</para>
+    /// The Long-Running Query card's opt-out knob item (#3653): sessions <see cref="LongRunningQueryExclusions"/>
+    /// removed, split by arm. Counts are sessions, and one matching both arms counts under the program prefix.
     /// </summary>
     /// <param name="exclusions">The knob as the engine applied it (normalised).</param>
-    /// <param name="excludedByProgramPrefix">The read's count of sessions the program-prefix arm removed (including any that also matched a login).</param>
-    /// <param name="excludedByLogin">The read's count of sessions the login arm removed and the program arm did not.</param>
+    /// <param name="excludedByProgramPrefix">Sessions the program-prefix arm removed, including ones also matching a login.</param>
+    /// <param name="excludedByLogin">Sessions only the login arm removed.</param>
     public static AlertDetailItem BuildLongRunningQueryExclusionItem(LongRunningQueryExclusions exclusions, int excludedByProgramPrefix, int excludedByLogin)
     {
         if (exclusions is null) throw new ArgumentNullException(nameof(exclusions));
@@ -1157,32 +1044,12 @@ public static class AlertContextBuilders
     public const string LongRunningQueryExcludedByDatabaseLabel = "Excluded By Database";
 
     /// <summary>
-    /// The Long-Running Query card's EXCLUDED-DATABASES item (#3742): how many over-threshold sessions the shared
-    /// <c>excludedDatabases</c> list removed from this evaluation ahead of the row cap, and the databases that
-    /// did it. Appended by the engine after the sessions and after the knob's own item, and only when the list is
-    /// SET — it is empty by default on both SKUs, so a fresh install's card is byte-identical to the pre-#3742
-    /// one; an operator who has named a database gets the receipt on every card, including a "0", exactly as the
-    /// knob's item reads 0/0/0 on a sweep where it removed nothing.
-    ///
-    /// <para>Why this is its own item and not three more fields on the knob's: the two settings are different
-    /// instruments with different owners. The knob names programs and principals, ships seeded, and is the
-    /// Long-Running Query alert's alone; <c>excludedDatabases</c> is the blunt, empty-by-default list the
-    /// blocking and deadlock arms also honour. The knob item's heading says "excluded by the opt-out knob" and
-    /// its <c>Excluded Count</c> has always been the knob's two arms; folding a database count into it would
-    /// make that heading false and that count ambiguous. The count here is SESSIONS the database list removed
-    /// that neither knob arm had already removed (the read counts the database arm last), so this item's number
-    /// and the knob item's sum to the sessions the page does not show.</para>
-    ///
-    /// <para>Why the count is on the card at all is #3742's whole finding: before it, the list was applied after
-    /// the cap, so an excluded reporting database whose ETL held the five longest sessions consumed the page and
-    /// the alert came back short or empty — and NOTHING on the card said so. Now the rows are removed ahead of
-    /// the cap AND the card states how many, so a page of two with "Excluded By Database: 6" beside it is a
-    /// page an operator can read. ANNOTATION, NEVER SUPPRESSION, like the knob's item: the fire is decided
-    /// before this exists and it can only add a line.</para>
+    /// The Long-Running Query card's excluded-databases item (#3742): sessions the shared <c>excludedDatabases</c> list
+    /// removed ahead of the row cap that no knob arm had removed, so the two items' counts add up.
+    /// <para>Shown so an alert left short or empty by this list says so. Annotation only, the fire is already decided.</para>
     /// </summary>
-    /// <param name="excludedDatabases">The shared list as the engine holds it (the settings value, not re-normalised —
-    /// the card lists what the operator typed).</param>
-    /// <param name="excludedByDatabase">The read's count of sessions the database list removed and neither knob arm did.</param>
+    /// <param name="excludedDatabases">The shared list as the operator typed it.</param>
+    /// <param name="excludedByDatabase">Sessions the database list removed and neither knob arm did.</param>
     public static AlertDetailItem BuildLongRunningQueryExcludedDatabasesItem(IReadOnlyList<string> excludedDatabases, int excludedByDatabase)
     {
         if (excludedDatabases is null) throw new ArgumentNullException(nameof(excludedDatabases));
@@ -1205,23 +1072,17 @@ public static class AlertContextBuilders
     /* ---------------- High CPU: the active-maintenance annotation (#3495) ---------------- */
 
     /// <summary>
-    /// How many maintenance sessions the High CPU card names before stating an omission instead of
-    /// growing without bound — the same budget the Long-Running Query card gives its own sessions
-    /// (<see cref="BuildLongRunningQueryContext"/> shows three), because both caps answer the same
-    /// question: how many lines help a reader before they stop reading. Never a silent cut: sessions
-    /// past the cap are counted on a stated-omission line, the #3494 discipline.
+    /// How many maintenance sessions the High CPU card names before stating an omission, the same budget as the Long-Running
+    /// Query card (<see cref="BuildLongRunningQueryContext"/>). Sessions past the cap are counted on a stated-omission line
+    /// (#3494).
     /// </summary>
     public const int ActiveMaintenanceMaxLines = 3;
 
     /// <summary>
-    /// The statement heads that read as system maintenance on a CPU card (#3495's BACKUP DATABASE /
-    /// RESTORE, plus ALTER INDEX — the issue's "plausibly, same shape": an online rebuild burns the SQL
-    /// CPU share exactly the way backup compression does). Matched against the TRIMMED head of the
-    /// captured statement text, case-insensitively, and deliberately NOT as a contains-anywhere search:
-    /// a head match can miss a maintenance statement buried mid-batch, which costs the card its
-    /// annotation and nothing else, while a contains match can NAME maintenance on a card where none
-    /// runs (someone's dynamic-SQL builder mentioning BACKUP DATABASE in a literal) — and an annotation
-    /// whose whole value is being trustworthy must fail toward silence.
+    /// The statement heads that read as system maintenance on a CPU card (#3495's BACKUP DATABASE / RESTORE, plus ALTER INDEX,
+    /// whose online rebuild burns CPU like backup compression). Matched against the trimmed head of the statement text,
+    /// case-insensitively, and not as contains-anywhere: a head match can miss a statement buried mid-batch, which costs only the
+    /// annotation, while a contains match could name maintenance where none runs (a literal mentioning BACKUP DATABASE).
     /// </summary>
     public static readonly IReadOnlyList<string> MaintenanceStatementHeads = new[]
     {
@@ -1251,24 +1112,9 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// #3495's one-line form, appended to the High CPU card's detail text when the fire-time
-    /// active-session snapshot holds system maintenance:
-    /// <c>Active maintenance: BACKUP DATABASE (RdsAdminService), 17m 3s elapsed, ASYNC_IO_COMPLETION</c>
-    /// — program name, elapsed, wait, straight off the session row. One line per concurrent maintenance
-    /// session in the input's own order (the read returns elapsed DESC, so the longest-running — the
-    /// likeliest pin — leads), capped at <see cref="ActiveMaintenanceMaxLines"/> with the omission
-    /// stated.
-    ///
-    /// <para><b>Annotation, never suppression</b> — the #3495 contract, spelled here because this is
-    /// the function that could most easily drift into judging: the tiers stay where they are, the page
-    /// still fires, and the line states what IS (session kind, program, elapsed, wait) and never a
-    /// verdict. A backup pinning CPU at 04:30 with the store idle is routine; the same pin at 14:30
-    /// under checkout load is a capacity finding with a named cause — that judgment belongs to the
-    /// reader, and suppressing or down-tiering CPU alerts during backups would blind exactly the case
-    /// where the overlap matters.</para>
-    ///
-    /// <para>Returns "" when no maintenance session is present, which is the regression pin: the
-    /// caller string-appends this, so an empty answer leaves the card BYTE-identical to today.</para>
+    /// #3495: one line per system maintenance session for the High CPU card, capped at
+    /// <see cref="ActiveMaintenanceMaxLines"/>. Annotation only: down-tiering CPU alerts during backups would blind the
+    /// case where the overlap matters. Returns "" with no maintenance session, leaving the card unchanged.
     /// </summary>
     public static string BuildActiveMaintenanceDetail(IReadOnlyList<LongRunningQueryInfo> activeSessions)
     {
@@ -1304,6 +1150,38 @@ public static class AlertContextBuilders
         return sb.ToString();
     }
 
+    /// <summary>How many volumes or databases a Volume Free Space or Version Store (PVS) card lists.</summary>
+    public const int CapacityCardItems = 5;
+
+    private const string VolumeHeadingEnd = "% Free";
+    private const string PvsHeadingEnd = "% of database";
+
+    /// <summary>True when the card listed as many volumes or databases as it can, so more may have been breached. The
+    /// per-incident items a card also carries are not counted.</summary>
+    public static bool CapacityCardWasFull(IReadOnlyList<string> headings) =>
+        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal))
+            >= CapacityCardItems;
+
+    /// <summary>The percent a capacity card's heading shows for <paramref name="name"/> (<c>"E:\: 6% Free"</c>,
+    /// <c>"sales: PVS 40% of database"</c>).</summary>
+    public static bool TryReadHeadingPercent(IReadOnlyList<string> headings, string name, out double percent)
+    {
+        percent = 0;
+        var lead = name + ": ";
+        foreach (var heading in headings)
+        {
+            if (!heading.StartsWith(lead, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var digits = new string(heading.Skip(lead.Length).SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
+            return double.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out percent);
+        }
+
+        return false;
+    }
+
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
        disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
     public static List<VolumeFreeSpaceInfo> GetBreachedVolumes(List<VolumeFreeSpaceInfo> volumes, double thresholdPercent, double thresholdGb)
@@ -1331,13 +1209,13 @@ public static class AlertContextBuilders
         if (volumes.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = volumes.GetRange(0, Math.Min(5, volumes.Count));
+        var shown = volumes.GetRange(0, Math.Min(CapacityCardItems, volumes.Count));
         foreach (var v in shown)
         {
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
-                Heading = $"{v.MountPoint}: {v.FreePercent:F0}% Free",
+                Heading = $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
                 Fields = new()
                 {
                     ("Free Space", $"{v.FreeGb:F1} GB"),
@@ -1391,7 +1269,7 @@ public static class AlertContextBuilders
         if (databases.Count == 0) return null;
 
         var context = new AlertContext();
-        var shown = databases.GetRange(0, Math.Min(5, databases.Count));
+        var shown = databases.GetRange(0, Math.Min(CapacityCardItems, databases.Count));
         foreach (var d in shown)
         {
             var fields = new List<(string, string)>
@@ -1414,7 +1292,7 @@ public static class AlertContextBuilders
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = PvsPressureIncident(serverName, d)?.DedupKey, /* #10433 */
-                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}% of database",
+                Heading = $"{d.DatabaseName}: PVS {d.PvsPercent:F0}{PvsHeadingEnd}",
                 Fields = fields
             });
         }
@@ -1461,9 +1339,9 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// The count of tempdb files that cannot grow (growth turned off, or already at the ceiling), and "no data file can grow" when that
-    /// is true of every data file (#8882). Null when there is nothing to say: no such file, or, with
-    /// <paramref name="onlyWhenNoDataFileCanGrow"/>, when at least one data file can still grow.
+    /// The count of tempdb files that cannot grow (growth off, or at the ceiling), and "no data file can grow" when that is true
+    /// of every data file (#8882). Null when there is nothing to say: no such file, or, with
+    /// <paramref name="onlyWhenNoDataFileCanGrow"/>, when a data file can still grow.
     /// </summary>
     public static AlertDetailItem? BuildTempDbCannotGrowItem(TempDbGrowthFitResult result, bool onlyWhenNoDataFileCanGrow)
     {
@@ -1668,21 +1546,12 @@ public static class AlertContextBuilders
     public const string BlockingWaitFiredByLabel = "Fired By";
 
     /// <summary>
-    /// The Blocking Wait Time fire's GATE item (#3653 A5, ruling Q4): the arm that admitted this delivery and
-    /// the numbers it was judged on, prepended by the engine ahead of the blocked-process detail. The
-    /// blocked-process rows are the count gate's evidence and may be absent altogether for a DMV-only
-    /// episode; this item is the wait gate's own evidence and is present on every fire from that arm.
-    ///
-    /// <para><c>Fired By</c> carries the machine token (<c>AlertEngine.BlockingWaitFiredBySingleSnapshot</c>
-    /// / <c>BlockingWaitFiredByConsecutive</c>) rather than prose, because its reader is as likely to be a
-    /// tool as a person: a Slack card renders it as-is and still reads, and <c>get_alert_history</c> hands it
-    /// through <c>context_json</c> untouched. The single-snapshot bar is stated beside the configured one so a
-    /// reader can see WHY a one-snapshot page was admitted without knowing the multiplier — the same reason
-    /// the tempdb item states its denominator.</para>
+    /// The Blocking Wait Time fire's gate item (#3653): the arm that admitted the delivery and its numbers.
+    /// <para><c>Fired By</c> carries the machine token because <c>get_alert_history</c> passes it to tools.</para>
     /// </summary>
     /// <param name="current">The fresh snapshot the fire was judged on.</param>
     /// <param name="thresholdSeconds">The configured <c>BlockingWaitSecondsThreshold</c>.</param>
-    /// <param name="firedBy">The arm token — see the engine's two <c>BlockingWaitFiredBy*</c> members.</param>
+    /// <param name="firedBy">The arm token, see the engine's <c>BlockingWaitFiredBy*</c> members.</param>
     public static AlertDetailItem BuildBlockingWaitGateItem(CurrentBlockingWaitResult current, int thresholdSeconds, string firedBy)
     {
         if (current is null) throw new ArgumentNullException(nameof(current));
@@ -1738,23 +1607,15 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// The failed-Agent-job context: one item per failure in the lookback window, capped at five.
+    /// The failed-Agent-job context: one item per failure in the lookback window, capped.
     /// </summary>
     /// <param name="windowEndUtc">
-    /// The instant the window was read, in UTC, and <paramref name="lookbackMinutes"/> its length — together
-    /// the <see cref="FailureWindowHeading"/> item.
-    /// <para><b>Why the body states its own window.</b> The list is whatever the caller passes, and the body
-    /// declares the window it covers so a reader can tell "this failed again" from "this is the same failure in
-    /// a later window". The engine narrows the list to the failures that ENDED after its failed-job watermark
-    /// (#10162), which holds the instant the newest reported failure ended (the run start when no duration
-    /// came back). A run that started before that instant and failed after it is therefore new and listed.
-    /// With no watermark the list is the whole lookback. <c>sysjobhistory.instance_id</c> is the append cursor
-    /// that would make a cursored body exact; the watermark is not it, and two failures that end in the same
-    /// second as the watermark are not told apart.</para>
-    /// <para>Null omits the item, for a caller with no clock — the window is a fact about the read, not
-    /// about the rows, so it is stated only when the reader actually supplied it.</para>
+    /// When the window was read (UTC). With <paramref name="lookbackMinutes"/> it forms the
+    /// <see cref="FailureWindowHeading"/> item. Null omits it.
+    /// <para>The engine narrows the list to failures ending after its watermark (#10162). Ties at the same second are
+    /// not told apart.</para>
     /// </param>
-    /// <param name="lookbackMinutes">The window's length in minutes, as configured.</param>
+    /// <param name="lookbackMinutes">The window length in minutes, as configured.</param>
     public static AlertContext? BuildFailedJobContext(
         string serverName, List<FailedJobInfo> jobs,
         Func<IReadOnlyList<AlertIncident>, IReadOnlyList<AlertIncident>>? decorateIncidents = null,
@@ -1818,21 +1679,18 @@ public static class AlertContextBuilders
     public const string FailureWindowToLabel = "To";
 
     /// <summary>
-    /// Flattens an <see cref="AlertContext"/> into the plain-text detail block persisted in alert
-    /// history and rendered in plain-text notification bodies. Null when there is nothing to render.
-    /// <para>The implementation lives in <see cref="AlertDetailText.Flatten"/>, in the Notifications
-    /// project, because the delivery channels there decide whether an alert's prose detail adds anything
-    /// over its structured context by comparing against this exact text — and that project cannot
-    /// reference this one. Kept as the name every fire site already calls.</para>
+    /// Flattens an <see cref="AlertContext"/> into the plain-text detail block persisted in alert history and rendered in
+    /// plain-text notification bodies. Null when there is nothing to render.
+    /// <para>The implementation is <see cref="AlertDetailText.Flatten"/> in the Notifications project, which compares against
+    /// this exact text and cannot reference this project.</para>
     /// </summary>
     public static string? ContextToDetailText(AlertContext? context) =>
         AlertDetailText.Flatten(context);
 
     /// <summary>
-    /// Collapses newlines to spaces, trims, and truncates to <paramref name="maxLength"/> with a
-    /// trailing ellipsis — the single-line preview treatment for query text / job messages. A cut that
-    /// would end on the high half of a surrogate pair ends one character earlier, so the preview never
-    /// carries a lone surrogate (#11625).
+    /// Collapses newlines to spaces, trims, and truncates to <paramref name="maxLength"/> with a trailing ellipsis. A cut that
+    /// would end on the high half of a surrogate pair ends one character earlier, so the preview never carries a lone surrogate
+    /// (#11625).
     /// </summary>
     public static string TruncateText(string text, int maxLength = 300)
     {
@@ -1844,11 +1702,9 @@ public static class AlertContextBuilders
     }
 
     /// <summary>
-    /// <see cref="TruncateText"/> for statement text (#5320): the statement is judged WHOLE by
-    /// <see cref="SensitiveStatements.Text"/> and the result is cut, never the other way round. A judge that sees
-    /// an already-cut statement misses a value whose naming text (a <c>CREATE LOGIN</c> head, a
-    /// <c>PASSWORD =</c> keyword) lies past the cut. A withheld statement reads as
-    /// <see cref="SensitiveStatements.PlaceholderText"/>, which is shorter than any cut.
+    /// <see cref="TruncateText"/> for statement text (#5320): the statement is judged whole by <see cref="SensitiveStatements.Text"/>
+    /// and then cut, because a judge that sees a cut statement misses naming text (a <c>CREATE LOGIN</c> head, a
+    /// <c>PASSWORD =</c> keyword) past the cut. A withheld statement reads as <see cref="SensitiveStatements.PlaceholderText"/>.
     /// </summary>
     public static string TruncateStatement(string text, int maxLength = 300)
     {
@@ -1860,9 +1716,9 @@ public static class AlertContextBuilders
     public const int WaitPileupStatementLength = 150;
 
     /// <summary>
-    /// The Wait Pile-up card's item for one firing wait type (#10153): the counts from the window read, then, when the requests read succeeded and
-    /// still found requests on the wait, the longest elapsed time and the top statements, databases, logins and programs of the snapshot collection matched to the newest judged run.
-    /// A statement goes through <see cref="TruncateStatement"/>, so a sensitive one reads as the placeholder.
+    /// The Wait Pile-up card's item for one firing wait type (#10153): the counts from the window read, then, when the requests
+    /// read succeeded and still found requests on the wait, the longest elapsed time and the top statements, databases, logins and
+    /// programs of the snapshot collection matched to the newest judged run. Statements go through <see cref="TruncateStatement"/>.
     /// </summary>
     public static AlertDetailItem BuildWaitPileupItem(WaitPileupEvaluator.Finding finding, WaitPileupEvaluator.Detail? detail)
     {

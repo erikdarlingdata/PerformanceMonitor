@@ -40,19 +40,9 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// Moves the sweep gate to <paramref name="target"/> concurrent servers (#2170). The gate is built at
-    /// <see cref="SweepGateCeiling"/> and its width is expressed as how many permits are held OUT of
-    /// circulation, so narrowing "absorbs" permits and widening gives them back.
-    ///
-    /// <para>State is the absorbed COUNT plus a desired count, both under <see cref="_gateLock"/>, rather
-    /// than a per-call absorb loop: the first cut had a permit-stealing race (review catch) where a
-    /// still-running narrowing task would immediately re-absorb the permit a later widening had just
-    /// released, pinning the gate below the configured width. At most one absorber runs, and it re-reads
-    /// the desired count under the lock before AND after every wait — so a widening mid-absorb makes the
-    /// absorber hand its permit straight back and retire.</para>
-    ///
-    /// <para>Never blocks the caller and never preempts a running collection: narrowing only takes permits
-    /// as in-flight bodies release them, so the effective width converges within about one sweep.</para>
+    /// Moves the sweep gate to <paramref name="target"/> concurrent servers (#2170). Its width is <see cref="SweepGateCeiling"/>
+    /// less the permits held out: narrowing absorbs them as bodies release, widening gives them back. At most one absorber
+    /// runs, re-reading the desired count under <see cref="_gateLock"/>. Never blocks the caller or preempts a collection.
     /// </summary>
     private void ReconcileSweepGate(SemaphoreSlim gate, int target, CancellationToken stoppingToken)
     {
@@ -92,10 +82,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The single sweep-gate absorber (#2170): takes permits out of circulation until the absorbed count
-    /// reaches the desired count. Re-checks that target around every wait, so a widening that lands while
-    /// it is parked on <see cref="SemaphoreSlim.WaitAsync(CancellationToken)"/> is honored — the permit it
-    /// was granted goes straight back rather than being stolen from the wider gate.
+    /// The single sweep-gate absorber (#2170): takes permits out of circulation until the absorbed count reaches the desired
+    /// count, re-checking the target around every wait so a permit granted after a widening is handed back.
     /// </summary>
     private async Task AbsorbSweepPermitsAsync(SemaphoreSlim gate, CancellationToken stoppingToken)
     {
@@ -147,15 +135,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The #2022 backfill tick: at most one Query Store backfill slice per CONNECTED server per
-    /// interval, sequentially — sequence IS the fleet-wide concurrency bound, so a fleet of slow
-    /// slices stretches the tick instead of stacking connections. Servers are snapshotted under
-    /// the reconcile lock and only their Runtime is carried out of it; a server that disconnects
-    /// mid-tick fails its slice like any other per-server error and is skipped, not fatal.
-    /// Deliberately does NOT touch the per-server CollectionGate: taking it would make backfill
-    /// delay live collection (the sweep skips a held server), which inverts the issue's own
-    /// constraint — a backfill slice is read-only against the monitored server and writes on its
-    /// own store connection, so running beside a live sweep is safe.
+    /// The #2022 backfill tick: at most one Query Store backfill slice per connected server per interval, sequentially.
+    /// Takes no per-server CollectionGate, so backfill never delays live collection.
     /// </summary>
     private async Task RunQueryStoreBackfillLoopAsync(QueryStoreBackfill backfill, List<ServerLoopState> servers, Func<bool> backfillEnabled, CancellationToken stoppingToken)
     {
@@ -277,12 +258,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #2165: per-server gates shared by the tick's Query Store pass and the backfill slice, so the two never
-    /// run heavy QS text extraction against one server at the same time. Keyed by ServerId and never pruned,
-    /// like its <see cref="_backfillSliceSteps"/> sibling — one small object per server ever monitored.
-    ///
-    /// <para>Both loops must resolve the SAME gate instance for a server, which is what makes this one
-    /// dictionary rather than one per loop. Pinned by a test for that reason.</para>
+    /// #2165: per-server gates shared by the tick's Query Store pass and the backfill slice, so heavy QS text extraction never
+    /// overlaps on one server. Both loops must resolve the same instance (pinned by a test).
     /// </summary>
     private readonly ConcurrentDictionary<int, QueryStoreServerGate> _queryStoreGates = new();
 
@@ -291,23 +268,15 @@ public sealed partial class DarlingWorker
     private readonly CollectorFaultStackLog _collectorFaultStacks = new();
 
     /// <summary>
-    /// #2717: one <see cref="DetachedCollectorGate"/> per (server, collector) for every collector fired
-    /// detached from <see cref="RunDueCollectorsAsync"/>'s sequential body other than query_store (which
-    /// keeps its own <see cref="_queryStoreGates"/> because it has a second, orthogonal job — mutual
-    /// exclusion against the separate first-contact backfill loop — that a generic gate does not need to
-    /// solve). Keyed by collector name as well as server id so two DIFFERENT detached collectors on the
-    /// same server never contend for one slot.
+    /// #2717: one <see cref="DetachedCollectorGate"/> per (server, collector) for collectors fired detached from
+    /// <see cref="RunDueCollectorsAsync"/>, except query_store, which keeps <see cref="_queryStoreGates"/> to also exclude backfill.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string CollectorName), DetachedCollectorGate> _detachedCollectorGates = new();
 
     /// <summary>
-    /// #4999: drops every slot in <see cref="_detachedCollectorGates"/> held under this server id, when the server is
-    /// removed from the monitored set. The slots are never pruned otherwise, and the id is the registration's, so a
-    /// server added back has the removed one's id: a slot its removed state's run still holds (going, or queued for
-    /// a permit) would make the new state's first daily run skip, which costs a day. The run that holds the old slot
-    /// keeps the object it took and releases it when it ends, and nothing else refers to it by then. Only this
-    /// server's slots go: another server's run that is still going keeps its slot. A run of the removed state that is
-    /// already past its slot and still going is not stopped, so the added-back server's first run can overlap it once.
+    /// #4999: drops every slot in <see cref="_detachedCollectorGates"/> held under this server id on removal. An added-back server
+    /// reuses the id, and a leftover slot would make its first daily run skip, costing a day. A run already past its slot is not
+    /// stopped, so the new state's first run can overlap it once.
     /// </summary>
     private void ForgetDetachedRunSlots(int serverId)
     {
@@ -321,42 +290,27 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938: the effective interval, in minutes, from which a collector counts as a daily one: it runs detached
-    /// from its server's sequential pass instead of inside it. Applied to the interval the schedule resolves for
-    /// that server (<see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/>), so it covers the
-    /// five on-load collectors' once-a-day recapture, the catalog's 1440-minute collectors, and any collector an
-    /// operator slows to a day or more.
+    /// #4938: the effective interval, in minutes, from which a collector counts as daily and runs detached from its server's
+    /// sequential pass (<see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/>).
     /// </summary>
     internal const int DailyCollectorIntervalMinutes = SweepPressureReport.DailyCollectorIntervalMinutes;
 
     /// <summary>
-    /// #4938: the most detached daily runs that may be going at once across the whole fleet. Each holds a connection
-    /// to its monitored server and one to the store for as long as it runs (index_object_stats took 43 minutes
-    /// across 72 databases in a field case), so the cap is what bounds the load that daily work can add beside the
-    /// sweep. A run over the cap waits for a permit and is never dropped.
-    ///
-    /// <para>#4999: this is the ceiling, and the cap in force is never above it. The store's connection pool bounds
-    /// it too, because a daily run holds a store connection for its whole run: see <see cref="DailyRunCapFor"/>.</para>
+    /// #4938: the most detached daily runs at once across the fleet. Each holds a monitored-server and a store connection for
+    /// its whole run. A run over the cap waits and is never dropped. #4999: the store pool bounds it too, see
+    /// <see cref="DailyRunCapFor"/>.
     /// </summary>
     internal const int MaxConcurrentDailyRuns = 16;
 
     /// <summary>
-    /// #4999: how many connections of the store pool the daily-run cap leaves free for everything that is neither a
-    /// sweep body nor a daily run: the MCP tools, the web viewer's reads and the alert reads each borrow one for the
-    /// length of a query. Eight is a ruled round number, room for a handful of those reads at once, and not a
-    /// measured peak. The point of it is which side waits: a daily run that waits for a permit costs nothing, and
-    /// a read that waits for a connection is a stall someone sees. It is a constant and not a setting, so the cap
-    /// has one rule to explain.
+    /// #4999: store pool connections the daily-run cap leaves for MCP tools, web viewer and alert reads. A ruled round number,
+    /// not a measured peak: a waiting daily run costs nothing, a read waiting for a connection is a visible stall.
     /// </summary>
     internal const int DailyRunPoolReserve = 8;
 
     /// <summary>
-    /// #4999: how many detached daily runs may go at once, given the store connection pool's size and the sweep
-    /// width. Every daily run holds a store connection for its whole run and so does every sweep body, so the runs
-    /// get what the pool has left after the sweep and <see cref="DailyRunPoolReserve"/>: the smaller of
-    /// <see cref="MaxConcurrentDailyRuns"/> and (pool size - sweep width - reserve), and never below one so daily
-    /// collection still happens on a pool that is too small. A pool of 24 and a sweep width of 9 gives 7; a pool of
-    /// 100 gives 16. A null pool size means the pool bounds nothing (pooling is off), so the ceiling applies.
+    /// #4999: how many detached daily runs may go at once: the smaller of <see cref="MaxConcurrentDailyRuns"/> and
+    /// (pool size - sweep width - <see cref="DailyRunPoolReserve"/>), never below one. A null pool size (pooling off) gives the ceiling.
     /// </summary>
     internal static int DailyRunCapFor(int? poolMaxSize, int sweepWidth)
     {
@@ -374,18 +328,9 @@ public sealed partial class DarlingWorker
     internal const int MaxAlertPassBudget = 16;
 
     /// <summary>
-    /// #5479, #10164: how many servers the two per-server alert passes (the self-alert step and the engine pass) evaluate
-    /// at once between them, given the store pool's size and the sweep width. The passes are nothing but store reads, and
-    /// they run beside the sweep bodies and the daily runs, which <see cref="DailyRunCapFor"/> already counts. The reads
-    /// are the alert reads <see cref="DailyRunPoolReserve"/> is documented to cover, so the passes always leave half of
-    /// the reserve to the web viewer's and the MCP tools' reads and take only the pool headroom beyond what is already
-    /// spoken for: the pool, less the sweep width, less the daily-run cap, less half the reserve. That is never below
-    /// half the reserve (4, the width before #10164), never above <see cref="MaxAlertPassBudget"/> and never above the
-    /// sweep width. Fixed at 4, the passes ran a 69-server fleet 2 at a time and overran their 30 s cadence on every pass.
-    /// A pool of 24 with a sweep width of 9 has a daily-run cap of 7 and a budget of 4, unchanged. A pool of 100 with a
-    /// sweep width of 16 has a daily-run cap of 16 and a budget of 16. A pool of 24 with a sweep width of 16 has a
-    /// daily-run cap of 1 and only 3 of headroom, so the budget floors at 4: 21 of 24 held, with 3 left. A null pool
-    /// size (pooling off) bounds nothing, so the width is the sweep width capped at 4, as before.
+    /// #5479, #10164: how many servers the self-alert step and engine pass evaluate at once between them. Pool - sweep width -
+    /// daily-run cap (<see cref="DailyRunCapFor"/>) - half of <see cref="DailyRunPoolReserve"/>, floored at that half, capped at
+    /// <see cref="MaxAlertPassBudget"/> and the sweep width. A null pool size (pooling off) gives the sweep width capped at the floor.
     /// </summary>
     internal static int SelfAlertPassWidthFor(int? poolMaxSize, int sweepWidth)
     {
@@ -401,12 +346,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5642: how many servers the engine's alert reads (and the pileup finding) run at once. The self-alert step and the
-    /// engine pass are two single-flight passes that can overlap when an engine pass outlasts a cadence, so they split
-    /// the <see cref="SelfAlertPassWidthFor"/> budget instead of each taking all of it: the engine pass takes half
-    /// (at least one), <see cref="SelfAlertStepWidthFor"/> takes the rest. A budget of 4 is 2 and 2, and a budget of 16
-    /// is 8 and 8, so the web viewer's and the MCP tools' half of the reserve stays free. The one exception is a sweep
-    /// width of 1: the budget is 1, both widths floor to 1, and the two passes hold 2 connections.
+    /// #5642: how many servers the engine's alert reads (and the pileup finding) run at once. The two single-flight passes
+    /// overlap when an engine pass outlasts a cadence, so they split the <see cref="SelfAlertPassWidthFor"/> budget: this takes
+    /// half (at least one), <see cref="SelfAlertStepWidthFor"/> the rest.
     /// </summary>
     internal static int AlertEnginePassWidthFor(int? poolMaxSize, int sweepWidth) =>
         Math.Max(1, SelfAlertPassWidthFor(poolMaxSize, sweepWidth) / 2);
@@ -417,10 +359,8 @@ public sealed partial class DarlingWorker
         Math.Max(1, SelfAlertPassWidthFor(poolMaxSize, sweepWidth) - AlertEnginePassWidthFor(poolMaxSize, sweepWidth));
 
     /// <summary>
-    /// #4999: the largest number of connections the store's data source will hold open, read from the connection
-    /// string the data source was built with, so it is the operator's <c>Maximum Pool Size</c> and not the managed
-    /// default. A string that names none gets Npgsql's own default (100). Null when the data source is null or
-    /// pooling is off, which leaves the pool bounding nothing.
+    /// #4999: the most connections the store's data source will hold open, read from its connection string (the operator's
+    /// <c>Maximum Pool Size</c>, else Npgsql's default). Null when the data source is null or pooling is off.
     /// </summary>
     internal static int? StorePoolMaxSize(NpgsqlDataSource? dataSource)
     {
@@ -441,12 +381,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938, #4999: the permits behind the daily-run cap. An instance field and a limiter of its own, never a
-    /// waiting mode on <see cref="DetachedCollectorGate"/>, whose try-only contract is what makes a held
-    /// single-flight slot mean "skip this tick". A daily run takes its (server, collector) slot first and waits
-    /// here second, so a run that is still queued for a permit counts as unfinished and the next tick skips. It
-    /// starts at <see cref="MaxConcurrentDailyRuns"/> and <see cref="ApplyDailyRunCap"/> moves it to the cap the
-    /// store pool allows once the collection loop knows both.
+    /// #4938, #4999: the permits behind the daily-run cap. A limiter of its own because <see cref="DetachedCollectorGate"/> is
+    /// try-only (a held slot means skip this tick). A daily run takes its (server, collector) slot first and waits here second.
+    /// <see cref="ApplyDailyRunCap"/> sets the cap the store pool allows.
     /// </summary>
     private readonly DailyRunLimiter _dailyRunPermits = new(MaxConcurrentDailyRuns);
 
@@ -463,10 +400,8 @@ public sealed partial class DarlingWorker
     private bool _dailyRunCapLogged;
 
     /// <summary>
-    /// #4999: sets the daily-run cap from the store pool and the sweep width (<see cref="DailyRunCapFor"/>) and
-    /// logs the effective cap, once at start and again each time it changes. Called when the collection loop
-    /// starts and every time the sweep width moves, so the cap follows the knob. Runs already going keep their
-    /// permits when the cap narrows, and a widening starts the runs that were waiting.
+    /// #4999: sets the daily-run cap from the store pool and sweep width (<see cref="DailyRunCapFor"/>) and logs the effective cap
+    /// at start and on each change. Runs already going keep their permits when the cap narrows, and a widening starts the waiting runs.
     /// </summary>
     internal void ApplyDailyRunCap(int? poolMaxSize, int sweepWidth)
     {
@@ -486,10 +421,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938, #4999: the detached runs that have not finished, so a shutdown can wait for them the way it waits for
-    /// the per-server bodies. They used to run inside those bodies and so inside that wait; detached, nothing else
-    /// holds on to them. That is every daily run and, since #4999, the four collectors detached by name. A run
-    /// removes itself when it ends.
+    /// #4938, #4999: the detached runs that have not finished, so a shutdown can wait for them as it does for the per-server
+    /// bodies. A run removes itself when it ends.
     /// </summary>
     private readonly ConcurrentDictionary<Task, byte> _detachedRuns = new();
 
@@ -497,23 +430,15 @@ public sealed partial class DarlingWorker
     internal IReadOnlyCollection<Task> InFlightDetachedRuns => _detachedRuns.Keys.ToArray();
 
     /// <summary>
-    /// #4999: the detached runs that are executing right now, one per (server, collector), which the hang watchdog
-    /// (<see cref="WatchDailyRuns"/>) reads each sweep tick: the daily runs, and the four runs detached by name
-    /// (query_store, plan_correction, pg_wait_sampling, schema_objects). A daily run is added once it holds its permit, so a run that
-    /// is only waiting for one is never in it: queue time is capacity pressure, not a hang, the same split the
-    /// sweep watchdog makes (<see cref="ClassifySweepEpisode"/>). A run detached by name takes no permit and is added
-    /// as it starts executing. One run per key holds because every run is added AFTER the single-flight gate that
-    /// keeps its collector to one run per server, and is removed BEFORE that gate is released: query_store's
-    /// per-server <see cref="QueryStoreServerGate"/>, the <see cref="DetachedCollectorGate"/> of plan_correction,
-    /// pg_wait_sampling and every daily run. A second run that comes due while the first is going is skipped at
-    /// the gate, before it is watched.
+    /// #4999: the detached runs executing now, one per (server, collector), read by <see cref="WatchDailyRuns"/> each sweep tick.
+    /// A daily run is added once it holds its permit, so queue time never counts as a hang (<see cref="ClassifySweepEpisode"/>).
+    /// Added after the single-flight gate and removed before it releases.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string CollectorName), DailyRunWatch> _dailyRunWatches = new();
 
     /// <summary>
-    /// #4999: starts watching one detached run that is now executing: a daily run that has just taken its permit
-    /// (<paramref name="holdsPermit"/>), or a run detached by name, which takes none. Dispose the result when the
-    /// run ends and the run is no longer watched.
+    /// #4999: starts watching one detached run that is now executing: a daily run that just took its permit
+    /// (<paramref name="holdsPermit"/>), or a run detached by name, which takes none. Dispose the result when the run ends.
     /// </summary>
     private DailyRunWatch BeginDailyRunWatch(string serverName, int serverId, string collectorName, bool holdsPermit)
     {
@@ -551,29 +476,16 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4999: seconds a detached run may execute before the hang watchdog (<see cref="WatchDailyRuns"/>) reports
-    /// it: 15 minutes, for a daily run and for each of the four runs detached by name alike. It is its own number
-    /// and not <see cref="SweepWatchdogSeconds"/>'s 60 s, because a detached run is the slow end of the catalog and a
-    /// minute is not a stall there. database_config reads every database on its server, so on a server with many
-    /// databases a healthy daily run takes minutes, and a 60 s line warned once a day, on every such server, for no
-    /// fault; query_store takes 100 to 230 s on a healthy server, so at 60 s it would have warned on every run, which
-    /// is why the four detached by name were first left out and are watched now that the line is 15 minutes. A
-    /// command deadline cannot be the measure either: a run issues many commands (database_config issues a set per
-    /// database), each bounded by its own deadline, so no single deadline bounds a whole run. A run still going after
-    /// 15 minutes is long enough past a healthy one to be worth saying so, and while it goes its server's next run
-    /// of that collector is skipped, and a daily run also keeps one of the daily-run permits. The sweep keeps its own
-    /// 60 s for its own work.
+    /// #4999: seconds a detached run may execute before <see cref="WatchDailyRuns"/> reports it. Longer than
+    /// <see cref="SweepWatchdogSeconds"/> because detached runs are the slow end of the catalog (database_config, query_store).
+    /// No command deadline can measure it: a run issues many commands, each with its own deadline.
     /// </summary>
     internal const int DailyRunWatchdogSeconds = 15 * 60;
 
     /// <summary>
-    /// #4999: the hang watchdog for detached runs, called once per sweep tick with the current time: the daily
-    /// runs and the four runs detached by name (query_store, plan_correction, pg_wait_sampling, schema_objects). A run that has
-    /// been executing for <see cref="DailyRunWatchdogSeconds"/> or more gets ONE Warning that names its server and
-    /// collector, the same action the sweep watchdog takes for a body that has not finished
-    /// (<see cref="ClassifySweepEpisode"/>), on a threshold of its own. Before this a stuck detached run showed only
-    /// as stale data, hours later. A run waiting for a permit is not executing and is not reported here, and its
-    /// wait is not counted toward the threshold. Returns how many runs it warned about, for the test.
+    /// #4999: the hang watchdog for detached runs, called once per sweep tick. A run executing for
+    /// <see cref="DailyRunWatchdogSeconds"/> or more gets one Warning naming its server and collector.
+    /// Returns how many runs it warned about, for the test.
     /// </summary>
     internal int WatchDailyRuns(DateTime nowUtc)
     {
@@ -607,37 +519,29 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938: whether a collector whose effective interval is <paramref name="effectiveIntervalMinutes"/> is a
-    /// daily one, and so runs detached (see <see cref="DailyCollectorIntervalMinutes"/>). Takes the EFFECTIVE
-    /// interval, where an on-load collector's 0 has already become its daily recapture.
+    /// #4938: whether a collector with <paramref name="effectiveIntervalMinutes"/> is a daily one and runs detached
+    /// (<see cref="DailyCollectorIntervalMinutes"/>). Takes the effective interval, where an on-load collector's 0 is its daily recapture.
     /// </summary>
     internal static bool IsDailyInterval(int effectiveIntervalMinutes) =>
         SweepPressureReport.IsDailyInterval(effectiveIntervalMinutes);
 
     /// <summary>
-    /// #4938, #4999: whether a finished run's cost goes into the sweep body's peer high-water mark (#2864). Not
-    /// for a run that ran detached, and not for a budgeted collector. A detached run ran beside the body rather
-    /// than in it, finishes minutes to hours after the body that dispatched it, and would put its own duration
-    /// into whichever body is running at that moment, which then reads as slow peers that were never slow. That
-    /// holds for every detached run, so it is keyed on <see cref="RanDetached"/> and not on the budget:
-    /// pg_wait_sampling is detached and carries no budget, and its ~30 s window used to fold in.
+    /// #4938, #4999: whether a finished run's cost goes into the sweep body's peer high-water mark (#2864). A detached run ends
+    /// long after its dispatching body and would make it read as slow peers. Keyed on <see cref="RanDetached"/>, not the budget.
     /// </summary>
     internal static bool FoldsIntoSweepPeerMark(string collectorName, bool detachedDaily) =>
         !RanDetached(collectorName, detachedDaily) && !CollectorCatalog.HasWallClockBudget(collectorName);
 
     /// <summary>
     /// #4999: whether this run ran detached from the sweep body: a daily collector's scheduled run
-    /// (<paramref name="detachedDaily"/>, set by the dispatch that detaches it) or one of the three that are
-    /// detached by name (<see cref="IsDetachedByName"/>), whose every scheduled run is.
+    /// (<paramref name="detachedDaily"/>) or one detached by name (<see cref="IsDetachedByName"/>).
     /// </summary>
     internal static bool RanDetached(string collectorName, bool detachedDaily) =>
         detachedDaily || IsDetachedByName(collectorName);
 
     /// <summary>
     /// #4999: folds a finished run's SQL time into the sweep body's peer high-water mark when
-    /// <see cref="FoldsIntoSweepPeerMark"/> says it counts. The write is here, not inline in the run, so a test
-    /// can watch the mark itself: that a detached run leaves it alone is a statement about the value, and the
-    /// run that would change it needs a store.
+    /// <see cref="FoldsIntoSweepPeerMark"/> says it counts. Separate from the run so a test can watch the mark itself.
     /// </summary>
     internal static void FoldIntoSweepPeerMark(ServerLoopState server, string collectorName, bool detachedDaily, long sqlMs)
     {
@@ -648,9 +552,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938, #4999: keeps a detached run, a daily run or one of those detached by name, in
-    /// <see cref="InFlightDetachedRuns"/> until it ends. The removal is attached after the add, so a run that finished
-    /// in between is still removed.
+    /// #4938, #4999: keeps a detached run in <see cref="InFlightDetachedRuns"/> until it ends. The removal is attached after the
+    /// add, so a run that finished in between is still removed.
     /// </summary>
     private void TrackDetachedRun(Task run)
     {
@@ -669,10 +572,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5985: the shutdown drain's query-tag step. Waits (briefly) for the map pass in flight, which on the stop's cancellation
-    /// puts back the sightings its own flush had taken, and then flushes the buffer once more under its own time limit
-    /// (<see cref="QueryTagSightingBuffer.ShutdownFlushLimit"/>), because the service's token is already cancelled. Never throws.
-    /// Sightings a store that is going down did not take go to <paramref name="stopNotice"/> (#9794).
+    /// #5985: the shutdown drain's query-tag step. Waits briefly for the map pass in flight, then flushes the buffer once more
+    /// under <see cref="QueryTagSightingBuffer.ShutdownFlushLimit"/> because the service's token is already cancelled. Never
+    /// throws. Sightings a store that is going down did not take go to <paramref name="stopNotice"/> (#9794).
     /// </summary>
     internal static async Task DrainQueryTagSightingsAsync(Task? mapPass, QueryTagSightingBuffer sightings, StoreStopNotice? stopNotice = null)
     {
@@ -685,13 +587,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The shutdown wait for the work that is still going when the sweep loop ends (#1553): the per-server bodies and
-    /// the store ticks the caller collected (<paramref name="inFlight"/>) and, since #4938, the detached daily runs,
-    /// which used to run inside those bodies and so inside this wait, and, since #4999, the three collectors that
-    /// are detached by name. The stopping token has already cancelled them,
-    /// and a run still queued for a daily-run permit ends at once on it. None of them faults (RunDetachedAsync
-    /// contains the cancel), so the wait completes cleanly. Bounded by the drain budget, so a run that is genuinely
-    /// hung cannot hold shutdown open. A method of its own (#4938) so a test can call it; the shutdown calls it once.
+    /// The shutdown wait (#1553) for <paramref name="inFlight"/> plus the detached runs (#4938, #4999), already cancelled.
+    /// Bounded by the drain budget so a hung run cannot hold shutdown open. A method of its own so a test can call it.
     /// </summary>
     internal async Task DrainInFlightAsync(List<Task> inFlight)
     {
@@ -706,9 +603,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938: takes one of the fleet's daily-run permits, waiting for it when all are in use. Waits on the
-    /// service's own token, so only shutdown ends the wait and a run is never dropped for waiting. The wait is
-    /// logged once, at Debug, when it starts: a run waits once, so a tick that skips behind it adds no line.
+    /// #4938: takes one of the fleet's daily-run permits, waiting when all are in use. Waits on the service's own token, so only
+    /// shutdown ends the wait. Logged once at Debug when the wait starts, so a tick that skips behind it adds no line.
     /// </summary>
     private async Task<IDisposable> AcquireDailyRunPermitAsync(ServerLoopState server, string collectorName, CancellationToken cancellationToken)
     {
@@ -726,19 +622,9 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #4938, #4999: what a detached daily run works on once it has its permit, or <c>null</c> when it must not run.
-    /// The wait can last hours behind other daily runs, so the run asks again everything its dispatch asked, against
-    /// the server as it is now: that it is not removed and still connected (the runtime it returns is the current one,
-    /// not the one captured at dispatch), that the collector still applies to that connection's target (the engine
-    /// half and the within-engine half, both in <see cref="CollectorCatalog.AppliesTo(string, CollectorTargetInfo)"/>),
-    /// that its effective schedule still has it enabled, and that collection is not paused (the loop dispatches
-    /// nothing while it is). A run that was dispatched before the change and starts after it would otherwise collect
-    /// from a server the operator had removed, turned the collector off for, or paused.
-    ///
-    /// <para>A run skipped for the pause is put back to due. Its dispatch moved the due time a day on, and nothing
-    /// else moves a due time when collection resumes (a reload never moves one forward), so left alone it would not
-    /// run until tomorrow. The other skips need no such help: a removed server has no schedule, a collector that was
-    /// turned off is seeded again from its last run when it is turned on, and a reconnect seeds every collector that
-    /// applies.</para>
+    /// The wait can last hours, so it re-asks the dispatch's questions against the server as it is now: not removed, connected,
+    /// collector still applies (<see cref="CollectorCatalog.AppliesTo(string, CollectorTargetInfo)"/>), schedule enabled, collection
+    /// not paused. A run skipped for the pause is put back to due, since nothing else moves its due time when collection resumes.
     /// </summary>
     private ServerRuntime? ReReadAfterPermitWait(ServerLoopState server, string collectorName)
     {
@@ -776,35 +662,29 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #2219: whether this is the PostgreSQL statement-stats collector, whose success is what triggers a text
-    /// refresh. Compared against the collector's OWN declared name rather than a literal, so renaming it cannot
-    /// silently unhook the text path — the same reasoning as <see cref="IsQueryStoreCollector"/>.
+    /// #2219: whether this is the PostgreSQL statement-stats collector, whose success triggers a text refresh. Compares the
+    /// collector's declared name, not a literal, so a rename cannot unhook the text path (as <see cref="IsQueryStoreCollector"/>).
     /// </summary>
     internal static bool IsPgStatementStatsCollector(string collectorName) =>
         string.Equals(collectorName, PgStatementStatsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #2165: whether a dispatched collector name is the Query Store collector the gate covers. Compared
-    /// against the collector's OWN declared name rather than a literal, so renaming the collector cannot
-    /// silently unhook the gate and let the two loops overlap again.
+    /// #2165: whether a dispatched collector name is the Query Store collector the gate covers. Compares the collector's declared
+    /// name, not a literal, so a rename cannot unhook the gate.
     /// </summary>
     internal static bool IsQueryStoreCollector(string collectorName) =>
         string.Equals(collectorName, QueryStoreCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #2717: whether a dispatched collector name is plan_correction — the second collector detached from
-    /// the sequential body for the same bimodal-cost reason query_store was in #2701. Compared against the
-    /// collector's OWN declared name rather than a literal, for the same renaming-safety reason as
-    /// <see cref="IsQueryStoreCollector"/>.
+    /// #2717: whether a dispatched collector name is plan_correction, detached for the bimodal-cost reason of query_store (#2701).
+    /// Compares the declared name, as <see cref="IsQueryStoreCollector"/>.
     /// </summary>
     internal static bool IsPlanCorrectionCollector(string collectorName) =>
         string.Equals(collectorName, PlanCorrectionCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #7643: whether a dispatched collector name is schema_objects, detached from the sequential body for the bimodal-cost reason of
-    /// #2700: a quiet pass reads only the session's events, but a first baseline, a reconcile after a restart or lost events, or
-    /// run_collectors_now reads every database's catalog for minutes. A skipped tick is safe: the next pass reads the events from the
-    /// stored position, so it defers and drops nothing.
+    /// #7643: whether a dispatched collector name is schema_objects, detached for the bimodal cost of #2700 (a first baseline
+    /// or reconcile reads every database's catalog for minutes). A skipped tick drops nothing: the next pass reads from the stored position.
     /// </summary>
     internal static bool IsSchemaObjectsCollector(string collectorName) =>
         string.Equals(collectorName, SchemaObjectsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
@@ -846,11 +726,9 @@ public sealed partial class DarlingWorker
         || IsAttentionCollector(collectorName);
 
     /// <summary>
-    /// #6893, #7639: the run of a deadlock or blocked-process collector whose last ensure could not create the session. It always ends by
-    /// throwing the ensure's failure, so the row is PERMISSIONS or SESSION_MISSING. On Azure SQL Database the deadlock read goes ahead
-    /// first: it still has the logical server's durable telemetry arm (the master item, no session needed, #2641), so a create refused
-    /// in every database does not end the run before the read. A read failure of its own is dropped: the ensure's is the cause and the
-    /// one a person can act on. Every other collector and engine does not read, as a read of a session that does not exist returns zero rows.
+    /// #6893, #7639: the run of a deadlock or blocked-process collector whose last ensure could not create the session. It always
+    /// ends by throwing the ensure's failure (PERMISSIONS or SESSION_MISSING). On Azure SQL Database the deadlock read goes first
+    /// because the durable telemetry arm needs no session (#2641). A read failure of its own is dropped: the ensure's is the cause.
     /// </summary>
     internal static async Task RaiseCaptureEnsureFaultAsync(
         string collectorName, bool isAzureSqlDb, DarlingXeSessions.XeEnsureFailure captureFault, Func<Task> read, ILogger logger, string serverName)
@@ -878,60 +756,41 @@ public sealed partial class DarlingWorker
         string.Equals(collectorName, AttentionCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #3754: whether a dispatched collector name is <c>long_query_completions</c> — the one collector whose
-    /// XE session is reconciled OUTSIDE its run (per sweep, following its enabled flag both ways, #1496), so
-    /// the run has to be told what that reconcile could not do: <see cref="ServerLoopState.LongQueryTraceFault"/>
-    /// and <see cref="ServerLoopState.LongQueryTracePartialNote"/> are read for this collector alone.
-    /// Compared against the collector's OWN declared name rather than a literal, for the same renaming-safety
-    /// reason as <see cref="IsQueryStoreCollector"/>.
+    /// #3754: whether a dispatched collector name is <c>long_query_completions</c>, the one collector whose XE session is
+    /// reconciled outside its run (#1496), so only its run reads <see cref="ServerLoopState.LongQueryTraceFault"/>.
     /// </summary>
     internal static bool IsLongQueryCompletionsCollector(string collectorName) =>
         string.Equals(collectorName, LongQueryCompletionsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #3604: whether a dispatched collector name is <c>pg_wait_sampling</c> — the third collector detached
-    /// from the sequential body, and the first detached for a DELIBERATE run length rather than a bimodal
-    /// one. Its sampler arm holds its connection for thirty one-second snapshots per cycle by design; awaited
-    /// inline that would delay every other collector on a stock PostgreSQL target by half a minute every five,
-    /// which is the #2700 starvation with a known cause. Detached behind the generic per-(server, collector)
-    /// gate, a still-running window simply skips the tick — and it cannot still be running, because the run is
-    /// 30 s and the cadence is 300 s; the gate is there for the day someone lengthens the window. On the
-    /// extension arm the run is a 500-row read and the detach costs nothing. Compared against the collector's
-    /// OWN declared name, for the renaming-safety reason the two siblings state.
+    /// #3604: whether a dispatched collector name is <c>pg_wait_sampling</c>, detached because its sampler arm holds a connection
+    /// for a 30 s window per cycle and would delay every other collector on the target (#2700). The generic gate skips a tick
+    /// if a window is still running.
     /// </summary>
     internal static bool IsPgWaitSamplingCollector(string collectorName) =>
         string.Equals(collectorName, PgWaitSamplingCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #4999: whether a collector runs detached from its server's sequential pass BY NAME: query_store (#2700),
-    /// plan_correction (#2717) and pg_wait_sampling (#3604), each for a cost that does not belong in the pass.
-    /// The daily collectors are the other half, detached by cadence (<see cref="IsDailyInterval"/>), and the two
-    /// together are <see cref="RunsDetached"/>. The parameter is <c>name</c>, as in the dispatch loop: the Lite
-    /// suite counts the plan_correction predicate's calls that are spelled with <c>collectorName</c>, to pin that
-    /// the gate acquisition tests it once, and this is not that call.
+    /// #4999: whether a collector runs detached by name: query_store (#2700), plan_correction (#2717) and pg_wait_sampling (#3604).
+    /// Daily collectors detach by cadence (<see cref="IsDailyInterval"/>), and together they are <see cref="RunsDetached"/>.
+    /// The parameter is <c>name</c>: the Lite suite counts calls of the plan_correction predicate spelled with <c>collectorName</c>.
     /// </summary>
     internal static bool IsDetachedByName(string name) =>
         SweepPressureReport.IsDetachedByName(name);
 
     /// <summary>
-    /// #4999: THE test for whether a collector's scheduled run leaves its server's sequential pass: the three
-    /// detached by name (<see cref="IsDetachedByName"/>) and every daily collector by cadence
-    /// (<see cref="IsDailyInterval"/>, over the EFFECTIVE interval, where an on-load collector's 0 is already its
-    /// daily recapture). The pass dispatches by it, and get_collection_health leaves exactly these collectors
-    /// out of its sweep-body roll-up by it, so the two cannot disagree about what runs in the pass: a detached
-    /// run is not part of the body, and a long run of it is not an overrun of the body.
+    /// #4999: whether a collector's scheduled run leaves its server's sequential pass: detached by name or a daily collector by
+    /// cadence over the effective interval. The pass dispatches by it and get_collection_health leaves these collectors out of
+    /// its sweep-body roll-up by it.
     /// </summary>
     internal static bool RunsDetached(string name, int effectiveIntervalMinutes) =>
         SweepPressureReport.RunsDetached(name, effectiveIntervalMinutes);
 
     /// <summary>
-    /// #4999: the (server, collector) slot an INLINE run of a daily collector takes: the at-connect run of an on-load
-    /// collector (<see cref="RunOnLoadAsync"/>) and an operator snapshot. It is the slot the detached scheduled run
-    /// holds for as long as it is going or queued for a permit, so an inline run never starts beside it. Returns the
-    /// lease; <c>null</c> when the slot is held, which the caller reads as "that collector's scheduled run is already
-    /// going: leave this one out"; and <see cref="DetachedCollectorGate.NotGated"/> for a collector this does not
-    /// cover, which is one that does not run detached and one of those detached by name, whose slot
-    /// <see cref="RunOneAsync"/> takes itself (taking it here too would make that run find it held).
+    /// #4999: the (server, collector) slot an inline run of a daily collector takes (at-connect run, operator snapshot), so it
+    /// never overlaps the detached scheduled run. Returns the lease, <c>null</c> when the slot is held (leave this one out), and
+    /// <see cref="DetachedCollectorGate.NotGated"/> for a collector that is not detached or is detached by name, whose slot
+    /// <see cref="RunOneAsync"/> takes itself.
     /// </summary>
     private IDisposable? TryTakeInlineDailySlot(int serverId, string collectorName, EffectiveSchedule effective) =>
         RunsDetached(collectorName, CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(effective.FrequencyMinutes))
@@ -940,21 +799,10 @@ public sealed partial class DarlingWorker
             : DetachedCollectorGate.NotGated;
 
     /// <summary>
-    /// #2219: refreshes this PostgreSQL server's statement text if it is due, and swallows everything if not.
-    ///
-    /// <para><b>Best-effort by construction.</b> It runs after the statistics have already been collected and
-    /// logged, so nothing here can cost a collection: unreadable text is a degraded read, a lost collection is
-    /// lost data, and those are not the same severity. Every fault mode — the target refusing
-    /// <c>aurora_stat_statements</c>, a store write failing, the cadence query erroring — logs once and leaves
-    /// the statistics intact.</para>
-    ///
-    /// <para><b>Due-ness is asked of the STORE</b> (<see cref="PgStatementText.IsDueSql"/>), not remembered here.
-    /// A restart therefore cannot re-fetch the fleet, and two hosts writing one store cannot disagree about when
-    /// text was last written (the store's per-server fetch marker, #8988). The same <c>now</c> is used for the decision and the rows it stamps, so the cadence
-    /// cannot drift against its own timestamps.</para>
-    ///
-    /// <para>Only for PostgreSQL targets: <c>aurora_stat_statements</c> does not exist elsewhere, and the
-    /// statement-stats collector is already engine-gated, so this mirrors that gate rather than trusting it.</para>
+    /// #2219: refreshes this PostgreSQL server's statement text if it is due, and swallows every fault: it runs after the
+    /// statistics were logged, so a failure logs once and leaves them intact. Due-ness comes from the store
+    /// (<see cref="PgStatementText.IsDueSql"/>, the fetch marker #8988), so a restart does not re-fetch the fleet and two hosts
+    /// on one store agree. PostgreSQL only: <c>aurora_stat_statements</c> does not exist elsewhere.
     /// </summary>
     private async Task TryRefreshPgStatementTextAsync(ServerRuntime runtime, CancellationToken cancellationToken)
     {
@@ -1031,13 +879,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Reads <c>(queryid, query)</c> from the monitored PostgreSQL server with <c>showtext = true</c> (#2219).
-    /// Capped, and ordered by total execution time so a catalog larger than the cap keeps the text for the
-    /// queries anyone would actually look at rather than an arbitrary slice.
-    /// <para>#2651: the SOURCE is chosen by flavor. This read was Aurora-only, so off Aurora the text table
-    /// was never populated at all — which made get_pg_top_queries return a null query_text on every row
-    /// forever, and made test_hypothetical_index (#2612) unable to resolve a statement on the one platform
-    /// it can be tested against.</para>
+    /// Reads <c>(queryid, query)</c> from the monitored PostgreSQL server with <c>showtext = true</c> (#2219), capped and ordered
+    /// by total execution time so a catalog larger than the cap keeps the text of the queries people look at.
+    /// #2651: the source is chosen by flavor, since off Aurora the text table is not populated.
     /// </summary>
     internal static async Task<(List<long> QueryIds, List<string> Texts, List<string?> OwnEntries, List<string?> Candidates)> ReadPgStatementTextAsync(
         ServerRuntime runtime, CancellationToken cancellationToken)
@@ -1063,7 +907,7 @@ public sealed partial class DarlingWorker
         var seen = new HashSet<long>();
 
         await using var connection = PostgresTargetProvider.CreatePinnedConnection(runtime.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
+        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
 
         /* #6143: the view and the Aurora function are named by the schema read on this connection, as the collectors
            name them, never by public. */
@@ -1135,10 +979,9 @@ public sealed partial class DarlingWorker
     private static readonly TimeSpan BackfillSliceDeadline = TimeSpan.FromSeconds(300);
 
     /// <summary>
-    /// #9392: runs one background pass and says whether its loop should go on. A pass that ends because the service is
-    /// stopping returns false and logs nothing: that is a cancelled token, or a dependency (the data source, a scope) the
-    /// host disposed first while the pass was still using it. Any other failure, a disposed object while the service is
-    /// NOT stopping included, is logged at Warning with <paramref name="failureMessage"/> and the loop goes on.
+    /// #9392: runs one background pass and says whether its loop should go on. A pass that ends because the service is stopping
+    /// (a cancelled token, or a dependency the host disposed first) returns false and logs nothing. Any other failure is logged
+    /// at Warning with <paramref name="failureMessage"/> and the loop goes on.
     /// </summary>
     internal static async Task<bool> RunDaemonPassAsync(
         ILogger logger, Func<Task> pass, string failureMessage, CancellationToken stoppingToken)
@@ -1160,19 +1003,15 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #9392: what a stop leaves behind once the service token has been cancelled is not a fault. It is the one rule the
-    /// analysis passes already use: a cancellation, a disposed object (bare or wrapped one level, as Npgsql throws it), or
-    /// the server going away (SQLSTATE 57P01, 57P02 or 57P03).
+    /// #9392: what a stop leaves behind is not a fault: a cancellation, a disposed object (bare or wrapped one level, as Npgsql
+    /// throws it), or the server going away (SQLSTATE 57P01, 57P02 or 57P03).
     /// </summary>
     internal static bool IsStopping(Exception ex, CancellationToken stoppingToken) =>
         AnalysisShutdown.IsExpectedAbandon(ex, stoppingToken);
 
     /// <summary>
-    /// The command plane's poll loop (Stage 2), run concurrently with the collection sweep on its own
-    /// ~5-second tick. Each tick DRAINS every currently-pending command (claim one at a time until the
-    /// queue is empty), so a burst of viewer commands is not throttled to one per 5 seconds. Never throws
-    /// out — a per-command failure is reported on the row and swallowed by the executor — so the loop lives
-    /// for the service's lifetime. Cancellation ends it cleanly.
+    /// The command plane's poll loop, run beside the collection sweep. Each tick drains every pending command so a burst is not
+    /// throttled to one per tick. The executor reports a per-command failure on the row.
     /// </summary>
     private async Task RunCommandLoopAsync(DarlingCommandExecutor executor, CancellationToken stoppingToken)
     {
@@ -1223,9 +1062,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5632 Phase A (ruling R4): every <see cref="s_investigationSweepInterval"/>, <see cref="InvestigationRequestStore.SweepAsync"/>
-    /// expires lapsed leases and old requests, through the shared <see cref="InvestigationDispatchCore.SweepOnceAsync"/> (#5820). It honors the service pause as the external alert loop does, and a failed
-    /// pass is logged and tried again next tick.
+    /// #5632: every <see cref="s_investigationSweepInterval"/>, expires lapsed leases and old requests through
+    /// <see cref="InvestigationDispatchCore.SweepOnceAsync"/> (#5820). Honors the service pause.
     /// </summary>
     private async Task RunInvestigationSweepLoopAsync(InvestigationRequestStore store,
         PerformanceMonitor.Darling.Service.Investigations.InvestigationEventDelivery events,
@@ -1276,9 +1114,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #6001: every <see cref="s_investigationEvidenceInterval"/>, the evidence capture freezes the evidence of the High CPU
-    /// requests that still need it, from the store's own rows. It honors the service pause as the sweep does, and a failed
-    /// pass is logged and tried again next tick.
+    /// #6001: every <see cref="s_investigationEvidenceInterval"/>, freezes the evidence of the High CPU requests that still need
+    /// it, from the store's own rows. Honors the service pause, and a failed pass is logged and retried next tick.
     /// </summary>
     private async Task RunInvestigationEvidenceLoopAsync(
         PerformanceMonitor.Darling.Service.Investigations.InvestigationEvidenceCapture capture, CancellationToken stoppingToken)
@@ -1306,11 +1143,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5654: the external alert drain's loop, one pass every <see cref="s_externalAlertInterval"/> on its own task, beside
-    /// the command loop. While the service is paused a tick does nothing at all (no expiry, no reap, no claim, no send), the
-    /// same as every other alert family; rows that waited out a pause expire on the first pass after the resume. With the
-    /// master switch off a pass still expires and reaps but claims and sends nothing (the switch is read inside the drain).
-    /// A failed pass is logged and tried again on the next tick; only cancellation ends the loop.
+    /// #5654: the external alert drain's loop. While paused a tick does nothing, so rows that waited out a pause expire on the
+    /// first pass after the resume. With the master switch off a pass still expires and reaps but claims and sends nothing.
     /// </summary>
     private async Task RunExternalAlertLoopAsync(ExternalAlertDrain drain, CancellationToken stoppingToken)
     {
@@ -1359,31 +1193,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Applies a control-plane reload at a SAFE point (top of a sweep, never mid-collection): re-reads the
-    /// store, hot-swaps the held config's alert/SMTP/webhook/capture/analysis settings IN PLACE (the
-    /// by-reference DarlingAlertSettings seam + the runner's capture provider reflect it immediately),
-    /// reconciles the monitored-server set, recomputes each connected server's NextDue from the fresh
-    /// schedule overrides, and reloads the mute-rule cache (F16). Store-unreachable is a no-op — the current
-    /// live config stands, never worse than before.
-    ///
-    /// <para><b>Returns the <c>config_version</c> that was APPLIED</b>, or null when nothing was, so the
-    /// caller can both hold the watermark back on a failure and stamp the version the store actually
-    /// served rather than the one its own earlier beacon read saw. The line between applied and not is
-    /// <c>LoadViewAsync</c>, and it is the right line because that call is the atomic gate: it reads
-    /// all five <c>config</c> rows under one try/catch and returns null if any of them throws, so either
-    /// nothing was read or <c>ApplyToConfig</c> below has already swapped the whole view into the live
-    /// config — a swap that cannot un-happen and that makes the version genuinely applied.</para>
-    ///
-    /// <para>Everything after that swap is PROPAGATION, and each piece carries its own isolation rather
-    /// than relying on this return value: <c>ReassertComposeStatementTimeoutAsync</c> is non-throwing and
-    /// advances <c>_appliedComposeStatementTimeoutSeconds</c> only on success, so it self-heals on the next
-    /// reload, and <c>SyncServerEnabledStatesAsync</c> catches everything and logs at Debug. A propagation
-    /// step that did throw would leave the watermark behind too — the assignment is after the await — and
-    /// the retry re-applies idempotently, so the residual window is "applied in memory, not yet mirrored",
-    /// which is narrower than the version-discarding one this replaces rather than a new instance of
-    /// it.</para>
+    /// Applies a control-plane reload at the top of a sweep, never mid-collection. An unreachable store is a no-op. Returns the
+    /// applied <c>config_version</c>, or null so the caller holds the watermark back. <c>LoadViewAsync</c> is the atomic gate
+    /// (all five <c>config</c> rows under one try/catch). Each later step isolates its failure, so a retry is idempotent.
     /// </summary>
-    private async Task<long?> ReloadFromStoreAsync(
+    internal async Task<long?> ReloadFromStoreAsync(
         StoreConfigProvider provider, DarlingConfig config, List<ServerLoopState> servers,
         MuteRuleService muteRuleService, DarlingCollectorRunner runner, CancellationToken cancellationToken)
     {
@@ -1465,8 +1279,8 @@ public sealed partial class DarlingWorker
         await LoadMuteRulesAsync(muteRuleService);
         await LoadThresholdOverridesAsync();
 
-        /* view.ConfigVersion rather than _lastConfigVersion: the caller has not advanced the watermark yet
-           (it advances from this method's RETURN value), so the field still holds the PREVIOUS version
+        /* view.ConfigVersion rather than _configWatermark.Applied: the watermark has not advanced yet
+           (it advances from this method's RETURN value), so it still holds the PREVIOUS version
            here — and the returned version is this same one, so the log line and the watermark can never
            disagree about what was applied. */
         _logger.LogInformation(
@@ -1481,9 +1295,8 @@ public sealed partial class DarlingWorker
         StoreConfigProvider.ResolveSchedule(SchemaObjectsCollector.Instance.Name, serverId, _scheduleOverrides).Enabled;
 
     /// <summary>
-    /// The removed servers of one reload drop this install's sessions on them (#4961), one at a time, each in one attempt
-    /// within <see cref="DarlingRemovedServerSessions.Timeout"/>. The registry already holds the servers that remain, so
-    /// the removed one holds nothing back. Nothing it meets stops the reload: the drop logs its own failures.
+    /// Drops this install's sessions on the servers a reload removed (#4961), one at a time, each in one attempt within
+    /// <see cref="DarlingRemovedServerSessions.Timeout"/>. Logs its own failures and never stops the reload.
     /// </summary>
     private async Task DropRemovedServerSessionsAsync(
         List<RemovedLongQueryServer> removedServers, DarlingCollectorRunner runner, CancellationToken stoppingToken)
@@ -1520,26 +1333,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The ONLY route from this service to <see cref="MuteRuleService.LoadAsync"/> — startup and every
-    /// control-plane reload both come through here, so neither path can be guarded while the other is not.
-    ///
-    /// <para>The service keeps the rules it already read when the store read throws, so the operator's
-    /// suppression survives a store blip: that guarantee lives in <c>LoadAsync</c> and holds whatever this
-    /// method does. What this method owns is the reporting. A failed reload leaves a cache that is CORRECT
-    /// and STALE, and the only way to tell that apart from a cache that is correct and current is an
-    /// artefact of the failure — so the event is logged with the number of rules left standing, and counted
-    /// on #3013's swallowed-alerting-read surface with a null server key, because
-    /// <c>config_mute_rules</c> belongs to the store rather than to any monitored server.</para>
-    ///
-    /// <para>Counted rather than exempt: this is a store read, on the alert pass's own command deadline,
-    /// whose failure changes what the alert engine does on its next sweep. That is the population #3013
-    /// measures, and it is the one member of it whose failure makes the fleet report MORE health rather
-    /// than less.</para>
-    ///
-    /// <para>Swallowed here, and it has to be: an unhandled throw at either site takes down a service whose
-    /// collection is otherwise healthy, and losing the fleet's monitoring is a larger error than running on
-    /// a stale mute set. The elapsed is the store read's alone — <c>LoadAsync</c>'s expiry purge runs only
-    /// after a read that succeeded, and swallows its own write failures.</para>
+    /// The service's only route to <see cref="MuteRuleService.LoadAsync"/>, at startup and reload. A failed read keeps the cached
+    /// rules, so suppression survives a store blip. A stale cache looks current, so the failure is logged and counted as a
+    /// swallowed alerting read (#3013, null server key), then swallowed.
     /// </summary>
     private async Task LoadMuteRulesAsync(MuteRuleService muteRuleService)
     {
@@ -1586,15 +1382,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Reconciles the live <see cref="ServerLoopState"/> set to the store's desired enabled set, keyed by the
-    /// shared server_id. ADD: a new enabled server gets a disconnected state that connects on its next tick
-    /// exactly like a startup server (via <see cref="TryConnectAsync"/> — no novel connection logic). REMOVE:
-    /// a server no longer enabled/present is dropped; its runtime holds no persistent connection (the
-    /// collectors open per run), so dropping the state is a clean disconnect. STAY: the held config is always
-    /// refreshed to the desired definition (so a non-connection edit — cost, the #1236 alert-delivery override
-    /// — goes live without churn), but the connection + NextDue are preserved unless a connection/collection
-    /// field changed (per <see cref="ServerDefinitionEquals"/>), in which case the runtime is dropped so it
-    /// reconnects with the new definition through the same startup path.
+    /// Reconciles the live <see cref="ServerLoopState"/> set to the store's enabled set, keyed by server_id. ADD: connects on
+    /// its next tick (<see cref="TryConnectAsync"/>). REMOVE: dropped. STAY: the held config is refreshed so a non-connection
+    /// edit (cost, the #1236 alert-delivery override) goes live without churn, and the runtime is dropped to reconnect only when
+    /// a connection or collection field changed (<see cref="ServerDefinitionEquals"/>).
     /// </summary>
     internal void ReconcileServers(List<ServerLoopState> servers, IReadOnlyList<MonitoredServer> desired)
     {
@@ -1716,14 +1507,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Recomputes each CONNECTED server's per-collector NextDue from the current schedule overrides after a
-    /// reload: a disabled collector is dropped from the schedule; a newly-enabled one (an on-load collector
-    /// included — #3929/#3930 give it <see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/>
-    /// rather than dropping it) is seeded from its persisted watermark (the #1575
-    /// <see cref="ComputeSeededNextDue"/> policy, one lazily batched read per server that gains a new entry); an
-    /// existing entry is pulled in to at most now + the (possibly shortened) effective interval so a frequency
-    /// change takes effect promptly without over-firing. A server still connecting has no NextDue yet —
-    /// <see cref="TryConnectAsync"/> seeds it from the same watermark policy when it connects.
+    /// Recomputes each connected server's per-collector NextDue after a reload. A disabled collector is dropped. A newly enabled
+    /// one (an on-load collector included, #3929/#3930) is seeded from its persisted watermark (<see cref="ComputeSeededNextDue"/>,
+    /// #1575). An existing entry is pulled in to at most now + the effective interval. A server still connecting is seeded by
+    /// <see cref="TryConnectAsync"/>.
     /// </summary>
     internal async Task RecomputeNextDueAsync(List<ServerLoopState> servers, CancellationToken cancellationToken)
     {
@@ -1878,17 +1665,15 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5452: the AWS role exception behind <paramref name="ex"/> when it is one an operator can act on (the allow list does
-    /// not list the role, its partition is not the target's, STS refused it, the region is disabled), found through any
-    /// wrapper; otherwise null. The role arm of the collector run filters on this.
+    /// #5452: the AWS role exception behind <paramref name="ex"/> when an operator can act on it (the role is not on the allow
+    /// list, its partition is not the target's, STS refused it, the region is disabled), found through any wrapper, else null.
     /// </summary>
     internal static AwsRoleAssumeException? AwsRoleConfigurationFault(Exception ex)
         => AwsRoleAssumeException.Find(ex) is { IsConfiguration: true } found ? found : null;
 
     /// <summary>
-    /// #5452: writes the warning line for a server whose AWS role cannot be used and returns the text for its
-    /// <c>collection_log</c> row. Both are the exception's own message, which names the role ARN and whether an external ID is
-    /// set and never the ID. One method so the two outputs cannot differ, and so a test can read both.
+    /// #5452: writes the warning line for a server whose AWS role cannot be used and returns the text for its <c>collection_log</c>
+    /// row. Both are the exception's message, which names the role ARN and whether an external ID is set, never the ID.
     /// </summary>
     internal static string AwsRoleFaultNote(ILogger logger, string serverName, string collectorName, AwsRoleAssumeException fault)
     {
@@ -1897,14 +1682,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Whether two server definitions are identical for the collection loop — the connection-relevant fields
-    /// (host, port, engine, database, auth, credentials, intent), the server's own AWS role and external ID (#5452: a role-only edit
-    /// reconnects, so the runtime reads under the new role and the host check starts over), plus the collection-affecting excluded databases. A difference triggers a reconnect on reconcile so the
-    /// new definition takes effect. <c>MonthlyCostUsd</c> is deliberately NOT compared: it does not affect
-    /// collection at all, and the reload's <see cref="DarlingObservability.SyncServerEnabledStatesAsync"/>
-    /// mirrors a cost change straight onto <c>collect.servers</c> (which the FinOps display reads) with no
-    /// connection churn — so a cost-only edit must NOT trigger a disconnect+reconnect. Internal so a unit test
-    /// can pin exactly that.
+    /// Whether two server definitions are identical for the collection loop: the connection fields, the AWS role and external ID
+    /// (#5452), and the excluded databases. A difference reconnects on reconcile. <c>MonthlyCostUsd</c> is not compared:
+    /// <see cref="DarlingObservability.SyncServerEnabledStatesAsync"/> mirrors it onto <c>collect.servers</c> without a reconnect.
     /// </summary>
     internal static bool ServerDefinitionEquals(MonitoredServer a, MonitoredServer b)
         => string.Equals(a.Name, b.Name, StringComparison.Ordinal)
@@ -1924,24 +1704,23 @@ public sealed partial class DarlingWorker
         && a.AwsRoleKey == b.AwsRoleKey
         && a.ExcludedDatabases.SequenceEqual(b.ExcludedDatabases, StringComparer.OrdinalIgnoreCase)
         /* #7639: the Azure XE-session database list is read from the runtime's connect-time Config (the hourly ensure, the long-query creates and the long-query state key), and Config is init-only, so an edit has to reconnect the runtime to reach them. */
-        && a.XeSessionDatabases.SequenceEqual(b.XeSessionDatabases, StringComparer.OrdinalIgnoreCase);
+        && a.XeSessionDatabases.SequenceEqual(b.XeSessionDatabases, StringComparer.OrdinalIgnoreCase)
+        /* #12299: the Azure resource id reaches CollectorTargetInfo and the runtime's Config only at connect (DarlingServerConnector), so an edit has to reconnect the runtime for the next Azure Monitor read to use it. Compared as the connector reads it (trimmed, blank is null). */
+        && string.Equals(AzureResourceSettings.Normalize(a.AzureResourceId), AzureResourceSettings.Normalize(b.AzureResourceId), StringComparison.Ordinal);
 
     /// <summary>
-    /// #4732: whether a runtime this body connected still describes the server it was installed on. False when
-    /// the held definition no longer equals the one the connect was made with (<see cref="ServerDefinitionEquals"/>:
-    /// a cost or alert-delivery edit does not count), and false when the runtime on the state is no longer this one,
-    /// which is what <see cref="ReconcileServers"/> leaves behind when it replaces a definition mid-connect. A stale
-    /// runtime is discarded rather than used: it would run a pass on the connection string the edit replaced.
-    /// Internal so a unit test can pin the table.
+    /// #4732: whether a runtime this body connected still describes the server it was installed on. False when the held
+    /// definition differs from the one the connect used (<see cref="ServerDefinitionEquals"/>), or the runtime on the state is
+    /// not this one (<see cref="ReconcileServers"/> replaced a definition mid-connect). A stale runtime would run on the
+    /// connection string the edit replaced.
     /// </summary>
     internal static bool ConnectedRuntimeIsCurrent(
         MonitoredServer held, MonitoredServer attempted, ServerRuntime? installed, ServerRuntime connected)
         => ReferenceEquals(installed, connected) && ServerDefinitionEquals(held, attempted);
 
     /// <summary>
-    /// #4732: drops a runtime the connect body found stale and makes the next pass connect with the new definition.
-    /// The failure count and the backoff are left alone: the edit's reconcile already reset them, and a connect
-    /// that succeeded must not put the new definition into backoff.
+    /// #4732: drops a runtime the connect body found stale so the next pass connects with the new definition. The failure count
+    /// and backoff are left alone: the edit's reconcile reset them, and a connect that succeeded must not put the new definition into backoff.
     /// </summary>
     private void DiscardStaleConnection(ServerLoopState server, ServerRuntime runtime)
     {
@@ -1958,49 +1737,32 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The deterministic, restart-stable per-server phase offset within a cadence period (#1553 cadence jitter).
-    /// The rule moved to <see cref="CollectorCadence.CadencePhaseOffset"/> (#4938) so the shared run-time rules in the
-    /// collectors project can use it; this forwards to it, so the seed jitter (<see cref="SeedJitter"/>), the
-    /// cold-start spread (<see cref="ColdStartFirstSweepDue"/>) and the on-connect analysis stamp, and the pins on
-    /// them, keep one spelling and the same values. Applied ONLY at initial cadence stamps, never the steady-state
-    /// advance. Internal so a unit test can pin its shape.
+    /// The deterministic, restart-stable per-server phase offset within a cadence period (#1553), forwarding to
+    /// <see cref="CollectorCadence.CadencePhaseOffset"/> (#4938). Applied only at initial cadence stamps, never the steady-state advance.
     /// </summary>
     internal static TimeSpan CadencePhaseOffset(int serverId, int periodSeconds)
         => CollectorCadence.CadencePhaseOffset(serverId, periodSeconds);
 
     /// <summary>
-    /// The small, bounded per-server seed jitter (#1575): the deterministic <see cref="CadencePhaseOffset"/>
-    /// phase, but CAPPED at <c>min(frequencySeconds, 150)</c> so it de-clusters the fleet's overdue / never-run
-    /// seeds WITHOUT ever deferring a run by up to a full interval — the coarse full-interval offset applied at
-    /// the seed sites was the #1575 starvation bug (a daily collector re-phased up to ~24h forward on every
-    /// restart). Mirrors the fixed 150s post-connect analysis-phase jitter. A recently-run collector needs no
-    /// jitter at all: its <c>lastRun + interval</c> stamps are already spread across the fleet by when each
-    /// server actually last ran. Internal so a unit test can pin the cap.
+    /// The bounded per-server seed jitter (#1575): <see cref="CadencePhaseOffset"/> capped at <c>min(frequencySeconds, 150)</c>,
+    /// so overdue or never-run seeds de-cluster without deferring a run by up to a full interval. A recently run collector needs
+    /// none, since its <c>lastRun + interval</c> stamps are already spread.
     /// </summary>
     internal static TimeSpan SeedJitter(int serverId, int frequencySeconds)
         => CadencePhaseOffset(serverId, Math.Min(frequencySeconds, 150));
 
     /// <summary>
-    /// The #1581 cold-start launch time for one server's FIRST post-startup sweep body: the captured
-    /// <paramref name="coldStartInstant"/> plus a deterministic per-server <see cref="CadencePhaseOffset"/> capped
-    /// at <see cref="ColdStartSpreadSeconds"/>. Spreads the fleet's initial catch-up across that small window so a
-    /// service restart does not launch all N servers' first bodies in ONE sweep tick and slam the N=4 gate — the
-    /// field herd where the queued bodies crossed 60s and logged "collection body has not completed after 60s" en
-    /// masse (nothing broken, but 366 spurious warnings over ~10 min). Distinct from the per-collector #1575 seed
-    /// jitter (<see cref="SeedJitter"/> / <see cref="ComputeSeededNextDue"/>), which staggers WHICH collectors are
-    /// due once a body runs but not WHEN the heavyweight connect body itself launches — so cold start still
-    /// herded. Pure and restart-stable (a function of the id, no <see cref="Random"/>) so a unit test can pin the
-    /// spread + bound; applied ONLY to the initial fleet's first launch, never the steady-state advance. Internal
-    /// so a unit test can pin its shape.
+    /// The #1581 cold-start launch time for one server's first sweep body: <paramref name="coldStartInstant"/> plus
+    /// <see cref="CadencePhaseOffset"/> capped at <see cref="ColdStartSpreadSeconds"/>, so a restart does not launch every first
+    /// body in one tick. <see cref="SeedJitter"/> staggers collectors within a body, not the launch. Pure, no <see cref="Random"/>.
     /// </summary>
     internal static DateTime ColdStartFirstSweepDue(DateTime coldStartInstant, int serverId)
         => coldStartInstant.Add(CadencePhaseOffset(serverId, ColdStartSpreadSeconds));
 
     /// <summary>
-    /// #9696: whether the initial fleet's first launches are spread across <see cref="ColdStartSpreadSeconds"/>. The spread keeps first
-    /// bodies from queueing, so it applies only when the fleet is larger than the narrower of the sweep gate's width
-    /// (<paramref name="sweepWidth"/>) and the connect gate's (<paramref name="connectWidth"/>, which every first body passes
-    /// before it takes a sweep slot). A fleet that fits both launches every first body at once.
+    /// #9696: whether the initial fleet's first launches are spread across <see cref="ColdStartSpreadSeconds"/>: only when the
+    /// fleet is larger than the narrower of <paramref name="sweepWidth"/> and <paramref name="connectWidth"/> (which every first
+    /// body passes first), since the spread keeps first bodies from queueing.
     /// </summary>
     internal static bool SpreadsColdStart(int initialServers, int sweepWidth, int connectWidth)
         => initialServers > Math.Min(sweepWidth, connectWidth);
@@ -2013,21 +1775,16 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #4732: whether a per-server due stamp written as "then plus <paramref name="interval"/>" has come due at
-    /// <paramref name="nowUtc"/>. The stamps are absolute wall-clock times, so a clock that steps backwards leaves
-    /// each one ahead by the size of the step and the work waits that long; a stamp more than one interval ahead can
-    /// only be that, and counts as due (<see cref="CollectorCadence.ClampDue"/>). A stamp at or below now, and one up
-    /// to a full interval ahead, decide exactly as a plain comparison would. Internal so a test can pin the table.
+    /// <paramref name="nowUtc"/>. A clock stepping backwards leaves stamps ahead, so a stamp more than one interval ahead
+    /// counts as due (<see cref="CollectorCadence.ClampDue"/>).
     /// </summary>
     internal static bool StampIsDue(DateTime dueUtc, TimeSpan interval, DateTime nowUtc) =>
         nowUtc >= CollectorCadence.ClampDue(dueUtc, nowUtc, interval);
 
     /// <summary>
-    /// #4652: the next due time for a stamp on this loop, on a fixed grid: the first run (still at MinValue) anchors
-    /// the grid at now; after that, the previous due plus the interval, skipping missed slots, so a slow sweep or
-    /// the loop's own 15-second tick is never carried into the next slot. #4732: a stamp more than one interval ahead can
-    /// only be a wall clock that stepped backwards (<see cref="StampIsDue"/> counts it as due), and it is re-anchored at
-    /// now instead of advanced from where it sits, so the stamp written is never more than one interval ahead. Advanced
-    /// from a far-future stamp it would stay ahead of the span and fire on every pass.
+    /// #4652: the next due time for a stamp on a fixed grid: the first run (MinValue) anchors at now, then previous due plus the
+    /// interval, skipping missed slots. #4732: a stamp more than one interval ahead (a clock that stepped back, see
+    /// <see cref="StampIsDue"/>) is re-anchored at now, or it would fire on every pass.
     /// </summary>
     internal static DateTime NextGridStamp(DateTime currentDue, DateTime now, TimeSpan interval) =>
         currentDue == DateTime.MinValue
@@ -2035,23 +1792,10 @@ public sealed partial class DarlingWorker
             : CollectorCadence.NextDue(CollectorCadence.ClampDue(currentDue, now, interval), now, interval);
 
     /// <summary>
-    /// The pure #1575 seed policy for one collector's first post-connect / newly-enabled due time, decided from
-    /// the persisted last-run watermark instead of a full-interval offset. The old seed stamped
-    /// <c>now + CadencePhaseOffset(serverId, frequencySeconds)</c> — up to a FULL interval — on EVERY connect,
-    /// discarding when the collector actually last ran, so each service restart re-phased every collector up to a
-    /// full interval forward and long-frequency collectors (the daily <c>index_object_stats</c>) were starved
-    /// across a restart-heavy window. From the collector's last run:
-    /// <list type="bullet">
-    /// <item>recently run (<c>lastRun + interval</c> still in the future) → wait out the REMAINING interval
-    /// (<c>lastRun + interval</c>), resuming the real cadence;</item>
-    /// <item>overdue (<c>lastRun + interval</c> already reached) → run promptly at <c>now + jitter</c>;</item>
-    /// <item>never run (no watermark) → run promptly at <c>now + jitter</c> (a fresh daily collector runs shortly
-    /// after first connect, then daily — not up to 24h later).</item>
-    /// </list>
-    /// The steady-state advance in <see cref="RunDueCollectorsAsync"/> is grid-based
-    /// (<see cref="CollectorCadence.NextDue"/>: previous due time plus the interval). Pure and
-    /// Kind-agnostic (compares by ticks; the caller passes matching UTC values) so the policy is unit-tested
-    /// without a live store or a connect. Internal so a unit test can pin the decision table.
+    /// The pure #1575 seed policy for a collector's first post-connect or newly enabled due time, from the persisted last-run
+    /// watermark: recently run waits out the remaining interval, overdue or never run goes at <c>now + jitter</c> (so a fresh
+    /// daily collector does not wait 24h). The steady-state advance is grid-based (<see cref="CollectorCadence.NextDue"/>).
+    /// Compares ticks, so callers pass matching UTC values.
     /// </summary>
     internal static DateTime ComputeSeededNextDue(DateTime? lastRunUtc, int frequencyMinutes, DateTime nowUtc, TimeSpan jitter,
         RunTimeRule? runTime = null)
@@ -2078,24 +1822,13 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938: the server pass's decision for one collector that has a run time, from its stamp. Three outcomes
-    /// (<see cref="RunTimeAction"/>):
-    /// <list type="bullet">
-    /// <item>the stamp is ahead of now: not due. It is judged with the room a run-time stamp needs
-    /// (<see cref="CollectorRunTime.MaxStampAhead"/>: the interval, an hour of spread and a 25-hour autumn day), so a stamp
-    /// a day and an hour away is a wait and not a clock that stepped back;</item>
-    /// <item>the stamp has come and now is no later than the grace after it: hand it off, and the next stamp is the slot
-    /// <c>interval / 1440</c> days on, computed from that date's local time (never the stamp plus 1440 minutes, which is
-    /// an hour off after a daylight-saving change);</item>
-    /// <item>the stamp has come and now is past the grace: that day is skipped and nothing is handed off, as a missed slot is
-    /// skipped everywhere else (#4636). The next stamp is the next slot, or now plus the seed jitter when a later slot's
-    /// grace is already running (a host that slept through several days).</item>
-    /// </list>
-    /// A skipped day counts 1 skipped slot when the sweep loop was running through it, and 0 after a sleep, a pause or a
-    /// stopped service: <paramref name="skipCreditFloor"/> is <see cref="SkipCreditFloor.Floor"/>, the instant the loop last
-    /// came back from a stretch it was not running, and a slot that came due before it is not the gate's doing. A run that is
-    /// handed off is delayed by the fleet cap, never dropped, so it records nothing here. Pure: the pass passes the clock and
-    /// the floor in, so every row is tested without a worker. Internal for that.
+    /// #4938: the server pass's decision for a collector with a run time (<see cref="RunTimeAction"/>). A stamp ahead of now is
+    /// not due, up to <see cref="CollectorRunTime.MaxStampAhead"/> (further ahead is a clock that stepped back). A stamp reached
+    /// within the grace is handed off, and the next stamp is <c>interval / 1440</c> days on from that date's local time (adding
+    /// 1440 minutes is an hour off across a daylight-saving change). Past the grace the day is skipped (#4636): the next stamp is
+    /// the next slot, or now plus the seed jitter when a later slot's grace is running. A skip counts 1 skipped slot only when the
+    /// loop ran through it (<paramref name="skipCreditFloor"/> is <see cref="SkipCreditFloor.Floor"/>). A handed-off run is
+    /// delayed by the fleet cap, never dropped.
     /// </summary>
     internal static RunTimeStep StepRunTimeCollector(
         DateTime due, DateTime nowUtc, DateTime skipCreditFloor, int intervalMinutes, RunTimeRule rule, TimeSpan jitter)
@@ -2125,27 +1858,11 @@ public sealed partial class DarlingWorker
     /// see the method's own doc comment for why this is safe.</summary>
     internal static readonly TimeSpan WatermarkFloorLookback = TimeSpan.FromDays(2);
 
-    /// <summary>The bounded statement itself (#4469/#4477 store rung V150), pinned by name so a live/plan
-    /// test can assert its text and shape directly rather than re-deriving it from the call site. $1
-    /// server_id; $2 the floor (<c>DateTime.UtcNow - WatermarkFloorLookback</c>, bound naive-UTC
-    /// (Unspecified) to match the naive <c>timestamp</c> column, so Npgsql sends <c>timestamp</c> and
-    /// TimescaleDB excludes the old chunks with no cast on <c>collection_time</c> — the same product-wide
-    /// contract as <see cref="BindActualPlanResolveParameters"/>); $3 the requested collector names, bound
-    /// as a <c>text[]</c>.
-    ///
-    /// <para><b>One index-only descent per collector, not a GROUP BY over every matching row (V150).</b>
-    /// The prior text was <c>SELECT collector_name, MAX(collection_time) FROM collection_log WHERE
-    /// server_id = $1 AND collection_time >= $2 GROUP BY collector_name</c>, which still had to read every
-    /// row in the newest chunks for this server (a Bitmap Heap Scan, the 89% of the pre-floor cold cost the
-    /// #4469 floor above did not touch) before it could answer, because TimescaleDB has no index shaped to
-    /// answer "the newest row per collector" directly. <c>idx_collection_log_watermark (server_id,
-    /// collector_name, collection_time DESC)</c> gives it one: for each name in $3, an <c>ORDER BY
-    /// collection_time DESC LIMIT 1</c> sub-select is an index-only descent, not a scan. Measured on a rig
-    /// shaped like the field (43 servers, ~40 collectors, 15M rows, 9 of 11 chunks compressed): the new
-    /// shape runs ~0.65 ms against the old statement's ~24 ms, cold and warm alike — a >30x floor
-    /// reduction, because the read goes from "scan every row in the newest chunks for this server" to "one
-    /// index descent per collector name." $3 costs nothing extra to produce: both call sites already hold
-    /// <c>CollectorScheduleDefaults.All.Keys</c> in the very next line.</para>
+    /// <summary>$1 server_id, $2 the floor (<c>DateTime.UtcNow - WatermarkFloorLookback</c>), $3 collector names as a <c>text[]</c>
+    /// (#4469/#4477). $2 is bound Unspecified to match the naive <c>timestamp</c> column, so TimescaleDB excludes old chunks with
+    /// no cast, as <see cref="BindActualPlanResolveParameters"/> does.
+    /// <para>One index-only descent per name (V150, <c>idx_collection_log_watermark</c>): TimescaleDB has no index for "newest row
+    /// per collector", so a GROUP BY reads every row in the newest chunks.</para>
     /// </summary>
     internal const string ReadCollectorWatermarksSql = """
         SELECT c.name, (
@@ -2161,43 +1878,10 @@ public sealed partial class DarlingWorker
         """;
 
     /// <summary>
-    /// One batched round-trip (#1575): the newest <c>collection_time</c> per collector for a server, keyed by
-    /// collector_name — the persisted last-run watermark <see cref="ComputeSeededNextDue"/> seeds the schedule
-    /// from on connect and on a newly-enabled collector, so a restart resumes the real cadence instead of
-    /// re-phasing it forward. ANY status counts (a failed attempt still wrote a row and still reset the cadence
-    /// clock, exactly as the steady-state advance retries every interval regardless of outcome). Bare
-    /// <c>collection_log</c> resolves through the store connection's collect/config search path, matching the
-    /// sibling readers (<c>DarlingSelfAlertEvaluator.ReadCollectionSignalsAsync</c>). The naive-UTC
-    /// <c>timestamp</c> value is relabeled Kind=Utc (a relabel, NOT a shift) so every NextDue entry stays
-    /// uniformly Kind=Utc. Failure-isolated: a store hiccup returns an EMPTY map so the caller seeds every
-    /// collector as never-run (a prompt, jittered run) rather than aborting the connect — an observability read
-    /// must never break the collection loop. Internal so a gated live test can seed a row and assert the read.
-    ///
-    /// <para><b>Bounded to <see cref="WatermarkFloorLookback"/>, not the unbounded MAX/GROUP BY this
-    /// replaces (#4469).</b> On a busy store the old statement walked every retained <c>collection_log</c>
-    /// chunk, compressed ones included, because the newest instant per collector is not known until the
-    /// whole table has been read. Back-to-back field EXPLAINs on the busiest measured store: the unbounded
-    /// statement, cold, took 4,775 ms (3,166 hit + 21,483 read buffers, 13,957 ms of parallel-worker I/O read
-    /// time); adding a literal 2-day floor removed the 30 older compressed chunks from that scan, which had
-    /// accounted for only about 11% of the cold I/O (~1,540 ms) — the other 89% (~12,417 ms) was spent in a
-    /// Bitmap Heap Scan over the two newest, uncompressed chunks, and the floor keeps those chunks, so that
-    /// cost is unchanged. (The bounded run's own 69 ms/20,703-buffers-all-hit number came from running warm,
-    /// right after the unbounded run had already pulled the same pages into cache, so it is not a clean
-    /// before/after and is not cited as the floor's effect.) The floor still matters: the excluded 11% grows
-    /// with retention and chunk count, and a follow-up addresses the dominant newest-chunk cost.</para>
-    ///
-    /// <para><b>Why 2 days is a safe floor.</b> This read only seeds <see cref="ComputeSeededNextDue"/>,
-    /// which only cares whether a collector ran within its OWN interval of "now" — a collector whose true
-    /// last run falls outside the floor is, by definition, already overdue on every cadence this product
-    /// schedules (the longest recurring cadence in <c>CollectorScheduleDefaults</c> is 1440 minutes = 1 day,
-    /// shared by <c>index_object_stats</c>, <c>pg_column_stats</c>, <c>pg_extension_availability</c> and
-    /// <c>pg_index_usage_stats</c>). A floor of one day would already catch every such collector's true
-    /// last run; two days is a full day of margin so a floor-excluded row (last run 1–2 days back, still
-    /// technically inside interval + slop for a collector whose interval is close to a day) cannot be
-    /// mistaken for never-run. A collector whose last run predates the floor entirely is seeded as never-run
-    /// — the SAME fallback this read already used on a query failure — so it runs promptly under jitter
-    /// instead of waiting out a remaining interval it does not actually have left; that is strictly safer
-    /// than the alternative (treating it as still-current and never rescheduling it).</para>
+    /// The newest <c>collection_time</c> per collector for a server (#1575), which <see cref="ComputeSeededNextDue"/> seeds from.
+    /// Any status counts, since a failed attempt reset the cadence clock. The naive-UTC value is relabeled Kind=Utc, not shifted.
+    /// A store error returns an empty map, so collectors seed as never-run and the connect goes on. Bounded to
+    /// <see cref="WatermarkFloorLookback"/> (#4469): it exceeds the longest cadence, so anything older is overdue anyway.
     /// </summary>
     internal static async Task<Dictionary<string, DateTime>> ReadCollectorWatermarksAsync(
         NpgsqlDataSource postgres, int serverId, ILogger? logger, CancellationToken cancellationToken)
@@ -2240,14 +1924,11 @@ public sealed partial class DarlingWorker
         return watermarks;
     }
 
-    /// <summary>The newest server-scoped <c>TimeZone</c> setting of a PostgreSQL target (#4938), the zone its clock keeps.
-    /// A session-scoped source (a client's own <c>TimeZone</c>) and a per-database or per-role setting do not describe the
-    /// server and are left out, the rules <c>PgTargetBaselineProvider</c> reads the same row by. $1 server_id; $2 the
-    /// oldest snapshot to look at, naive UTC. <see cref="TryReadServerClockAsync"/> runs it up to twice, with the bounds
-    /// <see cref="PgTargetFactCollector.ConfigSnapshotLowerBounds"/> hands the analysis side's read of the same row: the
-    /// newest day first, which lets TimescaleDB plan the day's chunks instead of every retained one, and every retained
-    /// snapshot only when that day held none. A target whose config collector has been off for a week or a season still
-    /// has the clock it last reported, and only a target with no snapshot at all has no known clock and reads as UTC.</summary>
+    /// <summary>The newest server-scoped <c>TimeZone</c> setting of a PostgreSQL target (#4938). Session-scoped and per-database or
+    /// per-role settings are left out, as in <c>PgTargetBaselineProvider</c>. $1 server_id, $2 the oldest snapshot to look at, naive UTC.
+    /// <see cref="TryReadServerClockAsync"/> runs it up to twice with the bounds <see cref="PgTargetFactCollector.ConfigSnapshotLowerBounds"/>
+    /// gives: the newest day first so TimescaleDB plans that day's chunks, then every retained snapshot only when that day held none.
+    /// A target with no snapshot reads as UTC.</summary>
     internal const string ReadPgServerClockSql = """
         SELECT c.setting
         FROM pg_server_config AS c
@@ -2263,10 +1944,8 @@ public sealed partial class DarlingWorker
         """;
 
     /// <summary>
-    /// #4938: whether a collector's run puts a row in the store that carries its server's clock: <c>server_properties</c>
-    /// for a SQL Server target (its time zone and UTC offset) and <c>pg_server_config</c> for a PostgreSQL one (its
-    /// <c>TimeZone</c> setting). The worker reads the clock again after such a run, so a clock that arrives or changes is
-    /// seen, and never on a tick.
+    /// #4938: whether a collector's run puts a row carrying its server's clock in the store: <c>server_properties</c> for SQL Server,
+    /// <c>pg_server_config</c> (<c>TimeZone</c>) for PostgreSQL. The worker reads the clock again after such a run, never on a tick.
     /// </summary>
     internal static bool CarriesServerClock(string collectorName, CollectorTargetEngine engine) =>
         engine == CollectorTargetEngine.SqlServer
@@ -2274,12 +1953,10 @@ public sealed partial class DarlingWorker
             : string.Equals(collectorName, PgServerConfigCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #4938: one server's wall clock, from the store: the newest <c>server_properties</c> row for a SQL Server target
-    /// (<see cref="DarlingServerClockReader"/>: its zone where it reports one, else its fixed offset) or the newest
-    /// <c>pg_server_config</c> <c>TimeZone</c> row for a PostgreSQL one (<see cref="ReadPgServerClockSql"/>); UTC when the
-    /// server has no such row yet. Null when the read failed, so a caller keeps the clock it holds: a store hiccup is
-    /// not a clock change, and it must never break the connect or the run that asked. Internal so a live test can
-    /// seed rows and read.
+    /// #4938: one server's wall clock from the store: the newest <c>server_properties</c> row for SQL Server
+    /// (<see cref="DarlingServerClockReader"/>) or the newest <c>pg_server_config</c> <c>TimeZone</c> row for PostgreSQL
+    /// (<see cref="ReadPgServerClockSql"/>), UTC when there is none yet. Null when the read failed, so the caller keeps the clock it
+    /// holds: a store hiccup is not a clock change.
     /// </summary>
     internal static async Task<ServerClockStamp?> TryReadServerClockAsync(
         NpgsqlDataSource postgres, int serverId, CollectorTargetEngine engine, ILogger? logger, CancellationToken cancellationToken)
@@ -2324,9 +2001,8 @@ public sealed partial class DarlingWorker
     private static readonly ConcurrentDictionary<(int ServerId, string Zone), byte> UnresolvedPgZonesWarned = new();
 
     /// <summary>
-    /// #4938: the clock for a PostgreSQL server's <c>TimeZone</c> text. A zone this host cannot resolve (a POSIX string such
-    /// as <c>EST5EDT,M3.2.0,M11.1.0</c>, or <c>localtime</c>) reads as UTC, so the run times of that server's collectors
-    /// are placed on a UTC clock; that is logged as a warning, once per server and zone text, naming the text.
+    /// #4938: the clock for a PostgreSQL server's <c>TimeZone</c> text. A zone this host cannot resolve (a POSIX string such as
+    /// <c>EST5EDT,M3.2.0,M11.1.0</c>, or <c>localtime</c>) reads as UTC, logged as a warning once per server and zone text.
     /// </summary>
     internal static ServerClockStamp ResolvePgServerClock(int serverId, string zone, ILogger? logger)
     {
@@ -2342,11 +2018,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The store data source the MCP and web hosts open (#6630): the operator's string (a configured
-    /// <c>postgres.mcpConnectionString</c>/<c>webConnectionString</c> or the owner fallback never runs through the managed
-    /// builder) with the collect/config search path set-if-absent, then the application name, then the UTC session pin,
-    /// in the order the worker builds its own. Without the path a login that does not own the database, on a database
-    /// with no default path, fails every unqualified read with 42P01.
+    /// The store data source the MCP and web hosts open (#6630): the operator's string with the collect/config search path
+    /// set-if-absent, then the application name, then the UTC session pin, in the order the worker builds its own. Without the
+    /// path, a login that does not own a database with no default path fails every unqualified read with 42P01.
     /// </summary>
     internal static NpgsqlDataSource CreateHostStoreDataSource(string storeConnectionString, string applicationName, int minPoolSize = 0)
     {
@@ -2357,23 +2031,17 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #11356: the connections the MCP host's pool keeps open. Npgsql closes a pooled connection that has idled 300 s down to the
-    /// pool's Minimum Pool Size, which defaults to 0, so a call that follows a quiet spell opened fresh connections for the
-    /// scope reads and the gates before the first family. 8 is the
-    /// 6 family slots, the anomaly read's detector slot and the opening reads. It sits under the pool's maximum of 24 and the
-    /// store's max_connections of 200 (the managed v4 block). Only the MCP host asks for it.
+    /// #11356: the connections the MCP host's pool keeps open. Npgsql closes a pooled connection idle for 300 s down to Minimum Pool
+    /// Size (default 0), so a call after a quiet spell opened fresh connections. 8 covers the family slots, the anomaly read's
+    /// detector slot and the opening reads, under the pool's maximum and the store's max_connections. Only the MCP host asks for it.
     /// </summary>
     internal const int McpPoolFloor = 8;
 
     /// <summary>
-    /// #11356: <paramref name="connectionString"/> with a Minimum Pool Size of <paramref name="floor"/>, cut to the string's Maximum Pool
-    /// Size so Npgsql does not refuse it. A Minimum Pool Size the operator's string already sets (above 0) stays. The floor keeps
-    /// idle connections open past the point where a network device between the service and an operator-run store (a cloud load
-    /// balancer, a pooler) drops an idle flow without telling either end, and the next call would then wait on a dead socket until
-    /// the command timeout. So the same branch sets <see cref="NpgsqlConnectionStringBuilder.KeepAlive"/> to <see cref="McpKeepAliveSeconds"/>:
-    /// Npgsql arms the keepalive timer when the connector opens and re-arms it when a command ends, and stops it only while a
-    /// command runs or the connector closes, so a connector idle in the pool keeps sending it. A Keepalive the operator's string
-    /// already sets (above 0) stays.
+    /// #11356: <paramref name="connectionString"/> with Minimum Pool Size <paramref name="floor"/>, capped at Maximum Pool Size
+    /// (Npgsql refuses more). The floor keeps idle connections past a network device's silent idle drop, so this also sets
+    /// <see cref="NpgsqlConnectionStringBuilder.KeepAlive"/> to <see cref="McpKeepAliveSeconds"/>. A Minimum Pool Size or
+    /// Keepalive above 0 already set stays.
     /// </summary>
     internal static string WithPoolFloor(string connectionString, int floor)
     {

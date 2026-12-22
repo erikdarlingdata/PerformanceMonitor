@@ -12,14 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// A rendered, app-agnostic view of one deadlock as the <b>waits-for cycle among processes</b>:
-    /// process nodes plus waiter -&gt; owner ("waits for") edges carrying the contended resource + lock
-    /// modes. Built by <see cref="DeadlockGraphParser"/> from the deadlock graph XML and laid out by
-    /// <see cref="DeadlockGraphLayout"/>. Deliberately NOT a process|resource bipartite graph: real
-    /// deadlocks here are 5-8 process cycles (often a <i>bundle of independent small cycles</i> — see
-    /// <see cref="DeadlockGraphLayout"/>), and in a single-app workload every process shares the same
-    /// login/host/app/db, so the statement and the contended resource — not identity — differentiate the
-    /// nodes. WPF-free, so it lives in Common and is shared by the Dashboard and Lite deadlock viewers.
+    /// One deadlock as the <b>waits-for cycle among processes</b>: process nodes and waiter -&gt; owner edges. Not a
+    /// bipartite graph, since processes often share login and app, and statements and resources tell them apart.
+    /// Built by <see cref="DeadlockGraphParser"/>, laid out by <see cref="DeadlockGraphLayout"/>, WPF-free.
     /// </summary>
     public sealed class DeadlockGraphModel
     {
@@ -37,12 +32,10 @@ namespace PerformanceMonitor.Common
         public DateTime? EventTime { get; init; }
 
         /// <summary>
-        /// Bounding boxes of the independent cycles (connected components of the waits-for graph), in canvas
-        /// coordinates, assigned by <see cref="DeadlockGraphLayout"/>. A single &lt;deadlock&gt; element often
-        /// batches several independent cycles that share no resource (the deadlock monitor reports them as one
-        /// graph); the viewer draws one labelled box per entry so they read as the distinct sub-graphs they are.
-        /// One entry per cycle, biggest first. Layout output, so it follows the same set-after-construction
-        /// pattern as <see cref="DeadlockProcessNode.X"/>/<see cref="DeadlockProcessNode.Y"/>.
+        /// Bounding boxes of the independent cycles (connected components of the waits-for graph) in canvas
+        /// coordinates, one per cycle, biggest first. One &lt;deadlock&gt; element often batches several cycles that
+        /// share no resource, so the viewer draws one labelled box each. Layout output, set after construction like
+        /// <see cref="DeadlockProcessNode.X"/>/<see cref="DeadlockProcessNode.Y"/>.
         /// </summary>
         public IReadOnlyList<DeadlockComponentBox> ComponentBoxes { get; set; } = Array.Empty<DeadlockComponentBox>();
 
@@ -69,11 +62,9 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// One SQL Server process (session/thread) caught in a deadlock. Keyed by <see cref="Id"/> (the graph's
-    /// <c>process</c> id — stable within one deadlock and distinct even when two parallel threads share a
-    /// <see cref="Spid"/>). The card LEADS with <see cref="Spid"/> + <see cref="SqlText"/> + lock/wait; the
-    /// identity fields below are usually identical across all nodes in a single-app workload, so they are
-    /// shown small / on the properties panel.
+    /// One SQL Server process caught in a deadlock. Keyed by <see cref="Id"/>, which is distinct even when parallel
+    /// threads share a <see cref="Spid"/>. The identity fields are usually identical across nodes in a single-app
+    /// workload, so the card leads with <see cref="Spid"/>, <see cref="SqlText"/> and lock/wait.
     /// </summary>
     public sealed class DeadlockProcessNode
     {
@@ -98,12 +89,10 @@ namespace PerformanceMonitor.Common
         public string WaitResource { get; init; } = string.Empty;
 
         /// <summary>
-        /// The resolved contended resource: the friendly lock kind + object name from the first resource this
-        /// process waits on (its first non-self "waits for" edge), e.g. "PAGE hammerdb_tpcc.dbo.new_order".
-        /// Assigned by <see cref="DeadlockGraphParser"/> after edges are built; SQL Server already resolved the
-        /// objectname in the deadlock resource-list, so this needs no DMV lookup. Empty for a process that only
-        /// owns (no outgoing wait), waits solely on a parallelism exchange, or whose wait resource carried no
-        /// object name (system table / Azure). Mirrors the block-chain viewer's contended-object surface.
+        /// The friendly lock kind + object name of the first resource this process waits on (its first non-self "waits
+        /// for" edge), e.g. "PAGE hammerdb_tpcc.dbo.new_order". Assigned by <see cref="DeadlockGraphParser"/> after edges
+        /// are built, from the objectname SQL Server already resolved in the deadlock resource-list. Empty for a process
+        /// that only owns, waits solely on a parallelism exchange, or has no object name (system table / Azure).
         /// </summary>
         public string ContentiousObject { get; set; } = string.Empty;
 
@@ -127,19 +116,17 @@ namespace PerformanceMonitor.Common
         public string Status { get; init; } = string.Empty;
 
         /// <summary>
-        /// Every execution-stack frame that carries a usable <c>sqlhandle</c>, in stack order (#6205), each with its
-        /// own statement range, procedure and line: the keys that locate this process's statements in the plan cache.
-        /// The first frame of the stack is the statement that was running; the frames after it are its callers. A
-        /// frame whose handle is all zeros (dynamic SQL, system contexts: no plan can be recovered from it) is left
-        /// out, but still counts in <see cref="DeadlockStackFrame.Position"/>. Empty when no frame has a usable handle.
+        /// Every execution-stack frame with a usable <c>sqlhandle</c>, in stack order (#6205), each with its own
+        /// statement range, procedure and line: the keys that locate this process's statements in the plan cache. The
+        /// first frame is the running statement, later ones are its callers. A frame whose handle is all zeros (dynamic
+        /// SQL, system contexts) is left out but still counts in <see cref="DeadlockStackFrame.Position"/>.
         /// </summary>
         public IReadOnlyList<DeadlockStackFrame> StackFrames { get; init; } = Array.Empty<DeadlockStackFrame>();
 
         /// <summary>
-        /// The <c>sqlhandle</c> (with <c>stmtstart</c>/<c>stmtend</c>) a deadlock graph can put on the
-        /// <c>&lt;process&gt;</c> element itself (#6205), which the plan lookups read besides the stack. <c>null</c> when
-        /// there is none, when it is all zeros, or when a frame in <see cref="StackFrames"/> already lists the same
-        /// handle with the same offsets.
+        /// The <c>sqlhandle</c> (with <c>stmtstart</c>/<c>stmtend</c>) on the <c>&lt;process&gt;</c> element itself
+        /// (#6205). <c>null</c> when absent, all zeros, or already listed by a frame in <see cref="StackFrames"/> with
+        /// the same offsets.
         /// </summary>
         public DeadlockProcessHandle? ProcessHandle { get; init; }
 
@@ -149,18 +136,9 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// A directed "waits for" edge: <see cref="WaiterProcessId"/> is blocked waiting for a resource that
-    /// <see cref="OwnerProcessId"/> holds. Emitted once per (waiter, owner) pair sharing a lock element, so
-    /// a resource with N owners × M waiters produces the N·M cross product — that is how real &gt;2-process
-    /// cycles form. For a parallel <c>exchangeEvent</c> the waiter and owner can be the same process — a
-    /// self-edge the layout draws as a small self-loop.
-    /// </summary>
-    /// <summary>
-    /// One execution-stack frame of a deadlock process that carries a usable <c>sqlhandle</c> (#6205). A handle
-    /// covers a whole batch or procedure, so it names the statement only together with its <c>stmtstart</c> and
-    /// <c>stmtend</c> byte offsets (a missing start reads as 0 and a missing end as -1, "to the end of the batch",
-    /// as sp_HumanEventsBlockViewer reads them). <see cref="Position"/> is the 1-based place in the whole stack:
-    /// 1 is the statement that was running, higher numbers are its callers.
+    /// One execution-stack frame with a usable <c>sqlhandle</c> (#6205). A handle covers a whole batch, so
+    /// <c>stmtstart</c>/<c>stmtend</c> name the statement (missing start 0, missing end -1 = end of batch).
+    /// <see cref="Position"/> is 1-based in the whole stack: 1 is the running statement.
     /// </summary>
     public sealed record DeadlockStackFrame(
         int Position, string SqlHandle, int StmtStart, int StmtEnd, string ProcName = "", int? Line = null)
@@ -176,9 +154,8 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// The sql_handle a deadlock graph puts on the <c>&lt;process&gt;</c> element itself (#6205), with that element's
-    /// statement range (a missing start reads as 0 and a missing end as -1). It is the process's own handle, not a
-    /// numbered execution-stack frame.
+    /// The sql_handle on the <c>&lt;process&gt;</c> element itself (#6205), with that element's statement range (a
+    /// missing start reads as 0 and a missing end as -1). It is the process's own handle, not a numbered stack frame.
     /// </summary>
     public sealed record DeadlockProcessHandle(string SqlHandle, int StmtStart, int StmtEnd)
     {
@@ -186,6 +163,10 @@ namespace PerformanceMonitor.Common
         public string Describe() => $"process (own handle)  {SqlHandle}  stmtstart {StmtStart}, stmtend {StmtEnd}";
     }
 
+    /// <summary>
+    /// A directed "waits for" edge from waiter to owner, one per pair sharing a lock element. A parallel
+    /// <c>exchangeEvent</c> can make both the same process, drawn as a self-loop.
+    /// </summary>
     public sealed class DeadlockWaitEdge
     {
         public string WaiterProcessId { get; init; } = string.Empty;

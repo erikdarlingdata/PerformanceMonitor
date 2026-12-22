@@ -87,22 +87,7 @@ public sealed class QueryHeatmapBudgetTests : IClassFixture<SharedDuckDbFixture>
         Assert.True(QueryText.Length > 120, "seed text must exceed both the old and new preview widths");
 
         var service = new LocalDataService(_duckDb);
-        var t0 = FloorToHour(Truncate(DateTime.UtcNow)).AddHours(-1);
-        long[] elapsedMicrosByBucket = { 500, 5_000, 50_000, 500_000, 5_000_000, 50_000_000, 500_000_000 };
-
-        /* SeedBins (60) x 7 magnitude buckets = 420 cells, well past both the new default cap (100) and the
-           old one (500) - a server busy enough that the cap, not the window, bounds the default call either
-           way. Execution count pinned at 1, so metric_value is delta_elapsed/1000 ms directly. */
-        for (var bin = 0; bin < SeedBins; bin++)
-        {
-            var t = t0.AddMinutes(-5 * bin);
-            for (var bucket = 0; bucket < 7; bucket++)
-            {
-                /* 18 characters - CONVERT(varchar(64), query_hash, 1)'s real width for an 8-byte hash, not a
-                   shortened test stand-in. */
-                await SeedAsync(t, $"0x{bin:X8}{bucket:X8}", elapsedMicrosByBucket[bucket]);
-            }
-        }
+        await SeedBusyStoreAsync();
 
         /* ── default call: the fix under test ── */
         var defaultJson = await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName);
@@ -122,6 +107,8 @@ public sealed class QueryHeatmapBudgetTests : IClassFixture<SharedDuckDbFixture>
             $"cell_count {cellCount} should be the default cap (100) rounded down to whole bins");
         Assert.True(root.GetProperty("truncated").GetBoolean(), "420 populated cells at the default cap must report truncated");
         Assert.False(root.GetProperty("full_text").GetBoolean());
+        Assert.False(root.TryGetProperty("budget_truncated", out _), "a reply inside the budget carries no budget keys");
+        Assert.False(root.TryGetProperty("budget_note", out _));
 
         var cells = root.GetProperty("cells").EnumerateArray().ToArray();
         Assert.Equal(cellCount, cells.Length);
@@ -147,6 +134,69 @@ public sealed class QueryHeatmapBudgetTests : IClassFixture<SharedDuckDbFixture>
         /* An explicit ask still gets what it asks for (#4198's ruling) even past the budget. */
         var fullBytes = Encoding.UTF8.GetByteCount(fullJson);
         Assert.True(fullBytes > defaultBytes, "full_text=true must not be smaller than the truncated default");
+    }
+
+    /// <summary>420 fully populated cells (60 five-minute bins by the seven magnitude buckets), newest bin an hour back.</summary>
+    private async Task<DateTime> SeedBusyStoreAsync()
+    {
+        var t0 = FloorToHour(Truncate(DateTime.UtcNow)).AddHours(-1);
+        long[] elapsedMicrosByBucket = { 500, 5_000, 50_000, 500_000, 5_000_000, 50_000_000, 500_000_000 };
+
+        /* SeedBins (60) x 7 magnitude buckets = 420 cells, well past both the new default cap (100) and the
+           old one (500) - a server busy enough that the cap, not the window, bounds the default call either
+           way. Execution count pinned at 1, so metric_value is delta_elapsed/1000 ms directly. */
+        for (var bin = 0; bin < SeedBins; bin++)
+        {
+            var t = t0.AddMinutes(-5 * bin);
+            for (var bucket = 0; bucket < 7; bucket++)
+            {
+                /* 18 characters - CONVERT(varchar(64), query_hash, 1)'s real width for an 8-byte hash, not a
+                   shortened test stand-in. */
+                await SeedAsync(t, $"0x{bin:X8}{bucket:X8}", elapsedMicrosByBucket[bucket]);
+            }
+        }
+        return t0;
+    }
+
+    /// <summary>
+    /// #11910: a raised limit used to answer every cell it read, about 400 KB at the 2,016 maximum on a busy store, with no word of the
+    /// response budget. It now keeps the newest whole bins that fit the budget and says so.
+    /// </summary>
+    [Fact]
+    public async Task RaisedLimit_PastTheBudget_KeepsTheNewestWholeBinsAndSaysSo()
+    {
+        var service = new LocalDataService(_duckDb);
+        var t0 = await SeedBusyStoreAsync();
+
+        var json = await McpQueryTools.GetQueryHeatmap(
+            service, _serverManager, ServerName, 24, null, null, LocalDataService.ViewerHeatmapBucketMinutes,
+            2016, null, false);
+        var root = Root(json);
+
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a raised limit answered {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget");
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        /* #12398: the cell cap did not cut here (420 cells under the 2,016 limit), the budget did, and `truncated` is true for either cut. */
+        Assert.True(root.GetProperty("truncated").GetBoolean(), "a budget cut leaves cells out, so truncated is true");
+        Assert.Contains("bucket_minutes", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+
+        var cellCount = root.GetProperty("cell_count").GetInt32();
+        Assert.InRange(cellCount, 7, 419);
+        Assert.Equal(0, cellCount % 7);
+        var cells = root.GetProperty("cells").EnumerateArray().ToArray();
+        Assert.Equal(cellCount, cells.Length);
+        Assert.Equal(cellCount / 7, root.GetProperty("time_bin_count").GetInt32());
+
+        /* The newest bins are the ones kept, in reading order: the last bin is the newest seeded one. */
+        var newestKept = DateTime.Parse(root.GetProperty("last_time_bin").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(t0, newestKept.ToUniversalTime().Kind == DateTimeKind.Utc ? DateTime.SpecifyKind(newestKept, DateTimeKind.Unspecified) : newestKept);
+
+        /* #12398: the same window in 60-minute bins fits the budget and the cap, so both flags are false. */
+        var fitJson = await McpQueryTools.GetQueryHeatmap(
+            service, _serverManager, ServerName, 24, null, null, 60, 2016, null, false);
+        var fitRoot = Root(fitJson);
+        Assert.False(fitRoot.GetProperty("truncated").GetBoolean());
+        Assert.False(fitRoot.TryGetProperty("budget_truncated", out _));
     }
 
     private static JsonElement Root(string json) => JsonDocument.Parse(json).RootElement;

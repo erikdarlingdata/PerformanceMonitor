@@ -17,10 +17,9 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The product-neutral core of the Level 1 investigation tools (#5632 Phase A; #5820 moved it here from Darling's
-/// <c>DarlingMcpInvestigationTools</c> so Lite's tools answer the same way): the states, families and verdicts, the report
+/// The product-neutral core of the Level 1 investigation tools (#5632, #5820): the states, families and verdicts, the report
 /// caps and their validation, the reports answer, the request payload and the claim status words and messages. Each
-/// product keeps its own <c>[McpServerTool]</c> wrappers and store, and calls this core.
+/// product keeps its own <c>[McpServerTool]</c> wrappers and store, and calls this core so Lite answers the same way.
 /// </summary>
 internal static class InvestigationToolCore
 {
@@ -32,10 +31,9 @@ internal static class InvestigationToolCore
         ["blocking", "query_performance", "resources", "availability", "jobs", "self_monitor", "other"];
 
     /// <summary>
-    /// #6462: the parameters <c>submit_investigation_report</c> requires, in the tool's own order, written once. The brief's
-    /// <c>report_contract.required</c> and the tool contract table in the tests both read it, and the tests that reflect the contract
-    /// against both products' real tool methods therefore check the brief too. A tool method that gains or loses a required parameter
-    /// fails them until this list follows.
+    /// #6462: the parameters <c>submit_investigation_report</c> requires, in the tool's own order. The brief's
+    /// <c>report_contract.required</c> and the tool contract table in the tests both read it, so the tests that reflect the
+    /// contract against both products' tool methods check the brief too.
     /// </summary>
     internal static readonly string[] SubmitReportRequired =
         ["request_id", "claim_id", "report_format", "verdict", "root_cause", "evidence", "summary"];
@@ -89,12 +87,10 @@ internal static class InvestigationToolCore
     internal const int MaxActionReasonChars = 2000;
 
     /// <summary>
-    /// Validates a Level 2 tool's <c>agent_action</c> (#5912): <c>{request_id, claim_id, agent_id, reason, evidence}</c>. The
-    /// reason is 1 to <see cref="MaxActionReasonChars"/> characters; the evidence is a report's evidence, by
-    /// <see cref="ValidateEvidence"/> and <see cref="CapProblems"/>; the agent id is <see cref="InvestigationRules.IsValidAgentId"/>'s.
-    /// Null or blank answers <see cref="AgentActionCodes.Required"/>; anything else wrong answers
-    /// <see cref="AgentActionCodes.Invalid"/> with a message that names the field. <paramref name="agentAction"/> is the
-    /// argument's JSON text; <c>evidence</c> is a JSON array, or a string holding one (as the report takes it).
+    /// Validates a Level 2 tool's <c>agent_action</c> (#5912): <c>{request_id, claim_id, agent_id, reason, evidence}</c>, given as
+    /// JSON text, with <c>evidence</c> a JSON array or a string holding one. Reason is 1 to <see cref="MaxActionReasonChars"/>
+    /// characters, evidence follows <see cref="ValidateEvidence"/> and <see cref="CapProblems"/>. Null or blank answers
+    /// <see cref="AgentActionCodes.Required"/>, other faults <see cref="AgentActionCodes.Invalid"/> naming the field.
     /// </summary>
     internal static AgentActionRefusal? ParseAgentAction(string? agentAction, out AgentAction? action)
     {
@@ -161,12 +157,10 @@ internal static class InvestigationToolCore
         "The report was not stored. Fix every field listed: " + string.Join(" ", problems);
 
     /// <summary>
-    /// Every problem with a report, as <c>field: sentence</c>, in parameter order: an empty list is a valid report. Lists
-    /// them all at once, so an agent fixes the report in one round. Any action proposal is refused at Level 1.
-    /// <paramref name="requireBasis"/> (#6004) makes each evidence item carry a <c>basis</c> of verified or inferred: Darling's
-    /// submit and Lite's both pass true. <paramref name="serverActionTools"/>
-    /// (#7109, Darling) makes the <c>action_proposals</c> refusal name the action tools: a server action is proposed through its own tool,
-    /// so it passes the gate and a dry run, never through the report.
+    /// Every problem with a report as <c>field: sentence</c>, in parameter order (empty is valid). Level 1 refuses action proposals.
+    /// <paramref name="requireBasis"/> (#6004, set by Darling's and Lite's submit) requires a verified or inferred <c>basis</c> per
+    /// evidence item. <paramref name="serverActionTools"/> (#7109, Darling) makes the <c>action_proposals</c> refusal name the action
+    /// tools.
     /// </summary>
     internal static List<string> ValidateReport(string? request_id, string? claim_id, string? verdict, string? root_cause,
         string? evidence, string? summary, string? proposed_note, string? action_proposals,
@@ -204,14 +198,10 @@ internal static class InvestigationToolCore
     }
 
     /// <summary>
-    /// Each size cap a report is over (#5632 review round 2, M2), with its field and cap, in parameter order:
-    /// <c>root_cause</c> over <see cref="MaxRootCauseChars"/> characters; <c>evidence</c> over
-    /// <see cref="MaxEvidenceItems"/> items, with a string value over <see cref="MaxEvidenceValueChars"/> characters, or
-    /// over <see cref="MaxEvidenceBytes"/> bytes as PostgreSQL prints it; <c>queries_run</c> (#6004) over
-    /// <see cref="InvestigationReportFields.MaxQueriesRun"/> items or with an item over
-    /// <see cref="InvestigationReportFields.MaxQueryChars"/> characters. Evidence that is not a JSON array is left to
-    /// <see cref="ValidateReport"/>. Characters are UTF-16 units, never fewer than PostgreSQL's code points, so a report
-    /// these caps pass also passes V184's checks.
+    /// Each size cap a report is over (#5632), with its field and cap, in parameter order: <c>root_cause</c>, <c>evidence</c>
+    /// (items, value length, bytes as PostgreSQL prints it) and <c>queries_run</c> (#6004). Non-array evidence is left to
+    /// <see cref="ValidateReport"/>. Characters are UTF-16 units, never fewer than PostgreSQL's code points, so a passing report
+    /// also passes V184's checks.
     /// </summary>
     internal static List<(string Field, int Cap, string Problem)> CapProblems(string? root_cause, string? evidence, string? queries_run = null)
     {
@@ -268,7 +258,7 @@ internal static class InvestigationToolCore
     /// <summary>
     /// The bytes <paramref name="node"/> takes as PostgreSQL's <c>jsonb::text</c> prints it, never fewer: <c>": "</c> and
     /// <c>", "</c> between members, strings in UTF-8 with JSON escapes (the relaxed encoder escapes every character
-    /// PostgreSQL escapes, and widens a few it keeps raw), and each number at its printed width (<c>1e3</c> prints as
+    /// PostgreSQL escapes and widens a few it keeps raw), and each number at its printed width (<c>1e3</c> prints as
     /// <c>1000</c>), so an exponent cannot hide a long number from the cap.
     /// </summary>
     internal static long PgJsonbTextBytes(JsonNode? node) => node switch
@@ -380,12 +370,9 @@ internal static class InvestigationToolCore
     }
 
     /// <summary>
-    /// The <c>ok</c> answer for <paramref name="read"/>, masked at <paramref name="mode"/> with one masker through
-    /// <see cref="InvestigationFieldMasking"/>, the brief composer's rule (#5632 review round 2, M1): a report's
-    /// <c>root_cause</c>, <c>summary</c> and each evidence item's <c>key_numbers</c>, and a journal row's <c>reason</c>, are
-    /// free text; the login of a person's action is masked as a login; the rest is masked by key. A stored brief composed at
-    /// a weaker level is re-masked at <paramref name="mode"/>. Reports are stored as submitted, so the level that applies
-    /// is the one the host serves now.
+    /// The <c>ok</c> answer for <paramref name="read"/>, masked at <paramref name="mode"/> with one masker (#5632): free text is
+    /// <c>root_cause</c>, <c>summary</c>, evidence <c>key_numbers</c> and journal <c>reason</c>, a person's action login is masked
+    /// as a login, the rest by key. Reports are stored as submitted and stored briefs are re-masked, so the host's current level applies.
     /// </summary>
     internal static string ReportsAnswer(InvestigationReportsRead read, int? hoursBack, McpDataDetail mode, PseudonymKey? key = null,
         int? responseByteBudget = null)
@@ -586,8 +573,8 @@ internal static class InvestigationToolCore
 
     /// <summary>
     /// The false-positive counts per alert family (#5913), one entry per family that had a report in the window:
-    /// <c>reported</c>, <c>with_feedback</c>, <c>marked_wrong</c>, <c>agent_false_positives</c> (reports that say false_positive)
-    /// and <c>false_positives</c> (the same after people's corrected verdicts; see <see cref="InvestigationFamilyCounts"/>).
+    /// <c>reported</c>, <c>with_feedback</c>, <c>marked_wrong</c>, <c>agent_false_positives</c> and <c>false_positives</c>
+    /// (the same after people's corrected verdicts, see <see cref="InvestigationFamilyCounts"/>).
     /// </summary>
     internal static JsonArray FamilyCountsPayload(IReadOnlyList<InvestigationFamilyCounts> counts)
     {
@@ -609,10 +596,9 @@ internal static class InvestigationToolCore
     }
 
     /// <summary>
-    /// A report link as an answer serves it (#5914): <c>kind</c> is Darling's own word and kept; the <c>url</c> and the
+    /// A report link as an answer serves it (#5914): <c>kind</c> is Darling's own word and kept. The <c>url</c> and the
     /// <c>key</c> an agent wrote are free text, masked through <see cref="McpDataDetailMasker.FreeText"/> as a report's
-    /// <c>root_cause</c> is (literals replaced under <c>maskLiterals</c>, withheld under <c>metadataOnly</c>). <c>key</c> is
-    /// absent when the link has none. Nothing here makes it safe to open: a renderer re-checks the URL.
+    /// <c>root_cause</c> is. <c>key</c> is absent when the link has none. Nothing here makes it safe to open: a renderer re-checks the URL.
     /// </summary>
     internal static JsonObject LinkNode(InvestigationReportLink link, McpDataDetailMasker masker)
     {

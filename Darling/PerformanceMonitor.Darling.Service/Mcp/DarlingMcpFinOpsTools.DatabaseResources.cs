@@ -27,7 +27,7 @@ public sealed partial class DarlingMcpFinOpsTools
         "database_resources: CPU, reads, writes and I/O per database.";
 
     internal const string DatabaseResourcesViewGuide =
-        "database_resources gives one row per database: CPU ms, logical and physical reads, logical writes and executions from the query-stats window, and read and write MB and stall ms from the file-I/O window. cpu_share_pct and io_share_pct are the database's share of the server's CPU and I/O, rounded to 0.01. rows lists every database up to 500, ordered by CPU, then I/O, then name; database_count is the number of databases and truncated says when there were more. Older windows read the hourly or daily rollups, chosen by the same rule as the desktop viewer. top_by_total and top_by_avg rank databases by total CPU and by CPU per execution, from the query-grain window, and limit caps only these two lists. top_by_total can include databases with 0 CPU that only had file I/O; a database with no executions is left out of top_by_avg, so top_by_avg is empty when no database has executions in the window; an unattributed one is left out of top_by_total. Above 72 hours, rows reads the per-database rollup and the top lists read the query-grain rollup, so one database's CPU can differ between them. avg_cpu_ms has 2 decimals and top_by_avg is ranked on it before any rounding, avg_io_mb has 4 decimals, io_total_mb has 2, and total_cpu_ms is the total behind the average. The top lists follow hours_back, while the desktop's top-consumer grids always cover 24 hours, so send hours_back=24 to match them. No cost fields.";
+        "database_resources gives one row per database: CPU ms, logical and physical reads, logical writes and executions from the query-stats window, and read and write MB and stall ms from the file-I/O window. cpu_share_pct and io_share_pct are the database's share of the server's CPU and I/O, rounded to 0.01. rows lists every database up to 500, ordered by CPU, then I/O, then name; database_count is the number of databases and truncated says when there were more. Older windows read the hourly or daily rollups, chosen by the same rule as the desktop viewer. cpu_source, top_cpu_source and io_source name the relation each figure came from, and a rollup read that spans two relations names both with the time each covers. file_io_stats has no rollup, so past raw retention the I/O figures are cut where raw ends while the CPU figures can reach further. effective_start and window_truncated name the later of the two starts, and the note says which half starts late. When the CPU half reads the hourly rollup it counts whole hours, so effective_start is at least its first served hour and window_edges_note, served_start, start_dropped_from, materialized_to and end_hour_counted_whole say the edges as get_cpu_by_database does: the partial first hour and the open last hour are not in the CPU figures. top_by_total and top_by_avg rank databases by total CPU and by CPU per execution, from the query-grain window, and limit caps only these two lists. top_by_total can include databases with 0 CPU that only had file I/O; a database with no executions is left out of top_by_avg, so top_by_avg is empty when no database has executions in the window; an unattributed one is left out of top_by_total. Above 72 hours, rows reads the per-database rollup and the top lists read the query-grain rollup, so one database's CPU can differ between them. avg_cpu_ms has 2 decimals and top_by_avg is ranked on it before any rounding, avg_io_mb has 4 decimals, io_total_mb has 2, and total_cpu_ms is the total behind the average. The top lists follow hours_back, while the desktop's top-consumer grids always cover 24 hours, so send hours_back=24 to match them. No cost fields.";
 
     /// <summary>The fixed ceiling on <c>rows</c>; <c>limit</c> caps only the two top lists.</summary>
     internal const int MaxDatabaseRows = 500;
@@ -63,14 +63,18 @@ public sealed partial class DarlingMcpFinOpsTools
             /* #7010: the window-floor notice of the two tables the view windows (the not_collected answer above stays bare). */
             var noRows = await ViewWindowNoticeAsync(postgres, resolved.ServerName, hoursBack, ["query_stats", "file_io_stats"], "query_stats and file_io_stats", true, ct);
             return await DarlingMcpWindowNotice.FinishEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, DateTime.UtcNow, McpHelpers.Status("empty",
-                    $"No query statistics or file I/O were collected for this server {McpHelpers.InTheLast($"{hoursBack} hours")}, so there is no per-database usage to show.", noRows.AsHints()), noRows, ct, cutoff);
+                    $"No query statistics or file I/O were collected for this server {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so there is no per-database usage to show.", noRows.AsHints()), noRows, ct, cutoff);
         }
 
         var ordered = OrderDatabaseRows(rows);
         var (byTotal, byAvg) = await DarlingFinOpsDatabaseResourcesReader.GetTopResourceConsumersAsync(
             postgres, resolved.ServerId, rollups, coverage, cutoff, McpCommandDeadlines.ReadSeconds, limit, ct, route);
 
-        var notice = await ViewWindowNoticeAsync(postgres, resolved.ServerName, hoursBack, ["query_stats", "file_io_stats"], "query_stats and file_io_stats", false, ct);
+        /* #11918: the notice describes the tiers that answered. The CPU half may read a rollup, the I/O half is always raw file_io_stats, so each
+           half is probed on its own and the reply says which one starts the window late. */
+        var cpuRoute = await DarlingFinOpsDatabaseResourcesReader.ResolveCpuReadRouteAsync(rollups, coverage, cutoff, route);
+        var notice = await DatabaseResourcesNoticeAsync(postgres, resolved.ServerName, hoursBack, cpuRoute, logger, ct);
+        var edges = HourlyCpuEdges(coverage, cpuRoute, cutoff, DateTime.UtcNow);
         /* #7725: a database the server no longer lists keeps its row (the figures are real) and is marked database_dropped, so the page can say so. */
         var dropped = await CurrentDatabaseScope.ReadDroppedAsync(postgres, resolved.ServerId, windowStartUtc: cutoff, logger: logger, cancellationToken: ct);
         var payload = JsonSerializer.SerializeToNode(new
@@ -81,6 +85,9 @@ public sealed partial class DarlingMcpFinOpsTools
             effective_start = notice.EffectiveStart,
             window_truncated = notice.WindowTruncated,
             truncation_note = notice.TruncationNote,
+            cpu_source = CpuSourceText(cpuRoute.RowsTier, cpuRoute.WholeHours is not null, cpuRoute.RowsArms),
+            top_cpu_source = CpuSourceText(cpuRoute.TopTier, cpuRoute.WholeHours is not null, cpuRoute.TopArms),
+            io_source = "collect.file_io_stats",
             database_count = ordered.Count,
             truncated = ordered.Count > MaxDatabaseRows,
             rows = ordered.Take(MaxDatabaseRows).Select(DatabaseResourcesRow).ToList(),
@@ -88,7 +95,177 @@ public sealed partial class DarlingMcpFinOpsTools
             top_by_avg = byAvg.Select(TopByAvgRow).ToList(),
         }, McpHelpers.JsonOptions)!.AsObject();
         DroppedDatabaseRows.MarkByName(payload, dropped, "rows", "top_by_total", "top_by_avg");
+        if (edges is not null)
+        {
+            /* #12399: the hourly rollup counts whole hours, so the CPU half starts at the first whole hour and stops at the last built one. The
+               edge fields are get_cpu_by_database's, and effective_start is the later of the two halves' starts, as the note says. */
+            foreach (var (key, value) in edges)
+            {
+                if (value is not null)
+                {
+                    payload[key] = JsonSerializer.SerializeToNode(value, McpHelpers.JsonOptions);
+                }
+            }
+
+            var served = $"{edges["served_start"]}";
+            if (!notice.IsUnavailable && (notice.EffectiveStart is null || string.CompareOrdinal(served, notice.EffectiveStart) > 0))
+            {
+                payload["effective_start"] = served;
+            }
+        }
+
         return DarlingMcpWindowNotice.Finish(payload.ToJsonString(McpHelpers.JsonOptions), notice);
+    }
+
+    /// <summary>
+    /// #12399: the hourly edges of the CPU half, or null when no CPU read of the answer is served from an hourly rollup. A rollup tier reads
+    /// <c>bucket &gt;= start AND bucket &lt; ceiling</c>, so an unaligned start drops its partial hour and the open hour is not in the sums. When
+    /// both CPU reads are hourly the served end is cut at the earlier ceiling, and an unknown ceiling on either leaves the end unverified.
+    /// The fields are <see cref="DarlingQueryTagRollupRouting.HourlyDisclosure"/>'s, less <c>tier</c> and <c>window_end</c>, which would read
+    /// as the whole answer's when the file I/O half is raw.
+    /// </summary>
+    internal static System.Collections.Generic.Dictionary<string, object?>? HourlyCpuEdges(
+        RollupCoverage coverage, DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route, DateTime cutoff, DateTime now)
+    {
+        var ceilings = new System.Collections.Generic.List<DateTime?>();
+        if (route.RowsTier == RetentionTier.Hourly)
+        {
+            ceilings.Add(coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsDbHourlyView, cutoff));
+        }
+
+        if (route.TopTier == RetentionTier.Hourly)
+        {
+            ceilings.Add(coverage.HourlyEndCeiling(coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoff), cutoff));
+        }
+
+        if (ceilings.Count == 0)
+        {
+            return null;
+        }
+
+        DateTime? ceiling = ceilings.Any(c => c is null) ? null : ceilings.Min(c => c!.Value);
+        var fields = DarlingQueryTagRollupRouting.HourlyDisclosure(cutoff, now, ceiling);
+        fields.Remove("tier");
+        fields.Remove("window_end");
+        return fields;
+    }
+
+    /// <summary>
+    /// #11918, #11944: the relation a CPU figure came from, in the words <c>get_cpu_by_database</c> uses for <c>cpu_source</c>. On a rollup
+    /// tier it names the relations the stitched FROM item named (<paramref name="arms"/>).
+    /// </summary>
+    internal static string CpuSourceText(RetentionTier tier, bool wholeHours, System.Collections.Generic.IReadOnlyList<RollupCoverage.StitchedArm> arms)
+    {
+        if (tier == RetentionTier.Raw)
+        {
+            return wholeHours
+                ? "collect.query_stats_io_hourly (hourly rollup) for the whole hours, collect.query_stats for the edges"
+                : "collect.query_stats";
+        }
+
+        var grain = tier == RetentionTier.Hourly ? "hourly" : "daily";
+        if (arms.Count == 0)
+        {
+            return $"({grain} rollup)";
+        }
+
+        var parts = new System.Collections.Generic.List<string>();
+        for (var i = 0; i < arms.Count; i++)
+        {
+            var at = (i + 1 < arms.Count ? arms[i + 1].FromUtc : null) is DateTime next
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" before {next:yyyy-MM-dd HH:mm} UTC")
+                : "";
+            var from = i > 0 && arms[i].FromUtc is DateTime start
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" from {start:yyyy-MM-dd HH:mm} UTC")
+                : "";
+            parts.Add($"collect.{arms[i].Relation}{(i == 0 ? " (" + grain + " rollup)" : "")}{at}{from}");
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// #11918, #11944: the relations whose floors say where the CPU half starts: raw query_stats, the io hourly rollup on the
+    /// whole-hours route, and the relations each rollup tier's stitched FROM item reads. The earliest is where the CPU figures start.
+    /// </summary>
+    internal static System.Collections.Generic.List<DataWindowFloor.Source> CpuFloorSources(DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route)
+    {
+        var sources = new System.Collections.Generic.List<DataWindowFloor.Source>();
+        var seen = new System.Collections.Generic.HashSet<(string, DateTime?)>();
+        void AddRollup(string relation, DateTime? fromUtc)
+        {
+            if (relation.Length > 0 && seen.Add((relation, fromUtc)) && DataWindowFloor.Source.TryForRollup(relation, out var source, fromUtc))
+            {
+                sources.Add(source);
+            }
+        }
+
+        if (route.RowsTier == RetentionTier.Raw || route.TopTier == RetentionTier.Raw)
+        {
+            sources.Add(DataWindowFloor.Source.ForCollectorTable("query_stats"));
+        }
+
+        if (route.WholeHours is not null)
+        {
+            AddRollup(TimescaleSupport.QueryStatsIoHourlyView, null);
+        }
+
+        foreach (var arm in route.RowsArms.Concat(route.TopArms))
+        {
+            AddRollup(arm.Relation, arm.FromUtc);
+        }
+
+        return sources;
+    }
+
+    /// <summary>
+    /// #11944: the word the window note puts before <c>query_stats</c>: <c>raw</c>, <c>rollup of</c>, or <c>raw and rolled-up</c> when the CPU half
+    /// mixes them, because the note's floor is the earliest relation read and either kind can start it.
+    /// </summary>
+    internal static string CpuTierWord(DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route)
+    {
+        var raw = route.RowsTier == RetentionTier.Raw || route.TopTier == RetentionTier.Raw;
+        var rolledUp = route.RowsTier != RetentionTier.Raw || route.TopTier != RetentionTier.Raw || route.WholeHours is not null;
+        return raw ? (rolledUp ? "raw and rolled-up" : "raw") : "rollup of";
+    }
+
+    /// <summary>
+    /// #11918: the window notice of a database-resources answer. The CPU half can read a rollup past raw retention while the I/O half is
+    /// always raw <c>file_io_stats</c>, so each is probed on its own and worded by <see cref="DarlingMcpWindowNotice.Build"/>.
+    /// The note names whichever half starts the window later.
+    /// </summary>
+    private static async Task<McpWindowNotice> DatabaseResourcesNoticeAsync(
+        NpgsqlDataSource postgres, string serverName, int hoursBack, DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route, ILogger? logger, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var start = now.AddHours(-hoursBack);
+        var cpuSources = CpuFloorSources(route);
+        var cpu = await DarlingMcpWindowNotice.ReadAsync(
+            () => DarlingMcpWindowNotice.Probe(postgres, cpuSources, serverName, start, now, ct),
+            start, now, "query_stats", tail: "The CPU, read, write and execution figures start there.", logger: logger, cancellationToken: ct,
+            tierWord: CpuTierWord(route));
+        var io = await DarlingMcpWindowNotice.ReadAsync(
+            () => DarlingMcpWindowNotice.Probe(postgres, "file_io_stats", serverName, start, now, ct),
+            start, now, "file_io_stats",
+            tail: cpu.WindowTruncated ? "The file I/O figures start there." : "The file I/O figures start there, and the CPU figures cover the whole window.",
+            logger: logger, cancellationToken: ct);
+        if (cpu.IsUnavailable || io.IsUnavailable)
+        {
+            return McpWindowNotice.Unavailable;
+        }
+
+        if (!cpu.WindowTruncated && !io.WindowTruncated)
+        {
+            return cpu;
+        }
+
+        if (cpu.WindowTruncated && io.WindowTruncated)
+        {
+            var later = string.CompareOrdinal(cpu.EffectiveStart, io.EffectiveStart) >= 0 ? cpu.EffectiveStart : io.EffectiveStart;
+            return new McpWindowNotice(later, true, DarlingMcpWindowNotice.JoinNotes(cpu.TruncationNote, io.TruncationNote));
+        }
+
+        return cpu.WindowTruncated ? cpu : io;
     }
 
     /// <summary>One database-resources row in the wire shape: snake_case keys, no cost fields.</summary>

@@ -23,20 +23,16 @@ public sealed class McpPlanTools
     internal const string WithheldPlanMessage = "This plan was withheld by the statement filter, so it was not analysed.";
 
     /// <summary>
-    /// Where the <c>get_plan_xml</c> tool cuts a plan for transport (500 KB of characters, the "Truncated at 500KB" in its
-    /// description). #4348: the same number goes to the plan read, so the statement filter stops walking a very large plan
-    /// once nothing before the cut can change, and <see cref="McpHelpers.Truncate"/> then cuts the FILTERED plan, never the
-    /// raw one (a cut plan is not well-formed XML, and a half-cut statement is no longer one the filter can name).
+    /// Where <c>get_plan_xml</c> cuts a plan for transport (500 KB of characters, as its description says). The same number goes to
+    /// the plan read (#4348) so the statement filter stops walking a very large plan, and <see cref="McpHelpers.Truncate"/> cuts
+    /// the filtered plan, never the raw one: a cut plan is not well-formed XML.
     /// </summary>
     internal const int PlanXmlOutputChars = 512_000;
 
     /// <summary>
-    /// #4348, Layer 1: the one place a stored plan is read for an MCP tool. Every plan read in this file goes through
-    /// one of the three methods below, so the plan a tool holds is the FILTERED plan whatever it does next (return it,
-    /// cut it, analyse it); nothing else in this file calls the plan reads on <see cref="LocalDataService"/> (a source
-    /// scan pins that). The reads on <see cref="LocalDataService"/> stay raw, because Lite's own windows show the user's
-    /// own data. Mirrors Darling's <c>DarlingStoredPlanReader</c>. <paramref name="maxOutputChars"/> is where the caller
-    /// will cut the plan, so the filter stops there.
+    /// #4348: the one place a stored plan is read for an MCP tool, so the plan a tool holds is always the filtered plan. Nothing else
+    /// in this file calls the plan reads on <see cref="LocalDataService"/> (a source scan pins that), which stay raw for Lite's own
+    /// windows. Mirrors Darling's <c>DarlingStoredPlanReader</c>. <paramref name="maxOutputChars"/> is where the caller cuts the plan.
     /// </summary>
     internal static async Task<string?> ReadQueryStatsPlanAsync(
         LocalDataService dataService, int serverId, string queryHash, int maxOutputChars = int.MaxValue) =>
@@ -53,9 +49,9 @@ public sealed class McpPlanTools
         FilterStoredPlan(await LocalDataService.FetchQueryStorePlanAsync(connectionString, databaseName, planId), maxOutputChars);
 
     /// <summary>
-    /// #10842: the live fetch behind <c>get_query_store_regressions</c> (see <see cref="McpQueryStoreLivePlans"/>), for the server whose storage
-    /// name is given: the plans of several plan_ids, one connection and one query per database, inside one budget. The plans come back RAW:
-    /// the caller passes each through <see cref="FilterStoredPlan"/> before it reads a value out of it.
+    /// #10842: the live fetch behind <c>get_query_store_regressions</c> (see <see cref="McpQueryStoreLivePlans"/>): the plans of several
+    /// plan_ids, one connection and one query per database, inside one budget. The plans come back raw, so the caller passes each through
+    /// <see cref="FilterStoredPlan"/> before it reads a value out of it.
     /// </summary>
     internal static Task<LiveQueryStorePlans> FetchLiveQueryStorePlansAsync(
         ServerManager serverManager, string storageName, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase,
@@ -79,19 +75,17 @@ public sealed class McpPlanTools
     }
 
     /// <summary>
-    /// The filter at the seam: the statement filter's XML judge over a plan read. A missing plan stays missing (the
-    /// callers' "no plan" answers still apply), and a plan the judge cannot finish comes back as the placeholder, never
-    /// as the raw text.
+    /// The statement filter's XML judge over a plan read. A missing plan stays missing, and a plan the judge cannot finish comes back
+    /// as the placeholder, never as the raw text.
     /// </summary>
     internal static string? FilterStoredPlan(string? xml, int maxOutputChars = int.MaxValue) =>
         string.IsNullOrEmpty(xml) ? xml : SensitiveStatements.Xml(xml, maxOutputChars) ?? SensitiveStatements.PlaceholderText;
 
     /// <summary>
-    /// #4348: the one way every plan-analysis tool here turns plan XML into its result. The statement filter runs on
-    /// the XML first, because the analysis lifts parameter values and statement text out of it into fields the JSON
-    /// sweep cannot pair with their statement. A plan the filter withholds whole is answered with
-    /// <see cref="WithheldPlanMessage"/>. Kept out of <c>McpPlanAnalysisFormatter.BuildAnalysisResult</c>, which the
-    /// desktop Dashboard also calls.
+    /// #4348: how every plan-analysis tool here turns plan XML into its result. The statement filter runs first, because the analysis
+    /// lifts parameter values and statement text into fields the JSON sweep cannot pair with their statement. A plan the filter
+    /// withholds whole is answered with <see cref="WithheldPlanMessage"/>. Not in <c>McpPlanAnalysisFormatter.BuildAnalysisResult</c>,
+    /// which the desktop Dashboard also calls.
     /// </summary>
     internal static string AnalyzeFilteredPlan(
         string xml,
@@ -100,33 +94,27 @@ public sealed class McpPlanTools
         string? identifier,
         AnalyzerConfig? analyzerConfig,
         ServerMetadata? metadata,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KnownQueryHash? queryHash = null)
     {
         xml = SensitiveStatements.Xml(xml) ?? SensitiveStatements.PlaceholderText;
         if (xml == SensitiveStatements.PlaceholderText)
             return McpHelpers.Status("unavailable", WithheldPlanMessage);
-        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, cancellationToken);
+        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, queryHash, cancellationToken);
     }
 
     /// <summary>
-    /// What every Lite plan read answers when it finds no plan text. Lite never captures plans:
-    /// <c>CollectorContext.CapturePlanXml</c> defaults to false and Lite never sets it (Darling does), so
-    /// <c>query_stats.query_plan_xml</c> is NULL on every row Lite collects. "No plan found" is therefore the
-    /// permanent state of a Lite store, not a fact about the monitored server's plan cache, and the answer says
-    /// so instead of blaming an eviction. Worded once, so the tools cannot drift apart and the tests can hold the
-    /// descriptions to the same way out.
+    /// What every Lite plan read answers when it finds no plan text. <c>CollectorContext.CapturePlanXml</c> defaults to false and Lite
+    /// never sets it, so <c>query_stats.query_plan_xml</c> is NULL on every Lite row. The answer says so instead of blaming an eviction.
     /// </summary>
     internal const string PlansNotKeptMessage =
         "Lite does not keep query plans. Pass the plan XML to analyze_plan_xml, or use Darling, which keeps them.";
 
     /// <summary>
-    /// The miss answer for a plan read over a column Lite never fills: <c>not_collected</c> with
-    /// <see cref="PlansNotKeptMessage"/>. It holds no capability call on purpose. Each tool asks
-    /// <c>McpEngineCapability.NotCollectedStatusAsync</c> itself, with its own literal collector, and falls back
-    /// to this only when the engine CAN collect the read: the engine's own answer (it names a permanent gap in
-    /// the engine's own words) stays first, and the capability-wiring source guards can map every gate call to
-    /// the tool it sits in. Called only after the read found nothing, so a store that does hold plan text is
-    /// still served its plan.
+    /// The miss answer for a plan read over a column Lite never fills: <c>not_collected</c> with <see cref="PlansNotKeptMessage"/>.
+    /// It holds no capability call on purpose: each tool asks <c>McpEngineCapability.NotCollectedStatusAsync</c> itself with its own
+    /// literal collector (the source guards map each gate call to its tool), and falls back to this only when the engine CAN collect the read.
+    /// Called only after the read found nothing.
     /// </summary>
     internal static string PlansNotKept() => McpHelpers.Status("not_collected", PlansNotKeptMessage);
 
@@ -253,7 +241,20 @@ public sealed class McpPlanTools
 
             // #4530: one store read per call so rule 38 can see the server's edition/MAXDOP.
             var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId, cancellationToken: cancellationToken);
-            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", $"{database_name}:{plan_id}", App.AnalyzerConfig, metadata, cancellationToken);
+            /* #11919: the statement's query_hash is the one Query Store holds for the plan's query, never the hash the plan XML
+               carries, so every plan of one query reports one hash. A query row without a hash reports null. When the read
+               itself fails the plan is still analysed, and its XML hash passes the same plan-hash guard as every other source. */
+            KnownQueryHash? queryHash = null;
+            try
+            {
+                queryHash = new KnownQueryHash(await LocalDataService.FetchQueryStoreQueryHashAsync(connectionString, database_name, plan_id, cancellationToken));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                queryHash = null;
+            }
+
+            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", $"{database_name}:{plan_id}", App.AnalyzerConfig, metadata, cancellationToken, queryHash);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

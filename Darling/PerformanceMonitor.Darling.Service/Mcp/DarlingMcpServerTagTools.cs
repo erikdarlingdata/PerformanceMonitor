@@ -26,24 +26,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The fleet server-tag WRITE tools (#5085): create, update (rename, colour, move), delete, assign and unassign.
-/// Tags organize the server list and scope custom alert rules, so every result names the custom alert rules the
-/// change affects (<c>affected_rules</c>).
+/// The fleet server-tag WRITE tools (#5085): create, update, delete, assign and unassign. Every result names the
+/// custom alert rules the change affects (<c>affected_rules</c>).
 ///
-/// <para><b>One implementation.</b> Every tool hands off to a <c>...Core</c> over <see cref="IServerTagStore"/>.
-/// <see cref="ServerTagStore"/> is the same store the Viewer writes through, and the checks in
-/// <see cref="ServerTagRules"/> (depth, cycle, duplicate, name, colour) run in the core before the write and again
-/// in the store under its lock, so a writer that races this one cannot slip past them.</para>
+/// <para>Every tool hands off to a <c>...Core</c> over <see cref="IServerTagStore"/>. The <see cref="ServerTagRules"/>
+/// checks run in the core before the write and again in the store under its lock, so a racing writer cannot slip past them.
+/// The returned tag is re-read from the <c>after</c> snapshot, and a refusal returns before any write.</para>
 ///
-/// <para><b>The flow of every core.</b> Validate the arguments, read a <c>before</c> snapshot (tags,
-/// assignments, tag-scoped rules), run the pure checks, write, read an <c>after</c> snapshot, and report
-/// <see cref="ServerTagCoverage.Diff"/> of the two. The tag a result returns is the row re-read from
-/// <c>after</c>, never the row the write call handed back. A refusal returns before any write.</para>
-///
-/// <para><b>The admin gate is a grant.</b> Every MCP caller connects as the <c>mcp</c> role, which holds
-/// INSERT/UPDATE/DELETE on only <c>config.server_tags</c> and <c>config.server_tag_map</c>
-/// (<see cref="DarlingManagedRoles"/>). Without those grants the write fails with 42501 and the tool reports it
-/// as an error.</para>
+/// <para>The admin gate is a grant: the <c>mcp</c> role holds INSERT/UPDATE/DELETE on only <c>config.server_tags</c> and
+/// <c>config.server_tag_map</c> (<see cref="DarlingManagedRoles"/>). Without them the write fails with 42501.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServerTagTools

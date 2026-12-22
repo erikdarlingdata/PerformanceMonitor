@@ -15,44 +15,12 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Line-by-line classifier for an EXISTING <c>postgresql.conf</c> (#4215): decides which lines the
-/// v1-v15 appenders wrote (OURS) and which an operator added by hand (HAND-EDIT), so a later rewrite step
-/// can move hand edits below the new <c>include</c> line and drop everything else. Pure and read-only —
-/// this class never writes a file.
-///
-/// <para><b>The rule (design §3 "What moves", rule 3).</b> A line
-/// inside a marker's block counts as ours only if it survives BOTH tests: it can be rebuilt byte-for-byte
-/// from that block version's own builder (the rebuild test), and it is written in a form that builder
-/// actually produces (the form test). A line that fails either test is a hand edit — misclassifying a hand
-/// edit as ours would let a later rewrite delete an operator's setting; the reverse mistake only moves an
-/// untouched line below the include, with its value intact. That asymmetry is why every path this class
-/// cannot yet prove OURS for returns <see cref="ConfLineClassification.Unclassified"/> rather than
-/// guessing — a caller must treat <see cref="ConfLineClassification.Unclassified"/> the same as
-/// <see cref="ConfLineClassification.HandEdit"/> (left in place, never migrated as ours) until this
-/// classifier covers that block version too.</para>
-///
-/// <para><b>Coverage today: v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18</b>
-/// (<see cref="CoveredMarkers"/>). v18 (part of #5097) reuses v13's preload form test and fixed-line compare. v4, v6, v9, v10, v11, v13, v14, v15 write only FIXED constants with no
-/// derivation input at all — a block appended once with the same bytes on every store, so the rebuild test
-/// is a plain string comparison (v14, v15, and v13's <c>track_utility</c> line), or a round trip through a
-/// pure parse/format pair the codebase already has (v13's preload-library merge). v1 is NOT covered
-/// despite writing mostly-fixed text, because its <c>port = &lt;port&gt;</c> line depends on the store's
-/// configured port, an input this classifier is never given (it takes only the conf text) — rebuilding it
-/// would require guessing or threading a new parameter through every caller, which the design does not ask
-/// for. v2, v3, v5, v7, v8 and v12 are RAM- or disk-derived; v8 and v12 carry a fingerprint/stamp that
-/// records their derivation inputs, while v2/v3/v5/v7 are classified by exact formula-image membership over
-/// every generation that ever wrote that block (#4215) rather than a fingerprint, since none
-/// of them stamp their inputs into the block text. Their marker and content lines classify as
-/// <see cref="ConfLineClassification.Ours"/> only when in-image, in-form, and (for v5/v7) introduced by a
-/// generation reachable from the block's own introduction commit onward — never a generation that predates
-/// the block, since a block cannot be older than its own introduction.</para>
-///
-/// <para><b>The "older store" case.</b> A store built before v9-v15 existed has no line for
-/// those keys at all, inside a block or outside one — there is nothing to misclassify, and this class does
-/// nothing special for it: the absent blocks simply produce no spans, and any line elsewhere in the file
-/// is classified exactly as it would be on a newer store. The concern that migration rule 2 ("value on
-/// the last service line") gives no answer for a missing key belongs to the rewrite step, not this
-/// classifier: rule 2 only fires for a key this class has already said is OURS.</para>
+/// Classifies each line of an existing <c>postgresql.conf</c> (#4215) as written by the appenders (OURS) or by an
+/// operator. Pure and read-only.
+/// <para>OURS needs a byte-for-byte rebuild from that block's builder. A wrong OURS would delete an operator's
+/// setting, so anything unprovable is <see cref="ConfLineClassification.Unclassified"/>, treated as
+/// <see cref="ConfLineClassification.HandEdit"/>. <see cref="CoveredMarkers"/> lists the covered blocks. v1 is not
+/// covered: its <c>port</c> depends on the configured port.</para>
 /// </summary>
 internal static class ManagedConfMigration
 {
@@ -96,12 +64,10 @@ internal static class ManagedConfMigration
         OutsideBlock,
     }
 
-    /// <summary>One physical line's verdict. <see cref="Text"/> is the raw line, without its line
-    /// terminator — CRLF and LF files classify identically because every comparison here first strips a
-    /// trailing <c>\r</c>, the same convention <see cref="DarlingManagedPostgres.FindHardwareSizingBlockEnd"/>
-    /// already uses. <see cref="Note"/> is set only for a v2/v3 line classified <see cref="ConfLineClassification.Ours"/>
-    /// by the formula-image test — the caller logs it verbatim so an operator who set the
-    /// value by hand, matching the product's own formula by coincidence, is told how to actually override it.</summary>
+    /// <summary>One line's verdict. <see cref="Text"/> is the raw line without its terminator (a trailing <c>\r</c>
+    /// is stripped before every comparison, as <see cref="DarlingManagedPostgres.FindHardwareSizingBlockEnd"/> does).
+    /// <see cref="Note"/> is set only for a v2/v3 line classified <see cref="ConfLineClassification.Ours"/> by the
+    /// formula-image test, so the caller can log how an operator who set the same value by hand overrides it.</summary>
     internal readonly record struct ClassifiedConfLine(
         int LineNumber,
         string Text,
@@ -137,26 +103,16 @@ internal static class ManagedConfMigration
     ];
 
     /// <summary>
-    /// Classifies every physical line of <paramref name="conf"/>, with no configured port available — v1's
-    /// <c>port = &lt;port&gt;</c> line therefore always classifies <see cref="ConfLineClassification.Unclassified"/>
-    /// ("not guessable, not covered" becomes literally true only when the
-    /// caller has nothing to guess with). Kept so every pre-existing caller and pin keeps compiling.
+    /// Classifies every line of <paramref name="conf"/> with no configured port, so v1's <c>port</c> line is always
+    /// <see cref="ConfLineClassification.Unclassified"/>.
     /// </summary>
     internal static IReadOnlyList<ClassifiedConfLine> ClassifyLines(string conf)
         => ClassifyLines(conf, configuredPort: null);
 
     /// <summary>
-    /// Classifies every physical line of <paramref name="conf"/>. Pure: the same text and inputs classify
-    /// the same way every time, which is what lets the rebuild test in the pins compare this output against
-    /// the exact builder call that (in the field) produced the line under test.
-    ///
-    /// <para><paramref name="configuredPort"/> is the store's configured port (#4336), an input
-    /// <see cref="DarlingManagedPostgres.BuildConfAppend"/> needs to
-    /// rebuild v1's <c>port = &lt;port&gt;</c> line — the one line in that block this class cannot re-derive
-    /// from the conf text alone. Null (the default; see the overload above) leaves v1 at
-    /// <see cref="ConfLineClassification.Unclassified"/>, exactly as before this parameter existed; a wrong
-    /// port rebuilds to a line that does not match the host's actual <c>port = &lt;port&gt;</c> line and is a
-    /// hand edit, never ours.</para>
+    /// Classifies every line of <paramref name="conf"/>. Pure: the same inputs always give the same result.
+    /// <para><paramref name="configuredPort"/> (#4336) lets v1's <c>port</c> line rebuild. Null leaves it
+    /// <see cref="ConfLineClassification.Unclassified"/>. A wrong port is a hand edit, never ours.</para>
     /// </summary>
     internal static IReadOnlyList<ClassifiedConfLine> ClassifyLines(string conf, int? configuredPort)
     {
@@ -306,14 +262,10 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v1's block (<see cref="DarlingManagedPostgres.BuildConfAppend"/>, #1681/#3175): three fixed lines
-    /// (<c>shared_preload_libraries = 'timescaledb'</c>, <c>listen_addresses = '127.0.0.1'</c>,
-    /// <c>default_toast_compression = lz4</c>) plus <c>port = &lt;port&gt;</c>, the one line that depends on
-    /// an input this class is not always given (#4336). With
-    /// <paramref name="configuredPort"/> null, the port line is <see cref="ConfLineClassification.Unclassified"/>
-    /// — not guessable, not a hand edit either, since a port line always exists on every managed store and this
-    /// class simply was not told what it should say. With a port, the line rebuilds exactly like any other
-    /// fixed constant: match is ours, a different port is a hand edit.
+    /// v1's block (<see cref="DarlingManagedPostgres.BuildConfAppend"/>, #1681/#3175, #4336): fixed lines plus a
+    /// <c>port</c> line that depends on <paramref name="configuredPort"/>. With it null the port line is
+    /// <see cref="ConfLineClassification.Unclassified"/> (every managed store has one, we just were not told its value).
+    /// With a port, a matching line is ours and a different port is a hand edit.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV1Line(string key, string text, int? configuredPort)
     {
@@ -341,14 +293,10 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v2's block (worker sizing, introduced <c>ce45eed74</c>; today's <see cref="DarlingManagedPostgres.DeriveWorkerSettings"/>
-    /// from <c>714af66f8</c> #2845 is the same formula) (#4336): the image is over
-    /// hypertable counts, not RAM. <c>timescaledb.max_background_workers = N</c> is ours only if N is an integer
-    /// &gt;= 2 (<c>hypertableCount + 2</c> for a non-negative hypertable count) read from the SAME block, and
-    /// <c>max_worker_processes = M</c> is ours only if M == N + 11 (<see cref="DarlingManagedPostgres.DeriveWorkerSettings"/>
-    /// reproduces the same M) AND M is read from the same block as its N. Anything else —
-    /// N &lt; 2, a non-integer, a mismatched M, or a value the builder's exact form never emits (a unit suffix,
-    /// different spacing) — is a hand edit.
+    /// v2's block (worker sizing, #2845, #4336): the image is over hypertable counts, not RAM.
+    /// <c>timescaledb.max_background_workers = N</c> is ours only if N is an integer &gt;= 2 read from the same block.
+    /// <c>max_worker_processes = M</c> is ours only if M == N + 11 (<see cref="DarlingManagedPostgres.DeriveWorkerSettings"/>)
+    /// and read from the same block. Anything else, including a unit suffix or different spacing, is a hand edit.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV2Line(
         string key, string text, (int StartLine, int EndLine, string Marker) span, Dictionary<int, (string Key, string Value)> assignments)
@@ -404,26 +352,10 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v3's block (memory sizing, introduced <c>ce45eed74</c>) (#4336): a v3
-    /// block is never rewritten once appended (<see cref="DarlingManagedPostgres.EnsureConfAppended"/> only
-    /// appends it if the marker is absent), so a store provisioned under an OLDER formula generation legitimately
-    /// still carries that generation's values. The image is the UNION over every generation's exact rounding and
-    /// units, over RAM 1 GiB-1 TiB:
-    /// <list type="bullet">
-    /// <item><c>ce45eed74</c>: <c>shared_buffers = min(ram/4, 8GB)</c>, <c>effective_cache_size = ram/4*3</c>,
-    ///   <c>maintenance_work_mem = min(ram/20, 1GB)</c>, <c>work_mem = clamp(ram/512, 16MB, 64MB)</c>.</item>
-    /// <item><c>2b67bedeb</c>: the <c>shared_buffers</c> cap drops from 8 GB to 1 GB; the other three unchanged.</item>
-    /// <item><c>f4c86ffa3</c> (#1777): <c>maintenance_work_mem = min(max(ram/20, 1536MB), ram/4, 2048MB)</c>;
-    ///   <c>shared_buffers</c>/<c>effective_cache_size</c>/<c>work_mem</c> unchanged from <c>2b67bedeb</c>.</item>
-    /// <item><c>e507aa2d1</c> (#3909): that cap becomes 2047 MB (<see cref="DarlingManagedPostgres.MaintenanceWorkMemCapMb"/>);
-    ///   this is today's <see cref="DarlingManagedPostgres.DeriveMemorySettings"/>.</item>
-    /// </list>
-    /// <c>effective_cache_size</c> and <c>work_mem</c> never changed across all four generations, so any value
-    /// today's formula produces is also every earlier generation's value — one membership test covers all four.
-    /// <c>shared_buffers</c> and <c>maintenance_work_mem</c> each need testing against both the pre- and
-    /// post-change formula because the change altered their image. Membership is computed exactly by inverting
-    /// each formula's RAM-clamped cap/floor shape over the stated RAM range, not by testing "is this a plausible
-    /// value": see <see cref="IsInSharedBuffersImage"/> and <see cref="IsInMaintenanceWorkMemImage"/>.
+    /// v3's block (memory sizing, #4336). It is never rewritten once appended
+    /// (<see cref="DarlingManagedPostgres.EnsureConfAppended"/>), so the image is the union over every generation's
+    /// formula, rounding and units, for RAM 1 GiB-1 TiB (#1777, #3909). Membership inverts each cap/floor exactly
+    /// (<see cref="IsInSharedBuffersImage"/>, <see cref="IsInMaintenanceWorkMemImage"/>).
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV3Line(string key, string value)
     {
@@ -456,15 +388,9 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v5's block (co-located sizing override, introduced <c>2b67bedeb</c>) (#4336): re-states ONLY
-    /// <c>shared_buffers</c>, and is never rewritten once appended
-    /// (<see cref="DarlingManagedPostgres.EnsureConfAppended"/> only appends it if the marker is absent), so
-    /// the image is every generation's <c>shared_buffers</c> formula FROM <c>2b67bedeb</c> onward — unlike
-    /// v3, this EXCLUDES the pre-<c>2b67bedeb</c> <c>min(ram/4, 8GB)</c> shape, since no generation before
-    /// v5 existed could have written a v5 block at all. A single generation ever wrote this block
-    /// (<c>min(ram/4, 1GB)</c>; no later commit re-derives <c>shared_buffers</c> — the #2845 v8 notes say it
-    /// is deliberately NOT re-derived there), so the image is exactly <see cref="IsInMinRamQuarterImage"/>
-    /// at the 1 GB cap, never the 8 GB cap.
+    /// v5's block (co-located sizing override, #4336): re-states only <c>shared_buffers</c> and is never rewritten.
+    /// A single generation (<c>2b67bedeb</c>) wrote it, so the image is exactly <see cref="IsInMinRamQuarterImage"/>
+    /// at the 1 GB cap, never the 8 GB cap that v3 also allows.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV5Line(string key, string value)
     {
@@ -482,13 +408,10 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v7's block (compression-memory override, introduced <c>f4c86ffa3</c> #1777) (#4336): re-states ONLY
-    /// <c>maintenance_work_mem</c>, never rewritten once appended, so the
-    /// image is every generation's <c>maintenance_work_mem</c> formula FROM <c>f4c86ffa3</c> onward — this
-    /// EXCLUDES the pre-#1777 <c>min(ram/20, 1GB)</c> shape (no generation before v7 existed could have
-    /// written a v7 block), unlike v3's union which does include it. Two generations wrote this block:
-    /// <c>f4c86ffa3</c> itself (cap 2048 MB) and <c>e507aa2d1</c> #3909 (cap 2047 MB,
-    /// <see cref="DarlingManagedPostgres.MaintenanceWorkMemCapMb"/>, today's formula) — both are in-image.
+    /// v7's block (compression-memory override, <c>f4c86ffa3</c> #1777, #4336): re-states only
+    /// <c>maintenance_work_mem</c>, never rewritten. The image excludes the pre-#1777 shape (unlike v3's union).
+    /// Two generations wrote it, caps 2048 MB and <see cref="DarlingManagedPostgres.MaintenanceWorkMemCapMb"/>
+    /// (#3909), and both are in-image.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV7Line(string key, string value)
     {
@@ -511,12 +434,9 @@ internal static class ManagedConfMigration
     private const long V3MinRamMb = 1024L;
     private const long V3MaxRamMb = 1024L * 1024L;
 
-    /// <summary><c>min(ram/4, capMb)</c>'s image over RAM in [<see cref="V3MinRamMb"/>, <see cref="V3MaxRamMb"/>]
-    /// MB, integer-MB truncating division exactly as <see cref="DarlingManagedPostgres.DeriveMemorySettings"/>
-    /// computes it (division happens in BYTES there; here in MB the same truncation applies since 4 divides MB
-    /// exactly at the byte level only when ram is a whole MB, which every enumerated RAM value in this domain
-    /// is): every whole-MB value from 256 (1024/4) up to <paramref name="capMb"/>, plus <paramref name="capMb"/>
-    /// itself for every RAM at or above 4*capMb.</summary>
+    /// <summary><c>min(ram/4, capMb)</c>'s image over RAM in [<see cref="V3MinRamMb"/>, <see cref="V3MaxRamMb"/>] MB,
+    /// with the integer truncation <see cref="DarlingManagedPostgres.DeriveMemorySettings"/> uses: every whole-MB
+    /// value from 256 up to <paramref name="capMb"/>, plus <paramref name="capMb"/> itself.</summary>
     private static bool IsInMinRamQuarterImage(long valueMb, long capMb)
         /* #11613: this used to also demand valueMb == valueMb * 4, which only 0 satisfies, so every value under the cap
            (any host under 4 GB RAM, 511 MB on a 2 GB machine) read as a hand edit. The migration then left the
@@ -524,12 +444,9 @@ internal static class ManagedConfMigration
            nobody-touched store had an override. The range is the whole image, as the summary above says. */
         => valueMb == capMb || (valueMb >= V3MinRamMb / 4 && valueMb <= capMb - 1);
 
-    /// <summary>Whether <paramref name="valueMb"/> is <c>min(ram/4, capMb)</c> for SOME whole-MB RAM in
-    /// [<see cref="V3MinRamMb"/>, <see cref="V3MaxRamMb"/>]: uncapped, ram/4 sweeps every integer from
-    /// V3MinRamMb/4 up (ram/4 hits every integer as ram increases by 1 MB steps, since floor division by 4
-    /// increases by 0 or 1 each MB step and never skips a value once past the first few MB) until the cap, so
-    /// the image is exactly the integers in [V3MinRamMb/4, capMb - 1] union {capMb} (capped once ram/4 >= capMb,
-    /// i.e. ram >= 4*capMb, which is well inside the domain for both cap values used here).</summary>
+    /// <summary>Whether <paramref name="valueMb"/> is <c>min(ram/4, capMb)</c> for some whole-MB RAM in
+    /// [<see cref="V3MinRamMb"/>, <see cref="V3MaxRamMb"/>]. Uncapped, ram/4 hits every integer from V3MinRamMb/4 up
+    /// to the cap, so the image is [V3MinRamMb/4, capMb - 1] plus {capMb}.</summary>
     private static bool IsInSharedBuffersImage(long valueMb)
         => IsInMinRamQuarterImage(valueMb, 8192L) || IsInMinRamQuarterImage(valueMb, 1024L);
 
@@ -570,11 +487,8 @@ internal static class ManagedConfMigration
     private static bool IsInPreFloorMaintenanceImage(long valueMb)
         => valueMb >= V3MinRamMb / 20 && valueMb <= 1024L;
 
-    /// <summary><c>min(max(ram/20, 1536), ram/4, capMb)</c>'s image: the value is always either exactly 1536
-    /// (the floor, for every ram/20 &lt; 1536, i.e. ram &lt; 30720 MB, as long as ram/4 &gt;= 1536 too — true once
-    /// ram &gt;= 6144 MB, comfortably inside the domain) or, once ram/20 &gt;= 1536, sweeps every integer from 1536
-    /// up to capMb (ram/20 increases by whole integers as RAM increases, and ram/4 only binds ram/20's climb
-    /// once ram/4 &lt; ram/20, which never happens for ram &gt; 0).</summary>
+    /// <summary><c>min(max(ram/20, 1536), ram/4, capMb)</c>'s image: exactly 1536 (the floor) or, once ram/20 &gt;= 1536,
+    /// every integer from 1536 up to capMb. ram/4 never binds first for ram &gt; 0 inside the domain.</summary>
     private static bool IsInPostFloorMaintenanceImage(long valueMb, long capMb)
         => valueMb == 1536L || (valueMb >= 1536L && valueMb <= capMb);
 
@@ -593,13 +507,10 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v8's block (#2845/#4207): re-runs <see cref="DarlingManagedPostgres.BuildHardwareSizingConfAppend"/>
-    /// with the RAM and hypertable count the block's OWN fingerprint line records — not the host's
-    /// current inputs — and compares byte-for-byte. A block untouched since it was
-    /// written matches at ITS OWN recorded inputs whatever the host is now (a resize since then does not make
-    /// an old, unedited block a hand edit — it makes it stale, which is <see cref="DarlingManagedPostgres.ShouldAppendHardwareSizing"/>'s
-    /// job to notice and replace, not this classifier's to punish). No fingerprint line in the span (an
-    /// operator deleted it, or spliced in a hand-written block using the real marker) fails the rebuild outright.
+    /// v8's block (#2845/#4207): re-runs <see cref="DarlingManagedPostgres.BuildHardwareSizingConfAppend"/> with the RAM and
+    /// hypertable count the block's own fingerprint line records, not the host's current inputs, and compares
+    /// byte-for-byte. A host resize makes an unedited block stale (<see cref="DarlingManagedPostgres.ShouldAppendHardwareSizing"/>
+    /// replaces it), not a hand edit. A missing fingerprint line fails the rebuild outright.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV8Line(
         string key, string text, (int StartLine, int EndLine, string Marker) span, string[] rawLines,
@@ -641,12 +552,9 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v12's block (#3802): re-derives from the settings its OWN stamp line records — not from the
-    /// host's current free-disk figure — the same recorded-input rule as v8. The stamp already carries the
-    /// block's derived OUTPUTS (<c>max_wal_size_mb</c>, <c>min_wal_size_mb</c>, <c>pg_major</c>), so the two
-    /// setting lines rebuild directly from it without needing the raw free/total disk bytes the comment line
-    /// carries for a human reader only; that comment line itself is compared verbatim above (it is not an
-    /// assignment, so it never reaches this method).
+    /// v12's block (#3802): same recorded-input rule as v8. The stamp line carries the derived outputs
+    /// (<c>max_wal_size_mb</c>, <c>min_wal_size_mb</c>, <c>pg_major</c>), so the setting lines rebuild from it without
+    /// the raw disk bytes in the human-readable comment line (compared verbatim elsewhere).
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV12Line(
         string key, string text, (int StartLine, int EndLine, string Marker) span, string[] rawLines)
@@ -800,15 +708,10 @@ internal static class ManagedConfMigration
         };
 
     /// <summary>
-    /// v13's two possible keys (design §3). <c>pg_stat_statements.track_utility</c> is a fixed
-    /// constant, exactly like v14/v15 — <see cref="ClassifyFixedLine"/> covers it. <c>shared_preload_libraries</c>
-    /// is a MERGE, not a constant (<see cref="DarlingManagedPostgres.MergePreloadLibraries"/>), so there is no
-    /// single expected line to rebuild against; the test available is the form test alone (a carve-out for
-    /// exactly this shape of builder): the value must round-trip through
-    /// <see cref="DarlingManagedPostgres.ParsePreloadList"/> then
-    /// <see cref="DarlingManagedPostgres.FormatPreloadList"/> unchanged. A hand edit in a form the builder
-    /// would never emit — a literal list with no merge, different quoting, a trailing comma — fails that
-    /// round trip and is a hand edit whatever libraries it names.
+    /// v13's two possible keys. <c>pg_stat_statements.track_utility</c> is a fixed constant (<see cref="ClassifyFixedLine"/>).
+    /// <c>shared_preload_libraries</c> is a merge (<see cref="DarlingManagedPostgres.MergePreloadLibraries"/>), so only
+    /// the form test applies: the value must round-trip through <see cref="DarlingManagedPostgres.ParsePreloadList"/> then
+    /// <see cref="DarlingManagedPostgres.FormatPreloadList"/> unchanged. Any other form is a hand edit.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV13Line(string key, string value, string text)
     {
@@ -834,9 +737,8 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v18's eight lines (part of #5097): the merged preload line takes the v13 form test
-    /// (<see cref="ClassifyPreloadLineForm"/>), and each <c>auto_explain.*</c> line is a fixed constant, so
-    /// <see cref="ClassifyFixedLine"/> compares it byte for byte. Any other key inside the block is a hand edit.
+    /// v18's lines (#5097): the merged preload line takes the v13 form test (<see cref="ClassifyPreloadLineForm"/>),
+    /// each <c>auto_explain.*</c> line is a fixed constant (<see cref="ClassifyFixedLine"/>). Any other key is a hand edit.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV18Line(string key, string value, string text)
     {
@@ -871,13 +773,10 @@ internal static class ManagedConfMigration
     ];
 
     /// <summary>
-    /// The rebuild-plus-form test for a key whose covered block writes exactly one constant line (v14, v15,
-    /// and v13's <c>track_utility</c> setting): the key must match AND the raw line, trimmed, must be
-    /// byte-identical to the one line the builder can ever produce. There is only one way to fail this —
-    /// <see cref="HandEditReason.RebuildMismatch"/> and <see cref="HandEditReason.FormMismatch"/> collapse
-    /// into the same check for a constant, because any different value is also a different form; the two
-    /// reasons stay distinct in <see cref="ConfLineClassification"/>'s doc only because v13's preload line
-    /// (above) needs the distinction and shares this helper's key check.
+    /// Rebuild-plus-form test for a key whose block writes exactly one constant line (v14, v15, v13's
+    /// <c>track_utility</c>): the key must match and the trimmed line must be byte-identical to the builder's line.
+    /// For a constant, <see cref="HandEditReason.RebuildMismatch"/> and <see cref="HandEditReason.FormMismatch"/>
+    /// are the same check. The distinction exists for v13's preload line, which shares this helper's key check.
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyFixedLine(string key, string text, string expectedKey, string expectedLine)
     {
@@ -891,12 +790,9 @@ internal static class ManagedConfMigration
             : (false, HandEditReason.RebuildMismatch);
     }
 
-    /// <summary>Every covered marker's [start, end) span, in 1-based LINE numbers (end exclusive), plus
-    /// which marker started it — built from the same marker-agnostic char-offset walk
-    /// <see cref="DarlingManagedPostgres.FindHardwareSizingBlockEnd"/> already applies to v8 (that function
-    /// never mentions v8 specifically, so reusing it here cannot drift from what a block's end means
-    /// anywhere else in this codebase), then converted to line numbers by counting newlines up to each
-    /// char offset against <paramref name="rawLines"/>.</summary>
+    /// <summary>Every covered marker's [start, end) span in 1-based line numbers (end exclusive) and its marker.
+    /// Uses the marker-agnostic walk of <see cref="DarlingManagedPostgres.FindHardwareSizingBlockEnd"/>, so a block's end
+    /// means the same everywhere, then converts char offsets to line numbers against <paramref name="rawLines"/>.</summary>
     private static List<(int StartLine, int EndLine, string Marker)> FindCoveredSpans(string conf, string[] rawLines)
     {
         var spans = new List<(int StartLine, int EndLine, string Marker)>();
@@ -1033,49 +929,13 @@ internal static class ManagedConfMigration
     internal const string MovedOperatorLinesComment = "# operator settings kept from the previous postgresql.conf (#4215)";
 
     /// <summary>
-    /// Rewrites an existing <c>postgresql.conf</c> (#4336; design §3 "What moves"):
-    /// <list type="bullet">
-    /// <item>every line <see cref="ClassifyLines"/> marks <see cref="ConfLineClassification.Ours"/> is
-    /// removed (rule 2 pairs with this: the product's own copy of a key goes away so the effective value
-    /// comes only from the last service line, never from a stale block);</item>
-    /// <item>a non-Ours line (<see cref="ConfLineClassification.HandEdit"/> or
-    /// <see cref="ConfLineClassification.Unclassified"/>, per this class's own "unproven is never ours"
-    /// rule) that assigns a key <paramref name="managedKeys"/> owns AND is the LAST assignment of that key
-    /// anywhere in the original file (i.e. it is currently effective) moves, verbatim, below the include
-    /// line, under <see cref="MovedOperatorLinesComment"/>, in original relative order — rule 3, "keep
-    /// operator lines winning": moving it below the include is what keeps it in force once the managed
-    /// file's own copy of that key is included above it;</item>
-    /// <item>a non-Ours line that assigns a managed key but is NOT the last assignment (a later line
-    /// overrides it) stays exactly where it is, still overridden, same as before this rewrite touched the
-    /// file — rule 3's "a line that was already overridden stays where it is and stays overridden";</item>
-    /// <item>every other non-Ours line — an unowned key, a comment, a blank line, a stock PostgreSQL
-    /// default — stays exactly where it is, byte for byte;</item>
-    /// <item>an <c>include</c>, <c>include_if_exists</c> or <c>include_dir</c> line that is not itself the
-    /// managed file's own include, appearing AFTER the first product marker line, moves below the include
-    /// the same way an effective operator assignment does, in original relative order with any moved
-    /// assignment line (#4336). Before this rewrite touched the file, that line's own content was read
-    /// AFTER the blocks and so won over them; moving it below the new include keeps it winning over the
-    /// managed file the same way. One before the first product marker line stays exactly where it is — it
-    /// was already losing to the blocks, and stays losing to the managed file's own include in the same
-    /// position, so nothing about its effect changes;</item>
-    /// <item>owning a key ownership test is case-insensitive, the same way PostgreSQL itself reads GUC
-    /// names (#4336) — an operator line spelling an owned key with different casing, such as
-    /// <c>Work_Mem = 64MB</c>, is still recognised as the currently-effective assignment of
-    /// <c>work_mem</c> and moves, verbatim (its own casing untouched), below the include;</item>
-    /// <item>exactly one <see cref="ManagedConfFile.IncludeLine"/> is written, once, right after the
-    /// surviving non-block content and before the moved operator lines (design §2 "where the line goes: the
-    /// end"; if one is already present and un-migrated — no opt-out — it is treated as ordinary
-    /// text like any other line outside a covered span, and a fresh one is still appended, so re-running
-    /// this function is idempotent on a file WITH markers left; rule 6 covers the no-marker case below);</item>
-    /// <item>rule 6: if <paramref name="postgresqlConf"/> has no product marker left at all (nothing any
-    /// <see cref="ClassifyLines"/> span or uncovered-marker scan finds) AND already carries the include
-    /// line, this returns the input completely unchanged, with an empty log — a second run is a genuine
-    /// no-op, not just byte-identical output from re-doing the same work.</item>
-    /// </list>
-    /// <paramref name="managedValues"/> is the managed file's own key/value pairs (<see cref="ManagedConfFile.RenderBody"/>'s
-    /// output, parsed back) — used for the log line (the derived value the moved
-    /// operator line overrides) and to decide which non-Ours lines are candidates to move; <see cref="ClassifyLines"/>
-    /// alone still decides Ours vs. not.
+    /// Rewrites an existing <c>postgresql.conf</c> (#4336). Every OURS line is removed. A non-Ours line that is a managed
+    /// key's last assignment moves verbatim below the include, under <see cref="MovedOperatorLinesComment"/>, so it keeps
+    /// winning. So does an operator <c>include</c> after the first product marker. Everything else stays byte for byte.
+    /// <para>Key names match case-insensitively, like PostgreSQL's. One <see cref="ManagedConfFile.IncludeLine"/> is
+    /// written before the moved lines, so a rerun is idempotent. Rule 6: no marker left and the include present returns
+    /// the input unchanged.</para>
+    /// <paramref name="managedValues"/> picks move candidates. <see cref="ClassifyLines"/> alone decides Ours.
     /// </summary>
     internal static RewriteResult Rewrite(string postgresqlConf, IReadOnlyDictionary<string, string> managedValues, int? configuredPort = null)
     {
@@ -1195,24 +1055,8 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// #4358: every RAW line of <paramref name="postgresqlConf"/> strictly after its
-    /// <see cref="ManagedConfFile.IncludeLine"/> (found the way PostgreSQL itself would recognise it, via
-    /// <see cref="ManagedConfFile.HasManagedInclude"/>/<see cref="DarlingManagedPostgres.ParseConfText"/> —
-    /// never a raw string match, so a differently-quoted but equivalent include is still found), in original
-    /// order, unmodified. This is the region <see cref="Rewrite"/> itself writes below the include on a
-    /// same-major migration (rule 3, "keep operator lines winning") — an ALREADY-migrated old cluster's
-    /// below-include region is, by construction, every line an operator override was winning at the moment
-    /// it was written, so this does no re-classification of its own: verbatim carry, no re-derivation of
-    /// which key is "currently effective" the way <see cref="Rewrite"/> must for a same-major legacy conf.
-    ///
-    /// <para>No working include (<see cref="ManagedConfFile.HasManagedInclude"/> false — a Legacy conf,
-    /// never migrated) returns an empty list: there is no "below the include" region to carry, and #4358 is
-    /// explicitly about the migrated shape.</para>
-    ///
-    /// <para>Pure and read-only, like every other member of this class — never touches disk, never decides
-    /// whether a returned line is one the destination cluster will accept (that is the upgrade path's own
-    /// per-line probe, matching <c>DarlingStoreUpgrade.CarryAutoConfAsync</c>'s treatment of
-    /// postgresql.auto.conf settings).</para>
+    /// #4358: the raw lines after <see cref="ManagedConfFile.IncludeLine"/>, unmodified and in order: in a migrated
+    /// cluster these are the winning operator overrides. A conf with no working include gives an empty list. Pure.
     /// </summary>
     internal static IReadOnlyList<string> ExtractOperatorLinesBelowInclude(string postgresqlConf)
     {
@@ -1255,16 +1099,10 @@ internal static class ManagedConfMigration
         return rawLines[includeLineNumber..];
     }
 
-    /// <summary>Whether <paramref name="rawLine"/> is the line currently in force for SOME key in
-    /// <paramref name="managedKeys"/> — it assigns a managed key (case-insensitively, per #4336; PostgreSQL
-    /// GUC names are case-insensitive) and <paramref name="lastAssignmentLineByKey"/> (built once, over the
-    /// whole file, before this loop runs) says <paramref name="lineNumber"/> is that key's last assignment
-    /// anywhere. <paramref name="effectiveKey"/> comes back in <paramref name="managedKeys"/>' own canonical
-    /// casing, never the operator line's, so callers can look it up in <c>managedValues</c> and
-    /// <c>ExcludedKeys</c> by that one spelling regardless of how the operator wrote it. A line assigning
-    /// more than one key (never emitted by any covered builder or by PostgreSQL's own <c>key = value</c>
-    /// grammar) is not a case this needs to handle; the first managed, currently-effective key on the line
-    /// wins.</summary>
+    /// <summary>Whether <paramref name="rawLine"/> is the line in force for some key in <paramref name="managedKeys"/>:
+    /// it assigns a managed key (case-insensitively, #4336) and <paramref name="lastAssignmentLineByKey"/> says
+    /// <paramref name="lineNumber"/> is that key's last assignment. <paramref name="effectiveKey"/> comes back in
+    /// <paramref name="managedKeys"/>' own casing. The first managed effective key on the line wins.</summary>
     private static bool TryFindEffectiveManagedAssignment(
         string rawLine,
         Dictionary<string, string> managedKeys,
@@ -1287,11 +1125,9 @@ internal static class ManagedConfMigration
         return false;
     }
 
-    /// <summary>Whether <paramref name="rawLine"/> is an <c>include</c>, <c>include_if_exists</c> or
-    /// <c>include_dir</c> directive — the three forms PostgreSQL itself follows when reading a conf file
-    /// (#4336; <see cref="DarlingManagedPostgres.ReadConfAssignments"/> follows the same three). Its target
-    /// path or directory comes back in <paramref name="target"/> exactly as
-    /// <see cref="DarlingManagedPostgres.ParseConfText"/> reads it (unquoted).</summary>
+    /// <summary>Whether <paramref name="rawLine"/> is an <c>include</c>, <c>include_if_exists</c> or <c>include_dir</c>
+    /// directive (#4336, the same three <see cref="DarlingManagedPostgres.ReadConfAssignments"/> follows). The unquoted
+    /// path comes back in <paramref name="target"/> as <see cref="DarlingManagedPostgres.ParseConfText"/> reads it.</summary>
     private static bool IsOperatorIncludeDirective(string rawLine, out string target)
     {
         foreach (var (_, name, value) in DarlingManagedPostgres.ParseConfText(rawLine))

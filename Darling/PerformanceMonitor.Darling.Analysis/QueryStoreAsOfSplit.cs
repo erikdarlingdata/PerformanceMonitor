@@ -16,23 +16,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #11347: the as_of split of an anchored read over an interval table (<c>query_store_interval_latest</c> or
-/// <c>query_store_interval_wide</c>). The table holds only each interval's newest snapshot, so the bound
-/// <c>collection_time &lt;= end</c> alone drops every interval whose newest snapshot was stored after the end, where raw
-/// <c>query_store_stats</c> answers with the interval's newest snapshot at or before the end. The statement therefore
-/// takes the table rows stored at or before the end as they are, and for each table row stored after the end (the late set)
-/// probes raw for the interval's newest snapshot at or before the end. Where raw holds no such snapshot:
+/// #11347: the as_of split of an anchored read over <c>query_store_interval_latest</c> or <c>query_store_interval_wide</c>. These
+/// hold only an interval's newest snapshot. Rows stored at or before the end are taken as they are. Each row stored after it (the
+/// late set, one MATERIALIZED CTE) probes raw <c>query_store_stats</c> for the newest snapshot at or before the end. Where raw has none:
 /// <list type="bullet">
-/// <item><description>raw holds a snapshot of the server in the margin before the end: the interval had not been collected by the end, so it is left out, as raw leaves it out;</description></item>
-/// <item><description>raw holds none there (raw has aged past the end): the table row stands when its interval began by the end, and the pass records a collection caveat (<see cref="ReachesTheEnd"/> is the test the reader repeats).</description></item>
+/// <item><description>raw holds a snapshot of the server in the margin before the end: the interval was not collected by then, so it is
+/// left out,</description></item>
+/// <item><description>raw holds none there (aged past the end): the table row stands if its interval began by the end, with a collection
+/// caveat (the reader repeats the <see cref="ReachesTheEnd"/> test).</description></item>
 /// </list>
-/// The late set is one MATERIALIZED CTE, built once per statement. The probe is bounded below by the same margin as the
-/// reach test, so a late row with no snapshot at or before the end cannot walk raw back to the window's start, and by the row's
-/// own <c>first_execution_time</c>, an outer-row parameter that lets ChunkAppend leave out the chunks older than the interval.
-/// A snapshot is stamped when its cycle starts, by the service's clock, and <c>first_execution_time</c> is the monitored
-/// server's, so a snapshot at or before the end can belong to an interval whose first execution is after it. The late set
-/// therefore takes the rows whose interval began up to <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> after the end,
-/// and the probe reads that far before the interval's first execution.
+/// The probe is bounded below by the reach test's margin, so it cannot walk raw back to the window start, and by the row's
+/// <c>first_execution_time</c>, so ChunkAppend skips older chunks. Snapshots are stamped by the service's clock and
+/// <c>first_execution_time</c> by the monitored server's, so the late set takes intervals begun up to
+/// <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> after the end and the probe reads that far before the first execution.
 /// </summary>
 internal static class QueryStoreAsOfSplit
 {
@@ -45,28 +41,26 @@ internal static class QueryStoreAsOfSplit
 
     /// <summary>
     /// #11358: the margin the late set's table half floors <c>first_execution_time</c> by, below the end. As written it is
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>, the margin that holds for any server, so a statement run as written
-    /// answers as it would with no floor. A caller that measured the server's interval length hands the statement through
-    /// <see cref="WithMeasuredLateFloorAsync"/>, which writes the measured margin in its place.
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>, which holds for any server, so the statement answers as with no
+    /// floor. A caller that measured the server's interval length passes it through <see cref="WithMeasuredLateFloorAsync"/>,
+    /// which writes the measured margin in its place.
     /// </summary>
     private static readonly string LateFloorMarginSql = QueryStoreIntervalWide.PurgeEdgeMarginSql + " /* late floor */";
 
     /// <summary>
-    /// #11358: <paramref name="sql"/> (a statement built with <see cref="LateCte"/>) with the late set's floor margin written as
+    /// #11358: <paramref name="sql"/> (built with <see cref="LateCte"/>) with the late set's floor margin written as
     /// <paramref name="margin"/> (<see cref="QueryStoreIntervalWide.EdgeMarginSqlFor"/>). Every stored row keeps
-    /// <c>first_execution_time &gt; collection_time - margin</c>, a late row has <c>collection_time &gt; end</c>, so a late row's interval
-    /// began after <c>end - margin</c>. The statement's other uses of the full margin are untouched.
+    /// <c>first_execution_time &gt; collection_time - margin</c> and a late row has <c>collection_time &gt; end</c>, so a late
+    /// row's interval began after <c>end - margin</c>. The statement's other uses of the full margin are untouched.
     /// </summary>
     internal static string WithLateFloorMargin(string sql, TimeSpan margin) =>
         sql.Replace(LateFloorMarginSql, QueryStoreIntervalWide.EdgeMarginSqlFor(margin), StringComparison.Ordinal);
 
     /// <summary>
-    /// #11358: <paramref name="sql"/> with the late set's floor margin measured for the server, on the read's own connection (and its
-    /// snapshot, when it holds one). The margin is <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>'s, which falls back to the
-    /// full margin whenever the server's longest interval length cannot be trusted. A late row's interval can have begun a full margin
-    /// before the end, so the trust test is asked for that read start, and not at all when the days it reaches into are older than
-    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>: it lists databases from the wide table, which no longer holds them,
-    /// so it cannot vouch (the same guard the daily read's live floor keeps). A resolve that throws is the caller's fault path.
+    /// #11358: <paramref name="sql"/> with the late set's floor margin measured for the server, on the read's connection and snapshot
+    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>, full margin when the longest interval length cannot be trusted).
+    /// A late interval can begin a full margin before the end, so trust is asked for that start, and not at all when it is past
+    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>: the wide table that lists the databases keeps no days that old.
     /// </summary>
     internal static async Task<string> WithMeasuredLateFloorAsync(
         string sql, NpgsqlConnection connection, int serverId, DateTime end, DateTime utcNow, int commandTimeoutSeconds,
@@ -74,10 +68,10 @@ internal static class QueryStoreAsOfSplit
         WithLateFloorMargin(sql, await MeasureLateFloorMarginAsync(connection, serverId, end, utcNow, commandTimeoutSeconds, cancellationToken));
 
     /// <summary>
-    /// #11408: the margin <see cref="WithMeasuredLateFloorAsync"/> writes into the late set, measured once so a read can also cut its whole
-    /// days by it (<see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>) and write the same value with <see cref="WithLateFloorMargin"/>.
-    /// A day that closed by <c>end - margin</c> holds no snapshot of an interval the late set holds, so the two uses must share one value.
-    /// It is <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (equal to <see cref="PlanRegressionDaily.AsOfWholeMargin"/>) whenever the length cannot be trusted or the days reached are past the wide table's horizon.
+    /// #11408: that margin, measured once so a read can also cut its whole days by it with the same value
+    /// (<see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>): a day closed by <c>end - margin</c> then holds no snapshot of a
+    /// late-set interval. It is <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (equal to
+    /// <see cref="PlanRegressionDaily.AsOfWholeMargin"/>) when the length cannot be trusted or the days are past the wide horizon.
     /// </summary>
     internal static async Task<TimeSpan> MeasureLateFloorMarginAsync(
         NpgsqlConnection connection, int serverId, DateTime end, DateTime utcNow, int commandTimeoutSeconds,
@@ -95,9 +89,9 @@ internal static class QueryStoreAsOfSplit
 
     /// <summary>
     /// The late rows of an anchored table read, as <c>late_reach</c> and <c>late</c> CTEs (no leading WITH, no trailing comma).
-    /// <paramref name="columns"/> are the columns the reader takes; each is the probe's when raw holds a snapshot, else the table row's.
-    /// <paramref name="tableFilter"/> bounds the table rows as the statement's own table half does (no alias), and
-    /// <paramref name="probeFilter"/> bounds the raw snapshot as the statement's raw twin does (alias <c>s</c>).
+    /// <paramref name="columns"/> are the probe's when raw holds a snapshot, else the table row's. <paramref name="tableFilter"/>
+    /// bounds the table rows as the statement's table half does (no alias), <paramref name="probeFilter"/> the raw snapshot as its
+    /// raw twin does (alias <c>s</c>).
     /// </summary>
     internal static string LateCte(
         string rawRelation, string tableRelation, string[] columns, bool byExecutionType,

@@ -23,11 +23,7 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
-/// <summary>
-/// #6072: the first three questions of a CPU or blocking alert, one read each. Store-only and read-only, Darling only.
-/// <c>get_cpu_by_database</c> ranks databases by CPU, <c>get_load_by_caller</c> groups active queries by host, program and login,
-/// and <c>get_query_pileups</c> lists the capture times when many sessions ran one statement at once.
-/// </summary>
+/// <summary>#6072: the first three questions of a CPU or blocking alert, one read each. Store-only, read-only, Darling only.</summary>
 [McpServerToolType]
 public sealed class DarlingMcpWhoDroveItTools
 {
@@ -135,7 +131,7 @@ public sealed class DarlingMcpWhoDroveItTools
             var proceduresRead = DarlingWhoDroveItReader.ReadProcedureCpuAsync(
                 postgres, resolved.ServerId, start, windowEnd, page.Select(r => r.DatabaseName).ToArray(), procRoute.Hourly, procRoute.Ceiling, midCoverage, cancellationToken);
             var textsRead = DarlingWhoDroveItReader.ReadStatementTextAsync(
-                postgres, resolved.ServerId, start, windowEnd, page.Where(r => r.TopQueryHash != null).Select(r => r.TopQueryHash!).Distinct().ToArray(), cancellationToken);
+                postgres, resolved.ServerId, start, windowEnd, page.Where(r => r.TopQueryHash != null).Select(r => (r.DatabaseName, r.TopQueryHash!)).Distinct().ToArray(), cancellationToken);
             await Task.WhenAll(noticeRead, proceduresRead, textsRead);
             var notice = await noticeRead;
             var procedures = await proceduresRead;

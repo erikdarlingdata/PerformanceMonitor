@@ -26,16 +26,12 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The fleet-overview MCP tool (#1562) — the signature cross-server roll-up Darling's single central store
-/// enables and neither the Dashboard nor Lite can do (each monitors one server per database). It reads through
-/// the SHARED <see cref="DarlingFleetReader"/> — the SAME reader (and the SAME <c>ServerHealthClassifier</c>
-/// banding) that powers the web dashboard's <c>/api/fleet</c> and the WPF viewer's Overview — so an MCP client,
-/// a browser, and the desktop app all see one consistently-banded fleet. A STORED read (no live
-/// monitored-server hit).
+/// The fleet-overview MCP tool (#1562): the cross-server roll-up Darling's central store enables. It reads through the shared
+/// <see cref="DarlingFleetReader"/>, the same reader and <c>ServerHealthClassifier</c> banding as the web <c>/api/fleet</c> and the viewer's
+/// Overview. A STORED read.
 ///
-/// <para>This is ADDITIVE alongside get_server_summary (the Lite-parity one-shot per-server check, unchanged):
-/// get_fleet_overview returns EVERY enabled server's pre-banded card plus the fleet rollup (band counts, the
-/// cross-server blocking / deadlock totals, and the worst-first "needs attention" ranking) in one call.</para>
+/// <para>get_fleet_overview returns every enabled server's banded card plus the fleet rollup (band counts, cross-server blocking and deadlock
+/// totals, the worst-first "needs attention" ranking) in one call, beside the per-server get_server_summary.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFleetTools
@@ -43,12 +39,11 @@ public sealed class DarlingMcpFleetTools
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_fleet_overview"), Description(
-        "One pre-banded card per server (CPU, memory, blocking, deadlocks, threads, collector health) plus a " +
-        "fleet rollup (band counts, cross-server totals, worst-first ranking). Blocking/deadlock counts window " +
-        "hours_back (default 1) ending now; collector-health fields use a separate scan, not hours_back. " +
-        "cpu_source explains a missing total_cpu_percent: NotCollected is a real gap (get_collection_health); " +
-        "NoSourceForEngine (non-Aurora PostgreSQL) is structural, no grant or upgrade fixes it. PostgreSQL " +
-        "memory_mb, buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
+        "One pre-banded card per server (CPU, memory, blocking, deadlocks, threads), a rollup (band counts, totals, worst-first). " +
+        "Blocking/deadlocks: last hours_back; collector-health fields use a separate scan, not hours_back. " +
+        "cpu_source for a missing total_cpu_percent: NotCollected a real gap (get_collection_health), " +
+        "PerformanceInsightsOff a setup state, HostStats (self-hosted, system_stats) fills total_cpu_percent, NoSourceForEngine self-hosted without it (get_pg_host_stats) or plain RDS, no CPU run. " +
+        "PostgreSQL buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
         "Gets the whole fleet's health at a glance: one pre-banded card per monitored server (CPU, memory, " +
         "blocking, deadlocks, worker threads, and collector health, each with a Healthy/Warning/Critical band), " +
         "plus a rollup, counts by band, cross-server blocking and deadlock totals, and a worst-first 'needs " +
@@ -64,15 +59,30 @@ public sealed class DarlingMcpFleetTools
         "cpu_source names which collector produced each card's total_cpu_percent, so a missing number is never " +
         "ambiguous: RingBuffer (SQL Server, and the only arm that also fills cpu_percent / " +
         "other_process_cpu_percent with the per-process split), PerformanceInsights (an Aurora PostgreSQL " +
-        "target's instance CPU from the AWS API, total only, no per-process breakdown exists), NotCollected " +
+        "target's instance CPU, or a plain RDS target's, from the AWS API, total only, no per-process breakdown exists), NotCollected " +
         "(a source that applies here produced no current reading, check get_collection_health), or " +
-        "NoSourceForEngine (a PostgreSQL target not known to be Aurora, INCLUDING plain RDS for PostgreSQL: " +
-        "PostgreSQL exposes no instance-CPU counter and the Performance Insights ingest is gated to Aurora, " +
-        "so that null is structural and no grant or upgrade changes it). A PostgreSQL target's memory_mb, " +
-        "buffer_pool_mb and the whole threads block are null for " +
-        "the same structural reason and no band is claimed for them: those metrics are SQL Server DMV " +
+        "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), " +
+        "AzureMonitor (an Azure flexible server's cpu_percent from Azure Monitor, read by the stored Azure resource id), " +
+        "PreconditionAzureResourceId (an Azure flexible server with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), " +
+        "PerformanceInsightsOff (an Aurora or RDS PostgreSQL target whose Performance Insights is off, so its pg_cpu_utilization collector reads EXTENSION_MISSING: " +
+        "turn Performance Insights on, it is a setting on the target and not a collection gap), or " +
+        "NoSourceForEngine (a self-hosted PostgreSQL target with no host reading, or a plain RDS target whose CPU collector has recorded no run yet: " +
+        "PostgreSQL exposes no instance-CPU counter and RDS cannot install " +
+        "system_stats; on a self-hosted target get_pg_host_stats names the CREATE EXTENSION or GRANT that is missing). A PostgreSQL target's " +
+        "buffer_pool_mb and the whole threads block are null (no DMV equivalent), not a gap, and no band is claimed for them: " +
+        "those metrics are SQL Server DMV " +
         "readings with no PostgreSQL equivalent collected; get_pg_buffer_usage, get_pg_kernel_stats and " +
         "get_pg_session_states are the reads that answer the nearest PostgreSQL questions. A PostgreSQL " +
+        "card instead carries pg_connections (backends attached to a database at the newest pg_database_stats " +
+        "sample, the count PG_CONNECTION_SATURATION uses, null with no sample in 30 minutes), pg_max_connections " +
+        "(the setting, from the newest config snapshot in 6 hours), pg_connection_percent (the first over the second, " +
+        "one decimal, not the usable ceiling after reserved slots), pg_uptime_seconds (since the postmaster started, " +
+        "from the newest pg_write_stats row in 2 hours), and pg_pending_restart_count with pg_pending_restart_settings " +
+        "(names) and pg_pending_restart_advisory (one line) for settings the newest snapshot marks pending_restart; " +
+        "the count is null with no snapshot and 0 when none are pending, and the pending file value is not collected, " +
+        "so get_pg_server_config shows each setting's running value. These fields are left out of a SQL Server " +
+        "card, they band nothing, and the analysis result CONFIG_PG_PENDING_RESTART carries the same settings. pg_capacity " +
+        "(resource, name, date, days) is the soonest date in the daily capacity forecast, absent with none, and bands nothing. A PostgreSQL " +
         "target's deadlock_count IS measured: it is the server's own pg_stat_database.deadlocks counter, " +
         "differenced per database over the window (a statistics reset clamps to zero, never subtracts) and " +
         "summed, banded through the same deadlock_warn_per_hour / deadlock_critical_per_hour tiers as SQL " +
@@ -92,7 +102,7 @@ public sealed class DarlingMcpFleetTools
         "fleet's servers_with_collection_failures and deadlock_coverage, come from one 7-day scan of the collection " +
         "log that does not depend on hours_back and is shared by every overview call of the same minute on this " +
         "host, 0 means this call ran it, anything up to 59 means a scan that many seconds before generated_at " +
-        "did. Everything else on the payload was read for this call. Racing several calls with different " +
+        "did. Everything else on the payload was read for this call, except that cpu_source takes the CPU collector's band from that scan too: a target that had CPU readings reads NotCollected until its last success passes the stale cutoff. Racing several calls with different " +
         "hours_back values buys nothing on that half and costs the window-bound reads N times over: call once " +
         "with the widest window and derive, or sequence the calls. " +
         "detail defaults to \"summary\": the rollup, band counts and worst_servers, WITHOUT the " +
@@ -126,8 +136,7 @@ public sealed class DarlingMcpFleetTools
 
     /// <summary>
     /// get_fleet_overview under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and pages its cards worst first, the web viewer's
-    /// <c>/api/read</c> mirror passes null and keeps every card in the reader's order.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and pages cards worst first, the web <c>/api/read</c> mirror passes null and keeps every card.
     /// </summary>
     internal static async Task<string> GetFleetOverview(
         NpgsqlDataSource postgres, int hours_back, string detail, bool worst_only, int card_offset, int? responseByteBudget,
@@ -244,12 +253,10 @@ public sealed class DarlingMcpFleetTools
     internal const int MaxCardsLeftOutNamed = 100;
 
     /// <summary>
-    /// The cards page of a budgeted answer (#8568): <paramref name="node"/>'s <c>cards</c> ordered worst first (every
-    /// card at its place in <paramref name="rankedServerIds"/>, the fleet's servers in
-    /// <see cref="DarlingFleetReader.WorstFirst"/> order, #8654), started at <paramref name="cardOffset"/> and ended at
-    /// the last whole card that fits <paramref name="budgetBytes"/>. The answer counts what it selected and what it
-    /// holds, names the servers left out in the same order and gives the offset that reads on from them, so a card is
-    /// paged to and never dropped, and no card on a page ranks below one the page left out.
+    /// The cards page of a budgeted answer (#8568): <paramref name="node"/>'s <c>cards</c> ordered worst first by
+    /// <paramref name="rankedServerIds"/> (<see cref="DarlingFleetReader.WorstFirst"/> order, #8654), started at <paramref name="cardOffset"/> and
+    /// ended at the last whole card that fits <paramref name="budgetBytes"/>. The answer names the servers left out and the offset that reads on,
+    /// so a card is paged to and never dropped, and no card on a page ranks below one the page left out.
     /// </summary>
     internal static string PageCards(JsonObject node, IReadOnlyList<int> rankedServerIds, int cardOffset, int budgetBytes)
     {
@@ -296,12 +303,10 @@ public sealed class DarlingMcpFleetTools
     private const int MaxTruncatedServersNamed = 20;
 
     /// <summary>
-    /// The window notice of the fleet overview (#7010): the cards' blocking and deadlock counts are the windowed part, so each card's floor is
-    /// the LATEST of its server's floors over <see cref="s_cardCountRelations"/> (a card is only as complete as its least-covered count), and the
-    /// top level carries the latest of the cards' floors, so the fleet reads truncated when any card does. Each relation is read ONCE for the
-    /// whole fleet (<see cref="DataWindowFloor.GetPerServerAsync"/>), never once per server. A server that has no floor (it never collected a
-    /// relation in the window) adds nothing, so a never-collected server's card stays bare. A window no longer than the truncation slack is
-    /// not probed (covered whatever the probe would read), and a probe that fails costs the notice, never the answer. Null: no notice at all.
+    /// The window notice of the fleet overview (#7010): each card's floor is the LATEST of its server's floors over
+    /// <see cref="s_cardCountRelations"/> (a card is only as complete as its least-covered count), and the top level carries the latest of the
+    /// cards' floors. Each relation is read ONCE for the whole fleet (<see cref="DataWindowFloor.GetPerServerAsync"/>). A server with no floor adds
+    /// nothing. A window no longer than the truncation slack is not probed, and a probe that fails costs the notice, never the answer. Null: no notice.
     /// </summary>
     private static async Task<FleetWindowNotice?> ReadWindowNoticeAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string> serverNames, DateTime windowStart, DateTime windowEnd, ILogger? logger,

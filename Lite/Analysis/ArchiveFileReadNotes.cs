@@ -16,10 +16,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #11657: the archive read plan of each fact family that opts in to the files cut (#11617, #11634), kept for the pass's own slow line.
-/// A family notes its plan when it takes it, and the pass describes every noted plan when it ends, so a statement that read the archive
-/// view in place of the cut (the view generation moved, no start passed) is in the text. The collectors of one pass run beside each
-/// other on an on-demand read, so the notes are kept on a concurrent map.
+/// #11657: the archive read plan of each fact family that opts in to the files cut (#11617, #11634), kept for the pass's slow
+/// line. A family notes its plan when it takes it and the pass describes every noted plan when it ends. Collectors of one pass run
+/// beside each other on an on-demand read, so the notes are kept on a concurrent map.
 /// </summary>
 internal static class ArchiveFileReadNotes
 {

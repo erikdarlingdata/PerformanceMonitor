@@ -74,6 +74,30 @@ export const PG_AUTOVACUUM_COLUMNS = [
   { key: "last_autoanalyze", label: "Last Autoanalyze", format: "time" },
 ];
 
+/* #12362 part C: the advice get_pg_autovacuum_health carries under `recommendations`, one row per item. The SQL is for a DBA to review and apply
+   (advice only, nothing here runs it): a null sql is advice a managed engine takes through its parameter group, and prints as the dash. The grid's
+   own Copy cell takes the statement. */
+export const PG_VACUUM_ADVICE_COLUMNS = [
+  { key: "scope", label: "Scope" },
+  { key: "target", label: "Table or setting", display: (r) => (r.target == null || r.target === "" ? (r.scope === "server" ? "whole server" : "—") : r.target) },
+  { key: "database_name", label: "Database" },
+  { key: "summary", label: "Advice", wrap: true },
+  { key: "sql", label: "SQL", mono: true, wrap: true, display: (r) => (r.sql == null || r.sql === "" ? "—" : r.sql) },
+];
+
+/* The lines the section says under the grid: why it has no items when the read failed, that more tables fell behind than it names, and the
+   large-table caveat. The section's own words, so the page decides nothing about the advice. */
+export function pgVacuumAdviceBelow(data) {
+  const section = data && data.recommendations;
+  if (!section || typeof section !== "object") return null;
+  const lines = [];
+  if (section.status === "unavailable" && section.reason) lines.push(String(section.reason));
+  if (section.tables_truncated === true) lines.push("More tables fell behind than shown.");
+  if (typeof section.freeze_list_note === "string" && section.freeze_list_note) lines.push(section.freeze_list_note);
+  if (Array.isArray(section.items) && section.items.length > 0 && section.large_table_note) lines.push(String(section.large_table_note));
+  return lines.length ? lines.join(" ") : null;
+}
+
 /* Both counters, side by side and never merged into a worst-of: XIDs and MultiXacts wrap independently, a
    database can be comfortable on one and in trouble on the other, and the remedies differ. */
 export const PG_WRAPAROUND_COLUMNS = [
@@ -94,6 +118,23 @@ export const PG_WRAPAROUND_COLUMNS = [
   { key: "pct_toward_multixact_emergency", label: "% to MultiXact Emergency", format: "num1" },
   { key: "allows_connections", label: "Connectable", format: "bool" },
   { key: "measured_at", label: "Measured", format: "time" },
+];
+
+/* #12133: the relations that hold each database's freeze floor, from the newest capture. worst_age is the older of the two counters and counter says which,
+   because a multixact counter points at row locks and foreign keys rather than plain writes. A temporary relation belongs to one session and autovacuum skips it. */
+export const PG_WRAPAROUND_TABLE_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "schema", label: "Schema" },
+  { key: "relation", label: "Relation" },
+  { key: "kind", label: "Kind" },
+  { key: "owner_table", label: "TOAST Of" },
+  { key: "worst_age", label: "Worst Age", format: "int" },
+  { key: "counter", label: "Counter" },
+  { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
+  { key: "xid_age", label: "XID Age", format: "int" },
+  { key: "multixid_age", label: "MultiXact Age", format: "int" },
+  { key: "relpages", label: "Pages", format: "int" },
+  { key: "is_temp", label: "Temporary", format: "bool" },
 ];
 
 /* Every cause, not only the current winner. Four unrelated things produce "autovacuum runs, reports success,

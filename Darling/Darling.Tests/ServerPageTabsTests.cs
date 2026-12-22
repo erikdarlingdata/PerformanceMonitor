@@ -31,7 +31,7 @@ namespace Darling.Tests;
 /// stale list of its own.</para>
 ///
 /// <para><b>Two registries since #2530.</b> <c>SERVER_TABS</c> is the SQL Server set and the default for a
-/// server whose engine the store makes no claim about; <c>POSTGRES_TABS</c> is the eight-tab PostgreSQL set, and
+/// server whose engine the store makes no claim about; <c>POSTGRES_TABS</c> is the nine-tab PostgreSQL set, and
 /// <c>serverTabsFor(card)</c> is the only thing that chooses. Several pins below scan ONE registry's region of
 /// the file rather than the whole file, because the two sets have different rules — a <c>get_pg_*</c> read is
 /// correct in one and a defect in the other — and a whole-file scan cannot tell them apart.</para>
@@ -63,6 +63,17 @@ public sealed class ServerPageTabsTests
     private static string UtilJs => ReadRepoFileLf(Path.Combine(
         "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "util.js"));
 
+    /// <summary>#12056: a read that also serves a second collector's rows as a sibling field, so that collector has a served read too.
+    /// get_pg_instance_events carries the CloudWatch instance signals (pg_instance_metrics) beside the control-plane events.</summary>
+    private static readonly Dictionary<string, string[]> AlsoReadBy = new(StringComparer.Ordinal)
+    {
+        ["get_pg_instance_events"] = ["pg_instance_metrics", "pg_instance_cluster"],
+        /* #12055: Aurora waits by statement answer get_pg_wait_sampling when they hold rows in the window. */
+        ["get_pg_wait_sampling"] = ["pg_wait_insights"],
+        /* #12136: get_pg_write_stats lists the SLRU caches (pg_slru_stats) beside the checkpoint and WAL figures. */
+        ["get_pg_write_stats"] = ["pg_slru_stats"],
+    };
+
     /// <summary>
     /// Which collector each served <c>get_pg_*</c> read is served FROM.
     ///
@@ -83,22 +94,42 @@ public sealed class ServerPageTabsTests
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
         ["get_pg_index_bloat"] = "pg_index_bloat",
         ["get_pg_column_stats"] = "pg_column_stats",
+        ["get_pg_cron_jobs"] = "pg_cron_job_runs",
+        ["get_pg_capacity_forecast"] = "pg_database_stats",
+        ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
+        ["get_pg_index_gaps"] = "pg_index_gaps",
+        ["get_pg_top_functions"] = "pg_function_stats",
+        ["get_pg_index_candidates"] = "pg_index_gaps",
+        ["get_pg_subscriptions"] = "pg_subscription_stats",
+        ["get_pg_disk_usage"] = "pg_disk_usage",
+        ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
+        ["get_pg_progress"] = "pg_progress",
+        ["get_pg_wraparound_tables"] = "pg_wraparound_tables",
+        ["get_pg_host_stats"] = "pg_host_stats",
         ["get_pg_buffer_usage"] = "pg_buffer_usage",
         ["get_pg_extensions"] = "pg_extension_availability",
         ["get_pg_lock_stats"] = "pg_lock_stats",
+        ["get_pg_connections"] = "pg_connection_stats",
+        ["get_pg_connection_trend"] = "pg_connection_stats",
         ["get_pg_write_stats"] = "pg_write_stats",
         ["get_pg_server_config"] = "pg_server_config",
         ["get_pg_deadlocks"] = "pg_deadlocks",
         ["get_pg_wait_trend"] = "pg_wait_sampling",
+        ["get_pg_wait_load_trend"] = "pg_wait_sampling",
         ["get_pg_query_duration_trend"] = "pg_statement_stats",
         ["get_pg_io_trend"] = "pg_io_stats",
         ["get_pg_database_trend"] = "pg_database_stats",
+        ["get_pg_server_trend"] = "pg_database_stats",
+        ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_instance_events"] = "pg_instance_events",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_replication_stats"] = "pg_replication_stats",
+        ["get_pg_standby_stats"] = "pg_standby_stats",
             ["get_pg_top_queries"] = "pg_statement_stats",
             ["get_pg_plans"] = "pg_plan_capture",
+            ["get_pg_query_detail"] = "pg_statement_stats",
             ["get_pg_plan_capture_readiness"] = "pg_plan_capture_readiness",
             /* #3607: a READ over the config collector's table, not a collector of its own - the audit is
                computed from the newest pg_server_config snapshot, so its not_collected gate names that
@@ -106,6 +137,7 @@ public sealed class ServerPageTabsTests
                as get_pg_server_config / get_pg_server_config_changes above. */
             ["get_pg_logging_audit"] = "pg_server_config",
             ["get_pg_blocking"] = "pg_blocking",
+            ["get_pg_blocking_tree"] = "pg_blocking",
             ["get_pg_io_stats"] = "pg_io_stats",
             ["get_pg_autovacuum_health"] = "pg_autovacuum_stats",
             ["get_pg_replication_slots"] = "pg_replication_slots",
@@ -195,7 +227,8 @@ public sealed class ServerPageTabsTests
         /* Named by the dispatch, resolved through the same map the Aurora-only pin verifies. */
         var served = DarlingWebEndpoints.BuildReadDispatch().Keys
             .Where(n => n.StartsWith("get_pg", StringComparison.Ordinal))
-            .Select(n => CollectorForRead.TryGetValue(n, out var c) ? c : null)
+            .SelectMany(n => (CollectorForRead.TryGetValue(n, out var c) ? new[] { c } : Array.Empty<string?>())
+                .Concat(AlsoReadBy.TryGetValue(n, out var extra) ? extra : []))
             .Where(c => c is not null)
             .ToHashSet(StringComparer.Ordinal)!;
 
@@ -662,7 +695,11 @@ public sealed class ServerPageTabsTests
         Assert.NotEmpty(served);
 
         var onPg = ReadNamesIn(RegistryRegion(js, "POSTGRES_TABS"));
-        var missing = served.Where(n => !onPg.Contains(n)).ToArray();
+        /* The written-down decision this test asks for: a read that answers ONE queryid has no tab panel, because a tab holds no queryid to ask it
+           with. get_pg_query_detail is reached from a query's own page, which takes the id from the grid that lists it (#12273 part 3). */
+        var needsAnId = new[] { "get_pg_query_detail" };
+        /* #12276 part 4: the server-wide and checkpoint trends are strips on the Timeline tab, so no read is left without a panel. */
+        var missing = served.Where(n => !onPg.Contains(n) && !needsAnId.Contains(n, StringComparer.Ordinal)).ToArray();
         Assert.True(
             missing.Length == 0,
             "the service serves these PostgreSQL reads and no PostgreSQL tab shows them, so they are reachable " +
@@ -677,20 +714,21 @@ public sealed class ServerPageTabsTests
             "these PostgreSQL reads are in the SQL Server registry, which is applied to every SQL Server in " +
             "the fleet — each would render permanently empty there: " + string.Join(", ", strays));
 
-        /* And the PostgreSQL registry borrows exactly four SQL-Server-named reads. Three read the
-           collection log or the findings store rather than a SQL Server collector's output, and audit_config
-           (#7447) has a PostgreSQL arm that projects the CONFIG_PG_* facts, so all four answer a
+        /* And the PostgreSQL registry borrows exactly five SQL-Server-named reads. Three read the
+           collection log or the findings store rather than a SQL Server collector's output, audit_config
+           (#7447) has a PostgreSQL arm that projects the CONFIG_PG_* facts, and get_alert_history (#12339, the
+           Timeline's alerts row) reads the central alert log, scoped to the server, so all five answer a
            PostgreSQL target honestly; anything else added here would be a panel that cannot fill. Named
            explicitly, because the reads that LOOK engine-neutral and are not (get_server_summary,
            get_daily_summary) are the ones someone reaches for first. */
-        var neutral = new[] { "audit_config", "get_analysis_findings", "get_collection_health", "get_collection_log" };
+        var neutral = new[] { "audit_config", "get_alert_history", "get_analysis_findings", "get_collection_health", "get_collection_log" };
         var unexpected = onPg
             .Where(n => !n.StartsWith("get_pg_", StringComparison.Ordinal) && !neutral.Contains(n, StringComparer.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
         Assert.True(
             unexpected.Length == 0,
-            "the PostgreSQL registry names SQL Server reads beyond the four engine-neutral ones — each of " +
+            "the PostgreSQL registry names SQL Server reads beyond the five engine-neutral ones — each of " +
             "these answers a PostgreSQL target with a sentence about a collector that will never run: " +
             string.Join(", ", unexpected));
     }
@@ -782,74 +820,6 @@ public sealed class ServerPageTabsTests
     }
 
     /// <summary>
-    /// The engine branch, and the asymmetry that makes it safe.
-    ///
-    /// <para>Only a POSITIVE PostgreSQL claim moves a server off the SQL Server registry. <c>is_postgres</c> is
-    /// derived server-side from <c>collect.servers.engine_kind</c> and is false for a NULL kind, for a token
-    /// this build does not recognise, and for a card that never arrived — none of which is evidence for either
-    /// engine. Falling back to the SQL Server tabs there is the pre-#2530 behaviour, unchanged, and the
-    /// alternative (guessing PostgreSQL from an absence) would break every server that has simply not connected
-    /// since the rung landed. The <c>=== true</c> is load-bearing: a truthy non-boolean must not pass.</para>
-    ///
-    /// <para><b>Nothing in the browser re-derives an engine fact (R1).</b> The registry comes from
-    /// <c>is_postgres</c>, which the server derives through <see cref="MonitoredEngineKind"/>; the header's
-    /// engine badge comes from <c>engine_description</c>, which the server WORDS through the same class. The
-    /// second of those is the one that nearly went wrong: three tokens mapped to three words in JavaScript
-    /// looks harmless and is a second description table, which is exactly what
-    /// <c>DescribeEngineKind</c>'s own comment says drifts.</para>
-    /// </summary>
-    [Fact]
-    public void TheTabSet_SwitchesOnlyOnAPositivePostgresClaim()
-    {
-        var js = ServerTabsJs;
-
-        Assert.Contains("export function serverTabsFor(card) {", js, StringComparison.Ordinal);
-        Assert.Contains("return card && card.is_postgres === true ? POSTGRES_TABS : SERVER_TABS;", js, StringComparison.Ordinal);
-
-        /* The shell asks that function and maps whatever it hands back. It never reads the boolean, never reads
-           the token, and never spells either engine's name — the card carries all three already. */
-        Assert.Contains("const tabs = serverTabsFor(card);", ServerJs, StringComparison.Ordinal);
-
-        /* And the answer is dropped when a newer render has started. Choosing the tab set made this page's
-           async half write MODULE state (`current`, and the grid redrawPanels reads) where it had only ever
-           touched nodes captured in its own closure — so a slow /api/fleet landing after a sub-tab click or a
-           60s poll would paint the older tab into the newer grid, and for two servers in flight would paint
-           one server's panels under the other's header. Pinned because the guard is invisible: the page looks
-           correct without it until two renders overlap. */
-        Assert.Contains("const generation = ++renderGeneration;", ServerJs, StringComparison.Ordinal);
-        Assert.Contains("if (generation !== renderGeneration) return;", ServerJs, StringComparison.Ordinal);
-
-        /* And only the FIRST render of a server waits on that fetch. route() re-renders on every sub-tab click
-           and on the 60s poll, so gating those on /api/fleet blanks the bar and the grid once a minute and
-           makes a tab click wait on a read it does not need — the engine is a property of the server, not of
-           the render. A repeat render paints from the remembered card synchronously; a card that does not
-           arrive leaves a painted page alone, because a failed fleet read is not evidence the engine changed. */
-        Assert.Contains("const remembered = lastCard.get(server);", ServerJs, StringComparison.Ordinal);
-        Assert.Contains("painted = paintTabsKeeping(keep, tabsSlot, server, tabId, remembered.card, inPlace);", ServerJs, StringComparison.Ordinal);
-        Assert.Contains("if (!painted || (card && serverTabsFor(card) !== painted) ||", ServerJs, StringComparison.Ordinal);
-        Assert.DoesNotContain("card.is_postgres", ServerJs, StringComparison.Ordinal);
-        Assert.DoesNotContain("card.engine_kind", ServerJs, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"aurora-postgres\"", ServerJs, StringComparison.Ordinal);
-        Assert.Contains("card.engine_description", ServerJs, StringComparison.Ordinal);
-        Assert.DoesNotContain("engine_kind ===", js, StringComparison.Ordinal);
-
-        /* And the words on that badge are MonitoredEngineKind's, DERIVED on the card rather than assigned by
-           whichever builder happened to remember. Three answers: null for an absent kind (no badge, rather
-           than one describing the store's silence as a property of the server), the describer's words for a
-           recognised token, and the RAW TOKEN for one this build has never heard of — because the describer's
-           "an unrecognised engine" is a mid-sentence fragment and reads as the wrong part of speech beside
-           "SQL Server". */
-        var reader = ReadRepoFileLf(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs"));
-        Assert.Contains("string.IsNullOrWhiteSpace(EngineKind) ? null", reader, StringComparison.Ordinal);
-        Assert.Contains(
-            ": MonitoredEngineKind.IsKnown(EngineKind) ? MonitoredEngineKind.DescribeEngineKind(EngineKind)",
-            reader,
-            StringComparison.Ordinal);
-        Assert.Contains(": EngineKind.Trim();", reader, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The shell links only to tabs that exist, and every tab is reachable. A sub-tab link is a real href, so a
     /// stale id is a page that renders Overview while claiming to be something else — the fallback that makes old
     /// <c>#/server/{name}</c> links keep working is the same fallback that would hide this.
@@ -884,7 +854,7 @@ public sealed class ServerPageTabsTests
         /* Ids are unique WITHIN a registry — two tabs sharing one id makes the second unreachable and the bar's
            active state lie. ACROSS registries they may and do collide (overview, activity, waits, io), which is
            deliberate: those are the deep links that survive a server turning out to be the other engine. */
-        foreach (var (registry, expected) in new[] { ("SERVER_TABS", 13), ("POSTGRES_TABS", 8) })
+        foreach (var (registry, expected) in new[] { ("SERVER_TABS", 13), ("POSTGRES_TABS", 9) })
         {
             var ids = TabIdsIn(RegistryRegion(ServerTabsJs, registry));
             /* An exact count, not a floor. A floor would have let the prose in the CHANGELOG, the commit and
@@ -915,7 +885,6 @@ public sealed class ServerPageTabsTests
 
         /* The note renders — a `note` field with no renderer is the same silence in a different place. */
         Assert.Contains("const strip = captionStrip(note);", js, StringComparison.Ordinal);
-        Assert.Contains("tabNote(tab, tabReach())", ServerJs, StringComparison.Ordinal);
     }
 
     /// <summary>

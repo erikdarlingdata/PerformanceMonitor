@@ -72,7 +72,9 @@ public sealed class PgNumbackendsAndSampledMsRungTests
     {
         var sql = V133.Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
 
-        var declaredBackends = PgDatabaseStatsCollector.Instance.PayloadColumns[^1];
+        /* V367 (#12053) appended fourteen counters after it, so it is no longer the last payload column. It still
+           sits tenth, straight after stats_reset, where this rung put it. */
+        var declaredBackends = PgDatabaseStatsCollector.Instance.PayloadColumns[9];
         Assert.Equal(DatabaseStatsColumn, declaredBackends.Name);
         var renderedBackends = PgSchemaGenerator.TypeFor(declaredBackends);
         Assert.Equal("integer", renderedBackends);
@@ -104,15 +106,26 @@ public sealed class PgNumbackendsAndSampledMsRungTests
 
         /* A fresh store gets each column from the generated CREATE TABLE, LAST — the positional COPY writer and an
            upgraded store's ALTER agree on where it sits. */
-        AssertGeneratedLast(PgDatabaseStatsCollector.Instance, DatabaseStatsColumn, renderedBackends, "stats_reset ");
+        AssertGeneratedAfter(PgDatabaseStatsCollector.Instance, DatabaseStatsColumn, renderedBackends, "stats_reset ");
         AssertGeneratedLast(PgWaitSamplingCollector.Instance, WaitSamplingColumn, renderedSampled, "backend_count ");
 
         /* No table, no collector: the censuses did not move; each payload grew by exactly one. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
-        Assert.Equal(72, TimescaleSupport.HypertableCount);
-        Assert.Equal(10, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
+        Assert.Equal(76, TimescaleSupport.HypertableCount);
+        Assert.Equal(30, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
         Assert.Equal(7, PgWaitSamplingCollector.Instance.PayloadColumns.Count);
+    }
+
+    /// <summary>The column keeps its place right after <paramref name="expectedBefore"/> in the generated CREATE and in the COPY column list, ahead of the later rungs' columns.</summary>
+    private static void AssertGeneratedAfter(ICollectorSchemaInfo definition, string column, string rendered, string expectedBefore)
+    {
+        var generated = PgSchemaGenerator.CreateTable(definition);
+        var lines = generated.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(l => l.Trim().TrimEnd(',')).Where(l => l.Length > 0).ToList();
+        var at = lines.FindIndex(l => l == $"{column} {rendered}");
+        Assert.True(at > 0, generated);
+        Assert.StartsWith(expectedBefore, lines[at - 1], StringComparison.Ordinal);
+        Assert.Contains($"{expectedBefore.Trim()}, {column}, ", PgCollectorRowWriter.CopyCommandFor(definition), StringComparison.Ordinal);
     }
 
     private static void AssertGeneratedLast(ICollectorSchemaInfo definition, string column, string rendered, string expectedBefore)
@@ -147,17 +160,16 @@ public sealed class PgNumbackendsAndSampledMsRungTests
     /// <summary>
     /// The exit criterion's last clause, re-shaped as the consumers landed (the rung's "no reader yet" was the
     /// promise; each arrival moves its line here deliberately). <c>sampled_ms</c>: the wait-sampling MCP reader's
-    /// estimate keeps its <c>samples × period</c> arithmetic and names the column only in its doc as the denominator a
-    /// rate read must use — the analysis collector (<c>PgTargetFactCollector.Waits.cs</c>) is that rate read.
+    /// estimate keeps its <c>samples × period</c> arithmetic and reads the column only to tell a sampler capture from an extension-arm one (#12233), never as a
+    /// period; a rate read takes it as the denominator — the analysis collector (<c>PgTargetFactCollector.Waits.cs</c>) is that rate read.
     /// <c>numbackends</c>: read by the saturation fact (lane 25, summed at one instant) and, since the third
     /// between-waves batch (#3791), by <c>DarlingPgDatabaseReader.PgDatabaseSql</c> as the per-database window PEAK —
     /// pinned here in the shape the rung doc demanded of a consumer: <c>MAX</c>, never a <c>LAG</c> difference, and
     /// never a <c>SUM</c> across databases (the peaks land at different instants). The reader's doc says the same.
     /// </summary>
     [Fact]
-    public void TheWaitReaderStillEstimates_AndTheDatabaseReaderReadsNumbackendsAsAnUndifferencedPeak()
+    public void TheDatabaseReaderReadsNumbackendsAsAnUndifferencedPeak()
     {
-        Assert.DoesNotContain(WaitSamplingColumn, DarlingPgWaitSamplingReader.PgWaitSamplingSql, StringComparison.Ordinal);
         Assert.Contains($"MAX({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"LAG({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"SUM({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
@@ -235,8 +247,8 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
             /* pg_database_stats through the REAL writer: a populated level and the shared-relations row's NULL. */
             await WriteThroughTheCollectorAsync(connection, PgDatabaseStatsCollector.Instance, t1, new[]
             {
-                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37),
-                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null),
+                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             }, ct);
 
             /* pg_wait_sampling through the REAL writer, two cycles so the existing differencing read has an

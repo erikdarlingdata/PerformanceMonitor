@@ -25,10 +25,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6875: <c>get_identity_capacity</c>, how full each identity column is and how long until it runs out. A STORED read of the
-/// <c>identity_capacity</c> collector through <see cref="DarlingIdentityCapacityReader"/>. The rate and the days left are the pure
-/// <see cref="IdentityCapacityMath.EstimateExhaustion"/> over the column's newest and oldest stored values in the window, so the Viewer
-/// can say the same figures.
+/// #6875: <c>get_identity_capacity</c>, a stored read of the <c>identity_capacity</c> collector through
+/// <see cref="DarlingIdentityCapacityReader"/>. The rate and days left are <see cref="IdentityCapacityMath.EstimateExhaustion"/>,
+/// shared with the Viewer.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpIdentityCapacityTools

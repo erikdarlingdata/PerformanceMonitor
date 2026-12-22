@@ -191,6 +191,11 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
             System.Globalization.DateTimeStyles.RoundtripKind)).ToArray();
         Assert.Equal(times.OrderBy(t => t).ToArray(), times);
 
+        /* #11913: the bins sit on the UTC clock, so each one and the first and last bin end in Z beside window_start. */
+        Assert.All(cells, c => Assert.EndsWith("Z", c.GetProperty("time_bucket").GetString(), StringComparison.Ordinal));
+        Assert.EndsWith("Z", grid.GetProperty("first_time_bin").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith("Z", grid.GetProperty("last_time_bin").GetString(), StringComparison.Ordinal);
+
         /*
             The reported window has to be the window the read USED. It spans exactly hours_back and brackets
             every bin that came back. Taken after the read returns it drifts by the read's own duration —

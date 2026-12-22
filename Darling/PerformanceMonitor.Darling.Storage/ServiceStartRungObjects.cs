@@ -16,10 +16,11 @@ using NpgsqlTypes;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>One object a rung of one start created, changed or dropped, as <c>collect.service_start_rung_objects</c> keeps it (#9438).</summary>
+/// <summary>One object a rung of one start created, changed or dropped, as
+/// <c>collect.service_start_rung_objects</c> keeps it (#9438).</summary>
 /// <param name="StartId">The start whose ladder applied the rung.</param>
-/// <param name="RungVersion">The rung. 0 is the marker a start writes when its ladder began on an empty store.</param>
-/// <param name="Attempt">The start's try at the ladder that applied the rung, as the rung row's attempt.</param>
+/// <param name="RungVersion">The rung. 0 marks a ladder that began on an empty store.</param>
+/// <param name="Attempt">The start's try at the ladder, as the rung row's attempt.</param>
 /// <param name="Ordinal">The row's place in the rung's list, from 0.</param>
 /// <param name="Schema">The object's schema.</param>
 /// <param name="ObjectName">The object's name.</param>
@@ -34,16 +35,12 @@ public sealed record ServiceStartRungObjectList(
     Guid StartId, string ServiceHost, string ProductVersion, DateTime StartedUtc, string RungName, int Attempt, IReadOnlyList<ServiceStartRungObject> Objects);
 
 /// <summary>
-/// What each migration rung created, changed or dropped (V311, #9438): one row per object in <c>collect.service_start_rung_objects</c>, a child of the
-/// rung row in <c>collect.service_start_rungs</c> (#9415) keyed by start, rung version and attempt. The runner takes a catalog snapshot before and after
-/// each rung and diffs them (<see cref="MigrationCatalogSnapshot"/>), and the service writes the rows with the rung rows once the tables exist.
-///
-/// <para><b>A store with no version when the ladder starts records no object rows.</b> A ladder from version 0 runs every rung, and listing every object
-/// as created tells no one anything. The start writes one marker row instead (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>), and the read
-/// shows it as <c>objects: fresh_install</c> on each of that start's rung rows.</para>
-///
-/// <para><b>Retention.</b> The rows go with their start, in <see cref="ServiceStartHistory.RetentionSql"/>: <see cref="ServiceStartHistory.RetentionDays"/> days
-/// after the start's last flush, the same as the rung rows.</para>
+/// What each migration rung created, changed or dropped (V311, #9438), one row per object, a child of the rung row in
+/// <c>collect.service_start_rungs</c> (#9415). The runner diffs catalog snapshots around each rung
+/// (<see cref="MigrationCatalogSnapshot"/>).
+/// <para>A ladder from version 0 writes one marker row (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>)
+/// instead of every object. The read shows <c>objects: fresh_install</c> on each of that start's rung rows.</para>
+/// <para>Rows go with their start in <see cref="ServiceStartHistory.RetentionSql"/>.</para>
 /// </summary>
 public static class ServiceStartRungObjects
 {
@@ -125,9 +122,9 @@ ORDER BY p.process_started_at DESC, p.start_id, o.attempt, o.ordinal;";
     }
 
     /// <summary>
-    /// The rows of <paramref name="rungVersion"/> for the newest <paramref name="limit"/> starts that have any, newest first. <paramref name="sinceUtc"/> keeps the
-    /// starts that began at or after it, and <paramref name="serviceHost"/> one host's starts. A store without the tables throws <see cref="PostgresException"/> with
-    /// <see cref="PostgresErrorCodes.UndefinedTable"/>, so the caller can say why.
+    /// The rows of <paramref name="rungVersion"/> for the newest <paramref name="limit"/> starts that have any, newest first.
+    /// A store without the tables throws <see cref="PostgresException"/> with <see cref="PostgresErrorCodes.UndefinedTable"/>,
+    /// so the caller can say why.
     /// </summary>
     public static async Task<IReadOnlyList<ServiceStartRungObjectList>> ReadRungAsync(
         NpgsqlDataSource dataSource, int rungVersion, int limit, string? serviceHost, DateTime? sinceUtc, CancellationToken cancellationToken = default)

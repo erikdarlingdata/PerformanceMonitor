@@ -8,11 +8,9 @@ namespace PerformanceMonitor.Exporter;
 internal static class SystemHealthXml
 {
     /// <summary>
-    /// The longest event document the export reads. A real system_health event is well under 1 MB: the largest are the
-    /// component-health and deadlock-report events, in the hundreds of kilobytes. 16 million characters is far above
-    /// that and still bounds the tree one hostile or corrupt row can build. A longer document makes the reader throw,
-    /// which every caller already treats as an unparseable row: it is skipped and counted as missing_content_count in
-    /// the manifest, and the rest of the table is exported.
+    /// The longest event document the export reads. Real events stay in the hundreds of kilobytes, so 16 million characters
+    /// only bounds the tree a hostile or corrupt row can build. A longer document makes the reader throw, and the caller
+    /// skips the row and counts it as missing_content_count in the manifest.
     /// </summary>
     public const long MaxCharactersInDocument = 16_000_000;
 

@@ -1,18 +1,12 @@
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Batches the state-store checks of `query_snapshots` plan candidates. A candidate is a plan key the run meets for the
-/// first time. Each state-store filter builds a temp table and anti-joins it against every `plan_keys` row of the store,
-/// a cost per call that does not depend on the batch size (about 10 ms with a million-plus keys in the state), so one call per key cost
-/// tens of seconds for a few thousand keys. The batcher holds candidates until their plan text reaches <see cref="DefaultFlushBytes"/>, then runs ONE
-/// plan-key filter and ONE feature-digest filter for the whole batch and writes the survivors. The result is the same as
-/// checking each key alone: a candidate is written when its key is unknown to the state and not pending, and its
-/// features are parsed when its digest is neither pending nor known; nothing in a run changes the state, so the order of
-/// the checks does not matter.
-///
-/// Memory: the plan text of the held candidates, counted as .NET holds it (UTF-16, two bytes a char), at most
-/// <c>flushBytes</c> plus the one plan that crossed the line. <see cref="Candidate.PlanBytes"/> stays the UTF-8 size that
-/// the plan_shape row records.
+/// Batches the state-store checks of first-met `query_snapshots` plan candidates. Each filter's cost per call does not
+/// depend on batch size, so one call per key is too slow. Candidates are held until their plan text reaches
+/// <see cref="DefaultFlushBytes"/>, then ONE plan-key filter and ONE feature-digest filter run. The result matches
+/// per-key checks because nothing in a run changes the state.
+/// Memory is the held text as UTF-16, at most <c>flushBytes</c> plus one plan. <see cref="Candidate.PlanBytes"/> stays
+/// the UTF-8 size the plan_shape row records.
 /// </summary>
 internal sealed class PlanCandidateBatcher
 {
@@ -35,12 +29,12 @@ internal sealed class PlanCandidateBatcher
     private readonly List<Candidate> _held = [];
     private long _heldBytes;
 
-    /// <param name="ignoreState">With `--ignore-state` every candidate is written and parsed, and the state store is never asked.</param>
-    /// <param name="pendingPlanKeys">Keys the core phase of this run wrote and has not recorded; they count as exported.</param>
-    /// <param name="pendingFeatureDigests">Digests the core phase of this run parsed and has not recorded.</param>
+    /// <param name="ignoreState">`--ignore-state`: every candidate is written and parsed, the store is not asked.</param>
+    /// <param name="pendingPlanKeys">Keys this run's core phase wrote but has not recorded: they count as exported.</param>
+    /// <param name="pendingFeatureDigests">Digests the core phase parsed but has not recorded.</param>
     /// <param name="featureVersion">The feature version a digest is checked at.</param>
-    /// <param name="unknownPlanKeys">The state store's plan-key filter: the keys NOT recorded as exported.</param>
-    /// <param name="unknownDigests">The state store's feature-digest filter: the digests NOT recorded at <paramref name="featureVersion"/>.</param>
+    /// <param name="unknownPlanKeys">State store plan-key filter: keys NOT recorded as exported.</param>
+    /// <param name="unknownDigests">State store digest filter: those NOT recorded at <paramref name="featureVersion"/>.</param>
     /// <param name="writePlan">Writes the plan_shape row, in candidate order.</param>
     /// <param name="parseFeatures">Parses a plan's features and writes their rows, in candidate order.</param>
     /// <param name="flushBytes">Managed bytes of plan text (chars x 2) that trigger a flush.</param>

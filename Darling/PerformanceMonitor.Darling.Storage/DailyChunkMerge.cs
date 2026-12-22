@@ -19,35 +19,25 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11750: merges the compressed 1-day chunks of the four daily rollups (<see cref="WeeklyMergeViews"/>) into 7-day chunks, one aligned week at a time. A read of
-/// a long window plans every chunk it touches, so the daily rollups' one chunk a day is what the start of <c>get_daily_summary_range</c> spends its
-/// time on. New chunks stay one day wide, so the refresh, the compression policy and the uncompressed head cost what they cost with no merge, and a
-/// merge only ever touches chunks that are already closed.
-///
-/// <para><b>The group.</b> Seven 1-day chunks that tile one bucket of <c>time_bucket('7 days')</c> on TimescaleDB's own default origin
-/// (<see cref="GroupOrigin"/>, a Monday), so a merged chunk is one week of the bucket a weekly read computes and every store aligns the same way, whatever
-/// its first chunk's day. All seven must be present, and no group is ever partial. A chunk already wider than a day is never in a group. A rollup that
-/// compresses (every view but <see cref="TimescaleSupport.WaitStatsDailyView"/>) needs all seven compressed and its last day closed past the rollup's
-/// <c>compress_after</c>. The wait totals rollup does not compress, so its whole group has to lie past the refresh window the policy writes into plus the
-/// margin compression uses (<see cref="QuietAfterFor"/>). <see cref="PlanWeeks"/> is that rule, pure.</para>
-///
-/// <para><b>The call.</b> One <c>CALL merge_chunks</c> per group, in its own transaction under <c>SET LOCAL lock_timeout</c>
-/// (<see cref="LockTimeoutMs"/>). The call takes ACCESS EXCLUSIVE on the group's chunks and their compressed twins until it commits, so a reader of that
-/// week queues behind it, and the wait is short for that reason. A lock timeout (55P03) leaves the group as it was and the next pass lists it again.</para>
-///
-/// <para><b>The pass</b> (<see cref="MergeWeeksAsync(NpgsqlDataSource, ILogger, DateTime, CancellationToken)"/>, the hourly store-maintenance tick) lists the 1-day chunks of each view, merges
-/// the oldest group first and stops between groups once its time share is spent (<see cref="TimeShare"/>). It keeps no state: the next pass lists again, so a
-/// store with a long backlog catches up over passes.</para>
-///
-/// <para><b>The raw event tables (#11751).</b> The five plain hypertables <see cref="EventMergeTables"/> merge by the same rules, one group per 7-day bucket of the
-/// same origin. Their group size is read per table from the catalog's chunk width (<see cref="GroupSizeFor"/>): 14 chunks at 12 hours, 28 at 6 hours, 7 at one
-/// day. A table whose width does not tile 7 days is skipped, with one log line per process. A chunk whose own range is not the table's width (cut before an
-/// interval change, or already merged) is never in a group, so its bucket is left alone. All chunks of a group must be present, compressed and closed past the
-/// table's <c>compress_after</c> (<see cref="EventQuietAfterFor"/>), so the bucket that holds the newest uncompressed chunks never merges. New chunks keep their
-/// width. <see cref="PlanGroups"/> is that rule, pure, for both kinds. The rollups and the event tables share one oldest-first list, because the step's time
-/// share is one budget and the oldest group of either kind has waited longest.</para>
-///
-/// <para><b>TimescaleDB 2.19.0.</b> Merging compressed chunks first works there, so an older extension makes the pass a no-op (<see cref="IsMergeSupported"/>).</para>
+/// #11750: merges the compressed 1-day chunks of the daily rollups (<see cref="WeeklyMergeViews"/>) into 7-day chunks, so a
+/// long-window read plans fewer chunks. #11751: the plain hypertables <see cref="EventMergeTables"/> merge by the same rules.
+/// New chunks keep their width, and only closed chunks are touched.
+/// <para>A group is the <see cref="GroupSizeFor"/> chunks that tile one <c>time_bucket('7 days')</c> on TimescaleDB's default
+/// origin (<see cref="GroupOrigin"/>), all present. A chunk of another width (cut before an interval change, or already merged)
+/// is never in one. <see cref="PlanGroups"/> is that rule, pure, and <see cref="PlanWeeks"/> the rollups' form.</para>
+/// <para>A compressing rollup or event table needs every chunk compressed and the group closed past <c>compress_after</c>
+/// (<see cref="EventQuietAfterFor"/> for the tables), so the bucket holding the newest uncompressed chunks never merges. The wait
+/// totals rollup (<see cref="TimescaleSupport.WaitStatsDailyView"/>) does not compress, so its group must lie past the refresh
+/// window plus compression's margin (<see cref="QuietAfterFor"/>). A table whose width does not tile 7 days is skipped, with one
+/// log line per process.</para>
+/// <para>One <c>CALL merge_chunks</c> per group, in its own transaction under <c>SET LOCAL lock_timeout</c>
+/// (<see cref="LockTimeoutMs"/>). It takes ACCESS EXCLUSIVE on the group's chunks and their compressed twins until commit, so a
+/// reader of that week queues behind it. A lock timeout (55P03) leaves the group for the next pass.</para>
+/// <para>The pass (<see cref="MergeWeeksAsync(NpgsqlDataSource, ILogger, DateTime, CancellationToken)"/>, the hourly
+/// store-maintenance tick) merges oldest first and stops between groups once its time share is spent (<see cref="TimeShare"/>).
+/// It keeps no state. Rollups and event tables share one list because the time share is one budget.</para>
+/// <para>TimescaleDB 2.19.0 is the first that merges compressed chunks, so an older extension makes the pass a no-op
+/// (<see cref="IsMergeSupported"/>).</para>
 /// </summary>
 public static class DailyChunkMerge
 {
@@ -181,9 +171,9 @@ LIMIT 1";
     public static bool CompressesFor(string view) => !string.Equals(view, TimescaleSupport.WaitStatsDailyView, StringComparison.Ordinal);
 
     /// <summary>
-    /// How long a day has to be closed before its chunk is merged: the rollup's <c>compress_after</c> for a registered aggregate, and for the others
-    /// (the frozen dailies, the wait totals daily) the daily refresh window plus the margin compression keeps above it. The refresh policy writes
-    /// only inside that window, so a group past it is a group no policy run can write into.
+    /// How long a day has to be closed before its chunk is merged: the rollup's <c>compress_after</c> for a registered aggregate, else (the
+    /// frozen dailies, the wait totals daily) the daily refresh window plus the compression margin. The refresh policy writes only inside
+    /// that window, so a group past it is one no policy run can write into.
     /// </summary>
     public static TimeSpan QuietAfterFor(string view) =>
         TimescaleSupport.IsAggregateCompressionTarget(view)
@@ -205,11 +195,10 @@ LIMIT 1";
         Math.Min(QueryStoreIntervalBrin.SummarizeLockTimeoutMs(deadlockTimeoutMs), MaximumLockTimeoutMs);
 
     /// <summary>
-    /// The groups of <paramref name="chunks"/> to merge now, oldest first, each as its seven chunk names oldest day first. A group is the seven 1-day
-    /// chunks that tile one week bucket (<see cref="GroupStartOf"/>): all seven present, none wider than a day, the last day closed more than
-    /// <paramref name="quietAfter"/> before <paramref name="nowUtc"/>, and, when <paramref name="requireCompressed"/>, all seven compressed. Anything
-    /// else is left alone, so a partial week, a week with an uncompressed chunk, a week a refresh can still write into, and a chunk that is already a
-    /// merged week never reach a merge.
+    /// The groups of <paramref name="chunks"/> to merge now, oldest first, each as its seven chunk names oldest day first. A group is the
+    /// seven 1-day chunks that tile one week bucket (<see cref="GroupStartOf"/>): none wider than a day, the last day closed more than
+    /// <paramref name="quietAfter"/> before <paramref name="nowUtc"/>, and, when <paramref name="requireCompressed"/>, all compressed.
+    /// Anything else is left alone.
     /// </summary>
     public static IReadOnlyList<(DateTime Start, IReadOnlyList<string> Chunks)> PlanWeeks(
         IEnumerable<MergeChunk> chunks, bool requireCompressed, DateTime nowUtc, TimeSpan quietAfter) =>
@@ -238,10 +227,10 @@ LIMIT 1";
         TimeSpan.FromDays(TimescaleSupport.CompressAfterDays) + TimeSpan.FromHours(TimescaleSupport.HeavyOffsetHoursFor(table));
 
     /// <summary>
-    /// The groups of <paramref name="chunks"/> of one table or rollup, whose chunks are <paramref name="width"/> wide, to merge now, oldest first, each as its chunk
-    /// names oldest first (#11750, #11751). A group is the <see cref="GroupSizeFor"/> chunks of that width that tile one 7-day bucket
-    /// (<see cref="GroupStartOf"/>): all present, the last closed more than <paramref name="quietAfter"/> before <paramref name="nowUtc"/>, and, when
-    /// <paramref name="requireCompressed"/>, all compressed. A chunk of any other width is not counted, so a bucket that holds one is short and left alone. A
+    /// The groups of one table's or rollup's <paramref name="chunks"/> (each <paramref name="width"/> wide) to merge now, oldest
+    /// first, as chunk names oldest first (#11750, #11751). A group is the <see cref="GroupSizeFor"/> chunks tiling one 7-day bucket
+    /// (<see cref="GroupStartOf"/>): all present, the last closed over <paramref name="quietAfter"/> before <paramref name="nowUtc"/>,
+    /// and all compressed when <paramref name="requireCompressed"/>. A bucket holding a chunk of another width is left alone, and a
     /// width that does not tile 7 days gives no group.
     /// </summary>
     public static IReadOnlyList<(DateTime Start, IReadOnlyList<string> Chunks)> PlanGroups(

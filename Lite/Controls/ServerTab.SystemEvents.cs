@@ -19,18 +19,11 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The System Events tab (system_health parity) — the Lite port of the Darling viewer's System Events tab,
-/// itself the faithful reproduction of the full Dashboard's System Events. Eleven inner sub-tabs cover all
-/// the Dashboard categories. The two lead sub-tabs (Corruption Events + Contention Events) are the
-/// SYSTEM-component counter CHARTS rendered from a single sp_server_diagnostics SYSTEM feed with no
-/// significance filter (every snapshot plotted over time), wired in <c>ServerTab.SystemHealthCharts.cs</c>.
-/// The remaining nine sub-tabs are parse-on-read GRIDS, one per warning category: the reader
-/// (<see cref="LocalDataService"/>) fetches the raw event_xml for the category over the toolbar's window
-/// from v_system_health_events, the Common <c>SystemHealthParser</c> shreds it, and the shared
-/// <c>SystemHealthSignificance</c> keeps the sp_HealthParser-significant rows. Loads the ACTIVE sub-tab only
-/// (Lite's visible-only rule) via the RefreshVisibleTabAsync switch (case 18); a sub-tab switch reloads
-/// through MainTabControl_SelectionChanged (SystemEventsSubTabControl is in its e.Source allow-list). Reads
-/// run off the UI thread (Task.Run), mirroring the deadlock-graph parse.
+/// The System Events tab (system_health parity). Two chart sub-tabs (Corruption, Contention) plot the SYSTEM-component feed
+/// (<c>ServerTab.SystemHealthCharts.cs</c>). The other nine are parse-on-read grids: the reader (<see cref="LocalDataService"/>)
+/// fetches event_xml from v_system_health_events, the Common <c>SystemHealthParser</c> shreds it and
+/// <c>SystemHealthSignificance</c> keeps the sp_HealthParser-significant rows. Only the active sub-tab loads, via the
+/// RefreshVisibleTabAsync switch (case 18) and MainTabControl_SelectionChanged. Reads run off the UI thread.
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -48,11 +41,7 @@ public partial class ServerTab : UserControl
     private const int SystemEventsIoIssuesSubTabIndex = 9;
     private const int SystemEventsDefaultTraceSubTabIndex = 10;
 
-    /// <summary>
-    /// Tab 18 — System Events. Loads the ACTIVE sub-tab only. The chart sub-tabs (Corruption / Contention)
-    /// share the one SYSTEM feed, so both render from a single load — mirroring the Dashboard's
-    /// one-refresh-feeds-both.
-    /// </summary>
+    /// <summary>Tab 18, System Events. Loads the active sub-tab only. The two chart sub-tabs share one SYSTEM feed, so one load renders both.</summary>
     private async System.Threading.Tasks.Task RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
@@ -185,17 +174,14 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The note a grid shows in place of its empty-window text when the collector behind it cannot run on this
-    /// server's engine: the sentence the MCP tools return as <c>not_collected</c>
-    /// (<see cref="CollectorEngineCapability.NotCollectedMessage"/>), which the Darling viewer's panels show too.
-    /// Null where the collector does run. The tab only knows whether the server is an Azure SQL Database, so any
-    /// other server goes in as an unknown edition, which makes no claim. <paramref name="awsRdsKind"/> is the connection check's
-    /// finding (#6894): on Amazon RDS the Agent collectors are closed by their own gate and never run, so the note names RDS, as the
-    /// MCP tool does, instead of the "possible cause" text that implies a setup step could fix it. <paramref name="sqlMajorVersion"/> is the
-    /// probed SQL Server major (0 when unknown): a server older than the supported floor gets the version sentence for a collector whose SQL
-    /// needs a newer engine (#9099), the same one the MCP tools return. <paramref name="engineEdition"/> is the server's probed engine edition
-    /// (<see cref="CollectorEngineCapability.UnknownEngineEdition"/> when not read yet): an Azure SQL Database or Managed Instance reports
-    /// major 12, which is not a product year there, and the version sentence reads the edition to make no claim for either (#9113).
+    /// The note a grid shows in place of its empty-window text when its collector cannot run on this server's engine: the
+    /// <c>not_collected</c> sentence the MCP tools return (<see cref="CollectorEngineCapability.NotCollectedMessage"/>). Null where
+    /// the collector runs. The tab only knows whether the server is an Azure SQL Database, so any other goes in as an unknown
+    /// edition, which makes no claim. <paramref name="awsRdsKind"/> (#6894): on Amazon RDS the Agent collectors never run, so the
+    /// note names RDS. <paramref name="sqlMajorVersion"/> is the probed major (0 when unknown): an older server gets the version
+    /// sentence for a collector whose SQL needs a newer engine (#9099). <paramref name="engineEdition"/> is the probed edition
+    /// (<see cref="CollectorEngineCapability.UnknownEngineEdition"/> when not read): Azure SQL Database and Managed Instance report
+    /// major 12, which is not a product year, so the version sentence makes no claim for either (#9113).
     /// </summary>
     internal static string? EngineGapNote(
         string serverName, bool isAzureSqlDatabase, string collectorName, AwsRdsKind awsRdsKind, int sqlMajorVersion = 0,
@@ -220,14 +206,10 @@ public partial class ServerTab : UserControl
         EngineGapNote(serverName, isAzureSqlDatabase, "system_health_events", awsRdsKind: AwsRdsKind.None);
 
     /// <summary>
-    /// #4966: the "Showing since" banner of one grid that reads stored rows over the toolbar's window (the System Events and
-    /// Default Trace grids and the Config Changes grids: none of them caps its read; the Collection Log and Long Queries
-    /// read a capped page and go through <see cref="RefreshCappedGridBannerAsync{T}"/> over the same window, #4989). It probes
-    /// the UTC window the grid's read took, the same <see cref="LocalDataService.GetTimeRange"/> pair
-    /// (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>), through <see cref="RefreshWindowTruncatedBannerAsync"/>, so a
-    /// probe that throws hides the banner and the refresh goes on. Each surface calls it after its rows are bound, from the one
-    /// method its read runs through, so every read path of the surface (the sub-tab switch, a range change and the Refresh
-    /// button) refreshes it.
+    /// #4966: the "Showing since" banner of a grid that reads stored rows over the toolbar's window (System Events, Default Trace
+    /// and Config Changes grids, none capped). It probes the UTC window the grid's read took
+    /// (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>) through <see cref="RefreshWindowTruncatedBannerAsync"/>. Each
+    /// surface calls it after its rows are bound, from the one method its read runs through.
     /// </summary>
     private System.Threading.Tasks.Task RefreshStoredWindowBannerAsync(QueryWindowRelation relation, TextBlock banner, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {

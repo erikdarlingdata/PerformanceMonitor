@@ -15,38 +15,22 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Turns a bundled-Postgres tool's exit code into words (#2186) — the shared vocabulary every
-/// managed-store process failure is reported in.
-///
-/// <para><b>The bug this exists for, twice from the field:</b> a managed bootstrap failed with
-/// <c>initdb failed (exit code -1073741515) for C:\ProgramData\PerformanceMonitorDarling\pg. Output:</c>
-/// and nothing more. <c>-1073741515</c> is <c>0xC0000135</c>, <c>STATUS_DLL_NOT_FOUND</c>: Windows killed
-/// the process in the LOADER, before a line of its own code ran. Which is also why <c>Output:</c> was
-/// empty and always will be for this class of failure — the one field an operator reads is guaranteed
-/// blank exactly when the failure is a load failure, so it reads as "no information available" rather
-/// than "this is a loader failure". The operator's attention then went to the follow-on
-/// missing-credential message and darling.json, neither of which was the fault.</para>
-///
-/// <para><b>Why a decoder and not one more format string:</b> the sibling case already converts "the
-/// binaries could not run" into words (<c>MustRefuseUnidentifiableRuntime</c>, #1738) and every other
-/// bundled-tool failure printed the raw number. One shared decoder is what keeps the next one from
-/// being the third report of the same defect.</para>
+/// Turns a bundled-Postgres tool's exit code into words (#2186), the shared vocabulary for managed-store process failures.
+/// An NTSTATUS such as <c>0xC0000135</c> (<c>STATUS_DLL_NOT_FOUND</c>) means Windows killed the process in the loader before
+/// its code ran, so its output is always blank.
 /// </summary>
 internal static class DarlingToolExitCode
 {
     /// <summary>
-    /// NTSTATUS severity ERROR — the top two bits set. A process whose exit code lands in this range did
-    /// not choose it: Windows did, either in the loader or by ending a crashed process. Real programs exit
-    /// with small numbers (initdb 1, pg_ctl 3/4), so the range is a clean discriminator rather than a
-    /// heuristic, and treating the WHOLE range as "Windows killed it" is what keeps an unlisted status
-    /// from being as opaque as -1073741515 was.
+    /// NTSTATUS severity ERROR, the top two bits set. A process with an exit code in this range did not choose it: Windows
+    /// did, in the loader or by ending a crashed process. Real programs exit with small numbers (initdb 1, pg_ctl 3/4), so
+    /// the whole range counts as "Windows killed it" and an unlisted status is not opaque.
     /// </summary>
     private const uint NtStatusErrorFloor = 0xC0000000;
 
     /// <summary>
-    /// The statuses worth naming. Loader statuses (the ones that mean the image or a dependency never
-    /// loaded) carry <c>Loader = true</c> and earn the full two-causes-two-checks diagnosis; the rest are
-    /// named so the number stops being a mystery, and get the shorter paragraph their kind deserves.
+    /// The statuses worth naming. Loader statuses (the image or a dependency never loaded) carry <c>Loader = true</c> and
+    /// get the full two-causes-two-checks diagnosis. The rest get a shorter paragraph.
     /// </summary>
     private static readonly Dictionary<uint, (string Name, StatusKind Kind)> s_knownStatuses = new()
     {
@@ -102,20 +86,9 @@ internal static class DarlingToolExitCode
     }
 
     /// <summary>
-    /// Names WHICH binary could not load, from a <c>--version</c> probe of each (#2185).
-    ///
-    /// <para><b>Why this exists.</b> The field report that produced it took four exchanges and still is not
-    /// diagnosed, and the decisive clue was buried in the operator's shell rather than in any log: they ran
-    /// <c>initdb --version</c> by hand and it printed <c>initdb (PostgreSQL) 18.4</c>, while the service's
-    /// real <c>initdb</c> run died in the loader. A process that dies loading cannot print its own version,
-    /// so those two facts together rule out the two causes the loader diagnosis suggests — and neither the
-    /// operator nor the log could see that.</para>
-    ///
-    /// <para><b>The asymmetry that makes it diagnostic.</b> <c>initdb --version</c> prints and exits, but a
-    /// real <c>initdb</c> run spawns <c>postgres.exe</c> in bootstrap mode to build the template database
-    /// and propagates its status. So a dependency missing only for <c>postgres.exe</c> produces exactly the
-    /// reported shape: the version probe succeeds and the bootstrap dies. Probing both separates that from
-    /// "the whole runtime cannot load", which is a different fix.</para>
+    /// Names WHICH binary could not load, from a <c>--version</c> probe of each (#2185). <c>initdb</c> spawns <c>postgres.exe</c>
+    /// in bootstrap mode and propagates its status, so a dependency missing only for <c>postgres.exe</c> lets
+    /// <c>initdb --version</c> succeed while the bootstrap dies. That has a different fix from a whole runtime that cannot load.
     /// </summary>
     internal static string DescribeRuntimeProbe(int initDbExitCode, int postgresExitCode)
     {
@@ -153,10 +126,8 @@ internal static class DarlingToolExitCode
     }
 
     /// <summary>
-    /// The paragraph that follows the failure line: what Windows did, why the captured output is empty,
-    /// and the checks that separate the two causes. Empty string for a tool's own exit code — initdb
-    /// exiting 1 with a real error on stderr needs no help from here, and burying that message under
-    /// boilerplate would make the common failure worse to read.
+    /// The paragraph after the failure line: what Windows did, why the captured output is empty, and the checks that separate
+    /// the two causes. Empty for a tool's own exit code, since initdb exiting 1 with a real stderr message needs no help.
     /// </summary>
     internal static string Diagnose(int exitCode, string exePath)
     {
@@ -183,9 +154,8 @@ internal static class DarlingToolExitCode
     }
 
     /// <summary>
-    /// The two causes and the two checks, in the order an operator should work them. Both causes are
-    /// specific to how this product ships PostgreSQL: the MSVC runtime is BUNDLED beside the binaries
-    /// (so a missing one means a partial extract, not a missing prerequisite), and the service runs as an
+    /// The two causes and two checks, in the order to work them. Both are specific to how this product ships PostgreSQL: the
+    /// MSVC runtime is BUNDLED beside the binaries (a missing one means a partial extract), and the service runs as an
     /// unprivileged virtual account that a user-profile install tree does not grant.
     /// </summary>
     private static string LoaderDiagnosis(string toolName, string exePath)
@@ -213,9 +183,8 @@ internal static class DarlingToolExitCode
     }
 
     /// <summary>
-    /// The <c>Output:</c> field itself. Real output passes through untouched; a blank capture renders as
-    /// something readable instead of nothing at all, and says so explicitly when Windows is the reason
-    /// there was nothing to capture.
+    /// The <c>Output:</c> field itself. Real output passes through untouched. A blank capture renders as something readable
+    /// and says so when Windows is the reason there was nothing to capture.
     /// </summary>
     internal static string FormatOutput(string? output, int exitCode)
     {

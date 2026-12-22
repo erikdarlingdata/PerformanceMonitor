@@ -9,23 +9,18 @@
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Compares an operator's actual row count to its estimate when the estimate is per execution
-/// and the actual is a running total — across every execution, or, in a parallel zone, across
-/// every thread. Shared by the plan viewer's node label, edge colour and minimap and by the
-/// analyzer's row-estimate rules (5, 16 and 26), so every one of them agrees on what "the
-/// estimate" means for a node that runs more than once. Ported from
-/// erikdarlingdata/PerformanceStudio's <c>RowEstimateHelper</c> (PerformanceStudio#594, fixed in
-/// PerformanceStudio#597); the member names match so the two stay diffable (#4627).
+/// Compares an operator's actual rows with its estimate. The estimate is per execution and the actual
+/// is a running total across executions, or across threads in a parallel zone. Shared by the viewer's
+/// node label, edge colour and minimap and the analyzer's row-estimate rules (5, 16 and 26). Ported from
+/// erikdarlingdata/PerformanceStudio's <c>RowEstimateHelper</c> (PerformanceStudio#594, #597) with the
+/// same member names so the two stay diffable (#4627).
 /// </summary>
 public static class RowEstimateHelper
 {
     /// <summary>
-    /// True when <paramref name="node"/> sits anywhere inside the second (inner) input of a
-    /// Nested Loops join — walking up through every Nested Loops ancestor the same way
-    /// <c>PlanAnalyzer.CollectBareOuterReferences</c> does, so a nested-loops-within-
-    /// loops chain still counts as inner. SQL Server reports a real per-thread loop-iteration
-    /// count for a node on this side, so its ActualExecutions, summed across threads, is a true
-    /// total rather than a thread count.
+    /// True when <paramref name="node"/> is anywhere inside the inner (second) input of a Nested Loops join,
+    /// walking up every Nested Loops ancestor as <c>PlanAnalyzer.CollectBareOuterReferences</c> does. SQL Server
+    /// reports a real per-thread loop count there, so ActualExecutions summed across threads is a true total.
     /// </summary>
     public static bool IsInnerSideOfNestedLoops(PlanNode node)
     {
@@ -49,13 +44,10 @@ public static class RowEstimateHelper
     }
 
     /// <summary>
-    /// EstimateRows is always per execution. ActualRows is the total across every execution — or,
-    /// in a parallel zone, across every thread. Multiplying EstimateRows by ActualExecutions only
-    /// turns it into a fair comparison when ActualExecutions is itself a real per-execution count,
-    /// which <see cref="IsInnerSideOfNestedLoops"/> holds only for a node on the inner side of a
-    /// Nested Loops join. Everywhere else, a parallel zone reports one thread record per DOP, and
-    /// ActualExecutions summed over those threads just counts threads — multiplying by it there
-    /// would inflate the expected total by DOP instead of comparing like with like.
+    /// EstimateRows is per execution, ActualRows a total across executions or threads. Multiplying by
+    /// ActualExecutions is fair only where it is a real count (<see cref="IsInnerSideOfNestedLoops"/>).
+    /// Elsewhere a parallel zone reports one thread record per DOP, so it counts threads and multiplying
+    /// would inflate the expected total by DOP.
     /// </summary>
     public static double GetExpectedRows(PlanNode node)
     {
@@ -65,18 +57,15 @@ public static class RowEstimateHelper
     }
 
     /// <summary>
-    /// ActualRows / <see cref="GetExpectedRows"/>, with the same zero-estimate handling used
-    /// throughout the viewer: no expected rows and no actual rows either is a match (1.0); no
-    /// expected rows but some actual rows is an unbounded miss (double.MaxValue).
+    /// ActualRows / <see cref="GetExpectedRows"/>. No expected rows and no actual rows is a match (1.0),
+    /// no expected rows but some actual rows is an unbounded miss (double.MaxValue).
     /// </summary>
     public static double GetRowAccuracyRatio(PlanNode node)
         => GetRowAccuracyRatio(node.ActualRows, GetExpectedRows(node));
 
     /// <summary>
-    /// The same ratio for a caller that already holds the two numbers: <paramref name="actualRows"/>
-    /// over <paramref name="expectedRows"/>, with the zero-estimate handling described on the node
-    /// overload. The node overload is this one fed <see cref="GetExpectedRows"/>, so the arithmetic
-    /// exists in one place, and a caller with numbers (the plan-edge colour tiers) can't drift from it.
+    /// The same ratio from two numbers, with the same zero-estimate handling. The node overload feeds this
+    /// one, so a caller with numbers (the plan-edge colour tiers) cannot drift from it.
     /// </summary>
     public static double GetRowAccuracyRatio(double actualRows, double expectedRows)
         => expectedRows > 0
@@ -84,10 +73,8 @@ public static class RowEstimateHelper
             : (actualRows > 0 ? double.MaxValue : 1.0);
 
     /// <summary>
-    /// How often the optimizer expects <paramref name="node"/> to run. The RelOp EstimateExecutions
-    /// attribute when the plan carries it (2022 CU28 and 2025 CU11 do not write it), otherwise once,
-    /// plus once per rebind and once per rewind, which is what SSMS shows as Estimated Number of
-    /// Executions. The estimates are fractional, so the count is too.
+    /// How often the optimizer expects <paramref name="node"/> to run: the RelOp EstimateExecutions attribute
+    /// (2022 CU28 and 2025 CU11 omit it), else 1 plus rebinds plus rewinds, as SSMS shows. Fractional.
     /// </summary>
     public static double GetEstimatedExecutions(PlanNode node) =>
         node.EstimateExecutions > 0 ? node.EstimateExecutions : 1 + node.EstimateRebinds + node.EstimateRewinds;

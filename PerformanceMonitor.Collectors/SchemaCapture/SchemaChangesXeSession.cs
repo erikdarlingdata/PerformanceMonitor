@@ -13,23 +13,18 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Schema tracking (#7643): the Extended Events session that records committed table, view, index and trigger DDL, so the schema
-/// pass re-reads only the objects that changed. One per install, named from the install's id like the long-query session, so two
-/// installs that monitor the same server never share one. Its ring buffer is read by the schema pass; nothing else reads it.
+/// Schema tracking (#7643): the Extended Events session recording committed table, view, index and trigger DDL, so the schema
+/// pass re-reads only changed objects. Named from the install id, so two installs never share one.
 ///
-/// <para><b>No statement text.</b> The session has no <c>sql_text</c> action: the event says which object changed, who changed it
-/// and from where, and the pass reads the new definition from the catalog. Nothing a user typed leaves the monitored server.</para>
+/// <para>No <c>sql_text</c> action: nothing a user typed leaves the monitored server.</para>
 ///
-/// <para><b>What it records.</b> <c>object_created</c>, <c>object_altered</c> and <c>object_deleted</c> at <c>ddl_phase = 1</c>
-/// (the commit phase, so a rolled-back ALTER leaves no event), outside the system databases, and never for a statistics object
-/// (<c>object_type</c> 21587, which an auto-created statistic would otherwise raise on every query). <c>sp_rename</c>,
-/// <c>sp_refreshview</c> and <c>sp_refreshsqlmodule</c> raise none of those events (a refresh changes a view's columns after its base
-/// table changed), so <c>module_end</c> of those procedures stands in for them, and the pass reads that database in full.</para>
+/// <para>Events: <c>object_created</c>, <c>object_altered</c>, <c>object_deleted</c> at <c>ddl_phase = 1</c> (commit, so a
+/// rolled-back ALTER leaves none), outside system databases, never for statistics objects (<c>object_type</c> 21587).
+/// <c>sp_rename</c>, <c>sp_refreshview</c> and <c>sp_refreshsqlmodule</c> raise none, so their <c>module_end</c> stands in
+/// and that database is read in full.</para>
 ///
-/// <para><b>Why the buffer holds 1,000 events.</b> SQL Server cuts a ring buffer's XML at about 4.19 million characters and keeps the
-/// oldest events (#6441); one event of this session is about 1,830 characters, so about 2,290 events fit. The buffer drops its oldest
-/// event only once it holds <see cref="MaxEventsLimit"/>, so a cap above that line would cut every read after one busy night and hide
-/// every newer event. At 1,000 a burst past the cap loses its oldest events, the pass reconciles once, and the next read is whole.</para>
+/// <para>SQL Server cuts ring buffer XML at about 4 MB and keeps the oldest events (#6441), so the cap stays below that
+/// line. A burst past <see cref="MaxEventsLimit"/> loses its oldest events and the pass reconciles by a full read.</para>
 /// </summary>
 public static class SchemaChangesXeSession
 {
@@ -94,11 +89,10 @@ public static class SchemaChangesXeSession
     private static string Scope(bool databaseScoped) => databaseScoped ? "DATABASE" : "SERVER";
 
     /// <summary>
-    /// The <c>CREATE EVENT SESSION</c>. Server scope: <c>server_principal_name</c> and <c>MEMORY_PARTITION_MODE = NONE</c> (one
-    /// readable ring buffer). Database scope (Azure SQL Database): <c>username</c> in place of <c>server_principal_name</c>, which
-    /// the service refuses there (#3753), and no partition mode, which it does not accept. The <c>module_end</c> predicate also drops
-    /// <c>source_database_id = 32767</c> there: that is the resource database's id, a fact of the on-premises engine that has not been
-    /// checked on Azure SQL Database, and <c>object_name</c> alone still limits the event to <see cref="ModuleProcedures"/>.
+    /// The <c>CREATE EVENT SESSION</c>. Database scope (Azure SQL Database) uses <c>username</c> because the service refuses
+    /// <c>server_principal_name</c> (#3753), and no partition mode. The <c>module_end</c> predicate also drops
+    /// <c>source_database_id = 32767</c> there: that resource-database id is not checked on Azure, and <c>object_name</c> alone
+    /// still limits the event to <see cref="ModuleProcedures"/>.
     /// </summary>
     public static string BuildCreateSql(string name, bool databaseScoped)
     {
@@ -201,9 +195,9 @@ END;";
     }
 
     /// <summary>
-    /// One row, always: <c>exists</c> (the definition is in the catalog), <c>is_running</c> (it runs on this connection's server or
-    /// replica) and <c>create_time</c> (when it last started, in UTC; null when it does not run). The create time moves on every
-    /// start, so a pass that stored the last one sees a restart, and with it a gap in what the session saw. Takes <c>@session_name</c>.
+    /// One row, always: <c>exists</c>, <c>is_running</c> (on this connection's server or replica) and <c>create_time</c> (UTC, null
+    /// when not running). The create time moves on every start, so a stored one shows a restart and a gap in what the session saw.
+    /// Takes <c>@session_name</c>.
     /// </summary>
     public static string BuildStateProbeSql(bool databaseScoped)
     {

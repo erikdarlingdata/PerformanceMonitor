@@ -90,12 +90,16 @@ internal static partial class DarlingSpeedBudgetStore
         "object_inventory", "object_dependencies", "schema_capture_passes", "column_stats_runs",
     };
 
-    /// <summary>Rows a server writes in one day at scale 1.0, for the high-volume tables (plan section 6).</summary>
-    private static readonly IReadOnlyDictionary<string, long> BusyRowsPerDay = new Dictionary<string, long>(StringComparer.Ordinal)
+    /// <summary>
+    /// Rows a server writes in one day at scale 1.0, for the high-volume tables (plan section 6). #11715: the three busiest tables are a test store's busiest
+    /// server as measured over a day (about 23,000, 30,000 and 28,000 rows an hour), where the plan's figures were 1.9, 1.4 and 1.5 times that, so a raw read of a
+    /// day scanned more blocks than a real store's does.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, long> BusyRowsPerDay = new Dictionary<string, long>(StringComparer.Ordinal)
     {
-        ["query_stats"] = 1_050_000,
-        ["procedure_stats"] = 1_000_000,
-        ["query_store_stats"] = 1_000_000,
+        ["query_stats"] = 552_000,
+        ["procedure_stats"] = 720_000,
+        ["query_store_stats"] = 672_000,
         ["query_store_interval_wide"] = 500_000,
         ["wait_stats"] = 500_000,
         ["query_snapshots"] = 5_000,
@@ -231,6 +235,7 @@ internal static partial class DarlingSpeedBudgetStore
         try
         {
             await ProductStoreObjects.BuildAsync(connectionString, ct);
+            await NarrowRawChunkIntervalsAsync(connectionString, ct);
 
             /* #11715: the day statements write whole-second TIMESTAMP literals, so a day's first collection sits just before a day bound that carries a fraction. It then
                belongs to the previous day's range, which was processed before the row existed, and no day step counts it. Every day bound is the whole second. */
@@ -328,6 +333,28 @@ internal static partial class DarlingSpeedBudgetStore
         }
     }
 
+    /// <summary>The raw tables a busy store's ingest rate has taken to the narrowest rung of <see cref="RawChunkIntervalPlanner.RungHours"/>.</summary>
+    private static readonly string[] NarrowedRawTables = ["query_stats", "procedure_stats", "query_store_stats"];
+
+    /// <summary>
+    /// #11715: on a real store the chunks of these tables that touch the last day are 6 hour chunks, because the service's daily reconcile
+    /// (<see cref="RawChunkIntervalReconciler"/>) narrows a table one rung a day by its ingest rate, and a fresh seed has no compressed chunk for it to read a rate
+    /// from. So the seed sets the rung the reconcile ends on, with the reconcile's own statement, before the first row is written: the newest day is four chunks
+    /// a table, not one daily chunk that holds every server's rows.
+    /// </summary>
+    private static async Task NarrowRawChunkIntervalsAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        foreach (var table in NarrowedRawTables)
+        {
+            await using var command = new NpgsqlCommand(RawChunkIntervalReconciler.SetChunkTimeIntervalSql, connection);
+            command.Parameters.AddWithValue(table);
+            command.Parameters.AddWithValue(RawChunkIntervalPlanner.RungHours[^1]);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+    }
+
     /// <summary>Drops the seeded database.</summary>
     internal static async Task DropAsync(DarlingSeeded seeded, CancellationToken ct)
     {
@@ -390,6 +417,7 @@ internal static partial class DarlingSpeedBudgetStore
                 upsert.Parameters.AddWithValue(DBNull.Value);
                 upsert.Parameters.AddWithValue(postgres ? DBNull.Value : false);
                 upsert.Parameters.AddWithValue(postgres ? DBNull.Value : false);
+                upsert.Parameters.AddWithValue(postgres ? false : DBNull.Value);
                 await upsert.ExecuteNonQueryAsync(ct);
             }
 
@@ -731,6 +759,13 @@ internal static partial class DarlingSpeedBudgetStore
                 return "'0x' || upper(substr(md5(k::text || '" + name + "'), 1, 16))";
             }
 
+            /* #12292: a procedure name carries one object type, as a real server's does (a schema's object names are unique across procedures, triggers and functions),
+               so the type is drawn from the name's own hash and the same 25 values. */
+            if (table.Name == "procedure_stats" && name == "object_type")
+            {
+                return "'object_type_' || (" + Hash("k * 131 + " + Math.Abs(StableHash(table.Name + ".object_name")) % 100000) + " % 25)";
+            }
+
             if (name == "login_name" || name == "usename") return "'app_login_' || (k % 20)";
             if (name == "host_name" || name == "client_addr") return "'APPHOST' || lpad((k % 40)::text, 2, '0')";
             if (name == "program_name" || name == "application_name") return "'App.Service' || (k % 15)";
@@ -819,8 +854,10 @@ internal static partial class DarlingSpeedBudgetStore
         var queryIdSalt = Math.Abs(StableHash(PgQueryIdSaltKey)) % 100000;
         foreach (var server in servers.Where(s => s.Kind == DarlingSeededServerKind.PostgreSql))
         {
+            /* #12172: the text carries its fingerprint, as a store has it after a text fetch, so the fingerprint rollup's fill builds every hour of the seed. */
             parents.Add(new Statement("pg_statement_text",
-                "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) SELECT " + server.ServerId + ", q, min(t), " + startTs + ", " + endTs +
+                "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, statement_fingerprint) SELECT " + server.ServerId + ", q, min(t), " + startTs + ", " + endTs +
+                ", " + PgStatementFingerprint.Expression("min(t)") +
                 " FROM (SELECT " + Hash("k * 131 + " + queryIdSalt) + " % 1000000 AS q, 'SELECT o.col_' || (k % 20) || ', c.name FROM public.orders_' || (k % 400) || ' AS o JOIN public.customers AS c ON c.id = o.customer_id WHERE o.k = $1' AS t" +
                 " FROM generate_series(0, " + (queryIdPool - 1) + ") AS k) AS ids GROUP BY q ON CONFLICT DO NOTHING"));
         }

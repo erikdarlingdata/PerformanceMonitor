@@ -1129,7 +1129,7 @@
                                                 <!-- The dot is docked first so a long name cannot push it off the card; the name takes
                                                      the rest of the row and trims, with the whole name as its tooltip. -->
                                                 <DockPanel Margin="0,0,0,4">
-                                                    <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"
+                                                    <Ellipse Width="10" Height="10" Fill="{Binding StatusLineBrush}"
                                                              ToolTip="{Binding StatusTooltip}"
                                                              DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                                     <TextBlock Text="{Binding DisplayName}" AutomationProperties.AutomationId="OverviewServerCardName"
@@ -1142,7 +1142,7 @@
                                                      ranking. Background=Transparent is load-bearing: a TextBlock with a
                                                      null Background hit-tests on its glyphs alone, so the tooltip would
                                                      appear over the letters and nowhere between them. -->
-                                                <TextBlock Text="{Binding StatusDisplay}" Foreground="{Binding StatusBrush}"
+                                                <TextBlock Text="{Binding StatusLine}" Foreground="{Binding StatusLineBrush}"
                                                            Background="Transparent" ToolTip="{Binding StatusTooltip}"
                                                            FontSize="11" Margin="0,0,0,10"/>
                                                 <!-- Tag pills (#2008 2a): each server's tags as coloured chips.
@@ -1186,7 +1186,18 @@
                                                      Collectors are the enrichment rows; Memory / Blocking gain
                                                      resource-semaphore + duration detail. Last Collect keeps
                                                      its neutral footer row (no dot). -->
+                                                <!-- #11954: a card painted from the server list before its own read returned shows its name and
+                                                     "Loading…", and no metric rows until the read's card replaces it. -->
                                                 <Grid>
+                                                    <Grid.Style>
+                                                        <Style TargetType="Grid">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsLoading}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Grid.Style>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="Auto"/>
@@ -1194,6 +1205,7 @@
                                                         <ColumnDefinition Width="*"/>
                                                     </Grid.ColumnDefinitions>
                                                     <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto"/>
                                                         <RowDefinition Height="Auto"/>
                                                         <RowDefinition Height="Auto"/>
                                                         <RowDefinition Height="Auto"/>
@@ -1215,7 +1227,7 @@
 
                                                     <!-- Threads (enrichment) -->
                                                     <Ellipse Grid.Row="1" Grid.Column="0" Width="9" Height="9" Fill="{Binding ThreadsSeverityBrush}" VerticalAlignment="Center" Margin="0,2,6,2"/>
-                                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="Threads:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
+                                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ThreadsLabel}" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
                                                     <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding ThreadsDisplay}" FontSize="11" Foreground="{Binding ThreadsSeverityBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
                                                     <TextBlock Grid.Row="1" Grid.Column="3" Text="{Binding ThreadsDetail}" ToolTip="{Binding ThreadsDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2"/>
 
@@ -1288,11 +1300,20 @@
                                                         <TextBlock DockPanel.Dock="Left" Text="{Binding DatabaseStateDisplay}" FontSize="11" Foreground="{Binding DatabaseStateBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
                                                         <TextBlock Text="{Binding DatabaseStateDetail}" ToolTip="{Binding DatabaseStateDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2"/>
                                                     </DockPanel>
-                                                    <TextBlock Grid.Row="10" Grid.Column="1" Text="Last Collect:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
+                                                    <!-- Capacity (#12770): the soonest stored date on a PostgreSQL card. Not a band. -->
+                                                    <Ellipse Grid.Row="10" Grid.Column="0" Width="9" Height="9" Fill="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" Margin="0,2,6,2"
+                                                             Visibility="{Binding HasPgCapacity, Converter={StaticResource BoolToVisibility}}"/>
+                                                    <DockPanel Grid.Row="10" Grid.Column="1" Grid.ColumnSpan="3" LastChildFill="True"
+                                                               Visibility="{Binding HasPgCapacity, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock DockPanel.Dock="Left" Text="Capacity:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
+                                                        <TextBlock DockPanel.Dock="Left" Text="{Binding PgCapacityDisplay}" FontSize="11" Foreground="{DynamicResource ForegroundBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
+                                                        <TextBlock Text="{Binding PgCapacityDetail}" ToolTip="{Binding PgCapacityDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,2"/>
+                                                    </DockPanel>
+                                                    <TextBlock Grid.Row="11" Grid.Column="1" Text="Last Collect:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
                                                     <!-- The value spans the value and detail columns and wraps: a dated stamp with its Server Time offset,
                                                          "2026-11-07 14:48:55 (UTC-05:00)", is wider than the room beside the label, and a span keeps it
                                                          from widening the value column every other row shares. -->
-                                                    <TextBlock Grid.Row="10" Grid.Column="2" Grid.ColumnSpan="2" Text="{Binding LastCollectionDisplay}" FontSize="11" Foreground="{DynamicResource ForegroundBrush}" FontWeight="SemiBold" Margin="0,2,8,2" TextWrapping="Wrap"/>
+                                                    <TextBlock Grid.Row="11" Grid.Column="2" Grid.ColumnSpan="2" Text="{Binding LastCollectionDisplay}" FontSize="11" Foreground="{DynamicResource ForegroundBrush}" FontWeight="SemiBold" Margin="0,2,8,2" TextWrapping="Wrap"/>
                                                 </Grid>
                                             </StackPanel>
                                             <!-- An offline card carries no overlay (#8304): the status line under the name already says Offline, the

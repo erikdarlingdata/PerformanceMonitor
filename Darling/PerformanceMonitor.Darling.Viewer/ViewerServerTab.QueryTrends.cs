@@ -17,27 +17,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries → Performance Trends sub-tab (W1f-2): the 2×2 grid of per-second trend charts (query
-/// duration, procedure duration, Query Store duration, execution count), copied from Lite's
-/// <c>ServerTab.Charts.cs</c> (<c>Update{Query,Proc,QueryStore}DurationTrendChart</c> +
-/// <c>UpdateExecutionCountTrendChart</c>, :993-1091) with the data layer rewired to
-/// <see cref="ViewerDataService"/> Postgres reads. The only render-body change is the time axis: where
-/// Lite shifts each point by its per-server <c>UtcOffsetMinutes</c>, the viewer plots the naive-UTC
-/// <c>collection_time</c> itself as X and draws its labels in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>
-/// (#4766) — the same frame the shell's other copied charts use. Hover tooltips are kept, and Lite's
-/// per-chart "Show Active Queries at This Time" context-menu drill-down is ported for all four (wired in
-/// <c>ViewerServerTab.DrillDown.cs</c>, with the copy/save/export items of <c>ViewerServerTab.ChartContextMenu.cs</c>).
-///
-/// <para><b>The baseline-discontinuity markers (#3653 A5).</b> The identity-epoch carriers (#3694, #3705)
-/// forget a server's delta baselines when the target restarts, fails over, is renamed or has its statistics
-/// reset; the four series here are all delta-family rates, so across such an instant they show a step that
-/// is the instrument re-baselining, not the workload. The tab reads the window's markers once
-/// (<see cref="ViewerDataService.GetBaselineDiscontinuitiesAsync"/> — the same Storage read the MCP trend
-/// tools publish as <c>discontinuities[]</c>) and each chart draws one dashed vertical line per marker through
-/// <see cref="ChartStyle.AddDiscontinuityMarker"/>, legend-named with the shared
-/// <see cref="BaselineDiscontinuities.Sentence"/> on the display clock. Drawn only on a chart that has a
-/// series — an empty chart has no axis to place a line on and its placeholder already says why it is empty.
-/// The Lite twin is <c>ServerTab.Charts.cs</c>' four trend charts, drawing through the same helper.</para>
+/// The Queries, Performance Trends sub-tab: a 2x2 grid of trend charts (query, procedure and Query Store duration, execution
+/// count). The plot X is naive-UTC <c>collection_time</c>, labelled in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (#4766).
+/// <para>Each chart with a series draws a dashed line per baseline discontinuity (#3653, #3694, #3705): after a restart,
+/// failover, rename or statistics reset a delta series steps because it re-baselines, not because the workload moved. The
+/// markers are the MCP trend tools' <c>discontinuities[]</c>.</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -120,10 +104,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Draws the window's baseline discontinuities on one trend chart (#3653 A5): a dashed vertical line per
-    /// marker at its UTC instant, legend-named with the shared sentence, which adds the instant's UTC offset when
-    /// its wall time happens twice in the display zone (the repeated autumn hour, #4766). Called after the
-    /// series is added and before the chart's axis limits and legend are set, as
+    /// Draws the window's baseline discontinuities on one trend chart (#3653 A5): a dashed vertical line per marker at its UTC
+    /// instant, legend-named with the shared sentence, which adds the UTC offset when the wall time happens twice in the display
+    /// zone (the repeated autumn hour, #4766). Called after the series is added and before the axis limits and legend are set, as
     /// <see cref="ChartStyle.AddDiscontinuityMarker"/> asks.
     /// </summary>
     private static void MarkDiscontinuities(ScottPlot.WPF.WpfPlot chart, IReadOnlyList<BaselineDiscontinuity> discontinuities)
@@ -140,21 +123,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// What a routed trend chart says about what it served (#3653) — the chart-side form of the MCP payload's
-    /// <c>source</c> / <c>effective_start</c> / <c>window_truncated</c> triple, rendered as the plot title the way
-    /// the heatmap titles itself. Always names the tier, because a series read from the hourly rollup is a
-    /// different measurement from one read per collection (bucket-width denominator, up to three hours behind
-    /// the clock) and a user comparing two loads of the same chart across the raw horizon must be able to
-    /// see that the resolution changed underneath them. Names the first served point only when the series
-    /// is truncated — when the tier did not hold the window's head — which is the one case where the axis
-    /// (the requested window) and the data (what the store still had) disagree and the chart would
-    /// otherwise present four days as seven. The same #1661 disclosure the FinOps expensive-queries panel
-    /// makes for its text horizon: say what was served rather than presenting a slice as the whole. The
-    /// tier is spelled with the payload's own word (<see cref="QueryTrendSeries.Source"/>: <c>raw</c> /
-    /// <c>hourly</c>) so a user reading the chart and an agent reading <c>get_query_duration_trend</c> are
-    /// told the same thing in the same vocabulary; the parenthetical says what the word means on a chart.
-    /// A raw series whose buckets merged collections (<see cref="QueryTrendSeries.BucketMinutes"/> &gt; 0, #4234)
-    /// names its width instead of claiming one point per collection.
+    /// The chart title saying what a routed trend served (#3653), the chart form of the MCP <c>source</c> / <c>effective_start</c> /
+    /// <c>window_truncated</c> triple. It always names the tier, because an hourly-rollup series is a different measurement (bucket
+    /// denominator, up to three hours behind). It names the first served point only when truncated (#1661). A raw series whose
+    /// buckets merged collections names its width (#4234).
     /// </summary>
     internal static string DescribeTrendCoverage(QueryTrendSeries series)
         => ComposeTrendCoverage(
@@ -167,9 +139,9 @@ public partial class ViewerServerTab
             DescribeUnservedHead(series));
 
     /// <summary>
-    /// Why a raw or hourly trend chart's head was not served (#7416 item 21). A late first point alone proves nothing aged out
-    /// (a query first run later, or a server that was off earlier, gives the same one), so the chart says the earlier part aged out of
-    /// the tier, and for how long the tier keeps data, only when the series says the requested start is older than that.
+    /// Why a raw or hourly trend chart's head was not served (#7416 item 21). A late first point alone proves nothing aged out, so
+    /// the chart says the earlier part aged out of the tier, and for how long the tier keeps data, only when the series says the
+    /// requested start is older than that.
     /// </summary>
     internal static string DescribeUnservedHead(QueryTrendSeries series)
         => series.StartOlderThanTier
@@ -183,19 +155,9 @@ public partial class ViewerServerTab
         => minutes == 1 ? "minute" : minutes % 60 == 0 ? (minutes == 60 ? "hour" : $"{minutes / 60} hours") : $"{minutes} minutes";
 
     /// <summary>
-    /// The Query Store duration chart's coverage title (#3653) — the same idiom as
-    /// <see cref="DescribeTrendCoverage"/>, through the same composer, with this trend's own facts in the two
-    /// slots. The tier word is the payload's (<see cref="QueryStoreTrendSeries.Source"/>: <c>rollup+raw</c> /
-    /// <c>raw</c>) and the parenthetical says what a point IS on each route, because #2736's seam changes the
-    /// grain mid-series: one point per collection-hour bucket below the watermark, one per Query Store
-    /// interval from it — the payload's <c>bucket</c> sentence, on the chart. The "data begins" clause hangs
-    /// on <see cref="QueryStoreTrendSeries.HeadUnserved"/> — the rollup's measured floor sitting above the
-    /// requested start — and its reason is this route's own: the corrected rollup has not MATERIALIZED the
-    /// head (the rows may well exist and were deliberately not ranked, #2736), so the remedy is named, where
-    /// the sibling charts' reason is a tier that no longer HOLDS the head. Same shape, honest words. Before
-    /// this the chart carried no title at all, and a seven-day chart on a never-backfilled store plotted what
-    /// the rollup had under an axis that said seven — the exact defect #3666 removed from the three charts
-    /// beside it.
+    /// The Query Store duration chart's coverage title (#3653). It says what a point is on each route, because the grain changes
+    /// mid-series (#2736): per hour before the raw start, per Query Store interval from it. "Data begins" appears on
+    /// <see cref="QueryStoreTrendSeries.HeadUnserved"/>: the rollup has not MATERIALIZED the head, so the remedy is named (#3666).
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
         => ComposeTrendCoverage(
@@ -206,11 +168,9 @@ public partial class ViewerServerTab
             "the corrected Query Store rollup has not materialized the rest of this window (--backfill-rollups reaches it)");
 
     /// <summary>
-    /// The one composition every trend title here goes through (#3653): <c>Source: {what served}</c>, and only
-    /// when the series' head was not served, <c>. Data begins {head} because {why}.</c>. One method so the two series
-    /// types cannot drift in the shape of the sentence — the word order, the dash, the timestamp format —
-    /// while each says its own truth in the two slots. Terse in the common case on purpose: a long banner on
-    /// every chart teaches the eye to skip the one that matters.
+    /// The one composition every trend title goes through (#3653): <c>Source: {what served}</c>, and only when the head was not
+    /// served, <c>. Data begins {head} because {why}.</c>. One method so the two series types cannot drift in the shape of the
+    /// sentence. It is terse in the common case, because a long banner on every chart teaches the eye to skip the one that matters.
     /// </summary>
     private static string ComposeTrendCoverage(string served, DateTime? dataBeginsUtc, string whyUnserved)
     {

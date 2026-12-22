@@ -28,15 +28,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #7643: the three reads over the schema history the <c>schema_objects</c> collector keeps (<c>get_object_definition</c>,
-/// <c>get_schema_changes</c>, <c>find_schema_objects</c>), served from the store with no hit on the monitored server. Available to every
-/// role, the reader included: they carry names, types and structure at every <c>mcp.dataDetail</c> level, and the expression text they do
-/// carry (<c>check_definition</c>, <c>computed_definition</c>, <c>default_definition</c>, <c>filter_definition</c>, <c>view_definition</c>)
-/// is under keys <see cref="McpDataDetailKeys"/> masks.
-///
-/// <para>The history of a database that belongs to an availability group is the group's, whichever replica the read names
-/// (<see cref="SchemaHistoryKeyResolver"/>); the answer says so with <c>resolved_from_ag</c>. A server the collector has never run for
-/// answers <c>not_collected</c>. Lists are fetched at one past their limit, an out-of-range value is refused and never clamped, and the
-/// counts of a page are named <c>*_returned</c>.</para>
+/// <c>get_schema_changes</c>, <c>find_schema_objects</c>), served from the store. Available to every role: expression text is under keys
+/// <see cref="McpDataDetailKeys"/> masks. An availability group's history is the group's whichever replica is named
+/// (<see cref="SchemaHistoryKeyResolver"/>, <c>resolved_from_ag</c>). Lists are fetched at one past their limit, an out-of-range value is
+/// refused and never clamped, and page counts are named <c>*_returned</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpSchemaTools
@@ -56,9 +51,8 @@ public sealed class DarlingMcpSchemaTools
     public const int MaxViewDefinitionJsonBytes = McpResponseBudget.DefaultBytes / 4;
 
     /// <summary>
-    /// How much of <paramref name="text"/> fits <see cref="MaxViewDefinitionJsonBytes"/> once serialized, cut back to a text-element
-    /// boundary so a surrogate pair or a combining sequence is never split (REVIEW-TRAPS #3625). Every character costs at least one
-    /// byte, so the search never looks past the first <see cref="MaxViewDefinitionJsonBytes"/> characters.
+    /// How much of <paramref name="text"/> fits <see cref="MaxViewDefinitionJsonBytes"/> once serialized, cut back to a text-element boundary so a
+    /// surrogate pair or combining sequence is never split (REVIEW-TRAPS #3625). Every character costs at least one byte, so the search stops at the limit.
     /// </summary>
     internal static int ViewTextCutLength(string text)
     {
@@ -95,10 +89,9 @@ public sealed class DarlingMcpSchemaTools
         "turn it on with enable_collector (collector schema_objects) and read again after its first pass.";
 
     /// <summary>
-    /// The answer to a read that found nothing, before it says <c>empty</c> (#7643 review): <c>not_collected</c> for a PostgreSQL target
-    /// (the collector never runs there, so nobody is sent to turn it on), then the plain "never ran" answer when no state row exists, then
-    /// <c>not_collected</c> for a named database no pass ever read, then, for a change list while the server row shows no running session, <c>not_collected</c> when the
-    /// collector is switched off in the schedule (the session record was cleared on purpose), else <c>precondition</c>. Null when none applies, and the read's own <c>empty</c> stands.
+    /// The answer to a read that found nothing (#7643): <c>not_collected</c> for a PostgreSQL target, the plain "never ran" answer when no state row
+    /// exists, <c>not_collected</c> for a named database no pass ever read, then for a change list with no running session, <c>not_collected</c> when
+    /// the collector is switched off in the schedule, else <c>precondition</c>. Null when none applies.
     /// </summary>
     private static async Task<string?> MissStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, SchemaHistoryResolution resolution, bool changeList, CancellationToken cancellationToken)
@@ -465,7 +458,7 @@ public sealed class DarlingMcpSchemaTools
                     ?? DarlingMcpWindowNotice.FinishEmpty(
                         McpHelpers.Status(
                             "empty",
-                            $"No schema change was recorded in the {hours_back} hours ending {Utc(windowEnd)}"
+                            $"No schema change was recorded in the {CountText.Plural(hours_back, "hour")} ending {Utc(windowEnd)}"
                             + (database is null ? string.Empty : " for " + database)
                             + (include_baseline ? "." : ", apart from baseline versions (include_baseline lists them)."),
                             notice.AsHints()),

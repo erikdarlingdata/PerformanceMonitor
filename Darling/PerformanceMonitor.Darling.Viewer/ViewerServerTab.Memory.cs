@@ -19,31 +19,13 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Memory inner tab — a COPY of Lite's Memory tab (four sub-tabs: Overview, Memory Clerks, Memory
-/// Grants, Memory Pressure Events), with the summary + chart bodies from Lite's <c>ServerTab.Charts.cs</c>
-/// (<c>UpdateMemorySummary</c> / <c>UpdateMemoryChart</c> / <c>UpdateMemoryGrantCharts</c> /
-/// <c>UpdateMemoryPressureEventsChart</c>) and the clerk picker from Lite's <c>ServerTab.Pickers.cs</c>
-/// (<c>PopulateMemoryClerkPicker</c> … <c>UpdateMemoryClerksChartFromPickerAsync</c>), reads rewired to
-/// <see cref="ViewerDataService"/> Postgres. The only render-body changes: the time axis plots every point
-/// at its naive-UTC instant and labels it in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (where Lite shifts by its per-server
-/// <c>UtcOffsetMinutes</c>), and Lite's per-chart context menu / "Show Active Queries at This Time"
-/// drill-down + <c>Task.Run</c> query wrappers are dropped (the viewer's reads are genuinely async and it
-/// has no drill-down surfaces yet); the hover tooltips are kept. The clerk picker mirrors the wait/perfmon
-/// pickers' reentrancy guard + generation-guarded chart update. Chart chrome/legend/line polish flow
-/// through the shared <see cref="ChartStyle"/> / <see cref="ChartPalette"/> and the
-/// <c>ViewerServerTab.ChartHelpers.cs</c> bridge, and the per-pool / per-clerk series ride the shared
-/// cycling <c>SeriesColors</c> (declared in ViewerServerTab.Charts.cs).
-///
-/// <para>First cut: all four sub-tabs (re)load on Memory-tab activation (Lite's full-refresh branch);
-/// Lite's sub-tab-only timer optimization is deferred, so the sub-TabControl has no SelectionChanged
-/// handler. <b>Pressure-event time:</b> unlike CPU's <c>sample_time</c>, which is the monitored server's
-/// LOCAL wall clock and needs the per-batch de-skew (#1262), the pressure <c>sample_time</c> is naive UTC —
-/// <c>MemoryPressureEventsCollector</c> stamps it from <c>SYSUTCDATETIME()</c> and
-/// <c>CollectorTimestampFrameTests</c> pins that it must. So the chart windows AND plots on raw
-/// <c>sample_time</c> as the UTC instant (it is naive UTC already), and
-/// needs no de-skew of its own: the CPU read's correction assumes the newest sample is ~1 minute old, true
-/// for the dense CPU ring buffer and not for the sparse resource-monitor one, and would be wrong here even
-/// if the frame called for it.</para>
+/// The Memory inner tab, mirroring Lite, reading through <see cref="ViewerDataService"/>. Points sit at naive-UTC instants and labels use
+/// <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (Lite shifts by <c>UtcOffsetMinutes</c>). All sub-tabs reload on Memory-tab
+/// activation, so there is no SelectionChanged handler.
+/// <para><b>Pressure-event time:</b> <c>sample_time</c> is naive UTC (<c>SYSUTCDATETIME()</c>, pinned by
+/// <c>CollectorTimestampFrameTests</c>),
+/// so it plots raw. CPU's is server local time and needs the #1262 de-skew, which assumes the newest sample is about a minute old: wrong
+/// for the sparse resource-monitor ring buffer.</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -61,9 +43,8 @@ public partial class ViewerServerTab
     private int _memoryClerksPickerGen;
 
     /// <summary>
-    /// Applies the shared chrome to the five Memory charts and wires their hover tooltips (Lite's units).
-    /// Called from the constructor after <c>InitializeComponent</c>; the theme is applied up front so the
-    /// charts don't flash white before the Memory tab's first load, matching Lite's ServerTab.
+    /// Applies the shared chrome to the five Memory charts and wires their hover tooltips. Called from the constructor after
+    /// <c>InitializeComponent</c> so the charts don't flash white before the first load.
     /// </summary>
     private void InitializeMemoryCharts()
     {
@@ -86,10 +67,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads the Memory tab (Lite's <c>RefreshMemoryAsync</c> full-refresh branch): the six feeds read
-    /// concurrently over the toolbar's settable window, then the summary + four charts render and the clerk
-    /// picker is populated + drawn. The reads are genuinely async (no <c>Task.Run</c>), so a single
-    /// <see cref="Task.WhenAll"/> pools a connection per read.
+    /// Loads the Memory tab: the six feeds read concurrently over the toolbar's window, then the summary and four charts
+    /// render and the clerk picker is populated and drawn.
     /// </summary>
     private async Task LoadMemoryAsync(ViewerLoadTimer? timer = null)
     {
@@ -225,33 +204,28 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A Memory Overview page-file figure. On an Azure SQL Database the memory collector has no page-file source and
-    /// stores 0 in both page-file columns, which is an unknown and not a size, so the figure reads n/a there. Anywhere
-    /// else it is the stored figure, as it always was.
+    /// A Memory Overview page-file figure. On an Azure SQL Database the collector has no page-file source and stores 0 in
+    /// both columns, which is an unknown and not a size, so the figure reads n/a there.
     /// </summary>
     internal static string PageFileText(double pageFileMb, int engineEdition) =>
         engineEdition == ServerHardwareScope.AzureSqlDatabaseEngineEdition ? ServerHardwareScope.NotApplicable : FormatMb(pageFileMb);
 
     /// <summary>
-    /// The Memory Overview's memory state. On an Azure SQL Database the memory collector has no memory-state source and
-    /// stores the constant "Available", which is not a reading, so the state reads n/a there. Anywhere else it is the
-    /// stored state, as it always was.
+    /// The Memory Overview's memory state. On an Azure SQL Database the collector stores the constant "Available", which is
+    /// not a reading, so the state reads n/a there.
     /// </summary>
     internal static string SystemMemoryStateText(string storedState, int engineEdition) =>
         engineEdition == ServerHardwareScope.AzureSqlDatabaseEngineEdition ? ServerHardwareScope.NotApplicable : storedState;
 
     /// <summary>
-    /// The Memory Overview's memory model. On an Azure SQL Database the memory collector has no model to report and stores
-    /// "N/A", which the Overview shows the way it shows its other figures that do not apply: as n/a. Every other value is
-    /// shown as stored.
+    /// The Memory Overview's memory model. On an Azure SQL Database the collector stores "N/A", which shows as n/a.
     /// </summary>
     internal static string? MemoryModelText(string? model) =>
         string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
 
     /// <summary>
-    /// The Overview memory trend — Lite's <c>UpdateMemoryChart</c>: Total Server Memory, Target Memory
-    /// (dashed), Buffer Pool, and the Memory Grants overlay, all MB→GB. The grant overlay draws a flat
-    /// zero line when no grant data exists. Times are plotted as the UTC instant.
+    /// The Overview memory trend (Lite's <c>UpdateMemoryChart</c>): Total Server Memory, Target Memory (dashed), Buffer Pool
+    /// and the Memory Grants overlay, in GB. The grant overlay draws a flat zero line when no grant data exists.
     /// </summary>
     private void RenderMemoryChart(List<MemoryTrendPoint> data, List<MemoryGrantTrendPoint> grantData, DateTime startUtc, DateTime endUtc)
     {
@@ -327,12 +301,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The top of the Memory Overview's data range, Lite's <c>MemoryOverviewYMax</c>: the largest sample across
-    /// every series the chart draws (Total Server Memory, Target Memory, Buffer Pool and Memory Grants), so the
-    /// Y axis the shared headroom is added to covers all four. Target Memory is the engine's ceiling and moves
-    /// with the host's free memory when no max server memory cap is set, so it can sit well above Total while
-    /// the workload holds Total where it is; a grant spike can do the same. An empty series is skipped, and
-    /// with nothing plotted the top is 0, which the shared helper widens to a visible band.
+    /// The top of the Memory Overview's data range (Lite's <c>MemoryOverviewYMax</c>): the largest sample across every series
+    /// the chart draws. Target Memory is the engine's ceiling and moves with the host's free memory when no max server memory
+    /// cap is set, so it can sit well above Total, and a grant spike can do the same. With nothing plotted the top is 0,
+    /// which the shared helper widens to a visible band.
     /// </summary>
     internal static double MemoryOverviewYMax(params double[][] series)
     {
@@ -347,10 +319,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Memory Grants sub-tab's two charts — Lite's <c>UpdateMemoryGrantCharts</c>: sizing
-    /// (available/granted/used MB) and activity (grantees/waiters/timeouts/forced grants) per resource
-    /// pool, each pool×metric on a cycling <c>SeriesColors</c> color. Times are plotted as the UTC
-    /// instant.
+    /// The Memory Grants sub-tab's sizing and activity charts (Lite's <c>UpdateMemoryGrantCharts</c>), per resource pool,
+    /// each pool and metric on a cycling <c>SeriesColors</c> color.
     /// </summary>
     private void RenderMemoryGrantCharts(List<MemoryGrantChartPoint> data, DateTime startUtc, DateTime endUtc)
     {
@@ -464,12 +434,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Memory Pressure Events sub-tab — Lite's <c>UpdateMemoryPressureEventsChart</c>: hour-bucketed
-    /// stacked bars of pressure events, SQL Server (process) vs OS (system) side-by-side and stacked by
-    /// severity (medium = indicator 2, severe = indicator ≥ 3). The hour bins and bar geometry are
-    /// <see cref="MemoryPressureBars"/>, shared with Lite;
-    /// the X range is the toolbar's settable window and every bar/bound is the UTC
-    /// instant (see the class remarks on pressure sample_time).
+    /// The Memory Pressure Events chart (Lite's <c>UpdateMemoryPressureEventsChart</c>): hour-bucketed stacked bars of SQL Server
+    /// (process) vs OS (system) events, stacked by severity (medium = indicator 2, severe = indicator ≥ 3). The bins and bar
+    /// geometry are <see cref="MemoryPressureBars"/>, shared with Lite. Bars and bounds are the UTC instant (see the class
+    /// remarks on pressure sample_time).
     /// </summary>
     private void RenderMemoryPressureEventsChart(List<MemoryPressureEventRow> data, DateTime startUtc, DateTime endUtc)
     {
@@ -576,9 +544,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The samples the pressure chart draws, oldest first: only those where SQL Server reported actual pressure (an indicator of 2 or
-    /// more, which matches sp_pressuredetector). The chart and the "Showing since" note take their events from here, so the note never
-    /// names a sample the chart leaves out.
+    /// The samples the pressure chart draws, oldest first: only those where SQL Server reported actual pressure (an indicator of
+    /// 2 or more, matching sp_pressuredetector). The "Showing since" note takes its events from here, so it never names a
+    /// sample the chart leaves out.
     /// </summary>
     internal static List<MemoryPressureEventRow> PressureRowsDrawn(IEnumerable<MemoryPressureEventRow> data) =>
         data
@@ -591,16 +559,14 @@ public partial class ViewerServerTab
             .ToList();
 
     /// <summary>
-    /// Raises or hides the "Showing since" banner of the Memory Pressure Events chart (#4966), as Lite's chart has it. The chart draws
-    /// bars only where pressure was recorded, so a span with no data read as a span with no pressure. The read filters on each event's
-    /// own time, so the event rule applies (<see cref="ShowEventDataStartAsync"/>): the note names the earlier of the coverage start
-    /// the probe found and the earliest event the chart draws (<see cref="PressureRowsDrawn"/>; the read has no row cap). A server's first
-    /// collection stores the ring buffer's history, so an event can come from before the coverage, and the note then names that event. A
-    /// probe that throws costs this note and not the chart.
+    /// Raises or hides the "Showing since" banner of the Memory Pressure Events chart (#4966): bars appear only where pressure was
+    /// recorded, so missing data reads as no pressure. It names the earlier of the probe's coverage start and the
+    /// earliest event drawn (<see cref="PressureRowsDrawn"/>), because a first collection stores the ring buffer's
+    /// history.
     /// </summary>
     /// <param name="banner">The chart's banner.</param>
     /// <param name="probe">The chart's data-start probe, started beside its read.</param>
-    /// <param name="startUtc">The start of the window the chart just drew, the same one its read and its probe took.</param>
+    /// <param name="startUtc">The start of the window the chart drew, the one its read and probe took.</param>
     /// <param name="rows">The rows the read returned.</param>
     internal static Task ShowMemoryPressureEventsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<MemoryPressureEventRow> rows) =>
         ShowEventDataStartAsync(banner, probe, "Memory Pressure Events", startUtc, PressureRowsDrawn(rows).Select(r => (DateTime?)r.SampleTime));
@@ -695,11 +661,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Redraws the Memory Clerks chart from the picker selection (Lite's
-    /// <c>UpdateMemoryClerksChartFromPickerAsync</c>): the batched trend for up to 20 selected clerks in
-    /// one query, each on a cycling <c>SeriesColors</c> color, plus the non-buffer-pool total + top-clerk
-    /// summary. The generation guard discards a stale run when the selection changes mid-query; the
-    /// toolbar's settable window matches the tab load (Lite's custom-range branch is dropped).
+    /// Redraws the Memory Clerks chart from the picker selection (Lite's <c>UpdateMemoryClerksChartFromPickerAsync</c>): the
+    /// batched trend for up to 20 selected clerks, plus the non-buffer-pool total and top-clerk summary. The generation guard
+    /// discards a stale run when the selection changes mid-query.
     /// </summary>
     private async Task UpdateMemoryClerksChartFromPickerAsync(ViewerLoadTimer? timer = null)
     {
@@ -800,9 +764,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Tears down the five Memory hover helpers (mirrors Lite's dispose) so the tooltip popups and their
-    /// chart event handlers don't outlive a closed server tab. Called from the tab's single Dispose path
-    /// in ViewerServerTab.Charts.cs.
+    /// Tears down the five Memory hover helpers so the tooltip popups and chart handlers don't outlive a closed server tab.
+    /// Called from the tab's single Dispose path in ViewerServerTab.Charts.cs.
     /// </summary>
     public void DisposeMemoryHelpers()
     {

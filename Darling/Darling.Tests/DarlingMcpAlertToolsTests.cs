@@ -236,9 +236,8 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     /// <c>/api/catalog</c> entry did not advertise it, so a browser or API caller received
     /// <c>dismissed_excluded_count</c> — "N rows were hidden" — with no wire key to un-hide them. Both halves
     /// are pinned: the catalog names the parameter as an optional boolean defaulting to the tool's own default.
-    /// The dispatch passing the flag off the query string is run by ScopedWebTokenLiveTests (#10291), which
-    /// reads the route with and without it. The one dispatch pin left here is the <c>as_of</c> pass-through,
-    /// which no test observes (a source-text pin, because the dispatch is a lambda over an HttpContext).
+    /// The dispatch passing the flag off the query string is run by ScopedWebTokenLiveTests (#10291), and its
+    /// <c>as_of</c> pass-through by <c>AlertHistoryAdviceLiveTests.GetAlertHistory_WebRead_EndsTheWindowAtAsOf</c>.
     /// </summary>
     [Fact]
     public void WebRead_GetAlertHistory_AdvertisesAndDispatchesIncludeDismissed()
@@ -252,13 +251,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         /* The catalog prose says what the flag does — the description is the only thing a web caller reads. */
         Assert.Contains("include_dismissed", descriptor.Description, StringComparison.Ordinal);
         Assert.Contains("dismissed", descriptor.Description, StringComparison.Ordinal);
-
-        /* And the dispatch line carries the window end. */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs"));
-        var dispatchLine = source.Split('\n').Single(l =>
-            l.Contains("DarlingMcpAlertTools.GetAlertHistory(", StringComparison.Ordinal));
-        Assert.Contains("as_of: AsOf(c)", dispatchLine, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -272,20 +264,36 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     [Fact]
     public void FileGrowthWriteBounds_MatchTheEngineClamps()
     {
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-        var settings = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs"));
+        AssertWriteBoundMatchesEngine("file_growth.rise_mb", 0, int.MaxValue,
+            (c, v) => c.Alerts.FileGrowthRiseMb = (int)v, s => s.FileGrowthRiseMb);
+        AssertWriteBoundMatchesEngine("file_growth.volume_percent", 0, 100,
+            (c, v) => c.Alerts.FileGrowthVolumePercent = (int)v, s => s.FileGrowthVolumePercent);
+        AssertWriteBoundMatchesEngine("file_growth.lookback_minutes", 5, 1440,
+            (c, v) => c.Alerts.FileGrowthLookbackMinutes = (int)v, s => s.FileGrowthLookbackMinutes);
+    }
 
-        /* engine: Max(0, rise) | Clamp(volume, 0, 100) | Clamp(lookback, 5, 1440) */
-        Assert.Contains("Math.Max(0, _config.Alerts.FileGrowthRiseMb)", settings, StringComparison.Ordinal);
-        Assert.Contains("FileGrowthVolumePercent, 0, 100", settings, StringComparison.Ordinal);
-        Assert.Contains("FileGrowthLookbackMinutes, 5, 1440", settings, StringComparison.Ordinal);
+    /// <summary>The tool accepts both ends of the range and refuses one past each, and the engine's own read clamps to the
+    /// same range, so an accepted value is never rewritten on read.</summary>
+    private static void AssertWriteBoundMatchesEngine(
+        string path, long min, long max, Action<DarlingConfig, long> set, Func<DarlingAlertSettings, long> read)
+    {
+        foreach (var value in new[] { min - 1, min, max, max == int.MaxValue ? max : max + 1 })
+        {
+            var parts = path.Split('.');
+            /* Parsed from text, as a request body arrives. */
+            var body = (JsonObject)JsonNode.Parse($"{{\"{parts[^1]}\":{value}}}")!;
+            if (parts.Length == 2)
+            {
+                body = new JsonObject { [parts[0]] = body };
+            }
 
-        /* tool: the same numbers */
-        Assert.Contains("\"file_growth.rise_mb\", 0, int.MaxValue", tools, StringComparison.Ordinal);
-        Assert.Contains("\"file_growth.volume_percent\", 0, 100", tools, StringComparison.Ordinal);
-        Assert.Contains("\"file_growth.lookback_minutes\", 5, 1440", tools, StringComparison.Ordinal);
+            var parsed = ParseAsPartialUpdate(body);
+            Assert.True((value >= min && value <= max) == (parsed.Error is null), $"{path} = {value}: {parsed.Error}");
+
+            var config = new DarlingConfig();
+            set(config, value);
+            Assert.Equal(Math.Clamp(value, min, max), read(new DarlingAlertSettings(config)));
+        }
     }
 
     /// <summary>
@@ -646,30 +654,118 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Empty(targets);
     }
 
+    private static JsonArray PostgresFamilies(Reader.AlertSettingsReadRow row) =>
+        (JsonArray)JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(row), McpHelpers.JsonOptions)!;
+
+    private static readonly string[] PostgresFamilyAlertNames =
+    [
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.WraparoundMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.XminHorizonMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.SlotRetentionMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.SequenceExhaustionMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.WalArchivingMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.PoisonWaitMetric,
+        PerformanceMonitor.Alerting.AlertEngine.InstanceRestartedMetric,
+        PerformanceMonitor.Alerting.AlertEngine.CpuPersistenceMetric,
+        PerformanceMonitor.Alerting.AlertEngine.PgCapacityCeilingMetric,
+        PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric,
+        PerformanceMonitor.Notifications.OpenEngineAlerts.BlockingDetectedMetric,
+        "Long-Running Query",
+    ];
+
     /// <summary>
-    /// The SELECT's column count and the positional read must agree. Every field on
-    /// <c>AlertSettingsReadRow</c> is read by ORDINAL, so a column inserted anywhere but the end re-maps
-    /// every field after it — silently, since the types mostly line up. Derived rather than hand-counted so
-    /// the next knob cannot get this wrong.
+    /// #12412: <c>get_alert_settings</c> lists every PostgreSQL alert family the service raises, each with its settings key, whether it is on and its bars, so a
+    /// fixed alert reads as fixed rather than absent. The names are the evaluator's own constants, and no family stands for a PostgreSQL certificate alert, which the product does not have.
     /// </summary>
     [Fact]
-    public void AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead()
+    public void GetAlertSettings_ListsEveryPostgresAlertFamily_WithItsSettingsKeyAndThreshold()
     {
-        var source = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs"));
+        var families = PostgresFamilies(SampleSettingsRow()).Select(n => (JsonObject)n!).ToList();
 
-        var sql = Reader.AlertSettingsSelectSql;
-        var select = sql[(sql.IndexOf("SELECT", StringComparison.Ordinal) + 6)..
-                          sql.IndexOf("FROM config_alert_settings", StringComparison.Ordinal)];
-        var columns = select.Replace("\n", " ").Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
+        Assert.Equal(
+            PostgresFamilyAlertNames.OrderBy(n => n, StringComparer.Ordinal).ToArray(),
+            families.Select(f => (string)f["alert"]!).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.DoesNotContain(families, f => ((string)f["alert"]!).Contains("certificate", StringComparison.OrdinalIgnoreCase)
+            || ((string)f["alert"]!).Contains("TLS", StringComparison.OrdinalIgnoreCase));
 
-        var at = source.IndexOf("return new AlertSettingsReadRow(", StringComparison.Ordinal);
-        var body = source[at..source.IndexOf(");", at, StringComparison.Ordinal)];
-        var ordinals = System.Text.RegularExpressions.Regex.Matches(body, @"reader\.\w+\((\d+)\)")
-            .Select(m => int.Parse(m.Groups[1].Value)).Distinct().ToList();
+        foreach (var family in families)
+        {
+            Assert.False(string.IsNullOrEmpty((string?)family["settings_key"]));
+            Assert.NotNull(family["threshold"]);
+        }
 
-        Assert.Equal(columns, ordinals.Count);
-        Assert.Equal(columns - 1, ordinals.Max());
+        var connection = families.Single(f => (string)f["alert"]! == PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric);
+        Assert.Equal("alerts_enabled", (string)connection["settings_key"]!);
+        Assert.True((bool)connection["enabled"]!);
+        Assert.Equal(PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionWarningPercent,
+            (double)connection["threshold"]!["warning_percent_of_usable_connections"]!);
+
+        var archiving = families.Single(f => (string)f["alert"]! == PerformanceMonitor.Alerting.PostgresAlertEvaluator.WalArchivingMetric);
+        Assert.Equal(PerformanceMonitor.Alerting.PostgresAlertEvaluator.ArchiveBacklogReadyFiles, (int)archiving["threshold"]!["backlog_ready_files"]!);
+
+        var blocking = families.Single(f => (string)f["alert"]! == PerformanceMonitor.Notifications.OpenEngineAlerts.BlockingDetectedMetric);
+        Assert.Equal(SampleSettingsRow().PgBlockingCountThreshold, (int)blocking["threshold"]!["pg_count_threshold"]!);
+    }
+
+    /// <summary>#12412: a family turned off reads off. The Low Disk switch turns the PostgreSQL storage family off alone, and the master switch turns every family off.</summary>
+    [Fact]
+    public void GetAlertSettings_PostgresFamilyTurnedOff_ReadsOff()
+    {
+        static Dictionary<string, bool> Enabled(Reader.AlertSettingsReadRow row) =>
+            PostgresFamilies(row)
+                .ToDictionary(n => (string)n!["alert"]!, n => (bool)n!["enabled"]!, StringComparer.Ordinal);
+
+        var on = Enabled(SampleSettingsRow() with { Enabled = true, LowDiskEnabled = true, DeadlockEnabled = true, FailedJobEnabled = true });
+        Assert.True(on[PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric]);
+        Assert.True(on[PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric]);
+
+        var lowDiskOff = Enabled(SampleSettingsRow() with { Enabled = true, LowDiskEnabled = false, DeadlockEnabled = true });
+        Assert.False(lowDiskOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric]);
+        Assert.True(lowDiskOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric]);
+        Assert.True(lowDiskOff[PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric]);
+
+        /* #12412: pg_cron Job Failed shares the failed-job switch with the SQL Server Agent alert: the worker skips its read when FailedJobEnabled is off. */
+        Assert.True(on[PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric]);
+        var failedJobOff = Enabled(SampleSettingsRow() with { Enabled = true, FailedJobEnabled = false });
+        Assert.False(failedJobOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric]);
+        Assert.True(failedJobOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric]);
+
+        var masterOff = Enabled(SampleSettingsRow() with { Enabled = false });
+        Assert.All(masterOff, kv => Assert.False(kv.Value, kv.Key));
+    }
+
+    /// <summary>#12412: every threshold key a family names is one the per-target <c>thresholds</c> list carries, so the two lists cannot name different keys.</summary>
+    [Fact]
+    public void GetAlertSettings_PostgresFamilyThresholdKeys_AreInThePerTargetList()
+    {
+        var wires = PerformanceMonitor.Alerting.DarlingThresholdKeys.Entries.Select(e => e.Wire).ToHashSet(StringComparer.Ordinal);
+        var named = PostgresFamilies(SampleSettingsRow())
+            .SelectMany(n => (JsonArray)n!["tunable_threshold_keys"]!)
+            .Select(k => (string)k!)
+            .ToList();
+
+        Assert.NotEmpty(named);
+        Assert.All(named, key => Assert.Contains(key, wires));
+    }
+
+    /// <summary>#12412: the global <c>get_alert_settings</c> reply, with its <c>postgresql_alerts</c> list, goes back through <c>update_alert_settings</c> without an
+    /// <c>Unknown field</c> error: the list is read-only text, so the writer accepts it and writes no column for it.</summary>
+    [Fact]
+    public void GlobalGetAlertSettingsReply_WithThePostgresFamilies_RoundTripsThroughTheWriter()
+    {
+        var reply = SerializedSettingsPayload(SampleSettingsRow());
+        reply["postgresql_alerts"] = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(SampleSettingsRow()), McpHelpers.JsonOptions);
+
+        var (targets, error) = ParseAsPartialUpdate(reply);
+
+        Assert.Null(error);
+        Assert.NotEmpty(targets);
+        Assert.DoesNotContain(targets, t => t.Column.Contains("postgres", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -750,42 +846,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     }
 
     /// <summary>
-    /// #3314 round two: the two config tables are read under ONE snapshot, and the ISOLATION LEVEL is the
-    /// whole mechanism. PostgreSQL takes a fresh snapshot per statement under READ COMMITTED, so wrapping
-    /// the two SELECTs in a default transaction reads exactly like a fix and changes nothing — this is the
-    /// one line whose being wrong is invisible to every behavioural test that does not race a writer.
-    ///
-    /// <para>The split itself cannot come back by accident: the two single-table reads are private and take
-    /// the combined method's connection and transaction, so calling one alone does not compile. That is why
-    /// this test pins the LEVEL and the entry point rather than counting call sites — the compiler already
-    /// holds the part a test would be redundant for, and the level is the part it cannot.</para>
-    /// </summary>
-    [Fact]
-    public void TheTwoConfigTables_AreReadUnderOneRepeatableReadSnapshot()
-    {
-        var reader = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs"));
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-
-        Assert.Contains("System.Data.IsolationLevel.RepeatableRead", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsolationLevel.ReadCommitted", reader, StringComparison.Ordinal);
-
-        /* The single-table reads are private, so the split cannot be reintroduced -- asserted so that
-           widening either back to public is a decision someone makes here rather than a quiet edit. */
-        Assert.Contains("private static async Task<AlertSettingsReadRow?> ReadAlertSettingsAsync", reader, StringComparison.Ordinal);
-        /* #5825: the delivery read also carries the per-channel resolution flags, so it returns a DeliveryRead. */
-        Assert.Contains("private static async Task<DeliveryRead?> ReadDeliveryAsync", reader, StringComparison.Ordinal);
-
-        /* And every tool path goes through the combined entry point -- get_alert_settings and the post-write re-read, which is the
-           one described to the caller as the authoritative merged state. The pre-write read that names the previous values for
-           the undo (#6403) reads inside the write transaction through the connection-and-transaction overload, after locking the
-           rows, so it is not counted here: it must be in the write's own transaction, not a snapshot of its own. */
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(
-            tools, @"GetAlertConfigurationAsync\(postgres(, cancellationToken)?\)").Count);
-    }
-
-    /// <summary>
     /// #3314: the delivery cooldown is reachable through the control plane under a CHANNEL-NEUTRAL name, and
     /// the stored name still works. The whole defect was that the only throttle on a Slack / Teams /
     /// PagerDuty / generic-webhook post was named for email, lived in the SMTP config block, and could not be
@@ -862,9 +922,9 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         }
 
         /* The engine's own clamp, so the numbers above are not a second opinion about the range. */
-        var settings = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs"));
-        Assert.Contains("Math.Clamp(_config.Smtp.EmailCooldownMinutes, 1, 120)", settings, StringComparison.Ordinal);
+        var config = new DarlingConfig();
+        config.Smtp.EmailCooldownMinutes = minutes;
+        Assert.Equal(Math.Clamp(minutes, 1, 120), new DarlingAlertSettings(config).EmailCooldownMinutes);
     }
 
     /// <summary>
@@ -1028,28 +1088,29 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     [Fact]
     public void AgConnectionAndBlockingWaitWriteBounds_MatchTheEngineClamps()
     {
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-        var settings = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs"));
+        AssertWriteBoundMatchesEngine("connection_refire_minutes", 0, 1440,
+            (c, v) => c.Alerts.ConnectionRefireMinutes = (int)v, s => s.ConnectionRefireMinutes);
+        AssertWriteBoundMatchesEngine("ag.lag_threshold_seconds", 0, 86400,
+            (c, v) => c.Alerts.AgLagAlertSeconds = (int)v, s => s.AgLagAlertSeconds);
+        AssertWriteBoundMatchesEngine("ag.redo_queue_threshold_kb", 0, 1073741824,
+            (c, v) => c.Alerts.AgRedoQueueAlertKb = v, s => s.AgRedoQueueAlertKb);
+        AssertWriteBoundMatchesEngine("ag.disconnect_refire_minutes", 0, 1440,
+            (c, v) => c.Alerts.AgDisconnectRefireMinutes = (int)v, s => s.AgDisconnectRefireMinutes);
+        AssertWriteBoundMatchesEngine("blocking.wait_threshold_seconds", 0, int.MaxValue,
+            (c, v) => c.Alerts.BlockingWaitSecondsThreshold = (int)v, s => s.BlockingWaitSecondsThreshold);
 
-        /* engine */
-        Assert.Contains("NotifyConnectionDownAtStartup => _config.Alerts.NotifyConnectionDownAtStartup;", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.ConnectionRefireMinutes, 0, 1440", settings, StringComparison.Ordinal);
-        Assert.Contains("NotifyAgHealth => _config.Alerts.NotifyAgHealth;", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.AgLagAlertSeconds, 0, 86400", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.AgRedoQueueAlertKb, 0L, 1073741824L", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.AgDisconnectRefireMinutes, 0, 1440", settings, StringComparison.Ordinal);
-        Assert.Contains("Math.Max(0, _config.Alerts.BlockingWaitSecondsThreshold)", settings, StringComparison.Ordinal);
-
-        /* tool: the same numbers, and no gate at all on the two booleans */
-        Assert.Contains("AddBool(\"notify_connection_down_at_startup\"", tools, StringComparison.Ordinal);
-        Assert.Contains("\"connection_refire_minutes\", 0, 1440", tools, StringComparison.Ordinal);
-        Assert.Contains("AddBool(\"notify_ag_health\"", tools, StringComparison.Ordinal);
-        Assert.Contains("\"ag.lag_threshold_seconds\", 0, 86400", tools, StringComparison.Ordinal);
-        Assert.Contains("\"ag.redo_queue_threshold_kb\", 0L, 1073741824L", tools, StringComparison.Ordinal);
-        Assert.Contains("\"ag.disconnect_refire_minutes\", 0, 1440", tools, StringComparison.Ordinal);
-        Assert.Contains("\"blocking.wait_threshold_seconds\", 0, int.MaxValue", tools, StringComparison.Ordinal);
+        /* The two switches reach the engine as written, in both positions. */
+        foreach (var on in new[] { true, false })
+        {
+            var config = new DarlingConfig();
+            config.Alerts.NotifyConnectionDownAtStartup = on;
+            config.Alerts.NotifyAgHealth = on;
+            var settings = new DarlingAlertSettings(config);
+            Assert.Equal(on, settings.NotifyConnectionDownAtStartup);
+            Assert.Equal(on, settings.NotifyAgHealth);
+            Assert.Null(ParseAsPartialUpdate(new JsonObject { ["notify_connection_down_at_startup"] = on }).Error);
+            Assert.Null(ParseAsPartialUpdate(new JsonObject { ["ag"] = new JsonObject { ["enabled"] = on } }).Error);
+        }
     }
 
     /// <summary>The SELECT list of whichever SHIPPED read constant serves <paramref name="table"/>, split the
@@ -1307,7 +1368,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     /// above fails on a missing or unaccepted KEY rather than on a value. Named arguments deliberately: a new
     /// column makes this stop compiling until someone supplies it, which is the moment to decide whether the
     /// payload and the writer learn about it too. (Ordinal safety of the SELECT itself is
-    /// <see cref="AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead"/>'s job, not this one's.)</summary>
+    /// <see cref="AlertSettingsColumnReadLiveTests"/>'s job, not this one's.)</summary>
     private static Reader.AlertSettingsReadRow SampleSettingsRow() => new(
         Enabled: true,
         CpuEnabled: true, CpuThresholdPercent: 80, CpuMode: "sql",

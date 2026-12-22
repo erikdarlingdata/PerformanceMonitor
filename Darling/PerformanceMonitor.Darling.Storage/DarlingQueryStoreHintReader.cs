@@ -18,8 +18,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// One Query Store hint in the newest capture of its database (#6581). <see cref="FirstSeen"/> is the first capture inside the window
-/// that shows this hint id on this query: Query Store keeps no set time, so the real one can be up to one collector pass earlier, and a
-/// hint set before the window reads as first seen at the window's first capture.
+/// that shows this hint id on this query. Query Store keeps no set time, so a hint set before the window reads as first seen at the
+/// window's first capture.
 /// </summary>
 public sealed record QueryStoreHintFact(
     string DatabaseName,
@@ -60,18 +60,17 @@ public sealed record QueryStoreHintRead(
 }
 
 /// <summary>
-/// #6581: the Query Store hints in place, from <c>collect.query_store_hints</c> (V217): the collector's per-database marker row plus one
-/// row per hint, every pass. A database is judged by its own newest marker row inside the window, so a database whose last capture is
-/// older than another's is not judged against the other's. A hint that is not in a captured database's newest capture is cleared and is
-/// not listed. Both reads are bounded by <c>server_id</c> and the window on <c>collection_time</c>
+/// #6581: the Query Store hints in place, from <c>collect.query_store_hints</c> (V217): the collector's per-database marker row plus
+/// one row per hint, every pass. A database is judged by its own newest marker row inside the window. A hint not in a captured
+/// database's newest capture is cleared and not listed. Both reads are bounded by <c>server_id</c> and <c>collection_time</c>
 /// (<c>idx_query_store_hints_time</c>).
 /// </summary>
 public static class DarlingQueryStoreHintReader
 {
     /// <summary>
-    /// The most hints one read holds, across every captured database together (the collector's own cap is 2000 per database per pass, so one
-    /// database at its cap fills the whole read). The cut falls on healthy hints only, because <see cref="HintsSql"/> sorts failing ones first,
-    /// and the answer counts the whole set in SQL (<see cref="CountsSql"/>) so a cut read says so.
+    /// The most hints one read holds, across every captured database (the collector caps at 2000 per database per pass). The cut falls
+    /// on healthy hints only, because <see cref="HintsSql"/> sorts failing ones first, and <see cref="CountsSql"/> counts the whole set
+    /// so a cut read says so.
     /// </summary>
     public const int MaxHints = 2000;
 
@@ -87,16 +86,11 @@ GROUP BY database_name
 ORDER BY database_name";
 
     /// <summary>
-    /// The hints in each database's newest capture. $1 server, $2 start, $3 end, $4 database filter, $5 query_id or NULL. The hints share
-    /// the marker row's collection_time (one pass stamps one time), so the join is on equality. First seen (#6876) comes from one grouped pass
-    /// over the hint rows (<c>firsts</c>): the earliest row after the hint's last absence.
-    /// <para>The last absence (<c>absent</c>, #11471) is found without joining the markers to the hint rows, so the work is linear in the hint rows
-    /// of the window: <c>marks</c> numbers each database's markers newest first, <c>presence</c> numbers the markers each hint is present at in
-    /// that order, and the first present marker whose number differs from its position names the newest marker the hint missed (a hint present
-    /// at every marker misses none). A join of markers to hint rows replays every hint's rows once per marker.</para>
-    /// <para>#8909: the read runs under <see cref="NoNestLoopRead"/>. While the window lies past the end of the <c>collection_time</c> histogram (the
-    /// table is plain, so its statistics lag by a day or more on a busy store), the planner estimates the window at one row and joins the grouped
-    /// steps as nested loops over tens of thousands of rows on each side. With nested loops off it takes the set-based joins on the real counts.</para>
+    /// The hints in each database's newest capture. $1 server, $2 start, $3 end, $4 database filter, $5 query_id or NULL. Hints
+    /// share the marker row's collection_time, so the join is equality. First seen (#6876) is the earliest hint row after its last
+    /// absence (<c>absent</c>, #11471, see <see cref="AbsentCtes"/>).
+    /// <para>#8909: runs under <see cref="NoNestLoopRead"/>: past the end of the <c>collection_time</c> histogram (stale statistics)
+    /// the planner estimates one row and picks nested loops over many rows per side.</para>
     /// </summary>
     public static string HintsSql(DatabaseFilter databases) => $@"
 WITH {Ctes(databases)},
@@ -119,11 +113,9 @@ LIMIT {MaxHints}";
     private const string FailingPredicate = "(COALESCE(h.last_query_hint_failure_reason, '') <> '' OR COALESCE(h.query_hint_failure_count, 0) > 0)";
 
     /// <summary>
-    /// How many hints each database's newest capture holds and how many of them fail, over the whole capture (no <see cref="MaxHints"/> cut).
-    /// $1 server, $2 database array and $3 newest capture array (parallel, the <see cref="CapturesSql(DatabaseFilter)"/> rows, so the database
-    /// filter is already applied), $4 query_id or NULL.
-    /// <para>#11774: the hints share the marker row's collection_time (one pass stamps one time), so the rows are matched to each database's
-    /// newest capture by equality and <c>= ANY($3)</c> bounds the scan to the capture times themselves.</para>
+    /// How many hints each database's newest capture holds and how many fail, over the whole capture (no <see cref="MaxHints"/> cut).
+    /// $1 server, $2 database array and $3 newest capture array (parallel, the <see cref="CapturesSql(DatabaseFilter)"/> rows), $4 query_id or NULL.
+    /// <para>#11774: rows match each database's newest capture by equality, and <c>= ANY($3)</c> bounds the scan to the capture times.</para>
     /// </summary>
     public const string CountsSql = @"
 SELECT h.database_name, COUNT(*), COUNT(*) FILTER (WHERE " + FailingPredicate + @")
@@ -146,14 +138,11 @@ newest AS (
     SELECT database_name, MAX(collection_time) AS newest_capture FROM win WHERE query_hint_id IS NULL GROUP BY database_name)";
 
     /// <summary>
-    /// #11471: the steps that define <c>absent</c> (database_name, query_id, query_hint_id, last_absent: the newest marker the hint is not
-    /// present at), by rank, with no join of markers to hint rows. <c>marks</c> is each database's distinct marker times,
-    /// numbered <c>mr</c> newest first. <c>presence</c> is each hint's distinct times that are marker times, numbered <c>i</c> in the same order.
-    /// Present at the markers numbered 1, 2, 4 gives i = 1, 2, 3: the first position where <c>mr</c> differs from <c>i</c> (3) is the newest
-    /// marker the hint is missing, so <c>miss_rank</c> is that position, or one past the last present marker when every position matches. The
-    /// marker with that number is <c>last_absent</c>; a <c>miss_rank</c> past the last marker has none (the hint is present at every marker).
-    /// A hint row at a time with no marker has no position and changes no listed hint (a listed hint has a row at its database's newest marker,
-    /// so it has positions). A hint with a NULL query_id has a group of its own and never joins to <c>firsts</c>.
+    /// #11471: defines <c>absent</c>, the newest marker each hint is not present at. <c>marks</c> ranks each database's marker times
+    /// newest first (<c>mr</c>) and <c>presence</c> numbers each hint's sightings <c>i</c> in the same order. The first position where
+    /// they differ is the newest miss (present at markers 1, 2, 4 gives i = 1, 2, 3, so they differ at 3). A <c>miss_rank</c> past
+    /// the last marker means no absence. A hint row at a time with no marker has no position. A NULL query_id hint has its own group
+    /// and never joins to <c>firsts</c>.
     /// </summary>
     private const string AbsentCtes = @"marks AS MATERIALIZED (
     SELECT database_name, collection_time,
@@ -173,15 +162,12 @@ absent AS (
     JOIN marks AS mk ON mk.database_name = g.database_name AND mk.mr = g.miss_rank)";
 
     /// <summary>
-    /// Step 1 of the text lookup: the text of each listed query from the newest part of the window. $1 server, $2 the probe's lower bound
-    /// (exclusive), $3 end (inclusive), then two parallel arrays (database, query_id). The text dimension first and the newest inline text
-    /// second, as the grid resolves it (the same fallback the plan-force pre-check reads); cut to <see cref="QueryTextChars"/> + 1
-    /// characters so the caller can tell a cut. A query with no text in either place returns null.
-    /// <para>#11774: the inline fallback is one LIMIT 1 probe per query, and it stops in the newest chunk when that chunk has the text. It
-    /// reads only the last <see cref="QueryTextProbeWindow"/> of the window: a query with no stored text anywhere (a hint set on a query the
-    /// Query Store collector never captured) used to cost one walk of every chunk of the window each, and on a compressed chunk each walk
-    /// decompresses the chunk's batches before it can reject a row. The older part of the window is <see cref="QueryTextOlderSql"/>, and only
-    /// for the queries this statement found nothing for.</para>
+    /// Step 1 of the text lookup: each listed query's text from the newest part of the window. $1 server, $2 probe lower bound
+    /// (exclusive), $3 end (inclusive), then parallel arrays (database, query_id). The text dimension first, then the newest inline
+    /// text, as the grid resolves it, cut to <see cref="QueryTextChars"/> + 1 so the caller can tell a cut. No text returns null.
+    /// <para>#11774: the inline fallback probes only the last <see cref="QueryTextProbeWindow"/>, since a query with no text would
+    /// walk every chunk, each compressed one decompressing before it can reject a row. <see cref="QueryTextOlderSql"/> reads the
+    /// older part for the queries this finds nothing for.</para>
     /// </summary>
     public const string QueryTextProbeSql = @"
 SELECT k.database_name, k.query_id, LEFT(COALESCE(
@@ -193,13 +179,10 @@ SELECT k.database_name, k.query_id, LEFT(COALESCE(
 FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
 
     /// <summary>
-    /// Step 2 of the text lookup: the newest inline text of the queries step 1 found nothing for, from the older part of the window. $1 server,
-    /// $2 the window start (exclusive), $3 the probe's lower bound (inclusive), then two parallel arrays (database, query_id). One read joins
-    /// the missing pairs to the rows, so a chunk is read once whatever the number of missing queries. Every row here is older than every row
-    /// step 1 read, so a text step 1 found is always newer than any this returns, and the per-query rule (the newest row with text, ties
-    /// broken by collection_id) holds across the two. A query with no inline text in the older part returns no row. The two <c>= ANY</c> filters
-    /// repeat the join's targets on the scan itself: chunks are segmented by server_id only, so without them a compressed chunk is decompressed
-    /// whole before the join can reject a row (the forced plans read, #11839, went from 1,834 to 123 ms warm with the same filters).
+    /// Step 2 of the text lookup: the newest inline text from the older part of the window, for queries step 1 found nothing for.
+    /// $1 server, $2 window start (exclusive), $3 probe lower bound (inclusive), then parallel arrays (database, query_id). The two
+    /// <c>= ANY</c> filters repeat the join targets on the scan: chunks are segmented by server_id only, so without them a compressed
+    /// chunk is decompressed whole before the join can reject a row (#11839).
     /// </summary>
     public const string QueryTextOlderSql = @"
 SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, LEFT(s.query_text, 1001)
@@ -315,8 +298,8 @@ ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DE
 
     /// <summary>
     /// The text of each key (database, query_id) in the window, null for a key with none. #11774: step 1 probes the newest
-    /// <see cref="QueryTextProbeWindow"/> per query. Only when it left a key without text, and the window reaches further back, does step 2
-    /// read the rest of the window once for those keys. When step 1 finds every key the stats are not read a second time.
+    /// <see cref="QueryTextProbeWindow"/> per query. Only when it left a key without text, and the window reaches further back, does
+    /// step 2 read the rest of the window once for those keys.
     /// </summary>
     public static async Task<Dictionary<(string Database, long QueryId), string?>> ReadQueryTextsAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<(string Database, long QueryId)> keys, DateTime start, DateTime end,

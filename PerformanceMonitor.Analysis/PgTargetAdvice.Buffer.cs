@@ -15,43 +15,27 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the buffer-cache composite (lane 2): per-component evidence (hit ratio, evictions when tracked,
-/// bgwriter), saying which arms were structurally absent on this flavour / major (D6).
-///
-/// <para><b>Two roots, one evidence paragraph.</b> <c>PG_BUFFER_CACHE_PRESSURE</c> roots the incident story
-/// (the composite fired → the knob at its default is the leaf); <c>CONFIG_PG_SHARED_BUFFERS</c> roots the
-/// advisory card on a quiet server. Both state the arms from the same fact: the miss share and block rate
-/// (stated but NOT graded on Aurora, where a <c>blks_read</c> may be a local-tier hit), evictions as cache
-/// turnover per hour (PG 16+ only; below that the sentence says the arm is absent), and the bgwriter's halt
-/// share. A composite that stands on one leg says so.</para>
-///
-/// <para><b>The sizing rule is stated with its counter-objective and without a host figure.</b> This product
-/// does not collect RAM, so "a quarter of memory" is named as the community's starting point and the number
-/// is left to the operator; the cost of overshooting (double-caching against the OS page cache, longer
-/// checkpoints, less room for <c>work_mem</c> × connections) is in the same sentence as the recommendation.
-/// <c>effective_cache_size</c> is never used as a memory figure here (design §6 D). No DDL (D8).</para>
-///
-/// <para><b>The composition sentence is a second composer (lane 29 of #3691).</b> <see cref="FactAdvice.PopulateStoryText"/>
-/// freezes the card from facts alone before any drill-down runs, so what the buffer cache HOLDS — read from the
-/// latest <c>pg_buffer_usage</c> capture by the Darling drill-down — is folded in afterwards through
-/// <see cref="WithBufferComposition"/>, lane 16's shape: the words stay here beside the rest of the buffer prose,
-/// the read stays with the other drill-downs, and the sentence in the payload's <c>note</c> and in the re-frozen
-/// card is one string. Value-stated from the capture (pool fill, the largest resident relation's share, the cold
-/// share), never presumed; the sizing sentence above already names <c>shared_buffers</c>' counter-objective, so
-/// the composition EXTENDS it (what a larger cache would hold) rather than repeating it.</para>
+/// Buffer-cache composite advice: per-component evidence (hit ratio, tracked evictions, bgwriter), naming the arms this flavour
+/// or major lacks.
 /// </summary>
+/// <remarks>
+/// <c>PG_BUFFER_CACHE_PRESSURE</c> roots the incident story and <c>CONFIG_PG_SHARED_BUFFERS</c> the advisory card, from one fact.
+/// On Aurora, miss share and block rate are stated but not graded (<c>blks_read</c> may be a local-tier hit). Evictions are PG 16+.
+/// RAM is not collected, so sizing says "a quarter of memory" with the cost of overshooting, never uses <c>effective_cache_size</c>
+/// as memory, and gives no DDL. <see cref="FactAdvice.PopulateStoryText"/> freezes the card from facts, so
+/// <see cref="WithBufferComposition"/> folds the cache contents in later, extending the sizing sentence, so the payload <c>note</c>
+/// and the re-frozen card carry one string.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /// <summary>The phrase every composition sentence starts with; <see cref="WithBufferComposition"/> keys its idempotence on it.</summary>
     internal const string CompositionSentenceMarker = "Composition: ";
 
     /// <summary>
-    /// The buffer-pressure card with the composition drill-down folded into its prose: the investigation gains
-    /// <see cref="BufferCompositionSentence"/>; the remediation, when a capture was read, gains what the
-    /// composition says about SIZING — a cold majority means a larger cache would hold pages nobody re-reads, a
-    /// single relation holding a large share names the statement or the bloat to look at before the knob, and on
-    /// Aurora the composition is the honest read where the hit ratio is not. A block already carrying the
-    /// sentence is returned unchanged, so a re-run over the same finding cannot stack it.
+    /// The buffer-pressure card with the composition drill-down folded in: the investigation gains
+    /// <see cref="BufferCompositionSentence"/>, and the remediation gains the sizing reading (a cold majority means a
+    /// larger cache holds pages nobody re-reads, a dominant relation is looked at before the knob). A block already
+    /// carrying the sentence is returned unchanged, so a re-run cannot stack it.
     /// </summary>
     public static AdviceBlock WithBufferComposition(AdviceBlock advice, PgTargetBufferCompositionSummary summary)
     {
@@ -96,10 +80,8 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// One relation's share of the pool above which the remediation names it before the knob. Half is not a
-    /// bar in the scorer's sense — nothing is graded on it — it is the point at which "the cache is one
-    /// relation" is a fair sentence; below it the top-10 list in the payload speaks for itself. Chosen, not
-    /// measured (no fleet capture of <c>pg_buffer_usage</c> was in the 2026-09-19 calibration).
+    /// One relation's share of the pool above which the remediation names it before the knob. Nothing is graded on it.
+    /// Chosen, not measured (no <c>pg_buffer_usage</c> capture was in the 2026-09-19 calibration).
     /// </summary>
     internal const double BufferCompositionDominantRelationShare = 0.5;
 
@@ -110,12 +92,8 @@ public static partial class PgTargetAdvice
     internal const double BufferCompositionPoolFillFloor = 0.9;
 
     /// <summary>
-    /// The value-stated composition sentence, the same words in the drill-down payload's <c>note</c> and in the
-    /// re-frozen card. Four arms, one per <see cref="PgTargetBufferCompositionStatus"/>: a capture in the
-    /// window (pool fill, the largest resident relation, kind shares, dirty share, cold share, the capture's
-    /// stamp); no capture in the window with the extension present (the collector's hourly cadence, and how
-    /// long before the window the last capture was); <c>pg_buffercache</c> available but not installed; and
-    /// <c>pg_buffercache</c> absent from the server. Numbers are the summary's, never recomputed here.
+    /// The value-stated composition sentence, the same words in the drill-down payload's <c>note</c> and the re-frozen
+    /// card. One arm per <see cref="PgTargetBufferCompositionStatus"/>. Numbers are the summary's, never recomputed here.
     /// </summary>
     public static string BufferCompositionSentence(PgTargetBufferCompositionSummary summary)
     {
@@ -427,12 +405,9 @@ public static partial class PgTargetAdvice
 }
 
 /// <summary>
-/// Which arm of the composition sentence applies (lane 29 of #3691). <see cref="Captured"/>: the window holds a
-/// <c>pg_buffer_usage</c> capture and the summary's numbers are that capture's. <see cref="NoCapture"/>: none in
-/// the window, and the extension is installed (or its state is not recorded) — a cadence statement, not a fact
-/// about the cache. <see cref="ExtensionAvailable"/> / <see cref="ExtensionAbsent"/>: <c>pg_extension_availability</c>'s
-/// latest word on <c>pg_buffercache</c>, which is why there is nothing to capture — "available" is one
-/// <c>CREATE EXTENSION</c> away, "absent" is not offered by the server at all.
+/// Which arm of the composition sentence applies (#3691). <see cref="NoCapture"/> is a cadence statement, not a fact
+/// about the cache. <see cref="ExtensionAvailable"/> is one <c>CREATE EXTENSION</c> away, and
+/// <see cref="ExtensionAbsent"/> is not offered by the server.
 /// </summary>
 public enum PgTargetBufferCompositionStatus
 {
@@ -443,19 +418,12 @@ public enum PgTargetBufferCompositionStatus
 }
 
 /// <summary>
-/// What the buffer-composition drill-down found (lane 29 of #3691), handed from the Darling read to the advice
-/// composer so the words and the numbers come from one object. Shares are fractions in [0, 1]:
-/// <paramref name="PoolFill"/> is <c>pool_buffers_used / pool_buffers_total</c>; <paramref name="DirtyShareOfPool"/>
-/// the listed dirty buffers over the WHOLE pool; the four kind shares and <paramref name="ColdShare"/> are over
-/// the LISTED buffers (the collector drops relations under 8 buffers, so "listed" is not "used" and the payload
-/// carries both) and sum to 1 when the capture has rows. <paramref name="ColdShare"/> counts buffers in relations
-/// whose AVERAGE usage count is at or below 1 — the row is per relation, so the figure is a relation-level
-/// reading of what the clock sweep would evict first, and is described that way. The pressure figures
-/// (<paramref name="MissShare"/>, <paramref name="HitRatioSuppressed"/>, <paramref name="Evictions"/>,
-/// <paramref name="BuffersAlloc"/>, <paramref name="ObservedMs"/>, <paramref name="CacheTurnoversPerHour"/>) are the
-/// ROOT FACT's metadata, reused, null when the finding carried none — the counts and the observed span, not the
-/// fact's per-second quotients, which stay the fact's to publish. <paramref name="LastCaptureAt"/> / <paramref name="LastCaptureHoursBeforeWindow"/>
-/// are for the no-capture arm: when the server was last captured, and how far before the window's start.
+/// The buffer-composition drill-down, handed to the advice composer so words and numbers share one object (#3691). Shares are
+/// fractions in [0, 1]. The kind shares and <paramref name="ColdShare"/> are over LISTED buffers only (the collector drops small
+/// relations, so the payload carries both counts). ColdShare counts relations whose AVERAGE usage count is at or below 1, a
+/// relation-level reading of what the clock sweep evicts first. MissShare, HitRatioSuppressed, Evictions, BuffersAlloc, ObservedMs
+/// and CacheTurnoversPerHour are the root fact's metadata, null when the finding carried none.
+/// <paramref name="LastCaptureAt"/> and <paramref name="LastCaptureHoursBeforeWindow"/> are for the no-capture arm.
 /// </summary>
 public sealed record PgTargetBufferCompositionSummary(
     PgTargetBufferCompositionStatus Status,
@@ -485,12 +453,10 @@ public sealed record PgTargetBufferCompositionSummary(
     double? CacheTurnoversPerHour);
 
 /// <summary>
-/// One resident relation in the latest capture, largest first. <paramref name="RelationName"/> is NULL for a
-/// buffer belonging to another database or to a shared catalog (the collector cannot name it from its own
-/// database — not a missing name), bounded in the read with <paramref name="RelationNameTruncated"/> saying
-/// whether the bound cut it; <paramref name="RelationKind"/> is <c>pg_class.relkind</c> as stored and
-/// <paramref name="Kind"/> the word for it (heap / index / toast / other). <paramref name="ShareOfPool"/> is
-/// over the whole pool, <paramref name="DirtyShare"/> over this relation's own buffers.
+/// One resident relation in the latest capture, largest first. <paramref name="RelationName"/> is NULL for a buffer in another
+/// database or a shared catalog, and <paramref name="RelationNameTruncated"/> says whether the read bound cut it.
+/// <paramref name="RelationKind"/> is <c>pg_class.relkind</c> and <paramref name="Kind"/> the word for it.
+/// <paramref name="ShareOfPool"/> is over the whole pool, <paramref name="DirtyShare"/> over this relation's own buffers.
 /// </summary>
 public sealed record PgTargetBufferResident(
     int Rank,
