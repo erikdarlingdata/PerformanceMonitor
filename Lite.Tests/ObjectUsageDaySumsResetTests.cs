@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Darling.Tests;
 using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -23,6 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #12496: the per-day sums of <c>get_object_usage</c> survive the 512 MB archive-and-reset. The reset moves every hot row into an archive file,
 /// which the read views still hold, so a day built before it still equals its rows and is read from its sums again at once.
+/// #12536: a pass builds no new day once the sums are past the share of the reset point that the reset keeps them under.
 /// </summary>
 /* ArchiveAllAndResetAsync touches CollectionResetGate and ArchiveService's static archive lock, both process-wide. */
 [Collection("CollectionResetGate")]
@@ -74,8 +76,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }
     }
 
-    /// <summary>Six closed days of two statements each, not built into the sums. Returns the window start every read of these tests uses.</summary>
-    private async Task<DateTime> SeedSixDaysAsync()
+    /// <summary>Six closed days of two statements each, not built into the sums, and <paramref name="fillerRows"/> more statements of another database
+    /// on each day (distinct texts, which the reads of these tests leave out and each day's sums take). Returns the window start every read of these tests uses.</summary>
+    private async Task<DateTime> SeedSixDaysAsync(int fillerRows = 0)
     {
         Directory.CreateDirectory(_root);
         _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
@@ -89,6 +92,19 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
                 var at = _today.AddDays(-d).AddHours(3);
                 Snapshot(connection, at, 1, 5 + d, "Adhoc");
                 Snapshot(connection, at.AddHours(1), 2, 3 + d, "dbo.OrderProc");
+                if (fillerRows > 0)
+                {
+                    using var filler = connection.CreateCommand();
+                    filler.CommandText = $@"INSERT INTO query_store_stats
+                        (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+                         execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
+                        SELECT -({d} * 10000000 + i), $1, $2, 'S', 'Filler', 1000 + i, 1, 'Regular', 'Adhoc', 1, $1, 1000 + i, $1, $1,
+                               md5('{d}-' || i::VARCHAR) || md5('{d}+' || i::VARCHAR)
+                        FROM range({fillerRows}) AS r(i)";
+                    filler.Parameters.Add(new DuckDBParameter { Value = at.AddHours(2) });
+                    filler.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                    filler.ExecuteNonQuery();
+                }
             }
         }
 
@@ -176,6 +192,80 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var blocks = string.Join(" UNION ALL ", ObjectUsageDaySums.AllTables.Select(t =>
             $"SELECT block_id AS b FROM pragma_storage_info('{t}') UNION ALL SELECT unnest(additional_block_ids) FROM pragma_storage_info('{t}')"));
         return CountOf($"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()))::BIGINT FROM ({blocks}) WHERE b >= 0");
+    }
+
+    /// <summary>Checkpoints so every segment has its block, then returns the bytes the sums take as the builder counts them.</summary>
+    private long CheckpointedSumsBytes()
+    {
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using (var checkpoint = connection.CreateCommand())
+            {
+                checkpoint.CommandText = "CHECKPOINT";
+                checkpoint.ExecuteNonQuery();
+            }
+
+            return ObjectUsageDaySums.UsedBytes(connection);
+        }
+    }
+
+    /// <summary>A reset point whose build target is <paramref name="targetBytes"/>.</summary>
+    private static HotStoreResetLimit LimitWithTarget(double targetBytes) =>
+        new(targetBytes / ObjectUsageDaySums.BuildTargetBytes(1.0), "test");
+
+    private static HotStoreResetLimit Roomy() => new(HotStoreResetSetting.DefaultMb, "test");
+
+    /// <summary>A reset point so small that any sums are past its target.</summary>
+    private static HotStoreResetLimit Tiny() => new(0.0001, "test");
+
+    /// <summary>One pass. No CHECKPOINT runs inside it, as the app's post-collection CHECKPOINT runs between passes.</summary>
+    private Task<int> PassAsync(HotStoreResetLimit limit, ILogger? log = null, Action<string>? afterStep = null) =>
+        ObjectUsageDaySums.BuildAsync(_store!, log, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken, afterStep: afterStep, resetPoint: limit);
+
+    private void AddSnapshot(DateTime at, long queryId, long executions, string module)
+    {
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            Snapshot(connection, at, queryId, executions, module);
+        }
+    }
+
+    private void Run(string sql)
+    {
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>Keeps what the log gets: each entry's level and whether it carries the stop line's ResetMb value.</summary>
+    private sealed class LevelLog : ILogger
+    {
+        internal List<LogLevel> Levels { get; } = [];
+
+        /// <summary>The Information entries that carry a <c>ResetMb</c> value, which only the bound's stop line does.</summary>
+        internal int StopLines { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Levels.Add(logLevel);
+            if (logLevel == LogLevel.Information && state is IEnumerable<KeyValuePair<string, object?>> values && values.Any(v => v.Key == "ResetMb"))
+            {
+                StopLines++;
+            }
+        }
     }
 
     private static IEnumerable<(string, long)> ModuleTotals(PerformanceMonitor.Common.ObjectExecutionWindow window) =>
@@ -289,6 +379,237 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
         Assert.Equal(6, plan.SummedDays.Count);
         await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task APassStopsBeforeTheSumsPassTheTarget_EvenWhenNoCheckpointRunsBetweenItsDays()
+    {
+        var start = await SeedSixDaysAsync();
+
+        /* The sums are empty, so the pass has no size to project from and builds one new day. */
+        Assert.Equal(1, await PassAsync(Roomy()));
+        var oneDay = CheckpointedSumsBytes();
+        Assert.True(oneDay > 0);
+
+        /* A target with room for one more day of that size and not two: the pass builds one and stops, though its own days are in no measure yet. */
+        Assert.Equal(1, await PassAsync(LimitWithTarget(2.05 * oneDay)));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)), DateOnly.FromDateTime(_today.AddDays(-3)) }, plan.SummedDays.OrderByDescending(d => d));
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task FromEmptySums_TheFirstPassBuildsOneNewDay_AndALaterPassBuildsTheRestWithinTheTarget()
+    {
+        var start = await SeedSixDaysAsync();
+
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_catalog"));
+
+        /* After the CHECKPOINT the measure shows what a day takes, and the target has room for the other five. */
+        Assert.True(CheckpointedSumsBytes() > 0);
+        Assert.Equal(5, await PassAsync(Roomy()));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(6, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task SumsThePassesBuiltAfterAReset_AreKeptByTheNextReset_AndTheReadEqualsTheScan()
+    {
+        var start = await SeedSixDaysAsync(fillerRows: 20000);
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+        Assert.Equal(5, await PassAsync(Roomy()));
+        var full = CheckpointedSumsBytes();
+
+        /* A reset point whose share is 0.6 of the six days' sums: the reset drops them, and the days are due again. */
+        var resetMb = full * 0.6 / ArchiveService.ObjectUsageSumsResetShare / (1024.0 * 1024.0);
+        Assert.Empty(await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(resetMb)));
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.Equal(0L, CountOf($"SELECT count(*) FROM {t}")));
+
+        /* Passes with a CHECKPOINT between them and none between their days build until the target and stop. */
+        var limit = new HotStoreResetLimit(resetMb, "test");
+        var built = 0;
+        for (var pass = 0; pass < 4; pass++)
+        {
+            built += await PassAsync(limit);
+            _ = CheckpointedSumsBytes();
+        }
+
+        Assert.Equal(1, built);
+        var kept = CheckpointedSumsBytes();
+        Assert.True(ObjectUsageDaySums.WithinResetShare(kept, resetMb), $"the sums take {kept} bytes of a share of {full * 0.6}");
+
+        /* The next reset has a hot row to archive, finds the sums within the share it keeps them under, and copies every table. */
+        AddSnapshot(_today.AddHours(1), 9, 1, "Adhoc");
+        var tables = ObjectUsageDaySums.AllTables.ToDictionary(t => t, t => CountOf($"SELECT count(*) FROM {t}"));
+        Assert.Equal(ObjectUsageDaySums.AllTables.Length, (await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(resetMb))).Length);
+        foreach (var (table, rows) in tables)
+        {
+            Assert.Equal(rows, CountOf($"SELECT count(*) FROM {table}"));
+        }
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(built, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task AtTheBound_ADayInTheCatalogWhoseRowsChangedIsRebuilt_WhileNewDaysStayUnbuiltAndAreReadFromRows()
+    {
+        var start = await SeedSixDaysAsync();
+        Assert.Equal(1, await PassAsync(Tiny()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+
+        /* A late row lands on the built day, so its sums no longer match its rows. */
+        AddSnapshot(_today.AddDays(-2).AddHours(5), 3, 4, "dbo.ReportProc");
+
+        /* The sums are past the target, so no new day is built, and the built day is rebuilt. */
+        Assert.Equal(1, await PassAsync(Tiny()));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_catalog"));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_statements WHERE query_id = 3"));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)) }, plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+        var summed = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, plan);
+        Assert.Contains(summed.Modules, m => m.ModuleName == "dbo.ReportProc");
+    }
+
+    [Fact]
+    public async Task AFailedMeasure_BuildsNoNewDay_YetRebuildsAndPrunes_AndTheNextHealthyPassBuilds()
+    {
+        var start = await SeedSixDaysAsync();
+        var log = new LevelLog();
+        Assert.Equal(1, await PassAsync(Tiny()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+
+        /* A day the sums no longer keep sits in the catalog, and the built day's rows moved. */
+        var aged = ObjectUsageDaySums.FirstKeptDay(_today.AddHours(12)).AddDays(-5).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        Run($"INSERT INTO object_usage_day_catalog VALUES ({ServerId}, DATE '{aged}', 1, 1, 1, TIMESTAMP '2000-01-01 00:00:00', TIMESTAMP '2000-01-01 00:00:00', true)");
+        Assert.Equal(1L, CountOf($"SELECT count(*) FROM object_usage_day_catalog WHERE day = DATE '{aged}'"));
+        AddSnapshot(_today.AddDays(-2).AddHours(5), 3, 4, "dbo.ReportProc");
+
+        void FailTheMeasure(string step)
+        {
+            if (step == "bound")
+            {
+                throw new InvalidOperationException("the measure failed");
+            }
+        }
+
+        /* The room is ample, but the measure failed: the built day is rebuilt, the aged day is pruned, and no new day is built. */
+        Assert.Equal(1, await PassAsync(Roomy(), log, FailTheMeasure));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_catalog"));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_statements WHERE query_id = 3"));
+        Assert.Single(log.Levels, level => level == LogLevel.Warning);
+
+        /* A second failed pass builds nothing and logs nothing more. */
+        Assert.Equal(0, await PassAsync(Roomy(), log, FailTheMeasure));
+        Assert.Single(log.Levels, level => level == LogLevel.Warning);
+
+        /* The next pass measures, so the other five days are built. */
+        Assert.Equal(5, await PassAsync(Roomy(), log));
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(6, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task TheStopIsLoggedOnceWhileThePassesStayAtTheBound_AndAgainWhenItIsReachedAfterAPassBuiltANewDay()
+    {
+        await SeedSixDaysAsync();
+        var log = new LevelLog();
+
+        /* The first pass stops after its one day. Only the stop line counts: other Information lines (a long hold) are not it. */
+        Assert.Equal(1, await PassAsync(Tiny(), log));
+        Assert.Equal(1, log.StopLines);
+
+        Assert.True(CheckpointedSumsBytes() > 0);
+        Assert.Equal(0, await PassAsync(Tiny(), log));
+        Assert.Equal(0, await PassAsync(Tiny(), log));
+        Assert.Equal(1, log.StopLines);
+
+        /* A pass that builds new days clears the state without a line, and a new closed day then meets the bound again. */
+        Assert.Equal(5, await PassAsync(Roomy(), log));
+        Assert.Equal(1, log.StopLines);
+        AddSnapshot(_today.AddDays(-1).AddHours(3), 1, 20, "Adhoc");
+        Assert.True(CheckpointedSumsBytes() > 0);
+        Assert.Equal(0, await PassAsync(Tiny(), log));
+        Assert.Equal(2, log.StopLines);
+    }
+
+    [Fact]
+    public async Task APassWhoseMeasureHasNotMoved_CountsTheDaysTheLastPassBuilt_AndBuildsNoNewDayPastTheTarget()
+    {
+        var start = await SeedSixDaysAsync();
+        Assert.Equal(1, await PassAsync(Roomy()));
+        var oneDay = CheckpointedSumsBytes();
+        var limit = LimitWithTarget(2.05 * oneDay);
+        Assert.Equal(1, await PassAsync(limit));
+
+        /* No CHECKPOINT has written the second day: the next passes see the same measure and one more usable day, which fills the target. */
+        Assert.Equal(0, await PassAsync(limit));
+        Assert.Equal(0, await PassAsync(limit));
+        Assert.Equal(2L, CountOf("SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(2, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task AtTheBound_ADayCatalogedUnusableWhoseRowsChangedIsANewDay_AndStaysUnbuilt()
+    {
+        var start = await SeedSixDaysAsync();
+        Assert.Equal(1, await PassAsync(Tiny()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+
+        /* The built day is cataloged unusable, so it holds no sums the read uses, and a late row moves its fingerprint. */
+        Run("UPDATE object_usage_day_catalog SET usable = false");
+        AddSnapshot(_today.AddDays(-2).AddHours(5), 3, 4, "dbo.ReportProc");
+
+        Assert.Equal(0, await PassAsync(Tiny()));
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Empty(plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task AFailedCatalogRead_BuildsNoDay_YetPrunes_AndWarnsOnce()
+    {
+        await SeedSixDaysAsync();
+        var log = new LevelLog();
+        Assert.Equal(1, await PassAsync(Tiny()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+
+        var aged = ObjectUsageDaySums.FirstKeptDay(_today.AddHours(12)).AddDays(-5).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        Run($"INSERT INTO object_usage_day_catalog VALUES ({ServerId}, DATE '{aged}', 1, 1, 1, TIMESTAMP '2000-01-01 00:00:00', TIMESTAMP '2000-01-01 00:00:00', true)");
+
+        void FailTheCatalogRead(string step)
+        {
+            if (step == "catalog")
+            {
+                throw new InvalidOperationException("the catalog read failed");
+            }
+        }
+
+        Assert.Equal(0, await PassAsync(Roomy(), log, FailTheCatalogRead));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_catalog"));
+        Assert.Equal(0L, CountOf($"SELECT count(*) FROM object_usage_day_catalog WHERE day = DATE '{aged}'"));
+        Assert.Single(log.Levels, level => level == LogLevel.Warning);
     }
 
     [Fact]

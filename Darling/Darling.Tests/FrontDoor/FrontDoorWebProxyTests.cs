@@ -55,12 +55,18 @@ internal sealed class WebFakeDirectory : IFrontDoorDirectory
 
     internal int RefreshCalls { get; private set; }
 
+    /// <summary>Makes a store's list name <paramref name="count"/> of its servers as PostgreSQL.</summary>
+    internal void SetPostgresServers(string name, int count)
+    {
+        var i = _states.FindIndex(s => string.Equals(s.Store.Name, name, StringComparison.OrdinalIgnoreCase));
+        _states[i] = _states[i] with { PostgresServers = count };
+    }
+
     /// <summary>Makes a store read as <paramref name="health"/> with <paramref name="error"/>, the way the directory reports a store it tried.</summary>
     internal void SetHealth(string name, FrontDoorStoreHealth health, string? error)
     {
         var i = _states.FindIndex(s => string.Equals(s.Store.Name, name, StringComparison.OrdinalIgnoreCase));
-        var old = _states[i];
-        _states[i] = new FrontDoorStoreState(old.Store, health, old.Servers, old.LastOkUtc, error);
+        _states[i] = _states[i] with { Health = health, Error = error };
     }
 
     public IReadOnlyList<FrontDoorStoreState> Stores => _states;
@@ -888,6 +894,24 @@ public sealed class FrontDoorWebProxyTests
         /* The only thing a local route asks a store is its own /api/session, for admin_writes_off. */
         Assert.All(a.Api, seen => Assert.Equal("/api/session", seen.Path));
         Assert.All(b.Api, seen => Assert.Equal("/api/session", seen.Path));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task TheStoreList_NamesHowManyOfEachStoresServersArePostgreSql_BesideTheServerCount()
+    {
+        var (a, b, door) = await TwoStoresAsync(TestContext.Current.CancellationToken);
+        await using var _a = a;
+        await using var _b = b;
+        await using var _door = door;
+        door.Directory.SetPostgresServers("use1", 1);
+
+        var (response, body) = await door.SendAsync(door.Request(HttpMethod.Get, "/api/front-door"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var stores = Json(body)["stores"]!.AsArray();
+        Assert.Equal(2, (int)stores[0]!["server_count"]!);
+        Assert.Equal(1, (int)stores[0]!["postgres_count"]!);
+        Assert.Equal(0, (int)stores[1]!["postgres_count"]!);
     }
 
     [Fact(Timeout = 60_000)]

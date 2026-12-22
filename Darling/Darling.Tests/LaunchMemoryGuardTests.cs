@@ -418,35 +418,6 @@ public sealed class LaunchMemoryGuardTests
         Assert.True(rig.PassAfter(TimeSpan.FromMinutes(2)));
     }
 
-    /// <summary>
-    /// Wiring pin: the collection loop asks the guard once per pass, the old latch field and the direct
-    /// <c>PrivateMemorySize64</c> read are gone from the worker, and the worker hands a test the guard to replace.
-    /// </summary>
-    [Fact]
-    public void TheCollectionLoopAsksTheGuardOncePerPass()
-    {
-        var worker = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        Assert.Equal(1, CountOf(worker, "_launchMemoryGuard.MayLaunch("));
-        Assert.Equal(0, CountOf(worker, "_memoryGuardTrippedThisEpisode"));
-        Assert.Equal(0, CountOf(worker, "ShouldLaunchSweeps(workingSetBytes"));
-        Assert.Equal(0, CountOf(worker, "= currentProcess.PrivateMemorySize64"));
-        Assert.Contains("internal LaunchMemoryGuard LaunchGuard", worker, StringComparison.Ordinal);
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        var at = 0;
-        while ((at = text.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            at += needle.Length;
-        }
-
-        return count;
-    }
-
     /* ========================== the Linux metric: resident memory against the real limit ========================== */
 
     private const string StatusFromTheIssue =

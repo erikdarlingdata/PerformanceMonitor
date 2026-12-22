@@ -7,7 +7,7 @@
 #     .github/scripts/ci-select.py `lite-mode` (the Python matcher, which reads this file too, and so do its
 #     failure-corpus replay and the test-map shadow check). The Lite shards are skipped only when both engines
 #     say nothing here matched; any disagreement runs them;
-#   - the pins in Lite.Tests CrossAppGuardCiGateTests, DarlingReadsTraitGuardTests and WatermarkPolicyTests.
+#   - the pins in Lite.Tests CrossAppGuardCiGateTests and DarlingReadsTraitGuardTests.
 #
 # These were inline in the lite-tests job, byte copies of the build job's root / core / lite filters. The copies
 # stay a copy: CrossAppGuardCiGateTests.TheShardJobsFilters_AreByteForByteCopiesOfTheBuildJobs pins this file's

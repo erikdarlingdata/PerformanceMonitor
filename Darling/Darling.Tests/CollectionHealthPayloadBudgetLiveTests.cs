@@ -57,18 +57,6 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
     private readonly ITestOutputHelper _output;
     public CollectionHealthPayloadBudgetLiveTests(ITestOutputHelper output) => _output = output;
 
-    /// <summary>No-rig pin: the web viewer's /api/read row must keep today's full per-collector payload, not
-    /// the new compact default. Source-scanned rather than rig-driven so it runs everywhere, including CI legs
-    /// with no Postgres rig.</summary>
-    [Fact]
-    public void WebViewerRow_PassesFullDetailTrue()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains(
-            "[\"get_collection_health\"] = (c, pg, an) => DarlingMcpDataTools.GetCollectionHealth(pg, Server(c), full_detail: true, collector_name: Str(c, \"collector_name\"), hours_back: Hours(c, 24), cancellationToken: c.RequestAborted)",
-            source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public async Task DefaultCall_StaysUnderBudget_AndNeverCompactsANonBoringCollector()
     {

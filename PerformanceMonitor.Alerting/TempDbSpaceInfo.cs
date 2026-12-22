@@ -98,8 +98,8 @@ public class TempDbSpaceInfo
     /// to anything else, and a sort or hash spill reserves more than it fills and reserves it first. A used figure is
     /// not cheaply available: <c>dm_db_file_space_usage</c> has no used-pages column, and
     /// <c>dm_db_partition_stats.used_page_count</c> covers user objects only, missing internal objects and the version store.</para>
-    /// <para>The name is a label that must keep agreeing with the numerator. Every rendered label says "reserved",
-    /// and <c>TempDbReservedLabelProvenanceTests</c> fails when a label and the numerator disagree in either direction.</para>
+    /// <para>The name is a label that must keep agreeing with the numerator. Every rendered label says "reserved".
+    /// <c>TempDbReservedLabelProvenanceTests</c> holds this member's name to the numerator's basis.</para>
     /// </summary>
     public double ReservedPercent => CapacityMb > 0
         ? TotalReservedMb / CapacityMb * 100

@@ -44,7 +44,7 @@ namespace Darling.Tests;
 /// <c>INTERVAL '1' MINUTE</c> (<c>AT TIME ZONE</c> there needs the ICU extension). Darling reads
 /// <c>server_properties</c> directly because its store has no <c>v_</c> view, where Lite must read
 /// <c>v_server_properties</c> — its <c>v_</c> views union the live tables with archived Parquet, and
-/// <c>Lite.Tests.AnalysisDataSpanTests.AnalysisPipeline_NeverReadsAnArchivableTableRaw</c> positively
+/// <c>Lite.Tests.ArchivableTableBareReadSweepTests</c> positively
 /// REQUIRES the <c>v_</c> form under Lite's analysis tree. <c>QUALIFY</c>, <c>read_parquet</c>,
 /// <c>UNION ALL BY NAME</c>, <c>DISTINCT ON</c> and <c>any_value</c> are each available on one side only.
 /// This guard therefore asserts on the firing signature alone, which is dialect-free.</para>
