@@ -3234,7 +3234,7 @@ COPY (
                     catch (StoreFileNotDeletedException)
                     {
                         /* #12596: the database was not replaced, so the attempt is undone before this lock is released. */
-                        await _duckDb.TryUndoUnfinishedResetCoreAsync();
+                        await _duckDb.UndoResetAfterFailedDeleteCoreAsync();
                         throw;
                     }
                     storeWasReset = true;

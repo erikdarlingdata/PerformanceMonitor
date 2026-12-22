@@ -191,18 +191,32 @@ public partial class DuckDbInitializer
         }
     }
 
-    /* #12596: opens the sentinel when it is closed. Never throws: it runs on failure paths, where its own error must not
-       replace the one being handled. */
+    /* #12596: true while a reset that kept the database has not reopened the sentinel yet. The trim cycle reopens it. */
+    private volatile bool _sentinelLeftClosed;
+
+    /* #12596: opens the sentinel when it is closed, retrying a held file as the open does. Never throws: it runs on failure
+       paths, where its own error must not replace the one being handled. The caller holds the write lock. */
     private void TryReopenSentinel()
     {
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            if (_sentinel is null) ReopenSentinel();
+            try
+            {
+                if (_sentinel is null) ReopenSentinel();
+                break;
+            }
+            catch (Exception ex) when (IsTransientLockError(ex) && attempt < FileDeleteAttempts)
+            {
+                Thread.Sleep(FileDeleteRetryDelay);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Could not reopen the database yet; it is tried again. {Error}", ex.Message);
+                break;
+            }
         }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Could not reopen the database after a reset that did not replace it");
-        }
+
+        _sentinelLeftClosed = _sentinel is null;
     }
 
     /// <summary>

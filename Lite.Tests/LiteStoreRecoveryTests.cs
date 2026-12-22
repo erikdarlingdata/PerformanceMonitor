@@ -165,11 +165,15 @@ public sealed class LiteStoreRecoveryTests : IDisposable
         Assert.False(await Archive(duckDb).ArchiveAllAndResetAsync(TestContext.Current.CancellationToken));
 
         /* Still held here: the undo does not wait for the other process to let go. */
+        Assert.Empty(Directory.GetFiles(_archiveDir, "*.parquet"));
+        AssertNoResetLeftovers();
+
+        Release();
+        duckDb.RunMemoryTrimCycle();
+
         Assert.True(duckDb.SentinelOpenForTests);
         Assert.Equal(4, Count(duckDb, "deadlocks"));
         Assert.Equal(4, Count(duckDb, "v_deadlocks"));
-        Assert.Empty(Directory.GetFiles(_archiveDir, "*.parquet"));
-        AssertNoResetLeftovers();
     }
 
     [Theory]
@@ -286,10 +290,19 @@ public sealed class LiteStoreRecoveryTests : IDisposable
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "CREATE TABLE cut_probe AS SELECT i, CAST(random() AS VARCHAR) AS s FROM range(400000) r(i)";
-            command.ExecuteNonQuery();
-            command.CommandText = "CHECKPOINT";
-            command.ExecuteNonQuery();
+            /* The empty table is checkpointed first, so the catalog blocks sit at the start and a cut file still opens. */
+            foreach (var sql in new[]
+            {
+                "CREATE TABLE cut_probe (i BIGINT, s VARCHAR)",
+                "CHECKPOINT",
+                "INSERT INTO cut_probe SELECT i, CAST(random() AS VARCHAR) FROM range(400000) r(i)",
+                "CHECKPOINT",
+            })
+            {
+                command.CommandText = sql;
+                command.ExecuteNonQuery();
+            }
+
             command.CommandText = "SELECT total_blocks::BIGINT, block_size::BIGINT FROM pragma_database_size()";
             using var reader = command.ExecuteReader();
             Assert.True(reader.Read());
