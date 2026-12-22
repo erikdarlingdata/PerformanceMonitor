@@ -13,12 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Collapses a multi-run finding read into one entry per diagnostic chain for the MCP get_analysis_findings twins
-/// (#2000). The engine re-persists the same stories every analysis cycle, so a multi-hour read returns each chain dozens
-/// of times, each re-carrying the full advice prose. Grouping is by (story_path_hash, incident_id): the story hash is
-/// what muting keys on and the incident id separates episodes of the same chain. Each group keeps its latest occurrence
-/// as the representative (advice is frozen into StoryText at analysis time) plus occurrence stats, because severity moves
-/// within a group. This shapes the read only. The store keeps every occurrence and the viewer timelines are untouched.
+/// Collapses findings from many runs into one entry per chain for the MCP get_analysis_findings twins (#2000), since each cycle
+/// re-persists the same stories. Groups by (story_path_hash, incident_id): the hash is what muting keys on, the incident id
+/// separates episodes. The latest occurrence represents the group (advice is frozen in StoryText), with occurrence stats because
+/// severity moves. Shapes the read only: the store and viewer timelines keep every occurrence.
 /// </summary>
 public static class FindingOccurrences
 {

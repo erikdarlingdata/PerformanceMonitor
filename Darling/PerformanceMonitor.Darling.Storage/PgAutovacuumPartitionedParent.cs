@@ -9,12 +9,11 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V381 (#12135): partitioned parent tables in <c>collect.pg_autovacuum_stats</c>. Autovacuum never analyzes a partitioned parent, so its
-/// statistics stay at the last manual ANALYZE while the planner reads them. Three nullable columns: <c>is_partitioned_parent</c>,
-/// <c>parent_reltuples</c> (-1 when never analyzed) and <c>partition_live_tuples</c> (the sum of the leaf partitions' live tuples at the
-/// sample). NULL is what a row written before the rung, or on a server older than PostgreSQL 14, holds. A nullable ADD COLUMN with no
-/// default is catalog-only on a compressed hypertable. An older build reads a parent row as an ordinary table with no pending work and
-/// lists it in the autovacuum health read.
+/// V381 (#12135): partitioned parents in <c>collect.pg_autovacuum_stats</c>. Autovacuum never analyzes a partitioned parent, so its
+/// statistics stay at the last manual ANALYZE. Columns: <c>is_partitioned_parent</c>, <c>parent_reltuples</c> (-1 never analyzed),
+/// <c>partition_live_tuples</c> (leaf sum at the sample). NULL for rows before the rung or below PostgreSQL 14. A nullable ADD
+/// COLUMN with no default is catalog-only on a compressed hypertable. An older build lists a parent row in autovacuum health as an
+/// ordinary table.
 /// </summary>
 public static class PgAutovacuumPartitionedParent
 {

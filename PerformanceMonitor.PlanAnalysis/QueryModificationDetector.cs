@@ -18,11 +18,10 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Whether a query MODIFIES data, the safety gate on "Get Actual Plan" (which RE-EXECUTES the query and
-/// re-applies any writes). One implementation for Lite, the deprecated Dashboard and the Darling viewer.
-/// The plan XML's <c>StatementType</c> attribute is authoritative. When the XML is missing or unparseable a
-/// conservative text fallback marks the result <see cref="QueryModificationInfo.IsUncertain"/>, and an
-/// uncertain result ALWAYS reports <see cref="QueryModificationInfo.ModifiesData"/> = true (fail safe).
+/// Whether a query MODIFIES data: the safety gate on "Get Actual Plan", which RE-EXECUTES the query. Shared by Lite, the
+/// deprecated Dashboard and the Darling viewer. The plan XML's <c>StatementType</c> is authoritative. With no usable XML a
+/// text fallback marks <see cref="QueryModificationInfo.IsUncertain"/>, and uncertain ALWAYS reports
+/// <see cref="QueryModificationInfo.ModifiesData"/> = true (fail safe).
 /// </summary>
 public static partial class QueryModificationDetector
 {
@@ -254,12 +253,10 @@ public static partial class QueryModificationDetector
     private const char ConsentUnprintableMarker = (char)0x00B7;
 
     /// <summary>
-    /// The query text a confirmation shows, a DISPLAY copy only: the text that runs and the text the
-    /// modification check reads are the full original. The header gives the full length BEFORE the text,
-    /// each shown line starts with "| " so query text cannot pass for prompt wording, a run of blank lines
-    /// shows as one, control characters (tab excepted) and Unicode format characters (bidi controls,
-    /// zero-width characters) show as a middle dot, and at most <see cref="ConsentQueryTextLineLimit"/> lines
-    /// show. What is not shown is counted in "(N more characters not shown)".
+    /// The query text a confirmation shows, a DISPLAY copy only: what runs and what the modification check reads is the full original.
+    /// The header gives the full length before the text. Each line starts "| " so query text cannot pass for prompt wording. Blank
+    /// runs show as one line, control (tab excepted) and format characters (bidi, zero-width) as a middle dot, at most
+    /// <see cref="ConsentQueryTextLineLimit"/> lines. The rest is counted as not shown.
     /// </summary>
     public static string BuildConsentQueryText(string? queryText)
     {

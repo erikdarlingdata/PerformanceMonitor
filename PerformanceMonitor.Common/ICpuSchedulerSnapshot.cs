@@ -9,12 +9,9 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The read surface of a single <c>cpu_scheduler_stats</c> snapshot that <see cref="CpuSchedulerMetrics.BuildMetrics"/>
-/// and <see cref="CpuSchedulerMetrics.ClassifyCpuPressure"/> read off the latest row. Lite's <c>CpuSchedulerSnapshot</c>
-/// class and the Darling viewer's positional record both implement it. <c>collection_time</c> is absent because the
-/// projection never reads it.
-/// The two averaged/percentage columns are <see cref="double"/> here. Lite stores <c>double</c>, and the Darling record
-/// stores Postgres <c>NUMERIC</c> <c>decimal</c> and widens through an explicit interface implementation.
+/// The fields of one <c>cpu_scheduler_stats</c> row that <see cref="CpuSchedulerMetrics.BuildMetrics"/> and
+/// <see cref="CpuSchedulerMetrics.ClassifyCpuPressure"/> read. Lite's <c>CpuSchedulerSnapshot</c> and the Darling viewer's record
+/// both implement it. The averaged columns are <see cref="double"/>: Darling's record widens its PostgreSQL <c>decimal</c>.
 /// </summary>
 public interface ICpuSchedulerSnapshot
 {

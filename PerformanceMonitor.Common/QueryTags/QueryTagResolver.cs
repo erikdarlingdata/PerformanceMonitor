@@ -41,12 +41,11 @@ public sealed record QueryTagResolution(
 }
 
 /// <summary>
-/// Picks the one tag for one key on one server (#5979). Pure: no store, no I/O, no regular expressions. The Darling
-/// (#5985) and Lite (#5990) map builders both call it so the two stores tag a query the same way.
-/// <para>Precedence, first hit wins: hand hash assignment for this server, for every server, hand object assignment
-/// (this server's first), then the first enabled rule in (priority, id) order. Other servers' entries are skipped.</para>
-/// <para>A caller key matches only application, login, host, database, text and text_tag rules. An object key
-/// matches only object and database rules. A hash key matches every field.</para>
+/// Picks the one tag for one key on one server (#5979). Pure. Darling (#5985) and Lite (#5990) both call it, so they tag alike.
+/// <para>First hit wins: hand hash assignment (this server, then every server), hand object assignment (same order), then the
+/// first enabled rule in (priority, id) order. Other servers' entries are skipped.</para>
+/// <para>Caller keys match only application, login, host, database, text and text_tag rules. Object keys match only object and
+/// database rules. Hash keys match every field.</para>
 /// </summary>
 public static class QueryTagResolver
 {
@@ -71,11 +70,10 @@ public static class QueryTagResolver
 
     /// <param name="serverId">The server the sightings came from.</param>
     /// <param name="sightings">Every sighting of the one key on that server.</param>
-    /// <param name="assignments">The hand assignments (every server's; the resolver filters).</param>
-    /// <param name="rules">The rules (every server's; the resolver filters).</param>
-    /// <param name="tagIdsByName">Tag id by tag name, for <see cref="QueryTagRuleField.TextTag"/> rules, looked up
-    /// ignoring case. A name two entries share once case is ignored is ambiguous and matches no tag. The resolver
-    /// never throws for it.</param>
+    /// <param name="assignments">Every server's hand assignments, filtered here.</param>
+    /// <param name="rules">Every server's rules, filtered here.</param>
+    /// <param name="tagIdsByName">For <see cref="QueryTagRuleField.TextTag"/> rules, looked up ignoring case. Names that collide
+    /// once case is ignored match no tag, and never throw.</param>
     public static QueryTagResolution Resolve(
         int serverId,
         IReadOnlyList<QueryTagSighting> sightings,
@@ -86,10 +84,8 @@ public static class QueryTagResolver
 
     /// <summary>
     /// <see cref="Resolve(int, IReadOnlyList{QueryTagSighting}, IReadOnlyList{QueryTagHandAssignment}, IReadOnlyList{QueryTagRule}, IReadOnlyDictionary{string, long})"/>,
-    /// and which step of the walk hit (#9705). <paramref name="rank"/> counts every assignment and rule the walk
-    /// visits, matched or not, so it depends only on the server, assignments and rules. Ranks of two calls with the
-    /// same three compare: the lower wins when the sightings are resolved together. <see cref="int.MaxValue"/> when
-    /// nothing hit.
+    /// plus the step that hit (#9705). <paramref name="rank"/> counts every assignment and rule visited, so calls with the same
+    /// server, assignments and rules compare: lower wins when resolved together. <see cref="int.MaxValue"/> when nothing hit.
     /// </summary>
     public static QueryTagResolution Resolve(
         int serverId,

@@ -73,12 +73,11 @@ public static class DarlingFinOpsIndexAnalysisReader
     }
 
     /// <summary>
-    /// Each database's newest index snapshot for one server: rows stamped at that database's own max(collection_time).
-    /// An index absent from the newest snapshot was dropped and is not shown. A database that left collection scope keeps its last
-    /// snapshot (left over past <see cref="LeftOverAfter"/>, #7701).
-    /// The rows filter on the anchors' distinct instants (an InitPlan array) so TimescaleDB excludes at run time every chunk holding none of them.
-    /// Two rows for one index can share a collection_time, so the final ORDER BY ends in collection_id DESC to pick the newest write.
-    /// $1 server_id. Column order is the read contract for <see cref="ReadIndexObjectStatsRow"/>, collection_time last (ordinal 40).
+    /// Each database's newest index snapshot for one server (rows at that database's own max(collection_time)), so dropped indexes
+    /// vanish. A database out of collection scope keeps its last one, left over past <see cref="LeftOverAfter"/> (#7701). Filtering
+    /// on the anchors' instants (an InitPlan array) lets TimescaleDB exclude other chunks. Ties on collection_time go to the
+    /// highest collection_id. $1 server_id. Column order is the contract for <see cref="ReadIndexObjectStatsRow"/>, collection_time
+    /// last (ordinal 40).
     /// </summary>
     public const string IndexObjectStatsLatestSql = @"
 WITH anchor AS MATERIALIZED
@@ -253,11 +252,10 @@ LIMIT 1";
     };
 
     /// <summary>
-    /// Derives the analyzer options from the collected server facts, matching sp_IndexCleanup's runtime gates:
-    /// <c>@can_compress</c> = EngineEdition IN (3,5,8) OR (EngineEdition IN (2,4) AND ProductVersion major &gt;= 13), <c>@online</c> = EngineEdition IN (3,5,8).
-    /// The read, write and row minimums and dedupe-only match the proc's defaults (0 / off). The size minimum is 0.01 GB (#7706).
-    /// Uptime days compares the server-local <c>sqlserver_start_time</c> to the viewer's local now, as the proc's <c>DATEDIFF(DAY, sqlserver_start_time, SYSDATETIME())</c> does.
-    /// With no server_properties row, compression is assumed available and ONLINE is off.
+    /// Analyzer options matching sp_IndexCleanup's gates: <c>@can_compress</c> = EngineEdition IN (3,5,8) OR (IN (2,4) AND major
+    /// &gt;= 13), <c>@online</c> = IN (3,5,8). Read, write and row minimums and dedupe-only match the proc's defaults (0 / off), size
+    /// minimum 0.01 GB (#7706). Uptime compares server-local <c>sqlserver_start_time</c> to the viewer's local now, like the proc's
+    /// <c>DATEDIFF(DAY, ..., SYSDATETIME())</c>. No server_properties row: compression assumed available, ONLINE off.
     /// </summary>
     public static IndexCleanupOptions DeriveIndexCleanupOptions(
         int? engineEdition,

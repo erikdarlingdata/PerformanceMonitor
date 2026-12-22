@@ -55,12 +55,11 @@ public static class MigrationObjectAction
 }
 
 /// <summary>
-/// The store's own objects at one moment, read from the catalog (#9438), so the runner can diff before and after a rung.
-/// A diff and not an event trigger: <c>CREATE EVENT TRIGGER</c> needs a superuser, which a managed cloud store's migration role is not.
-///
-/// <para>Covers the <c>collect</c> and <c>config</c> schemas only: tables, views, columns, indexes, constraints, functions, procedures and, with
-/// TimescaleDB, hypertables and their policies. Chunks and <c>_timescaledb_*</c> internals are never read.
-/// A column or index of a table the same rung created or dropped is not listed: the table row says it.</para>
+/// The store's own objects read from the catalog (#9438), so the runner can diff around a rung. A diff, not an event trigger:
+/// <c>CREATE EVENT TRIGGER</c> needs a superuser, which a managed cloud migration role is not.
+/// <para><c>collect</c> and <c>config</c> only: tables, views, columns, indexes, constraints, functions, procedures and, with
+/// TimescaleDB, hypertables and policies. Never chunks or <c>_timescaledb_*</c>. A column or index of a table the rung created
+/// or dropped is not listed.</para>
 /// </summary>
 public sealed class MigrationCatalogSnapshot
 {

@@ -15,13 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #4938, #4999: the limit on how many detached daily runs go at once, with a cap that can move while runs hold
-/// permits. A <see cref="SemaphoreSlim"/> cannot be resized, and the cap derives from the store's connection
-/// pool and the sweep width (<see cref="DarlingWorker.DailyRunCapFor"/>), which an operator can change at runtime.
-///
-/// <para>Widening hands the new permits to waiting runs, oldest first. Narrowing never takes a permit back from a
-/// run that holds one, and no run starts until fewer than the new cap are going. A cancelled waiter leaves the queue
-/// and takes no permit.</para>
+/// #4938, #4999: caps concurrent detached daily runs, with a cap that moves while permits are held (a <see cref="SemaphoreSlim"/>
+/// cannot resize). The cap comes from the store's pool and sweep width (<see cref="DarlingWorker.DailyRunCapFor"/>), which change
+/// at runtime.
+/// <para>Widening serves waiters oldest first. Narrowing never takes a held permit back, and no run starts until fewer than the
+/// new cap are going. A cancelled waiter leaves the queue without a permit.</para>
 /// </summary>
 internal sealed class DailyRunLimiter
 {
