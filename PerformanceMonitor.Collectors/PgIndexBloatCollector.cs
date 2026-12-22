@@ -206,7 +206,7 @@ agg AS (
     FROM idx AS i
     CROSS JOIN params AS p
     LEFT JOIN keycols AS k ON k.index_oid = i.index_oid
-    /* A column aligns to its own type's alignment. Only the whole tuple is padded to maxalign. */
+    " + /* A column aligns to its own type's alignment. Only the whole tuple is padded to maxalign. */ $@"
     CROSS JOIN LATERAL
     (
         SELECT a.bytes AS align_bytes, CEIL(COALESCE(k.avg_width, 0)::numeric / a.bytes) * a.bytes AS aligned_width
@@ -227,8 +227,8 @@ calc AS (
            END)::numeric                               AS est_tuple_bytes,
         ((a.bs - 24 - 16) * a.fillfactor / 100.0)::numeric AS usable_page_bytes
     FROM agg AS a
-    /* Columns of different alignments: the padding before each one depends on where the one before it ended, so (int, bigint, int)
-       holds 20 bytes and not 16. Columns of one alignment need no walk. */
+    " + /* Columns of different alignments: the padding before each one depends on where the one before it ended, so
+           (int, bigint, int) holds 20 bytes and not 16. Columns of one alignment need no walk. */ $@"
     CROSS JOIN LATERAL
     (
         WITH RECURSIVE walk AS (
