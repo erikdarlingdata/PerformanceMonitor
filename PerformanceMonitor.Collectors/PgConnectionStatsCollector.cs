@@ -63,7 +63,8 @@ public sealed class PgConnectionStatsCollector : PostgresCollectorDefinitionBase
 
         /* A login without pg_read_all_stats sees '<insufficient privilege>' as the query text of another login's session, with its state,
            backend_type and client_addr null. That literal is the tell, since a null state alone can happen to a visible session.
-           The second half of the WHERE keeps those hidden sessions: a background process has no database and user pair. */
+           The second half of the WHERE keeps those hidden sessions. Most background processes have no database and user pair, but parallel
+           workers and logical replication processes do, and with backend_type null nothing tells them from a client: they are counted too. */
         return @"
 WITH activity AS
 (
