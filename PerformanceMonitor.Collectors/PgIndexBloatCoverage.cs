@@ -122,22 +122,16 @@ public enum PgIndexBloatCoverageArm
     FullyTrusted,
 
     /// <summary>
-    /// The read returned rows and the evidence window holds no candidate index, so the two describe different populations and neither a coverage ratio
-    /// nor an emptiness verdict can be claimed.
-    ///
-    /// <para>The spans differ: evidence is a fixed <see cref="PgIndexBloatCoverage.EvidenceHoursDescription"/> lookback while the rows cover the caller's
-    /// window (default seven days). A dropped index, a removed database or a collector that has errored longer than the window leaves rows with no candidate.
-    /// Without this arm that took <see cref="NoCandidates"/> and printed "nothing to do" beside a non-empty result.</para>
+    /// The read returned rows but the evidence window has no candidate index, so no coverage ratio or emptiness verdict can be
+    /// claimed: the fixed evidence lookback differs from the caller's window (a dropped index, a long-errored collector).
     /// </summary>
     EvidenceStale,
 }
 
 /// <summary>
-/// One <see cref="PgIndexBloatCoverageArm"/>, the population figures it was decided from, the verdict sentence and the suppression breakdown as one value,
-/// so no surface prints the arm without its figures.
-///
-/// <para><see cref="Census"/> and <see cref="Cause"/> are separate on purpose. The census is the figures, in one shape for every arm. The cause is the
-/// verdict with no figures. A guard that the arms are distinguishable must compare the CAUSE, since the composed message always differs on the figures.</para>
+/// The arm, its population figures, the verdict sentence and the suppression breakdown as one value, so no surface prints
+/// the arm without its figures. <see cref="Census"/> is the figures and <see cref="Cause"/> the verdict without them, so a
+/// test telling arms apart must compare the cause.
 /// </summary>
 /// <param name="Suppressed">The buckets, ranked BY BYTES descending, so the MCP payload and the WPF note rank them identically.</param>
 public readonly record struct PgIndexBloatCoverageVerdict(
@@ -157,19 +151,11 @@ public readonly record struct PgIndexBloatCoverageVerdict(
 }
 
 /// <summary>
-/// What share of a server's index footprint <c>get_pg_index_bloat</c> has an answer for, and the one sentence that says so (#3278).
-///
-/// <para>The reader sorts rows carrying a reason FIRST, because an index too large or too odd to model is the likeliest big win. So any <c>LIMIT</c> smaller
-/// than the suppressed population returns 100% suppressed rows, structurally, and raising the limit does not fix it. Several readers misread that surface.</para>
-///
-/// <para>Bytes are mandatory. By rows the never-analyzed bucket is among the largest, but by footprint it is the smallest, while the partial bucket is the reverse.
-/// A census of counts alone points an operator at the bucket that cannot matter (#3278).</para>
-///
-/// <para><c>skipped_reason IS NULL</c> is the only trust predicate and no column name says so. <c>est_tuple_bytes</c> is populated on every suppressed row
-/// while <c>est_bloat_pct</c> is populated on none, so a reader who filters on the intermediate gets every row and believes coverage is complete.</para>
-///
-/// <para>Pure policy, no clock and no I/O, as <c>PgColumnStatsCoverage</c> is, so arm selection can be asserted without a store and one classifier serves
-/// the MCP tool and the WPF panel.</para>
+/// What share of a server's index footprint <c>get_pg_index_bloat</c> can answer for (#3278). The reader sorts rows with a
+/// reason first, so a <c>LIMIT</c> below the suppressed population returns only suppressed rows. Bytes are mandatory,
+/// because row counts and footprint rank the buckets differently.
+/// <para><c>skipped_reason IS NULL</c> is the only trust predicate: <c>est_tuple_bytes</c> is filled on suppressed rows too.</para>
+/// <para>Pure policy, so arm selection is testable without a store and the MCP tool and WPF panel share it.</para>
 /// </summary>
 public static class PgIndexBloatCoverage
 {
@@ -186,14 +172,9 @@ public static class PgIndexBloatCoverage
     public const string NotApplicable = "not applicable";
 
     /// <summary>
-    /// How far back the population figures are measured. The store reader applies this rather than holding a copy, because the figure appears in
-    /// operator-facing text.
-    ///
-    /// <para>Two of the collector's own cadences, not one. <c>pg_index_bloat</c> runs every 1440 minutes, so a one-cadence lookback straddles zero or one run
-    /// and any jitter or single failed cycle (the 300-second command deadline stores nothing) would produce <see cref="PgIndexBloatCoverageArm.Undetermined"/>
-    /// on a server holding a week of evidence. Two cadences survive one lost cycle.</para>
-    ///
-    /// <para>It is not the caller's window: see the store reader's <c>EvidenceStart</c> and <see cref="PgIndexBloatCoverageArm.EvidenceStale"/>.</para>
+    /// How far back the population figures are measured, applied by the store reader because it appears in operator text.
+    /// Two of the collector's cadences, so one lost cycle does not give <see cref="PgIndexBloatCoverageArm.Undetermined"/>.
+    /// Not the caller's window (<see cref="PgIndexBloatCoverageArm.EvidenceStale"/>).
     /// </summary>
     public const int EvidenceHours = 48;
 
@@ -296,24 +277,20 @@ public static class PgIndexBloatCoverage
         };
 
     /// <summary>
-    /// The arm this server's coverage falls in, the population figures it was decided from, and the sentence for it.
-    ///
-    /// <para>The candidate total is DERIVED from the parts, because <c>skipped_reason IS NULL</c> partitions the population exhaustively and a separately queried
-    /// total could only disagree with the breakdown printed to explain it.</para>
-    ///
-    /// <para>Order is load-bearing. <paramref name="evidenceCollectorRan"/> is asked FIRST, since every other arm infers from figures that mean nothing until the
-    /// collector has run, and asking later lets an absent collector answer <see cref="PgIndexBloatCoverageArm.NoCandidates"/>. Then the candidate count, then the arms
-    /// that need the trusted tally.</para>
+    /// The coverage arm, its figures and sentence. The candidate total is derived from the parts, since
+    /// <c>skipped_reason IS NULL</c> partitions the population. Order matters: <paramref name="evidenceCollectorRan"/> first,
+    /// else an absent collector answers <see cref="PgIndexBloatCoverageArm.NoCandidates"/>, then the candidate count, then the
+    /// trusted tally.
     /// </summary>
     /// <param name="evidenceCollectorRan">
-    /// Whether <c>pg_index_bloat</c> recorded a SUCCEEDING run for this server in the evidence window. A run that hit its command deadline stores nothing
-    /// but still writes a log row, so an unfiltered probe would answer <see cref="PgIndexBloatCoverageArm.NoCandidates"/> for a collector that is timing out.
+    /// Whether <c>pg_index_bloat</c> recorded a SUCCEEDING run in the evidence window. A timed-out run stores nothing but still
+    /// writes a log row.
     /// </param>
     /// <param name="estimated">Candidates whose latest row in the window carries a statistics estimate.</param>
-    /// <param name="exactlyMeasured">Candidates whose latest row is an older <c>pgstatindex</c> measurement still inside retention. Separate from
-    /// <paramref name="estimated"/> because the two differ in how far the number can be trusted.</param>
-    /// <param name="suppressed">One bucket per distinct stored reason. Merged by key and ranked by bytes here so two surfaces cannot rank them two ways.</param>
-    /// <param name="returnedRows">Rows the caller's read returned, over the caller's window and limit, so it is never divided into a population figure.</param>
+    /// <param name="exactlyMeasured">Candidates whose latest row is an older <c>pgstatindex</c> measurement still in retention,
+    /// separate from <paramref name="estimated"/> as the two differ in trust.</param>
+    /// <param name="suppressed">One bucket per distinct stored reason, merged by key and ranked by bytes here.</param>
+    /// <param name="returnedRows">Rows the caller's read returned, never divided into a population figure.</param>
     public static PgIndexBloatCoverageVerdict Classify(
         bool evidenceCollectorRan,
         PgIndexBloatTally estimated,

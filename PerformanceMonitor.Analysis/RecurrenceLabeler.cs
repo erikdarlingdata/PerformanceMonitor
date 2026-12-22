@@ -15,26 +15,19 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// One prior persisted occurrence of a diagnostic chain, as the finding stores return it for <see cref="RecurrenceLabeler"/>,
-/// collapsed to one row per (chain, root key, local hour bucket) because the engine re-persists the same story every cycle
-/// (<see cref="FindingOccurrences"/>). <see cref="LocalBucket"/> is the persisted <c>analysis_time</c> shifted onto the target's
-/// clock and truncated to the hour, so its Hour, DayOfWeek and Date are the slot. Its Kind is Unspecified on purpose: it is not
-/// UTC. <see cref="StoryText"/> is carried only for <c>RUNNING_JOBS</c>-rooted rows and is null otherwise, since a prior week's
-/// job name survives only in the frozen job card (<see cref="Fact.ObjectName"/> is not a finding-row column).
-/// <see cref="ChainFiredHours"/> (#7450) is the distinct hours of the read window the chain has a saved row in and
-/// <see cref="ChainSpanHours"/> the hours from its first to its last saved row, both ends counted. Both are the same for every
-/// row of one chain, and 0 when the store did not say.
+/// One prior persisted occurrence of a diagnostic chain, one row per (chain, root key, local hour bucket) since the engine re-persists
+/// the same story every cycle (<see cref="FindingOccurrences"/>). <see cref="LocalBucket"/> is <c>analysis_time</c> on the target's
+/// clock, truncated to the hour, Kind Unspecified on purpose. <see cref="StoryText"/> is only for <c>RUNNING_JOBS</c> rows, since the
+/// job name survives only in the frozen card. <see cref="ChainFiredHours"/> and <see cref="ChainSpanHours"/> (#7450) are per chain,
+/// 0 when the store did not say.
 /// </summary>
 public sealed record PriorOccurrence(string StoryPathHash, string RootFactKey, DateTime LocalBucket, string? StoryText, int ChainFiredHours = 0, int ChainSpanHours = 0);
 
 /// <summary>
-/// What one finding-store read of the prior weeks returns to <see cref="RecurrenceLabeler.Label"/>.
-/// <see cref="UtcOffsetMinutes"/> is the target's offset from <c>server_properties.utc_offset_minutes</c>, or null when the store
-/// has none (the on-load collector has not run, or a PostgreSQL target). Null means every
-/// <see cref="PriorOccurrence.LocalBucket"/> is UTC, and the labeler says so in its sentence.
-/// <para><see cref="ReferenceLocal"/> is the pass's reference instant on the target's clock, from the same
-/// <c>LocalClockWindow</c> that shifted every LocalBucket (#4737), so both sit on one offset. Kind Unspecified. The labeler does
-/// no offset arithmetic of its own.</para>
+/// What one finding-store read of the prior weeks returns to <see cref="RecurrenceLabeler.Label"/>. A null
+/// <see cref="UtcOffsetMinutes"/> (from <c>server_properties.utc_offset_minutes</c>) means every <see cref="PriorOccurrence.LocalBucket"/>
+/// is UTC, and the labeler says so. <see cref="ReferenceLocal"/> is the reference instant on the target's clock from the same
+/// <c>LocalClockWindow</c> (#4737), so both share one offset. The labeler does no offset arithmetic.
 /// </summary>
 public sealed record PriorOccurrenceRead(int? UtcOffsetMinutes, DateTime ReferenceLocal, IReadOnlyList<PriorOccurrence> Occurrences)
 {
@@ -55,40 +48,20 @@ public sealed record RecurrenceLabel(int? RecurrenceWeeks, bool MaintenanceWindo
 }
 
 /// <summary>
-/// Labels, and only labels, the stories of one analysis pass whose diagnostic chain keeps a weekly schedule (#3653 item 3).
-/// Two labels, each one sentence appended to the story's frozen advice plus a few metadata keys. Neither touches
-/// <see cref="AnalysisStory.Severity"/>: a weekly problem is still a problem, so the label is not a discount (#3538 A9 proposed
-/// scoring and was ruled out). A test pins a labelled story's Severity byte-identical to the unlabelled one.
-///
-/// <para><b>Recurring at this hour.</b> The chain is <see cref="AnalysisStory.StoryPathHash"/>. The slot is the hour x weekday
-/// of the pass's reference instant (the window's end) on the target's clock: UTC plus <c>server_properties.utc_offset_minutes</c>
-/// when the store carries it, else UTC with the sentence saying so. Where the target reports a zone id (SQL Server 2022 and
-/// later, Azure SQL) each row is shifted by the offset in force at its own <c>analysis_time</c> (#4737), else the one reported
-/// offset applies to every row. "Fired in week W's slot" is at least one persisted row for the chain whose shifted
-/// <c>analysis_time</c> falls in that slot W weeks back. The store collapses per-cycle duplication
-/// (<see cref="FindingOccurrences"/>). The label needs <see cref="MinimumConsecutiveWeeks"/> consecutive weeks counting this
-/// one, and a gap resets the run. The read spans <see cref="LookbackDays"/>, so the stated count tops out at four: a floor,
-/// not a measurement.</para>
-///
-/// <para><b>Maintenance window moved.</b> A weekly Agent job that slides (Thursday 02:00 last week, Tuesday 03:00 this week)
-/// defeats the recurrence label by construction. When this pass carries the fired job by name (#3632, #3709, #3693), and last
-/// week's persisted <c>RUNNING_JOBS</c>-rooted card names the same job in a different slot and not in this one, every story this
-/// pass ties to the job (its path carries <c>RUNNING_JOBS</c>, or its frozen text carries <see cref="JobLinkMarker"/>) gets one
-/// sentence naming the job and both slots. Last week only: a job that moved twice is two moves, each said in its own week. The
-/// prior name is read off the frozen job card (<see cref="TryReadJobName"/>) because the finding row has no object-name
-/// column, so a row with no job name labels nothing.</para>
-///
-/// <para><b>Where it runs.</b> After <c>FactAdvice.PopulateStoryText</c>, <c>InferenceEngine.ClusterIntoIncidents</c> /
-/// <c>IncidentId.StampClusters</c> and <c>AnomalyIncidentReconciler.Reconcile</c>, and before the finding store copies
-/// StoryText onto the persisted finding, so every card, email and MCP read renders the sentence (read back with
-/// <see cref="FactAdvice.TryReadStoryText"/>, re-frozen with <see cref="FactAdvice.SerializeForStoryText"/>). It is its own step
-/// because it needs a store read the story pipeline lacks, the prior weeks, one statement per pass
-/// (<c>PgFindingStore.GetPriorOccurrencesAsync</c> / Lite <c>FindingStore.GetPriorOccurrencesAsync</c>). The class is pure over
-/// the result. A store that could not read returns <see cref="PriorOccurrenceRead.Empty"/> and the pass labels nothing.</para>
-///
-/// <para>Metadata rides on <see cref="AnalysisStory.RootFactMetadata"/> as a copy of the dictionary, because the engine hands
-/// the story the root fact's own dictionary by reference. Only the sentence is persisted, and the MCP twins recover the flag
-/// with <see cref="TryReadLabel"/>.</para>
+/// Labels, and only labels, the stories of one pass whose chain keeps a weekly schedule (#3653). Each label is a sentence appended to
+/// the frozen advice plus metadata. <see cref="AnalysisStory.Severity"/> is never touched (#3538, a test pins it).
+/// <para><b>Recurring at this hour.</b> The chain is <see cref="AnalysisStory.StoryPathHash"/> and the slot the hour x weekday of the
+/// reference instant on the target's clock (UTC, and said so, without an offset). Where the target reports a zone id each row shifts by
+/// the offset in force at its own <c>analysis_time</c> (#4737). Needs <see cref="MinimumConsecutiveWeeks"/> consecutive weeks with no
+/// gap. The read spans <see cref="LookbackDays"/>, so the count is a floor.</para>
+/// <para><b>Maintenance window moved.</b> A sliding weekly job defeats the recurrence label. When this pass names a fired job and last
+/// week's <c>RUNNING_JOBS</c> card names it in another slot and not this one, every story tied to it (<see cref="JobLinkMarker"/>) says
+/// so. Last week only. A row with no job name labels nothing (<see cref="TryReadJobName"/>).</para>
+/// <para><b>Order.</b> Runs after <c>FactAdvice.PopulateStoryText</c>, <c>InferenceEngine.ClusterIntoIncidents</c> and
+/// <c>AnomalyIncidentReconciler.Reconcile</c>, and before the finding store copies StoryText. It needs its own store read
+/// (<c>GetPriorOccurrencesAsync</c>). A failed read returns <see cref="PriorOccurrenceRead.Empty"/> and labels nothing.</para>
+/// <para>Metadata goes on a COPY of <see cref="AnalysisStory.RootFactMetadata"/>, which is the root fact's own dictionary by reference.
+/// MCP twins recover the flag with <see cref="TryReadLabel"/>.</para>
 /// </summary>
 public static class RecurrenceLabeler
 {
@@ -160,13 +133,10 @@ public static class RecurrenceLabeler
         referenceUtc.AddDays(-LookbackDays).AddHours(-1);
 
     /// <summary>
-    /// Labels this pass's <paramref name="stories"/> from the prior weeks the store read. Mutates only
-    /// <see cref="AnalysisStory.StoryText"/> and <see cref="AnalysisStory.RootFactMetadata"/> (replaced with a copy) on the stories it
-    /// labels, never <see cref="AnalysisStory.Severity"/>. Absolution stories and stories at severity 0 are skipped because the
-    /// stores drop them before they become findings. <paramref name="facts"/> is the run's full scored fact list, read only for the
-    /// fired <c>RUNNING_JOBS</c> fact's <see cref="Fact.ObjectName"/> (the #3709 predicate: base severity above zero), and null
-    /// skips only the moved-window arm. The reference instant (<c>AnalysisContext.TimeRangeEnd</c>) arrives on the target's clock as
-    /// <see cref="PriorOccurrenceRead.ReferenceLocal"/>. A null or empty <paramref name="prior"/> labels nothing.
+    /// Labels this pass's <paramref name="stories"/> from the prior weeks. Mutates only <see cref="AnalysisStory.StoryText"/> and
+    /// <see cref="AnalysisStory.RootFactMetadata"/> (a copy), never <see cref="AnalysisStory.Severity"/>. Absolution and severity-0 stories
+    /// are skipped, since stores drop them. <paramref name="facts"/> is read only for the fired <c>RUNNING_JOBS</c> fact's
+    /// <see cref="Fact.ObjectName"/>, and null skips the moved-window arm. A null or empty <paramref name="prior"/> labels nothing.
     /// </summary>
     public static void Label(
         IReadOnlyList<AnalysisStory> stories,

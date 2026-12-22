@@ -14,28 +14,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The per-collection totals of <c>collect.procedure_stats</c> (#5638, V176): one row per (server, collection, database)
-/// holding what the raw procedure duration trend sums from every row of that collection (560 to 1,060 rows per server, #5463).
-/// The collector writes them in the rows' transaction (<see cref="ProcedureStatsTotalsWriter"/>) and the trend
-/// (<c>DurationTrendRouting.BuildBucketedRawTrendSql</c>) reads them instead. This class is the table, the upsert and the
-/// retention predicate.
-///
-/// <para>Grain <c>(server_id, collection_time, database_name)</c>, per database because the Viewer's database filter sums only
-/// the chosen databases. Each measure is the aggregate the trend's CTE takes over the same rows with the same types:
-/// <c>total_elapsed_time</c> = SUM(delta_elapsed_time), <c>total_execution_count</c> = SUM(delta_execution_count),
-/// <c>row_count</c> = COUNT(*) (the filtered trend's <c>matched_rows</c>), <c>max_sample_interval_seconds</c> =
-/// MAX(sample_interval_seconds). The sums and the max are NULL when every value is NULL, so the three-state interval contract
-/// (#3540: 0 = restart, NULL = unknown, positive = measured) reads the same from here.</para>
-///
-/// <para><c>procedure_stats.database_name</c> is nullable, so the key is a unique index <c>NULLS NOT DISTINCT</c> (as V170,
-/// PostgreSQL 15 is the floor): the NULL database is one group, as GROUP BY makes it, and the writer's conflict target matches
-/// the index.</para>
-///
-/// <para>No backfill: a collection written before the rung has no totals row, and the read keeps reading the rows for it
-/// (stitched at the server's floor, <c>MIN(collection_time)</c> of this table).</para>
-///
-/// <para>A plain table on both store kinds, not a collector (absent from <c>CollectorCatalog.All</c>) and not a hypertable.
-/// Retention is <see cref="PrunePredicate"/>.</para>
+/// Per-collection totals of <c>collect.procedure_stats</c> (#5638, V176, #5463), one row per (server, collection,
+/// database), written in the rows' transaction and read by <c>DurationTrendRouting.BuildBucketedRawTrendSql</c>. Per
+/// database because the Viewer's database filter sums only the chosen ones. The sums and max are NULL when every value is
+/// NULL, keeping the three-state interval contract (#3540: 0 = restart, NULL = unknown, positive = measured).
+/// <para><c>database_name</c> is nullable, so the key is a unique index <c>NULLS NOT DISTINCT</c> (PostgreSQL 15 is the
+/// floor) and the writer's conflict target matches it.</para>
+/// <para>No backfill: a collection without a totals row is read from the rows, stitched at the server's floor. A plain
+/// table, not a collector and not a hypertable. Retention is <see cref="PrunePredicate"/>.</para>
 /// </summary>
 public static class ProcedureStatsTotals
 {
@@ -68,19 +54,13 @@ CREATE INDEX IF NOT EXISTS ix_procedure_stats_totals_time ON collect.procedure_s
 """;
 
     /// <summary>
-    /// Writes the totals of one collection: <c>$1</c> the server id, <c>$2</c> the collection's <c>collection_time</c> (naive UTC
-    /// <c>timestamp</c>). It READS BACK the rows the store holds for that collection and upserts one row per database, so it is
-    /// idempotent when a collection spans several batches or a batch is attempted again. The sums are cast to <c>bigint</c> (SUM of
-    /// a bigint is numeric). Run it on the COPY's transaction after the COPY and before the commit.
-    ///
-    /// <para>Only a changed row is written. The filter sits in the SELECT that feeds the INSERT, because a <c>WHERE</c> on
-    /// <c>DO UPDATE</c> still locks and WAL-logs the row it skips. <see cref="GapFillSql"/> carries the same filter. The conflict arm
-    /// stays for a concurrent writer. The row count is the rows written, not the databases computed.</para>
-    ///
-    /// <para>Limited to the batch's databases (#5706): <c>$3</c> is the <c>text[]</c> of non-NULL database names the batch wrote and
-    /// <c>$4</c> says whether it wrote a NULL database. A NULL <c>$3</c> reads the whole collection. On Azure SQL Database the
-    /// collector writes one batch per database at one <c>collection_time</c>, and a whole-collection read-back in each grew with the
-    /// square of the database count. The NULL database matches only through <c>$4</c>, as <c>= ANY</c> never matches a NULL.</para>
+    /// Writes the totals of one collection: <c>$1</c> server id, <c>$2</c> <c>collection_time</c> (naive UTC). Run it on the
+    /// COPY's transaction after the COPY and before the commit. It reads the stored rows back, so it is idempotent across
+    /// batches and retries. SUM of a bigint is numeric, hence the casts.
+    /// <para>Only a changed row is written: the filter is in the SELECT, because a <c>WHERE</c> on <c>DO UPDATE</c> still locks
+    /// and WAL-logs the skipped row (<see cref="GapFillSql"/> does the same). The conflict arm stays for a concurrent writer.</para>
+    /// <para>Limited to the batch's databases (#5706): <c>$3</c> is the non-NULL names (NULL reads the whole collection), and
+    /// <c>$4</c> says whether it wrote a NULL database, as <c>= ANY</c> never matches NULL.</para>
     /// </summary>
     public const string UpsertSql = """
 WITH agg AS
@@ -131,12 +111,10 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
 """;
 
     /// <summary>
-    /// The gap probe, run on the COPY's transaction before the rest of the gap fill (#5706): <c>$1</c> the server id, <c>$2</c> the
-    /// batch's <c>collection_time</c>. One row: the connection's <c>statement_timeout</c> (to restore), the anchor (the server's newest
-    /// totals row at or before the batch), and whether a <c>procedure_stats</c> row exists strictly between anchor and batch. The
-    /// <c>EXISTS</c> stops at its first row, so the normal batch pays this one statement. The anchor is <c>&lt;= $2</c>: on Azure SQL
-    /// Database every per-database batch of a cycle shares one <c>collection_time</c>, so a batch whose gap fill failed has still
-    /// committed a totals row at that time, and the next batch must see it as its anchor instead of trying the same gap again.
+    /// The gap probe, run on the COPY's transaction before the gap fill (#5706): <c>$1</c> server id, <c>$2</c>
+    /// <c>collection_time</c>. Returns <c>statement_timeout</c>, the anchor (newest totals row at or before the batch) and
+    /// whether raw rows exist between them. The anchor is <c>&lt;= $2</c> because Azure SQL Database batches share one
+    /// <c>collection_time</c>, and a batch whose gap fill failed has still committed a totals row there.
     /// </summary>
     public const string GapProbeSql = """
 SELECT
@@ -161,13 +139,10 @@ FROM
 """;
 
     /// <summary>
-    /// Totals the collections a pre-V176 binary wrote after the floor (#5706): <c>$1</c> the server id, <c>$2</c> the batch's
-    /// <c>collection_time</c>, <c>$3</c> the anchor <see cref="GapProbeSql"/> read. <c>PgMigrations</c> lets an older binary write to
-    /// a V176 store (a rollback), and the raw trend reads <c>procedure_stats</c> only below the server's floor, so a collection with
-    /// rows and no totals above the floor would vanish from the trend. This totals every collection with rows strictly after the
-    /// anchor and strictly before the batch, and the writer runs it only when the probe found one. The anchor is a parameter, not a
-    /// subquery, so both bounds are constants at plan time and TimescaleDB excludes every chunk outside <c>(anchor, batch)</c>,
-    /// compressed ones included. Same upsert target and recompute as <see cref="UpsertSql"/>.
+    /// Totals the collections an older binary wrote after the floor (#5706, a rollback <c>PgMigrations</c> allows), which the
+    /// raw trend would otherwise miss: <c>$1</c> server id, <c>$2</c> <c>collection_time</c>, <c>$3</c> the
+    /// <see cref="GapProbeSql"/> anchor, covering rows strictly between them. The anchor is a parameter so both bounds are
+    /// plan-time constants and TimescaleDB excludes the other chunks. Same upsert as <see cref="UpsertSql"/>.
     /// </summary>
     public const string GapFillSql = """
 WITH agg AS
@@ -218,24 +193,18 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
 """;
 
     /// <summary>
-    /// The extra predicate of the retention sweep's one-day-slice DELETE (<c>DarlingRetention.TimeSlicedDeleteSql</c>; <c>$1</c> the
-    /// cutoff, <c>$2</c> the raw floor): a totals row is never purged before the <c>procedure_stats</c> rows of the same age.
-    /// TimescaleDB raw chunks leave through a gated purge that can hold them past the horizon, so the predicate also keeps every
-    /// totals row at or after the oldest raw row. With no raw rows left the floor is NULL and the cutoff alone decides.
-    ///
-    /// <para>The floor is a parameter measured once by <see cref="MeasureRawFloorAsync"/> (#1815, #5706). An inline
-    /// <c>(SELECT min(collection_time) ...)</c> is expanded three times by the slice statement, which is three unbounded scans per
-    /// DELETE, and on compressed chunks (no btree) the probe that timed out in the field for the digest floor.</para>
+    /// The extra predicate of the retention sweep's slice DELETE (<c>DarlingRetention.TimeSlicedDeleteSql</c>; <c>$1</c> cutoff,
+    /// <c>$2</c> raw floor): a totals row is never purged before the raw rows of the same age, which chunk retention can hold
+    /// past the horizon. A NULL floor leaves the cutoff alone to decide.
+    /// <para>The floor is measured once by <see cref="MeasureRawFloorAsync"/> (#1815, #5706): an inline <c>min()</c> subquery
+    /// is expanded three times by the slice statement and times out on compressed chunks.</para>
     /// </summary>
     public const string PrunePredicate = "collection_time < COALESCE($2::timestamp, $1)";
 
     /// <summary>
-    /// The plain-store floor (#5706): the oldest <c>procedure_stats</c> row of any server that has totals rows, as the minimum over
-    /// those servers of each server's own <c>ORDER BY collection_time LIMIT 1</c>. The time index is <c>(server_id,
-    /// collection_time)</c> and nothing leads with <c>collection_time</c> but two partial indexes, so a global
-    /// <c>min(collection_time)</c> scans the whole table or index. The servers come from a loose index scan of the totals key (one
-    /// index descent per server), so the statement never scans. A server without totals rows is left out: it has no totals to
-    /// protect. The minimum is never later than any one server's floor, so the guard can only keep more totals.
+    /// The plain-store floor (#5706): the oldest <c>procedure_stats</c> row over the servers that have totals rows. A global
+    /// <c>min(collection_time)</c> would scan the table, so servers come from a loose index scan of the totals key and each is
+    /// read by <c>(server_id, collection_time)</c>. The result is never later than any server's floor, so it only keeps more.
     /// </summary>
     public const string PlainRawFloorSql = """
 WITH RECURSIVE servers AS

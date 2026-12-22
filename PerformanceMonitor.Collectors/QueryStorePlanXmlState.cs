@@ -10,13 +10,9 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Per-database sizing for the plan-XML fetch (#2312, #2322): how many plans one pass hands
-/// <see cref="QueryStoreCollector.BuildPlanFetchByIdsQuery"/>, learned from each database's own bytes per plan because
-/// plan size spans 11x across databases.
-///
-/// <para>The fetch is activity-driven: the cycle's rows name their plans and the store answers which are missing
-/// (<c>QueryStorePlanMap</c>). A first-contact database's missing set is its whole catalog, and the running byte
-/// total decompresses every plan it considers, so the id list is capped near what the byte budget can ship. Pure
-/// arithmetic, pinned by tests in both hosts' suites.</para>
+/// <see cref="QueryStoreCollector.BuildPlanFetchByIdsQuery"/>, learned from each database's bytes per plan.
+/// <para>A first-contact database's missing set is its whole catalog and the byte total decompresses every plan considered, so the id
+/// list is capped near what the budget can ship. Pinned by tests in both hosts.</para>
 /// </summary>
 public static class QueryStorePlanXmlState
 {
@@ -52,13 +48,9 @@ public static class QueryStorePlanXmlState
         plansShipped <= 0 || planBytesShipped <= 0 ? null : planBytesShipped / plansShipped;
 
     /// <summary>
-    /// One database's carried plan-size estimate (#2312): the observed average the next pass caps its id list from, and
-    /// whether the fetch is mid-backlog (the sample is biased small, so
-    /// <see cref="CandidatePlanCount(long?, long, bool, out bool)"/> floors it). <c>AvgBytes</c> of zero means never
-    /// learned, and callers pass null to CandidatePlanCount then.
-    ///
-    /// <para><c>ConsecutiveFetchFailures</c> (#2776) is the backoff counter. It rides in this record so it is carried and
-    /// pruned with its estimate. It defaults to 0 so existing construction sites mean "no failures".</para>
+    /// One database's carried plan-size estimate (#2312): the average that caps the next id list, and whether the fetch is mid-backlog
+    /// (biased small, so floored). <c>AvgBytes</c> zero means never learned, and callers then pass null.
+    /// <c>ConsecutiveFetchFailures</c> (#2776) is the backoff counter, carried and pruned with the estimate.
     /// </summary>
     public readonly record struct PlanSizeEstimate(
         long AvgBytes, bool CatchUpInProgress, int ConsecutiveFetchFailures = 0);
@@ -91,16 +83,9 @@ public static class QueryStorePlanXmlState
         previous with { ConsecutiveFetchFailures = 0 };
 
     /// <summary>
-    /// The backoff (#2776): halve the attempt width once per consecutive failure, floored so a database never stops.
-    ///
-    /// <para>The failures this answers are Npgsql cancels on the store side: <c>QueryStorePlanWriter</c> writes up to the
-    /// whole per-pass byte budget plus the map upsert in one transaction. Bytes track the id count, so halving the count
-    /// halves the write that is timing out, and halves what the target decompresses.</para>
-    ///
-    /// <para>The floor is <see cref="MinCandidatePlans"/>, so a database recovers on its own when the store does. A latch
-    /// that is never re-probed would turn a transient failure into a restart-only outage.</para>
-    ///
-    /// <para>Zero failures returns <paramref name="fullWidth"/> unchanged.</para>
+    /// The backoff (#2776): halve the attempt width per consecutive failure, floored at <see cref="MinCandidatePlans"/> so a database
+    /// recovers when the store does. The failures are store-side Npgsql cancels of <c>QueryStorePlanWriter</c>'s single transaction, and
+    /// halving ids halves bytes. Zero failures returns <paramref name="fullWidth"/>.
     /// </summary>
     public static int NarrowForFailures(int fullWidth, int consecutiveFetchFailures)
     {
@@ -127,19 +112,13 @@ public static class QueryStorePlanXmlState
     }
 
     /// <summary>
-    /// Folds one pass's outcome into the carried estimate. A pass that shipped nothing keeps the previous average but
-    /// proves the fetch is caught up, so catch-up clears. A pass cut by either bound (candidate cap or byte budget)
-    /// proves a backlog, so catch-up sets. An ordinary partial pass learns its average and clears catch-up. Pure so the
-    /// table is pinnable.
-    ///
-    /// <para><paramref name="plansShipped"/> is the raw row count, since NULL-XML plans ship as rows for the store's
-    /// content-less marker. The average's divisor is <paramref name="plansMeasured"/>, the rows that carried XML: dividing
-    /// real bytes by a NULL-inflated count understates the average and inflates the next cap.</para>
-    ///
-    /// <para><paramref name="timeBound"/> (#5813): the time budget ended the pass with ids still owed. That is a backlog
-    /// whatever it shipped, and the common cut ships nothing (the statement decompresses every requested plan before the
-    /// first row), so an empty cut read as a drain would release the <see cref="FirstContactAvgPlanBytes"/> floor on the
-    /// database that just proved it cannot finish.</para>
+    /// Folds one pass's outcome into the estimate, pure so it is testable. A pass that shipped nothing keeps the average and clears
+    /// catch-up, a pass cut by a bound sets it, and a partial pass learns and clears it.
+    /// <para>The average divides by <paramref name="plansMeasured"/> (rows with XML), since NULL-XML rows in
+    /// <paramref name="plansShipped"/>
+    /// would understate it and inflate the next cap.</para>
+    /// <para><paramref name="timeBound"/> (#5813): a time-budget cut is a backlog even when nothing shipped, else the first-contact floor
+    /// would lift on a database that cannot finish.</para>
     /// </summary>
     public static PlanSizeEstimate Learn(
         PlanSizeEstimate previous, long bytesShipped, int plansShipped, int plansMeasured, int candidateWindow, long budgetBytes,
@@ -162,17 +141,9 @@ public static class QueryStorePlanXmlState
     }
 
     /// <summary>
-    /// How many plans one pass may consider: enough that the byte budget binds, few enough that the server never
-    /// decompresses a catalog to find which plans fit.
-    ///
-    /// <para><c>SUM(DATALENGTH(query_plan)) OVER (ORDER BY plan_id)</c> materializes the XML, because
-    /// <c>query_store_plan.query_plan</c> is decompressed by the TVF on access. An unbounded id list would pay the whole
-    /// missing set's decompression to enforce a budget meant to prevent that, so the list is capped first.</para>
-    ///
-    /// <para>Per database because plan size spans 11x. A constant sized for small plans decompresses far more than it
-    /// ships on large ones, and one sized for large plans never reaches the budget on small ones.</para>
-    ///
-    /// <para><paramref name="clamped"/> reports that a bound applied so the caller can log it.</para>
+    /// How many plans one pass may consider. The XML is decompressed on access, so <c>SUM(DATALENGTH) OVER (ORDER BY plan_id)</c> over an
+    /// unbounded id list would pay the whole missing set's decompression. Per database because plan size varies widely.
+    /// <paramref name="clamped"/> reports that a bound applied.
     /// </summary>
     public static int CandidatePlanCount(long? observedAvgPlanBytes, long budgetBytes, out bool clamped)
         => CandidatePlanCount(observedAvgPlanBytes, budgetBytes, catchUpInProgress: false, out clamped);

@@ -19,13 +19,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Stored reads for the three Blocking-Trends MCP tools (<see cref="DarlingMcpBlockingTools"/> get_blocking_trend /
-/// get_deadlock_trend / get_lock_wait_trend). The SQL is reproduced from the viewer's Blocking-Trends charts
-/// (<c>ViewerDataService.BlockingTrends.cs</c>), Lite's <c>GetBlockingTrendAsync</c> / <c>GetDeadlockTrendAsync</c> /
-/// <c>GetLockWaitTrendAsync</c> ported to Postgres. The first two share a <c>(bucket timestamp, COUNT(*))</c> shape, so one
-/// reader maps both. COUNT(*) is <c>bigint</c> in Postgres, read via GetInt64 and narrowed to the point's int. The lock-wait
-/// trend has its own bucketed fractional rate read and per-type legend (#3897). The SQL is in public consts so Darling.Tests
-/// can pin the dialect without a live Postgres.
+/// Stored reads for the three Blocking-Trends MCP tools (<see cref="DarlingMcpBlockingTools"/>), the viewer's chart SQL
+/// (<c>ViewerDataService.BlockingTrends.cs</c>) and Lite's trend reads ported to Postgres. COUNT(*) is <c>bigint</c>, read
+/// via GetInt64. The SQL is in public consts so Darling.Tests can pin the dialect without a live Postgres.
 /// </summary>
 internal static class DarlingBlockingTrendReader
 {
@@ -33,22 +29,14 @@ internal static class DarlingBlockingTrendReader
     public sealed record BlockingTrendReadPoint(DateTime Time, int Count, string? Source = null);
 
     /// <summary>
-    /// Blocking-incident count per minute, the viewer's <c>BlockingTrendSql</c>. XE blocked-process reports
-    /// (<c>v_blocked_process_reports</c>) bucket on <c>event_time</c>. The DMV snapshot (<c>v_dmv_blocking_snapshots</c>) is
-    /// appended only when the XE source has no rows in the window for the chosen databases (<c>WHERE NOT EXISTS</c> over the
-    /// filtered <c>bpr</c>, as <c>get_blocking_stats</c> and the desktop do), so both sources never double-count. $1 server_id,
-    /// $2 window start, $3 window end (naive UTC). Every row carries a <c>source</c> column (#5244, "blocked-process-report" or
-    /// "DMV snapshot") so the answer says which arm it came from. $4 is the <see cref="EventWindowFloor"/> for $2 and $5 the
-    /// database filter (<c>text[]</c>, NULL = all; #5244). Both tables are hypertables partitioned on <c>collection_time</c>, so
-    /// an event-time window alone gives the planner nothing to exclude chunks on (#4229). The floor skips chunks older than the
-    /// window without dropping a row, since an event is collected after it happens.
-    /// <para>The database predicate is the list form (#5244) on both arms, as the desktop has it. The DMV arm's
-    /// <c>NOT EXISTS (SELECT 1 FROM bpr)</c> asks whether the XE source has rows for the chosen databases, so a database with only
-    /// DMV-captured blocking still charts.</para>
+    /// Blocking incidents per minute. $1 server_id, $2/$3 window (naive UTC), $4 <see cref="EventWindowFloor"/>, $5 database
+    /// filter (<c>text[]</c>, NULL = all; #5244). XE reports bucket on <c>event_time</c>. The DMV snapshot is added only when
+    /// the filtered XE source has no rows, so the two never double count. <c>source</c> names the arm (#5244).
+    /// <para>Both hypertables partition on <c>collection_time</c> (#4229), so the floor gives chunk exclusion without dropping
+    /// a row, since an event is collected after it happens.</para>
     /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
-    /// <see cref="BlockingWaits.NotSelfWaitSql"/>, as <c>PgAnomalyDetector.BlockingWindowSql</c> does, so the bars and the web
-    /// Overview strip agree with the baseline band. The DMV arm is drawn when the filtered XE arm is empty, including a window
-    /// whose only XE reports are self-waits.</para>
+    /// <see cref="BlockingWaits.NotSelfWaitSql"/>, as <c>PgAnomalyDetector.BlockingWindowSql</c> does. A window whose only XE
+    /// reports are self-waits draws the DMV arm.</para>
     /// </summary>
     public static readonly string BlockingTrendSql = $$"""
         WITH bpr AS (
@@ -99,12 +87,9 @@ internal static class DarlingBlockingTrendReader
         """;
 
     /// <summary>
-    /// The LCK% rows both lock-wait statements read (#3897), reduced to those whose rate is knowable. <c>raw</c> is the viewer's
-    /// <c>LockWaitTrendSql</c> CTE verbatim: <c>v_wait_stats</c> filtered to lock waits, each row's interval the stored one
-    /// (#3540, where 0 means no delta is knowable and becomes NULL through NULLIF) or, on a pre-V127 row, the LAG of the prior
-    /// collection per wait type. <c>rated</c> keeps a row only where that interval is positive and the delta is not negative
-    /// (negative is the counter reset across a SQL Server restart, not a negative wait), and CASTs the delta to double precision so
-    /// a sub-one-millisecond-per-second rate does not truncate to zero (#2507). $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// The LCK% rows both lock-wait statements read (#3897). The interval is the stored one (#3540: 0 means no knowable delta)
+    /// or the LAG per wait type on a pre-V127 row. A negative delta is a counter reset across a restart. The cast to double
+    /// keeps a slow rate from truncating to zero (#2507). $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     private const string LockWaitRatedCtes = """
         raw AS
@@ -160,13 +145,10 @@ internal static class DarlingBlockingTrendReader
         """;
 
     /// <summary>
-    /// The lock-wait family, bucketed (#3897): every LCK% type's wait summed per collection and rated over that collection's
-    /// interval (<c>per_collection</c> has one interval per collection, not per type, so summing types cannot multiply the
-    /// denominator), then time-weighted across the bucket: summed wait over summed seconds, never an average of per-collection
-    /// rates. The peak is the worst single collection's family rate, so a one-minute pile-up survives a sixty-minute bucket. A
-    /// collection with no rated row contributes nothing, and a bucket of only those does not appear. Each point is stamped at its
-    /// bucket's start, the first at the window's start. $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket
-    /// width in minutes.
+    /// The lock-wait family, bucketed (#3897): waits summed per collection (one interval per collection, so summing types
+    /// cannot multiply the denominator), then summed wait over summed seconds, never an average of rates. The peak is the
+    /// worst collection's rate. A bucket with no rated row does not appear. Points are stamped at the bucket start, the first
+    /// at the window start. $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes.
     /// </summary>
     public const string LockWaitTrendSql = $"""
         WITH {LockWaitRatedCtes},
@@ -282,26 +264,18 @@ internal static class DarlingBlockingTrendReader
     public sealed record CoveredRange(DateTime Start, DateTime End);
 
     /// <summary>
-    /// The longest spacing between two successful runs that still counts as read time, in minutes (#7850).
-    /// <para>Both trends read a dedicated Extended Events ring buffer (<c>PerformanceMonitor_BlockedProcess</c>,
-    /// <c>PerformanceMonitor_Deadlock</c>), not a file target. The session keeps capturing while the service is stopped, but the
-    /// buffer is 4 MB and drops its oldest events when full, a SQL Server restart or re-created session empties it, and a run that
-    /// finds no stored event reads back only <c>CollectorContext.EventFallbackWindow</c> (10 minutes). The store keeps no record
-    /// of what the buffer still held, so a long stretch between runs is not time anyone can call event-free. A SUCCESS run proves
-    /// the session existed and was read (a missing one logs SESSION_MISSING). The hour is the floor the quiet bar uses for the same
-    /// question (<c>ObservedQuietGaps.GapFloorMinutes</c>). A collector scheduled less often than that is never covered, which
-    /// leaves its trend unfilled, never a false 0.</para>
+    /// The longest spacing between successful runs that still counts as read time, in minutes (#7850).
+    /// <para>Both trends read an Extended Events ring buffer that drops its oldest events when full and is emptied by a restart,
+    /// and a run finding no stored event reads back only <c>CollectorContext.EventFallbackWindow</c>. A longer gap cannot be
+    /// called event-free. It matches <c>ObservedQuietGaps.GapFloorMinutes</c>. A collector scheduled less often is never
+    /// covered, which leaves its trend unfilled, never a false 0.</para>
     /// </summary>
     public const int CoveredGapCapMinutes = (int)ObservedQuietGaps.GapFloorMinutes;
 
     /// <summary>
-    /// Each consecutive pair of one collector's SUCCESS runs no further apart than <see cref="CoveredGapCapMinutes"/>, for the
-    /// pairs that overlap the window. The one-cap lookback before the window start brings in the run that began the first pair,
-    /// and the one-cap look-ahead past the end brings in the run that ended the last, so a pair crossing either edge is kept and
-    /// <see cref="MergeCovered"/> clips it (an <c>as_of</c> window ending between two runs is covered up to its end). A window
-    /// ending now has no run past it, so the time after the newest run stays uncovered. $1 server_id, $2/$3 window (naive UTC),
-    /// $4 collector name, $5 the cap in minutes. Only SUCCESS rows of the one collector: a failed run read nothing, and the DMV
-    /// snapshot collector is a sample, not the report source this trend's zero fill depends on.
+    /// Consecutive SUCCESS runs of one collector no further apart than <see cref="CoveredGapCapMinutes"/> that overlap the
+    /// window. The one-cap lookback and look-ahead keep pairs crossing an edge, which <see cref="MergeCovered"/> clips.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 collector name, $5 cap minutes. A failed run read nothing.
     /// </summary>
     public const string CoveredRunPairsSql = """
         SELECT prev_time, run_time
@@ -462,13 +436,9 @@ internal static class DarlingBlockingTrendReader
         """;
 
     /// <summary>
-    /// Whether either blocking collector has ever run successfully for this server, ignoring any window.
-    /// <para>Asked only when the window count is zero, to pick the true sentence: a server whose collectors ran before has a gap
-    /// in this window (widen it, or check collection health), and one that never ran them is not collecting blocking. Both are
-    /// "not an all-clear" and want different next moves. LIMIT 1.</para>
-    /// <para>This is not "was an event ever captured". A server that collected for months and never blocked has no event rows, and
-    /// an event-existence probe would call it never captured and send someone to fix working collection. The question is whether we
-    /// looked. get_blocking_stats uses these too, because zero severity is the normal state of a healthy server.</para>
+    /// Whether either blocking collector has ever run successfully for this server, ignoring any window. Asked when the window
+    /// count is zero, to tell "gap in this window" from "not collecting blocking". It asks whether we looked, not whether an
+    /// event was captured: a healthy server may never block. get_blocking_stats uses these too.
     /// </summary>
     public const string HasAnyBlockingCollectorRunSql = """
         SELECT 1

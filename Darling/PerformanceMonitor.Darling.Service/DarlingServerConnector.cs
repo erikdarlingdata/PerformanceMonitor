@@ -78,13 +78,9 @@ public sealed class ServerRuntime
     public string? EditionName { get; init; }
 
     /// <summary>
-    /// What the PostgreSQL detection query saw in <c>pg_extension</c> for <c>pg_stat_statements</c> in the database this connection
-    /// landed in (#3830): the row, not a verdict. Default <see cref="PgExtensionRowObservation.NotObserved"/> on SQL Server targets
-    /// and hand-built runtimes, which consumers read as "no answer" rather than "no row". It lets <c>DarlingWorker.PostgresFaultOutcome</c>
-    /// tell a missing extension (Aurora's <c>aurora_stat_statements()</c> needs none) from one that needs <c>ALTER EXTENSION ... UPDATE</c>.
-    ///
-    /// <para>Connect-scoped: it moves when the connection is re-established. Nothing dispatches on it, so a stale value costs one
-    /// sentence naming a remedy already applied. A gate on it would repeat #2559 ("run the GRANT, nothing happens until restart").</para>
+    /// The <c>pg_extension</c> row for <c>pg_stat_statements</c> in the connected database (#3830). Default
+    /// <see cref="PgExtensionRowObservation.NotObserved"/> (SQL Server, hand-built runtimes) means "no answer", not "no row".
+    /// Nothing may gate on it: it only moves on reconnect (#2559).
     /// </summary>
     public PgExtensionRowObservation PgStatStatementsExtension { get; init; }
 }
@@ -128,15 +124,9 @@ SELECT /* PerformanceMonitorLite */
     CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name";
 
     /// <summary>
-    /// The tripwire's verdict: the message to raise when a registration is connected to a database it does not name, or null (#2228).
-    ///
-    /// <para>Silent unless both sides name a database: a registration with no <c>database</c> is server-scoped by design and lands
-    /// wherever the login defaults, so comparing would fire on every correct registration and train the operator to ignore it.</para>
-    ///
-    /// <para>Case-insensitive because SQL Server database names are. PostgreSQL is case-sensitive, but a registration whose case
-    /// differs there fails to connect rather than landing elsewhere.</para>
-    ///
-    /// <para>Names what is wrong and what to change. It does not say "N copies": one registration cannot know whether a sibling collides.</para>
+    /// The message to raise when a registration is connected to a database it does not name, or null (#2228). Silent unless
+    /// both sides name one: a registration with no <c>database</c> lands wherever the login defaults. Case-insensitive, as
+    /// SQL Server database names are. It does not say "N copies": one registration cannot know whether a sibling collides.
     /// </summary>
     public static string? DescribeDatabaseMismatch(string? registeredDatabase, string? connectedDatabase, string displayName)
     {
@@ -197,11 +187,8 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// Says at connect what a remediation login is for, and when only half of one is set (#2138, #6263). Level 3 server actions
-    /// (#5632) use the login, and also need the server's action switch, which is off until the store owner turns it on, so an armed
-    /// login alone does nothing. A one-sided credential is reported separately as a mistake to fix now.
-    ///
-    /// <para>Once per connect, not per sweep, so it cannot become the every-60-seconds log line #2255 was about.</para>
+    /// Says at connect that a remediation login is inert until the server's action switch is on, or that only half of the
+    /// credential is set (#2138, #6263, #5632). Once per connect, not per sweep (#2255).
     /// </summary>
     internal static void WarnIfRemediationCredentialIsInert(MonitoredServer config, ILogger? logger)
     {
@@ -339,18 +326,14 @@ SELECT
             inner);
 
     /// <summary>
-    /// The Aurora probe (#2340), a separate statement because it decides by calling the marker function, not by a catalog lookup.
-    /// Against a live Aurora PostgreSQL 17.7 cluster as a <c>pg_monitor</c>-only role, <c>pg_proc</c> showed no <c>aurora_version</c>
-    /// while <c>SELECT aurora_version()</c> returned a value. A catalog lookup made Aurora read as stock PostgreSQL and silently dropped
-    /// the collectors gated on <c>IsAurora</c> (<see cref="PerformanceMonitor.Collectors.PgWaitStatsCollector"/>,
-    /// <see cref="PerformanceMonitor.Collectors.PgStatementStatsCollector"/>). A separate statement also lets stock PostgreSQL's
-    /// <c>42883 undefined_function</c> read as "not Aurora" without failing the whole probe.
-    /// <para>#6143: <c>{0}</c> is the schema, quoted, from <see cref="ResolveAuroraFunctionSchemaAsync"/>. For <c>aurora_version</c> that is
-    /// always pg_catalog: the pg_stat_statements extension does not ship it, so a same-named function elsewhere is never called.</para>
-    /// <para>#6888: the call runs inside a DO block that catches <c>undefined_function</c> and hands the answer to the second statement
-    /// through a transaction-local setting, because PostgreSQL writes a failed statement to the server's own log, where a DBA read it as
-    /// a monitor error on every connect. The setting is <c>off</c> unless the call returned a value. It is read-only and plpgsql is a
-    /// trusted language every role may run.</para>
+    /// The Aurora probe (#2340) calls the marker function: a <c>pg_monitor</c>-only role may not see <c>aurora_version</c> in
+    /// <c>pg_proc</c> on Aurora, so a catalog lookup would silently drop the <c>IsAurora</c> collectors. It is a separate
+    /// statement so stock PostgreSQL's <c>42883</c> does not fail the whole probe.
+    /// <para>#6143: <c>{0}</c> is the quoted schema from <see cref="ResolveAuroraFunctionSchemaAsync"/>, always pg_catalog for
+    /// <c>aurora_version</c>, so a same-named function elsewhere is never called.</para>
+    /// <para>#6888: the DO block catches <c>undefined_function</c> because PostgreSQL writes a failed statement to the server's
+    /// own log. The answer passes to the second statement in a transaction-local setting, <c>off</c> unless the call returned
+    /// a value. It is read-only and every role may run plpgsql.</para>
     /// </summary>
     public const string PostgresAuroraProbeQueryText = @"DO $aurora_probe$
 BEGIN
@@ -715,12 +698,10 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     }
 
     /// <summary>
-    /// #6339: what identifies the PostgreSQL cluster this session reached: <c>system_identifier</c>, a colon and the listening port
-    /// (<c>pg_control_system()</c> and the <c>port</c> setting), so one cluster under two host names reads as one machine and two
-    /// clusters on a host do not. Null when the role may not call <c>pg_control_system()</c> (a managed service can refuse it): the
-    /// caller then matches by host text alone. Never throws except for cancellation. Runs as a standalone statement outside any
-    /// transaction so a refusal leaves the session usable. Streaming replicas of one primary share its identifier and usually its
-    /// port, so they read as one cluster.
+    /// #6339: <c>system_identifier</c>, a colon and the port, so one cluster under two host names reads as one machine.
+    /// Null when the role may not call <c>pg_control_system()</c>, and the caller then matches by host text. Never throws
+    /// except for cancellation. Runs outside any transaction so a refusal leaves the session usable. Streaming replicas share
+    /// the identifier and usually the port, so they read as one cluster.
     /// </summary>
     internal const string PostgresIdentityQueryText = @"
 SELECT s.system_identifier::text AS system_identifier,
@@ -917,15 +898,12 @@ FROM pg_catalog.pg_control_system() AS s";
     }
 
     /// <summary>
-    /// #6472: checks the required base grants of <see cref="PerformanceMonitor.Darling.Storage.MonitoringGrantScript"/> on the login
-    /// the connection test used (<c>HAS_PERMS_BY_NAME</c>: server grants, or database grants on an Azure SQL Database). Returns the
-    /// sentence naming each missing grant and the statement that adds it, or null when none is missing. Never throws except for
-    /// cancellation. It says nothing when it cannot read the answer (an old version answers NULL for an unknown permission): a missing
-    /// grant is a warning beside a working connection.
-    /// <paramref name="createConnection"/> is a test seam; null opens a SqlConnection. <paramref name="isAwsRds"/> leaves out the grants RDS refuses (#6889).
-    /// <paramref name="columnStatsDatabases"/> (#8798) are the databases column_stats is configured to read: for each, the login's
-    /// database-level SELECT is checked. The caller passes it only when column_stats is enabled. Null or empty checks nothing, since an
-    /// empty collector scope means "every database".
+    /// #6472: checks the required base grants of <see cref="PerformanceMonitor.Darling.Storage.MonitoringGrantScript"/> on the
+    /// tested login. Returns the sentence naming each missing grant and its statement, or null. Never throws except for
+    /// cancellation. An unreadable answer (NULL on an old version) says nothing.
+    /// <paramref name="createConnection"/> is a test seam. <paramref name="isAwsRds"/> leaves out grants RDS refuses (#6889).
+    /// <paramref name="columnStatsDatabases"/> (#8798) are checked for database-level SELECT, only when column_stats is
+    /// enabled. Null or empty checks nothing, since an empty scope means "every database".
     /// </summary>
     internal static async Task<string?> ProbeMissingGrantsAsync(
         string connectionString, bool isAzureSqlDatabase, ILogger? logger, CancellationToken cancellationToken,
@@ -1028,12 +1006,10 @@ FROM pg_catalog.pg_control_system() AS s";
     }
 
     /// <summary>
-    /// #6254: opens the server's Query Store replica connection the way collection does: the string from
-    /// <see cref="ResolveQueryStoreReplicaConnectionString"/> (replica host, <c>ApplicationIntent=ReadOnly</c>, the server's login
-    /// and authentication) over the SQL Server target provider's <see cref="SqlConnection"/>. Returns no host for a server with no
-    /// replica, a PostgreSQL target or an Azure SQL Database, the host alone when it opened, and the host with the error and its kind
-    /// (<see cref="FailureKindOf"/>) when it did not. Never throws except for cancellation.
-    /// <paramref name="createConnection"/> is a test seam; null opens a SqlConnection.
+    /// #6254: opens the Query Store replica connection the way collection does
+    /// (<see cref="ResolveQueryStoreReplicaConnectionString"/>). No host for a server with no replica, PostgreSQL or Azure SQL
+    /// Database, else the host, plus the error and its kind (<see cref="FailureKindOf"/>) on failure. Never throws except for
+    /// cancellation. <paramref name="createConnection"/> is a test seam.
     /// </summary>
     internal static async Task<(string? Host, string? Error, string? ErrorKind)> ProbeQueryStoreReplicaAsync(
         MonitoredServer config, bool isAzureSqlDatabase, ILogger? logger, CancellationToken cancellationToken,
@@ -1115,11 +1091,8 @@ FROM pg_catalog.pg_control_system() AS s";
     }
 
     /// <summary>
-    /// The probed facts for a reachable target, as one clause shared by the <c>--test-connection</c> PASS line
-    /// (<c>DarlingCliCommands.FormatProbeLine</c>) and the <c>add_servers</c> MCP tool's detail text.
-    /// <para>A SQL Server target reports version, edition and msdb access (it gates three collectors), except Azure SQL Database,
-    /// which has no SQL Agent and reports the Agent surface as not applicable (#3237). A PostgreSQL target reports version,
-    /// writer-vs-reader, Aurora-vs-not, and how many PostgreSQL collectors clear the gate.</para>
+    /// The probed facts for a reachable target as one clause, shared by the <c>--test-connection</c> PASS line and the
+    /// <c>add_servers</c> detail text. Azure SQL Database has no SQL Agent, so it reports Agent as not applicable (#3237).
     /// </summary>
     public static string DescribeProbeFacts(ConnectionProbeResult probe)
     {
@@ -1209,11 +1182,9 @@ FROM pg_catalog.pg_control_system() AS s";
 }
 
 /// <summary>
-/// The outcome of a connect-and-probe attempt (<see cref="DarlingServerConnector.ProbeAsync"/>): the success flag plus the probed
-/// target facts, or the error message. Carries no credentials, so it is safe in <c>config_command.result_json</c> and the CLI.
-/// <para>The PostgreSQL facts are trailing optional parameters so existing construction sites keep meaning "a SQL Server target".
-/// Branch on <see cref="Engine"/>: on PostgreSQL <see cref="MajorVersion"/> and <see cref="EngineEdition"/> are 0 and
-/// <see cref="HasMsdbAccess"/> is meaningless.</para>
+/// The outcome of <see cref="DarlingServerConnector.ProbeAsync"/>. Carries no credentials, so it is safe in
+/// <c>config_command.result_json</c> and the CLI. PostgreSQL facts are trailing optional parameters. On PostgreSQL
+/// <see cref="MajorVersion"/> and <see cref="EngineEdition"/> are 0 and <see cref="HasMsdbAccess"/> is meaningless.
 /// </summary>
 public sealed record ConnectionProbeResult(
     bool Success,

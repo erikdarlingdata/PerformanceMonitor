@@ -39,16 +39,11 @@ public static partial class DarlingWebEndpoints
     internal delegate Task<string> ReadToolHandler(HttpContext context, NpgsqlDataSource postgres, DarlingAnalysisService analysis);
 
     /// <summary>
-    /// The explicit endpoint-name to tool-call dispatch table (no reflection): one entry per read-only tool, binding its parameters from
-    /// the query string. The keys are the <c>/api/read/*</c> surface, the parity test asserts they equal the <c>[McpServerTool]</c>
-    /// catalog minus <see cref="ExcludedToolNames"/>.
-    /// <para><paramref name="logger"/> rides by closure into the one entry whose tool takes a logger (<c>get_sweep_reports</c>), so the
-    /// <see cref="ReadToolHandler"/> delegate stays three-seat. Callers with no host (parity tests, the triage section runner) pass null.</para>
-    /// <para><paramref name="postgresConfig"/> rides the same way into <c>get_store_host</c> (#4214), whose
-    /// <see cref="DarlingStoreHostProfile.GatherAsync"/> needs it to resolve the managed data directory. Without it that entry answers
-    /// its own "unavailable" envelope.</para>
-    /// <para><paramref name="readAdmission"/> (#5506 part 3) reaches only the <c>get_read_latency</c> mirror, for the live <c>admission</c>
-    /// object. Without it the answer omits that object.</para>
+    /// The endpoint-name to tool-call table for <c>/api/read/*</c> (no reflection). The parity test asserts the keys equal the
+    /// <c>[McpServerTool]</c> catalog minus <see cref="ExcludedToolNames"/>.
+    /// <para><paramref name="logger"/>, <paramref name="postgresConfig"/> (#4214, <c>get_store_host</c>) and
+    /// <paramref name="readAdmission"/> (#5506, <c>get_read_latency</c>) ride by closure. Without the last two those answers
+    /// degrade to "unavailable" or omit <c>admission</c>.</para>
     /// </summary>
     internal static IReadOnlyDictionary<string, ReadToolHandler> BuildReadDispatch(ILogger? logger = null, PostgresConfig? postgresConfig = null, MonitoredServerRegistryState? registryState = null, ReadAdmission? readAdmission = null)
     {
@@ -636,15 +631,10 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// Classifies a tool's returned string. The two status-word envelopes are tested first, because both begin with <c>{</c> and the
-    /// passthrough sniff would answer 200 over them. The error envelope (<see cref="McpHelpers.IsErrorEnvelope"/>, a tool's caught
-    /// exception, #3653) is HTTP 500. The refusal envelope (<see cref="McpHelpers.IsRefusalEnvelope"/>, from every validator and
-    /// resolver since #3739) is a client-correctable 400. Any other leading <c>{</c> or <c>[</c> passes through. The bare
-    /// <c>"Error during ..."</c> sentence of the pre-#3653 helper stays a server error so an un-migrated producer maps to 500. Anything
-    /// else is a bare string and maps to 400.
-    /// <para>#3739 ruled that <c>invalid</c> means "the request as given cannot be served": a 400 with the envelope as the body, not the 500
-    /// of a fault or the 200 of the <c>{</c> sniff. <see cref="MuteRuleEnvelopeStatus"/> goes through this classifier so the read and write
-    /// surfaces share one rule. Pure.</para>
+    /// Classifies a tool's returned string. The status-word envelopes are tested first, since both begin with <c>{</c> and the
+    /// passthrough sniff would answer 200. The error envelope (#3653) is 500, the refusal envelope (#3739, <c>invalid</c>) 400,
+    /// any other leading <c>{</c> or <c>[</c> passes through, a bare <c>"Error during ..."</c> is 500 and any other bare string
+    /// 400. <see cref="MuteRuleEnvelopeStatus"/> uses it too. Pure.
     /// </summary>
     internal static ToolResponseKind ClassifyToolResponse(string result)
     {
@@ -677,14 +667,11 @@ public static partial class DarlingWebEndpoints
         return ToolResponseKind.ClientError;
     }
 
-    /// <summary>The read surface's HTTP answer. A refusal is the envelope itself under 400, so <c>status</c>, <c>message</c> and
-    /// <c>hints.parameter</c> reach a web client as they reach an MCP client (#3739).
-    /// <para>#4283: the ServerError arm never puts the tool's caught-exception text on the wire. That text is <c>McpHelpers.ErrorMessageOf(result)</c>,
-    /// a PostgreSQL error with its SQLSTATE or a failed connection naming its host and port. It is logged once through
-    /// <see cref="DarlingWebFailureLog.Report(ILogger,string,long,string,System.Threading.CancellationToken)"/>, and the body becomes
-    /// <see cref="DarlingWebFailureLog.Body(string)"/>'s fixed message under <see cref="DarlingWebFailureLog.StatusCode(string)"/>: 503 for a
-    /// caught statement_timeout's 57014 token, else 500, the split #4281 gives an uncaught failure. The bare <c>"Error during "</c> arm of
-    /// <see cref="ClassifyToolResponse"/> maps here too.</para>
+    /// <summary>
+    /// The read surface's HTTP answer. A refusal is the envelope itself under 400 (#3739).
+    /// <para>#4283: a server error never puts the tool's exception text on the wire, since it can name a host and port. It is
+    /// logged once and the body is <see cref="DarlingWebFailureLog.Body(string)"/>'s fixed message, 503 for a
+    /// statement_timeout (57014) else 500 (#4281).</para>
     /// </summary>
     internal static IResult ToHttpResult(string result, string route, ILogger logger, long elapsedMs, CancellationToken requestAborted,
         SensitiveStatements.JudgeBudget? sweepBudget = null, int? statusCode = null, ReadServerTiming? timings = null)
@@ -716,12 +703,9 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// #5678: ends the request as #4276 does when the browser has left and a tool's caught failure is about to be logged. A tool that
-    /// catches its own exception returns an <c>Error during ...</c> sentence normally, so the <c>OperationCanceledException</c> catch never
-    /// sees it, and a cancelled token can surface as a connect timeout. Logging that blames the service for a request nobody awaits.
-    /// Throwing <c>OperationCanceledException(requestAborted)</c> hands it to <see cref="DarlingWebFailureObserver"/>, which writes no line
-    /// or body. Only a <see cref="ToolResponseKind.ServerError"/> result is touched. Call it after any latency sample, which is already
-    /// right for a gone caller (<see cref="ReadOutcomeClassifier.ClassifySentence"/> says Cancelled).
+    /// #5678: when the browser has left, throws <c>OperationCanceledException(requestAborted)</c> instead of logging a tool's
+    /// caught failure (#4276), which a cancelled token can surface as a connect timeout. Only a
+    /// <see cref="ToolResponseKind.ServerError"/> result is touched. Call it after any latency sample.
     /// </summary>
     internal static void ThrowIfCallerGone(string result, CancellationToken requestAborted)
     {
@@ -825,14 +809,10 @@ public static partial class DarlingWebEndpoints
     internal const int DatabaseKeyBytes = 15;
 
     /// <summary>
-    /// The databases a read is asked about, from the repeated <c>?database_name=</c> keys, as a <see cref="DatabaseFilter"/>, or <c>null</c>
-    /// when the request must be refused. Spell it <c>DatabaseNames(c) is { } databases ? tool(..., databases) : DatabaseNamesRefusal(c)</c>
-    /// so a refused request cannot reach a read as "all databases".
-    /// <para>No <c>database_name</c> key is <see cref="DatabaseFilter.All"/>. Otherwise each key's value is one name, never split on a comma
-    /// (<c>A,B</c> is one database). Blank values are dropped, a kept value is never trimmed or case-folded, and repeats count once. Refused
-    /// with the <c>invalid</c> envelope: keys sent but none surviving the blank rule (never widened to all databases), more than
-    /// <see cref="MaxDatabaseNames"/> distinct names, a name over <see cref="MaxDatabaseNameLength"/> characters, or distinct names over
-    /// <see cref="MaxDatabaseQueryBytes"/> encoded bytes.</para>
+    /// The repeated <c>?database_name=</c> keys as a <see cref="DatabaseFilter"/>, or <c>null</c> when refused. Call as
+    /// <c>DatabaseNames(c) is { } databases ? tool(..., databases) : DatabaseNamesRefusal(c)</c> so a refused request never
+    /// reads as "all databases". No key is <see cref="DatabaseFilter.All"/>. Values are never split, trimmed or case-folded.
+    /// Keys that are all blank are refused, not widened, as are too many, too long or too many encoded bytes.
     /// </summary>
     internal static DatabaseFilter? DatabaseNames(HttpContext context) =>
         TryBindDatabaseNames(context.Request.Query[DatabaseNameKey], out var databases, out _) ? databases : null;
@@ -1100,11 +1080,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// #5644: the window refusal (<c>hints.parameter</c> <c>hours_back</c>) for an out-of-range <c>?hours=</c>, named in the parameter the
-    /// caller sent. The tools name <c>hours_back</c> and the web accepts both spellings, so a request that sent only <c>hours</c> would be
-    /// told off for a parameter it never used. A request that sent <c>hours_back</c>, a refusal for another parameter and a non-refusal
-    /// come back unchanged. Only the standalone word is renamed, <c>baseline_hours_back</c> stays. A refusal for
-    /// <c>baseline_hours_back</c> (#11950) keeps its parameter, but its sentence's standalone <c>hours_back</c> reads <c>hours</c>.
+    /// #5644: renames <c>hours_back</c> to <c>hours</c> in a window refusal when the caller sent only <c>hours</c>. Only the
+    /// standalone word changes, so <c>baseline_hours_back</c> (#11950) keeps its name and parameter.
     /// </summary>
     internal static string NameWindowParameterTheCallerSent(string result, Func<string, string?> lookup)
     {

@@ -20,40 +20,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Availability Group TOPOLOGY read (#991) — the cross-server AG surface assembled from the two collector
-/// tables the AG collectors fill (<c>collect.ag_replica_states</c> at replica grain and
-/// <c>collect.ag_database_replica_states</c> at database grain). The SAME reader powers the web dashboard's
-/// <c>/api/ag</c> and the <c>get_ag_health</c> MCP tool, so a browser and an MCP client see one identically-banded
-/// topology. STORED reads only, no live monitored-server hit.
-///
-/// <para><b>Grain: one group per (reporting server, AG).</b> Every monitored replica of an AG reports the WHOLE
-/// AG's replica set, so a three-node AG with all three nodes monitored yields three groups for the same
-/// <c>ag_name</c> — deliberately NOT merged. The perspectives genuinely differ (see the null-columns note below),
-/// and silently folding them would invent a consensus the DMVs never agreed on. Each group therefore names its
-/// <see cref="AvailabilityGroupView.ServerName"/> so a caller can reconcile the views itself.</para>
-///
-/// <para><b>Latest collection per server.</b> Each server contributes only the rows from its newest AG collection
-/// (the <c>JOIN ... MAX(collection_time) GROUP BY server_id</c> shape <c>DarlingFleetReader</c> uses for its
-/// latest-snapshot reads, now floor-bounded — see <see cref="DarlingAgStatesReader"/>, #4228). Because the
-/// collectors write NO row when a server has no AGs, a server whose AGs were dropped keeps returning its last
-/// non-empty snapshot no matter how old — so every group carries its <see cref="AvailabilityGroupView.CollectionTime"/>
-/// and the UI shows it. <see cref="DarlingAgStatesReader.StalenessHorizon"/> only picks HOW that server's row gets
-/// fetched (its own point read instead of feeding the shared floor); it never gates WHETHER the row comes back.</para>
-///
-/// <para><b>Banding lives here (R1).</b> Every severity below is derived server-side and serialized with the
-/// result; the browser only maps a severity NAME to a CSS class and never re-derives a threshold. The mappings are
-/// deliberately null-tolerant: <c>sys.dm_hadr_availability_replica_states</c> reports
-/// <c>operational_state_desc</c> / <c>recovery_health_desc</c> only for the LOCAL replica and can return NULL for
-/// everything under WSFC quorum loss, so an absent value bands <see cref="HealthSeverity.Unknown"/> — which, being
-/// the lowest enum value, never inflates a group's worst-severity roll-up.</para>
-///
-/// <para><b>What the badge deliberately does NOT band: lag and queue depth.</b> Every severity here restates a
-/// verdict the DMVs already made (a state or health string). Lag and queue depth are raw magnitudes, and turning
-/// one into a band means choosing "how many seconds behind is a warning" — a monitoring POLICY, not a reading, and
-/// one that belongs with the configurable alert thresholds rather than hardcoded in a read. So a badly-lagging
-/// ASYNCHRONOUS_COMMIT secondary whose replica health still reports HEALTHY does NOT redden this badge; its lag,
-/// queue sizes and drain estimates are surfaced per database instead, where an operator reads the number. Wiring
-/// lag into the alert engine (with a real threshold) is the follow-on, not a change to make silently here.</para>
+/// The Availability Group topology read (#991) over <c>collect.ag_replica_states</c> and <c>collect.ag_database_replica_states</c>,
+/// shared by <c>/api/ag</c> and <c>get_ag_health</c>. Stored reads only.
+/// <para>One group per (reporting server, AG), deliberately not merged, because each replica's perspective differs.</para>
+/// <para>Each server contributes its newest collection (floor-bounded, #4228). Collectors write no row when a server has no AGs, so a
+/// dropped AG keeps its last snapshot, and every group shows <see cref="AvailabilityGroupView.CollectionTime"/>.
+/// <see cref="DarlingAgStatesReader.StalenessHorizon"/> only picks how that row is fetched, never whether.</para>
+/// <para>Severity is derived server-side. NULL (local-only columns, quorum loss) bands <see cref="HealthSeverity.Unknown"/>, the lowest.
+/// Lag and queue depth are not banded, since a threshold is policy, so a lagging async secondary can stay HEALTHY here.</para>
 /// </summary>
 internal static class DarlingAgReader
 {
@@ -133,11 +107,8 @@ internal static class DarlingAgReader
     }
 
     /// <summary>
-    /// The nav-gate probe (#4189): "how many availability groups does this scope have", without building a
-    /// single <see cref="AvailabilityGroupView"/> to answer it — no per-replica columns, no ORDER BY, no
-    /// database-grain read. <see cref="DarlingAgStatesReader.GetReplicaGroupCountAsync"/> in place of the
-    /// topology read <see cref="GetAgHealthAsync"/> runs; that read's own <c>AvailabilityGroupCount</c> is
-    /// exactly this number for the same scope and instant.
+    /// The nav-gate probe (#4189): how many availability groups the scope has, without building any view. It equals
+    /// <see cref="GetAgHealthAsync"/>'s <c>AvailabilityGroupCount</c> for the same scope and instant.
     /// </summary>
     public static Task<int> GetAvailabilityGroupCountAsync(
         NpgsqlDataSource postgres,
@@ -146,13 +117,8 @@ internal static class DarlingAgReader
         DarlingAgStatesReader.GetReplicaGroupCountAsync(postgres, serverIdFilter, DateTime.UtcNow, cancellationToken);
 
     /// <summary>
-    /// Assembles the raw rows into per-(server, AG) groups — pure, so the grouping and every band unit-test
-    /// without a live store.
-    ///
-    /// <para>The REPLICA grain defines the group set: a database row whose (server, AG) has no replica row in the
-    /// same read is dropped. That is only reachable when the two collectors' newest snapshots straddle an AG being
-    /// created or dropped, and the alternative — a database grid under a header with no replicas to explain it —
-    /// would be less legible than waiting one sweep for the two grains to agree.</para>
+    /// Assembles raw rows into per-(server, AG) groups, pure so it is testable. The REPLICA grain defines the group set: a database row
+    /// with no replica row (the two snapshots straddle an AG change) is dropped until the next sweep.
     /// </summary>
     internal static AgHealthResult Build(
         IReadOnlyList<ReplicaRow> replicas,
@@ -545,13 +511,8 @@ internal static class DarlingAgReader
     /* ─────────────────────────── banding (internal for unit tests) ─────────────────────────── */
 
     /// <summary>
-    /// Bands a database's <c>synchronization_state_desc</c> AGAINST ITS AVAILABILITY MODE — the distinction a flat
-    /// state-to-color map gets wrong. SYNCHRONIZING is the steady, correct state for an ASYNCHRONOUS_COMMIT
-    /// replica (async never reaches SYNCHRONIZED), so coloring it amber there would paint every healthy async
-    /// secondary as a problem; on a SYNCHRONOUS_COMMIT replica the same state means the replica is NOT currently
-    /// protecting a commit, which IS a warning. Suspended data movement outranks the state text entirely: MS Learn
-    /// documents <c>secondary_lag_seconds</c> reading 0 (not NULL) while suspended, so a suspended replica
-    /// otherwise presents as perfectly caught up.
+    /// Bands <c>synchronization_state_desc</c> against the availability mode: SYNCHRONIZING is normal for ASYNCHRONOUS_COMMIT and a warning
+    /// for SYNCHRONOUS_COMMIT. Suspended movement outranks the state, since <c>secondary_lag_seconds</c> reads 0 while suspended.
     /// </summary>
     internal static HealthSeverity DatabaseSyncSeverity(string? stateDesc, string? availabilityModeDesc, bool? isSuspended)
     {

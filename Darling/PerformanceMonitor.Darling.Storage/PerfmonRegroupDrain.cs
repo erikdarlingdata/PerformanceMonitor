@@ -65,48 +65,21 @@ public readonly record struct StoreFreeSpace(StoreFreeSpaceState State, long Fre
 }
 
 /// <summary>
-/// The background loop that re-groups the perfmon_stats chunks compressed by <c>server_id</c> alone (#5574), one chunk at a time, newest
-/// first, inside <see cref="TimescaleSupport.PerfmonRegroupReachDays"/>, or one day less than the perfmon retention when that is shorter.
-///
-/// <para>(#10007) The same loop recompresses the chunks of an aggregate with a changed compression order (V279, V294, V324, an
-/// <c>applied</c> row in <c>collect.aggregate_compression_order_history</c>) that were compressed before the change, within
-/// <see cref="TimescaleSupport.AggregateRecompressReachDays"/> (less <see cref="TimescaleSupport.AggregateRecompressRetentionMarginDays"/>
-/// days under the aggregate's retention), and only for an aggregate with a compression policy job (a chunk left uncompressed by a failed
-/// compress half is that policy's to compress). It runs after the perfmon job on the same connection with its own gate, candidate read and
-/// warn-once flags (a private <c>Job</c>), and the same pause, busy-lock handling and failure limit. The rest of this text describes the
-/// perfmon job.</para>
-///
-/// <para>A loop of its own, because a large store's chunk (13.1 M rows) takes minutes to rewrite, so a two-minute slice of the hourly pass
-/// could not finish the reach. The hourly pass only calls <see cref="StartIfIdle"/>, which does no database work, so it never waits for a chunk.</para>
-///
-/// <para>One chunk, then a pause as long as the chunk took (never under <see cref="TimescaleSupport.PerfmonRegroupMinPause"/>), so the store
-/// spends at most half its time on the rewrite. Every outcome pauses, a busy lock included: a lock lost at the end of a decompress (the
-/// final ACCESS EXCLUSIVE) throws away the whole rewrite, and the pause is the time that cost.</para>
-///
-/// <para>It stops by itself when no chunk is left (after two catalog reads, Debug), on three failed chunks in a row
-/// (<see cref="TimescaleSupport.PerfmonRegroupFailureLimit"/>), and when every chunk left was skipped this run (a skipped chunk is not tried
-/// again until the next hourly start). It stops within a statement of the service stopping: the chunk in progress rolls back, or when only
-/// the compress half was cancelled is left uncompressed for the compression policy.</para>
-///
-/// <para>It remembers for the life of the process the chunks it re-grouped, so a chunk that still reads as a candidate (a TimescaleDB release
-/// that spells the setting differently) is skipped with one Warning. It also remembers the chunks whose decompress was cancelled, by the
-/// statement cap (<see cref="TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds"/>) or by the server, which would be cancelled again every
-/// hour, and that a failed catalog read was reported once at Warning.</para>
-///
-/// <para>Chunks it left uncompressed (#10046): a chunk whose compress half found its lock busy on every try is left for the compression
-/// policy, which runs daily. The decompress writes a marker in the same transaction
-/// (<see cref="TimescaleSupport.RegroupPerfmonChunkAsync"/>) and the compress deletes it, so a marker means the drain decompressed the chunk
-/// and has not compressed it again. At the start of each job's run and between chunks, the drain tries the compress half once more for each
-/// marked chunk that is still uncompressed. The chunks come from one catalog read per job per start
-/// (<see cref="TimescaleSupport.ReadLeftUncompressedChunksAsync"/>), so a chunk left by an earlier process is covered and a chunk the drain
-/// never decompressed is never touched. A chunk still busy waits for the next start, counts toward neither the failure limit nor the
-/// lost-rewrite limit, and does not stop the run. A chunk whose compression fails or hits the statement cap is left to the policy while the
-/// process lives. Each compress that ran owes the store a pause as long as it took (at least the minimum pause), waited before the next
-/// compress or rewrite, and the pause the perfmon job owes at its end is waited before the aggregate job's first compress.</para>
-///
-/// <para>Gated: <see cref="TimescaleSupport.PerfmonRegroupBlockedReason"/> is asked before every chunk (the hypertable must carry the new
-/// grouping, TimescaleDB must be able to change settings with compressed chunks, and the per-chunk settings view must exist), and the caller
-/// starts it only on a store with TimescaleDB on the hourly pass, never on the start path.</para>
+/// The background loop that re-groups perfmon_stats chunks compressed by <c>server_id</c> alone (#5574), newest first, within
+/// <see cref="TimescaleSupport.PerfmonRegroupReachDays"/> or a day short of retention.
+/// <para>#10007: it also recompresses, after the perfmon job and on the same connection, an aggregate's chunks compressed before
+/// a changed compression order, only for an aggregate with a compression policy job. The rest describes the perfmon job.</para>
+/// <para>It is its own loop because rewriting a large chunk takes longer than the hourly pass allows. The pass only calls
+/// <see cref="StartIfIdle"/>. After each chunk it pauses as long as the chunk took, even after a busy lock, because a lock
+/// lost at the final ACCESS EXCLUSIVE discards the whole rewrite.</para>
+/// <para>It stops when no chunk is left, after <see cref="TimescaleSupport.PerfmonRegroupFailureLimit"/> failures in a row, when
+/// all remaining chunks were skipped, or within a statement of service stop. It remembers re-grouped and cancelled chunks
+/// for the life of the process so they are not retried every hour.</para>
+/// <para>#10046: the decompress writes a marker in its transaction and the compress deletes it. Only marked chunks still
+/// uncompressed get the compress half retried, so a chunk the drain never decompressed is never touched. A busy one waits for
+/// the next start and one that fails or hits the cap is left to the compression policy. Each compress owes a pause.</para>
+/// <para>Gated by <see cref="TimescaleSupport.PerfmonRegroupBlockedReason"/> before every chunk, and started only on a
+/// TimescaleDB store on the hourly pass, never on the start path.</para>
 /// </summary>
 public sealed class PerfmonRegroupDrain
 {
@@ -531,16 +504,12 @@ public sealed class PerfmonRegroupDrain
     }
 
     /// <summary>
-    /// One more try of the compress half for each of <paramref name="chunks"/> (#10046), the chunks the drain decompressed and has not
-    /// compressed again, in order: <c>compress_chunk</c> with <c>if_not_compressed</c>, one attempt, behind the same lock timeout as every
-    /// other statement. A compressed chunk gets one Information line, and a chunk still busy stays uncompressed for the next start with no
-    /// Warning and counts toward neither the failure limit nor the lost-rewrite limit. A chunk whose compression failed or hit its cap is not
-    /// tried again while the process lives.
-    ///
-    /// <para><paramref name="owedPause"/> (the pause the earlier work earned) is waited before the first compress, and each compress that ran,
-    /// including a failed or capped one, owes <c>Max(elapsed, minimum pause)</c> before the next. A busy or skipped chunk owes nothing.
-    /// Returns the pause still owed, which the caller waits before its next store statement, and how many chunks were compressed. A
-    /// cancellation propagates.</para>
+    /// One more try of the compress half (#10046) for chunks the drain decompressed and left, once each behind the usual lock
+    /// timeout. A busy chunk waits for the next start and counts toward neither failure limit. A failed or capped one is not
+    /// retried while the process lives.
+    /// <para><paramref name="owedPause"/> is waited before the first compress, and each compress that ran owes
+    /// <c>Max(elapsed, minimum pause)</c>. Returns the pause still owed, which the caller waits before its next store
+    /// statement, and the count compressed. Cancellation propagates.</para>
     /// </summary>
     private async Task<(TimeSpan OwedPause, int Compressed)> CompressLeftUncompressedAsync(
         NpgsqlConnection connection, IReadOnlyList<TimescaleSupport.LeftUncompressedChunk> chunks, TimeSpan owedPause, CancellationToken cancellationToken)
@@ -600,12 +569,9 @@ public sealed class PerfmonRegroupDrain
     }
 
     /// <summary>
-    /// The free-disk bar of a job that decompresses a whole chunk (#11404): the volume's free bytes must be at least
-    /// <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskMultiplier"/> times the chunk's uncompressed size (<c>chunk_compression_stats</c>)
-    /// plus <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes"/>, because the decompressed heap and about as much WAL sit on
-    /// the disk until the compress half frees them. Unreadable free space is <see cref="FreeDiskVerdict.Blocked"/> with one Information line
-    /// per drain instance and Debug after, and not-yet-known space is Blocked with Debug only. A chunk whose size the catalog cannot give is
-    /// skipped for this pass with one Information line per chunk per instance. A chunk under the bar gets one Warning.
+    /// The free-disk bar for decompressing a whole chunk (#11404): free bytes of at least a multiple of its uncompressed size plus
+    /// headroom, as the decompressed heap and about as much WAL stay until the compress half. Unreadable or unknown space is
+    /// <see cref="FreeDiskVerdict.Blocked"/>. A chunk of unknown size is skipped for this pass.
     /// </summary>
     private async Task<FreeDiskVerdict> CheckFreeDiskAsync(NpgsqlConnection connection, Job job, string chunk, CancellationToken cancellationToken)
     {

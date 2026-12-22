@@ -185,21 +185,15 @@ public static class SqlLimitsEngine
     private const string SameGuidMayHaveScaled = "which the database's newest files do not confirm, so the two reads may have seen different objectives for one database";
 
     /// <summary>
-    /// The <c>azure_tier_scale_up</c> sentence for an Azure SQL Database row (#10799). <paramref name="vcoresOnly"/> names the vCore limit
-    /// alone (a row for the whole objective, or no database checked against the row's data size), else the vCore and data size limits.
-    /// A family row's limits are its largest objective's (<see cref="PlatformLimitReference"/>), so an objective whose vCores are the
-    /// row's <see cref="PlatformLimitRow.MaxCores"/> already has the most the product allows.
-    /// <paramref name="objectiveOlder"/> (<see cref="SqlServerEditionInfo.ObjectiveOlderThanFiles"/>) says the objective was read before
-    /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective the
-    /// database had when it was read (#10875). <paramref name="scaledKnown"/> says the files all name another objective than the one read
-    /// (<see cref="FilesNameAnotherObjective"/>, #10906), whichever check judged the size (#10935). With
-    /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.SameDatabaseGuidOnBothReads"/>) the sentence says the two reads saw
-    /// different objectives for one database, which was scaled between them, and claims no order between the reads
-    /// (<see cref="SameGuidScaled"/>, #10991). Without it the reads may describe different databases under that name (one dropped and
-    /// created again, or one renamed into it), as the size finding says (#10928, #10935). An objective read before the database now under
-    /// that name was created (<paramref name="objectivePredates"/>, <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a
-    /// dropped database's, so it is never credited to the database and is spoken of in the past tense (#10878). An objective below the
-    /// row's most vCores, or one whose vCores its name does not give, keeps the hedge on its vCores. Its data size is the row's.
+    /// The <c>azure_tier_scale_up</c> sentence for an Azure SQL Database row (#10799). <paramref name="vcoresOnly"/> names
+    /// the vCore limit alone, else vCore and data size. A family row's limits are its largest objective's
+    /// (<see cref="PlatformLimitReference"/>), so an objective at <see cref="PlatformLimitRow.MaxCores"/> is at the most
+    /// allowed, and one below it or with unnamed vCores keeps the hedge. <paramref name="objectiveOlder"/>: read before the
+    /// newest files were sized, so it speaks of the objective then (#10875). <paramref name="scaledKnown"/>: files all
+    /// name another objective (#10906, #10935). <paramref name="sameDatabase"/>: two reads of one database saw
+    /// different objectives, claiming no order (#10991). Otherwise they may be different databases under the name
+    /// (#10928, #10935). <paramref name="objectivePredates"/>: may be a dropped database's, so never credited, past
+    /// tense (#10878).
     /// </summary>
     private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder, bool objectivePredates, bool scaledKnown, bool sameDatabase)
     {
@@ -276,14 +270,11 @@ public static class SqlLimitsEngine
 
         var applied = r.QueriesCheckPassed ? r.QueriesMultiplier : 1d;
 
-        // Each sample's workers are judged against that sample's own max_workers_count, so a peak sampled ahead of a resize is never compared
-        // with the max after it. total_current_workers_count holds idle pooled workers and system-task workers, which max_workers_count
-        // leaves out (#8778), so a count at the max is not pressure on its own. At a multiplier of 1 or under, a sample crosses only when
-        // it is at the max and a task waited for a worker (total_work_queue_count above zero). One whose queue was not collected never
-        // crosses there. Above 1 no sample observes the projected load and every count carries the same idle and system workers, so every
-        // sample whose projection reaches the max crosses, labeled untested.
-        // A projected count is the exact decimal product of the count and the multiplier as given, never a rounded double: 640 x 1.0999999999
-        // is 703.999999936, under a 704 max, and 640 x 1.1 is 704, which meets it.
+        // Each sample's workers are judged against that sample's own max, so a peak before a resize never meets the later max.
+        // total_current_workers_count includes idle and system workers max_workers_count leaves out (#8778), so at a multiplier
+        // of 1 or under a sample crosses only at the max with a waiting task (total_work_queue_count above zero, so not collected
+        // never crosses). Above 1 every sample whose projection reaches the max crosses, labeled untested. The projection is exact
+        // decimal: a rounded double would put 640 x 1.0999999999 over a 704 max it does not reach.
         var appliedExact = (decimal)applied;
         decimal Projected(int workers) => workers * appliedExact;
         bool Reaches(WorkerThreadSample s) => Projected(s.CurrentWorkers) >= s.MaxWorkers;
@@ -605,12 +596,10 @@ public static class SqlLimitsEngine
     }
 
     /// <summary>
-    /// Checks each Azure SQL Database whose own service objective and max size were read in the same collection run as its files (#10597)
-    /// against the lower of its <c>MaxSizeInBytes</c> and its objective's row, and names which one bound it. Returns the databases it
-    /// checked. A database any of whose file rows lacks either value, or whose rows disagree, has an unknown limit and is not returned, so
-    /// it keeps the single-database check and the other-databases assumption. A max size at or under zero is not a limit. Files collected
-    /// before the database now under their name was created (<see cref="PredatesDatabase"/>, #10651) may be a dropped database's, so that
-    /// database is not checked here.
+    /// Checks each Azure SQL Database whose objective and max size came from the same run as its files (#10597) against
+    /// the lower of <c>MaxSizeInBytes</c> and the objective's row, naming which bound it. Returns those checked. A
+    /// missing or disagreeing value, or files older than the database (<see cref="PredatesDatabase"/>, #10651), leaves
+    /// it unchecked. A max size at or under zero is not a limit.
     /// </summary>
     private static HashSet<string> AzureDatabaseOwnLimits(
         IReadOnlyList<DatabaseFileSize> files, SqlServerEditionInfo edition, List<SqlLimitFinding> findings)
@@ -1519,15 +1508,11 @@ public static class SqlLimitsEngine
         "The store does not record whether this instance uses the Next-gen General Purpose option, so no crossing is claimed.";
 
     /// <summary>
-    /// #10905: the readings that prove a classic General Purpose row's instance is Next-gen General Purpose, in a sentence, or null. A
-    /// classic instance cannot hold more than its row's vCores, user databases or instance storage, so a reading over one of those that
-    /// cannot overstate proves the option: a recorded vCore count (<see cref="SqlLimitsRequest.InstanceVcores"/>), the newest database
-    /// states snapshot's user databases (<see cref="SqlLimitsRequest.SnapshotUserDatabaseCount"/>), or a whole instance storage sum from
-    /// one collection run (<see cref="SqlLimitsRequest.FilesFromOneRun"/>) over its cap by more than the files' rounding
-    /// (<see cref="FileSizeRoundingMb"/> each). <see cref="SqlLimitsRequest.DatabaseCount"/> adds databases whose file rows are newer than
-    /// the snapshot, and a sum across runs adds sizes that may never have coexisted, so either can read over a cap the instance never held
-    /// and proves nothing. Lower-bound counts and storage floors stay readings with no verdict. <see cref="Evaluate"/> swaps the row
-    /// before any limit reads it.
+    /// #10905: the readings that prove a classic General Purpose row is Next-gen, or null: a recorded vCore count, the
+    /// newest snapshot's user databases, or a one-run storage sum over the cap by more than rounding
+    /// (<see cref="FileSizeRoundingMb"/>). <see cref="SqlLimitsRequest.DatabaseCount"/> (includes newer file rows) and
+    /// cross-run sums can read over a cap the instance never held, so they prove nothing. <see cref="Evaluate"/> swaps
+    /// the row before any limit reads it.
     /// </summary>
     private static string? NextGenProof(SqlLimitsRequest r, PlatformLimitRow row)
     {
@@ -1604,13 +1589,11 @@ public static class SqlLimitsEngine
     private static readonly HashSet<string> ManagedInstanceSystemDatabases = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
 
     /// <summary>
-    /// #10566: a Managed Instance's storage against the most its tier allows on scale-up. The resource limits page counts the data and log
-    /// files of the user and system databases, so every collected data and log file is summed, tempdb's only where the tier keeps it on the
-    /// instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>), and FILESTREAM containers are left out. The files are the
-    /// whole instance's (<see cref="SqlLimitsRequest.InstanceFiles"/>) even when the request is narrowed to one database. When some
-    /// databases have no collected size (#10891), or the user database count is unknown or a lower bound, the sum is a floor: it can cross
-    /// the cap but never clears it, so under the cap it is stated as an assumption, not a finding. A size between two caps the store
-    /// cannot choose between keeps its row with no verdict (#10891, #10905). With no tier row, or no files, nothing is stated.
+    /// #10566: Managed Instance storage against its tier's most on scale-up: every data and log file of user and system
+    /// databases, tempdb only where <see cref="PlatformLimitRow.TempdbInInstanceStorage"/>, no FILESTREAM, over the
+    /// whole instance even when narrowed. With missing sizes (#10891) or an unknown or lower-bound database count the
+    /// sum is a floor: it can cross the cap but never clears it (an assumption). Between two caps: no verdict
+    /// (#10905). No tier row or files: nothing stated.
     /// </summary>
     private static void ManagedInstanceStorage(
         SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
@@ -1743,11 +1726,9 @@ public static class SqlLimitsEngine
     }
 
     /// <summary>
-    /// A computed count or size rounded to 6 decimals, before it is compared with a limit or rounded up to a whole count. A product or sum
-    /// of doubles can land a hair over a whole number (800 x 1.1 is 880.0000000000001) or a hair under one (45 x 1.4 is
-    /// 62.99999999999999), so unrounded a count that only meets a cap could read one more and cross it. For the inputs settled here, a true
-    /// value that is not whole is at least 0.01 from a whole limit, so the round never carries it onto one. It is not a rule for any
-    /// double, which is why worker threads compare an exact decimal product instead.
+    /// A computed count or size rounded to 6 decimals before comparing with a limit or rounding up: a double product
+    /// can land a hair over (800 x 1.1 is 880.0000000000001) or under a whole number. The inputs settled here are at
+    /// least 0.01 from a whole limit when not whole. Not a rule for any double (worker threads use exact decimal).
     /// </summary>
     private static double Settled(double x) => Math.Round(x, 6);
 
@@ -1768,11 +1749,9 @@ public static class SqlLimitsEngine
     private static string Mb(double mb) => mb.ToString("N0", Inv) + " MB";
 
     /// <summary>
-    /// A size and the limit it is stated against, as the sentence prints them. A size that reaches the limit prints both in whole MB,
-    /// rounded away from zero. A size under it whose whole MB rounds under the limit's prints the same way. Else it is floored and the
-    /// limit rounded at the fewest decimals (up to 6) at which the printed size is under the printed limit, so an uncrossed size never
-    /// prints as its limit: 10,239.6 MB of a 10,240 MB cap reads 10,239 MB of 10,240 MB. A size within a millionth of a MB of its limit
-    /// is the one case that prints equal. A computed size is passed after <see cref="Settled"/>.
+    /// A size and its limit as printed. A size at or over the limit (or whose whole MB rounds under it) prints in
+    /// whole MB, away from zero. Else floor the size and round the limit at the fewest decimals (up to 6) that keep
+    /// the size under it, so an uncrossed size never prints as its limit. Pass computed sizes through <see cref="Settled"/>.
     /// </summary>
     private static (string Size, string Limit) MbShown(double mb, double limit)
     {
