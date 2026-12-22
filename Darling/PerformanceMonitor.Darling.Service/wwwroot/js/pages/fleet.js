@@ -335,8 +335,8 @@ function forgetSectionHeight(store) {
 }
 
 /* #12567: a store with no kept height holds what its server count lays out to: the roll-up, the all-healthy line, the rows its cards fill at the
-   grid's column count (each as tall as a card measures in the page's own CSS) and the Updated line. The attention list a store with problems draws
-   in place of the all-healthy line is not known before the answer, so it stays out. The probe is gone before the next paint. */
+   grid's column count (each as tall as a card measures in the page's own CSS) and the Updated line. The attention list, tag pills, a wrapped status
+   line and the taller rows of a mixed store's PostgreSQL cards are not known before the answer, so they stay out. The probe is gone before the next paint. */
 const PROBE_FLEET = {
   total_servers: 1, healthy_count: 1, warning_count: 0, critical_count: 0, offline_count: 0, total_blocking_events: 0, total_deadlocks: 0,
   deadlock_coverage: { servers_total: 1, servers_read: 1, note: "" },
