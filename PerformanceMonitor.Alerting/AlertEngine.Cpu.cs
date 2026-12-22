@@ -246,12 +246,12 @@ public sealed partial class AlertEngine
     private readonly record struct CpuObservation(double? Sql, double? Total, DateTime? Instant, DateTime? UtcInstant);
 
     /// <summary>
-    /// The observations the CPU gate sees this sweep (#5642), oldest first: every sample of the host's recent list collected at
-    /// or after <see cref="AlertServerSnapshot.WatchingSinceUtc"/> and newer than the persisted watermark, so three readings over
-    /// the line fire when the third lands however the collector batched them. Bounded to <see cref="CpuSampleLookback"/> and
-    /// <see cref="CpuSampleBatchLimit"/>, and a sample later than now is ignored. Older backfilled samples are never replayed,
-    /// so a spike that ended before a restart does not alert. A snapshot with no <c>WatchingSinceUtc</c>, or a watermark later
-    /// than the newest sample (clock skew), collapses to the single latest sample (see <see cref="ObservePersistenceAsync"/>).
+    /// The observations the CPU gate sees this sweep (#5642), oldest first: each recent sample collected at or after
+    /// <see cref="AlertServerSnapshot.WatchingSinceUtc"/> and newer than the persisted watermark, so a run of readings over the line
+    /// fires when the last one lands, however the collector batched them. Bounded to <see cref="CpuSampleLookback"/> and
+    /// <see cref="CpuSampleBatchLimit"/>, and future samples are ignored. Older backfill is never replayed, so a spike that ended
+    /// before a restart does not alert. With no <c>WatchingSinceUtc</c>, or a watermark later than the newest sample (clock skew),
+    /// only the latest sample is used (<see cref="ObservePersistenceAsync"/>).
     /// </summary>
     private IReadOnlyList<CpuObservation> SelectCpuObservations(AlertServerSnapshot snapshot, string key, DateTime now)
     {
@@ -302,14 +302,13 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// #7085: decides from the alert history whether the High CPU incident open at restart was ever paged, at the first
-    /// unsuppressed fire after it. The persisted Firing bit is set under suppression and after an every-channel-failed send, so
-    /// "did I send" is not "was it delivered" (#3633). The rows are those of <see cref="IAlertHistoryStore.GetStandingAsync"/>,
-    /// read like the #7068 seeds:
+    /// #7085: decides from the alert history whether the High CPU incident open at restart was paged, at the first unsuppressed fire
+    /// after it. The persisted Firing bit is set under suppression and after an every-channel-failed send, so it is not proof of
+    /// delivery (#3633). Rows come from <see cref="IAlertHistoryStore.GetStandingAsync"/>, read like the #7068 seeds:
     /// <list type="bullet">
-    /// <item>An open delivered fire exists: the incident paged. Its highest tier, however old, is restored (a tierless legacy row
-    /// counts as Warning), so only a rise above it pages. The one-cooldown seed (<see cref="EnsureEscalationSeededAsync"/>) misses
-    /// a Warning older than the cooldown.</item>
+    /// <item>An open delivered fire: paged. Its highest tier, however old, is restored (a tierless legacy row counts as Warning), so
+    /// only a rise above it pages. The one-cooldown seed (<see cref="EnsureEscalationSeededAsync"/>) misses a Warning older than the
+    /// cooldown.</item>
     /// <item>No open delivered fire: nothing paged. The restart's cooldown stamp is dropped and the fire is an opening page.</item>
     /// <item>No reader, or the read failed (logged and counted): unknown. The stamp stays, so the opening page comes one cooldown
     /// after the restart rather than never.</item>

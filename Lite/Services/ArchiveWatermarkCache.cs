@@ -14,26 +14,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// A thread-safe cache of what the <c>v_{table}</c> archive views return for a watermark read. The caller reads the live table every cycle
-/// and combines it with the cached archive value (the greater maximum, the lesser minimum), so rows moved into Parquet still count.
-/// Parquet files only change when <see cref="Database.DuckDbInitializer"/> rebuilds the views, so without the cache every cycle would
-/// scan them.
-///
-/// <para>Bounded: a key names the read (table, column), never a moving bound, so each entry is overwritten in place. A read that depends
-/// on a slowly moving bound (the per-database floored read) carries that bound's bucket as the entry's <c>variant</c>, not in the key.</para>
-///
-/// <para>Generation rule: each entry stores the <see cref="Database.DuckDbInitializer.ArchiveViewGeneration"/> it was read in and is
-/// reused only while it equals the current one. The generation is sampled BEFORE the view is queried, so a rebuild landing mid-read
-/// leaves a stale-tagged entry that the next call re-reads. A null value is a valid cached answer. A read that finishes after a newer
-/// generation's entry landed never overwrites it.</para>
-///
-/// <para>Single flight (#5377): concurrent first callers for one key (one generation, one variant) share ONE read, so a cold generation
-/// does not start a whole-archive scan per caller. A joiner leaves on its own token without disturbing the read. If the read is
-/// abandoned because ITS caller was cancelled, each remaining joiner retries rather than inheriting that cancellation. Any other failure
-/// fails every joiner with the same exception and stores nothing. A caller that finds an OLDER generation's read in flight takes the
-/// flight over, so a bumped generation costs one read.</para>
-///
-/// <para>One instance lives on each <c>RemoteCollectorService</c>, which the app creates once.</para>
+/// Thread-safe cache of the <c>v_{table}</c> archive views' watermark values. The caller reads the live table every cycle and combines it
+/// with the cached value, so rows moved into Parquet still count. Parquet changes only when <see cref="Database.DuckDbInitializer"/>
+/// rebuilds the views. A key names the read, never a moving bound, which is the entry's <c>variant</c> instead.
+/// <para>An entry is reused only while its <see cref="Database.DuckDbInitializer.ArchiveViewGeneration"/> is current. The generation is
+/// sampled BEFORE the view is queried, so a mid-read rebuild leaves a stale tag. Null is a valid cached value. An older read never
+/// overwrites a newer generation's entry.</para>
+/// <para>Single flight (#5377): concurrent first callers for one key, generation and variant share one read. A joiner leaves on its own
+/// token without disturbing it. If the read's own caller cancels, joiners retry. Any other failure fails every joiner and stores nothing.
+/// A caller finding an OLDER generation's flight takes it over.</para>
+/// <para>One instance per <c>RemoteCollectorService</c>.</para>
 /// </summary>
 internal sealed class ArchiveWatermarkCache
 {

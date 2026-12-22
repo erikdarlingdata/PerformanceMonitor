@@ -15,26 +15,17 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// PostgreSQL logical replication, the SUBSCRIBER side (#12101). <see cref="PgReplicationSlotsCollector"/> and
-/// <see cref="PgReplicationStatsCollector"/> watch the publisher and cannot see a subscriber whose apply worker died, whose
-/// subscription was disabled after a conflict, or whose apply keeps failing, which is when the publisher's slot starts
-/// holding WAL without bound. One row per subscription per run.
-///
-/// <para><c>pg_stat_subscription</c> holds one row for the apply worker (a NULL <c>pid</c> when none runs) and one per
-/// table-sync worker (non-NULL <c>relid</c>). From 16 a parallel apply worker has a <c>leader_pid</c> and is not the main
-/// row either. The row is the apply worker's, with sync workers counted beside it. A NULL <c>apply_pid</c> means the
-/// subscription is enabled and nothing is applying.</para>
-///
-/// <para><c>lag_seconds</c> is <c>now() - latest_end_time</c> in the same statement, so a skewed monitoring host does not
-/// move it. A healthy idle subscription keeps it fresh with keepalives.</para>
-///
-/// <para>Error counts are cumulative since <c>stats_reset</c> and differenced at read time, as in
-/// <see cref="PgDatabaseStatsCollector"/>. They exist from PostgreSQL 15 (<c>pg_stat_subscription_stats</c>) and are typed
-/// NULL below it.</para>
-///
-/// <para><c>pg_subscription.subconninfo</c> holds the publisher's connection string with its password and is never
-/// selected. Every role can read the columns named here, so no grant is needed. <c>pg_subscription.oid</c> is one of them
-/// only from PostgreSQL 14, so below it the worker rows are matched by subscription name (#12642).</para>
+/// PostgreSQL logical replication, the SUBSCRIBER side (#12101): <see cref="PgReplicationSlotsCollector"/> and
+/// <see cref="PgReplicationStatsCollector"/> watch the publisher and cannot see a dead or failing apply worker. One row per
+/// subscription per run.
+/// <para><c>pg_stat_subscription</c> has one row for the apply worker (a NULL <c>pid</c> when none runs) and one per table-sync
+/// worker (non-NULL <c>relid</c>). A 16+ parallel apply worker (<c>leader_pid</c>) is not the main row either. A NULL
+/// <c>apply_pid</c> means the subscription is enabled and nothing is applying.</para>
+/// <para><c>lag_seconds</c> is <c>now() - latest_end_time</c> in one statement, so a skewed monitoring host does not move it.
+/// Error counts are cumulative since <c>stats_reset</c>, differenced at read time, and NULL below PostgreSQL 15.</para>
+/// <para><c>pg_subscription.subconninfo</c> holds the publisher's password and is never selected. Every role can read the
+/// columns named here, so no grant is needed. <c>pg_subscription.oid</c> is one of them only from PostgreSQL 14, so below it
+/// worker rows are matched by subscription name (#12642).</para>
 /// </summary>
 public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBase<PgSubscriptionStatsCollector.Row>
 {

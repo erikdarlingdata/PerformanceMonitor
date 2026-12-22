@@ -14,25 +14,18 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The distributed availability group (DAG) link projection for the AG tab of the Darling viewer and of Lite (#12342). Both apps read
-/// the same two collector tables (<c>dag_link_states</c>, one row per DAG and member AG as one reporting server sees it, and
-/// <c>dag_link_db_states</c>, one row per DAG, member AG and database) and hand the rows here, so the two grids cannot reach different
-/// verdicts about the same link. Pure: no store, no clock beyond the one passed in.
-///
-/// <para>One <see cref="DagLinkView"/> per (reporting server, DAG). The link-state grain defines the set: a database row whose
-/// (server, DAG) has no link row is dropped, as <see cref="AgTopology.BuildCards"/> does for an ordinary AG, because the two collectors
-/// sweep separately and their newest snapshots can straddle a DAG being created or dropped.</para>
-///
-/// <para><b>Which side is which.</b> <c>is_local</c> marks the row describing the replica the collector is connected to. The member
-/// with <c>is_local = true</c> is the LOCAL group, the other is the REMOTE group. A row whose <c>is_local</c> is NULL (quorum loss) is
-/// neither: it shows as the remote side only when no row is known remote, flagged as side unknown. The connection state and the
-/// synchronization health shown for the link are the REMOTE row's when there is one (on the global primary that is the forwarder's
-/// row, the state of the link itself), else the side-unknown row's, and the local row's only when neither exists (a forwarder sees only
-/// its own side of the link). See <see cref="JudgedRowIndex"/>.</para>
-///
-/// <para><b>Worst database lag</b> is the largest <c>secondary_lag_seconds</c> among databases whose data movement is not suspended:
-/// the DMV measures staleness, not volume at risk, while a database is suspended. Suspended databases are counted beside it and
-/// band the link Critical. <b>Last commit time</b> is the newest <c>last_commit_time</c> over the link's databases.</para>
+/// The distributed availability group (DAG) link projection for the AG tab of the Darling viewer and Lite (#12342). Both apps hand it rows
+/// of <c>dag_link_states</c> and <c>dag_link_db_states</c>, so the two grids cannot reach different verdicts. Pure.
+/// <para>One <see cref="DagLinkView"/> per (reporting server, DAG). A database row with no link row is dropped, as
+/// <see cref="AgTopology.BuildCards"/> does, because the two collectors sweep separately.</para>
+/// <para><b>Sides.</b> <c>is_local = true</c> is the LOCAL group, the other REMOTE. A NULL (quorum loss) row is neither: it shows as remote
+/// only when no row is known remote, flagged side unknown. Link connection state and health come from the REMOTE row (on the global
+/// primary, the forwarder's), else the side-unknown row, and the local row only when neither exists (a forwarder sees
+/// only its own side). See <see cref="JudgedRowIndex"/>.</para>
+/// <para><b>Worst database lag</b> is the largest <c>secondary_lag_seconds</c> among unsuspended databases: while suspended the DMV
+/// measures staleness, not volume at risk. Suspended databases are counted beside it and band the link Critical.
+/// <b>Last commit time</b> is the newest
+/// <c>last_commit_time</c> over the link's databases.</para>
 /// </summary>
 public static class DagLinkTopology
 {

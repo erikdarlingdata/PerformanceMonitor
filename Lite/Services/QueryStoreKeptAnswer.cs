@@ -48,26 +48,22 @@ internal sealed record QueryStoreGridKey(
 }
 
 /// <summary>
-/// #11757: the whole answer of the Query Store by Duration grid read, kept and served again on the next read of the same tab when nothing
-/// the read reads has changed. A Refresh shortly after the last read slides the window by that much and asks the store the same thing.
-/// The read ranks the whole window, and the probes that show nothing changed are a few small statements and a folder listing.
-/// <para>An answer is served again only when every one of these holds. Any change reads again and keeps the new answer:</para>
+/// #11757: the Query Store by Duration grid answer, kept and served again on the next read of the tab when nothing it
+/// reads changed. Served only when all hold, else it reads again:
 /// <list type="number">
 /// <item>The key (<see cref="QueryStoreGridKey"/>) is equal.</item>
-/// <item>The server's newest hot row (id and time) and its hot row count are the ones the answer was read at.</item>
-/// <item>The archive files the read picks at the new floor are the same files with the same name, length and last write.</item>
-/// <item>No interval start left or entered the window: the answer keeps the sorted distinct interval starts of its rows, and neither
-/// edge of the window moved across one. The hot probe covers a row collected since.</item>
-/// <item>The archive view generation is the one the answer was read at. It is the store's own counter for rows that left a table: an
-/// archive pass, a retention cleanup and every archive view rebuild raise it. That is the purge signal.</item>
-/// <item>The query tag state (rules and built versions) and the tag map's row count and newest build time are the ones the answer was
-/// read at, since each row carries the tag the map gave it and a tag choice narrows the read.</item>
+/// <item>The newest hot row (id and time) and hot row count are unchanged.</item>
+/// <item>The archive files picked at the new floor have the same name, length and last write.</item>
+/// <item>No interval start of the kept rows left or entered the window.</item>
+/// <item>The archive view generation is unchanged: archive passes, retention cleanup and view rebuilds raise it (the
+/// purge signal).</item>
+/// <item>The query tag state and the tag map's row count and newest build time are unchanged.</item>
 /// </list>
-/// <para>The collection floor is the window's start less a day less the server's clock skew (#10959), so a row the new floor would drop
-/// would have to be collected more than a day before its interval starts. The skew probe reads the server's newest rows, which the hot
-/// probe and the generation pin, and the floor is recomputed at every Refresh.</para>
-/// <para>The probes run before the read gate, so a served answer never waits behind a strip or another read. A probe that fails, or a
-/// store whose files cannot be cut, keeps nothing and the read runs.</para>
+/// <para>The floor is window start less a day less server clock skew (#10959) and is recomputed at every Refresh. A
+/// dropped row would need collecting over a day before its interval starts. The hot probe and generation pin the rows
+/// the skew probe reads.</para>
+/// <para>Probes run before the read gate, so a served answer never waits behind another read. A failed probe, or a
+/// store whose files cannot be cut, keeps nothing.</para>
 /// </summary>
 internal sealed class QueryStoreKeptAnswer
 {

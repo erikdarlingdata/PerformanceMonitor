@@ -16,27 +16,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for checkpoint / WAL pressure: the requested-vs-timed ratio and <c>wal_bytes</c> per interval the engine
-/// measured, and the <c>max_wal_size</c> the ratio argues for.
+/// Advice for checkpoint / WAL pressure: the requested-vs-timed ratio, measured <c>wal_bytes</c> per interval, and the
+/// <c>max_wal_size</c> the ratio argues for.
 /// </summary>
 /// <remarks>
-/// <c>PG_CHECKPOINT_PRESSURE</c> roots the incident story and <c>CONFIG_PG_MAX_WAL_SIZE</c> roots the advisory card on
-/// a quiet server. Both state the same numbers from the same facts. Where WAL bytes are not reported (Aurora's
-/// <c>pg_stat_wal</c> gap) the block says so instead of printing 0.
-/// Sizing is arithmetic the reader can check: WAL per <c>checkpoint_timeout</c> = measured bytes/s × the timeout, and
-/// <c>max_wal_size</c> must hold it with headroom (<c>checkpoint_completion_target</c>), labelled a judgment. The
-/// counter-objectives are <c>pg_wal</c> footprint, crash-recovery replay length, and CPU for <c>wal_compression</c>.
-/// A fact stamped <c>not_applicable</c> composes one sentence (#3691): Aurora's storage layer owns checkpointing and
-/// the counters are synthetic (sixty timed an hour, requested share 0), with no sizing and no remediation. These facts
-/// are base 0 and never root a card, so the block is reached through <c>get_analysis_facts</c> and
-/// <see cref="Static"/>.
-/// <c>PG_WAL_VOLUME_SHIFT</c> states the window's mean and peak bytes per second, or which reason WAL is not reported
-/// (not implemented on Aurora, absent below PG 14, zero while checkpoints wrote buffers) and where per-statement WAL
-/// lives. A quiet server that wrote no WAL is not a gap and states 0 B/s (#7457). <c>ANOMALY_PG_WAL_VOLUME</c> is the
-/// deviation family's shape (<c>ComposeDeviation</c>) plus the ratio to the routine rate and the deployment-correlation
-/// framing, since WAL volume leads checkpoint pressure and slot retention. Levers: <c>wal_compression</c> trades CPU for
-/// bytes, <c>max_wal_size</c> trades <c>pg_wal</c> footprint and recovery time, batch sizing is the application's.
-/// <c>full_page_writes</c> is posture, never advised off, because it is crash-safety and not a WAL volume lever.
+/// <c>PG_CHECKPOINT_PRESSURE</c> (incident) and <c>CONFIG_PG_MAX_WAL_SIZE</c> (quiet-server advisory) state the same
+/// numbers. Unreported WAL bytes (Aurora <c>pg_stat_wal</c> gap) are said as such, never 0. A <c>not_applicable</c>
+/// fact composes one sentence with no sizing (#3691): Aurora storage owns checkpointing and its counters are synthetic.
+/// Those facts are base 0, so they are reached only via <c>get_analysis_facts</c> and <see cref="Static"/>.
+/// <c>PG_WAL_VOLUME_SHIFT</c> states mean and peak bytes per second or why WAL is not reported. A quiet server that
+/// wrote no WAL states 0 B/s (#7457). <c>full_page_writes</c> is never advised off: it is crash safety.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

@@ -9,18 +9,16 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Edge-trigger gate for the rolling-window count alerts (blocking and deadlocks, #1091).
-/// The counts are rolling 1-hour totals, so one event keeps a level check true for the whole hour and
-/// re-fires every cooldown. This gate fires only when the count climbs above the watermark of the last fired alert.
-/// The watermark:
+/// Edge-trigger gate for the rolling 1-hour blocking and deadlock counts (#1091): one event would otherwise re-fire every cooldown.
+/// It fires only when the count climbs above the watermark of the last fired alert. The watermark:
 /// <list type="bullet">
-/// <item>decays to the current count as older events age out,</item>
-/// <item>resets to zero when the count falls below the threshold, and</item>
-/// <item>advances ONLY when an alert fires, so an event arriving during the cooldown or a suppression is
-///   reported on the next eligible check.</item>
+/// <item>decays to the current count as events age out,</item>
+/// <item>resets to zero below the threshold, and</item>
+/// <item>advances ONLY when an alert fires, so an event during a cooldown or suppression is reported at the next eligible check.</item>
 /// </list>
-/// Pure function: the caller resolves <paramref name="cooldownElapsed"/> and <paramref name="suppressed"/>
-/// and persists <see cref="Decision.Watermark"/>. Lite and the shared <see cref="AlertEngine"/> run this same gate.
+/// Pure: the caller resolves <paramref name="cooldownElapsed"/> and <paramref name="suppressed"/> and persists
+/// <see cref="Decision.Watermark"/>.
+/// Lite and the shared <see cref="AlertEngine"/> run this same gate.
 /// </summary>
 public static class RollingCountAlertGate
 {
@@ -30,11 +28,9 @@ public static class RollingCountAlertGate
     /// <param name="Watermark">The watermark to persist for the next evaluation.</param>
     public readonly record struct Decision(bool Fire, bool Active, int Watermark);
 
-    /// <summary>
-    /// Evaluates the edge-trigger gate for one alert check.
-    /// </summary>
+    /// <summary>Evaluates the edge-trigger gate for one alert check.</summary>
     /// <param name="currentCount">Current rolling-window count (raw or database-filtered).</param>
-    /// <param name="threshold">Alert threshold; the alert is "active" at or above this count.</param>
+    /// <param name="threshold">The alert is active at or above this count.</param>
     /// <param name="watermark">Watermark persisted from the previous evaluation (0 if none).</param>
     /// <param name="cooldownElapsed">True if the cooldown since the last fired alert has elapsed.</param>
     /// <param name="suppressed">True if popups/emails are suppressed for this server.</param>

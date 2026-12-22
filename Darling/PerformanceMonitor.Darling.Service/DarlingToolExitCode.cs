@@ -15,16 +15,9 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Turns a bundled-Postgres tool's exit code into words (#2186), the shared vocabulary every managed-store process
-/// failure is reported in.
-///
-/// <para>A managed bootstrap failed with <c>initdb failed (exit code -1073741515)</c> and an empty <c>Output:</c>.
-/// <c>-1073741515</c> is <c>0xC0000135</c>, <c>STATUS_DLL_NOT_FOUND</c>: Windows killed the process in the loader before
-/// any of its code ran, so the output is always blank for this class of failure and reads as "no information" rather than
-/// "loader failure". Attention went to the follow-on missing-credential message instead.</para>
-///
-/// <para>One shared decoder, because the sibling case (<c>MustRefuseUnidentifiableRuntime</c>, #1738) already put "the
-/// binaries could not run" into words and every other bundled tool printed the raw number.</para>
+/// Turns a bundled-Postgres tool's exit code into words (#2186), the shared vocabulary for managed-store process failures.
+/// An NTSTATUS such as <c>0xC0000135</c> (<c>STATUS_DLL_NOT_FOUND</c>) means Windows killed the process in the loader before
+/// its code ran, so its output is always blank.
 /// </summary>
 internal static class DarlingToolExitCode
 {
@@ -93,15 +86,9 @@ internal static class DarlingToolExitCode
     }
 
     /// <summary>
-    /// Names WHICH binary could not load, from a <c>--version</c> probe of each (#2185).
-    ///
-    /// <para>In a field report the operator's own <c>initdb --version</c> printed <c>initdb (PostgreSQL) 18.4</c> while the
-    /// service's real <c>initdb</c> died in the loader. A process that dies loading cannot print a version, so those two
-    /// facts rule out the causes the loader diagnosis suggests.</para>
-    ///
-    /// <para>A real <c>initdb</c> run spawns <c>postgres.exe</c> in bootstrap mode and propagates its status, so a
-    /// dependency missing only for <c>postgres.exe</c> gives the reported shape: the version probe succeeds and the
-    /// bootstrap dies. Probing both separates that from "the whole runtime cannot load", which has a different fix.</para>
+    /// Names WHICH binary could not load, from a <c>--version</c> probe of each (#2185). <c>initdb</c> spawns <c>postgres.exe</c>
+    /// in bootstrap mode and propagates its status, so a dependency missing only for <c>postgres.exe</c> lets
+    /// <c>initdb --version</c> succeed while the bootstrap dies. That has a different fix from a whole runtime that cannot load.
     /// </summary>
     internal static string DescribeRuntimeProbe(int initDbExitCode, int postgresExitCode)
     {

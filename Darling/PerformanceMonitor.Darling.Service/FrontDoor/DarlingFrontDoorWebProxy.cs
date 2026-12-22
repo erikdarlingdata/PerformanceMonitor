@@ -30,28 +30,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// The front door's web routes (#6840). They replace the dashboard's endpoint map when the service runs as a front door, and run
-/// after the web host's sign-in, OIDC, role gate, Host guard and session cookie, so a read-only role never gets a change through.
-///
-/// <para><b>Routes.</b> <c>/api/ping</c>, <c>/api/session</c>, <c>/api/me</c>, <c>GET /api/front-door</c> and
-/// <c>GET /api/front-door/locate</c> are answered here, and every <c>/api/mcp-tokens</c> path is a 404 (#8737). Every other
-/// <c>/api/*</c> call is forwarded to one store. <c>/auth/*</c> and static pages are never forwarded.</para>
-///
-/// <para><b>Which store.</b> The <c>X-Darling-Store</c> header (a configured name, else 400), then <c>?server=</c> through the
-/// directory, then the only configured store. A name in more than one store is refused with 409. A change (anything but GET)
-/// needs the header or an exact server name and never falls back to the only store. No store gives 400 <c>store_required</c>.</para>
-///
-/// <para><b>What crosses.</b> Out: <c>Accept</c>, <c>Accept-Language</c>, <c>Content-Type</c>, the body and the store's own
-/// session cookie from <see cref="DarlingFrontDoorWebSession"/>. Back: the status, <c>Content-Type</c>, <c>Retry-After</c>,
-/// <c>Server-Timing</c> (plus an <c>fd</c> metric for the hop when the store wrote one) and the streamed body. A store's
-/// <c>Set-Cookie</c> and security headers are dropped. A non-JSON answer is sent as a download (<see cref="CopyContentType"/>)
-/// so it never opens as a page on the front door's address.</para>
-///
-/// <para><b>A viewer's role at the store.</b> The store's session is the shared token's, which can edit. For a person whose seat
-/// cannot edit, every forwarded request carries <see cref="DarlingWebSeat.FrontDoorRoleHeader"/> and the store answers as a
-/// reads-only caller (<see cref="DarlingWebSeat.ApplyFrontDoorRole"/>). A 2xx without
-/// <see cref="DarlingWebSeat.FrontDoorRoleAppliedHeader"/> is refused with 502, because a build without this support would have
-/// answered as the shared-token seat. A non-success answer passes on as is: a store sends some before its sign-in gate runs.</para>
+/// The front door's web routes (#6840). They run after sign-in, OIDC, role gate, Host guard and session cookie, so a read-only
+/// role never gets a change through.
+/// <para><c>/api/ping</c>, <c>/api/session</c>, <c>/api/me</c>, <c>GET /api/front-door[/locate]</c> are answered here,
+/// <c>/api/mcp-tokens</c> is a 404 (#8737), other <c>/api/*</c> calls go to one store, <c>/auth/*</c> and static pages never.</para>
+/// <para>Store: the <c>X-Darling-Store</c> header (unknown is 400), then <c>?server=</c>, then the only store. An ambiguous name is
+/// 409. A change needs the header or an exact server name. No store is 400 <c>store_required</c>.</para>
+/// <para>Of the caller's request, only an allowlist of headers, the body and the store's own session cookie go to a store.
+/// A store's <c>Set-Cookie</c> and security headers are dropped, and a non-JSON answer is sent as a download so it never
+/// opens as a page on this address.</para>
+/// <para>The store session is the shared token's, which can edit. For a seat that cannot, requests carry
+/// <see cref="DarlingWebSeat.FrontDoorRoleHeader"/>, and a 2xx without <see cref="DarlingWebSeat.FrontDoorRoleAppliedHeader"/> is
+/// refused with 502 (that build would answer as the shared seat). Non-success answers pass on, some precede the store's
+/// sign-in.</para>
 /// </summary>
 internal sealed class DarlingFrontDoorWebProxy
 {

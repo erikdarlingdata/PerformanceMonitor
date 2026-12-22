@@ -27,16 +27,11 @@ internal sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUt
 }
 
 /// <summary>
-/// #4938: reads which collectors on one server have a run time and when each is next due, for the health tool. The due time comes
-/// from <see cref="CollectorRunTime.NextDue"/>, the rule the sweep asks, on the server's clock (the newest server_properties row's,
-/// UTC while the store holds none).
-///
-/// <para>The last run is the health row's newest collection_log row of any status, as the sweep counts it. A run older than the
-/// collector's floor (<see cref="ScheduleManager.LastRunFloor"/>) reads as never run. The health read covers seven days.</para>
-///
-/// <para>Nothing here is banded: the health band is read from the shipped cadence.</para>
-///
-/// <para>Registered in the host's services (<see cref="McpHostService.RegisterCollectorRunTimes"/>).</para>
+/// #4938: which collectors on a server have a run time and when each is next due, for the health tool. The due time is
+/// <see cref="CollectorRunTime.NextDue"/>, the sweep's rule, on the server's clock (UTC while none is stored).
+/// <para>Last run is the newest collection_log row of any status, as the sweep counts it. One older than
+/// <see cref="ScheduleManager.LastRunFloor"/> reads as never run. Nothing here is banded. Registered by
+/// <see cref="McpHostService.RegisterCollectorRunTimes"/>.</para>
 /// </summary>
 public sealed class McpCollectorRunTimes
 {
@@ -130,14 +125,10 @@ public sealed class McpCollectorRunTimes
     }
 
     /// <summary>
-    /// The note a row carries when a day was skipped (#4938). Lite collects only while open and never replays a missed run-time slot,
-    /// so the collector can cross its stale line before the next slot arrives. The band is right to say so, the note says why.
-    ///
-    /// <para>It needs a last run (any status) older than the stale line, older than the longest gap between two on-time runs
-    /// (interval plus grace plus an hour for daylight saving), and a next run still ahead. It is never a band input.
-    /// Darling's twin applies the same rule.</para>
-    ///
-    /// <para>The note names the slot as <c>HH:MM</c> on the monitored server's clock, like the row's <c>run_at</c>.</para>
+    /// The note for a skipped day (#4938). Lite collects only while open and never replays a missed slot, so a collector
+    /// can go stale before its next one. Needs a last run (any status) older than both the stale line and the longest
+    /// on-time gap (interval, grace and an hour for daylight saving) and a next run still ahead. Never a band input.
+    /// Darling's twin applies the same rule. Names the slot as <c>HH:MM</c> server time, like <c>run_at</c>.
     /// </summary>
     internal static string? SkippedDayNoteFor(
         CollectorHealthRow row, int runAtMinute, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
